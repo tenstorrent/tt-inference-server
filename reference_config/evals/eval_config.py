@@ -15353,8 +15353,18 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=78.41,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519931773",
+                    # CI nightly runs the dataset's first 20 tasks (registry
+                    # order, not alphabetical); torch-pipeline-parallelism hit a
+                    # verifier timeout in the H200 run, so 19 were graded.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=73.68,
+                            ref="H200 run on the first 20 tasks: 14 of 19 scored; needs 12/19, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519931773",
+                            tolerance=0.10,
+                        ),
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -15396,8 +15406,16 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=40.21,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519936636",
+                    # CI nightly runs the first 20 tasks (task-001 to task-023).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=60.0,
+                            ref="H200 run on the first 20 tasks: 12/20; needs 10/20, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519936636",
+                            tolerance=0.10,
+                        ),
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
