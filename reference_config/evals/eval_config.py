@@ -7,7 +7,7 @@ import json
 import logging
 import math
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from reference_config.evals.eval_utils import (
@@ -531,7 +531,9 @@ class EvalTask:
     #   2. transport/execution (device-variant): max_concurrent, batch_size,
     #      use_chat_api, apply_chat_template, gen_kwargs, model_kwargs, ...;
     #   3. measured baselines (device-variant): score.
-    # Only tier-2/3 fields may appear in an override block.
+    # Only tier-2/3 fields may appear in an override block. A dict given for a
+    # dataclass-valued field (e.g. agentic_eval_config) replaces only the keys
+    # it names: {"agentic_eval_config": {"n_concurrent_trials": 9}}.
     device_overrides: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # Fixed doc_id subset for lm-eval ``--samples`` (tier-2). Used when
     # --eval-samples does not name the task; limit modes then take the first N
@@ -640,7 +642,7 @@ def resolve_task_for_device(task: "EvalTask", device) -> "EvalTask":
     matching is case-insensitive. Only tier-2 (transport/execution) and tier-3
     (measured baseline) fields are overridable — see ``EvalTask`` validation.
     """
-    if not device or not task.device_overrides:
+    if not device or not getattr(task, "device_overrides", None):
         return task
     device_name = getattr(device, "name", device)
     overrides = {
@@ -651,6 +653,10 @@ def resolve_task_for_device(task: "EvalTask", device) -> "EvalTask":
     }
     if not overrides:
         return task
+    for k, v in overrides.items():
+        current = getattr(task, k)
+        if isinstance(v, dict) and is_dataclass(current):
+            overrides[k] = replace(current, **v)
     resolved = replace(task, **overrides)
     logger.info(
         "Applied %d device override(s) for task=%s device=%s: %s",
@@ -15262,7 +15268,8 @@ _eval_config_list = [
     # Same tasks and sampling as Hy4-preview (model card: temperature 0.9,
     # top_p 1.0); lengths raised to the 1M context. Of these benchmarks the
     # model card scores only DeepSWE and AutomationBench; the rest have
-    # published_score None.
+    # published_score None. The SUPER_CLUSTER (blaze) overrides scale request
+    # and trial concurrency to that deployment's 9 slots.
     EvalConfig(
         hf_model_repo="tencent/Hy4-flash",
         tasks=[
@@ -15275,8 +15282,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=91.41,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7513460049",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": [
@@ -15300,6 +15307,7 @@ _eval_config_list = [
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
+                device_overrides={"SUPER_CLUSTER": {"max_concurrent": 9}},
             ),
             EvalTask(
                 task_name="longbench2_generate",
@@ -15309,8 +15317,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=73.13,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7513466166",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["exact_match,none"],
@@ -15337,6 +15345,7 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
+                device_overrides={"SUPER_CLUSTER": {"max_concurrent": 9}},
             ),
             EvalTask(
                 task_name="terminal_bench_2_1",
@@ -15376,6 +15385,9 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 20,
                     EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
                 },
             ),
             EvalTask(
@@ -15424,6 +15436,10 @@ _eval_config_list = [
                     EvalLimitMode.CI_NIGHTLY: 20,
                     EvalLimitMode.SMOKE_TEST: 3,
                 },
+                # Agent, user simulator and verifier share the server's slots.
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 4}}
+                },
             ),
             EvalTask(
                 task_name="deepswe",
@@ -15467,6 +15483,9 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 20,
                     EvalLimitMode.SMOKE_TEST: 1,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
                 },
             ),
             EvalTask(
@@ -15514,6 +15533,9 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
                 },
             ),
         ],
