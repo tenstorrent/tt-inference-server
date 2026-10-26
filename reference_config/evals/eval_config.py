@@ -353,6 +353,52 @@ class HarborEvalConfig:
 
 TerminalBenchEvalConfig = HarborEvalConfig
 
+# AutomationBench's six scored domains (100 public tasks each). The
+# ``simple`` domain (200 one- or two-step tasks) is a tool-use sanity
+# baseline that is not part of the official pass rate.
+AUTOMATION_BENCH_DOMAINS = [
+    "sales",
+    "marketing",
+    "operations",
+    "support",
+    "finance",
+    "hr",
+]
+
+
+@dataclass(frozen=True)
+class AutomationBenchEvalConfig:
+    """One zapier/AutomationBench run through its ``auto-bench`` CLI.
+
+    Not a Harbor job: AutomationBench simulates its 47 SaaS tools in-process
+    and grades by assertions on the final world state, so it needs no sandbox
+    and no judge, only the model endpoint. The field names Harbor tooling
+    reads off any agentic config (``agent``, ``agent_kwargs``,
+    ``n_concurrent_trials``, ``n_tasks``, ``task_names``...) keep their
+    meaning here; ``n_concurrent_trials`` is auto-bench's ``--max-concurrent``.
+    """
+
+    agent: str = "auto-bench"
+    domains: List[str] = field(default_factory=lambda: list(AUTOMATION_BENCH_DOMAINS))
+    # ``api`` is the toolset official scores use; ``zapier`` and
+    # ``limited_zapier`` are experimental.
+    toolset: str = "api"
+    max_steps: int = 50
+    n_concurrent_trials: int = 32
+    n_attempts: int = 1
+    # ``--num-examples`` (first N tasks of the combined domain dataset).
+    n_tasks: Optional[int] = None
+    task_names: List[str] = field(default_factory=list)
+    exclude_task_names: List[str] = field(default_factory=list)
+    task_names_map: Dict[EvalLimitMode, List[str]] = field(default_factory=dict)
+    # ``reasoning_effort`` -> ``--reasoning-effort``; ``extra_body`` is merged
+    # into every chat completion request (``--extra-body``), which is where
+    # sampling parameters go.
+    agent_kwargs: Dict[str, Any] = field(default_factory=dict)
+    # Wall-clock ceiling for the whole auto-bench process. None = no limit.
+    timeout_sec: Optional[float] = None
+
+
 MINI_SWE_AGENT_VERSION = "2.2.8"
 
 # Docker's ``cpus`` limit is a quota, so Node still reports every host core and
@@ -466,7 +512,9 @@ class EvalTask:
     # Let this task's scorer execute model-generated code on the eval host.
     # Off by default: the host is the CI runner, not containerized.
     allow_code_execution: bool = False
-    agentic_eval_config: Optional[HarborEvalConfig] = None
+    agentic_eval_config: Optional[
+        Union[HarborEvalConfig, AutomationBenchEvalConfig]
+    ] = None
     # Acceptance severity for this eval ("must"/"should"). "must" failures block
     # acceptance; "should" failures are informational. Set by requirements-driven
     # runs from the document's per-eval priority; catalog tasks default to must.
