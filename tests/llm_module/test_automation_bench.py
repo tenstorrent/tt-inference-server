@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 """zapier/AutomationBench: the auto-bench command, its export rewritten as a
-Harbor-shaped result.json, and driver selection."""
+Harbor-shaped result.json, driver selection, and the Hy4-flash task."""
 
 import json
 from datetime import datetime, timedelta, timezone
@@ -18,10 +18,12 @@ from llm_module.drivers.agentic import (
 )
 from llm_module.parsers.agentic import extract_harbor_metrics
 from reference_config.evals.eval_config import (
+    ALL_EVAL_CONFIGS,
     AUTOMATION_BENCH_DOMAINS,
     AutomationBenchEvalConfig,
     HarborEvalConfig,
 )
+from workflow_module.engine_types import EvalLimitMode
 from workflows.workflow_venvs import AUTOMATION_BENCH_COMMIT
 
 REQUIREMENTS = (
@@ -152,6 +154,33 @@ def test_driver_selected_by_config_type():
     assert isinstance(driver, AutomationBenchAgenticDriver)
     harbor_cfg = HarborEvalConfig(dataset="d", agent="terminus-2")
     assert isinstance(make_agentic_driver(_eval_task(harbor_cfg)), HarborAgenticDriver)
+
+
+def _hy4_flash_task():
+    (task,) = [
+        t
+        for t in ALL_EVAL_CONFIGS["tencent/Hy4-flash"].tasks
+        if t.task_name == "automation_bench"
+    ]
+    return task
+
+
+def test_hy4_flash_task_runs_official_settings_with_card_sampling():
+    config = _hy4_flash_task().agentic_eval_config
+    assert config.domains == AUTOMATION_BENCH_DOMAINS
+    assert config.toolset == "api"
+    assert config.max_steps == 50
+    assert config.agent_kwargs["extra_body"] == {"temperature": 0.9, "top_p": 1.0}
+    assert "reasoning_effort" not in config.agent_kwargs
+
+
+def test_hy4_flash_nightly_subset_covers_every_scored_domain():
+    nightly = _hy4_flash_task().agentic_eval_config.task_names_map[
+        EvalLimitMode.CI_NIGHTLY
+    ]
+    assert {automation_bench.task_domain(n) for n in nightly} == set(
+        AUTOMATION_BENCH_DOMAINS
+    )
 
 
 def test_requirements_pin_the_lock_verifiers():

@@ -15260,8 +15260,9 @@ _eval_config_list = [
     ),
     # Hy4-flash GPU reference (8xH200, FP8 checkpoint, DFly2-5, 1M context).
     # Same tasks and sampling as Hy4-preview (model card: temperature 0.9,
-    # top_p 1.0); lengths raised to the 1M context. The model card gives no
-    # text scores for these benchmarks, so published_score is None.
+    # top_p 1.0); lengths raised to the 1M context. Of these benchmarks the
+    # model card scores only DeepSWE and AutomationBench; the rest have
+    # published_score None.
     EvalConfig(
         hf_model_repo="tencent/Hy4-flash",
         tasks=[
@@ -15428,8 +15429,10 @@ _eval_config_list = [
                 task_name="deepswe",
                 workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
                 score=EvalTaskScore(
-                    published_score=None,
-                    published_score_ref=None,
+                    # Model card appendix (DeepSWE v1.1, mini-SWE-agent, 8 CPUs /
+                    # 16 GB per task).
+                    published_score=64.6,
+                    published_score_ref="https://huggingface.co/tencent/Hy4-flash",
                     gpu_reference_score=None,
                     gpu_reference_score_ref=None,
                     score_func=score_task_single_key,
@@ -15464,6 +15467,53 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 20,
                     EvalLimitMode.SMOKE_TEST: 1,
+                },
+            ),
+            EvalTask(
+                task_name="automation_bench",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Model card appendix: AutomationBench v1.0.6, the 600 public
+                    # tasks, official method, highest reasoning setting.
+                    published_score=52.2,
+                    published_score_ref="https://huggingface.co/tencent/Hy4-flash",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=AutomationBenchEvalConfig(
+                    domains=list(AUTOMATION_BENCH_DOMAINS),
+                    toolset="api",
+                    max_steps=50,
+                    # One in-flight request per task, at the server's 16 slots.
+                    n_concurrent_trials=16,
+                    agent_kwargs={
+                        "extra_body": {"temperature": 0.9, "top_p": 1.0},
+                    },
+                    task_names_map={
+                        # The first two tasks of each scored domain.
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "sales.multi_hop_lookup",
+                            "sales.negative_selection",
+                            "marketing.social_engagement_response",
+                            "marketing.lead_enrichment",
+                            "operations.asana_fire_drill",
+                            "operations.trello_basecamp_compliance",
+                            "support.zendesk_sf_case_sync",
+                            "support.helpscout_jira_bugs",
+                            "finance.invoice_email_extract",
+                            "finance.expense_anomaly_detection",
+                            "hr.offboarding_automation",
+                            "hr.training_compliance",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
                 },
             ),
         ],
