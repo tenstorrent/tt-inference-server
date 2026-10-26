@@ -15467,8 +15467,16 @@ _eval_config_list = [
                     # 16 GB per task).
                     published_score=64.6,
                     published_score_ref="https://huggingface.co/tencent/Hy4-flash",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=64.29,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524252228",
+                    # CI nightly runs the dataset's first 20 tasks (registry order).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=60.0,
+                            ref="H200 run on the first 20 tasks: 12/20; needs 10/20, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524252228",
+                            tolerance=0.10,
+                        ),
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -15514,8 +15522,16 @@ _eval_config_list = [
                     # tasks, official method, highest reasoning setting.
                     published_score=52.2,
                     published_score_ref="https://huggingface.co/tencent/Hy4-flash",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=52.17,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524256523",
+                    # CI nightly runs the 12 tasks in task_names_map below.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=50.0,
+                            ref="H200 run on the 12 CI tasks: 6/12; needs 5/12, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524256523",
+                            tolerance=0.10,
+                        ),
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
