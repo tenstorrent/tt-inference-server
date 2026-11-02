@@ -326,16 +326,14 @@ deepseek_r1_galaxy_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/deepseek_v3",
 )
-# Milestone-0 stub impl for Qwen/Qwen3.8-Flash-Next. No serving path exists yet:
-# the architecture is Qwen4ExpForConditionalGeneration / model_type qwen4_exp,
-# which appears nowhere in tt-metal, the vLLM plugin or here, so this is
-# first-of-kind bring-up. code_path is a fill-in for the Partner to point at the
-# implementation they contribute per RFP F.2.3.
+# Qwen/Qwen3.8-Flash-Next (Qwen4ExpForConditionalGeneration / model_type
+# qwen4_exp). The vLLM plugin registers the architecture to
+# models.demos.qwen38_flash_next.tt.qwen38_vllm:Qwen38FlashNextForCausalLM.
 qwen4_exp_impl = ImplSpec(
     impl_id="qwen4_exp",
     impl_name="qwen4-exp",
     repo_url="https://github.com/tenstorrent/tt-metal",
-    code_path="<FILL IN>",  # [TBD — Partner] path to the contributed tt-metal impl
+    code_path="models/demos/qwen38_flash_next",
 )
 # Milestone-0 stub impl for deepseek-ai/DeepSeek-V4.1-Flash. No serving path
 # exists yet: the architecture is DeepseekV41ForCausalLM / model_type
