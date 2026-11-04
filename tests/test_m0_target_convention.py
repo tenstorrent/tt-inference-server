@@ -477,6 +477,56 @@ def test_each_m0_spec_grades_against_exactly_one_tier_at_full_value(weights):
     assert row["perf_targets_map"] == {M0_TIER: 1.0}
 
 
+#: RFP H.3 / B.4: the reference server's thinking configuration for Model A. An
+#: eval run that does not match it is not accepted on the strength of its scores.
+FLASH_NEXT_CHAT_TEMPLATE_KWARGS = {
+    "enable_thinking": True,
+    "preserve_thinking": True,
+    "reasoning_effort": "xhigh",
+}
+
+
+def test_flash_next_serves_the_gpu_reference_parsers_and_thinking():
+    """The Galaxy server must think and call tools as the GPU reference server
+    did: same reasoning / tool-call parsers (the agentic evals need tool_calls),
+    tool choice on, and thinking at the B.4 effort level."""
+    import json
+
+    import yaml
+
+    from workflows.utils import get_repo_root_path
+
+    weights = "Qwen/Qwen3.8-Flash-Next"
+    path = get_repo_root_path() / "workflows" / "model_specs" / "dev" / "llm.yaml"
+    templates = [
+        t
+        for t in yaml.safe_load(path.read_text())["templates"]
+        if t["weights"][0] == weights
+    ]
+
+    def row(device):
+        return next(
+            (t, d)
+            for t in templates
+            for d in t.get("device_model_specs") or []
+            if d["device"] == device
+        )
+
+    gpu_template, _ = row("GPU")
+    galaxy_template, galaxy_row = row("BLACKHOLE_GALAXY")
+    parsers = gpu_template["metadata"][weights]
+    assert galaxy_template["metadata"][weights] == parsers
+
+    args = galaxy_row["vllm_args"]
+    assert args["reasoning_parser"] == parsers["reasoning_parser_name"]
+    assert args["tool_call_parser"] == parsers["tool_call_parser_name"]
+    assert args["enable_auto_tool_choice"] is True
+    assert (
+        json.loads(args["default_chat_template_kwargs"])
+        == FLASH_NEXT_CHAT_TEMPLATE_KWARGS
+    )
+
+
 # --------------------------------------------------------------------------
 # Every consumer of target_checks must resolve the tier, not name it
 # --------------------------------------------------------------------------
