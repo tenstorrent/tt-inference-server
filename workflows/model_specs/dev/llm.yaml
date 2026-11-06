@@ -320,9 +320,10 @@ templates:
       vllm_args:
         # Serving limits of the tt-metal model class as it is today
         # (qwen38_flash_next/tt/qwen38_vllm.py): one request at a time and
-        # MAX_MODEL_LEN 2048; it refuses anything larger at startup. The fields
-        # above keep the Milestone-0 values the graded sweep is authored at.
-        # Once the model class serves 32 users and the 1M context, drop these
+        # MAX_MODEL_LEN 2048, the context validated end to end so far (longer
+        # prefill is not yet). The fields above keep the Milestone-0 values the
+        # graded sweep is authored at. Once the model class serves 32 users and
+        # the 1M context, drop these
         # three, set max_model_len 1048576 (the card's 1000000 rounded up, so the
         # longest graded input is max_context - osl = 1,048,448) and restore the
         # YaRN override, verbatim from the model card and mandatory at 1M:
@@ -330,8 +331,15 @@ templates:
         max_model_len: 2048
         max_num_seqs: 1
         max_num_batched_tokens: 2048
-      # [TBD — Partner] reasoning/tool-call parsers and a metadata block with
-      # reasoning_parser_name / tool_call_parser_name.
+        # The reference server's configuration (RFP H.3, B.4): thinking at
+        # reasoning_effort xhigh, returned in the message's reasoning field
+        # (reasoning_content before vLLM 0.24), and the XML tool calls of the
+        # chat template (<tool_call><function=...>) parsed into tool_calls for
+        # the agentic evals (tests/test_qwen38_flash_next_chat_api.py).
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+        reasoning_parser: qwen3
+        default_chat_template_kwargs: '{"enable_thinking": true, "preserve_thinking": true, "reasoning_effort": "xhigh"}'
   # Milestone-0: FUNCTIONAL, not EXPERIMENTAL. required_target_tiers is EMPTY at
   # EXPERIMENTAL, and evals_enforced reuses the same signal, so an EXPERIMENTAL
   # model can fail every performance target AND every accuracy eval and still be
@@ -344,6 +352,10 @@ templates:
   # server skips the background trace-capture requests, which would be sized by
   # the 1M max_context above and rejected by the 2048-token server.
   has_builtin_warmup: true
+  metadata:
+    Qwen/Qwen3.8-Flash-Next:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
 
 
 # ─────────────────────────────────────────────────────────────────────────────
