@@ -320,17 +320,22 @@ templates:
         # tt-metal's qwen36 model_config).
         l1_small_size: 24576
         # The traced decode (vllm-tt-plugin's default trace_mode "all"): one
-        # trace per QSA width, sized as TRACE_REGION_SIZE in tt-metal
-        # qwen38_flash_next/tt/slot_trace.py. The plugin's 50 MB default is
-        # too small for the 48-layer step.
-        trace_region_size: 536870912  # 512 MB
+        # trace per QSA width, all captured at startup, sized as TRACE_REGION_SIZE
+        # in tt-metal qwen38_flash_next/tt/slot_trace.py: 75-83 MiB each for the 48-layer
+        # step (growing with the width): the served 200K (max_model_len below)
+        # has 8 widths, 655 MiB measured on 2026-11-09.
+        # TODO: size it for 1M (10 widths, ~850 MiB or more) with max_model_len
+        # 1048576.
+        trace_region_size: 734003200  # 700 MB
       vllm_args:
         # The YaRN override, verbatim from the Qwen3.8-Flash-Next model card.
         # Mandatory — see the banner above.
         hf-overrides: '{"text_config": {"rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10], "rope_type": "yarn", "rope_theta": 10000000, "partial_rotary_factor": 0.25, "factor": 4.0, "original_max_position_embeddings": 262144}}}'
-        # 1,048,576 rather than the card's rounded 1000000, so the longest graded
-        # input is exactly max_context - osl = 1,048,448.
-        max_model_len: 1048576
+        # TODO: back to 1048576 (rather than the card's rounded 1000000, so the
+        # longest graded input is exactly max_context - osl = 1,048,448) once the
+        # device 11 hang is fixed and longer contexts are run. Served at 200K
+        # (200 * 1024) until then.
+        max_model_len: 204800
         # One vLLM lane per mesh row (the model declares supports_tt_lane_dp, and
         # qwen38_vllm.py accepts exactly 8 lanes): max_num_seqs defaults to
         # max_concurrency / 8 = 4 per lane, one request per chip.
