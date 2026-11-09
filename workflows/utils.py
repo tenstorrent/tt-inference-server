@@ -424,12 +424,23 @@ def get_default_persistent_volume_root(repo_root: Optional[Path] = None) -> Path
     return Path(root).resolve() / "persistent_volume"
 
 
-def resolve_hf_snapshot_dir(hf_repo: str, hf_home: Path) -> Optional[Path]:
+def resolve_hf_snapshot_dir(
+    hf_repo: str, hf_home: Path, revision: Optional[str] = None
+) -> Optional[Path]:
+    """Snapshot dir of hf_repo in the HF cache at hf_home: the given revision
+    (None if neither cache location has it), else the one refs/main points to,
+    else the most recently modified snapshot."""
     local_repo_name = hf_repo.replace("/", "--")
     possible_snapshot_dirs = [
         hf_home / f"models--{local_repo_name}" / "snapshots",
         hf_home / "hub" / f"models--{local_repo_name}" / "snapshots",
     ]
+
+    if revision:
+        for snapshot_dir in possible_snapshot_dirs:
+            if (snapshot_dir / revision).is_dir():
+                return snapshot_dir / revision
+        return None
 
     valid_snapshot_dir = None
     for snapshot_dir in possible_snapshot_dirs:
@@ -442,13 +453,18 @@ def resolve_hf_snapshot_dir(hf_repo: str, hf_home: Path) -> Optional[Path]:
     if not valid_snapshot_dir:
         return None
 
+    main_ref = valid_snapshot_dir.parent / "refs" / "main"
+    if main_ref.is_file():
+        main_snapshot = valid_snapshot_dir / main_ref.read_text().strip()
+        if main_snapshot.is_dir():
+            return main_snapshot
     snapshots = list(valid_snapshot_dir.glob("*"))
     return max(snapshots, key=lambda p: p.stat().st_mtime)
 
 
-def get_weights_hf_cache_dir(hf_repo: str) -> Path:
+def get_weights_hf_cache_dir(hf_repo: str, revision: Optional[str] = None) -> Path:
     hf_home = get_default_hf_home_path()
-    return resolve_hf_snapshot_dir(hf_repo, hf_home)
+    return resolve_hf_snapshot_dir(hf_repo, hf_home, revision)
 
 
 def is_streaming_enabled_for_whisper(self) -> bool:

@@ -119,7 +119,9 @@ class SetupConfig:
                 self.container_readonly_model_weights_dir / self.model_spec.model_name
             )
             snapshot_dir = resolve_hf_snapshot_dir(
-                self.model_spec.hf_weights_repo, Path(self.host_hf_cache)
+                self.model_spec.hf_weights_repo,
+                Path(self.host_hf_cache),
+                self.model_spec.hf_revision,
             )
             if snapshot_dir:
                 self.update_host_model_weights_snapshot_dir(snapshot_dir)
@@ -571,12 +573,16 @@ class HostSetupManager:
                 "--exclude",
                 "original/**",
             ]
+            if self.model_spec.hf_revision:
+                cmd += ["--revision", self.model_spec.hf_revision]
             logger.info(f"Downloading model to host HF cache: {hf_repo}")
             logger.info(f"Command: {shlex.join(cmd)}")
             result = subprocess.run(cmd)
             assert result.returncode == 0, f"⛔ Error during: {' '.join(cmd)}"
             snapshot_dir = resolve_hf_snapshot_dir(
-                self.model_spec.hf_weights_repo, Path(self.setup_config.host_hf_cache)
+                self.model_spec.hf_weights_repo,
+                Path(self.setup_config.host_hf_cache),
+                self.model_spec.hf_revision,
             )
             self.setup_config.update_host_model_weights_snapshot_dir(snapshot_dir)
             logger.info(
@@ -602,6 +608,8 @@ class HostSetupManager:
             "--exclude",
             "original/**",
         ]
+        if self.model_spec.hf_revision:
+            cmd += ["--revision", self.model_spec.hf_revision]
         logger.info(f"Downloading model to host volume: {hf_repo}")
         logger.info(f"Command: {shlex.join(cmd)}")
         result = subprocess.run(cmd)

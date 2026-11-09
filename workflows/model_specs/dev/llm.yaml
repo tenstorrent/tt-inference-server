@@ -263,9 +263,11 @@ templates:
 # reach. See llm-gauntlet#186 and RFP H.3.
 # ─────────────────────────────────────────────────────────────────────────────
 - weights:
-    # Revision pinned in RFP Appendix A.4:
-    # de4b8e4d43b917e7706784d8bb445c9af86a3540
     - Qwen/Qwen3.8-Flash-Next
+  # Revision pinned in RFP Appendix A.4. The hub's main has moved past it
+  # (chat template and tokenizer_config changes), so the weight download, the
+  # HF-cache snapshot and vLLM's config / tokenizer / chat template use it.
+  hf_revision: de4b8e4d43b917e7706784d8bb445c9af86a3540
   # The tt-metal implementation: models/demos/qwen38_flash_next (qwen4_exp_impl).
   impl: qwen4_exp
   inference_engine: VLLM

@@ -548,7 +548,9 @@ def validate_local_server_paths(args):
         if not host_hf_cache.exists():
             raise ValueError(f"⛔ --host-hf-cache path does not exist: {host_hf_cache}")
         snapshot_dir = resolve_hf_snapshot_dir(
-            args.runtime_model_spec["hf_weights_repo"], host_hf_cache
+            args.runtime_model_spec["hf_weights_repo"],
+            host_hf_cache,
+            args.runtime_model_spec.get("hf_revision"),
         )
         if snapshot_dir is None:
             raise ValueError(

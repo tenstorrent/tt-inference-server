@@ -579,6 +579,10 @@ class ModelSpec:
     hf_weights_repo: Optional[str] = (
         None  # HF repo to download weights from (defaults to hf_model_repo)
     )
+    # HF revision (commit sha) of hf_model_repo / hf_weights_repo; None follows
+    # the repo's main branch. Pins the weight download, the snapshot taken from
+    # an HF cache and vLLM's config / tokenizer / chat template.
+    hf_revision: Optional[str] = None
     param_count: Optional[int] = None
     min_disk_gb: Optional[int] = None
     min_ram_gb: Optional[int] = None
@@ -626,6 +630,11 @@ class ModelSpec:
         default_vllm_args = {
             "model": self.hf_model_repo,
         }
+        if self.hf_revision:
+            # --model is the repo id: without these vLLM reads the config,
+            # tokenizer and chat template of the repo's current main.
+            default_vllm_args["revision"] = self.hf_revision
+            default_vllm_args["tokenizer_revision"] = self.hf_revision
         merged_vllm_args = {
             **default_vllm_args,
             **self.device_model_spec.vllm_args,
@@ -1056,6 +1065,7 @@ class ModelSpecTemplate:
     hf_weights_repo: Optional[str] = (
         None  # HF repo to download weights from (shared across all weights)
     )
+    hf_revision: Optional[str] = None  # see ModelSpec.hf_revision
     has_builtin_warmup: bool = False
     metadata: Dict[str, Dict] = field(default_factory=dict)
 
@@ -1157,6 +1167,7 @@ class ModelSpecTemplate:
                     tt_metal_commit=getattr(self, "tt_metal_commit", None),
                     vllm_commit=getattr(self, "vllm_commit", None),
                     hf_weights_repo=self.hf_weights_repo,
+                    hf_revision=self.hf_revision,
                     # Template fields
                     env_vars=self.env_vars,
                     repacked=self.repacked,

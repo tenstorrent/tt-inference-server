@@ -11,11 +11,13 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
 
 from utils.url_helpers import build_base_url
+from workflows.utils import get_weights_hf_cache_dir
 from workflows.workflow_types import EvalLimitMode, WorkflowVenvType
 from workflows.workflow_venvs import VENV_CONFIGS
 
@@ -171,6 +173,41 @@ def _resolve_eval_samples(task: "EvalTask", runtime_config) -> Optional[str]:
     return json.dumps({task.task_name: list(indices)})
 
 
+_TOKENIZER_FILE_PATTERNS = ["*.json", "*.txt", "*.jinja", "*.model", "*.py"]
+
+
+def _pin_dataset_tokenizer(dataset_kwargs: dict, model_spec, venv_path: Path) -> dict:
+    """Point the dataset loader's `pretrained` tokenizer at the pinned revision.
+
+    Loaders such as longbench2_generate call AutoTokenizer.from_pretrained()
+    on `pretrained` without a revision, so a repo id loads main. When the
+    model spec pins hf_revision and `pretrained` is the model's repo, pass the
+    local snapshot of that revision instead.
+    """
+    revision = getattr(model_spec, "hf_revision", None)
+    repo = model_spec.hf_model_repo
+    if not revision or dataset_kwargs.get("pretrained") != repo:
+        return dataset_kwargs
+    snapshot = get_weights_hf_cache_dir(repo, revision)
+    if snapshot is None or not (snapshot / "tokenizer_config.json").is_file():
+        # Not cached: fetch only the tokenizer files at the pinned revision,
+        # with the eval venv (it has huggingface_hub) and the same HF_HOME.
+        script = (
+            "import sys; from huggingface_hub import snapshot_download; "
+            "print(snapshot_download(sys.argv[1], revision=sys.argv[2], "
+            f"allow_patterns={_TOKENIZER_FILE_PATTERNS!r}))"
+        )
+        out = subprocess.run(
+            [str(venv_path / "bin" / "python"), "-c", script, repo, revision],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        snapshot = Path(out.stdout.strip().splitlines()[-1])
+    logger.info(f"Dataset tokenizer for {repo} pinned to {revision}: {snapshot}")
+    return {**dataset_kwargs, "pretrained": str(snapshot)}
+
+
 def build_eval_command(
     task: "EvalTask",
     model_spec,
@@ -285,6 +322,12 @@ def build_eval_command(
     gen_kwargs_list = [f"{k}={v}" for k, v in effective_gen_kwargs.items()]
     gen_kwargs_str = ",".join(gen_kwargs_list)
 
+    # lm-eval loads the client-side tokenizer from the hub at this revision
+    # (its default is the repo's main).
+    revision_kwarg = (
+        f"revision={model_spec.hf_revision}," if model_spec.hf_revision else ""
+    )
+
     # set output_dir
     # results go to {output_dir_path}/{hf_repo}/results_{timestamp}
     output_dir_path = Path(output_path) / f"eval_{model_spec.model_id}"
@@ -299,6 +342,7 @@ def build_eval_command(
                 f"model_version={model_spec.hf_model_repo},"
                 f"base_url={_base_url},"
                 f"tokenizer_backend={task.tokenizer_backend},"
+                f"{revision_kwarg}"
                 f"{model_kwargs_str}"
             ),
             "--gen_kwargs", gen_kwargs_str,
@@ -332,6 +376,7 @@ def build_eval_command(
                 f"model={model_spec.hf_model_repo},"
                 f"base_url={_base_url},"
                 f"tokenizer_backend={task.tokenizer_backend},"
+                f"{revision_kwarg}"
                 f"{model_kwargs_str}"
             ),
             "--gen_kwargs", gen_kwargs_str,
@@ -375,7 +420,10 @@ def build_eval_command(
     # Add metadata parameter if specified (needed for tasks like RULER)
     if getattr(task, "custom_dataset_kwargs", None):
         cmd.append("--metadata")
-        cmd.append(json.dumps(task.custom_dataset_kwargs))
+        dataset_kwargs = _pin_dataset_tokenizer(
+            task.custom_dataset_kwargs, model_spec, task_venv_config.venv_path
+        )
+        cmd.append(json.dumps(dataset_kwargs))
 
     # Add safety flags for code evaluation tasks
     if task.workflow_venv_type == WorkflowVenvType.EVALS_COMMON:

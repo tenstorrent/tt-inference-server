@@ -315,7 +315,11 @@ def ensure_weights_available(model_spec: dict) -> Path:
     weights_path.mkdir(parents=True, exist_ok=True)
     logger.info(f"Downloading weights from {hf_repo} to {weights_path}")
     try:
-        snapshot_download(repo_id=hf_repo, local_dir=weights_path)
+        snapshot_download(
+            repo_id=hf_repo,
+            local_dir=weights_path,
+            revision=model_spec.get("hf_revision"),
+        )
     except Exception as e:
         if any(weights_path.iterdir()):
             logger.warning(
