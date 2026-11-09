@@ -285,6 +285,12 @@ def build_eval_command(
     gen_kwargs_list = [f"{k}={v}" for k, v in effective_gen_kwargs.items()]
     gen_kwargs_str = ",".join(gen_kwargs_list)
 
+    # lm-eval loads the client-side tokenizer from the hub at this revision
+    # (its default is the repo's main).
+    revision_kwarg = (
+        f"revision={model_spec.hf_revision}," if model_spec.hf_revision else ""
+    )
+
     # set output_dir
     # results go to {output_dir_path}/{hf_repo}/results_{timestamp}
     output_dir_path = Path(output_path) / f"eval_{model_spec.model_id}"
@@ -299,6 +305,7 @@ def build_eval_command(
                 f"model_version={model_spec.hf_model_repo},"
                 f"base_url={_base_url},"
                 f"tokenizer_backend={task.tokenizer_backend},"
+                f"{revision_kwarg}"
                 f"{model_kwargs_str}"
             ),
             "--gen_kwargs", gen_kwargs_str,
@@ -332,6 +339,7 @@ def build_eval_command(
                 f"model={model_spec.hf_model_repo},"
                 f"base_url={_base_url},"
                 f"tokenizer_backend={task.tokenizer_backend},"
+                f"{revision_kwarg}"
                 f"{model_kwargs_str}"
             ),
             "--gen_kwargs", gen_kwargs_str,
