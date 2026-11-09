@@ -317,6 +317,11 @@ templates:
         # The L1_SMALL region the GDN conv1d needs (GDN_CONV1D_L1_SMALL_SIZE in
         # tt-metal's qwen36 model_config).
         l1_small_size: 24576
+        # The traced decode (vllm-tt-plugin's default trace_mode "all"): one
+        # trace per QSA width, sized as TRACE_REGION_SIZE in tt-metal
+        # qwen38_flash_next/tt/slot_trace.py. The plugin's 50 MB default is
+        # too small for the 48-layer step.
+        trace_region_size: 536870912  # 512 MB
       vllm_args:
         # Serving limits of the tt-metal model class as it is today
         # (qwen38_flash_next/tt/qwen38_vllm.py): one request at a time and
