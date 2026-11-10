@@ -309,8 +309,8 @@ templates:
         # Relative to the server's working directory (vllm-tt-metal/src): a
         # --local-server run needs <repo>/tt-metal linked to the tt-metal checkout.
         TT_MESH_GRAPH_DESC_PATH: "../../tt-metal/tt_metal/fabric/mesh_graph_descriptors/single_bh_galaxy_torus_xy_graph_descriptor.textproto"
-        # Required once max_model_len is 1048576 again (it exceeds the checkpoint's
-        # max_position_embeddings of 262144); harmless at the 2048 below.
+        # Required: max_model_len (1048576) exceeds the checkpoint's advertised
+        # max_position_embeddings (262144), so vLLM refuses to start without it.
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
       override_tt_config:
         # The 2D torus fabric of the mesh graph descriptor above: the model's
@@ -320,24 +320,26 @@ templates:
         # tt-metal's qwen36 model_config).
         l1_small_size: 24576
         # The traced decode (vllm-tt-plugin's default trace_mode "all"): one
-        # trace per QSA width, sized as TRACE_REGION_SIZE in tt-metal
-        # qwen38_flash_next/tt/slot_trace.py. The plugin's 50 MB default is
-        # too small for the 48-layer step.
-        trace_region_size: 536870912  # 512 MB
+        # trace per QSA width, all captured at startup, sized as TRACE_REGION_SIZE
+        # in tt-metal qwen38_flash_next/tt/slot_trace.py: 75-83 MiB each for the 48-layer
+        # step (growing with the width): the served 200K (max_model_len below)
+        # has 8 widths, 655 MiB measured on 2026-11-09.
+        # TODO: size it for 1M (10 widths, ~850 MiB or more) with max_model_len
+        # 1048576.
+        trace_region_size: 734003200  # 700 MB
       vllm_args:
-        # Serving limits of the tt-metal model class as it is today
-        # (qwen38_flash_next/tt/qwen38_vllm.py): one request at a time and
-        # MAX_MODEL_LEN 2048, the context validated end to end so far (longer
-        # prefill is not yet). The fields above keep the Milestone-0 values the
-        # graded sweep is authored at. Once the model class serves 32 users and
-        # the 1M context, drop these
-        # three, set max_model_len 1048576 (the card's 1000000 rounded up, so the
-        # longest graded input is max_context - osl = 1,048,448) and restore the
-        # YaRN override, verbatim from the model card and mandatory at 1M:
-        # hf-overrides: '{"text_config": {"rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10], "rope_type": "yarn", "rope_theta": 10000000, "partial_rotary_factor": 0.25, "factor": 4.0, "original_max_position_embeddings": 262144}}}'
-        max_model_len: 2048
-        max_num_seqs: 1
-        max_num_batched_tokens: 2048
+        # The YaRN override, verbatim from the Qwen3.8-Flash-Next model card.
+        # Mandatory — see the banner above.
+        hf-overrides: '{"text_config": {"rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10], "rope_type": "yarn", "rope_theta": 10000000, "partial_rotary_factor": 0.25, "factor": 4.0, "original_max_position_embeddings": 262144}}}'
+        # TODO: back to 1048576 (rather than the card's rounded 1000000, so the
+        # longest graded input is exactly max_context - osl = 1,048,448) once the
+        # device 11 hang is fixed and longer contexts are run. Served at 200K
+        # (200 * 1024) until then.
+        max_model_len: 204800
+        # One vLLM lane per mesh row (the model declares supports_tt_lane_dp, and
+        # qwen38_vllm.py accepts exactly 8 lanes): max_num_seqs defaults to
+        # max_concurrency / 8 = 4 per lane, one request per chip.
+        data_parallel_size: 8
         # The reference server's configuration (RFP H.3, B.4): thinking at
         # reasoning_effort xhigh, returned in the message's reasoning field
         # (reasoning_content before vLLM 0.24), and the XML tool calls of the
