@@ -24,7 +24,8 @@ Wan2.2. See [Tests](#tests) and [Known limitations](#known-limitations).
 | warmup timeout | none (a hung warmup is not killed) | `WARMUP_TIMEOUT_MS` / weights distribution timeout |
 
 Only the number of `DEVICE_IDS` groups decides the mode; there is no variable for it. A
-Python exception in the runner is
+multihost launch has one group (rank 0 serves HTTP), so it also runs in process; that
+combination has not been run on several hosts. A Python exception in the runner is
 caught in both modes and fails only that job. Everything below describes the worker
 process mode unless it says otherwise; the API, statuses, limits, sweeper and output
 directory work the same in both.
@@ -185,39 +186,24 @@ is text-only and ignores `image_prompts` and `references`):
 | `POST /v1/videos/generations/ref2va` | JSON with `references` | `tt-minimax-h3-ref2va*` |
 
 - `image_prompts`: `[{"image": "<base64>", "frame_pos": 0}, ...]`, 1 to 81 entries,
-  `frame_pos` in [-1, 81), each frame once. Required on `/i2v`. MiniMax-H3 FL2VA takes at
-  most two, with `frame_pos` 0 and -1.
-- `references`: `{"images": [{"b64": ...}], "videos": [...], "audios": [...]}` for
-  Ref2VA: at most 9 images, 3 videos, 3 audios and 12 in total, audio never alone; every
-  video and audio clip 2 to 15 s and at most 15 s together per kind (`ffprobe` reads the
-  length).
-- The deployment (`MODEL_RUNNER`) decides which routes it serves; the others answer `422`
-  with Python's message (for example `/generations` on `tt-wan2.2-i2v`: "This
-  deployment requires image conditioning. Use POST /generations/i2v ...").
-- Checked at submit, so a bad asset or a request the model cannot serve is a 4xx and not
-  a failed job: every image is read
-  from its header (`422` "is not a decodable image"), MiniMax-H3 keyframe sides must be
-  256 to 5760 pixels, one asset over its base64 cap is `422`, all inline media over
-  64,000,000 characters is `413`, the upload route answers `415` for a file that is not
-  PNG, JPEG or WebP and `413` over 30,000,000 bytes.
-- Media is sent as base64 or as a URL (`image_prompts[].image` starting with `http(s)://`,
-  `references.*[].url`). A URL is fetched by the server before the job is queued and
-  replaced by its base64, so the model sees what an inline request carries. It follows
-  the Python server's rules (`utils/media_downloader.py`, allowed-domains mode); see
-  [Media URLs](#media-urls) below. With no allowed domains every URL is refused with `400`.
-- The job record (`GET`) says nothing about the media: `request_parameters` has no
-  `image_prompts` and no `references` (no images, no `frame_pos`, no counts). The Python
-  server stores and echoes the whole request on every poll, media included. Jobs are kept
-  in memory here (up to `MAX_JOBS`, each with up to 64,000,000 characters of media), so
-  the media is not kept. The media itself goes to the model as before.
-- On a MiniMax-H3 deployment the request is admitted at submit against the model's served
-  envelope, as Python's `admit_request` does, with its messages: `aspect_ratio` (21:9, 16:9,
-  4:3, 1:1, 3:4, 9:16), `duration` (a whole number of seconds from 4 to 15), an explicit
-  `height` and `width` (both or neither, multiples of 32, at most 768 x 1344 pixels, between
-  1:4 and 4:1), keyframes and reference images and videos between 1:4 and 4:1, a reference
-  video with a frame rate, a reference audio with a mono or stereo stream. A request outside
-  it is a `422` now and not a failed job later. The rules are in
-  `include/domain/video/h3_admission.hpp`, which the model (`models_minimax.cpp`) uses too.
+  `frame_pos` in [-1, 81), each frame once. Required by the I2V models.
+- `references`: `{"images": [{"b64": ...}], "videos": [...], "audios": [...]}`. Parsed
+  and checked, but no model served here uses them yet (Ref2VA).
+- Media must be inline base64; `url` sources are refused (the Python server downloads
+  them). The job record (`GET`) shows only `frame_pos` and the reference counts, not
+  the base64.
+
+Model-specific limits are checked by the runner; a request it refuses fails as a job
+with the runner's message.
+
+To add a model: write a `DiTModel` subclass (or a subclass of `WanModel`) in
+`src/runtime/dit/`: pass a `ModelSpec` (mesh per `DEVICE`, checkpoint, defaults), and
+implement `adapterName()`, `adapterOptions()` and `buildCall()`; override
+`deviceParams()` or `validate()` where the model differs. Add one row to
+`src/runtime/dit/dit_registry.cpp` and, in `python/cpp_dit_adapters/`, an adapter
+registered with `@register("<name>")` that builds the pipeline and calls it. Mesh
+selection, warmup, export and the multihost lockstep come from the shared code.
+Tests: `build/dit_runner_test` (C++) and `tests/video/python` (adapters).
 
 ## Trying it with curl
 
@@ -550,39 +536,23 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
   folder is enough, no restart. A disk that fills up in the middle of a generation can
   still fail that one job.
 - Orphan `/tmp/tt-video-ipc-<pid>` folders of killed servers are not removed.
-- A stuck-job sweep against a real device hang, a full disk, and several workers are
-  not tested on a device.
+- A stuck-job sweep against a real device hang, a full disk, several workers and
+  multihost launches are not tested on a device.
 - On a T3K, Wan2.2 (T2V and I2V) runs untraced by default: with tracing the output
-  is noise. Every other model and device keeps the Python server's default
-  (traced); `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
-- `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server. The
-  other models are covered by device-free tests of their pipeline arguments (C++) and
-  adapters (fake pipelines); their weights are not on the test machine.
-- **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
-  out-of-memory error** (the Python server fails the same way):
-  `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
-  buffers do not fit; unset keeps the pipeline default, which is for Blackhole
-  galaxies) and `I2V_ENCODE_FRAMES=5` (the pipeline's own variable: the VAE encoder
-  of a (2, 4) mesh runs out of DRAM when it encodes all 81 frames, so only the frames
-  up to the last conditioned one, at least 5, are encoded). A keyframe at a late
-  `frame_pos` makes the encoder cover that many frames: on a T3K a second image works up
-  to `frame_pos` 44 (45 frames encoded) and fails from 45 on, including -1, with the
-  same out-of-memory error (measured: 4 to 44 pass, 48 and 64 fail). The first request
-  with a new frame count is about 25 s slower, while the encoder compiles its programs.
-- MiniMax-H3 (`tt-minimax-h3-*`) is a galaxy model: on a T3K this server refuses it at
-  start with `DEVICE='t3k' is not supported ...; expected one of: galaxy, galaxy_quad`
-  and exits with code 1. Its submit checks (FL2VA, Ref2VA) are tested against the mock
-  runner and compared with the Python server's checks.
-- The clips of a Ref2VA request are probed with `ffprobe` (about 40 ms each) on a pool of
-  four helper threads, not on the HTTP thread.
-- Media URLs work only for the hosts in `MEDIA_URL_ALLOWED_DOMAINS` (see [Media URLs](#media-urls)); images and references are otherwise sent as
-  base64.
+  is noise. Other devices keep the Python server's default (traced);
+  `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
+- Only `tt-wan2.2` (text-to-video) has run on a device through this server;
+  `tt-wan2.2-i2v` is covered by device-free tests of its pipeline arguments (C++)
+  and adapter (a fake pipeline). The multihost lockstep is tested with a fake
+  transport, not on several hosts.
+- No `/v1/videos/generations/i2v/upload` (multipart) and no media URL download: images
+  and references are sent as base64 in the JSON body.
 
 ## Tests
 
 | What | Where |
 |---|---|
-| C++ runner layer without a device (every model's mesh, device parameters, validation and pipeline call, mp4 export with and without sound) | `tests/unit/dit/dit_runner_test.cpp`, run `build/dit_runner_test` |
+| C++ runner layer without a device (every model's mesh, device parameters, validation and pipeline call, mp4 export with and without sound, multihost lockstep) | `tests/unit/dit/dit_runner_test.cpp`, run `build/dit_runner_test` |
 | Python adapters without a device (fake `tt_dit` pipelines; the mesh and runner tables against the Python server) | `tests/video/python/test_cpp_dit_adapters.py`, run with `python -m pytest tests/video/python` |
 | Unit tests (job store, request validation, Range, faststart, UUID) | `tests/unit/api/video_generate_request_test.cpp`, `tests/unit/api/video_job_store_test.cpp`, run with `ctest` |
 | Contract and server tests on the mock runner | [tests/video/mock/README.md](../tests/video/mock/README.md) |
