@@ -1256,7 +1256,6 @@ add_executable(dit_runner_test
     src/runtime/dit/models_minimax.cpp
     src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
-    src/runtime/dit/dit_multihost.cpp
     src/utils/logger.cpp)
 target_link_libraries(dit_runner_test PRIVATE
     spdlog::spdlog
@@ -1412,7 +1411,6 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
-    src/runtime/runners/video_multihost.cpp
     src/runtime/runners/video_python_env.cpp
     src/runtime/dit/dit_types.cpp
     src/runtime/dit/device_params.cpp
@@ -1423,7 +1421,6 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/runtime/dit/models_minimax.cpp
     src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
-    src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
     src/services/tts_request_preprocessor.cpp
@@ -1570,7 +1567,6 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
-    src/runtime/runners/video_multihost.cpp
     src/runtime/runners/video_python_env.cpp
     src/runtime/dit/dit_types.cpp
     src/runtime/dit/device_params.cpp
@@ -1581,7 +1577,6 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/dit/models_minimax.cpp
     src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
-    src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
     src/services/tts_request_preprocessor.cpp
@@ -2115,7 +2110,6 @@ set(SOURCES
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
-    src/runtime/runners/video_multihost.cpp
     src/runtime/runners/video_python_env.cpp
     src/runtime/dit/dit_types.cpp
     src/runtime/dit/device_params.cpp
@@ -2126,7 +2120,6 @@ set(SOURCES
     src/runtime/dit/models_minimax.cpp
     src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
-    src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
     src/services/tts_request_preprocessor.cpp

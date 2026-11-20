@@ -80,7 +80,7 @@ What is C++ and what is Python:
 
 | | |
 |---|---|
-| C++ (`src/runtime/dit/`) | the model classes (`DiTModel` and one subclass per family: `WanModel`, `MiniMaxModel`, ...), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound), the multihost lockstep and follower |
+| C++ (`src/runtime/dit/`) | the model classes (`DiTModel` and one subclass per family: `WanModel`, `MiniMaxModel`, ...), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
 | Python (`python/cpp_dit_adapters/`) | per model family a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
 The pipelines themselves (`WanPipeline`, `MochiPipeline`, `MiniMaxH3Pipeline`, ...) exist
@@ -123,7 +123,7 @@ implement `adapterName()`, `adapterOptions()` and `buildCall()`; override
 `deviceParams()` or `validate()` where the model differs. Add one row to
 `src/runtime/dit/dit_registry.cpp` and, in `python/cpp_dit_adapters/`, an adapter
 registered with `@register("<name>")` that builds the pipeline and calls it. Mesh
-selection, warmup, export and the multihost lockstep come from the shared code.
+selection, warmup and export come from the shared code.
 Tests: `build/dit_runner_test` (C++) and `tests/video/python` (adapters).
 
 ## Trying it with curl
@@ -359,7 +359,7 @@ Errors have the FastAPI-style `detail` and an OpenAI-style `error` object:
 | `JOB_RETENTION_SECONDS` | 86400 | How long a finished job (and its mp4) is kept |
 | `JOB_CLEANUP_INTERVAL_SECONDS` | 300 | Cleanup pass interval; `<= 0` disables the thread |
 | `JOB_MAX_STUCK_TIME_SECONDS` | 10800 | A running job with no progress for this long becomes `failed` (`stale_job`); `<= 0` disables |
-| `TT_VIDEO_WORKER_MAX_RESTARTS` | 3 | Automatic worker restarts per hour (`0` disables; never for multihost) |
+| `TT_VIDEO_WORKER_MAX_RESTARTS` | 3 | Automatic worker restarts per hour (`0` disables) |
 | `TT_VIDEO_OUTPUT_DIR` | `<binary dir>/../videos` | Where mp4 files are written |
 | `TT_VIDEO_PURGE_ON_START` | on | `0` keeps existing `*.mp4` files at start (see below) |
 | `SERVED_MODEL_NAME` | `MODEL_WEIGHTS_PATH`, else the runner name (e.g. `tt-wan2.2`) | Value of `model` in the job |
@@ -433,15 +433,14 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
   folder is enough, no restart. A disk that fills up in the middle of a generation can
   still fail that one job.
 - Orphan `/tmp/tt-video-ipc-<pid>` folders of killed servers are not removed.
-- A stuck-job sweep against a real device hang, a full disk, several workers and
-  multihost launches are not tested on a device.
+- A stuck-job sweep against a real device hang, a full disk, and several workers are
+  not tested on a device.
 - On a T3K, Wan2.2 (T2V and I2V) runs untraced by default: with tracing the output
   is noise. Every other model and device keeps the Python server's default
   (traced); `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - Only `tt-wan2.2` has run on a device through this server. The other models are
   covered by device-free tests of their pipeline arguments (C++) and adapters (fake
-  pipelines); their weights are not on the test machine. The multihost lockstep is
-  tested with a fake transport, not on several hosts.
+  pipelines); their weights are not on the test machine.
 - No `/v1/videos/generations/i2v/upload` (multipart) and no media URL download: images
   and references are sent as base64 in the JSON body.
 
@@ -449,7 +448,7 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
 
 | What | Where |
 |---|---|
-| C++ runner layer without a device (every model's mesh, device parameters, validation and pipeline call, mp4 export with and without sound, multihost lockstep) | `tests/unit/dit/dit_runner_test.cpp`, run `build/dit_runner_test` |
+| C++ runner layer without a device (every model's mesh, device parameters, validation and pipeline call, mp4 export with and without sound) | `tests/unit/dit/dit_runner_test.cpp`, run `build/dit_runner_test` |
 | Python adapters without a device (fake `tt_dit` pipelines; the mesh and runner tables against the Python server) | `tests/video/python/test_cpp_dit_adapters.py`, run with `python -m pytest tests/video/python` |
 | Unit tests (job store, request validation, Range, faststart, UUID) | `tests/unit/api/video_generate_request_test.cpp`, `tests/unit/api/video_job_store_test.cpp`, run with `ctest` |
 | Contract and server tests on the mock runner | [tests/video/mock/README.md](../tests/video/mock/README.md) |
