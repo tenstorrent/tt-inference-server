@@ -133,28 +133,36 @@ The image models of the same file (`tt-sd3.5`, `tt-flux.1-dev`, `tt-flux.1-schne
 `tt-qwen-image-2512`) are in the registry too (they return PNG bytes), but the video
 service refuses them at warmup; the C++ image service does not use them yet.
 
-Request fields beyond the text-to-video ones, on the same `POST /v1/videos/generations`:
+Image-to-video and Ref2VA have their own routes, as in the Python server (`POST /v1/videos/generations`
+is text-only and ignores `image_prompts` and `references`):
+
+| Route | Body | Served by |
+|---|---|---|
+| `POST /v1/videos/generations/i2v` | JSON with `image_prompts` | `tt-wan2.2-i2v*`, `tt-minimax-h3-fl2va*`; also accepted on a T2V runner, which ignores the image |
+| `POST /v1/videos/generations/i2v/upload` | multipart: `prompt`, `image` (PNG, JPEG or WebP, at most 30,000,000 bytes), `frame_pos` (0), `num_inference_steps` (12; not for MiniMax-H3), `seed`, `negative_prompt` | the same |
+| `POST /v1/videos/generations/ref2va` | JSON with `references` | `tt-minimax-h3-ref2va*` |
 
 - `image_prompts`: `[{"image": "<base64>", "frame_pos": 0}, ...]`, 1 to 81 entries,
-  `frame_pos` in [-1, 81), each frame once. Required by the I2V models.
+  `frame_pos` in [-1, 81), each frame once. Required on `/i2v`. MiniMax-H3 FL2VA takes at
+  most two, with `frame_pos` 0 and -1.
 - `references`: `{"images": [{"b64": ...}], "videos": [...], "audios": [...]}` for
-  Ref2VA.
-- Media must be inline base64; `url` sources are refused (the Python server downloads
-  them). The job record (`GET`) shows only `frame_pos` and the reference counts, not
-  the base64.
-
-Model-specific limits (step counts of distilled models, LTX's served shape,
-MiniMax-H3 keyframe positions, ...) are checked by the runner; a request it refuses
-fails as a job with the runner's message.
-
-To add a model: write a `DiTModel` subclass (or a subclass of its family's base class)
-in `src/runtime/dit/`: pass a `ModelSpec` (mesh per `DEVICE`, checkpoint, defaults), and
-implement `adapterName()`, `adapterOptions()` and `buildCall()`; override
-`deviceParams()` or `validate()` where the model differs. Add one row to
-`src/runtime/dit/dit_registry.cpp` and, in `python/cpp_dit_adapters/`, an adapter
-registered with `@register("<name>")` that builds the pipeline and calls it. Mesh
-selection, warmup and export come from the shared code.
-Tests: `build/dit_runner_test` (C++) and `tests/video/python` (adapters).
+  Ref2VA: at most 9 images, 3 videos, 3 audios and 12 in total, audio never alone; every
+  video and audio clip 2 to 15 s and at most 15 s together per kind (`ffprobe` reads the
+  length).
+- The deployment (`MODEL_RUNNER`) decides which routes it serves; the others answer `422`
+  with Python's message (for example `/generations` on `tt-wan2.2-i2v`: "This
+  deployment requires image conditioning. Use POST /generations/i2v ...").
+- Checked at submit, so a bad asset is a 4xx and not a failed job: every image is read
+  from its header (`422` "is not a decodable image"), MiniMax-H3 keyframe sides must be
+  256 to 5760 pixels, one asset over its base64 cap is `422`, all inline media over
+  64,000,000 characters is `413`, the upload route answers `415` for a file that is not
+  PNG, JPEG or WebP and `413` over 30,000,000 bytes.
+- Media must be inline base64. A media URL (`image_prompts[].image` starting with
+  `http(s)://`, `references.*[].url`) is refused with `400`, which is what the Python server
+  does until its operator allows URL downloads; this server has no downloader yet.
+- The job record (`GET`) shows only `frame_pos` and the reference counts, not the base64.
+- Not ported: MiniMax-H3's `admit_request` envelope (the served canvases and aspect ratios);
+  the runner still refuses what the model cannot serve.
 
 ## Trying it with curl
 
@@ -495,8 +503,8 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
 - Only `tt-wan2.2` has run on a device through this server. The other models are
   covered by device-free tests of their pipeline arguments (C++) and adapters (fake
   pipelines); their weights are not on the test machine.
-- No `/v1/videos/generations/i2v/upload` (multipart) and no media URL download: images
-  and references are sent as base64 in the JSON body.
+- No media URL download (a URL is refused with `400`) and no MiniMax-H3 admission envelope;
+  images and references are sent as base64.
 
 ## Tests
 
