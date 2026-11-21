@@ -7,10 +7,14 @@
 #include <json/json.h>
 
 #include <stdexcept>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include "domain/video/ordered_json.hpp"
+#include "domain/video/video_deployment.hpp"
 #include "domain/video/video_job.hpp"
+#include "domain/video/video_media.hpp"
 #include "domain/video/video_mode.hpp"
 #include "domain/video/video_response.hpp"
 
@@ -327,4 +331,307 @@ TEST(VideoGenerateRequestParseTest, ReferencesTakeBase64Only) {
   Json::Value none = promptJson();
   none["references"] = Json::objectValue;
   expectReject(none, "references must contain at least one item");
+}
+
+// ---- image-to-video and Ref2VA: routes, media rules ---------------------------
+
+namespace media_test {
+
+using namespace tt::domain::video;
+
+std::string toBase64(const std::vector<uint8_t>& bytes) {
+  static const char* alphabet =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  for (size_t i = 0; i < bytes.size(); i += 3) {
+    const uint32_t chunk = (uint32_t(bytes[i]) << 16) |
+                           (i + 1 < bytes.size() ? uint32_t(bytes[i + 1]) << 8 : 0) |
+                           (i + 2 < bytes.size() ? uint32_t(bytes[i + 2]) : 0);
+    out += alphabet[(chunk >> 18) & 63];
+    out += alphabet[(chunk >> 12) & 63];
+    out += i + 1 < bytes.size() ? alphabet[(chunk >> 6) & 63] : '=';
+    out += i + 2 < bytes.size() ? alphabet[chunk & 63] : '=';
+  }
+  return out;
+}
+
+/** The first bytes of a PNG: signature and IHDR with the given size. */
+std::vector<uint8_t> pngHeader(uint32_t width, uint32_t height) {
+  std::vector<uint8_t> b = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                            0,    0,   0,   13,  'I',  'H',  'D',  'R'};
+  for (uint32_t v : {width, height}) {
+    b.push_back(uint8_t(v >> 24));
+    b.push_back(uint8_t(v >> 16));
+    b.push_back(uint8_t(v >> 8));
+    b.push_back(uint8_t(v));
+  }
+  b.insert(b.end(), {8, 2, 0, 0, 0});
+  return b;
+}
+
+Json::Value requestWithPrompts(const std::vector<std::pair<std::string, int>>& list) {
+  Json::Value json;
+  json["prompt"] = "a stream";
+  for (const auto& [image, framePos] : list) {
+    Json::Value entry;
+    entry["image"] = image;
+    entry["frame_pos"] = framePos;
+    json["image_prompts"].append(entry);
+  }
+  return json;
+}
+
+int statusOf(const VideoGenerateRequest& request, VideoDeployment d,
+             std::string* message = nullptr) {
+  try {
+    checkRequestMedia(request, d);
+  } catch (const MediaRequestError& e) {
+    if (message != nullptr) *message = e.what();
+    return e.status();
+  }
+  return 0;
+}
+
+}  // namespace media_test
+
+TEST(VideoDeploymentTest, RunnerNamesAreClassifiedLikePython) {
+  using namespace tt::domain::video;
+  EXPECT_EQ(classifyVideoRunner("tt-wan2.2"), VideoDeployment::Text);
+  EXPECT_EQ(classifyVideoRunner(""), VideoDeployment::Text);
+  EXPECT_EQ(classifyVideoRunner("tt-wan2.2-i2v"), VideoDeployment::ImageOnly);
+  EXPECT_EQ(classifyVideoRunner("TT-WAN2.2-I2V-LIGHTNING"), VideoDeployment::ImageOnly);
+  EXPECT_EQ(classifyVideoRunner("tt-wan2.2-t2v-prodia"), VideoDeployment::Text);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fl2va"), VideoDeployment::Fl2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-ref2va-lightx2v"), VideoDeployment::Ref2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fasth3"), VideoDeployment::H3Text);
+}
+
+TEST(VideoDeploymentTest, RoutesAreRefusedWherePythonRefusesThem) {
+  using namespace tt::domain::video;
+  // text-only route
+  EXPECT_FALSE(routeRefusal(VideoRoute::Text, VideoDeployment::Text));
+  EXPECT_FALSE(routeRefusal(VideoRoute::Text, VideoDeployment::Fl2va));
+  EXPECT_TRUE(routeRefusal(VideoRoute::Text, VideoDeployment::ImageOnly));
+  EXPECT_TRUE(routeRefusal(VideoRoute::Text, VideoDeployment::Ref2va));
+  // i2v route: allowed on Wan (also the T2V runner, which ignores the image)
+  EXPECT_FALSE(routeRefusal(VideoRoute::I2V, VideoDeployment::Text));
+  EXPECT_FALSE(routeRefusal(VideoRoute::I2V, VideoDeployment::ImageOnly));
+  EXPECT_FALSE(routeRefusal(VideoRoute::I2V, VideoDeployment::Fl2va));
+  EXPECT_TRUE(routeRefusal(VideoRoute::I2V, VideoDeployment::Ref2va));
+  EXPECT_TRUE(routeRefusal(VideoRoute::I2V, VideoDeployment::H3Text));
+  // ref2va route: only on a Ref2VA deployment
+  EXPECT_FALSE(routeRefusal(VideoRoute::Ref2va, VideoDeployment::Ref2va));
+  EXPECT_TRUE(routeRefusal(VideoRoute::Ref2va, VideoDeployment::Text));
+  EXPECT_TRUE(routeRefusal(VideoRoute::Ref2va, VideoDeployment::ImageOnly));
+  EXPECT_NE(routeRefusal(VideoRoute::Text, VideoDeployment::ImageOnly)->find("/generations/i2v"),
+            std::string::npos);
+}
+
+TEST(VideoMediaTest, Base64DecodeAcceptsLineBreaksAndRejectsGarbage) {
+  using namespace tt::domain::video;
+  const auto ok = base64Decode("aGVs\nbG8=");
+  ASSERT_TRUE(ok.has_value());
+  EXPECT_EQ(std::string(ok->begin(), ok->end()), "hello");
+  EXPECT_FALSE(base64Decode("").has_value());
+  EXPECT_FALSE(base64Decode("aGVs*G8=").has_value());
+  EXPECT_FALSE(base64Decode("aGVsbG8").has_value());     // length not a multiple of 4
+  EXPECT_FALSE(base64Decode("aGVs=bG8").has_value());    // data after padding
+}
+
+TEST(VideoMediaTest, ImageSizeIsReadFromThePngJpegWebpHeaders) {
+  using namespace tt::domain::video;
+  auto png = imageSize(media_test::pngHeader(832, 480));
+  ASSERT_TRUE(png.has_value());
+  EXPECT_EQ(*png, std::make_pair(832, 480));
+
+  // SOI, an APP0 segment, then SOF0 with height 6 and width 10
+  std::vector<uint8_t> jpeg = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46,
+                               0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x06, 0x00,
+                               0x0A, 0x03, 0x01, 0x22, 0x00};
+  auto j = imageSize(jpeg);
+  ASSERT_TRUE(j.has_value());
+  EXPECT_EQ(*j, std::make_pair(10, 6));
+
+  // A real lossy WebP of 12x8 (VP8 chunk) written by PIL.
+  const auto webp = base64Decode(
+      "UklGRjoAAABXRUJQVlA4IC4AAACwAQCdASoMAAgAAUAmJaACdLoABDAAAP7x3I/4DdfFtMv/"
+      "vYL/3YL/3YL/WwAA");
+  ASSERT_TRUE(webp.has_value());
+  auto w = imageSize(*webp);
+  ASSERT_TRUE(w.has_value());
+  EXPECT_EQ(*w, std::make_pair(12, 8));
+
+  // VP8X (extended) header: canvas size minus one in 24 bits
+  std::vector<uint8_t> vp8x = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P',
+                               'V', 'P', '8', 'X', 10, 0, 0, 0, 0, 0, 0, 0,
+                               0x1F, 0x03, 0x00, 0xDF, 0x01, 0x00};
+  auto x = imageSize(vp8x);
+  ASSERT_TRUE(x.has_value());
+  EXPECT_EQ(*x, std::make_pair(800, 480));
+
+  EXPECT_FALSE(imageSize({}).has_value());
+  EXPECT_FALSE(imageSize({'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e'}).has_value());
+}
+
+TEST(VideoMediaTest, ReferenceCountsFollowTheH3Limits) {
+  using namespace tt::domain::video;
+  EXPECT_NO_THROW(checkReferenceCounts(9, 3, 0));  // 12 in total
+  EXPECT_NO_THROW(checkReferenceCounts(1, 0, 3));
+  auto message = [](size_t i, size_t v, size_t a) {
+    try {
+      checkReferenceCounts(i, v, a);
+    } catch (const std::invalid_argument& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  EXPECT_NE(message(0, 0, 0).find("at least one reference"), std::string::npos);
+  EXPECT_EQ(message(10, 0, 0), "H3 accepts at most 9 image references, got 10");
+  EXPECT_EQ(message(1, 4, 0), "H3 accepts at most 3 video references, got 4");
+  EXPECT_EQ(message(1, 0, 4), "H3 accepts at most 3 audio references, got 4");
+  EXPECT_EQ(message(9, 3, 1), "H3 accepts at most 12 references in total, got 13");
+  EXPECT_NE(message(0, 0, 2).find("paired with at least one image or video"),
+            std::string::npos);
+}
+
+TEST(VideoMediaTest, ReferenceClipsMustBeTwoToFifteenSecondsAndFifteenCombined) {
+  using namespace tt::domain::video;
+  EXPECT_NO_THROW(checkReferenceClipDurations({2.0, 13.0}, {15.0}));
+  EXPECT_THROW(checkReferenceClipDurations({1.9}, {}), std::invalid_argument);
+  EXPECT_THROW(checkReferenceClipDurations({}, {15.5}), std::invalid_argument);
+  // each clip is fine, together they are 16 s
+  EXPECT_THROW(checkReferenceClipDurations({8.0, 8.0}, {}), std::invalid_argument);
+  try {
+    checkReferenceClipDurations({8.0, 8.0}, {});
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("combined videos duration"), std::string::npos);
+  }
+}
+
+TEST(VideoMediaTest, ClipProbeReadsDurationSizeFpsAndChannels) {
+  using namespace tt::domain::video;
+  Json::Value root;
+  std::istringstream in(R"({"streams":[{"codec_type":"video","width":640,"height":360,
+      "avg_frame_rate":"30000/1001"},{"codec_type":"audio","channels":2}],
+      "format":{"duration":"4.250000"}})");
+  Json::CharReaderBuilder builder;
+  std::string errors;
+  ASSERT_TRUE(Json::parseFromStream(builder, in, &root, &errors));
+  const ClipProbe probe = clipProbeFromJson(root);
+  EXPECT_DOUBLE_EQ(probe.durationSeconds, 4.25);
+  ASSERT_TRUE(probe.size.has_value());
+  EXPECT_EQ(*probe.size, std::make_pair(640, 360));
+  ASSERT_TRUE(probe.fps.has_value());
+  EXPECT_NEAR(*probe.fps, 29.97, 0.01);
+  EXPECT_EQ(probe.audioChannels, 2);
+
+  Json::Value noDuration;
+  noDuration["format"]["format_name"] = "x";
+  EXPECT_THROW(clipProbeFromJson(noDuration), std::invalid_argument);
+}
+
+TEST(VideoMediaTest, ImagePromptsAreCheckedAtSubmit) {
+  using namespace tt::domain::video;
+  using media_test::statusOf;
+  const std::string good = media_test::toBase64(media_test::pngHeader(64, 64));
+  const std::string tiny = media_test::toBase64(media_test::pngHeader(100, 100));
+  const std::string huge = media_test::toBase64(media_test::pngHeader(6000, 300));
+
+  auto parse = [](const Json::Value& json) {
+    return VideoGenerateRequest::fromJson(json, 1);
+  };
+  // Wan: any decodable image is accepted, whatever its size
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{good, 0}, {tiny, 80}})),
+                     VideoDeployment::ImageOnly),
+            0);
+  // not an image: 422 and the field named
+  std::string message;
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{"bm90IGFuIGltYWdl", 0}})),
+                     VideoDeployment::ImageOnly, &message),
+            422);
+  EXPECT_NE(message.find("image_prompts[0] is not a decodable image"), std::string::npos);
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{"!!!", 0}})),
+                     VideoDeployment::ImageOnly),
+            422);
+  // MiniMax-H3: the keyframe sides must be 256..5760
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{tiny, 0}})),
+                     VideoDeployment::Fl2va, &message),
+            422);
+  EXPECT_NE(message.find("each side must be from 256 to 5760"), std::string::npos);
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{huge, 0}})),
+                     VideoDeployment::Fl2va),
+            422);
+  const std::string ok = media_test::toBase64(media_test::pngHeader(1280, 720));
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{ok, 0}, {ok, -1}})),
+                     VideoDeployment::Fl2va),
+            0);
+  // FL2VA: two keyframes at the most, frame_pos 0 or -1
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{ok, 0}, {ok, -1}, {ok, 5}})),
+                     VideoDeployment::Fl2va, &message),
+            422);
+  EXPECT_NE(message.find("at most two image_prompts"), std::string::npos);
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{ok, 7}})),
+                     VideoDeployment::Fl2va, &message),
+            422);
+  EXPECT_NE(message.find("must be 0 (first) or -1 (last)"), std::string::npos);
+}
+
+TEST(VideoMediaTest, InlineMediaOverTheCapIs413AndOneImageOverItsCapIs422) {
+  using namespace tt::domain::video;
+  using media_test::statusOf;
+  // Over the per-image cap (40,000,000 base64 chars): 422, named
+  Json::Value one = media_test::requestWithPrompts({{std::string(kMaxBase64ImageLen + 4, 'A'), 0}});
+  std::string message;
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(one, 1), VideoDeployment::ImageOnly,
+                     &message),
+            422);
+  EXPECT_NE(message.find("exceeds the 40000000-char cap"), std::string::npos);
+  // Two images that each fit but together pass 64,000,000 chars: 413
+  const std::string big(kMaxBase64ImageLen - 8, 'A');
+  Json::Value two = media_test::requestWithPrompts({{big, 0}, {big, 1}});
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(two, 1), VideoDeployment::ImageOnly,
+                     &message),
+            413);
+  EXPECT_NE(message.find("Inline media totals"), std::string::npos);
+}
+
+TEST(VideoMediaTest, ReferencesAreCountedAndProbedAtSubmit) {
+  using namespace tt::domain::video;
+  using media_test::statusOf;
+  const std::string png = media_test::toBase64(media_test::pngHeader(64, 64));
+  Json::Value json;
+  json["prompt"] = "a stream";
+  json["references"]["images"].append(Json::Value(Json::objectValue));
+  json["references"]["images"][0]["b64"] = png;
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(json, 1), VideoDeployment::Ref2va), 0);
+
+  // audio alone: 422 (nothing to condition the picture on)
+  Json::Value audio;
+  audio["prompt"] = "a stream";
+  audio["references"]["audios"].append(Json::Value(Json::objectValue));
+  audio["references"]["audios"][0]["b64"] = "aGVsbG8=";
+  std::string message;
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(audio, 1), VideoDeployment::Ref2va, &message), 422);
+  EXPECT_NE(message.find("paired with at least one image or video"), std::string::npos);
+
+  // a video that is not a container: ffprobe cannot read it, 422 and named
+  Json::Value video = json;
+  video["references"]["videos"].append(Json::Value(Json::objectValue));
+  video["references"]["videos"][0]["b64"] = "aGVsbG8gd29ybGQ=";
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(video, 1), VideoDeployment::Ref2va, &message), 422);
+  EXPECT_NE(message.find("references.videos[0] could not be read"), std::string::npos);
+
+  // ten images: over the limit of nine
+  Json::Value many = json;
+  for (int i = 0; i < 9; ++i) many["references"]["images"].append(many["references"]["images"][0]);
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(many, 1), VideoDeployment::Ref2va, &message), 422);
+  EXPECT_NE(message.find("at most 9 image references"), std::string::npos);
+}
+
+TEST(VideoMediaTest, MediaUrlsAreRecognised) {
+  using namespace tt::domain::video;
+  EXPECT_TRUE(isMediaUrl("https://bucket.s3.amazonaws.com/a.png?X-Amz-Signature=1"));
+  EXPECT_TRUE(isMediaUrl("HTTP://example.com/a.png"));
+  EXPECT_FALSE(isMediaUrl("iVBORw0KGgo="));
+  EXPECT_FALSE(isMediaUrl("ftp://example.com/a.png"));
 }
