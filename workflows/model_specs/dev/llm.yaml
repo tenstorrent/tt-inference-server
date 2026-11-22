@@ -312,6 +312,9 @@ templates:
         # Required: max_model_len (1048576) exceeds the checkpoint's advertised
         # max_position_embeddings (262144), so vLLM refuses to start without it.
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+        # The trace region the model expects; it must equal trace_region_size
+        # below, or the model refuses to start (check_trace_region).
+        QWEN38_TRACE_REGION_SIZE: 943718400
       override_tt_config:
         # The 2D torus fabric of the mesh graph descriptor above: the model's
         # collectives run on the (8, 4) torus (vllm-tt-plugin maps this name).
@@ -324,18 +327,16 @@ templates:
         # in tt-metal qwen38_flash_next/tt/slot_trace.py: 75-83 MiB each for the 48-layer
         # step (growing with the width): the served 200K (max_model_len below)
         # has 8 widths, 655 MiB measured on 2026-11-09.
-        # TODO: size it for 1M (10 widths, ~850 MiB or more) with max_model_len
-        # 1048576.
-        trace_region_size: 734003200  # 700 MB
+        # 1M (max_model_len below): 10 widths, 606 MiB; 900 MiB leaves room
+        # for the prefill traces.
+        trace_region_size: 943718400  # 900 MB
       vllm_args:
         # The YaRN override, verbatim from the Qwen3.8-Flash-Next model card.
         # Mandatory — see the banner above.
         hf-overrides: '{"text_config": {"rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10], "rope_type": "yarn", "rope_theta": 10000000, "partial_rotary_factor": 0.25, "factor": 4.0, "original_max_position_embeddings": 262144}}}'
-        # TODO: back to 1048576 (rather than the card's rounded 1000000, so the
-        # longest graded input is exactly max_context - osl = 1,048,448) once the
-        # device 11 hang is fixed and longer contexts are run. Served at 200K
-        # (200 * 1024) until then.
-        max_model_len: 204800
+        # 1048576 rather than the card's rounded 1000000, so the longest graded
+        # input is exactly max_context - osl = 1,048,448.
+        max_model_len: 1048576
         # One vLLM lane per mesh row (the model declares supports_tt_lane_dp, and
         # qwen38_vllm.py accepts exactly 8 lanes): max_num_seqs defaults to
         # max_concurrency / 8 = 4 per lane, one request per chip.
