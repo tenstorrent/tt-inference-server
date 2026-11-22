@@ -510,8 +510,16 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
   galaxies) and `I2V_ENCODE_FRAMES=5` (the pipeline's own variable: the VAE encoder
   of a (2, 4) mesh runs out of DRAM when it encodes all 81 frames, so only the frames
   up to the last conditioned one, at least 5, are encoded). A keyframe at a late
-  `frame_pos` (for example -1) makes the encoder cover that many frames and fails the
-  same way: on a T3K only the first frames can be conditioned.
+  `frame_pos` makes the encoder cover that many frames: on a T3K a second image works up
+  to `frame_pos` 44 (45 frames encoded) and fails from 45 on, including -1, with the
+  same out-of-memory error (measured: 4 to 44 pass, 48 and 64 fail). The first request
+  with a new frame count is about 25 s slower, while the encoder compiles its programs.
+- MiniMax-H3 (`tt-minimax-h3-*`) is a galaxy model: on a T3K this server refuses it at
+  start with `DEVICE='t3k' is not supported ...; expected one of: galaxy, galaxy_quad`
+  and exits with code 1. Its submit checks (FL2VA, Ref2VA) are tested against the mock
+  runner and compared with the Python server's checks.
+- The clips of a Ref2VA request are probed with `ffprobe` (about 40 ms each) on a pool of
+  four helper threads, not on the HTTP thread.
 - No media URL download (a URL is refused with `400`) and no MiniMax-H3 admission envelope;
   images and references are sent as base64.
 
