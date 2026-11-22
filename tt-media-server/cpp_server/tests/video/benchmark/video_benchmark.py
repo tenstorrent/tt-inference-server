@@ -204,6 +204,7 @@ def server_side(before, after):
 # image pinned at frame 0 (same route and body on the C++ and the Python server).
 I2V_PROMPTS = None
 SAVE_DIR = None
+FIXED_PROMPT = None
 
 
 def job_path():
@@ -278,7 +279,7 @@ def phase_sequential(c, a):
     before = scrape(c)
     recs = []
     for i in range(a.calls):
-        r = run_job(c, f"Test video generation {i + 1}", a.steps, a.poll, a.timeout)
+        r = run_job(c, FIXED_PROMPT or f"Test video generation {i + 1}", a.steps, a.poll, a.timeout)
         r["index"] = i + 1
         # same formula as the Python benchmark: steps / elapsed (elapsed = until completed)
         r["steps_per_second"] = (a.steps / r["elapsed_s"]) if r.get("ok") else 0
@@ -482,10 +483,12 @@ def main():
     ap.add_argument("--poll", type=float, default=1.0, help="poll interval in seconds")
     ap.add_argument("--timeout", type=float, default=1200)
     ap.add_argument("--out", default="")
+    ap.add_argument("--prompt", default="", help="prompt of every video (default: 'Test video generation N')")
     ap.add_argument("--image", default="", help="image-to-video: PNG/JPEG file pinned at frame 0")
     ap.add_argument("--save-dir", default="", help="keep the downloaded mp4 files here")
     a = ap.parse_args()
-    global I2V_PROMPTS, SAVE_DIR
+    global I2V_PROMPTS, SAVE_DIR, FIXED_PROMPT
+    FIXED_PROMPT = a.prompt or None
     if a.image:
         import base64
 
