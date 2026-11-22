@@ -89,7 +89,9 @@ FRAMES = np.zeros((1, 2, 4, 6, 3), np.uint8)
 def cpp_adapter_names():
     """Adapter names the C++ models ask for."""
     models = (CPP_SERVER / "include/runtime/dit/dit_models.hpp").read_text()
-    names = set(re.findall(r'adapterName\(\) const override \{ return "(\w+)"; \}', models))
+    names = set(
+        re.findall(r'adapterName\(\) const override \{ return "(\w+)"; \}', models)
+    )
     names |= set(re.findall(r'adapter_\{"(\w+)"\}', models))
     registry = (CPP_SERVER / "src/runtime/dit/dit_registry.cpp").read_text()
     names |= set(re.findall(r'"(sd35|flux1|motif|qwen_image)"\);', registry))
@@ -105,7 +107,9 @@ def cpp_adapter_names():
 def test_every_adapter_the_cpp_models_name_exists():
     wanted = cpp_adapter_names()
     assert {"wan_t2v", "minimax", "ltx", "mochi", "flux_kontext", "sd35"} <= wanted
-    assert wanted <= set(adapters.adapter_names()), wanted - set(adapters.adapter_names())
+    assert wanted <= set(adapters.adapter_names()), wanted - set(
+        adapters.adapter_names()
+    )
 
 
 def test_every_adapter_is_used_by_a_cpp_model():
@@ -145,7 +149,9 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
     expected = {}
     for (runner, device), cfg in ModelConfigs.items():
         if runner.value in python_runners:
-            expected.setdefault(runner.value, {})[device.value] = list(cfg["device_mesh_shape"])
+            expected.setdefault(runner.value, {})[device.value] = list(
+                cfg["device_mesh_shape"]
+            )
     assert cpp == expected
 
 
@@ -171,7 +177,9 @@ def test_frames_result_normalizes_what_pipelines_return():
 def test_images_result_is_png_bytes():
     from PIL import Image
 
-    out = _common.images_result([Image.new("RGB", (4, 4)), np.zeros((1, 4, 6, 3), np.float32)])
+    out = _common.images_result(
+        [Image.new("RGB", (4, 4)), np.zeros((1, 4, 6, 3), np.float32)]
+    )
     assert out["kind"] == "images"
     assert Image.open(io.BytesIO(out["images"][0])).size == (4, 4)
     assert Image.open(io.BytesIO(out["images"][1])).size == (6, 4)
@@ -248,7 +256,9 @@ def test_wan_lora_builds_the_config_and_downloads_missing_adapters(monkeypatch):
         WanPipelineI2VLora=Lora,
     )  # fmt: skip
     fake_module(
-        monkeypatch, "models.tt_dit.pipelines.wan.pipeline_wan_i2v", ImagePrompt=ImagePrompt
+        monkeypatch,
+        "models.tt_dit.pipelines.wan.pipeline_wan_i2v",
+        ImagePrompt=ImagePrompt,
     )
     downloads = []
     fake_module(
@@ -260,7 +270,9 @@ def test_wan_lora_builds_the_config_and_downloads_missing_adapters(monkeypatch):
         "boundary_ratio": 0.875, "download_repo": "r", "download_high": "h", "download_low": "l",
     }  # fmt: skip
     adapters.create("wan_lora", "MESH", options)
-    assert seen["high"] == "/mine/high" and seen["low"] == "/dl/l" and downloads == ["l"]
+    assert (
+        seen["high"] == "/mine/high" and seen["low"] == "/dl/l" and downloads == ["l"]
+    )
     assert seen["config_kwargs"]["cfg_enabled"] is False
     assert seen["config_kwargs"]["config_overrides"] == {"boundary_ratio": 0.875}
     assert seen["config"] == "CONFIG" and seen["device"] == "MESH"
@@ -274,8 +286,12 @@ def test_wan_prodia_i2v_resizes_images_to_the_output_size(monkeypatch):
         return pipe
 
     pipe = FakePipeline(FRAMES)
-    fake_module(monkeypatch, "pipelines.pipeline_i2v", create_i2v_pipeline=create_i2v_pipeline)
-    adapter = adapters.create("wan_prodia_i2v", "MESH", {**WAN_OPTIONS, "checkpoint": "w"})
+    fake_module(
+        monkeypatch, "pipelines.pipeline_i2v", create_i2v_pipeline=create_i2v_pipeline
+    )
+    adapter = adapters.create(
+        "wan_prodia_i2v", "MESH", {**WAN_OPTIONS, "checkpoint": "w"}
+    )
     assert created["weights_dir"] == "w"
     adapter.call(
         {
@@ -296,8 +312,12 @@ def test_mochi_stacks_pil_frames(monkeypatch):
     from PIL import Image
 
     P = pipeline_class([[Image.new("RGB", (6, 4)) for _ in range(3)]])
-    fake_module(monkeypatch, "models.tt_dit.pipelines.mochi.pipeline_mochi", MochiPipeline=P)
-    result = adapters.create("mochi", "MESH", {"checkpoint": "m"}).call({"prompts": ["x"]})
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.mochi.pipeline_mochi", MochiPipeline=P
+    )
+    result = adapters.create("mochi", "MESH", {"checkpoint": "m"}).call(
+        {"prompts": ["x"]}
+    )
     assert result["frames"].shape == (1, 3, 4, 6, 3)
 
 
@@ -314,10 +334,23 @@ def test_ltx_returns_the_path_the_pipeline_wrote(monkeypatch):
             calls.append((prompt, kwargs))
             return kwargs["output_path"]
 
-    fake_module(monkeypatch, "models.tt_dit.pipelines.ltx.pipeline_ltx_distilled", LTXDistilledPipeline=Ltx)
-    fake_module(monkeypatch, "models.tt_dit.utils.ltx", default_ltx_gemma=lambda: "/gemma")
+    fake_module(
+        monkeypatch,
+        "models.tt_dit.pipelines.ltx.pipeline_ltx_distilled",
+        LTXDistilledPipeline=Ltx,
+    )
+    fake_module(
+        monkeypatch, "models.tt_dit.utils.ltx", default_ltx_gemma=lambda: "/gemma"
+    )
     fake_module(monkeypatch, "ttnn", Topology=types.SimpleNamespace(Ring="Ring"))
-    options = {"checkpoint": "c", "traced": True, "num_frames": 153, "height": 1088, "width": 1920, "fps": 25.0}
+    options = {
+        "checkpoint": "c",
+        "traced": True,
+        "num_frames": 153,
+        "height": 1088,
+        "width": 1920,
+        "fps": 25.0,
+    }
     adapter = adapters.create("ltx", "MESH", options)
     assert calls[0]["traced"] is True and calls[0]["gemma_path"] == "/gemma"
     assert calls[0]["topology"] == "Ring"
@@ -329,7 +362,11 @@ def test_ltx_returns_the_path_the_pipeline_wrote(monkeypatch):
 def minimax_output(video_format="rgb_float"):
     import torch
 
-    video = torch.zeros(1, 3, 2, 4, 6) if video_format == "rgb_float" else np.zeros((2, 6, 4), np.uint8)
+    video = (
+        torch.zeros(1, 3, 2, 4, 6)
+        if video_format == "rgb_float"
+        else np.zeros((2, 6, 4), np.uint8)
+    )
     return types.SimpleNamespace(
         video=video, audio=torch.zeros(1, 2, 100), sampling_rate=16000,
         fps=24.0, video_format=video_format,
@@ -338,7 +375,11 @@ def minimax_output(video_format="rgb_float"):
 
 def test_minimax_maps_the_cpp_call_to_the_pipeline(monkeypatch):
     P = pipeline_class(minimax_output())
-    fake_module(monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3", MiniMaxH3Pipeline=P)
+    fake_module(
+        monkeypatch,
+        "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3",
+        MiniMaxH3Pipeline=P,
+    )
     refs = {}
     fake_module(
         monkeypatch, "models.tt_dit.pipelines.minimax_h3.packing_ref2va",
@@ -380,7 +421,9 @@ def test_minimax_variants_and_planar_video(monkeypatch):
         "video_shift": 6.0, "audio_shift": 3.0,
     }  # fmt: skip
     adapter = adapters.create("minimax", "MESH", options)
-    assert P.created[0][1]["video_shift"] == 6.0 and P.created[0][1]["lora_path"] == "/l"
+    assert (
+        P.created[0][1]["video_shift"] == 6.0 and P.created[0][1]["lora_path"] == "/l"
+    )
     result = adapter.call({"prompt": "x", "aspect_ratio": [16, 9]})
     assert result["pixel_format"] == "yuv420p" and result["frames"].dtype == np.uint8
 
@@ -400,9 +443,13 @@ def test_image_adapters_return_png_bytes(monkeypatch):
     from PIL import Image
 
     pipe = types.SimpleNamespace(calls=[])
-    pipe.run_single_prompt = lambda **kw: pipe.calls.append(kw) or [Image.new("RGB", (4, 4))]
+    pipe.run_single_prompt = lambda **kw: (
+        pipe.calls.append(kw) or [Image.new("RGB", (4, 4))]
+    )
     P = type("F", (), {"create_pipeline": staticmethod(lambda **kw: pipe)})
-    fake_module(monkeypatch, "models.tt_dit.pipelines.flux1.pipeline_flux1", Flux1Pipeline=P)
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.flux1.pipeline_flux1", Flux1Pipeline=P
+    )
     result = adapters.create("flux1", "MESH", {"checkpoint": "f"}).call(
         {"prompt": "x", "negative_prompt": None, "num_inference_steps": 20, "seed": 9}
     )
@@ -410,7 +457,9 @@ def test_image_adapters_return_png_bytes(monkeypatch):
     assert Image.open(io.BytesIO(result["images"][0])).size == (4, 4)
 
 
-def test_kontext_resizes_the_edit_image_and_falls_back_to_the_pipeline_size(monkeypatch):
+def test_kontext_resizes_the_edit_image_and_falls_back_to_the_pipeline_size(
+    monkeypatch,
+):
     from PIL import Image
 
     class Kontext(FakePipeline):
@@ -422,7 +471,11 @@ def test_kontext_resizes_the_edit_image_and_falls_back_to_the_pipeline_size(monk
         monkeypatch, "models.tt_dit.pipelines.flux1.pipeline_flux1_kontext",
         Flux1KontextPipeline=Kontext,
     )  # fmt: skip
-    adapter = adapters.create("flux_kontext", "MESH", {"checkpoint": "k", "lora_path": "/l", "lora_scale": 0.5})
+    adapter = adapters.create(
+        "flux_kontext",
+        "MESH",
+        {"checkpoint": "k", "lora_path": "/l", "lora_scale": 0.5},
+    )
     assert Kontext.created[0][1]["lora_scale"] == 0.5
     adapter.call({"prompts": ["x"], "width": None, "height": None, "image": png_b64()})
     kwargs = Kontext.created[0][2].calls[0][1]

@@ -121,9 +121,7 @@ def wan_lora(mesh, o: dict) -> Adapter:
 def wan_prodia_t2v(mesh, o: dict) -> Adapter:
     from pipelines.pipeline import create_pipeline
 
-    pipeline = create_pipeline(
-        mesh, weights_dir=o["checkpoint"], **_shape(o)
-    )
+    pipeline = create_pipeline(mesh, weights_dir=o["checkpoint"], **_shape(o))
     return Adapter(lambda args: frames_result(pipeline(**args)), pipeline)
 
 

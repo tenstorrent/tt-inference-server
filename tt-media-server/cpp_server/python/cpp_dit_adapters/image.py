@@ -12,7 +12,9 @@ from ._common import Adapter, decode_image, images_result
 
 
 def _single_prompt(pipeline) -> Adapter:
-    return Adapter(lambda args: images_result(pipeline.run_single_prompt(**args)), pipeline)
+    return Adapter(
+        lambda args: images_result(pipeline.run_single_prompt(**args)), pipeline
+    )
 
 
 @register("sd35")
