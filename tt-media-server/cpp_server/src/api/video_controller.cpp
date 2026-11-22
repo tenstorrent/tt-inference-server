@@ -4,6 +4,7 @@
 #include "api/video_controller.hpp"
 
 #include <drogon/MultiPart.h>
+#include <trantor/utils/ConcurrentTaskQueue.h>
 #include <json/json.h>
 
 #include <filesystem>
@@ -202,6 +203,12 @@ std::optional<std::string> mediaUrlRefusal(const Json::Value& body) {
   return std::nullopt;
 }
 
+/** Four threads for the ffprobe runs of the media checks. */
+trantor::ConcurrentTaskQueue& mediaCheckQueue() {
+  static trantor::ConcurrentTaskQueue queue(4, "video-media-check");
+  return queue;
+}
+
 }  // namespace
 
 void VideoController::generateI2VUpload(const drogon::HttpRequestPtr& req,
@@ -339,16 +346,61 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
   try {
     request = domain::VideoGenerateRequest::fromJson(
         shaped, tt::utils::TaskIDGenerator::generate());
-    dv::checkRequestMedia(*request, deployment_);
-  } catch (const dv::MediaRequestError& e) {
-    callback(refusal(e.status(), e.what()));
-    return;
   } catch (const std::exception& e) {
     callback(videoError(drogon::k422UnprocessableEntity, e.what(),
                         "invalid_request_error"));
     return;
   }
 
+  // The media checks read the image headers and run ffprobe on each video and
+  // audio clip (tens of milliseconds each). A request with clips is checked on
+  // a helper thread, so the HTTP thread keeps answering other requests; the
+  // answer is sent from there (the sync path already answers from another
+  // thread). Requests with images only are cheap and stay inline.
+  const bool hasClips =
+      request->references &&
+      ((*request->references)["videos"].size() +
+           (*request->references)["audios"].size() >
+       0);
+  if (!hasClips) {
+    try {
+      dv::checkRequestMedia(*request, deployment_);
+    } catch (const dv::MediaRequestError& e) {
+      callback(refusal(e.status(), e.what()));
+      return;
+    } catch (const std::exception& e) {
+      callback(videoError(drogon::k422UnprocessableEntity, e.what(),
+                          "invalid_request_error"));
+      return;
+    }
+    submit(req, std::move(callback), body, std::move(*request));
+    return;
+  }
+  struct Pending {
+    Callback callback;
+    domain::VideoGenerateRequest request;
+  };
+  auto pending = std::make_shared<Pending>(
+      Pending{std::move(callback), std::move(*request)});
+  mediaCheckQueue().runTaskInQueue([this, req, body, pending]() {
+    try {
+      dv::checkRequestMedia(pending->request, deployment_);
+    } catch (const dv::MediaRequestError& e) {
+      pending->callback(refusal(e.status(), e.what()));
+      return;
+    } catch (const std::exception& e) {
+      pending->callback(videoError(drogon::k422UnprocessableEntity, e.what(),
+                                   "invalid_request_error"));
+      return;
+    }
+    submit(req, std::move(pending->callback), body,
+           std::move(pending->request));
+  });
+}
+
+void VideoController::submit(const drogon::HttpRequestPtr& req,
+                             Callback&& callback, const Json::Value& body,
+                             domain::VideoGenerateRequest request) {
   const uint64_t reqNum = requestCounter.fetch_add(1);
   bool asyncMode = true;
   try {
@@ -364,7 +416,7 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
     auto callbackPtr = std::make_shared<Callback>(std::move(callback));
     try {
       service->submitRequestAsync(
-          std::move(*request),
+          std::move(request),
           [this, callbackPtr](domain::video::VideoResponse response) {
             if (!response.error.empty()) {
               (*callbackPtr)(videoError(drogon::k500InternalServerError,
@@ -391,7 +443,7 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
   }
 
   try {
-    auto job = service->createJob(std::move(*request));
+    auto job = service->createJob(std::move(request));
     TT_LOG_INFO("[VideoController] generations req={} job={} queued", reqNum,
                 job["id"].asString());
     callback(jsonBody(job, drogon::k202Accepted));

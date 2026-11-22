@@ -697,6 +697,34 @@ def check_ref2va(base, token):
            {"prompt": "p", "references": {"videos": [{"b64": clip_b64("video", 1)}]}}, 422, "each videos clip must be")
     expect(base, token, "ref2va: an image that cannot be decoded", REF2VA,
            {"prompt": "p", "references": {"images": [{"b64": "bm90IGFuIGltYWdl"}]}}, 422, "references.images[0] is not a decodable image")
+    # the clips are probed with ffprobe (tens of ms each): that must not hold up the
+    # HTTP threads, so other requests keep answering while several are checked
+    import threading
+
+    heavy = {"prompt": "p", "references": {"images": [{"b64": image}], "videos": [{"b64": video}], "audios": [{"b64": audio}]}}
+    stop = threading.Event()
+
+    def poster():
+        while not stop.is_set():
+            raw(base, "POST", REF2VA, heavy, token)
+
+    posters = [threading.Thread(target=poster) for _ in range(8)]
+    for t in posters:
+        t.start()
+    time.sleep(0.5)
+    waits = []
+    for _ in range(150):
+        t0 = time.time()
+        raw(base, "GET", "/tt-liveness")
+        waits.append((time.time() - t0) * 1000)
+        time.sleep(0.01)
+    stop.set()
+    for t in posters:
+        t.join()
+    waits.sort()
+    p95 = waits[int(len(waits) * 0.95)]
+    note(p95 < 30, "ref2va: /tt-liveness stays fast while 8 clients post clips",
+         f"p50 {waits[len(waits) // 2]:.1f} ms, p95 {p95:.1f} ms, max {waits[-1]:.1f} ms (limit 30 ms at p95)")
     expect(base, token, "ref2va: a URL is refused with 400", REF2VA,
            {"prompt": "p", "references": {"images": [{"url": "https://example.com/a.png"}]}}, 400, "URL downloads are not enabled")
 

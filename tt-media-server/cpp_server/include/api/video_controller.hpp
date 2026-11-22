@@ -86,6 +86,12 @@ class VideoController : public drogon::HttpController<VideoController> {
               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
               domain::video::VideoRoute route, const Json::Value* prepared);
 
+  /** The rest of a generation request once it has passed the checks: sync or
+   *  async submit and the answer. */
+  void submit(const drogon::HttpRequestPtr& req,
+              std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+              const Json::Value& body, domain::VideoGenerateRequest request);
+
   std::shared_ptr<services::VideoService> service;
   domain::video::VideoDeployment deployment_ =
       domain::video::servedVideoDeployment();
