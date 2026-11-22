@@ -18,6 +18,7 @@ tests that run against the server with the mock runner. The unit tests are descr
 | `worker_crash_cases.py` | starts its own server with the mock runner, kills the worker with `SIGKILL` and checks the failed job, the restart, the restart limit and that a worker whose warmup fails exits |
 | `inprocess_cases.py` | in process mode (one `DEVICE_IDS` group: the runner on a thread of the server, queue in memory): how the mode is chosen (one group, one group with four chips, two groups, a refused configuration), no child process / shm queue / ipc folder, cancel takes a queued job out of the queue, sync and the `429` limit, SIGTERM idle and during a generation, a failed warmup stops the server. `--only a,b` runs some cases |
 | `lifecycle_cases.py` | starts its own server per case: the background cleaner, `stale_job`, SIGTERM during a job, a dropped sync request, two sync requests, the warmup window of a restarted worker, a crash before `CLAIMED`, 400 concurrent requests, 10000 jobs, parallel downloads, no ffmpeg. `--only a,b` runs some cases |
+| `python_parity_cases.py` | sends the same MiniMax-H3 FL2VA / Ref2VA requests to the Python server's submit checks (called directly, no device) and to the C++ server with the mock runner, and prints status and message of both. Needs tt-metal and the Python server's code (see its header); not part of `run_server_tests.sh` |
 
 `contract_cases.py` checks the job API (async mode; sync mode is covered by
 `server_cases.py`): `POST /v1/videos/generations` returns 202 and a job id,
