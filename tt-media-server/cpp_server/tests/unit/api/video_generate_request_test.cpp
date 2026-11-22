@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "domain/video/h3_admission.hpp"
 #include "domain/video/ordered_json.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "domain/video/video_job.hpp"
@@ -598,6 +599,170 @@ TEST(VideoMediaTest, ImagePromptsAreCheckedAtSubmit) {
                      VideoDeployment::Fl2va, &message),
             422);
   EXPECT_NE(message.find("must be 0 (first) or -1 (last)"), std::string::npos);
+}
+
+namespace h3_test {
+
+template <typename Fn>
+std::string refusal(Fn&& fn) {
+  try {
+    fn();
+  } catch (const std::invalid_argument& e) {
+    return e.what();
+  }
+  return {};
+}
+
+}  // namespace h3_test
+
+TEST(H3AdmissionTest, AspectRatioAndDurationFollowPythonsRulesAndWords) {
+  using namespace tt::domain::video::h3;
+  EXPECT_EQ(parseAspectRatio("16:9"), std::make_pair(16, 9));
+  EXPECT_EQ(parseAspectRatio("16x9"), std::make_pair(16, 9));
+  EXPECT_EQ(parseAspectRatio(" 4 / 3 "), std::make_pair(4, 3));
+  EXPECT_EQ(parseAspectRatio("016:09"), std::make_pair(16, 9));  // Python int("016")
+  const std::string served = "supported: 21:9, 16:9, 4:3, 1:1, 3:4, 9:16";
+  EXPECT_EQ(h3_test::refusal([] { parseAspectRatio("7:5"); }),
+            "aspect_ratio 7:5 is not served; " + served);
+  EXPECT_EQ(h3_test::refusal([] { parseAspectRatio("abc"); }),
+            "aspect_ratio must look like 'W:H' (got 'abc'); " + served);
+  EXPECT_EQ(h3_test::refusal([] { parseAspectRatio("1:2:3"); }),
+            "aspect_ratio must look like 'W:H' (got '1:2:3'); " + served);
+  // a number too long for an int is "not served", not an overflow
+  EXPECT_EQ(h3_test::refusal([] { parseAspectRatio("99999999999999999999:1"); }),
+            "aspect_ratio 99999999999999999999:1 is not served; " + served);
+
+  for (double ok : {4.0, 5.0, 15.0}) EXPECT_NO_THROW(validateDuration(ok));
+  EXPECT_EQ(h3_test::refusal([] { validateDuration(3); }),
+            "duration must be a whole number of seconds from 4 to 15; got 3");
+  EXPECT_EQ(h3_test::refusal([] { validateDuration(16); }),
+            "duration must be a whole number of seconds from 4 to 15; got 16");
+  EXPECT_EQ(h3_test::refusal([] { validateDuration(4.5); }),
+            "duration must be a whole number of seconds from 4 to 15; got 4.5");
+}
+
+TEST(H3AdmissionTest, CanvasKeyframeAndReferenceShapesFollowPython) {
+  using namespace tt::domain::video::h3;
+  EXPECT_NO_THROW(validateExplicitCanvas(480, 832));
+  EXPECT_EQ(h3_test::refusal([] { validateExplicitCanvas(481, 832); }),
+            "canvas 481x832 must be a multiple of 32 on both axes");
+  EXPECT_EQ(h3_test::refusal([] { validateExplicitCanvas(1088, 1024); }),
+            "canvas 1088x1024 exceeds the 1032192-pixel area cap");
+  EXPECT_EQ(h3_test::refusal([] { validateExplicitCanvas(128, 1024); }),
+            "canvas 128x1024 is outside the 1:4 to 4:1 aspect ratio range");
+  EXPECT_NO_THROW(validateKeyframeAspectRatio("image_prompts[0]", 1024, 256));
+  EXPECT_EQ(h3_test::refusal(
+                [] { validateKeyframeAspectRatio("image_prompts[1]", 1600, 300); }),
+            "image_prompts[1] is 1600x300; its aspect ratio must be from 1:4 to 4:1");
+  EXPECT_NO_THROW(checkReferenceAspectRatio("references.images[0]", 400, 100));
+  EXPECT_EQ(h3_test::refusal(
+                [] { checkReferenceAspectRatio("references.images[0]", 1000, 100); }),
+            "references.images[0] must be within 1:4 and 4:1, got 1000x100");
+
+  // admit_request: the whole check, in Python's order
+  const std::vector<std::pair<std::string, std::pair<int, int>>> none;
+  EXPECT_EQ(h3_test::refusal([&] {
+              admitRequest(std::nullopt, std::nullopt, 480, std::nullopt, none,
+                           std::nullopt);
+            }),
+            "pass both height and width, or neither");
+  EXPECT_EQ(h3_test::refusal([&] {
+              admitRequest("7:5", 3.0, std::nullopt, std::nullopt, none, std::nullopt);
+            }).substr(0, 20),
+            "aspect_ratio 7:5 is ");  // the ratio is checked before the duration
+  EXPECT_EQ(h3_test::refusal([&] {
+              admitRequest(std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                           {{"image_prompts[0]", {1024, 256}}},
+                           std::vector<ReferenceInfo>{});
+            }),
+            "references (ref2va) and keyframes (fl2va) are different tasks");
+
+  auto withReference = [&](ReferenceInfo info) {
+    return h3_test::refusal([&] {
+      admitRequest(std::nullopt, std::nullopt, std::nullopt, std::nullopt, none,
+                   std::vector<ReferenceInfo>{info});
+    });
+  };
+  EXPECT_EQ(withReference({"references.videos[0]", "video", std::make_pair(64, 64),
+                           std::nullopt, 2}),
+            "references.videos[0] reports no frame rate");
+  EXPECT_EQ(withReference({"references.videos[0]", "video", std::make_pair(64, 64),
+                           10.0, std::nullopt}),
+            "");  // a silent video is fine
+  EXPECT_EQ(withReference({"references.audios[0]", "audio", std::nullopt,
+                           std::nullopt, std::nullopt}),
+            "references.audios[0] has no audio stream");
+  EXPECT_EQ(withReference({"references.audios[0]", "audio", std::nullopt,
+                           std::nullopt, 3}),
+            "references.audios[0] has 3 audio channels; must be mono or stereo");
+  EXPECT_EQ(withReference({"references.audios[0]", "audio", std::nullopt,
+                           std::nullopt, 1}),
+            "");
+}
+
+TEST(VideoMediaTest, MiniMaxH3RequestsAreAdmittedAtSubmitLikePython) {
+  using namespace tt::domain::video;
+  using media_test::statusOf;
+  const std::string ok = media_test::toBase64(media_test::pngHeader(1280, 720));
+  const std::string wide = media_test::toBase64(media_test::pngHeader(1600, 300));
+  auto parse = [](const Json::Value& json) { return VideoGenerateRequest::fromJson(json, 1); };
+  std::string message;
+
+  // text only (t2va): the aspect ratio and the duration are checked at submit
+  Json::Value text;
+  text["prompt"] = "a stream";
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::H3Text), 0);
+  text["aspect_ratio"] = "7:5";
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::H3Text, &message), 422);
+  EXPECT_NE(message.find("aspect_ratio 7:5 is not served"), std::string::npos);
+  // the same request on a model without the envelope is not refused here
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::Text), 0);
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::ImageOnly), 0);
+
+  Json::Value timed;
+  timed["prompt"] = "a stream";
+  timed["duration"] = 3;
+  EXPECT_EQ(statusOf(parse(timed), VideoDeployment::H3Text, &message), 422);
+  EXPECT_NE(message.find("duration must be a whole number of seconds from 4 to 15; got 3"),
+            std::string::npos);
+  EXPECT_EQ(statusOf(parse(timed), VideoDeployment::Text), 0);
+
+  // an explicit canvas needs both sides, on the grid, inside the area cap
+  Json::Value canvas;
+  canvas["prompt"] = "a stream";
+  canvas["height"] = 480;
+  EXPECT_EQ(statusOf(parse(canvas), VideoDeployment::H3Text, &message), 422);
+  EXPECT_EQ(message, "pass both height and width, or neither");
+  canvas["width"] = 833;
+  EXPECT_EQ(statusOf(parse(canvas), VideoDeployment::H3Text, &message), 422);
+  EXPECT_EQ(message, "canvas 480x833 must be a multiple of 32 on both axes");
+  canvas["width"] = 832;
+  EXPECT_EQ(statusOf(parse(canvas), VideoDeployment::H3Text), 0);
+
+  // FL2VA: a keyframe more than 4:1 wide passes the side rule but not the envelope
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{ok, 0}, {ok, -1}})),
+                     VideoDeployment::Fl2va),
+            0);
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{wide, 0}})),
+                     VideoDeployment::Fl2va, &message),
+            422);
+  EXPECT_EQ(message,
+            "image_prompts[0] is 1600x300; its aspect ratio must be from 1:4 to 4:1");
+
+  // Ref2VA: a reference image must be within 1:4 and 4:1
+  Json::Value refs;
+  refs["prompt"] = "a stream";
+  refs["references"]["images"].append(Json::Value(Json::objectValue));
+  refs["references"]["images"][0]["b64"] =
+      media_test::toBase64(media_test::pngHeader(1000, 100));
+  EXPECT_EQ(statusOf(parse(refs), VideoDeployment::Ref2va, &message), 422);
+  EXPECT_EQ(message, "references.images[0] must be within 1:4 and 4:1, got 1000x100");
+  refs["references"]["images"][0]["b64"] = ok;
+  refs["aspect_ratio"] = "16:9";
+  EXPECT_EQ(statusOf(parse(refs), VideoDeployment::Ref2va), 0);
+  refs["aspect_ratio"] = "7:5";
+  EXPECT_EQ(statusOf(parse(refs), VideoDeployment::Ref2va, &message), 422);
+  EXPECT_NE(message.find("not served"), std::string::npos);
 }
 
 TEST(VideoMediaTest, InlineMediaOverTheCapIs413AndOneImageOverItsCapIs422) {

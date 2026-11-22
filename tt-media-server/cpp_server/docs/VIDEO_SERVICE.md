@@ -152,7 +152,8 @@ is text-only and ignores `image_prompts` and `references`):
 - The deployment (`MODEL_RUNNER`) decides which routes it serves; the others answer `422`
   with Python's message (for example `/generations` on `tt-wan2.2-i2v`: "This
   deployment requires image conditioning. Use POST /generations/i2v ...").
-- Checked at submit, so a bad asset is a 4xx and not a failed job: every image is read
+- Checked at submit, so a bad asset or a request the model cannot serve is a 4xx and not
+  a failed job: every image is read
   from its header (`422` "is not a decodable image"), MiniMax-H3 keyframe sides must be
   256 to 5760 pixels, one asset over its base64 cap is `422`, all inline media over
   64,000,000 characters is `413`, the upload route answers `415` for a file that is not
@@ -161,8 +162,19 @@ is text-only and ignores `image_prompts` and `references`):
   `http(s)://`, `references.*[].url`) is refused with `400`, which is what the Python server
   does until its operator allows URL downloads; this server has no downloader yet.
 - The job record (`GET`) shows only `frame_pos` and the reference counts, not the base64.
-- Not ported: MiniMax-H3's `admit_request` envelope (the served canvases and aspect ratios);
-  the runner still refuses what the model cannot serve.
+  The Python server stores and echoes the whole request on every poll, media included.
+  Jobs are kept in memory here (up to `MAX_JOBS`, each with up to 64,000,000 characters of
+  media), so the media is not kept: a client that reads `request_parameters.image_prompts[].image`
+  or the `references` payload back finds `frame_pos` and counts instead. The media itself
+  goes to the model as before.
+- On a MiniMax-H3 deployment the request is admitted at submit against the model's served
+  envelope, as Python's `admit_request` does, with its messages: `aspect_ratio` (21:9, 16:9,
+  4:3, 1:1, 3:4, 9:16), `duration` (a whole number of seconds from 4 to 15), an explicit
+  `height` and `width` (both or neither, multiples of 32, at most 768 x 1344 pixels, between
+  1:4 and 4:1), keyframes and reference images and videos between 1:4 and 4:1, a reference
+  video with a frame rate, a reference audio with a mono or stereo stream. A request outside
+  it is a `422` now and not a failed job later. The rules are in
+  `include/domain/video/h3_admission.hpp`, which the model (`models_minimax.cpp`) uses too.
 
 ## Trying it with curl
 
@@ -520,8 +532,8 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
   runner and compared with the Python server's checks.
 - The clips of a Ref2VA request are probed with `ffprobe` (about 40 ms each) on a pool of
   four helper threads, not on the HTTP thread.
-- No media URL download (a URL is refused with `400`) and no MiniMax-H3 admission envelope;
-  images and references are sent as base64.
+- No media URL download (a URL is refused with `400`); images and references are sent as
+  base64.
 
 ## Tests
 

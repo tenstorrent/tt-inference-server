@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "domain/video/h3_admission.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "domain/video_generate_request.hpp"
 
@@ -428,8 +429,10 @@ inline void checkCap(const std::string& name, const std::string& b64,
  *  decoding and probing, so an unreadable asset is a 4xx now and not a failed
  *  job later. Throws MediaRequestError (status and message to answer).
  *
- *  Not ported: MiniMax-H3's `admit_request` envelope (served canvases and
- *  aspect ratios); the runner still refuses what the model cannot serve. */
+ *  On a MiniMax-H3 deployment the request is then admitted against the
+ *  model's served envelope (aspect ratio, duration, canvas, keyframe and
+ *  reference shapes), like Python's `admit_request`, so a request the model
+ *  is not warmed for is a 422 now and not a failed job later. */
 inline void checkRequestMedia(const VideoGenerateRequest& request,
                               VideoDeployment deployment) {
   const Json::Value* prompts =
@@ -475,6 +478,10 @@ inline void checkRequestMedia(const VideoGenerateRequest& request,
   }
 
   std::pair<int, int> size{0, 0};
+  // What the admission needs: the decoded keyframes and, for Ref2VA, what each
+  // reference turned out to be.
+  std::vector<std::pair<std::string, std::pair<int, int>>> keyframes;
+  std::optional<std::vector<h3::ReferenceInfo>> referenceInfos;
   if (prompts != nullptr) {
     int index = 0;
     for (const auto& entry : *prompts) {
@@ -492,6 +499,7 @@ inline void checkRequestMedia(const VideoGenerateRequest& request,
                      std::to_string(kH3KeyframeMinSide) + " to " +
                      std::to_string(kH3KeyframeMaxSide) + " pixels");
       }
+      keyframes.emplace_back(name, size);
       ++index;
     }
   }
@@ -508,6 +516,7 @@ inline void checkRequestMedia(const VideoGenerateRequest& request,
       size_t cap;
     };
     std::vector<double> videoSeconds, audioSeconds;
+    referenceInfos.emplace();
     for (const Group& group : {Group{"images", kMaxBase64ImageLen},
                                Group{"videos", kMaxBase64VideoLen},
                                Group{"audios", kMaxBase64AudioLen}}) {
@@ -520,6 +529,8 @@ inline void checkRequestMedia(const VideoGenerateRequest& request,
         detail::checkCap(name, b64, group.cap);
         if (std::string(group.key) == "images") {
           detail::decodeImage(b64, name, &size);
+          referenceInfos->push_back(
+              {name, "image", size, std::nullopt, std::nullopt});
         } else {
           const auto bytes = base64Decode(b64);
           if (!bytes) {
@@ -529,8 +540,14 @@ inline void checkRequestMedia(const VideoGenerateRequest& request,
           }
           try {
             const ClipProbe probe = probeClip(*bytes);
-            (std::string(group.key) == "videos" ? videoSeconds : audioSeconds)
+            const bool isVideo = std::string(group.key) == "videos";
+            (isVideo ? videoSeconds : audioSeconds)
                 .push_back(probe.durationSeconds);
+            // Python gives an audio reference no size and no frame rate.
+            referenceInfos->push_back({name, isVideo ? "video" : "audio",
+                                       isVideo ? probe.size : std::nullopt,
+                                       isVideo ? probe.fps : std::nullopt,
+                                       probe.audioChannels});
           } catch (const std::invalid_argument& e) {
             throw MediaRequestError(
                 422, name + " could not be read (" + e.what() + ")");
@@ -541,6 +558,15 @@ inline void checkRequestMedia(const VideoGenerateRequest& request,
     }
     try {
       checkReferenceClipDurations(videoSeconds, audioSeconds);
+    } catch (const std::invalid_argument& e) {
+      throw MediaRequestError(422, e.what());
+    }
+  }
+
+  if (isMiniMaxH3(deployment)) {
+    try {
+      h3::admitRequest(request.aspectRatio, request.duration, request.height,
+                       request.width, keyframes, referenceInfos);
     } catch (const std::invalid_argument& e) {
       throw MediaRequestError(422, e.what());
     }

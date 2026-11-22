@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <set>
 
+#include "domain/video/h3_admission.hpp"
 #include "runtime/dit/dit_env.hpp"
 #include "runtime/dit/dit_models.hpp"
 
@@ -13,13 +14,11 @@ namespace tt::dit {
 
 namespace {
 
-// The served envelope; the model's own policy module in tt-metal owns it
+// The served envelope (aspect ratios, durations) is in
+// domain/video/h3_admission.hpp, shared with the submit-time check of the
+// server; the model's own policy module in tt-metal owns it
 // (models/tt_dit/pipelines/minimax_h3/policy.py).
-constexpr int kAspectRatios[][2] = {{21, 9}, {16, 9}, {4, 3},
-                                    {1, 1},  {3, 4},  {9, 16}};
 constexpr int kDefaultDurationS = 5;
-constexpr int kMinDurationS = 4;
-constexpr int kMaxDurationS = 15;
 constexpr int kFps = 24;
 constexpr int kFramesPerChunk = 17;
 constexpr int kLatentsPerChunk = 5;
@@ -30,43 +29,13 @@ constexpr int kL1SmallBytesWh = 32768;
 constexpr int kMaxPayloadBytesBh = 8192;
 constexpr int kMaxPayloadBytesWh = 4096;
 
-std::string supportedRatios() {
-  std::string s;
-  for (const auto& r : kAspectRatios) {
-    s += (s.empty() ? "" : ", ") + std::to_string(r[0]) + ":" +
-         std::to_string(r[1]);
-  }
-  return s;
-}
-
 /** "16:9" (or "16x9", "16/9") -> {16, 9}, restricted to the served set. */
 std::pair<int, int> parseAspectRatio(const std::string& value) {
-  std::string text = trimmed(value);
-  for (char& c : text) {
-    if (c == 'x' || c == '/') c = ':';
+  try {
+    return tt::domain::video::h3::parseAspectRatio(value);
+  } catch (const std::invalid_argument& e) {
+    throw RequestError(e.what());
   }
-  const auto colon = text.find(':');
-  auto digits = [](const std::string& s) {
-    const std::string t = trimmed(s);
-    // At most 6 digits: a longer number cannot be a served ratio and would
-    // make std::stoi throw something other than RequestError.
-    return !t.empty() && t.size() <= 6 &&
-           t.find_first_not_of("0123456789") == std::string::npos;
-  };
-  if (colon == std::string::npos ||
-      text.find(':', colon + 1) != std::string::npos ||
-      !digits(text.substr(0, colon)) || !digits(text.substr(colon + 1))) {
-    throw RequestError("aspect_ratio must look like 'W:H' (got '" + value +
-                       "'); supported: " + supportedRatios());
-  }
-  const int w = std::stoi(text.substr(0, colon));
-  const int h = std::stoi(text.substr(colon + 1));
-  for (const auto& r : kAspectRatios) {
-    if (r[0] == w && r[1] == h) return {w, h};
-  }
-  throw RequestError("aspect_ratio " + std::to_string(w) + ":" +
-                     std::to_string(h) +
-                     " is not served; supported: " + supportedRatios());
 }
 
 /** Frames for `seconds` at 24 fps, snapped up to the next 17n + 5 the video
@@ -160,11 +129,10 @@ Json::Value MiniMaxModel::buildCall(const DiTRequest& r) const {
                                               : std::pair<int, int>{16, 9};
   int seconds = kDefaultDurationS;
   if (r.duration) {
-    if (*r.duration != std::floor(*r.duration) || *r.duration < kMinDurationS ||
-        *r.duration > kMaxDurationS) {
-      throw RequestError("duration must be a whole number of seconds from " +
-                         std::to_string(kMinDurationS) + " to " +
-                         std::to_string(kMaxDurationS));
+    try {
+      tt::domain::video::h3::validateDuration(*r.duration);
+    } catch (const std::invalid_argument& e) {
+      throw RequestError(e.what());
     }
     seconds = static_cast<int>(*r.duration);
   }

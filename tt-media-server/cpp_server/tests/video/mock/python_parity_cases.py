@@ -28,11 +28,12 @@ from PIL import Image
 def png(w, h):
     b = io.BytesIO(); Image.new("RGB", (w, h), (200, 30, 30)).save(b, "PNG"); return base64.b64encode(b.getvalue()).decode()
 
-def clip(k, sec):
+def clip(k, sec, channels=None):
     with tempfile.TemporaryDirectory() as t:
         p = os.path.join(t, "c.mp4" if k == "video" else "c.wav")
         src = ["-f", "lavfi", "-i", f"testsrc=duration={sec}:size=64x64:rate=10"] if k == "video" else ["-f", "lavfi", "-i", f"sine=frequency=440:duration={sec}"]
-        subprocess.run(["ffmpeg", "-v", "error", "-y", *src, p], check=True)
+        out = ["-ac", str(channels)] if channels else []
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *src, *out, p], check=True)
         return base64.b64encode(open(p, "rb").read()).decode()
 
 def py(route, body):
@@ -70,6 +71,19 @@ if kind == "fl2va":
              ("not an image", "i2v", kp(("bm90IGFuIGltYWdl", 0))), ("duplicate frame_pos", "i2v", kp((k, 0), (k, 0))),
              ("empty image_prompts", "i2v", {**P, "image_prompts": []}), ("frame_pos 81", "i2v", kp((k, 81))),
              ("frame_pos -2", "i2v", kp((k, -2))), ("image_prompts missing", "i2v", P)]
+    # the served envelope (Python `admit_request`)
+    one = kp((k, 0))
+    cases += [("aspect_ratio 16:9", "i2v", {**one, "aspect_ratio": "16:9"}), ("aspect_ratio 9x16", "i2v", {**one, "aspect_ratio": "9x16"}),
+              ("aspect_ratio 7:5", "i2v", {**one, "aspect_ratio": "7:5"}), ("aspect_ratio abc", "i2v", {**one, "aspect_ratio": "abc"}),
+              ("aspect_ratio 1:2:3", "i2v", {**one, "aspect_ratio": "1:2:3"}),
+              ("aspect_ratio huge number", "i2v", {**one, "aspect_ratio": "99999999999999999999:1"}),
+              ("duration 5", "i2v", {**one, "duration": 5}), ("duration 3", "i2v", {**one, "duration": 3}),
+              ("duration 16", "i2v", {**one, "duration": 16}), ("duration 4.5", "i2v", {**one, "duration": 4.5}),
+              ("height only", "i2v", {**one, "height": 480}), ("canvas 480x832", "i2v", {**one, "height": 480, "width": 832}),
+              ("canvas 480x833", "i2v", {**one, "height": 480, "width": 833}),
+              ("canvas 1088x1024 (area cap)", "i2v", {**one, "height": 1088, "width": 1024}),
+              ("canvas 128x1024 (aspect)", "i2v", {**one, "height": 128, "width": 1024}),
+              ("keyframe 1600x300 (more than 4:1)", "i2v", kp((png(1600, 300), 0)))]
 else:
     v3, a3 = clip("video", 3), clip("audio", 3)
     R = lambda **groups: {**P, "references": {g: [{"b64": b} for b in items] for g, items in groups.items()}}
@@ -83,6 +97,12 @@ else:
              ("b64 and url together", "ref2va", {**P, "references": {"images": [{"b64": k, "url": "https://example.com/a.png"}]}}),
              ("neither b64 nor url", "ref2va", {**P, "references": {"images": [{}]}}),
              ("unknown group", "ref2va", {**P, "references": {"gifs": [{"b64": k}]}})]
+    # the served envelope (Python `admit_request`)
+    cases += [("reference image 1000x100", "ref2va", R(images=[png(1000, 100)])), ("reference image 400x100", "ref2va", R(images=[png(400, 100)])),
+              ("aspect_ratio 7:5", "ref2va", {**R(images=[k]), "aspect_ratio": "7:5"}), ("duration 3", "ref2va", {**R(images=[k]), "duration": 3}),
+              ("height only", "ref2va", {**R(images=[k]), "height": 480}),
+              ("audio with 3 channels", "ref2va", R(images=[k], audios=[clip("audio", 3, channels=3)])),
+              ("mono audio", "ref2va", R(images=[k], audios=[clip("audio", 3, channels=1)]))]
 same = diff = 0
 print(f"{'case':32} {'python':>7} {'c++':>5}  message (python | c++ if different)")
 for name, route, body in cases:
