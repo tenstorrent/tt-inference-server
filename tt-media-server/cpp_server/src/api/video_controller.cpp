@@ -192,7 +192,8 @@ std::optional<std::string> mediaUrlRefusal(const Json::Value& body) {
       if (!refs[kind].isArray()) continue;
       for (const auto& source : refs[kind]) {
         if (source.isObject() && source.isMember("url") &&
-            !source["url"].isNull()) {
+            !source["url"].isNull() &&
+            !(source.isMember("b64") && !source["b64"].isNull())) {
           return message;
         }
       }

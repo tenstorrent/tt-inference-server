@@ -348,7 +348,7 @@ inline void checkReferenceClipDurations(
           seconds[i] > kH3RefClipMaxSeconds) {
         std::ostringstream message;
         message << kind << "[" << i << "] is " << seconds[i] << " s; each "
-                << kind << " clip must be " << kH3RefClipMinSeconds << "-"
+                << kind << " clip must be " << kH3RefClipMinSeconds << "\u2013"
                 << kH3RefClipMaxSeconds << " s";
         throw std::invalid_argument(message.str());
       }
@@ -357,7 +357,7 @@ inline void checkReferenceClipDurations(
     if (combined > kH3RefCombinedMaxSeconds) {
       std::ostringstream message;
       message << "combined " << kind << " duration is " << combined
-              << " s; must be <= " << kH3RefCombinedMaxSeconds << " s";
+              << " s; must be \u2264 " << kH3RefCombinedMaxSeconds << " s";
       throw std::invalid_argument(message.str());
     }
   };

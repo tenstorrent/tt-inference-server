@@ -294,7 +294,9 @@ TEST(VideoGenerateRequestParseTest, ImagePromptsPassThroughAndAreChecked) {
 
   Json::Value duplicate = json;
   duplicate["image_prompts"][1]["frame_pos"] = 0;
-  expectReject(duplicate, "duplicate frame_pos=0 in image_prompts");
+  expectReject(duplicate,
+               "duplicate frame_pos=0 in image_prompts; each image must target a "
+               "distinct frame");
   Json::Value outOfRange = json;
   outOfRange["image_prompts"][1]["frame_pos"] = 81;
   expectReject(outOfRange, "image_prompts[].frame_pos must be in [-1, 81)");
@@ -323,14 +325,30 @@ TEST(VideoGenerateRequestParseTest, ReferencesTakeBase64Only) {
   expectReject(url,
                "references.videos[].url is not supported by this server; send "
                "b64");
+  // Python ignores a group it does not know, so a request with only that is empty
   Json::Value unknown = promptJson();
   unknown["references"]["masks"] = Json::arrayValue;
   expectReject(unknown,
-               "references.masks is not supported; use images, videos or "
-               "audios");
+               "ref2va needs at least one reference; use a t2va call for "
+               "text-only requests");
   Json::Value none = promptJson();
   none["references"] = Json::objectValue;
-  expectReject(none, "references must contain at least one item");
+  expectReject(none,
+               "ref2va needs at least one reference; use a t2va call for "
+               "text-only requests");
+  // exactly one of b64 and url, as in Python's MediaSource
+  Json::Value both = promptJson();
+  both["references"]["images"][0]["b64"] = "aGVsbG8=";
+  both["references"]["images"][0]["url"] = "https://example.com/a.png";
+  expectReject(both, "provide exactly one of b64 or url");
+  Json::Value neither = promptJson();
+  neither["references"]["images"][0] = Json::objectValue;
+  expectReject(neither, "provide exactly one of b64 or url");
+  // a group Python does not know is ignored next to a real one
+  Json::Value extra = promptJson();
+  extra["references"]["images"][0]["b64"] = "aGVsbG8=";
+  extra["references"]["masks"][0]["b64"] = "aGVsbG8=";
+  EXPECT_NO_THROW(VideoGenerateRequest::fromJson(extra, TEST_TASK_ID));
 }
 
 // ---- image-to-video and Ref2VA: routes, media rules ---------------------------
@@ -499,13 +517,19 @@ TEST(VideoMediaTest, ReferenceClipsMustBeTwoToFifteenSecondsAndFifteenCombined) 
   EXPECT_NO_THROW(checkReferenceClipDurations({2.0, 13.0}, {15.0}));
   EXPECT_THROW(checkReferenceClipDurations({1.9}, {}), std::invalid_argument);
   EXPECT_THROW(checkReferenceClipDurations({}, {15.5}), std::invalid_argument);
+  // the messages are Python's, character for character
+  auto message = [](std::vector<double> v, std::vector<double> a) {
+    try {
+      checkReferenceClipDurations(v, a);
+    } catch (const std::invalid_argument& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  EXPECT_EQ(message({1.9}, {}), "videos[0] is 1.9 s; each videos clip must be 2\u201315 s");
+  EXPECT_EQ(message({}, {15.5}), "audios[0] is 15.5 s; each audios clip must be 2\u201315 s");
   // each clip is fine, together they are 16 s
-  EXPECT_THROW(checkReferenceClipDurations({8.0, 8.0}, {}), std::invalid_argument);
-  try {
-    checkReferenceClipDurations({8.0, 8.0}, {});
-  } catch (const std::invalid_argument& e) {
-    EXPECT_NE(std::string(e.what()).find("combined videos duration"), std::string::npos);
-  }
+  EXPECT_EQ(message({8.0, 8.0}, {}), "combined videos duration is 16 s; must be \u2264 15 s");
 }
 
 TEST(VideoMediaTest, ClipProbeReadsDurationSizeFpsAndChannels) {
