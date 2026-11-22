@@ -442,4 +442,4 @@ def test_i2v_dbcache_switch(monkeypatch):
     monkeypatch.setenv("WAN22_I2V_DBCACHE", "1")
     assert wan.i2v_cache_kwargs() == {}
     monkeypatch.setenv("WAN22_I2V_DBCACHE", "0")
-    assert wan.i2v_cache_kwargs() == {"cache_config": None}
+    assert wan.i2v_cache_kwargs() == {"config_overrides": {"cache_config": None}}

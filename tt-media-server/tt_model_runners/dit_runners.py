@@ -967,7 +967,7 @@ class TTWan22I2VRunner(TTDiTRunner):
             # whose residual buffers do not fit the DRAM of a T3K (the C++ server's
             # adapter reads the same variable). Unset keeps the pipeline default.
             cache_kwargs = (
-                {"cache_config": None}
+                {"config_overrides": {"cache_config": None}}
                 if os.environ.get("WAN22_I2V_DBCACHE") == "0"
                 else {}
             )

@@ -53,7 +53,9 @@ def i2v_cache_kwargs() -> dict:
     galaxy), which needs DRAM that a T3K does not have: warmup fails with an
     out-of-memory error. Unset keeps the pipeline default. The Python server's
     I2V runner reads the same variable."""
-    return {"cache_config": None} if os.environ.get("WAN22_I2V_DBCACHE") == "0" else {}
+    if os.environ.get("WAN22_I2V_DBCACHE") == "0":
+        return {"config_overrides": {"cache_config": None}}
+    return {}
 
 
 @register("wan_i2v")
