@@ -337,6 +337,13 @@ templates:
         # 1048576 rather than the card's rounded 1000000, so the longest graded
         # input is exactly max_context - osl = 1,048,448.
         max_model_len: 1048576
+        # The prefill budget of each lane (vllm-tt-plugin gives every lane's
+        # scheduler this value): 4 x max_model_len, so a lane takes its 4
+        # prompts of any length in one prefill. The default (max_context) fits
+        # only 3 chat-templated 256K prompts (4 x 262,196 > 1,048,576) and
+        # splits the wave; the model has no chunked prefill in serving, so the
+        # second prefill stalls every decode.
+        max_num_batched_tokens: 4194304
         # One vLLM lane per mesh row (the model declares supports_tt_lane_dp, and
         # qwen38_vllm.py accepts exactly 8 lanes): max_num_seqs defaults to
         # max_concurrency / 8 = 4 per lane, one request per chip.
