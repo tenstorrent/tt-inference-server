@@ -71,3 +71,7 @@ aiohttp
 # ImportError once --tokenizer-trust-remote-code is enabled.
 tiktoken
 blobfile
+
+# aiperf 0.5.0 pins numpy ~= 1.26.4, and pyarrow 26 refuses numpy < 2, so
+# every aiperf run failed on import. 21.0.0 works with numpy 1.26.
+pyarrow<22
