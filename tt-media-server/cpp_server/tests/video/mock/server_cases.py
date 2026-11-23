@@ -783,6 +783,10 @@ def start_media_server():
                 self.send(404, b"gone")
             elif path == "/huge.png":
                 self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
+            elif path == "/page.png":
+                self.send(200, b"<html>please log in</html>", {"Content-Type": "text/html; charset=utf-8"})
+            elif path == "/octet.png":
+                self.send(200, png, {"Content-Type": "application/octet-stream"})
             elif path == "/text.png":
                 self.send(200, b"this is not an image", {"Content-Type": "image/png"})
             else:
@@ -822,6 +826,15 @@ def check_media_url(base, token):
         expect(base, token, "media url: a 404 is 422", I2V, body(f"{here}/missing.png"), 422, "HTTP 404")
         expect(base, token, "media url: a body over the cap is 413", I2V, body(f"{here}/huge.png"),
                413, "download cap")
+        expect(base, token, "media url: an HTML page is 422 by its content type", I2V, body(f"{here}/page.png"),
+               422, "content type 'text/html', expected an image")
+        status, job = expect(base, token, "media url: application/octet-stream is accepted", I2V,
+                             body(f"{here}/octet.png"), 202)
+        if status == 202:
+            finish(base, token, job["id"])
+        status, payload = expect(base, token, "media url: a URL over the length limit is 400", I2V,
+                                 body(f"{here}/ok.png?X-Amz-Signature=" + "s" * 300), 400, "over the 256-character limit")
+        note("sss" not in detail(payload), "media url: the long URL is not echoed", f"message={detail(payload)[:100]!r}")
         expect(base, token, "media url: a file that is not an image is 422", I2V, body(f"{here}/text.png"),
                422, "not a decodable image")
         status, payload = expect(base, token, "media url: a host that is not allowed is 400", I2V,

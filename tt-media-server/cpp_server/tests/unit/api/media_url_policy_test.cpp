@@ -123,3 +123,48 @@ TEST(MediaUrlPolicy, RedirectsAreJoinedAgainstTheAnsweringUrl) {
   EXPECT_EQ(joinRedirect(base, "b.png"),
             "https://h.example.com:8443/dir/b.png");
 }
+
+TEST(MediaUrlPolicy, ALongUrlIsRefusedAndNotEchoed) {
+  Config c = allowing("example.com");
+  c.maxUrlLength = 60;
+  EXPECT_NO_THROW(checkPolicy("https://example.com/a.png", c));
+  const std::string longUrl =
+      "https://example.com/a.png?X-Amz-Signature=" + std::string(100, 's');
+  try {
+    checkPolicy(longUrl, c);
+    FAIL() << "accepted";
+  } catch (const MediaUrlError& e) {
+    EXPECT_EQ(e.status(), 400);
+    EXPECT_NE(std::string(e.what()).find("over the 60-character limit"),
+              std::string::npos);
+    EXPECT_EQ(std::string(e.what()).find("sss"), std::string::npos);
+  }
+  // the default is 4096
+  EXPECT_EQ(Config{}.maxUrlLength, 4096u);
+}
+
+TEST(MediaUrlPolicy, ContentTypeMustFitTheField) {
+  const std::string url = "https://example.com/a";
+  EXPECT_NO_THROW(checkContentType("image/png", "image", url));
+  EXPECT_NO_THROW(checkContentType("IMAGE/JPEG; charset=binary", "image", url));
+  EXPECT_NO_THROW(checkContentType("video/mp4", "video", url));
+  EXPECT_NO_THROW(checkContentType("audio/mpeg", "audio", url));
+  // a bucket that does not know the type, and an answer without one
+  EXPECT_NO_THROW(checkContentType("application/octet-stream", "image", url));
+  EXPECT_NO_THROW(checkContentType("binary/octet-stream", "video", url));
+  EXPECT_NO_THROW(checkContentType("", "image", url));
+  EXPECT_NO_THROW(checkContentType("  ", "image", url));
+  for (const char* wrong : {"text/html; charset=utf-8", "application/json",
+                            "video/mp4", "image/png-but-not"}) {
+    EXPECT_THROW(checkContentType(wrong, "audio", url), MediaUrlError) << wrong;
+  }
+  try {
+    checkContentType("text/html", "image", "https://example.com/a.png");
+    FAIL() << "accepted";
+  } catch (const MediaUrlError& e) {
+    EXPECT_EQ(e.status(), 422);
+    EXPECT_EQ(std::string(e.what()),
+              "Media URL returned content type 'text/html', expected an image: "
+              "https://example.com/a.png");
+  }
+}

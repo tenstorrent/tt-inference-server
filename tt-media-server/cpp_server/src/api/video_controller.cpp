@@ -206,6 +206,7 @@ struct UrlSlot {
   bool imagePrompt;  // image_prompts[].image, else references.*[].url
   size_t capChars;
   std::string url;
+  std::string kind;  // "image", "video" or "audio"
 };
 
 std::vector<UrlSlot> urlSlots(domain::VideoGenerateRequest& request) {
@@ -215,8 +216,8 @@ std::vector<UrlSlot> urlSlots(domain::VideoGenerateRequest& request) {
     for (auto& entry : *request.imagePrompts) {
       if (entry["image"].isString() &&
           dv::isMediaUrl(entry["image"].asString())) {
-        slots.push_back(
-            {&entry, true, dv::kMaxBase64ImageLen, entry["image"].asString()});
+        slots.push_back({&entry, true, dv::kMaxBase64ImageLen,
+                         entry["image"].asString(), "image"});
       }
     }
   }
@@ -224,13 +225,15 @@ std::vector<UrlSlot> urlSlots(domain::VideoGenerateRequest& request) {
     struct Group {
       const char* key;
       size_t cap;
+      const char* kind;
     };
-    for (const Group& group : {Group{"images", dv::kMaxBase64ImageLen},
-                               Group{"videos", dv::kMaxBase64VideoLen},
-                               Group{"audios", dv::kMaxBase64AudioLen}}) {
+    for (const Group& group : {Group{"images", dv::kMaxBase64ImageLen, "image"},
+                               Group{"videos", dv::kMaxBase64VideoLen, "video"},
+                               Group{"audios", dv::kMaxBase64AudioLen, "audio"}}) {
       for (auto& source : (*request.references)[group.key]) {
         if (source.isMember("url")) {
-          slots.push_back({&source, false, group.cap, source["url"].asString()});
+          slots.push_back({&source, false, group.cap,
+                           source["url"].asString(), group.kind});
         }
       }
     }
@@ -270,7 +273,7 @@ void resolveMediaUrls(domain::VideoGenerateRequest& request) {
       std::chrono::duration_cast<std::chrono::steady_clock::duration>(
           std::chrono::duration<double>(config.timeoutSeconds));
   for (const UrlSlot& slot : urlSlots(request)) {
-    const std::string bytes = mu::downloadMediaUrl(slot.url, config, deadline);
+    const std::string bytes = mu::downloadMediaUrl(slot.url, slot.kind, config, deadline);
     const std::string encoded = tt::utils::image_codec::base64Encode(
         reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     if (encoded.size() > slot.capChars) {

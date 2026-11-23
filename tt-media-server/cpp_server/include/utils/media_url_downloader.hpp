@@ -10,7 +10,8 @@
 
 namespace tt::utils::media_url {
 
-/** Downloads one media asset under `config`'s policy; blocks the calling
+/** Downloads one media asset (`kind`: "image", "video" or "audio", what the
+ *  field holds) under `config`'s policy; blocks the calling
  *  thread (call it from a helper thread, never from an HTTP handler thread).
  *
  *  Redirects are followed by hand (301/302/303/307/308, at most
@@ -21,7 +22,8 @@ namespace tt::utils::media_url {
  *  The body is read whole and then compared with `maxBytes` (a `Content-Length`
  *  over the cap is refused first, but the HTTP client does not stream), so the
  *  allowed list is what keeps a hostile origin out. */
-std::string downloadMediaUrl(const std::string& url, const Config& config,
+std::string downloadMediaUrl(const std::string& url, const std::string& kind,
+                             const Config& config,
                              std::chrono::steady_clock::time_point deadline);
 
 }  // namespace tt::utils::media_url

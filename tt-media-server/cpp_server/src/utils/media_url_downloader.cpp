@@ -45,7 +45,8 @@ const char* resultText(drogon::ReqResult r) {
 
 }  // namespace
 
-std::string downloadMediaUrl(const std::string& url, const Config& config,
+std::string downloadMediaUrl(const std::string& url, const std::string& kind,
+                             const Config& config,
                              std::chrono::steady_clock::time_point deadline) {
   if (config.timeoutSeconds <= 0) {
     throw MediaUrlError(ErrorKind::Config,
@@ -119,6 +120,8 @@ std::string downloadMediaUrl(const std::string& url, const Config& config,
           "Media URL returned HTTP " + std::to_string(status) +
               " (an expired presigned URL typically returns 403): " + safe);
     }
+
+    checkContentType(response->getHeader("content-type"), kind, safe);
 
     const std::string declared = response->getHeader("content-length");
     if (!declared.empty() &&

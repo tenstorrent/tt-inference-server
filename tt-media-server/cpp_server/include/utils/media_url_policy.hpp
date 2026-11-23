@@ -24,7 +24,11 @@
  *    suffix, never the bare suffix and never `evil-suffix`). With an empty list
  *    every URL is refused, so the download surface exists only where an
  *    operator opened it;
+ *  - a URL is at most `MEDIA_URL_MAX_LENGTH` characters (4096), a presigned
+ *    URL included;
  *  - the check runs on the first URL and on every redirect hop;
+ *  - the answer's `Content-Type` must fit what the field holds (an image, a
+ *    video or an audio), so an HTML error or login page is not read as media;
  *  - errors and logs never carry the query string (presigned URLs keep their
  *    credentials there).
  *
@@ -70,6 +74,7 @@ struct Config {
   size_t maxBytes = 50'000'000;       // MEDIA_URL_MAX_BYTES
   double timeoutSeconds = 300.0;      // MEDIA_URL_TIMEOUT_SECONDS, all URLs of one request
   int maxRedirects = 5;               // MEDIA_URL_MAX_REDIRECTS
+  size_t maxUrlLength = 4096;         // MEDIA_URL_MAX_LENGTH
 
   static Config fromEnv() {
     Config c;
@@ -94,10 +99,12 @@ struct Config {
         c.timeoutSeconds = std::stod(*v);
       }
       if (auto v = text("MEDIA_URL_MAX_REDIRECTS")) c.maxRedirects = std::stoi(*v);
+      if (auto v = text("MEDIA_URL_MAX_LENGTH")) c.maxUrlLength = std::stoull(*v);
     } catch (const std::exception&) {
       throw MediaUrlError(ErrorKind::Config,
-                          "MEDIA_URL_MAX_BYTES, MEDIA_URL_TIMEOUT_SECONDS and "
-                          "MEDIA_URL_MAX_REDIRECTS must be numbers");
+                          "MEDIA_URL_MAX_BYTES, MEDIA_URL_TIMEOUT_SECONDS, "
+                          "MEDIA_URL_MAX_REDIRECTS and MEDIA_URL_MAX_LENGTH "
+                          "must be numbers");
     }
     return c;
   }
@@ -326,6 +333,14 @@ inline ParsedUrl checkPolicy(const std::string& url, const Config& config) {
                         "Media URL download requires MEDIA_URL_ALLOWED_DOMAINS "
                         "to be configured on this server; send the asset inline.");
   }
+  if (url.size() > config.maxUrlLength) {
+    // Not echoed: the URL may carry a credential in its query.
+    throw MediaUrlError(ErrorKind::Policy,
+                        "Media URL is " + std::to_string(url.size()) +
+                            " characters, over the " +
+                            std::to_string(config.maxUrlLength) +
+                            "-character limit");
+  }
   ParsedUrl parsed = parseUrl(url);
   const std::string host = detail::normalizeHostname(parsed.host);
   if (!hostIsAllowed(host, allowed)) {
@@ -336,6 +351,28 @@ inline ParsedUrl checkPolicy(const std::string& url, const Config& config) {
   }
   parsed.host = host;
   return parsed;
+}
+
+/** What the media type of an answer says about the file. `kind` is what the
+ *  field holds: "image", "video" or "audio". Accepted: `<kind>/*` and the
+ *  generic binary types a bucket sends for an upload made without a type
+ *  (`application/octet-stream`, `binary/octet-stream`), and no header at all.
+ *  Refused: anything else (`text/html` of an error or login page, JSON, ...).
+ *  The content is decoded later anyway; this only gives a clear message and
+ *  stops a wrong answer early. Throws Fetch (422), as Python does for an
+ *  origin that fails us. */
+inline void checkContentType(const std::string& header, const std::string& kind,
+                             const std::string& safeUrl) {
+  std::string type = header.substr(0, header.find(';'));
+  const auto a = type.find_first_not_of(" \t");
+  if (a == std::string::npos) return;  // no Content-Type
+  type = detail::lower(type.substr(a, type.find_last_not_of(" \t") - a + 1));
+  if (type == "application/octet-stream" || type == "binary/octet-stream") return;
+  if (type.rfind(kind + "/", 0) == 0) return;
+  throw MediaUrlError(ErrorKind::Fetch,
+                      "Media URL returned content type '" + type +
+                          "', expected " + (kind == "image" ? "an " : "a ") +
+                          kind + ": " + safeUrl);
 }
 
 /** The URL a redirect `Location` points to, from the URL that answered. */

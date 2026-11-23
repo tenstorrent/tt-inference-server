@@ -96,7 +96,8 @@ run_phase i2v "" -- MODEL_RUNNER=tt-wan2.2-i2v TT_VIDEO_MOCK_WRITE_FILE=$WRITE
 # Media URLs: only hosts on MEDIA_URL_ALLOWED_DOMAINS (the test starts its own HTTP
 # server on 127.0.0.1). The i2v phase above has no list, so it checks the refusal.
 run_phase media-url "" -- MODEL_RUNNER=tt-wan2.2-i2v TT_VIDEO_MOCK_WRITE_FILE=$WRITE \
-  MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1 MEDIA_URL_MAX_BYTES=2000000 MEDIA_URL_MAX_REDIRECTS=3
+  MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1 MEDIA_URL_MAX_BYTES=2000000 MEDIA_URL_MAX_REDIRECTS=3 \
+  MEDIA_URL_MAX_LENGTH=256
 run_phase fl2va "" -- MODEL_RUNNER=tt-minimax-h3-fl2va
 run_phase ref2va "" -- MODEL_RUNNER=tt-minimax-h3-ref2va MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1
 exit $rc
