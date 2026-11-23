@@ -330,6 +330,10 @@ templates:
         # 1M (max_model_len below): 10 widths, 606 MiB; 900 MiB leaves room
         # for the prefill traces.
         trace_region_size: 943718400  # 900 MB
+        # Decode tokens picked on the device from the model's top candidates
+        # (greedy and top_k <= 32; the checkpoint's generation_config asks for
+        # top_k 20) instead of reading every step's full logits to the host.
+        sample_on_device_mode: decode_only
       vllm_args:
         # The YaRN override, verbatim from the Qwen3.8-Flash-Next model card.
         # Mandatory — see the banner above.
