@@ -287,11 +287,9 @@ TEST(VideoGenerateRequestParseTest, ImagePromptsPassThroughAndAreChecked) {
   ASSERT_EQ(req.imagePrompts->size(), 2u);
   EXPECT_EQ((*req.imagePrompts)[0]["frame_pos"].asInt(), 0);
   EXPECT_EQ((*req.imagePrompts)[1]["image"].asString(), "d29ybGQ=");
-  // The worker gets the images; the job record only what they pin.
+  // The worker gets the images; the job record says nothing about them.
   EXPECT_EQ(req.toJson()["image_prompts"][1]["image"].asString(), "d29ybGQ=");
-  EXPECT_FALSE(
-      req.toJson(/*withMedia=*/false)["image_prompts"][1].isMember("image"));
-  EXPECT_EQ(req.toJson(false)["image_prompts"][1]["frame_pos"].asInt(), -1);
+  EXPECT_FALSE(req.toJson(/*withMedia=*/false).isMember("image_prompts"));
 
   Json::Value duplicate = json;
   duplicate["image_prompts"][1]["frame_pos"] = 0;
@@ -318,14 +316,17 @@ TEST(VideoGenerateRequestParseTest, ReferencesTakeBase64Only) {
   ASSERT_TRUE(req.references.has_value());
   EXPECT_EQ(req.toJson()["references"]["images"][0]["b64"].asString(),
             "aGVsbG8=");
-  EXPECT_EQ(req.toJson(false)["references"]["images"].asUInt(), 1u);
-  EXPECT_EQ(req.toJson(false)["references"]["audios"].asUInt(), 0u);
+  EXPECT_FALSE(req.toJson(false).isMember("references"));
 
+  // A URL source is kept as it is (the controller fetches it before the job is
+  // queued and puts the base64 in its place).
   Json::Value url = promptJson();
   url["references"]["videos"][0]["url"] = "https://example.com/a.mp4";
-  expectReject(url,
-               "references.videos[].url is not supported by this server; send "
-               "b64");
+  url["references"]["videos"][0].removeMember("b64");
+  const auto fromUrl = VideoGenerateRequest::fromJson(url, TEST_TASK_ID);
+  EXPECT_EQ((*fromUrl.references)["videos"][0]["url"].asString(),
+            "https://example.com/a.mp4");
+  EXPECT_FALSE((*fromUrl.references)["videos"][0].isMember("b64"));
   // Python ignores a group it does not know, so a request with only that is empty
   Json::Value unknown = promptJson();
   unknown["references"]["masks"] = Json::arrayValue;

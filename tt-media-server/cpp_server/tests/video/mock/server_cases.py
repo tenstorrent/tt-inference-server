@@ -13,6 +13,10 @@ tests/video/mock/run_server_tests.sh starts the server once per --phase:
   sync-error  default mock (result is mock://, not a file): sync answers 500.
   limits      MAX_JOBS=2: the third job gets 503 (job limit).
   warmup      TT_VIDEO_MOCK_WARMUP_MS=6000: POST during warmup gets 503.
+  media-url   MODEL_RUNNER=tt-wan2.2-i2v, MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1: image
+              URLs on /i2v are downloaded from a local HTTP server started by this
+              script (redirects, a host that is not allowed, 404, too large, not an
+              image); ref2va does the same for a reference image.
   cancel-race TT_MEDIA_TEST_PRECLAIM_DELAY_MS=1500 + TT_VIDEO_MOCK_DELAY_MS=3000:
               a cancel that lands after the worker popped the task but before
               CLAIMED must still stop it (the shell script then checks the
@@ -596,9 +600,9 @@ def check_i2v(base, token):
     status, job = expect(base, token, "i2v: /generations/i2v with a PNG is accepted",
                          I2V, {"prompt": "a stream", "image_prompts": prompts}, 202)
     if status == 202:
-        echo = job.get("request_parameters", {}).get("image_prompts")
-        note(echo == [{"frame_pos": 0}], "i2v: the job echoes frame_pos only, not the image",
-             f"image_prompts={echo}")
+        echo = job.get("request_parameters", {})
+        note("image_prompts" not in echo, "i2v: the job says nothing about the images (no image_prompts, no frame_pos)",
+             f"keys={sorted(echo)}")
         final = finish(base, token, job["id"])
         note(final == "completed", "i2v: the job completes", f"status={final}")
     for label, image in (("JPEG", JPEG_B64), ("WebP", WEBP_B64)):
@@ -615,9 +619,9 @@ def check_i2v(base, token):
     expect(base, token, "i2v: duplicate frame_pos", I2V,
            {"prompt": "p", "image_prompts": [{"image": png, "frame_pos": 3}, {"image": png, "frame_pos": 3}]},
            422, "duplicate frame_pos")
-    expect(base, token, "i2v: a URL is refused with 400 (downloads are off)", I2V,
+    expect(base, token, "i2v: a URL is refused with 400 (no allowed domains)", I2V,
            {"prompt": "p", "image_prompts": [{"image": "https://example.com/a.png?X-Amz-Signature=secret", "frame_pos": 0}]},
-           400, "URL downloads are not enabled")
+           400, "requires MEDIA_URL_ALLOWED_DOMAINS")
     status, job = expect(base, token, "i2v: references are ignored on /i2v", I2V,
                          {"prompt": "p", "image_prompts": prompts, "references": {"images": [{"b64": "x"}]}}, 202)
     if status == 202:
@@ -681,8 +685,8 @@ def check_ref2va(base, token):
     status, job = expect(base, token, "ref2va: an image, a 3 s video and a 3 s audio are accepted", REF2VA,
                          {"prompt": "a stream", "references": {"images": [{"b64": image}], "videos": [{"b64": video}], "audios": [{"b64": audio}]}}, 202)
     if status == 202:
-        echo = job.get("request_parameters", {}).get("references")
-        note(echo == {"images": 1, "videos": 1, "audios": 1}, "ref2va: the job echoes the counts, not the media", f"references={echo}")
+        echo = job.get("request_parameters", {})
+        note("references" not in echo, "ref2va: the job says nothing about the references (no media, no counts)", f"keys={sorted(echo)}")
         final = finish(base, token, job["id"])
         note(final == "completed", "ref2va: the job completes", f"status={final}")
     expect(base, token, "ref2va: references are required", REF2VA, {"prompt": "p"}, 422, "references")
@@ -725,8 +729,116 @@ def check_ref2va(base, token):
     p95 = waits[int(len(waits) * 0.95)]
     note(p95 < 30, "ref2va: /tt-liveness stays fast while 8 clients post clips",
          f"p50 {waits[len(waits) // 2]:.1f} ms, p95 {p95:.1f} ms, max {waits[-1]:.1f} ms (limit 30 ms at p95)")
-    expect(base, token, "ref2va: a URL is refused with 400", REF2VA,
-           {"prompt": "p", "references": {"images": [{"url": "https://example.com/a.png"}]}}, 400, "URL downloads are not enabled")
+    expect(base, token, "ref2va: a URL on a host that is not allowed is 400", REF2VA,
+           {"prompt": "p", "references": {"images": [{"url": "https://example.com/a.png"}]}}, 400,
+           "'example.com' is not in the allowed domains list")
+    port, stop = start_media_server()
+    try:
+        status, job = expect(base, token, "ref2va: an image URL, a 3 s video and a 3 s audio are accepted", REF2VA,
+                             {"prompt": "a stream", "references": {"images": [{"url": f"http://127.0.0.1:{port}/ref.png"}],
+                                                                     "videos": [{"b64": video}], "audios": [{"b64": audio}]}}, 202)
+        if status == 202:
+            final = finish(base, token, job["id"])
+            note(final == "completed", "ref2va: the job with an image URL completes", f"status={final}")
+    finally:
+        stop()
+
+
+def start_media_server():
+    """A local HTTP server for the media-URL checks. Returns (port, stop)."""
+    import base64
+    import http.server
+    import threading
+
+    png = base64.b64decode(png_b64(64, 48))
+    ref = base64.b64decode(png_b64(64, 64))
+    holder = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, status, body=b"", headers=None):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            port = holder["port"]
+            if path == "/ok.png":
+                self.send(200, png, {"Content-Type": "image/png"})
+            elif path == "/ref.png":
+                self.send(200, ref, {"Content-Type": "image/png"})
+            elif path == "/redirect.png":
+                self.send(302, headers={"Location": "/ok.png"})
+            elif path == "/hop-out.png":
+                self.send(302, headers={"Location": f"http://localhost:{port}/ok.png"})
+            elif path == "/loop.png":
+                self.send(302, headers={"Location": "/loop.png"})
+            elif path == "/missing.png":
+                self.send(404, b"gone")
+            elif path == "/huge.png":
+                self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
+            elif path == "/text.png":
+                self.send(200, b"this is not an image", {"Content-Type": "image/png"})
+            else:
+                self.send(404)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    holder["port"] = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return holder["port"], server.shutdown
+
+
+def check_media_url(base, token):
+    """Wan2.2 I2V with MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1 (the local server)."""
+    port, stop = start_media_server()
+    try:
+        here = f"http://127.0.0.1:{port}"
+
+        def body(url):
+            return {"prompt": "a stream", "image_prompts": [{"image": url, "frame_pos": 0}]}
+
+        status, job = expect(base, token, "media url: an image on an allowed host is accepted",
+                             I2V, body(f"{here}/ok.png?X-Amz-Signature=secret"), 202)
+        if status == 202:
+            params = job.get("request_parameters", {})
+            note("image_prompts" not in params and "secret" not in json.dumps(job),
+                 "media url: the job record has no image and no query string", f"keys={sorted(params)}")
+            final = finish(base, token, job["id"])
+            note(final == "completed", "media url: the job completes", f"status={final}")
+        status, job = expect(base, token, "media url: a redirect on the same host is followed",
+                             I2V, body(f"{here}/redirect.png"), 202)
+        if status == 202:
+            finish(base, token, job["id"])
+        expect(base, token, "media url: a redirect to a host that is not allowed is 400",
+               I2V, body(f"{here}/hop-out.png"), 400, "'localhost' is not in the allowed domains list")
+        expect(base, token, "media url: a redirect loop is 400 after the limit",
+               I2V, body(f"{here}/loop.png"), 400, "exceeded 3 redirects")
+        expect(base, token, "media url: a 404 is 422", I2V, body(f"{here}/missing.png"), 422, "HTTP 404")
+        expect(base, token, "media url: a body over the cap is 413", I2V, body(f"{here}/huge.png"),
+               413, "download cap")
+        expect(base, token, "media url: a file that is not an image is 422", I2V, body(f"{here}/text.png"),
+               422, "not a decodable image")
+        status, payload = expect(base, token, "media url: a host that is not allowed is 400", I2V,
+                                 body("https://example.com/a.png?X-Amz-Signature=secret"), 400,
+                                 "'example.com' is not in the allowed domains list")
+        note("secret" not in detail(payload), "media url: the error does not carry the query string",
+             f"message={detail(payload)[:100]!r}")
+        # not http(s): not a URL for the server, so it is read as base64 and refused as an image
+        expect(base, token, "media url: ftp is not a URL, so it is not a decodable image", I2V,
+               body("ftp://127.0.0.1/a.png"), 422, "not a decodable image")
+        expect(base, token, "media url: credentials in the URL are refused", I2V,
+               body("http://127.0.0.1@evil.net/a.png"), 400, "credentials")
+        status, _, live = raw(base, "GET", "/tt-liveness")
+        note(status == 200 and live.get("model_ready") is True, "media url: the server still answers",
+             f"status={status}")
+    finally:
+        stop()
 
 
 def main():
@@ -735,7 +847,7 @@ def main():
     parser.add_argument(
         "--phase",
         default="main",
-        choices=["main", "sync-error", "limits", "warmup", "cancel-race", "i2v", "fl2va", "ref2va"],
+        choices=["main", "sync-error", "limits", "warmup", "cancel-race", "i2v", "media-url", "fl2va", "ref2va"],
     )
     parser.add_argument(
         "--max-queue",
@@ -769,6 +881,8 @@ def main():
             check_cancel_race(base, token)
         elif args.phase == "i2v":
             check_i2v(base, token)
+        elif args.phase == "media-url":
+            check_media_url(base, token)
         elif args.phase == "fl2va":
             check_fl2va(base, token)
         elif args.phase == "ref2va":

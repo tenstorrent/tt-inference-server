@@ -158,15 +158,16 @@ is text-only and ignores `image_prompts` and `references`):
   256 to 5760 pixels, one asset over its base64 cap is `422`, all inline media over
   64,000,000 characters is `413`, the upload route answers `415` for a file that is not
   PNG, JPEG or WebP and `413` over 30,000,000 bytes.
-- Media must be inline base64. A media URL (`image_prompts[].image` starting with
-  `http(s)://`, `references.*[].url`) is refused with `400`, which is what the Python server
-  does until its operator allows URL downloads; this server has no downloader yet.
-- The job record (`GET`) shows only `frame_pos` and the reference counts, not the base64.
-  The Python server stores and echoes the whole request on every poll, media included.
-  Jobs are kept in memory here (up to `MAX_JOBS`, each with up to 64,000,000 characters of
-  media), so the media is not kept: a client that reads `request_parameters.image_prompts[].image`
-  or the `references` payload back finds `frame_pos` and counts instead. The media itself
-  goes to the model as before.
+- Media is sent as base64 or as a URL (`image_prompts[].image` starting with `http(s)://`,
+  `references.*[].url`). A URL is fetched by the server before the job is queued and
+  replaced by its base64, so the model sees what an inline request carries. It follows
+  the Python server's rules (`utils/media_downloader.py`, allowed-domains mode); see
+  [Media URLs](#media-urls) below. With no allowed domains every URL is refused with `400`.
+- The job record (`GET`) says nothing about the media: `request_parameters` has no
+  `image_prompts` and no `references` (no images, no `frame_pos`, no counts). The Python
+  server stores and echoes the whole request on every poll, media included. Jobs are kept
+  in memory here (up to `MAX_JOBS`, each with up to 64,000,000 characters of media), so
+  the media is not kept. The media itself goes to the model as before.
 - On a MiniMax-H3 deployment the request is admitted at submit against the model's served
   envelope, as Python's `admit_request` does, with its messages: `aspect_ratio` (21:9, 16:9,
   4:3, 1:1, 3:4, 9:16), `duration` (a whole number of seconds from 4 to 15), an explicit
@@ -532,7 +533,7 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
   runner and compared with the Python server's checks.
 - The clips of a Ref2VA request are probed with `ffprobe` (about 40 ms each) on a pool of
   four helper threads, not on the HTTP thread.
-- No media URL download (a URL is refused with `400`); images and references are sent as
+- Media URLs work only for the hosts in `MEDIA_URL_ALLOWED_DOMAINS` (see [Media URLs](#media-urls)); images and references are otherwise sent as
   base64.
 
 ## Tests

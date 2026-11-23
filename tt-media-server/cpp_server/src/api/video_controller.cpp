@@ -7,12 +7,14 @@
 #include <trantor/utils/ConcurrentTaskQueue.h>
 #include <json/json.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iomanip>
 #include <optional>
 #include <sstream>
+#include <vector>
 
 #include "config/settings.hpp"
 #include "domain/video/ordered_json.hpp"
@@ -25,6 +27,8 @@
 #include "utils/image_codec.hpp"
 #include "utils/id_generator.hpp"
 #include "utils/logger.hpp"
+#include "utils/media_url_downloader.hpp"
+#include "utils/media_url_policy.hpp"
 
 namespace tt::api {
 
@@ -171,41 +175,129 @@ drogon::HttpResponsePtr refusal(int status, const std::string& message) {
                     status >= 500 ? "server_error" : "invalid_request_error");
 }
 
-/** URLs are refused with 400 unless the operator enables downloads: with the
- *  Python default (no allowed domains, no public hosts) every URL-valued media
- *  field is refused the same way. Downloading is a separate step. */
-std::optional<std::string> mediaUrlRefusal(const Json::Value& body) {
-  const char* message =
-      "Media URL downloads are not enabled on this server; send the media "
-      "as base64";
-  const Json::Value& prompts = body["image_prompts"];
-  if (prompts.isArray()) {
-    for (const auto& entry : prompts) {
-      if (entry.isObject() && entry["image"].isString() &&
-          domain::video::isMediaUrl(entry["image"].asString())) {
-        return message;
+namespace mu = tt::utils::media_url;
+
+/** The URL policy of this deployment, read once from the environment (see
+ *  utils/media_url_policy.hpp). With no MEDIA_URL_ALLOWED_DOMAINS every URL is
+ *  refused with 400, as on the Python server. */
+const mu::Config& mediaUrlConfig() {
+  static const mu::Config config = [] {
+    mu::Config c;
+    try {
+      c = mu::Config::fromEnv();
+    } catch (const std::exception& e) {
+      TT_LOG_ERROR("[VideoController] {}; media URLs are refused", e.what());
+      c.enabled = false;
+    }
+    if (c.allowPublicHosts) {
+      TT_LOG_WARN(
+          "[VideoController] MEDIA_URL_ALLOW_PUBLIC_HOSTS is not supported by "
+          "this server and is ignored: only MEDIA_URL_ALLOWED_DOMAINS decides");
+    }
+    return c;
+  }();
+  return config;
+}
+
+/** One media field that holds a URL: the node to fix up and the cap of the
+ *  base64 it turns into. */
+struct UrlSlot {
+  Json::Value* node;
+  bool imagePrompt;  // image_prompts[].image, else references.*[].url
+  size_t capChars;
+  std::string url;
+};
+
+std::vector<UrlSlot> urlSlots(domain::VideoGenerateRequest& request) {
+  namespace dv = domain::video;
+  std::vector<UrlSlot> slots;
+  if (request.imagePrompts) {
+    for (auto& entry : *request.imagePrompts) {
+      if (entry["image"].isString() &&
+          dv::isMediaUrl(entry["image"].asString())) {
+        slots.push_back(
+            {&entry, true, dv::kMaxBase64ImageLen, entry["image"].asString()});
       }
     }
   }
-  const Json::Value& refs = body["references"];
-  if (refs.isObject()) {
-    for (const char* kind : {"images", "videos", "audios"}) {
-      if (!refs[kind].isArray()) continue;
-      for (const auto& source : refs[kind]) {
-        if (source.isObject() && source.isMember("url") &&
-            !source["url"].isNull() &&
-            !(source.isMember("b64") && !source["b64"].isNull())) {
-          return message;
+  if (request.references) {
+    struct Group {
+      const char* key;
+      size_t cap;
+    };
+    for (const Group& group : {Group{"images", dv::kMaxBase64ImageLen},
+                               Group{"videos", dv::kMaxBase64VideoLen},
+                               Group{"audios", dv::kMaxBase64AudioLen}}) {
+      for (auto& source : (*request.references)[group.key]) {
+        if (source.isMember("url")) {
+          slots.push_back({&source, false, group.cap, source["url"].asString()});
         }
       }
     }
   }
-  return std::nullopt;
+  return slots;
+}
+
+/** Base64 characters the request carries in its body (URLs are not in it). */
+size_t inlineMediaChars(const domain::VideoGenerateRequest& request) {
+  namespace dv = domain::video;
+  size_t total = 0;
+  if (request.imagePrompts) {
+    for (const auto& entry : *request.imagePrompts) {
+      const std::string image = entry["image"].asString();
+      if (!dv::isMediaUrl(image)) total += image.size();
+    }
+  }
+  if (request.references) {
+    for (const char* kind : {"images", "videos", "audios"}) {
+      for (const auto& source : (*request.references)[kind]) {
+        if (source.isMember("b64")) total += source["b64"].asString().size();
+      }
+    }
+  }
+  return total;
+}
+
+/** Downloads every URL of the request and puts its base64 in its place, so the
+ *  runner and the checks see what an inline request would have carried
+ *  (Python's `_resolve_image_prompt_urls` / `_resolve_media_source_urls`).
+ *  All the URLs of one request share one time budget. Throws MediaUrlError or
+ *  MediaRequestError. */
+void resolveMediaUrls(domain::VideoGenerateRequest& request) {
+  const mu::Config& config = mediaUrlConfig();
+  const auto deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+          std::chrono::duration<double>(config.timeoutSeconds));
+  for (const UrlSlot& slot : urlSlots(request)) {
+    const std::string bytes = mu::downloadMediaUrl(slot.url, config, deadline);
+    const std::string encoded = tt::utils::image_codec::base64Encode(
+        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    if (encoded.size() > slot.capChars) {
+      throw domain::video::MediaRequestError(
+          413, "Downloaded media base64-encodes to " +
+                   std::to_string(encoded.size()) + " chars, over the " +
+                   std::to_string(slot.capChars) + "-char cap");
+    }
+    if (slot.imagePrompt) {
+      (*slot.node)["image"] = encoded;
+    } else {
+      slot.node->removeMember("url");
+      (*slot.node)["b64"] = encoded;
+    }
+  }
 }
 
 /** Four threads for the ffprobe runs of the media checks. */
 trantor::ConcurrentTaskQueue& mediaCheckQueue() {
   static trantor::ConcurrentTaskQueue queue(4, "video-media-check");
+  return queue;
+}
+
+/** Four threads for the media downloads (a download can take minutes, so it
+ *  does not share the threads of the quick ffprobe runs). */
+trantor::ConcurrentTaskQueue& mediaDownloadQueue() {
+  static trantor::ConcurrentTaskQueue queue(4, "video-media-download");
   return queue;
 }
 
@@ -326,10 +418,6 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
   // Each route reads only its own media field, like the Python request
   // classes: `/generations` ignores image_prompts and references, `/i2v` needs
   // image_prompts and ignores references, `/ref2va` the other way round.
-  if (const auto no = mediaUrlRefusal(body)) {
-    callback(refusal(400, *no));
-    return;
-  }
   Json::Value shaped = body;
   if (route != dv::VideoRoute::I2V) shaped.removeMember("image_prompts");
   if (route != dv::VideoRoute::Ref2va) shaped.removeMember("references");
@@ -352,6 +440,20 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
     return;
   }
 
+  // URL media (allowed domains only): every URL is checked against the policy
+  // now, without any network, so a refused one answers at once; the downloads
+  // and the checks then run on a helper thread, like the clip probes.
+  const bool hasUrls = !urlSlots(*request).empty();
+  if (hasUrls) {
+    try {
+      for (const UrlSlot& slot : urlSlots(*request)) {
+        mu::checkPolicy(slot.url, mediaUrlConfig());
+      }
+    } catch (const mu::MediaUrlError& e) {
+      callback(refusal(e.status(), e.what()));
+      return;
+    }
+  }
   // The media checks read the image headers and run ffprobe on each video and
   // audio clip (tens of milliseconds each). A request with clips is checked on
   // a helper thread, so the HTTP thread keeps answering other requests; the
@@ -362,7 +464,7 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
       ((*request->references)["videos"].size() +
            (*request->references)["audios"].size() >
        0);
-  if (!hasClips) {
+  if (!hasClips && !hasUrls) {
     try {
       dv::checkRequestMedia(*request, deployment_);
     } catch (const dv::MediaRequestError& e) {
@@ -382,9 +484,18 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
   };
   auto pending = std::make_shared<Pending>(
       Pending{std::move(callback), std::move(*request)});
-  mediaCheckQueue().runTaskInQueue([this, req, body, pending]() {
+  auto work = [this, req, body, pending, hasUrls]() {
     try {
-      dv::checkRequestMedia(pending->request, deployment_);
+      std::optional<size_t> inlineChars;
+      if (hasUrls) {
+        // What was inline, counted before the downloads fill the URL fields.
+        inlineChars = inlineMediaChars(pending->request);
+        resolveMediaUrls(pending->request);
+      }
+      dv::checkRequestMedia(pending->request, deployment_, inlineChars);
+    } catch (const mu::MediaUrlError& e) {
+      pending->callback(refusal(e.status(), e.what()));
+      return;
     } catch (const dv::MediaRequestError& e) {
       pending->callback(refusal(e.status(), e.what()));
       return;
@@ -395,7 +506,9 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
     }
     submit(req, std::move(pending->callback), body,
            std::move(pending->request));
-  });
+  };
+  (hasUrls ? mediaDownloadQueue() : mediaCheckQueue())
+      .runTaskInQueue(std::move(work));
 }
 
 void VideoController::submit(const drogon::HttpRequestPtr& req,

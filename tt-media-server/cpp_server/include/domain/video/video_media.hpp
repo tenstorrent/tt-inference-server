@@ -434,7 +434,9 @@ inline void checkCap(const std::string& name, const std::string& b64,
  *  reference shapes), like Python's `admit_request`, so a request the model
  *  is not warmed for is a 422 now and not a failed job later. */
 inline void checkRequestMedia(const VideoGenerateRequest& request,
-                              VideoDeployment deployment) {
+                              VideoDeployment deployment,
+                              std::optional<size_t> inlineMediaChars =
+                                  std::nullopt) {
   const Json::Value* prompts =
       request.imagePrompts ? &*request.imagePrompts : nullptr;
   const Json::Value* refs = request.references ? &*request.references : nullptr;
@@ -451,6 +453,9 @@ inline void checkRequestMedia(const VideoGenerateRequest& request,
       }
     }
   }
+  // Media fetched from a URL is not in the request body, so it does not count:
+  // the caller that downloaded some passes the total of what was inline.
+  if (inlineMediaChars) total = *inlineMediaChars;
   if (total > kMaxInlineMediaLen) {
     throw MediaRequestError(
         413, "Inline media totals " + std::to_string(total) +

@@ -1236,7 +1236,8 @@ target_include_directories(image_generate_request_test PRIVATE
 
 add_executable(video_generate_request_test
     tests/unit/api/video_generate_request_test.cpp
-    tests/unit/api/video_job_store_test.cpp)
+    tests/unit/api/video_job_store_test.cpp
+    tests/unit/api/media_url_policy_test.cpp)
 target_link_libraries(video_generate_request_test PRIVATE
     JsonCpp::JsonCpp
     GTest::gtest_main
@@ -2093,6 +2094,7 @@ set(SOURCES
     src/services/embedding_service.cpp
     src/api/image_controller.cpp
     src/api/video_controller.cpp
+    src/utils/media_url_downloader.cpp
     src/api/video_ui_controller.cpp
     src/runtime/runners/sdxl/sdxl_runner.cpp
     src/runtime/runners/media_ipc_runner.cpp
