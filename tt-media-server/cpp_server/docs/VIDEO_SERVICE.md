@@ -98,6 +98,48 @@ Mock runner (no device, for development and CI-style checks):
 While the model warms up (can take minutes) `POST` returns `503` with
 `Retry-After: 30`, and `/tt-liveness` reports `model_ready=false`.
 
+### Media URLs
+
+A request can name an image or reference by URL instead of base64. Nothing is fetched
+unless the operator lists the hosts that may be fetched, in the environment of the
+server process (set it like `MODEL_RUNNER`, before the server starts; a client cannot
+change it):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEDIA_URL_ALLOWED_DOMAINS` | empty | Comma-separated host names: exact (`bucket.s3.us-east-1.amazonaws.com`) or a wildcard (`*.s3.us-east-1.amazonaws.com`, any subdomain, never the bare suffix or `evil-s3...`). Empty: every URL is refused with `400`. A bare `*` is a configuration error (`500`). |
+| `MEDIA_URL_DOWNLOAD_ENABLED` | on | `0` refuses every URL even if hosts are listed |
+| `MEDIA_URL_MAX_BYTES` | 50000000 | Largest download; over it is `413` |
+| `MEDIA_URL_TIMEOUT_SECONDS` | 300 | One budget for all the URLs of a request, redirects included; over it is `422` |
+| `MEDIA_URL_MAX_REDIRECTS` | 5 | Redirects followed; over it is `400` |
+| `MEDIA_URL_MAX_LENGTH` | 4096 | Longest URL in characters (a presigned URL is about 1 to 2 thousand); over it is `400`. Checked on every redirect too |
+
+How a URL is checked (the same as the Python server, with its messages):
+- only `http` and `https`; the host must be on the list, and so must the host of every
+  redirect, checked before the server connects to it;
+- a `400` for a policy violation, `413` for a body over the cap, `422` when the origin
+  fails (an HTTP error, for example an expired presigned URL answers `403`, a network
+  error or the deadline);
+- the `Content-Type` of the answer must fit the field: `image/*` for an image, `video/*`
+  for a video, `audio/*` for an audio; `application/octet-stream` (what a bucket sends for
+  an upload made without a type) and no header at all are accepted. An HTML error or
+  login page (`text/html`) is a `422` with the type in the message. The content is
+  decoded later anyway, so this gives a clear message and stops a wrong answer early;
+- the query string never appears in an error message or a log line (presigned URLs keep
+  their credentials there), and the job record says nothing about the media;
+- once downloaded, the asset goes through the same checks as an inline one (decoding,
+  size caps, MiniMax-H3 rules). Downloaded media does not count towards the 64,000,000
+  characters of inline media.
+
+Differences from the Python server:
+- `media_url_allow_public_hosts` (any public host, the connection pinned to the checked
+  address) is not supported: the HTTP client cannot pin an address, so only the list
+  decides. `MEDIA_URL_ALLOW_PUBLIC_HOSTS` is ignored with a warning.
+- A URL with user info (`user:pass@host`) is refused; host names with non-ASCII
+  characters are refused (use the punycode form).
+- The body is read whole before the byte cap is checked (a `Content-Length` over the cap
+  is refused first), so list only hosts you trust.
+
 ## Models
 
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
