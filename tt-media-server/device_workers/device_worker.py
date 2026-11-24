@@ -2,6 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
+import os
+import queue
 import threading
 from multiprocessing import Queue
 from typing import Any
@@ -69,6 +71,149 @@ def _shutdown_worker(
     loop.close()
 
 
+def _take_all_slots(free: queue.Queue, slots: int) -> None:
+    """Wait until every slot is free and hold them."""
+    for _ in range(slots):
+        free.get()
+
+
+def _give_back_slots(free: queue.Queue, slots: int) -> None:
+    for slot in range(slots):
+        free.put(slot)
+
+
+def _serve_slots(
+    device_runner: Any,
+    slots: int,
+    worker_id: str,
+    task_queue,
+    result_queue,
+    error_queue: Queue,
+    encode_stage: Any,
+    loop: Any,
+    logger: Any,
+    retirement_event=None,
+    claim_lock=None,
+) -> None:
+    """A runner with several device groups: one request per group (``slot``),
+    each on its own thread. A request is dequeued only while a slot is free, so
+    the rest stay in the shared queue for the other workers.
+
+    A request error (``ValueError``) fails only its job. Any other error, or a
+    request still running after ``flux3_dp_slot_deadline_seconds`` (a hung
+    group), fails every job this worker holds and exits the process, so the
+    scheduler restarts it.
+    """
+    free = queue.Queue()
+    _give_back_slots(free, slots)
+    in_flight = {}
+    in_flight_lock = threading.Lock()
+    exit_lock = threading.Lock()
+
+    def exit_worker(reason: str) -> None:
+        exit_lock.acquire()  # the first caller exits; any other waits for it
+        logger.error(f"Worker {worker_id} exiting: {reason}")
+        with in_flight_lock:
+            held = list(in_flight.values())
+        try:
+            for request in held:
+                error_queue.put(
+                    (worker_id, request._task_id, f"Worker {worker_id}: {reason}")
+                )
+            # os._exit skips the queue's feeder thread: flush it first
+            error_queue.close()
+            error_queue.join_thread()
+        finally:
+            os._exit(1)
+
+    def serve(slot: int, request: Any) -> None:
+        deadline = threading.Timer(
+            settings.flux3_dp_slot_deadline_seconds,
+            exit_worker,
+            args=(f"slot {slot} task {request._task_id} passed its deadline",),
+        )
+        deadline.daemon = True
+        deadline.start()
+        try:
+            responses = device_runner.run([request], slot=slot)
+            if not responses:
+                error_queue.put((worker_id, request._task_id, "No responses generated"))
+            elif encode_stage is not None:
+                encode_stage.submit(request._task_id, responses[0])
+            else:
+                result_queue.put((worker_id, request._task_id, responses[0]))
+        except ValueError as e:
+            error_queue.put(
+                (
+                    worker_id,
+                    request._task_id,
+                    f"Worker {worker_id} execution error: {e}",
+                )
+            )
+        except Exception as e:
+            exit_worker(f"slot {slot} task {request._task_id} failed: {e}")
+        finally:
+            deadline.cancel()
+            with in_flight_lock:
+                in_flight.pop(slot, None)
+            release_job_from_worker(request, claim_lock)
+            free.put(slot)
+
+    while True:
+        slot = free.get()
+        requests = dequeue_and_claim_requests(
+            task_queue,
+            worker_id,
+            1,
+            block=True,
+            timeout=0.2,
+            retirement_event=retirement_event,
+            claim_lock=claim_lock,
+        )
+        if requests is None:
+            free.put(slot)
+            _take_all_slots(free, slots)
+            logger.info(f"Worker {worker_id} retiring before dequeuing more work")
+            loop.close()
+            return
+        if not requests:
+            free.put(slot)
+            continue
+        request = requests[0]
+
+        if request == SHUTDOWN_SIGNAL:
+            free.put(slot)
+            _take_all_slots(free, slots)
+            logger.info(f"Worker {worker_id} shutting down")
+            _shutdown_worker(device_runner, loop, encode_stage, worker_id, logger)
+            return
+
+        if isinstance(request, CanaryProbeRequest):
+            # A deep probe renders on every group: hold them all.
+            free.put(slot)
+            _take_all_slots(free, slots)
+            try:
+                is_alive = bool(device_runner.health_check(deep=request.deep))
+            except Exception as e:
+                logger.warning(f"Worker {worker_id} canary health_check raised: {e}")
+                is_alive = False
+            result_queue.put((worker_id, request._task_id, is_alive))
+            _give_back_slots(free, slots)
+            continue
+
+        logger.info(
+            f"Worker {worker_id} slot {slot} processing task {request._task_id}"
+        )
+        with in_flight_lock:
+            in_flight[slot] = request
+        threading.Thread(
+            target=serve,
+            args=(slot, request),
+            name=f"slot-{slot}-{request._task_id}",
+            daemon=True,
+        ).start()
+
+
 def device_worker(
     worker_id: str,
     task_queue,
@@ -106,6 +251,23 @@ def device_worker(
             )
     except Exception as e:
         logger.warning(f"Worker {worker_id} failed to signal warmup completion: {e}")
+
+    slots = getattr(device_runner, "slots", 1)
+    if isinstance(slots, int) and slots > 1:
+        _serve_slots(
+            device_runner,
+            slots,
+            worker_id,
+            task_queue,
+            result_queue,
+            error_queue,
+            encode_stage,
+            loop,
+            logger,
+            retirement_event,
+            claim_lock,
+        )
+        return
 
     # Main processing loop
     while True:

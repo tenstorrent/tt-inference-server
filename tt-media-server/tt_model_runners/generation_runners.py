@@ -18,6 +18,7 @@ models' reference defaults.
 import os
 import shutil
 import tempfile
+import threading
 from io import BytesIO
 from pathlib import Path
 
@@ -460,11 +461,154 @@ def _flux3_warmup_reference_shapes() -> list[tuple[int, int]]:
     return shapes
 
 
+FLUX3_DP_CACHE_ROOT = "FLUX3_DP_CACHE_ROOT"
+FLUX3_DP_PARALLEL_WARMUP = "FLUX3_DP_PARALLEL_WARMUP"
+# Sizes a group shape cannot render: (2, 2) has no VAE decoder slicing at 4K.
+FLUX3_DP_UNSERVED_SIZES = {(2, 2): ("4K",)}
+
+
+def _flux3_dp_group_shape() -> tuple[int, int] | None:
+    raw = get_settings().flux3_dp_group_shape
+    if not raw:
+        return None
+    try:
+        rows, cols = (int(v) for v in raw.split(","))
+    except ValueError:
+        raise ValueError(
+            f"FLUX3_DP_GROUP_SHAPE={raw!r} must be rows,cols (4,2 or 2,2)"
+        ) from None
+    return rows, cols
+
+
 class TTFlux3ImageKleinRunner(_GenerationRunner):
-    def create_pipeline(self):
-        from models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein import (
-            Flux3KleinPipeline,
+    """One (4, 8) pipeline, or with FLUX3_DP_GROUP_SHAPE one pipeline per group
+    of this worker's chips, each serving one request at a time (``slots``)."""
+
+    def __init__(self, device_id: str):
+        super().__init__(device_id)
+        self.group_shape = _flux3_dp_group_shape()
+        self.pipelines = []
+        if self.group_shape is not None and device_id != "-1":
+            self._set_group_env()
+
+    @property
+    def slots(self) -> int:
+        return max(len(self.pipelines), 1)
+
+    def _set_group_env(self):
+        """The mesh descriptor and a node-local JIT cache for this worker's
+        groups, before ttnn opens anything. TT_VISIBLE_DEVICES is already this
+        worker's DEVICE_IDS entry (setup_runner_environment)."""
+        from models.tt_dit.pipelines.flux3_klein.dp_processes import group_env
+
+        if not upsampler_frozen():
+            raise ValueError(
+                "data-parallel serving needs the prompt upsampler ahead "
+                "(FLUX3_PROMPT_UPSAMPLER_FROZEN=1)"
+            )
+        unserved = set(FLUX3_DP_UNSERVED_SIZES.get(self.group_shape, ()))
+        if unserved & set(Flux3ImageKleinRequest.served_sizes()):
+            raise ValueError(
+                f"{self.group_shape} groups cannot serve {sorted(unserved)}: "
+                "leave them out of FLUX3_SERVED_SIZES"
+            )
+        ids = self.chip_ids = [int(i) for i in self.device_id.split(",")]
+        env = group_env(ids, self.group_shape)  # raises unless whole groups
+        visible = sorted(int(i) for i in os.environ["TT_VISIBLE_DEVICES"].split(","))
+        if visible != sorted(int(i) for i in env["TT_VISIBLE_DEVICES"].split(",")):
+            raise ValueError(
+                f"TT_VISIBLE_DEVICES={os.environ['TT_VISIBLE_DEVICES']} is not "
+                f"this worker's chips {env['TT_VISIBLE_DEVICES']}"
+            )
+        os.environ["TT_MESH_GRAPH_DESC_PATH"] = env["TT_MESH_GRAPH_DESC_PATH"]
+        root = os.environ.get(FLUX3_DP_CACHE_ROOT)
+        if not root:
+            raise ValueError(
+                f"{FLUX3_DP_CACHE_ROOT} must name a node-local directory "
+                "(a JIT cache shared on NFS races)"
+            )
+        self.cache_root = Path(root)
+        os.environ["TT_METAL_CACHE"] = str(self.cache_root / f"chips_{min(ids)}")
+        workers = len(self.settings.device_ids.replace(" ", "").split("),("))
+        os.environ.setdefault(
+            "TT_METAL_EXECUTOR_THREADS", str(max(1, (os.cpu_count() or 1) // workers))
         )
+
+    def set_device(self):
+        if self.group_shape is None:
+            return super().set_device()
+        # create_pipeline opens this worker's mesh with its groups
+        self.max_batch_size = self.settings.max_batch_size
+        return None
+
+    def _create_groups(self, snapshot: Path):
+        import fcntl
+
+        from models.tt_dit.pipelines.flux3_klein.dp_processes import (
+            open_groups,
+            process_groups,
+        )
+
+        self.cache_root.mkdir(parents=True, exist_ok=True)
+        # One weight-cache writer at a time: every group of every worker reads
+        # and, when cold, writes the same TT_DIT_CACHE_DIR entries.
+        with open(self.cache_root / "weights.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.ttnn_device, self.pipelines = open_groups(
+                process_groups(self.chip_ids, self.group_shape),
+                self.group_shape,
+                snapshots={"distilled": snapshot},
+                upsample=False,
+            )
+        sizes = tuple(width for width, _ in Flux3ImageKleinRequest.warmup_sizes())
+        references = [
+            _warmup_request(
+                Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
+                1024,
+                1024,
+                {"images": [_png(width, height)]},
+            )
+            for width, height in _flux3_warmup_reference_shapes()
+        ]
+
+        def warm(pipeline):
+            pipeline.warmup(sizes=sizes)
+            for request in references:
+                self._generate(pipeline, request)
+
+        self._warming_up = True
+        try:
+            if os.environ.get(FLUX3_DP_PARALLEL_WARMUP, "0") == "1":
+                errors = []
+
+                def warm_logged(pipeline):
+                    try:
+                        warm(pipeline)
+                    except Exception as e:
+                        errors.append(e)
+
+                threads = [
+                    threading.Thread(target=warm_logged, args=(p,))
+                    for p in self.pipelines
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                if errors:
+                    raise errors[0]
+            else:
+                for pipeline in self.pipelines:
+                    warm(pipeline)
+        finally:
+            self._warming_up = False
+        self.logger.info(
+            f"FLUX3_DP shape={self.group_shape} groups={len(self.pipelines)} "
+            f"ids={self.device_id}"
+        )
+        return self.pipelines[0]
+
+    def create_pipeline(self):
         from models.tt_dit.pipelines.flux3_klein.weights_flux3_klein import (
             resolve_weights_dir,
         )
@@ -475,6 +619,18 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
             if os.path.isdir(weights)
             else resolve_weights_dir("distilled")
         )
+        if self.group_shape is not None:
+            try:
+                return self._create_groups(snapshot)
+            except Exception as e:
+                log_exception_chain(
+                    self.logger, self.device_id, "FLUX.3 group creation failed", e
+                )
+                raise
+        from models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein import (
+            Flux3KleinPipeline,
+        )
+
         try:
             pipeline = Flux3KleinPipeline(
                 self.ttnn_device,
@@ -508,7 +664,10 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         }
 
     def warmup_requests(self) -> list[GenerationRequest]:
-        # the pipeline warmed its own shapes; only extra reference shapes are left
+        # the pipeline warmed its own shapes; only extra reference shapes are
+        # left (groups warm theirs in _create_groups)
+        if self.group_shape is not None:
+            return []
         return [
             _warmup_request(
                 Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
@@ -527,13 +686,42 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         request._task_id = CANARY_DEEP_TASK_ID
         return request
 
+    def health_check(self, deep: bool = False) -> bool:
+        if not deep or self.group_shape is None:
+            return super().health_check(deep)
+        # every group renders the smallest image (the worker holds all slots)
+        request = self._build_warmup_video_request()
+        ok = []
+
+        def probe(pipeline):
+            self._generate(pipeline, request)
+            ok.append(True)
+
+        threads = [
+            threading.Thread(target=probe, args=(p,), daemon=True)
+            for p in self.pipelines
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return len(ok) == len(self.pipelines)
+
+    def close_device(self):
+        for pipeline in self.pipelines:
+            pipeline.close()
+        return super().close_device()
+
     @_inference_timer
-    def run(self, requests: list[Flux3ImageKleinRequest]):
+    def run(self, requests: list[Flux3ImageKleinRequest], slot: int = 0):
+        pipeline = self.pipelines[slot] if self.pipelines else self.pipeline
+        return self._generate(pipeline, requests[0])
+
+    def _generate(self, pipeline, request: Flux3ImageKleinRequest):
         from models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein import (
             Flux3KleinRequest,
         )
 
-        request = requests[0]
         try:
             # keep alpha: the upsampler composites it over white
             images = tuple(self._images(request, "images", rgb=False))
@@ -545,7 +733,7 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         recorder = self._image_stage_recorder()
         output = None
         try:
-            result = self.pipeline.generate(
+            result = pipeline.generate(
                 Flux3KleinRequest(
                     prompt=request._prompt,
                     width=request._width,

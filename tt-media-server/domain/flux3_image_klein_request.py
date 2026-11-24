@@ -34,6 +34,22 @@ FLUX3_PROMPT_UPSAMPLER_FROZEN = "FLUX3_PROMPT_UPSAMPLER_FROZEN"
 FLUX3_RESIDENT_UNSERVED_SIZES = ("4K",)
 
 
+# A deployment's sizes, e.g. "1K" or "1K,2K"; unset serves every size it can.
+FLUX3_SERVED_SIZES = "FLUX3_SERVED_SIZES"
+
+
+def _deployment_sizes() -> set[str] | None:
+    raw = os.environ.get(FLUX3_SERVED_SIZES, "")
+    sizes = {size.strip().upper() for size in raw.split(",") if size.strip()}
+    if not sizes:
+        return None
+    if not sizes <= set(FLUX3_KLEIN_SIZES):
+        raise ValueError(
+            f"{FLUX3_SERVED_SIZES}={raw!r} must list sizes of {list(FLUX3_KLEIN_SIZES)}"
+        )
+    return sizes
+
+
 def upsampler_frozen() -> bool:
     raw = os.environ.get(FLUX3_PROMPT_UPSAMPLER_FROZEN, "0")
     key = raw.strip().lower()
@@ -116,10 +132,12 @@ class Flux3ImageKleinRequest(GenerationRequest):
     @model_validator(mode="after")
     def _size_is_served(self):
         if self.size not in self.served_sizes():
-            raise ValueError(
-                f"{self.size} is served with the prompt upsampler ahead of the "
-                f"deployment ({FLUX3_PROMPT_UPSAMPLER_FROZEN}=1)"
-            )
+            if self.size in FLUX3_RESIDENT_UNSERVED_SIZES and not upsampler_frozen():
+                raise ValueError(
+                    f"{self.size} is served with the prompt upsampler ahead of the "
+                    f"deployment ({FLUX3_PROMPT_UPSAMPLER_FROZEN}=1)"
+                )
+            raise ValueError(f"{self.size} is not served by this deployment")
         return self
 
     def output_size(self) -> tuple[int, int]:
@@ -127,12 +145,12 @@ class Flux3ImageKleinRequest(GenerationRequest):
 
     @classmethod
     def served_sizes(cls) -> dict[str, tuple[int, int]]:
-        if upsampler_frozen():
-            return FLUX3_KLEIN_SIZES
+        deployment = _deployment_sizes()
         return {
             size: shape
             for size, shape in FLUX3_KLEIN_SIZES.items()
-            if size not in FLUX3_RESIDENT_UNSERVED_SIZES
+            if (upsampler_frozen() or size not in FLUX3_RESIDENT_UNSERVED_SIZES)
+            and (deployment is None or size in deployment)
         }
 
     @classmethod

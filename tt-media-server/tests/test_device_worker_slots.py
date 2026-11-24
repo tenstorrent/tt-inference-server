@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+"""The device worker's slots loop: a runner with several device groups serves
+one request per group, dequeuing only while a group is free."""
+
+import threading
+import time
+from collections import deque
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import device_workers.device_worker as worker
+import pytest
+from config.constants import SHUTDOWN_SIGNAL, CanaryProbeRequest
+
+WAIT = 5.0
+
+
+class _TaskQueue:
+    """The shared task queue: what each get_many asked for is recorded."""
+
+    def __init__(self, items=()):
+        self.items = deque(items)
+        self.lock = threading.Lock()
+        self.asked = []
+
+    def put(self, item):
+        with self.lock:
+            self.items.append(item)
+
+    def get_many(self, max_messages_to_get, block, timeout):
+        self.asked.append(max_messages_to_get)
+        with self.lock:
+            if self.items:
+                return [
+                    self.items.popleft()
+                    for _ in range(min(max_messages_to_get, len(self.items)))
+                ]
+        time.sleep(0.01)
+        return []
+
+
+class _Queue:
+    def __init__(self):
+        self.items = []
+        self.closed = False
+
+    def put(self, item, *args, **kwargs):
+        self.items.append(item)
+
+    def close(self):
+        self.closed = True
+
+    def join_thread(self):
+        pass
+
+
+class _Runner:
+    """Two groups; each request blocks until the test releases it."""
+
+    slots = 2
+
+    def __init__(self):
+        self.release = {}
+        self.running = set()
+        self.most_running = 0
+        self.lock = threading.Lock()
+        self.errors = {}
+        self.probes = []
+        self.closed = False
+
+    def run(self, requests, slot):
+        (request,) = requests
+        task = request._task_id
+        with self.lock:
+            self.running.add(slot)
+            self.most_running = max(self.most_running, len(self.running))
+        try:
+            self.release.setdefault(task, threading.Event()).wait(WAIT)
+            if task in self.errors:
+                raise self.errors[task]
+            return [f"image {task} on {slot}"]
+        finally:
+            with self.lock:
+                self.running.discard(slot)
+
+    def health_check(self, deep=False):
+        self.probes.append((deep, set(self.running)))
+        return True
+
+    def close_device(self):
+        self.closed = True
+
+    def done(self, task):
+        self.release.setdefault(task, threading.Event()).set()
+
+
+def _request(task):
+    return SimpleNamespace(_task_id=task, stream=False)
+
+
+class _Exited(BaseException):
+    pass
+
+
+@pytest.fixture
+def exits(monkeypatch):
+    calls = []
+
+    def _exit(code):
+        calls.append(code)
+        raise _Exited()
+
+    monkeypatch.setattr(worker.os, "_exit", _exit)
+    monkeypatch.setattr(
+        worker, "settings", SimpleNamespace(flux3_dp_slot_deadline_seconds=WAIT * 2)
+    )
+    return calls
+
+
+def _start(runner, tasks, worker_id="0"):
+    results, errors = _Queue(), _Queue()
+    loop = Mock()
+    thread = threading.Thread(
+        target=worker._serve_slots,
+        args=(
+            runner,
+            runner.slots,
+            worker_id,
+            tasks,
+            results,
+            errors,
+            None,
+            loop,
+            Mock(),
+        ),
+        daemon=True,
+    )
+    thread.start()
+    return thread, results, errors
+
+
+def _until(condition):
+    deadline = time.monotonic() + WAIT
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def test_two_groups_render_at_once_and_a_third_request_waits(exits):
+    runner = _Runner()
+    tasks = _TaskQueue([_request("a"), _request("b"), _request("c")])
+    thread, results, errors = _start(runner, tasks)
+    _until(lambda: len(runner.running) == 2)
+    assert [item._task_id for item in tasks.items] == ["c"]  # still shared
+    assert set(tasks.asked) == {1}
+    runner.done("a")
+    _until(lambda: len(results.items) == 1 and not tasks.items)
+    runner.done("b")
+    runner.done("c")
+    _until(lambda: len(results.items) == 3)
+    tasks.put(SHUTDOWN_SIGNAL)
+    thread.join(WAIT)
+    assert not thread.is_alive() and runner.closed
+    assert runner.most_running == 2
+    assert {task for _, task, _ in results.items} == {"a", "b", "c"}
+    assert errors.items == [] and exits == []
+
+
+def test_a_second_worker_takes_what_the_first_cannot_hold(exits):
+    first, second = _Runner(), _Runner()
+    tasks = _TaskQueue([_request(task) for task in "abcd"])
+    _start(first, tasks, "0")
+    _until(lambda: len(first.running) == 2)
+    _start(second, tasks, "1")
+    _until(lambda: len(second.running) == 2)
+    assert not tasks.items
+    for task in "abcd":
+        first.done(task)
+        second.done(task)
+
+
+def test_shutdown_waits_for_the_busy_groups(exits):
+    runner = _Runner()
+    tasks = _TaskQueue([_request("a"), SHUTDOWN_SIGNAL])
+    thread, results, _ = _start(runner, tasks)
+    _until(lambda: not tasks.items)
+    time.sleep(0.1)
+    assert thread.is_alive() and not runner.closed
+    runner.done("a")
+    thread.join(WAIT)
+    assert runner.closed and [task for _, task, _ in results.items] == ["a"]
+
+
+def test_a_request_error_fails_only_its_job(exits):
+    runner = _Runner()
+    runner.errors["bad"] = ValueError("an input could not be decoded")
+    tasks = _TaskQueue([_request("bad"), _request("good")])
+    _, results, errors = _start(runner, tasks)
+    runner.done("bad")
+    runner.done("good")
+    _until(lambda: results.items and errors.items)
+    assert [task for _, task, _ in errors.items] == ["bad"]
+    assert [task for _, task, _ in results.items] == ["good"]
+    assert exits == []
+
+
+def test_a_device_error_fails_every_held_job_and_exits(exits):
+    runner = _Runner()
+    runner.errors["bad"] = RuntimeError("TT_FATAL")
+    tasks = _TaskQueue([_request("bad"), _request("sibling")])
+    _, _, errors = _start(runner, tasks)
+    _until(lambda: len(runner.running) == 2)
+    runner.done("bad")
+    _until(lambda: exits)
+    assert exits == [1] and errors.closed
+    assert {task for _, task, _ in errors.items} == {"bad", "sibling"}
+    assert "TT_FATAL" in errors.items[0][2]
+    runner.done("sibling")
+
+
+def test_a_hung_group_fails_every_held_job_and_exits(exits, monkeypatch):
+    monkeypatch.setattr(
+        worker, "settings", SimpleNamespace(flux3_dp_slot_deadline_seconds=0.2)
+    )
+    runner = _Runner()
+    tasks = _TaskQueue([_request("hung"), _request("sibling")])
+    _, results, errors = _start(runner, tasks)
+    _until(lambda: exits)
+    assert exits == [1]
+    assert {task for _, task, _ in errors.items} == {"hung", "sibling"}
+    assert "passed its deadline" in errors.items[0][2]
+    runner.done("hung")
+    runner.done("sibling")
+
+
+def test_a_probe_waits_for_and_holds_every_group(exits):
+    runner = _Runner()
+    probe = CanaryProbeRequest(deep=True)
+    tasks = _TaskQueue([_request("a"), probe, _request("b")])
+    _, results, _ = _start(runner, tasks)
+    _until(lambda: [item._task_id for item in tasks.items] == ["b"])
+    time.sleep(0.1)
+    assert runner.probes == []  # "a" still renders
+    runner.done("a")
+    _until(lambda: runner.probes)
+    assert runner.probes == [(True, set())]
+    _until(lambda: len(runner.running) == 1)  # "b" only after the probe
+    runner.done("b")
+    _until(lambda: len(results.items) == 3)
+    assert (probe._task_id, True) in {(task, value) for _, task, value in results.items}

@@ -527,7 +527,10 @@ class Scheduler:
                         f"worker {worker_id} failed to start: {error}"
                     )
 
-                self.worker_info[worker_id]["error_count"] += 1
+                # A live DP worker reports job errors only (a device error exits it),
+                # so they must not add up to a restart.
+                if not self.settings.dp_mode:
+                    self.worker_info[worker_id]["error_count"] += 1
 
                 self.logger.warning(
                     f"Worker {worker_id} error count is : {self.worker_info[worker_id]['error_count']}"
@@ -739,6 +742,8 @@ class Scheduler:
         while self.monitor_running and self.is_ready:
             try:
                 workers_to_restart = {}
+                if self.settings.dp_mode:
+                    self._decay_restart_counts()
 
                 for worker_id, info in self.worker_info.items():
                     try:
@@ -830,6 +835,20 @@ class Scheduler:
                 await asyncio.sleep(1.0)
 
         self.logger.info("Worker health monitor stopped")
+
+    def _decay_restart_counts(self) -> None:
+        """A worker READY for the decay period with no exit starts its counts afresh,
+        so restarts spread over a long run do not retire it for good."""
+        now = time.time()
+        for info in self.worker_info.values():
+            ready_time = info.get("ready_time")
+            if (
+                info.get("is_ready")
+                and ready_time is not None
+                and now - ready_time >= self.settings.flux3_dp_restart_decay_seconds
+            ):
+                info["restart_count"] = 0
+                info["error_count"] = 0
 
     def _exit_multihost_job(self, reason: str) -> None:
         """Stop this rank with a non-zero code so tt-run stops every rank.

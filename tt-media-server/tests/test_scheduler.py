@@ -30,6 +30,7 @@ mock_settings.allow_deep_reset = False
 mock_settings.worker_check_sleep_timeout = 0.5
 mock_settings.reset_device_command = "echo 'reset'"
 mock_settings.reset_device_sleep_time = 0.1
+mock_settings.dp_mode = False
 sys.modules["config.settings"] = Mock()
 sys.modules["config.settings"].get_settings = Mock(return_value=mock_settings)
 sys.modules["config.settings"].Settings = Mock()
@@ -1047,6 +1048,71 @@ class TestSchedulerMultihost:
             scheduler._exit_multihost_job("test")
         worker["process"].kill.assert_called_once()
         os_exit.assert_called_once_with(1)
+
+
+class TestSchedulerDataParallel:
+    """FLUX.3 data-parallel workers: job errors never add up to a restart, and a
+    worker READY long enough starts its counts afresh."""
+
+    @pytest.fixture
+    def dp_scheduler(self):
+        mock_logger.reset_mock()
+        settings = Mock()
+        settings.device_ids = "(0),(1)"
+        settings.max_queue_size = 10
+        settings.max_batch_size = 1
+        settings.use_queue_per_worker = False
+        settings.use_dynamic_batcher = False
+        settings.queue_for_multiprocessing = "default"
+        settings.dp_mode = True
+        settings.max_worker_restart_count = 5
+        settings.flux3_dp_restart_decay_seconds = 3600.0
+        with patch(
+            "model_services.scheduler.get_settings", return_value=settings
+        ), patch("model_services.scheduler.TTLogger", return_value=mock_logger):
+            return Scheduler()
+
+    @pytest.mark.parametrize("dp_mode", [True, False])
+    @pytest.mark.asyncio
+    async def test_job_errors_count_toward_a_restart_only_outside_dp_mode(
+        self, dp_scheduler, dp_mode
+    ):
+        scheduler = dp_scheduler
+        scheduler.settings.dp_mode = dp_mode
+        scheduler.worker_info["0"] = {"error_count": 0}
+        errors = [
+            ("0", f"task-{i}", "an input could not be decoded") for i in range(10)
+        ]
+        scheduler.error_queue.get = Mock(side_effect=[*errors, ("0", None, None)])
+        await scheduler.error_listener()
+        assert scheduler.worker_info["0"]["error_count"] == (0 if dp_mode else 10)
+
+    def test_a_worker_ready_for_the_decay_period_starts_its_counts_afresh(
+        self, dp_scheduler
+    ):
+        now = 10_000.0
+        dp_scheduler.worker_info = {
+            "long": {
+                "is_ready": True,
+                "ready_time": now - 3600,
+                "restart_count": 4,
+                "error_count": 2,
+            },
+            "recent": {
+                "is_ready": True,
+                "ready_time": now - 60,
+                "restart_count": 4,
+                "error_count": 2,
+            },
+            "starting": {"is_ready": False, "restart_count": 4, "error_count": 2},
+        }
+        with patch("model_services.scheduler.time.time", return_value=now):
+            dp_scheduler._decay_restart_counts()
+        counts = {
+            worker: (info["restart_count"], info["error_count"])
+            for worker, info in dp_scheduler.worker_info.items()
+        }
+        assert counts == {"long": (0, 0), "recent": (4, 2), "starting": (4, 2)}
 
 
 if __name__ == "__main__":

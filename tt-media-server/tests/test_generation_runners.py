@@ -356,8 +356,11 @@ def flux3_runner(monkeypatch):
     # the deployment's own settings do not reach the tests
     monkeypatch.delenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", raising=False)
     monkeypatch.delenv("FLUX3_WARMUP_REFERENCE_SHAPES", raising=False)
+    monkeypatch.delenv("FLUX3_SERVED_SIZES", raising=False)
     runner = _runner("TTFlux3ImageKleinRunner")
     runner.pipeline = _Flux3Pipeline()
+    runner.group_shape = None
+    runner.pipelines = []
     return runner
 
 
@@ -1080,3 +1083,139 @@ def test_ideogram_pipeline_gets_the_weights_path_as_is(monkeypatch):
     runner.create_pipeline()
     kwargs = pipeline.Ideogram4Pipeline.create_pipeline.call_args.kwargs
     assert kwargs["weights_dir"] == "ideogram-ai/ideogram-4-fp8"
+
+
+# FLUX.3 data-parallel workers (FLUX3_DP_GROUP_SHAPE): a worker's chips run one
+# pipeline per group.
+
+
+@pytest.fixture
+def dp_runner(flux3_runner, monkeypatch, tmp_path):
+    dp = ModuleType("dp_processes")
+    dp.group_env = lambda ids, shape: {
+        "TT_VISIBLE_DEVICES": ",".join(str(i) for i in sorted(ids)),
+        "TT_MESH_GRAPH_DESC_PATH": f"/descriptors/{shape[0]}x{shape[1] * 2}",
+    }
+    monkeypatch.setitem(
+        sys.modules, "models.tt_dit.pipelines.flux3_klein.dp_processes", dp
+    )
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    monkeypatch.setenv("FLUX3_DP_CACHE_ROOT", str(tmp_path / "cache"))
+    monkeypatch.setenv("TT_VISIBLE_DEVICES", "8,9,10,11,12,13,14,15")
+    for name in (
+        "TT_MESH_GRAPH_DESC_PATH",
+        "TT_METAL_CACHE",
+        "TT_METAL_EXECUTOR_THREADS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    flux3_runner.device_id = "8,9,10,11,12,13,14,15"
+    flux3_runner.group_shape = (2, 2)
+    flux3_runner.settings = SimpleNamespace(
+        device_ids="(0,1,2,3,4,5,6,7),(8,9,10,11,12,13,14,15)",
+        model_weights_path="not-a-dir",
+    )
+    monkeypatch.setenv("FLUX3_SERVED_SIZES", "1K")
+    dp.process_groups = lambda ids, shape: len(ids) // (shape[0] * shape[1])
+    flux3_runner.dp = dp
+    return flux3_runner
+
+
+def test_flux3_dp_worker_sets_its_descriptor_and_own_jit_cache(dp_runner, monkeypatch):
+    monkeypatch.setattr(runners.os, "cpu_count", lambda: 96)
+    dp_runner._set_group_env()
+    assert runners.os.environ["TT_MESH_GRAPH_DESC_PATH"] == "/descriptors/2x4"
+    assert runners.os.environ["TT_VISIBLE_DEVICES"] == "8,9,10,11,12,13,14,15"
+    assert runners.os.environ["TT_METAL_CACHE"].endswith("cache/chips_8")
+    assert runners.os.environ["TT_METAL_EXECUTOR_THREADS"] == "48"
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"TT_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7"}, "is not this worker's chips"),
+        ({"FLUX3_PROMPT_UPSAMPLER_FROZEN": "0"}, "upsampler ahead"),
+        ({"FLUX3_SERVED_SIZES": "1K,4K"}, "cannot serve"),
+        ({"FLUX3_DP_CACHE_ROOT": ""}, "node-local directory"),
+    ],
+)
+def test_flux3_dp_worker_refuses_a_wrong_setup(dp_runner, monkeypatch, change, error):
+    for name, value in change.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=error):
+        dp_runner._set_group_env()
+
+
+@pytest.mark.parametrize("parallel", ["0", "1"])
+def test_flux3_dp_worker_builds_its_groups_under_the_weights_lock_then_warms_each(
+    dp_runner, monkeypatch, parallel
+):
+    import fcntl
+
+    monkeypatch.setenv("FLUX3_DP_PARALLEL_WARMUP", parallel)
+    monkeypatch.setenv("FLUX3_WARMUP_REFERENCE_SHAPES", "1600x912")
+    weights = ModuleType("weights_flux3_klein")
+    weights.resolve_weights_dir = lambda model: f"/weights/{model}"
+    monkeypatch.setitem(
+        sys.modules, "models.tt_dit.pipelines.flux3_klein.weights_flux3_klein", weights
+    )
+    dp_runner._set_group_env()
+    groups, built = [_Flux3Pipeline(), _Flux3Pipeline()], {}
+
+    def open_groups(count, shape, **kwargs):
+        # another worker cannot take the lock while this one builds
+        with open(dp_runner.cache_root / "weights.lock") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        built.update(groups=count, shape=shape, **kwargs)
+        return "mesh", groups
+
+    dp_runner.dp.open_groups = open_groups
+    assert dp_runner.create_pipeline() is groups[0]
+    assert built == {
+        "groups": 2,
+        "shape": (2, 2),
+        "snapshots": {"distilled": "/weights/distilled"},
+        "upsample": False,
+    }
+    assert dp_runner.ttnn_device == "mesh" and dp_runner.slots == 2
+    for group in groups:
+        assert (group.warmed, group.warmed_sizes) == (1, (1024,))
+        (reference,) = group.calls  # the reference shape, on every group
+        assert [image.size for image in reference.images] == [(1600, 912)]
+    assert dp_runner.warmup_requests() == []
+    assert not dp_runner._warming_up
+
+
+def test_flux3_dp_worker_renders_each_slot_on_its_own_group(dp_runner):
+    dp_runner.pipelines = [_Flux3Pipeline(), _Flux3Pipeline()]
+    request = _resolved(Flux3ImageKleinRequest(prompt="a cat", size="1K"), 1024, 1024)
+    dp_runner.run([request], slot=1)
+    assert [len(p.calls) for p in dp_runner.pipelines] == [0, 1]
+
+
+def test_flux3_dp_deep_probe_renders_on_every_group(dp_runner):
+    dp_runner.pipelines = [_Flux3Pipeline(), _Flux3Pipeline()]
+    assert dp_runner.health_check(deep=True)
+    assert [len(p.calls) for p in dp_runner.pipelines] == [1, 1]
+    dp_runner.pipelines[1].generate = Mock(side_effect=RuntimeError("device"))
+    assert not dp_runner.health_check(deep=True)
+    assert dp_runner.health_check(deep=False)
+
+
+@pytest.mark.parametrize("served, size", [("1K", "2K"), ("1k, 2K", "4K")])
+def test_flux3_refuses_a_size_the_deployment_does_not_serve(monkeypatch, served, size):
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    monkeypatch.setenv("FLUX3_SERVED_SIZES", served)
+    with pytest.raises(ValueError, match="not served by this deployment"):
+        Flux3ImageKleinRequest(prompt="a cat", size=size)
+    assert Flux3ImageKleinRequest.warmup_sizes() == [
+        shape
+        for name, shape in (("1K", (1024, 1024)), ("2K", (2048, 2048)))
+        if name in served.upper()
+    ]
+
+
+def test_flux3_served_sizes_must_name_sizes(monkeypatch):
+    monkeypatch.setenv("FLUX3_SERVED_SIZES", "1024")
+    with pytest.raises(ValueError, match="FLUX3_SERVED_SIZES"):
+        Flux3ImageKleinRequest.served_sizes()
