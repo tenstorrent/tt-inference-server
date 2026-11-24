@@ -19,6 +19,7 @@ orchestration) stays inside llm_module.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
@@ -70,7 +71,12 @@ def run_llm_performance(
     )
     output_dir = Path(ctx.output_path) / output_subdir
     device_label = ctx.device.name if hasattr(ctx.device, "name") else str(ctx.device)
+    device_model_spec = ctx.model_spec.device_model_spec
     context = DriverContext(output_dir=output_dir, device=device_label, goodput=goodput)
+    if device_model_spec.benchmark_run_timeout_s is not None:
+        context = replace(
+            context, per_run_timeout_s=device_model_spec.benchmark_run_timeout_s
+        )
 
     if server_controller is None:
         if ctx.remote_server:
@@ -85,9 +91,12 @@ def run_llm_performance(
                 auth_token=auth_token,
             )
 
+    # The server may still be compiling and capturing traces when the sweep
+    # starts: wait as long as the evals do (tensor_cache_timeout).
     runner = LLMPerformanceRunner(
         driver=driver,
         server_controller=server_controller,
+        wait_healthy_timeout_s=device_model_spec.tensor_cache_timeout,
     )
     result = runner.run(configs, server, context)
 

@@ -304,6 +304,9 @@ templates:
       # come down with it — see docs/rfp/m0-target-convention.md.]
       max_tokens_all_users_override: 33554432  # 32 * 1024 * 1024
       default_impl: true
+      # One sweep point may run 6 h (default 2 h). At target, ISL 1M conc 32 is
+      # 4 waves x 1,925.9 s TTFT = ~7,700 s.
+      benchmark_run_timeout_s: 21600.0
       env_vars:
         # Fixed 4x8 2D torus mesh graph descriptor (RFP D.2). Not a partner choice.
         # Relative to the server's working directory (vllm-tt-metal/src): a

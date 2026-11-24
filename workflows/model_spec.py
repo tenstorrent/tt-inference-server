@@ -474,6 +474,10 @@ class DeviceModelSpec:
     override_tt_config: Dict[str, str] = field(default_factory=dict)
     env_vars: Dict[str, str] = field(default_factory=dict)
     tensor_cache_timeout: float = 3600.0
+    # Timeout of one benchmark sweep point (one aiperf run). None keeps the
+    # driver default (DriverContext.per_run_timeout_s). Set it when a point at
+    # its own target takes longer than that default.
+    benchmark_run_timeout_s: Optional[float] = None
     system_requirements: Optional[SystemRequirements] = None
     known_issues: List[KnownIssue] = field(default_factory=list)
     # When set, run_evals appends max_retries=<N> to lm-eval --model_args.
@@ -1145,6 +1149,7 @@ class ModelSpecTemplate:
                     override_tt_config=device_model_spec.override_tt_config,
                     env_vars=device_model_spec.env_vars,
                     tensor_cache_timeout=device_model_spec.tensor_cache_timeout,
+                    benchmark_run_timeout_s=device_model_spec.benchmark_run_timeout_s,
                     system_requirements=device_model_spec.system_requirements,
                     known_issues=device_model_spec.known_issues,
                     eval_max_retries=device_model_spec.eval_max_retries,
