@@ -196,6 +196,30 @@ std::string VideoDeviceRunner::run(
   }
 }
 
+// Shallow: the runner is warm; reaching this call already proves the thread or
+// process that owns the runner takes work (on a multihost mesh every other rank
+// must answer too). Deep: also run a small computation on every chip and check
+// it (DiTRunner::checkDevice; on a multihost mesh on every rank). A wrong
+// result or a ttnn error throws (the probe fails with that message); a hung
+// device does not return and the monitor's deep-probe timeout counts the miss.
+bool VideoDeviceRunner::healthCheck(bool deep) {
+  if (!ready || !python || !python->runner) return false;
+  // The seed only has to change from probe to probe and be the same on every
+  // rank (rank 0 sends it to the others).
+  static int nextSeed = 0;
+  py::gil_scoped_acquire gil;
+  try {
+    if (deep) {
+      python->runner->checkDevice(++nextSeed);
+    } else {
+      python->runner->checkAlive();
+    }
+  } catch (const py::error_already_set& e) {
+    throw std::runtime_error(std::string("device check failed: ") + e.what());
+  }
+  return true;
+}
+
 void VideoDeviceRunner::stop() {
   if (!python || !python->runner) {
     ready = false;

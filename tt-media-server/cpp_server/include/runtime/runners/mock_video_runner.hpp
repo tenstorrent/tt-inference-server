@@ -22,6 +22,10 @@ class MockVideoRunner
   std::string run(const tt::domain::VideoGenerateRequest& request) override;
   /** Test hook: TT_VIDEO_MOCK_WARMUP_MS keeps the service "not ready". */
   bool warmup() override;
+  /** Test hooks for the canary monitor: TT_VIDEO_MOCK_CANARY_FAIL=1 fails
+   *  every check, TT_VIDEO_MOCK_CANARY_DELAY_MS delays the answer (a value
+   *  above CANARY_PROBE_TIMEOUT_SECONDS makes every probe time out). */
+  bool healthCheck(bool deep) override;
 
  private:
   config::VideoConfig videoConfig;

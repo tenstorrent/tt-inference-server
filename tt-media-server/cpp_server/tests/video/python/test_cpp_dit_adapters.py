@@ -245,6 +245,46 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
 # --------------------------------------------------------------------------
 
 
+# --- device_check (deep canary probe) ---------------------------------------
+# The ttnn calls need a device; what is checked here is the arithmetic and the
+# detection of a wrong chip, with torch only.
+
+
+def test_device_check_values_are_exact_and_distinct_per_chip():
+    torch = pytest.importorskip("torch")
+    from cpp_dit_adapters import device_check
+
+    host, expected = device_check._expected_and_input(32, 99)
+    assert host.dtype == torch.bfloat16 and tuple(host.shape) == (32, 1, 32, 32)
+    # bfloat16 holds every input exactly, so the doubled values are exact too.
+    exact = torch.arange(32).float().add(99).reshape(32, 1, 1, 1)
+    assert torch.equal(host.float(), exact.expand(32, 1, 32, 32))
+    assert len({float(expected[chip, 0, 0, 0]) for chip in range(32)}) == 32
+    tiles = {chip: expected[chip].clone() for chip in range(32)}
+    assert device_check.wrong_chips(tiles, expected) == []
+
+
+def test_device_check_names_the_wrong_chip():
+    pytest.importorskip("torch")
+    from cpp_dit_adapters import device_check
+
+    host, expected = device_check._expected_and_input(8, 5)
+    tiles = {chip: expected[chip].clone() for chip in range(8)}
+    tiles[3][0, 7, 7] += 2  # one value of chip 3 is off
+    assert device_check.wrong_chips(tiles, expected) == [3]
+    # A chip that did not compute returns its input.
+    stale = {chip: host[chip].float() for chip in range(8)}
+    assert device_check.wrong_chips(stale, expected) == list(range(8))
+    # A tile with the wrong number of values is wrong; the leading dimension a chip
+    # keeps ((1, 1, 32, 32) for a (1, 32, 32) shard) is not.
+    assert device_check.wrong_chips({2: expected[2][:, :16]}, expected) == [2]
+    kept = {chip: expected[chip].reshape(1, 1, 32, 32) for chip in range(8)}
+    assert device_check.wrong_chips(kept, expected) == []
+    # On a mesh across hosts a rank reads only its own chips.
+    mine = {chip: expected[chip].clone() for chip in (4, 5, 6, 7)}
+    assert device_check.wrong_chips(mine, expected) == []
+
+
 def test_i2v_dbcache_switch(monkeypatch):
     """WAN22_I2V_DBCACHE=0 builds the I2V pipeline without its default DBCache
     (it does not fit the DRAM of a T3K); unset or any other value keeps the default."""
