@@ -499,9 +499,12 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         ready = await super().warmup()
         # the anchor of the serving job: every warm-up compile comes before it
         entries = self.settings.device_ids.replace(" ", "").strip("()").split("),(")
+        device_id = self.device_id.replace(" ", "")
+        # an id DEVICE_IDS does not list: the log reader's anchor check fails, not the warm-up
+        worker = entries.index(device_id) if device_id in entries else "?"
         self.logger.info(
-            f"FLUX3_DP READY worker={entries.index(self.device_id.replace(' ', ''))} "
-            f"groups={self.slots} pid={os.getpid()} ids={self.device_id}"
+            f"FLUX3_DP READY worker={worker} groups={self.slots} pid={os.getpid()} "
+            f"ids={self.device_id}"
         )
         return ready
 

@@ -1241,3 +1241,9 @@ def test_flux3_logs_ready_with_its_worker_index_after_every_warmup(
     assert flux3_runner.warmed
     (line,) = [c.args[0] for c in flux3_runner.logger.info.call_args_list]
     assert line.startswith(f"FLUX3_DP READY worker=1 groups={2 if dp else 1} pid=")
+    # an id DEVICE_IDS does not list: logged as worker=?, the warm-up still succeeds
+    flux3_runner.logger.info.reset_mock()
+    flux3_runner.device_id = "8,9,10,11"
+    assert asyncio.run(flux3_runner.warmup())
+    (line,) = [c.args[0] for c in flux3_runner.logger.info.call_args_list]
+    assert line.startswith("FLUX3_DP READY worker=? ")
