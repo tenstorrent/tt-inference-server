@@ -278,9 +278,13 @@ M0_SWEEPS = {
     "Qwen3.8-Flash-Next": (1048576, 32, 10),
 }
 
+#: Tokens taken off the context-saturating point, so the chat template (52
+#: tokens for Qwen3.8-Flash-Next) still fits in max_context.
+CHAT_TEMPLATE_MARGIN = {"DeepSeek-V4.1-Flash": 0, "Qwen3.8-Flash-Next": 128}
 
-def _sweep_isls(max_context, n_powers):
-    return [1024 * 2**i for i in range(n_powers)] + [max_context - OSL]
+
+def _sweep_isls(max_context, n_powers, margin=0):
+    return [1024 * 2**i for i in range(n_powers)] + [max_context - OSL - margin]
 
 
 def _points(key):
@@ -295,7 +299,9 @@ def test_the_sweep_covers_both_corners_at_every_input_length(key):
         by_conc.setdefault(p.max_concurrency, []).append(p.isl)
     assert sorted(by_conc) == [1, loaded], "Appendix B.5 weights exactly two corners"
     for conc, isls in by_conc.items():
-        assert sorted(isls) == _sweep_isls(max_context, n_powers), conc
+        assert sorted(isls) == _sweep_isls(
+            max_context, n_powers, CHAT_TEMPLATE_MARGIN[key]
+        ), conc
 
 
 @pytest.mark.parametrize("key", sorted(M0_SWEEPS))

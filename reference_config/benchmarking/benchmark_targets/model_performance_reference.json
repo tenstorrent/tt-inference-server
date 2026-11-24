@@ -182,7 +182,7 @@
                 "tolerance": 0.1
             },
             {
-                "isl": 1048448,
+                "isl": 1048320,
                 "osl": 128,
                 "max_concurrency": 1,
                 "num_prompts": 32,
@@ -380,7 +380,7 @@
                 "tolerance": 0.1
             },
             {
-                "isl": 1048448,
+                "isl": 1048320,
                 "osl": 128,
                 "max_concurrency": 32,
                 "num_prompts": 128,

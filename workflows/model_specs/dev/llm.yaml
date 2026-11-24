@@ -246,7 +246,8 @@ templates:
 # vision is out of scope for this milestone. Do not add image points here.
 #
 # 1M CONTEXT IS REQUIRED, AND ONLY EXISTS VIA YaRN. max_position_embeddings in
-# text_config is 262144. Milestone-0 grades input lengths up to 1,048,448, which
+# text_config is 262144. Milestone-0 grades input lengths up to 1,048,448 (run
+# here as 1,048,320, see max_model_len below), which
 # needs RoPE scaling: factor 4.0 over original_max_position_embeddings 262144 is
 # exactly 1,048,576, matching Model B's native window. The rope_parameters
 # override below is from the model card and is NOT optional — without it the
@@ -341,8 +342,11 @@ templates:
         # The YaRN override, verbatim from the Qwen3.8-Flash-Next model card.
         # Mandatory — see the banner above.
         hf-overrides: '{"text_config": {"rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10], "rope_type": "yarn", "rope_theta": 10000000, "partial_rotary_factor": 0.25, "factor": 4.0, "original_max_position_embeddings": 262144}}}'
-        # 1048576 rather than the card's rounded 1000000, so the longest graded
-        # input is exactly max_context - osl = 1,048,448.
+        # 1048576 rather than the card's rounded 1000000: the longest B.2 input
+        # is max_context - osl = 1,048,448. The chat template adds 52 tokens to
+        # every prompt, which takes that point over max_context, so the sweep
+        # runs it at 1,048,320 (-128, agreed with Tenstorrent):
+        # 1,048,320 + 52 + 128 = 1,048,500.
         max_model_len: 1048576
         # The prefill budget of each lane (vllm-tt-plugin gives every lane's
         # scheduler this value): 4 x max_model_len, so a lane takes its 4
