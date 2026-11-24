@@ -1221,3 +1221,23 @@ def test_flux3_served_sizes_must_name_sizes(monkeypatch):
     monkeypatch.setenv("FLUX3_SERVED_SIZES", "1024")
     with pytest.raises(ValueError, match="FLUX3_SERVED_SIZES"):
         Flux3ImageKleinRequest.served_sizes()
+
+
+@pytest.mark.parametrize("dp", [False, True])
+def test_flux3_logs_ready_with_its_worker_index_after_every_warmup(
+    flux3_runner, monkeypatch, dp
+):
+    import asyncio
+
+    async def warmed(self):
+        self.warmed = True
+        return True
+
+    monkeypatch.setattr(runners.TTDiTRunner, "warmup", warmed)
+    flux3_runner.settings = SimpleNamespace(device_ids="(0,1,2,3),(4,5,6,7)")
+    flux3_runner.device_id = "4,5,6,7"
+    flux3_runner.pipelines = [_Flux3Pipeline(), _Flux3Pipeline()] if dp else []
+    assert asyncio.run(flux3_runner.warmup())
+    assert flux3_runner.warmed
+    (line,) = [c.args[0] for c in flux3_runner.logger.info.call_args_list]
+    assert line.startswith(f"FLUX3_DP READY worker=1 groups={2 if dp else 1} pid=")

@@ -495,6 +495,16 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
     def slots(self) -> int:
         return max(len(self.pipelines), 1)
 
+    async def warmup(self) -> bool:
+        ready = await super().warmup()
+        # the anchor of the serving job: every warm-up compile comes before it
+        entries = self.settings.device_ids.replace(" ", "").strip("()").split("),(")
+        self.logger.info(
+            f"FLUX3_DP READY worker={entries.index(self.device_id.replace(' ', ''))} "
+            f"groups={self.slots} pid={os.getpid()} ids={self.device_id}"
+        )
+        return ready
+
     def _set_group_env(self):
         """The mesh descriptor and a node-local JIT cache for this worker's
         groups, before ttnn opens anything. TT_VISIBLE_DEVICES is already this
@@ -606,11 +616,6 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                     warm(pipeline)
         finally:
             self._warming_up = False
-        self.logger.info(
-            f"FLUX3_DP READY worker={self.worker_index} groups={len(self.pipelines)} "
-            f"shape={self.group_shape[0]}x{self.group_shape[1]} pid={os.getpid()} "
-            f"ids={self.device_id}"
-        )
         return self.pipelines[0]
 
     def create_pipeline(self):
