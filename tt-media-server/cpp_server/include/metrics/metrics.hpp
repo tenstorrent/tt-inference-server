@@ -174,6 +174,20 @@ class ServerMetrics {
   /** Jobs currently in the store, by status (queued, in_progress, ...). */
   void setVideoJobs(const std::array<size_t, 6>& byStatus);
   void onVideoSweep(size_t evicted, size_t stuck);
+
+  /**
+   * Canary monitor (services/canary_monitor.hpp). The same series as the
+   * Python server (telemetry_client.py): tt_canary_state{model_type,state},
+   * tt_canary_failures_total{model_type,depth},
+   * tt_canary_probe_latency_seconds{model_type,depth} and
+   * tt_canary_last_success_timestamp{model_type}. `depth` is "shallow" or
+   * "deep". They only export what the monitor saw; nothing reads them back.
+   */
+  void setCanaryState(const std::string& modelType, const std::string& state,
+                      const std::vector<std::string>& allStates);
+  void onCanaryMiss(const std::string& modelType, const std::string& depth);
+  void onCanarySuccess(const std::string& modelType, const std::string& depth,
+                       double latencySeconds);
   /** result: "ok", "failed" or "gave_up". */
   void onVideoWorkerRestart(const std::string& result);
 
@@ -294,6 +308,11 @@ class ServerMetrics {
   prometheus::Counter* video_sweep_evicted_{nullptr};
   prometheus::Counter* video_sweep_stuck_{nullptr};
   prometheus::Family<prometheus::Counter>* video_restarts_family_{nullptr};
+  // --- canary monitor --------------------------------------------------------
+  prometheus::Family<prometheus::Gauge>* canaryStateFamily{nullptr};
+  prometheus::Family<prometheus::Counter>* canaryFailuresFamily{nullptr};
+  prometheus::Family<prometheus::Histogram>* canaryLatencyFamily{nullptr};
+  prometheus::Family<prometheus::Gauge>* canaryLastSuccessFamily{nullptr};
 };
 
 }  // namespace tt::metrics

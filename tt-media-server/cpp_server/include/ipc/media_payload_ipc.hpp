@@ -8,6 +8,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "config/settings.hpp"
@@ -42,12 +43,26 @@ struct MediaPayloadTask {
   std::string response_path;
 
   static constexpr uint32_t FLAG_DONE = 1;
+  /** Canary-monitor probe: the worker answers it with the runner's health
+   *  check instead of running the model, sends no CLAIMED and reads no
+   *  request file. FLAG_CANARY_DEEP asks for the deep (device) check. */
+  static constexpr uint32_t FLAG_CANARY = 2;
+  static constexpr uint32_t FLAG_CANARY_DEEP = 4;
 
   bool isDone() const { return (flags & FLAG_DONE) != 0; }
+  bool isCanary() const { return (flags & FLAG_CANARY) != 0; }
+  bool isDeepCanary() const { return (flags & FLAG_CANARY_DEEP) != 0; }
 
   static MediaPayloadTask done() {
     MediaPayloadTask task;
     task.flags = FLAG_DONE;
+    return task;
+  }
+
+  static MediaPayloadTask canary(uint32_t taskId, bool deep) {
+    MediaPayloadTask task;
+    task.task_id = taskId;
+    task.flags = FLAG_CANARY | (deep ? FLAG_CANARY_DEEP : 0U);
     return task;
   }
 
@@ -77,12 +92,24 @@ struct MediaPayloadResult {
 
   static constexpr uint32_t FLAG_DONE = 1;
   static constexpr uint32_t FLAG_CLAIMED = 2;
+  /** Answer to a canary probe; `error` is empty when the check passed. */
+  static constexpr uint32_t FLAG_CANARY = 4;
 
   uint32_t getTaskId() const { return task_id; }
 
   bool isDone() const { return (flags & FLAG_DONE) != 0; }
 
   bool isClaimed() const { return (flags & FLAG_CLAIMED) != 0; }
+
+  bool isCanary() const { return (flags & FLAG_CANARY) != 0; }
+
+  static MediaPayloadResult canaryReply(uint32_t taskId, std::string error) {
+    MediaPayloadResult result;
+    result.task_id = taskId;
+    result.flags = FLAG_CANARY;
+    result.error = std::move(error);
+    return result;
+  }
 
   static MediaPayloadResult done() {
     MediaPayloadResult result;
@@ -185,10 +212,13 @@ class MediaPayloadQueueSet {
   std::shared_ptr<MediaPayloadTaskQueue> taskQueue;
   std::vector<std::shared_ptr<MediaPayloadResultQueue>> resultQueues;
 
-  explicit MediaPayloadQueueSet(int numWorkers) {
+  /** `extraTaskSlots`: task-queue slots on top of MAX_QUEUE_SIZE, for
+   *  messages that are not requests (the video service keeps one for its
+   *  canary probe, so a probe can never make a real request's push block). */
+  explicit MediaPayloadQueueSet(int numWorkers, int extraTaskSlots = 0) {
     taskQueue = std::make_shared<MediaPayloadTaskQueue>(
         tt::config::ttMediaTaskQueueName(),
-        static_cast<int>(tt::config::maxQueueSize()));
+        static_cast<int>(tt::config::maxQueueSize()) + extraTaskSlots);
     resultQueues.reserve(numWorkers);
     for (int i = 0; i < numWorkers; ++i) {
       resultQueues.emplace_back(std::make_shared<MediaPayloadResultQueue>(

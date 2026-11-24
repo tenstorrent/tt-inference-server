@@ -12,6 +12,27 @@
 
 namespace tt::api {
 
+namespace {
+
+// Python BaseService.check_is_model_ready: with CANARY_GATE_READINESS on, a
+// DEAD canary answers 503 on /tt-liveness and /health.
+constexpr const char* kCanaryNotServing = "Canary monitor: model not serving";
+
+bool canaryGatesOut(const tt::services::IService& service) {
+  const auto canary = service.canaryStatus();
+  return canary && canary->gateReadiness && !canary->alive;
+}
+
+drogon::HttpResponsePtr canaryNotServingResponse() {
+  Json::Value body;
+  body["detail"] = kCanaryNotServing;
+  auto resp = drogon::HttpResponse::newHttpJsonResponse(body);
+  resp->setStatusCode(drogon::k503ServiceUnavailable);
+  return resp;
+}
+
+}  // namespace
+
 HealthController::HealthController() {
   auto& container = tt::services::ServiceContainer::instance();
   service_ = container.configuredService();
@@ -28,6 +49,11 @@ void HealthController::health(
       std::chrono::duration_cast<std::chrono::seconds>(
           std::chrono::system_clock::now().time_since_epoch())
           .count());
+
+  if (service_ && canaryGatesOut(*service_)) {
+    callback(canaryNotServingResponse());
+    return;
+  }
 
   bool hasAliveWorkers = false;
   bool hasReadyWorkers = false;
@@ -108,6 +134,10 @@ void HealthController::ready(
   }
 
   try {
+    if (canaryGatesOut(*service_)) {
+      callback(canaryNotServingResponse());
+      return;
+    }
     auto status = service_->getSystemStatus();
 
     Json::Value response;
@@ -118,6 +148,11 @@ void HealthController::ready(
     const std::string runnerInUse = service_->runnerInUse();
     if (!runnerInUse.empty()) {
       response["runner_in_use"] = runnerInUse;
+    }
+
+    if (const auto canary = service_->canaryStatus()) {
+      response["canary_alive"] = canary->alive;
+      response["canary_state"] = canary->state;
     }
 
     if (socket_) {

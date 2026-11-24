@@ -15,7 +15,28 @@ namespace tt::dit {
 namespace {
 constexpr char kRunTag = 'R';
 constexpr char kShutdownTag = 'S';
+constexpr char kCanaryTag = 'C';
 }  // namespace
+
+std::string encodeCanary(const CanaryProbe& probe) {
+  return std::string(1, kCanaryTag) + (probe.deep ? "D" : "S") +
+         std::to_string(probe.seed);
+}
+
+bool isCanary(const std::string& message) {
+  return !message.empty() && message[0] == kCanaryTag;
+}
+
+CanaryProbe decodeCanary(const std::string& message) {
+  if (message.size() < 3 || message[0] != kCanaryTag ||
+      (message[1] != 'D' && message[1] != 'S')) {
+    throw std::invalid_argument("bad canary message from rank 0");
+  }
+  CanaryProbe probe;
+  probe.deep = message[1] == 'D';
+  probe.seed = std::stoi(message.substr(2));
+  return probe;
+}
 
 std::string encodeRun(const DiTRequest& request) {
   Json::StreamWriterBuilder writer;
@@ -90,6 +111,42 @@ DiTResult LockstepRunner::generate(const DiTRequest& request) {
   }
 }
 
+void LockstepRunner::checkAlive() {
+  probeAllRanks(CanaryProbe{false, 0}, [] {});
+}
+
+void LockstepRunner::checkDevice(int seed) {
+  probeAllRanks(CanaryProbe{true, seed},
+                [this, seed] { inner_->checkDevice(seed); });
+}
+
+// Under the same lock as a request, so the ranks see requests and probes in
+// one order. A follower that does not answer (hung, or its device hung) blocks
+// this call: the canary monitor's timeout turns that into a miss.
+void LockstepRunner::probeAllRanks(const CanaryProbe& probe,
+                                   const std::function<void()>& local) {
+  std::lock_guard<std::mutex> guard(lock_);
+  try {
+    comm_->broadcast(encodeCanary(probe));
+  } catch (const std::exception& e) {
+    onFatal_(std::string("broadcast to the other ranks failed: ") + e.what());
+    throw;
+  }
+  std::string failures;
+  try {
+    local();
+  } catch (const std::exception& e) {
+    failures = std::string("rank 0: ") + e.what();
+  }
+  const std::vector<std::string> replies = comm_->collectReplies();
+  for (size_t i = 0; i < replies.size(); ++i) {
+    if (replies[i] == kCanaryOk) continue;
+    if (!failures.empty()) failures += "; ";
+    failures += "rank " + std::to_string(i + 1) + ": " + replies[i];
+  }
+  if (!failures.empty()) throw std::runtime_error(failures);
+}
+
 void LockstepRunner::close() {
   std::unique_lock<std::mutex> guard(lock_, std::defer_lock);
   // Wait a little for an in-flight request, then close anyway.
@@ -107,6 +164,21 @@ void LockstepRunner::close() {
   inner_->close();
 }
 
+void Follower::answerCanary(const CanaryProbe& probe) {
+  std::string answer = kCanaryOk;
+  if (probe.deep) {
+    try {
+      runner_->checkDevice(probe.seed);
+    } catch (const std::exception& e) {
+      answer = e.what();
+      if (answer.empty() || answer == kCanaryOk) answer = "device check failed";
+      TT_LOG_ERROR("[DiTMultihost] Rank {}: device check failed: {}", rank_,
+                   answer);
+    }
+  }
+  comm_->reply(answer);
+}
+
 int Follower::run() {
   int status = 0;
   try {
@@ -120,6 +192,10 @@ int Follower::run() {
     for (;;) {
       const std::string message = comm_->receive();
       if (isShutdown(message)) break;
+      if (isCanary(message)) {
+        answerCanary(decodeCanary(message));
+        continue;
+      }
       const DiTRequest request = decodeRun(message);
       try {
         runner_->infer(request);
