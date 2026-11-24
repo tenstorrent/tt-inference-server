@@ -211,11 +211,11 @@ def test_a_device_error_fails_every_held_job_and_exits(exits):
     runner = _Runner()
     runner.errors["bad"] = RuntimeError("TT_FATAL")
     tasks = _TaskQueue([_request("bad"), _request("sibling")])
-    _, _, errors = _start(runner, tasks)
+    _, results, errors = _start(runner, tasks)
     _until(lambda: len(runner.running) == 2)
     runner.done("bad")
     _until(lambda: exits)
-    assert exits == [1] and errors.closed
+    assert exits == [1] and errors.closed and results.closed
     assert {task for _, task, _ in errors.items} == {"bad", "sibling"}
     assert "TT_FATAL" in errors.items[0][2]
     runner.done("sibling")
@@ -251,3 +251,80 @@ def test_a_probe_waits_for_and_holds_every_group(exits):
     runner.done("b")
     _until(lambda: len(results.items) == 3)
     assert (probe._task_id, True) in {(task, value) for _, task, value in results.items}
+
+
+class _StalledQueue(_Queue):
+    """An error queue whose reader stalls: the flush never returns."""
+
+    def __init__(self):
+        super().__init__()
+        self.stalled = threading.Event()
+
+    def join_thread(self):
+        self.stalled.wait(WAIT)
+
+
+def test_an_exit_whose_flush_stalls_still_ends_the_process(exits, monkeypatch):
+    monkeypatch.setattr(worker, "EXIT_FLUSH_SECONDS", 0.3)
+    runner = _Runner()
+    runner.errors["bad"] = RuntimeError("TT_FATAL")
+    tasks = _TaskQueue([_request("bad"), _request("sibling")])
+    errors = _StalledQueue()
+    loop_thread = threading.Thread(
+        target=worker._serve_slots,
+        args=(runner, 2, "0", tasks, _Queue(), errors, None, Mock(), Mock()),
+        daemon=True,
+    )
+    loop_thread.start()
+    _until(lambda: len(runner.running) == 2)
+    runner.done("bad")
+    t0 = time.monotonic()
+    _until(lambda: exits)
+    assert time.monotonic() - t0 < 2  # the cap, not the stalled flush
+    # no request is dequeued while the worker exits
+    tasks.put(_request("late"))
+    time.sleep(0.4)
+    assert [item._task_id for item in tasks.items] == ["late"]
+    errors.stalled.set()
+    runner.done("sibling")
+
+
+def test_an_exit_flushes_the_results_already_sent(exits):
+    runner = _Runner()
+    runner.errors["bad"] = RuntimeError("TT_FATAL")
+    tasks = _TaskQueue([_request("bad"), _request("good")])
+    _, results, errors = _start(runner, tasks)
+    _until(lambda: len(runner.running) == 2)
+    runner.done("good")
+    _until(lambda: results.items)
+    runner.done("bad")
+    _until(lambda: exits)
+    assert results.closed and errors.closed
+
+
+def test_a_shallow_probe_answers_without_waiting_for_busy_groups(exits):
+    runner = _Runner()
+    probe = CanaryProbeRequest()
+    tasks = _TaskQueue([_request("a"), probe])
+    _, results, _ = _start(runner, tasks)
+    _until(lambda: results.items)
+    # answered while "a" still renders
+    assert [(task, value) for _, task, value in results.items] == [
+        (probe._task_id, True)
+    ]
+    assert [deep for deep, _ in runner.probes] == [False]
+    runner.done("a")
+    _until(lambda: len(results.items) == 2)
+
+
+def test_a_hung_deep_probe_ends_the_worker(exits, monkeypatch):
+    monkeypatch.setattr(
+        worker, "settings", SimpleNamespace(flux3_dp_slot_deadline_seconds=0.2)
+    )
+    runner = _Runner()
+    hang = threading.Event()
+    runner.health_check = lambda deep=False: hang.wait(WAIT)
+    _start(runner, _TaskQueue([CanaryProbeRequest(deep=True)]))
+    _until(lambda: exits)
+    assert exits == [1]
+    hang.set()

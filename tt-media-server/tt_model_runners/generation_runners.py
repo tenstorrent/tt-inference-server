@@ -529,7 +529,9 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
             )
         self.cache_root = Path(root)
         os.environ["TT_METAL_CACHE"] = str(self.cache_root / f"chips_{min(ids)}")
-        workers = len(self.settings.device_ids.replace(" ", "").split("),("))
+        entries = self.settings.device_ids.replace(" ", "").strip("()").split("),(")
+        workers = len(entries)
+        self.worker_index = entries.index(self.device_id.replace(" ", ""))
         os.environ.setdefault(
             "TT_METAL_EXECUTOR_THREADS", str(max(1, (os.cpu_count() or 1) // workers))
         )
@@ -560,7 +562,9 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                 snapshots={"distilled": snapshot},
                 upsample=False,
             )
-        sizes = tuple(width for width, _ in Flux3ImageKleinRequest.warmup_sizes())
+        shapes = Flux3ImageKleinRequest.warmup_sizes()
+        assert all(w == h for w, h in shapes), "warmup(sizes) takes square sides"
+        sizes = tuple(width for width, _ in shapes)
         references = [
             _warmup_request(
                 Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
@@ -603,7 +607,8 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         finally:
             self._warming_up = False
         self.logger.info(
-            f"FLUX3_DP shape={self.group_shape} groups={len(self.pipelines)} "
+            f"FLUX3_DP READY worker={self.worker_index} groups={len(self.pipelines)} "
+            f"shape={self.group_shape[0]}x{self.group_shape[1]} pid={os.getpid()} "
             f"ids={self.device_id}"
         )
         return self.pipelines[0]
@@ -714,8 +719,12 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
 
     @_inference_timer
     def run(self, requests: list[Flux3ImageKleinRequest], slot: int = 0):
-        pipeline = self.pipelines[slot] if self.pipelines else self.pipeline
-        return self._generate(pipeline, requests[0])
+        if not self.pipelines:
+            return self._generate(self.pipeline, requests[0])
+        self.logger.info(
+            f"FLUX3_DP job={requests[0]._task_id} worker={self.worker_index} slot={slot}"
+        )
+        return self._generate(self.pipelines[slot], requests[0])
 
     def _generate(self, pipeline, request: Flux3ImageKleinRequest):
         from models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein import (

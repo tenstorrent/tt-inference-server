@@ -1127,6 +1127,7 @@ def test_flux3_dp_worker_sets_its_descriptor_and_own_jit_cache(dp_runner, monkey
     assert runners.os.environ["TT_VISIBLE_DEVICES"] == "8,9,10,11,12,13,14,15"
     assert runners.os.environ["TT_METAL_CACHE"].endswith("cache/chips_8")
     assert runners.os.environ["TT_METAL_EXECUTOR_THREADS"] == "48"
+    assert dp_runner.worker_index == 1
 
 
 @pytest.mark.parametrize(
@@ -1188,6 +1189,7 @@ def test_flux3_dp_worker_builds_its_groups_under_the_weights_lock_then_warms_eac
 
 def test_flux3_dp_worker_renders_each_slot_on_its_own_group(dp_runner):
     dp_runner.pipelines = [_Flux3Pipeline(), _Flux3Pipeline()]
+    dp_runner.worker_index = 1
     request = _resolved(Flux3ImageKleinRequest(prompt="a cat", size="1K"), 1024, 1024)
     dp_runner.run([request], slot=1)
     assert [len(p.calls) for p in dp_runner.pipelines] == [0, 1]

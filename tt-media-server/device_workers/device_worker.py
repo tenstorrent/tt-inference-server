@@ -71,6 +71,10 @@ def _shutdown_worker(
     loop.close()
 
 
+# How long an exiting slots worker may spend flushing its queues.
+EXIT_FLUSH_SECONDS = 10.0
+
+
 def _take_all_slots(free: queue.Queue, slots: int) -> None:
     """Wait until every slot is free and hold them."""
     for _ in range(slots):
@@ -108,32 +112,52 @@ def _serve_slots(
     _give_back_slots(free, slots)
     in_flight = {}
     in_flight_lock = threading.Lock()
+    # Held while the loop dequeues and registers a request, so an exit sees it.
+    dequeue_lock = threading.Lock()
+    exiting = threading.Event()
     exit_lock = threading.Lock()
+
+    def flush(q: Any) -> None:
+        # os._exit skips a queue's feeder thread: push what it buffers first
+        if hasattr(q, "join_thread"):
+            q.close()
+            q.join_thread()
 
     def exit_worker(reason: str) -> None:
         exit_lock.acquire()  # the first caller exits; any other waits for it
+        # The flush is best effort: a stalled reader must not keep a dead
+        # worker alive, since only a dead process gets restarted.
+        cap = threading.Timer(EXIT_FLUSH_SECONDS, os._exit, (1,))
+        cap.daemon = True
+        cap.start()
+        exiting.set()
         logger.error(f"Worker {worker_id} exiting: {reason}")
-        with in_flight_lock:
-            held = list(in_flight.values())
         try:
+            with dequeue_lock, in_flight_lock:
+                held = list(in_flight.values())
             for request in held:
                 error_queue.put(
                     (worker_id, request._task_id, f"Worker {worker_id}: {reason}")
                 )
-            # os._exit skips the queue's feeder thread: flush it first
-            error_queue.close()
-            error_queue.join_thread()
+            if encode_stage is not None:
+                encode_stage.close()
+            flush(result_queue)
+            flush(error_queue)
         finally:
             os._exit(1)
 
-    def serve(slot: int, request: Any) -> None:
-        deadline = threading.Timer(
+    def deadline_timer(what: str) -> threading.Timer:
+        timer = threading.Timer(
             settings.flux3_dp_slot_deadline_seconds,
             exit_worker,
-            args=(f"slot {slot} task {request._task_id} passed its deadline",),
+            args=(f"{what} passed its deadline",),
         )
-        deadline.daemon = True
-        deadline.start()
+        timer.daemon = True
+        timer.start()
+        return timer
+
+    def serve(slot: int, request: Any) -> None:
+        deadline = deadline_timer(f"slot {slot} task {request._task_id}")
         try:
             responses = device_runner.run([request], slot=slot)
             if not responses:
@@ -161,25 +185,38 @@ def _serve_slots(
 
     while True:
         slot = free.get()
-        requests = dequeue_and_claim_requests(
-            task_queue,
-            worker_id,
-            1,
-            block=True,
-            timeout=0.2,
-            retirement_event=retirement_event,
-            claim_lock=claim_lock,
-        )
+        with dequeue_lock:
+            stopping = exiting.is_set()
+            requests = (
+                []
+                if stopping
+                else dequeue_and_claim_requests(
+                    task_queue,
+                    worker_id,
+                    1,
+                    block=True,
+                    timeout=0.2,
+                    retirement_event=retirement_event,
+                    claim_lock=claim_lock,
+                )
+            )
+            request = requests[0] if requests else None
+            serving = request is not None and request != SHUTDOWN_SIGNAL
+            serving = serving and not isinstance(request, CanaryProbeRequest)
+            if serving:
+                with in_flight_lock:
+                    in_flight[slot] = request
+        if stopping:
+            exit_lock.acquire()  # dequeue no more: the exit ends the process
         if requests is None:
             free.put(slot)
             _take_all_slots(free, slots)
             logger.info(f"Worker {worker_id} retiring before dequeuing more work")
             loop.close()
             return
-        if not requests:
+        if request is None:
             free.put(slot)
             continue
-        request = requests[0]
 
         if request == SHUTDOWN_SIGNAL:
             free.put(slot)
@@ -189,23 +226,27 @@ def _serve_slots(
             return
 
         if isinstance(request, CanaryProbeRequest):
-            # A deep probe renders on every group: hold them all.
             free.put(slot)
-            _take_all_slots(free, slots)
+            # A shallow probe only proves this loop runs. A deep one renders on
+            # every group: it holds them all, under the same deadline.
+            deadline = None
+            if request.deep:
+                _take_all_slots(free, slots)
+                deadline = deadline_timer(f"deep probe {request._task_id}")
             try:
                 is_alive = bool(device_runner.health_check(deep=request.deep))
             except Exception as e:
                 logger.warning(f"Worker {worker_id} canary health_check raised: {e}")
                 is_alive = False
+            if deadline is not None:
+                deadline.cancel()
+                _give_back_slots(free, slots)
             result_queue.put((worker_id, request._task_id, is_alive))
-            _give_back_slots(free, slots)
             continue
 
         logger.info(
             f"Worker {worker_id} slot {slot} processing task {request._task_id}"
         )
-        with in_flight_lock:
-            in_flight[slot] = request
         threading.Thread(
             target=serve,
             args=(slot, request),
@@ -252,6 +293,7 @@ def device_worker(
     except Exception as e:
         logger.warning(f"Worker {worker_id} failed to signal warmup completion: {e}")
 
+    # an int check, so runners without the attribute (and test Mocks) keep this loop
     slots = getattr(device_runner, "slots", 1)
     if isinstance(slots, int) and slots > 1:
         _serve_slots(
