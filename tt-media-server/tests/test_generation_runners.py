@@ -1270,7 +1270,8 @@ def test_flux3_dp_worker_submits_each_job_and_logs_its_size(dp_runner):
     (call,) = dp_runner.groups.pipeline.calls
     assert [reference.size for reference in call.images] == [(3000, 1000)]
     lines = [c.args[0] for c in dp_runner.logger.info.call_args_list]
-    assert "FLUX3_DP job=job-1 worker=0 size=2048x2048 refs=1" in lines
+    # slot: the server's (no group: the groups pick); size and refs for switch counts
+    assert "FLUX3_DP job=job-1 worker=0 slot=7 size=2048x2048 refs=1" in lines
 
 
 @pytest.mark.parametrize(
@@ -1369,8 +1370,8 @@ def test_flux3_logs_ready_with_its_worker_index_after_every_warmup(
     assert asyncio.run(flux3_runner.warmup())
     assert flux3_runner.warmed
     (line,) = [c.args[0] for c in flux3_runner.logger.info.call_args_list]
-    expected = "groups=4 depth=8" if dp else "groups=1 depth=1"
-    assert line.startswith(f"FLUX3_DP READY worker=1 {expected} pid=")
+    assert line.startswith(f"FLUX3_DP READY worker=1 groups={4 if dp else 1} pid=")
+    assert f" depth={8 if dp else 1} ids=4,5,6,7" in line
     # an id DEVICE_IDS does not list: logged as worker=?, the warm-up still succeeds
     flux3_runner.logger.info.reset_mock()
     flux3_runner.device_id = "8,9,10,11"

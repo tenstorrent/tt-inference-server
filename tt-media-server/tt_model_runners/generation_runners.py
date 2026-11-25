@@ -519,8 +519,8 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         worker = entries.index(device_id) if device_id in entries else "?"
         groups = self.groups.alive_groups if self.groups is not None else 1
         self.logger.info(
-            f"FLUX3_DP READY worker={worker} groups={groups} "
-            f"depth={getattr(self, 'depth', 1)} pid={os.getpid()} ids={self.device_id}"
+            f"FLUX3_DP READY worker={worker} groups={groups} pid={os.getpid()} "
+            f"depth={getattr(self, 'depth', 1)} ids={self.device_id}"
         )
         return ready
 
@@ -746,7 +746,7 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         if self.groups is None:
             return self._generate(self.pipeline.generate, request)
         self.logger.info(
-            f"FLUX3_DP job={request._task_id} worker={self.worker_index} "
+            f"FLUX3_DP job={request._task_id} worker={self.worker_index} slot={slot} "
             f"size={request._width}x{request._height} "
             f"refs={len((getattr(request, '_files', None) or {}).get('images') or ())}"
         )
