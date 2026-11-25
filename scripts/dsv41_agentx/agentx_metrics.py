@@ -20,9 +20,13 @@ sys.path.insert(0, str(Path(a.repo) / "utils"))  # 'agentic' package (name 'util
 try:  # InferenceX layout at the pinned ref (utils/agentic/aggregation); older refs had infx.results.agentic
     from agentic.aggregation.request_metrics import (  # noqa: E402
         compute_latency_stats, compute_throughput_stats, load_records_with_accounting)
-except ImportError:
-    from infx.results.agentic.artifacts import load_records_with_accounting  # noqa: E402
-    from infx.results.agentic.request_metrics import compute_latency_stats, compute_throughput_stats  # noqa: E402
+except ImportError as _e1:
+    try:
+        from infx.results.agentic.artifacts import load_records_with_accounting  # noqa: E402
+        from infx.results.agentic.request_metrics import compute_latency_stats, compute_throughput_stats  # noqa: E402
+    except ImportError as _e2:  # keep the first error: the fallback's 'No module named infx.results.agentic' hides the real cause
+        raise SystemExit(f"agentx_metrics: cannot import the InferenceX metrics code: {_e1!r} (fallback: {_e2!r}). "
+                         "Run it with the AGENTIC_TRACES venv python: .workflow_venvs/.venv_agentic_traces/bin/python") from _e1
 
 d = Path(a.artifact_dir)
 if not (d / "profile_export.jsonl").is_file():
