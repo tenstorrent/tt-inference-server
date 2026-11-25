@@ -360,7 +360,7 @@ def flux3_runner(monkeypatch):
     runner = _runner("TTFlux3ImageKleinRunner")
     runner.pipeline = _Flux3Pipeline()
     runner.group_shape = None
-    runner.pipelines = []
+    runner.groups = None
     return runner
 
 
@@ -1085,123 +1085,250 @@ def test_ideogram_pipeline_gets_the_weights_path_as_is(monkeypatch):
     assert kwargs["weights_dir"] == "ideogram-ai/ideogram-4-fp8"
 
 
-# FLUX.3 data-parallel workers (FLUX3_DP_GROUP_SHAPE): a worker's chips run one
-# pipeline per group.
+# FLUX.3 data-parallel workers (FLUX3_DP_GROUP_SHAPE): one worker per Galaxy
+# runs dp_processes' group processes.
+
+GALAXY = ",".join(str(i) for i in range(32))
+
+
+class _FakeGroups:
+    """Flux3KleinProcessGroups as the runner uses it: every request answered
+    at once by one stub pipeline, or by ``answer``."""
+
+    def __init__(self, processes, *, group_shape, warmup, **kwargs):
+        self.processes, self.group_shape, self.warmup = processes, group_shape, warmup
+        self.kwargs = kwargs
+        self.alive_groups = sum(
+            len(p) // (group_shape[0] * group_shape[1]) for p in processes
+        )
+        self.pipeline = _Flux3Pipeline()
+        self.answer = self.pipeline.generate
+        self.killed = self.closed = False
+
+    def submit(self, request):
+        from concurrent.futures import Future
+
+        future = Future()
+        try:
+            future.set_result(self.answer(request))
+        except Exception as e:
+            future.set_exception(e)
+        return future
+
+    def kill(self):
+        self.killed = True
+
+    def close(self):
+        self.closed = True
 
 
 @pytest.fixture
 def dp_runner(flux3_runner, monkeypatch, tmp_path):
     dp = ModuleType("dp_processes")
-    dp.group_env = lambda ids, shape: {
-        "TT_VISIBLE_DEVICES": ",".join(str(i) for i in sorted(ids)),
-        "TT_MESH_GRAPH_DESC_PATH": f"/descriptors/{shape[0]}x{shape[1] * 2}",
+    dp.HALF_PCIE_IDS = tuple(
+        tuple(i for i in range(32) if i % 4 in columns) for columns in ((0, 1), (2, 3))
+    )
+    dp.QUARTER_PCIE_IDS = tuple(
+        tuple(range(first, first + 8)) for first in range(0, 32, 8)
+    )
+    dp.process_groups = lambda ids, shape: len(ids) // (shape[0] * shape[1])
+    dp.SERVE_DEFAULTS = {
+        (4, 2): {"depth": 8, "text_batch": 4, "decode_batch": 4},
+        (2, 2): {"depth": 8, "text_batch": 2, "decode_batch": 2},
     }
+    dp.WEIGHTS_LOCK_ENV = "FLUX3_DP_WEIGHTS_LOCK"
+    dp.Flux3KleinProcessGroups = _FakeGroups
     monkeypatch.setitem(
         sys.modules, "models.tt_dit.pipelines.flux3_klein.dp_processes", dp
     )
-    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
-    monkeypatch.setenv("FLUX3_DP_CACHE_ROOT", str(tmp_path / "cache"))
-    monkeypatch.setenv("TT_VISIBLE_DEVICES", "8,9,10,11,12,13,14,15")
-    for name in (
-        "TT_MESH_GRAPH_DESC_PATH",
-        "TT_METAL_CACHE",
-        "TT_METAL_EXECUTOR_THREADS",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    flux3_runner.device_id = "8,9,10,11,12,13,14,15"
-    flux3_runner.group_shape = (2, 2)
-    flux3_runner.settings = SimpleNamespace(
-        device_ids="(0,1,2,3,4,5,6,7),(8,9,10,11,12,13,14,15)",
-        model_weights_path="not-a-dir",
-    )
-    monkeypatch.setenv("FLUX3_SERVED_SIZES", "1K")
-    dp.process_groups = lambda ids, shape: len(ids) // (shape[0] * shape[1])
-    flux3_runner.dp = dp
-    return flux3_runner
-
-
-def test_flux3_dp_worker_sets_its_descriptor_and_own_jit_cache(dp_runner, monkeypatch):
-    monkeypatch.setattr(runners.os, "cpu_count", lambda: 96)
-    dp_runner._set_group_env()
-    assert runners.os.environ["TT_MESH_GRAPH_DESC_PATH"] == "/descriptors/2x4"
-    assert runners.os.environ["TT_VISIBLE_DEVICES"] == "8,9,10,11,12,13,14,15"
-    assert runners.os.environ["TT_METAL_CACHE"].endswith("cache/chips_8")
-    assert runners.os.environ["TT_METAL_EXECUTOR_THREADS"] == "48"
-    assert dp_runner.worker_index == 1
-
-
-@pytest.mark.parametrize(
-    "change, error",
-    [
-        ({"TT_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7"}, "is not this worker's chips"),
-        ({"FLUX3_PROMPT_UPSAMPLER_FROZEN": "0"}, "upsampler ahead"),
-        ({"FLUX3_SERVED_SIZES": "1K,4K"}, "cannot serve"),
-        ({"FLUX3_DP_CACHE_ROOT": ""}, "node-local directory"),
-    ],
-)
-def test_flux3_dp_worker_refuses_a_wrong_setup(dp_runner, monkeypatch, change, error):
-    for name, value in change.items():
-        monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match=error):
-        dp_runner._set_group_env()
-
-
-@pytest.mark.parametrize("parallel", ["0", "1"])
-def test_flux3_dp_worker_builds_its_groups_under_the_weights_lock_then_warms_each(
-    dp_runner, monkeypatch, parallel
-):
-    import fcntl
-
-    monkeypatch.setenv("FLUX3_DP_PARALLEL_WARMUP", parallel)
-    monkeypatch.setenv("FLUX3_WARMUP_REFERENCE_SHAPES", "1600x912")
     weights = ModuleType("weights_flux3_klein")
     weights.resolve_weights_dir = lambda model: f"/weights/{model}"
     monkeypatch.setitem(
         sys.modules, "models.tt_dit.pipelines.flux3_klein.weights_flux3_klein", weights
     )
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    monkeypatch.setenv("FLUX3_DP_CACHE_ROOT", str(tmp_path / "cache"))
+    for name in (
+        "TT_MESH_GRAPH_DESC_PATH",
+        "TT_METAL_CACHE",
+        "TT_METAL_EXECUTOR_THREADS",
+        "FLUX3_DP_WEIGHTS_LOCK",
+        "FLUX3_DP_DEPTH",
+        "FLUX3_SDPA_QFAST",
+        "FLUX3_SDPA_K256",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    flux3_runner.device_id = GALAXY
+    flux3_runner.group_shape = (4, 2)
+    flux3_runner.settings = SimpleNamespace(
+        device_ids=f"({GALAXY})", model_weights_path="not-a-dir"
+    )
+    flux3_runner.dp = dp
+    return flux3_runner
+
+
+@pytest.mark.parametrize(
+    "shape, processes, groups",
+    [((4, 2), "HALF_PCIE_IDS", 4), ((2, 2), "QUARTER_PCIE_IDS", 8)],
+)
+def test_flux3_dp_worker_owns_a_galaxy_of_group_processes(
+    dp_runner, monkeypatch, shape, processes, groups
+):
+    if shape == (2, 2):
+        monkeypatch.setenv("FLUX3_SERVED_SIZES", "1K,2K")
+    dp_runner.group_shape = shape
     dp_runner._set_group_env()
-    groups, built = [_Flux3Pipeline(), _Flux3Pipeline()], {}
+    assert dp_runner.processes == getattr(dp_runner.dp, processes)
+    assert (dp_runner.groups_total, dp_runner.depth, dp_runner.group_kwargs) == (
+        groups,
+        8,
+        {},
+    )
+    environ = runners.os.environ
+    assert environ["TT_METAL_CACHE"].endswith("cache/tt-metal-cache")
+    assert environ["FLUX3_DP_WEIGHTS_LOCK"].endswith("cache/weights.lock")
+    # the group processes set their own chips, descriptor and thread count
+    assert "TT_MESH_GRAPH_DESC_PATH" not in environ
+    assert "TT_METAL_EXECUTOR_THREADS" not in environ
+    assert dp_runner.worker_index == 0
 
-    def open_groups(count, shape, **kwargs):
-        # another worker cannot take the lock while this one builds
-        with open(dp_runner.cache_root / "weights.lock") as other:
-            with pytest.raises(BlockingIOError):
-                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        built.update(groups=count, shape=shape, **kwargs)
-        return "mesh", groups
 
-    dp_runner.dp.open_groups = open_groups
-    assert dp_runner.create_pipeline() is groups[0]
-    assert built == {
-        "groups": 2,
-        "shape": (2, 2),
+@pytest.mark.parametrize(
+    "change, shape, error",
+    [
+        ({}, (4, 4), "must be one of"),
+        ({"FLUX3_PROMPT_UPSAMPLER_FROZEN": "0"}, (4, 2), "upsampler ahead"),
+        ({"FLUX3_SERVED_SIZES": "1K,4K"}, (2, 2), "cannot serve"),
+        ({"FLUX3_DP_CACHE_ROOT": ""}, (4, 2), "node-local directory"),
+        ({"FLUX3_DP_DEPTH": "deep"}, (4, 2), "must be an integer"),
+    ],
+)
+def test_flux3_dp_worker_refuses_a_wrong_setup(
+    dp_runner, monkeypatch, change, shape, error
+):
+    for name, value in change.items():
+        monkeypatch.setenv(name, value)
+    dp_runner.group_shape = shape
+    with pytest.raises(ValueError, match=error):
+        dp_runner._set_group_env()
+
+
+def test_flux3_dp_worker_refuses_less_than_a_galaxy(dp_runner):
+    dp_runner.device_id = ",".join(str(i) for i in range(16))
+    with pytest.raises(ValueError, match="owns a whole Galaxy"):
+        dp_runner._set_group_env()
+
+
+def test_flux3_dp_depth_override_keeps_the_shapes_batches(dp_runner, monkeypatch):
+    monkeypatch.setenv("FLUX3_DP_DEPTH", "2")
+    dp_runner._set_group_env()
+    assert dp_runner.depth == 2
+    assert dp_runner.group_kwargs == {"depth": 2, "text_batch": 4, "decode_batch": 4}
+
+
+def test_flux3_dp_warns_when_the_attention_table_env_is_set(dp_runner, monkeypatch):
+    monkeypatch.setenv("FLUX3_SDPA_QFAST", "0")
+    dp_runner._set_group_env()
+    (call,) = dp_runner.logger.warning.call_args_list
+    assert call.args[0].startswith("FLUX3_SDPA_QFAST=0 overrides")
+
+
+def test_flux3_dp_worker_warms_its_groups_then_each_reference_shape_once_per_group(
+    dp_runner, monkeypatch
+):
+    monkeypatch.setenv("FLUX3_WARMUP_REFERENCE_SHAPES", "1600x912")
+    dp_runner._set_group_env()
+    groups = dp_runner.create_pipeline()
+    assert groups is dp_runner.groups
+    assert (groups.processes, groups.group_shape) == (
+        dp_runner.dp.HALF_PCIE_IDS,
+        (4, 2),
+    )
+    assert groups.warmup == (1024, 2048, 4096)
+    assert groups.kwargs == {
         "snapshots": {"distilled": "/weights/distilled"},
         "upsample": False,
     }
-    assert dp_runner.ttnn_device == "mesh" and dp_runner.slots == 2
-    for group in groups:
-        assert (group.warmed, group.warmed_sizes) == (1, (1024,))
-        (reference,) = group.calls  # the reference shape, on every group
-        assert [image.size for image in reference.images] == [(1600, 912)]
+    references = groups.pipeline.calls
+    assert len(references) == 4  # one per group
+    assert {(c.steps, tuple(i.size for i in c.images)) for c in references} == {
+        (2, ((1600, 912),))
+    }
+    assert dp_runner.slots == 32
     assert dp_runner.warmup_requests() == []
     assert not dp_runner._warming_up
 
 
-def test_flux3_dp_worker_renders_each_slot_on_its_own_group(dp_runner):
-    dp_runner.pipelines = [_Flux3Pipeline(), _Flux3Pipeline()]
-    dp_runner.worker_index = 1
+def test_flux3_dp_worker_submits_each_job_and_logs_its_size(dp_runner):
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+    request = _resolved(Flux3ImageKleinRequest(prompt="a cat", size="2K"), 2048, 2048)
+    request._task_id = "job-1"
+    request._files = {"images": [_png(3000, 1000)]}
+    (image,) = dp_runner.run([request], slot=7)
+    assert image.size == (2048, 2048)
+    (call,) = dp_runner.groups.pipeline.calls
+    assert [reference.size for reference in call.images] == [(3000, 1000)]
+    lines = [c.args[0] for c in dp_runner.logger.info.call_args_list]
+    assert "FLUX3_DP job=job-1 worker=0 size=2048x2048 refs=1" in lines
+
+
+@pytest.mark.parametrize(
+    "message, alive, expected",
+    [
+        ("group process 0,1 group 1: ValueError: bad size", 4, ValueError),
+        ("group process 0,1 group 1 died (EOFError)", 3, runners.Flux3GroupLost),
+        ("group process 0,1 died", 3, runners.Flux3GroupLost),
+        ("group process 0,1 group 1 died (EOFError)", 0, RuntimeError),
+        ("group process 0,1 group 1: RuntimeError: TT_THROW", 4, RuntimeError),
+        ("no group process is alive", 0, RuntimeError),
+    ],
+)
+def test_flux3_dp_group_errors_fail_the_job_or_the_worker(
+    dp_runner, message, alive, expected
+):
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+
+    def answer(request):
+        dp_runner.groups.alive_groups = alive
+        raise RuntimeError(message)
+
+    dp_runner.groups.answer = answer
     request = _resolved(Flux3ImageKleinRequest(prompt="a cat", size="1K"), 1024, 1024)
-    dp_runner.run([request], slot=1)
-    assert [len(p.calls) for p in dp_runner.pipelines] == [0, 1]
+    request._task_id = "job-1"
+    with pytest.raises(expected) as raised:
+        dp_runner.run([request])
+    # the slots worker exits on anything but a ValueError
+    assert isinstance(raised.value, ValueError) is (expected is not RuntimeError)
+    if expected is ValueError:
+        assert str(raised.value) == "bad size"
+    degraded = [
+        c.args[0]
+        for c in dp_runner.logger.error.call_args_list
+        if c.args[0].startswith("FLUX3_DP DEGRADED")
+    ]
+    assert len(degraded) == (expected is runners.Flux3GroupLost)
 
 
-def test_flux3_dp_deep_probe_renders_on_every_group(dp_runner):
-    dp_runner.pipelines = [_Flux3Pipeline(), _Flux3Pipeline()]
-    assert dp_runner.health_check(deep=True)
-    assert [len(p.calls) for p in dp_runner.pipelines] == [1, 1]
-    dp_runner.pipelines[1].generate = Mock(side_effect=RuntimeError("device"))
+def test_flux3_dp_health_checks_the_groups_without_rendering(dp_runner):
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+    assert dp_runner.health_check(deep=True) and dp_runner.health_check(deep=False)
+    dp_runner.groups.alive_groups = 3
     assert not dp_runner.health_check(deep=True)
-    assert dp_runner.health_check(deep=False)
+    assert dp_runner.groups.pipeline.calls == []
+
+
+def test_flux3_dp_kill_and_close_end_the_group_processes(dp_runner):
+    dp_runner._set_group_env()
+    groups = dp_runner.create_pipeline()
+    dp_runner.ttnn_device = None
+    dp_runner.kill()
+    assert groups.killed
+    dp_runner.close_device()
+    assert groups.closed and dp_runner.groups is None
+    dp_runner.kill()  # nothing left to kill
 
 
 @pytest.mark.parametrize("served, size", [("1K", "2K"), ("1k, 2K", "4K")])
@@ -1236,11 +1363,14 @@ def test_flux3_logs_ready_with_its_worker_index_after_every_warmup(
     monkeypatch.setattr(runners.TTDiTRunner, "warmup", warmed)
     flux3_runner.settings = SimpleNamespace(device_ids="(0,1,2,3),(4,5,6,7)")
     flux3_runner.device_id = "4,5,6,7"
-    flux3_runner.pipelines = [_Flux3Pipeline(), _Flux3Pipeline()] if dp else []
+    if dp:
+        flux3_runner.groups = SimpleNamespace(alive_groups=4)
+        flux3_runner.depth = 8
     assert asyncio.run(flux3_runner.warmup())
     assert flux3_runner.warmed
     (line,) = [c.args[0] for c in flux3_runner.logger.info.call_args_list]
-    assert line.startswith(f"FLUX3_DP READY worker=1 groups={2 if dp else 1} pid=")
+    expected = "groups=4 depth=8" if dp else "groups=1 depth=1"
+    assert line.startswith(f"FLUX3_DP READY worker=1 {expected} pid=")
     # an id DEVICE_IDS does not list: logged as worker=?, the warm-up still succeeds
     flux3_runner.logger.info.reset_mock()
     flux3_runner.device_id = "8,9,10,11"

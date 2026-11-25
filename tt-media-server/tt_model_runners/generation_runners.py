@@ -16,9 +16,9 @@ models' reference defaults.
 """
 
 import os
+import re
 import shutil
 import tempfile
-import threading
 from io import BytesIO
 from pathlib import Path
 
@@ -462,9 +462,21 @@ def _flux3_warmup_reference_shapes() -> list[tuple[int, int]]:
 
 
 FLUX3_DP_CACHE_ROOT = "FLUX3_DP_CACHE_ROOT"
-FLUX3_DP_PARALLEL_WARMUP = "FLUX3_DP_PARALLEL_WARMUP"
+FLUX3_DP_DEPTH = "FLUX3_DP_DEPTH"
 # Sizes a group shape cannot render: (2, 2) has no VAE decoder slicing at 4K.
 FLUX3_DP_UNSERVED_SIZES = {(2, 2): ("4K",)}
+# A Galaxy's group processes per group shape: two of two (4, 2) groups (DP4),
+# four of two (2, 2) groups (DP8). Names in dp_processes.
+FLUX3_DP_PROCESSES = {(4, 2): "HALF_PCIE_IDS", (2, 2): "QUARTER_PCIE_IDS"}
+# The group processes take the q-table env from dp_processes unless it is set.
+FLUX3_DP_TABLE_ENV = ("FLUX3_SDPA_QFAST", "FLUX3_SDPA_K256")
+_FLUX3_GROUP_ERROR = re.compile(r"group process .+?: (\w+): (.*)", re.S)
+_FLUX3_GROUP_DIED = re.compile(r"group process .+ died( \(\w+\))?")
+
+
+class Flux3GroupLost(ValueError):
+    """A group process died with the job on it: the job fails, the other
+    groups keep serving (a ValueError, so the slots worker does not exit)."""
 
 
 def _flux3_dp_group_shape() -> tuple[int, int] | None:
@@ -481,19 +493,22 @@ def _flux3_dp_group_shape() -> tuple[int, int] | None:
 
 
 class TTFlux3ImageKleinRunner(_GenerationRunner):
-    """One (4, 8) pipeline, or with FLUX3_DP_GROUP_SHAPE one pipeline per group
-    of this worker's chips, each serving one request at a time (``slots``)."""
+    """One (4, 8) pipeline, or with FLUX3_DP_GROUP_SHAPE a Galaxy of group
+    processes (dp_processes.Flux3KleinProcessGroups): each group holds up to
+    ``depth`` requests, and a request goes to the group holding the fewest."""
 
     def __init__(self, device_id: str):
         super().__init__(device_id)
         self.group_shape = _flux3_dp_group_shape()
-        self.pipelines = []
+        self.groups = None
         if self.group_shape is not None and device_id != "-1":
             self._set_group_env()
 
     @property
     def slots(self) -> int:
-        return max(len(self.pipelines), 1)
+        if self.groups is None:
+            return 1
+        return self.groups_total * self.depth
 
     async def warmup(self) -> bool:
         ready = await super().warmup()
@@ -502,17 +517,18 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         device_id = self.device_id.replace(" ", "")
         # an id DEVICE_IDS does not list: the log reader's anchor check fails, not the warm-up
         worker = entries.index(device_id) if device_id in entries else "?"
+        groups = self.groups.alive_groups if self.groups is not None else 1
         self.logger.info(
-            f"FLUX3_DP READY worker={worker} groups={self.slots} pid={os.getpid()} "
-            f"ids={self.device_id}"
+            f"FLUX3_DP READY worker={worker} groups={groups} "
+            f"depth={getattr(self, 'depth', 1)} pid={os.getpid()} ids={self.device_id}"
         )
         return ready
 
     def _set_group_env(self):
-        """The mesh descriptor and a node-local JIT cache for this worker's
-        groups, before ttnn opens anything. TT_VISIBLE_DEVICES is already this
-        worker's DEVICE_IDS entry (setup_runner_environment)."""
-        from models.tt_dit.pipelines.flux3_klein.dp_processes import group_env
+        """Checks this worker owns a whole Galaxy of groups and sets a
+        node-local JIT cache, before anything opens. The group processes set
+        their own chips and mesh descriptor (dp_processes.group_env)."""
+        from models.tt_dit.pipelines.flux3_klein import dp_processes
 
         if not upsampler_frozen():
             raise ValueError(
@@ -525,15 +541,50 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                 f"{self.group_shape} groups cannot serve {sorted(unserved)}: "
                 "leave them out of FLUX3_SERVED_SIZES"
             )
-        ids = self.chip_ids = [int(i) for i in self.device_id.split(",")]
-        env = group_env(ids, self.group_shape)  # raises unless whole groups
-        visible = sorted(int(i) for i in os.environ["TT_VISIBLE_DEVICES"].split(","))
-        if visible != sorted(int(i) for i in env["TT_VISIBLE_DEVICES"].split(",")):
+        if self.group_shape not in FLUX3_DP_PROCESSES:
             raise ValueError(
-                f"TT_VISIBLE_DEVICES={os.environ['TT_VISIBLE_DEVICES']} is not "
-                f"this worker's chips {env['TT_VISIBLE_DEVICES']}"
+                f"FLUX3_DP_GROUP_SHAPE={self.group_shape} must be one of "
+                f"{sorted(FLUX3_DP_PROCESSES)}"
             )
-        os.environ["TT_MESH_GRAPH_DESC_PATH"] = env["TT_MESH_GRAPH_DESC_PATH"]
+        self.processes = getattr(dp_processes, FLUX3_DP_PROCESSES[self.group_shape])
+        ids = sorted(int(i) for i in self.device_id.split(","))
+        galaxy = sorted(i for process in self.processes for i in process)
+        if ids != galaxy:
+            raise ValueError(
+                f"a data-parallel worker owns a whole Galaxy: DEVICE_IDS entry "
+                f"{self.device_id} is not chips {galaxy[0]}-{galaxy[-1]}"
+            )
+        self.groups_total = sum(
+            dp_processes.process_groups(process, self.group_shape)
+            for process in self.processes
+        )
+        defaults = dp_processes.SERVE_DEFAULTS.get(self.group_shape, {})
+        raw = os.environ.get(FLUX3_DP_DEPTH)
+        if raw:
+            try:
+                self.depth = int(raw)
+            except ValueError:
+                raise ValueError(
+                    f"{FLUX3_DP_DEPTH}={raw!r} must be an integer"
+                ) from None
+            # a given depth skips all the shape's defaults: keep the batches
+            self.group_kwargs = {
+                "depth": self.depth,
+                **{
+                    key: defaults[key]
+                    for key in ("text_batch", "decode_batch")
+                    if key in defaults
+                },
+            }
+        else:
+            self.depth = defaults.get("depth", 1)
+            self.group_kwargs = {}
+        for name in FLUX3_DP_TABLE_ENV:
+            if name in os.environ:
+                self.logger.warning(
+                    f"{name}={os.environ[name]} overrides the group processes' "
+                    "adopted attention table"
+                )
         root = os.environ.get(FLUX3_DP_CACHE_ROOT)
         if not root:
             raise ValueError(
@@ -541,85 +592,57 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                 "(a JIT cache shared on NFS races)"
             )
         self.cache_root = Path(root)
-        os.environ["TT_METAL_CACHE"] = str(self.cache_root / f"chips_{min(ids)}")
-        entries = self.settings.device_ids.replace(" ", "").strip("()").split("),(")
-        workers = len(entries)
-        self.worker_index = entries.index(self.device_id.replace(" ", ""))
-        os.environ.setdefault(
-            "TT_METAL_EXECUTOR_THREADS", str(max(1, (os.cpu_count() or 1) // workers))
+        os.environ["TT_METAL_CACHE"] = str(self.cache_root / "tt-metal-cache")
+        # one group process at a time writes a cold weight cache
+        os.environ[dp_processes.WEIGHTS_LOCK_ENV] = str(
+            self.cache_root / "weights.lock"
         )
+        self.worker_index = 0
 
     def set_device(self):
         if self.group_shape is None:
             return super().set_device()
-        # create_pipeline opens this worker's mesh with its groups
+        # the group processes open their own chips
         self.max_batch_size = self.settings.max_batch_size
         return None
 
     def _create_groups(self, snapshot: Path):
-        import fcntl
-
         from models.tt_dit.pipelines.flux3_klein.dp_processes import (
-            open_groups,
-            process_groups,
+            Flux3KleinProcessGroups,
         )
 
         self.cache_root.mkdir(parents=True, exist_ok=True)
-        # One weight-cache writer at a time: every group of every worker reads
-        # and, when cold, writes the same TT_DIT_CACHE_DIR entries.
-        with open(self.cache_root / "weights.lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self.ttnn_device, self.pipelines = open_groups(
-                process_groups(self.chip_ids, self.group_shape),
-                self.group_shape,
-                snapshots={"distilled": snapshot},
-                upsample=False,
-            )
         shapes = Flux3ImageKleinRequest.warmup_sizes()
         assert all(w == h for w, h in shapes), "warmup(sizes) takes square sides"
-        sizes = tuple(width for width, _ in shapes)
-        references = [
-            _warmup_request(
-                Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
-                1024,
-                1024,
-                {"images": [_png(width, height)]},
-            )
-            for width, height in _flux3_warmup_reference_shapes()
-        ]
-
-        def warm(pipeline):
-            pipeline.warmup(sizes=sizes)
-            for request in references:
-                self._generate(pipeline, request)
-
+        # every group warms the served sides; with more than one, a size switch
+        # frees the other sizes' CCL pairs and plans (free_other_sizes)
+        self.groups = Flux3KleinProcessGroups(
+            self.processes,
+            group_shape=self.group_shape,
+            warmup=tuple(width for width, _ in shapes),
+            snapshots={"distilled": snapshot},
+            upsample=False,
+            **self.group_kwargs,
+        )
         self._warming_up = True
         try:
-            if os.environ.get(FLUX3_DP_PARALLEL_WARMUP, "0") == "1":
-                errors = []
-
-                def warm_logged(pipeline):
-                    try:
-                        warm(pipeline)
-                    except Exception as e:
-                        errors.append(e)
-
-                threads = [
-                    threading.Thread(target=warm_logged, args=(p,))
-                    for p in self.pipelines
+            for width, height in _flux3_warmup_reference_shapes():
+                request = _warmup_request(
+                    Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
+                    1024,
+                    1024,
+                    {"images": [_png(width, height)]},
+                )
+                # one per group: a burst into idle groups spreads one each
+                futures = [
+                    self.groups.submit(self._flux3_request(request))
+                    for _ in range(self.groups.alive_groups)
                 ]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join()
-                if errors:
-                    raise errors[0]
-            else:
-                for pipeline in self.pipelines:
-                    warm(pipeline)
+                for future in futures:
+                    self._group_result(future)
         finally:
             self._warming_up = False
-        return self.pipelines[0]
+        return self.groups
 
     def create_pipeline(self):
         from models.tt_dit.pipelines.flux3_klein.weights_flux3_klein import (
@@ -700,41 +723,57 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         return request
 
     def health_check(self, deep: bool = False) -> bool:
-        if not deep or self.group_shape is None:
+        if self.groups is None:
             return super().health_check(deep)
-        # every group renders the smallest image (the worker holds all slots)
-        request = self._build_warmup_video_request()
-        ok = []
+        # every group process alive; no render (a probe would queue behind up
+        # to `depth` requests per group)
+        return self.groups.alive_groups == self.groups_total
 
-        def probe(pipeline):
-            self._generate(pipeline, request)
-            ok.append(True)
-
-        threads = [
-            threading.Thread(target=probe, args=(p,), daemon=True)
-            for p in self.pipelines
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        return len(ok) == len(self.pipelines)
+    def kill(self):
+        """Ends the group processes at once, for a worker about to os._exit."""
+        if self.groups is not None:
+            self.groups.kill()
 
     def close_device(self):
-        for pipeline in self.pipelines:
-            pipeline.close()
+        if self.groups is not None:
+            self.groups.close()
+            self.groups = None
         return super().close_device()
 
     @_inference_timer
     def run(self, requests: list[Flux3ImageKleinRequest], slot: int = 0):
-        if not self.pipelines:
-            return self._generate(self.pipeline, requests[0])
+        request = requests[0]
+        if self.groups is None:
+            return self._generate(self.pipeline.generate, request)
         self.logger.info(
-            f"FLUX3_DP job={requests[0]._task_id} worker={self.worker_index} slot={slot}"
+            f"FLUX3_DP job={request._task_id} worker={self.worker_index} "
+            f"size={request._width}x{request._height} "
+            f"refs={len((getattr(request, '_files', None) or {}).get('images') or ())}"
         )
-        return self._generate(self.pipelines[slot], requests[0])
+        return self._generate(
+            lambda flux3: self._group_result(self.groups.submit(flux3)), request
+        )
 
-    def _generate(self, pipeline, request: Flux3ImageKleinRequest):
+    def _group_result(self, future):
+        """A group's answer; its errors as the server reads them: a request
+        error stays a ValueError, a lost group a Flux3GroupLost while others
+        serve, anything else ends the worker."""
+        try:
+            return future.result()
+        except RuntimeError as e:
+            message = str(e)
+            answered = _FLUX3_GROUP_ERROR.fullmatch(message)
+            if answered and answered.group(1) == "ValueError":
+                raise ValueError(answered.group(2)) from e
+            if _FLUX3_GROUP_DIED.fullmatch(message) and self.groups.alive_groups:
+                self.logger.error(
+                    f"FLUX3_DP DEGRADED alive={self.groups.alive_groups}/"
+                    f"{self.groups_total}: {message}"
+                )
+                raise Flux3GroupLost(message) from e
+            raise
+
+    def _flux3_request(self, request: Flux3ImageKleinRequest):
         from models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein import (
             Flux3KleinRequest,
         )
@@ -747,19 +786,21 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         except Exception as e:
             # fail the job, not the worker
             raise ValueError(f"an input could not be decoded: {e}") from e
+        return Flux3KleinRequest(
+            prompt=request._prompt,
+            width=request._width,
+            height=request._height,
+            seed=request._seed,
+            steps=self._steps(FLUX3_KLEIN_STEPS, request),
+            images=images,
+        )
+
+    def _generate(self, generate, request: Flux3ImageKleinRequest):
+        flux3 = self._flux3_request(request)
         recorder = self._image_stage_recorder()
         output = None
         try:
-            result = pipeline.generate(
-                Flux3KleinRequest(
-                    prompt=request._prompt,
-                    width=request._width,
-                    height=request._height,
-                    seed=request._seed,
-                    steps=self._steps(FLUX3_KLEIN_STEPS, request),
-                    images=images,
-                )
-            )
+            result = generate(flux3)
             result.image.info["prompt"] = result.prompt
             output = [result.image]
             if recorder is not None:

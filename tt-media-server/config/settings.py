@@ -82,10 +82,12 @@ class Settings(BaseSettings):
     request_processing_timeout_seconds: int = 1000
     weights_distribution_timeout_seconds: int = 1200
 
-    # FLUX.3 Klein data-parallel serving: each worker runs groups of this shape
-    # ("4,2" DP4, "2,2" DP8), one request per group. Unset: one mesh per worker.
+    # FLUX.3 Klein data-parallel serving: one worker per Galaxy runs group
+    # processes of this shape ("4,2" DP4, "2,2" DP8), each group holding up to
+    # FLUX3_DP_DEPTH requests. Unset: one mesh per worker.
     flux3_dp_group_shape: Optional[str] = None
-    # A DP request still running after this is a hung group: the worker exits.
+    # A DP request still running after this (its wait behind the requests ahead
+    # of it in its group included) is a hung group: the worker exits.
     flux3_dp_slot_deadline_seconds: float = 1000.0
     # A DP worker READY this long with no exit gets its restart and error counts reset.
     flux3_dp_restart_decay_seconds: float = 3600.0

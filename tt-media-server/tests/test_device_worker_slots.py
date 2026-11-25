@@ -236,21 +236,40 @@ def test_a_hung_group_fails_every_held_job_and_exits(exits, monkeypatch):
     runner.done("sibling")
 
 
-def test_a_probe_waits_for_and_holds_every_group(exits):
+def test_a_deep_probe_asks_the_runner_without_taking_the_groups(exits):
     runner = _Runner()
     probe = CanaryProbeRequest(deep=True)
     tasks = _TaskQueue([_request("a"), probe, _request("b")])
     _, results, _ = _start(runner, tasks)
-    _until(lambda: [item._task_id for item in tasks.items] == ["b"])
-    time.sleep(0.1)
-    assert runner.probes == []  # "a" still renders
+    _until(lambda: results.items and len(runner.running) == 2)
+    # answered while "a" renders, and "b" did not wait for it
+    assert [(task, value) for _, task, value in results.items] == [
+        (probe._task_id, True)
+    ]
+    assert runner.probes == [(True, {0})]  # asked while "a" renders on slot 0
     runner.done("a")
-    _until(lambda: runner.probes)
-    assert runner.probes == [(True, set())]
-    _until(lambda: len(runner.running) == 1)  # "b" only after the probe
     runner.done("b")
     _until(lambda: len(results.items) == 3)
-    assert (probe._task_id, True) in {(task, value) for _, task, value in results.items}
+
+
+class _KillableRunner(_Runner):
+    def __init__(self):
+        super().__init__()
+        self.killed_before_exit = None
+
+    def kill(self):
+        self.killed_before_exit = not self.exits
+
+
+def test_an_exit_kills_the_runners_processes_first(exits):
+    runner = _KillableRunner()
+    runner.exits = exits
+    runner.errors["bad"] = RuntimeError("TT_FATAL")
+    _, _, errors = _start(runner, _TaskQueue([_request("bad")]))
+    runner.done("bad")
+    _until(lambda: exits)
+    assert runner.killed_before_exit is True
+    assert {task for _, task, _ in errors.items} == {"bad"}
 
 
 class _StalledQueue(_Queue):

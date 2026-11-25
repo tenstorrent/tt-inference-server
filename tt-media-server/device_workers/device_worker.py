@@ -99,9 +99,9 @@ def _serve_slots(
     retirement_event=None,
     claim_lock=None,
 ) -> None:
-    """A runner with several device groups: one request per group (``slot``),
-    each on its own thread. A request is dequeued only while a slot is free, so
-    the rest stay in the shared queue for the other workers.
+    """A runner that holds ``slots`` requests at once (its device groups and
+    their queues), each on its own thread. A request is dequeued only while a
+    slot is free, so the rest stay in the shared queue for the other workers.
 
     A request error (``ValueError``) fails only its job. Any other error, or a
     request still running after ``flux3_dp_slot_deadline_seconds`` (a hung
@@ -133,6 +133,14 @@ def _serve_slots(
         exiting.set()
         logger.error(f"Worker {worker_id} exiting: {reason}")
         try:
+            # processes the runner started outlive os._exit (a hung one keeps
+            # its devices): end them first
+            kill = getattr(device_runner, "kill", None)
+            if callable(kill):
+                try:
+                    kill()
+                except Exception as e:
+                    logger.error(f"Worker {worker_id} kill failed: {e}")
             with dequeue_lock, in_flight_lock:
                 held = list(in_flight.values())
             for request in held:
@@ -227,11 +235,11 @@ def _serve_slots(
 
         if isinstance(request, CanaryProbeRequest):
             free.put(slot)
-            # A shallow probe only proves this loop runs. A deep one renders on
-            # every group: it holds them all, under the same deadline.
+            # A shallow probe only proves this loop runs. A deep one asks the
+            # runner, which checks its groups without taking a slot (a render
+            # would wait behind every request the groups hold).
             deadline = None
             if request.deep:
-                _take_all_slots(free, slots)
                 deadline = deadline_timer(f"deep probe {request._task_id}")
             try:
                 is_alive = bool(device_runner.health_check(deep=request.deep))
@@ -240,7 +248,6 @@ def _serve_slots(
                 is_alive = False
             if deadline is not None:
                 deadline.cancel()
-                _give_back_slots(free, slots)
             result_queue.put((worker_id, request._task_id, is_alive))
             continue
 
