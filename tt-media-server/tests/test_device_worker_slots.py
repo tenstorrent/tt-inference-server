@@ -306,6 +306,41 @@ def test_an_exiting_worker_reports_a_request_once(exits):
     assert sorted(task for _, task, _ in errors.items) == ["bad", "sibling"]
 
 
+class _SiblingFailsOnKill(_KillableRunner):
+    """kill() ends the sibling's group: its ValueError lands, and its slot
+    thread finishes, before the exit goes on."""
+
+    def kill(self):
+        super().kill()
+        self.done("sibling")
+        _until(lambda: "sibling" in self.finished)
+        time.sleep(0.2)  # its slot thread's except and finally run too
+
+
+def test_a_request_failing_while_the_exit_kills_is_reported_once(exits):
+    runner = _SiblingFailsOnKill()
+    runner.exits = exits
+    runner.finished = set()
+    runner.errors["bad"] = RuntimeError("TT_FATAL")
+    runner.errors["sibling"] = ValueError("group process 0 died (EOFError)")
+    run = runner.run
+
+    def tracked(requests, slot):
+        try:
+            return run(requests, slot)
+        finally:
+            runner.finished.add(requests[0]._task_id)
+
+    runner.run = tracked
+    tasks = _TaskQueue([_request("bad"), _request("sibling")])
+    _, _, errors = _start(runner, tasks)
+    _until(lambda: len(runner.running) == 2)
+    runner.done("bad")
+    _until(lambda: exits)
+    time.sleep(0.2)
+    assert sorted(task for _, task, _ in errors.items) == ["bad", "sibling"]
+
+
 class _StalledQueue(_Queue):
     """An error queue whose reader stalls: the flush never returns."""
 

@@ -131,7 +131,10 @@ def _serve_slots(
         cap = threading.Timer(EXIT_FLUSH_SECONDS, os._exit, (1,))
         cap.daemon = True
         cap.start()
-        exiting.set()
+        # together: from here a slot leaves its request's report to this exit
+        with dequeue_lock, in_flight_lock:
+            exiting.set()
+            held = list(in_flight.values())
         logger.error(f"Worker {worker_id} exiting: {reason}")
         try:
             # processes the runner started outlive os._exit (a hung one keeps
@@ -142,8 +145,6 @@ def _serve_slots(
                     kill()
                 except Exception as e:
                     logger.error(f"Worker {worker_id} kill failed: {e}")
-            with dequeue_lock, in_flight_lock:
-                held = list(in_flight.values())
             for request in held:
                 error_queue.put(
                     (worker_id, request._task_id, f"Worker {worker_id}: {reason}")
@@ -177,7 +178,11 @@ def _serve_slots(
                 result_queue.put((worker_id, request._task_id, responses[0]))
         except ValueError as e:
             # an exiting worker reports every request it held itself
-            if not exiting.is_set():
+            with in_flight_lock:
+                report = not exiting.is_set()
+                if report:
+                    in_flight.pop(slot, None)
+            if report:
                 error_queue.put(
                     (
                         worker_id,
