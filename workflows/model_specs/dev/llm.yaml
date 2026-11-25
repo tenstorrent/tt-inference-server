@@ -246,7 +246,8 @@ templates:
 # vision is out of scope for this milestone. Do not add image points here.
 #
 # 1M CONTEXT IS REQUIRED, AND ONLY EXISTS VIA YaRN. max_position_embeddings in
-# text_config is 262144. Milestone-0 grades input lengths up to 1,048,448, which
+# text_config is 262144. Milestone-0 grades input lengths up to 1,048,448 (run
+# here as 1,048,320, see max_model_len below), which
 # needs RoPE scaling: factor 4.0 over original_max_position_embeddings 262144 is
 # exactly 1,048,576, matching Model B's native window. The rope_parameters
 # override below is from the model card and is NOT optional — without it the
@@ -304,6 +305,9 @@ templates:
       # come down with it — see docs/rfp/m0-target-convention.md.]
       max_tokens_all_users_override: 33554432  # 32 * 1024 * 1024
       default_impl: true
+      # One sweep point may run 6 h (default 2 h). At target, ISL 1M conc 32 is
+      # 4 waves x 1,925.9 s TTFT = ~7,700 s.
+      benchmark_run_timeout_s: 21600.0
       env_vars:
         # Fixed 4x8 2D torus mesh graph descriptor (RFP D.2). Not a partner choice.
         # Relative to the server's working directory (vllm-tt-metal/src): a
@@ -312,6 +316,9 @@ templates:
         # Required: max_model_len (1048576) exceeds the checkpoint's advertised
         # max_position_embeddings (262144), so vLLM refuses to start without it.
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+        # The trace region the model expects; it must equal trace_region_size
+        # below, or the model refuses to start (check_trace_region).
+        QWEN38_TRACE_REGION_SIZE: 943718400
       override_tt_config:
         # The 2D torus fabric of the mesh graph descriptor above: the model's
         # collectives run on the (8, 4) torus (vllm-tt-plugin maps this name).
@@ -324,18 +331,30 @@ templates:
         # in tt-metal qwen38_flash_next/tt/slot_trace.py: 75-83 MiB each for the 48-layer
         # step (growing with the width): the served 200K (max_model_len below)
         # has 8 widths, 655 MiB measured on 2026-11-09.
-        # TODO: size it for 1M (10 widths, ~850 MiB or more) with max_model_len
-        # 1048576.
-        trace_region_size: 734003200  # 700 MB
+        # 1M (max_model_len below): 10 widths, 606 MiB; 900 MiB leaves room
+        # for the prefill traces.
+        trace_region_size: 943718400  # 900 MB
+        # Decode tokens picked on the device from the model's top candidates
+        # (greedy and top_k <= 32; the checkpoint's generation_config asks for
+        # top_k 20) instead of reading every step's full logits to the host.
+        sample_on_device_mode: decode_only
       vllm_args:
         # The YaRN override, verbatim from the Qwen3.8-Flash-Next model card.
         # Mandatory — see the banner above.
         hf-overrides: '{"text_config": {"rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10], "rope_type": "yarn", "rope_theta": 10000000, "partial_rotary_factor": 0.25, "factor": 4.0, "original_max_position_embeddings": 262144}}}'
-        # TODO: back to 1048576 (rather than the card's rounded 1000000, so the
-        # longest graded input is exactly max_context - osl = 1,048,448) once the
-        # device 11 hang is fixed and longer contexts are run. Served at 200K
-        # (200 * 1024) until then.
-        max_model_len: 204800
+        # 1048576 rather than the card's rounded 1000000: the longest B.2 input
+        # is max_context - osl = 1,048,448. The chat template adds 52 tokens to
+        # every prompt, which takes that point over max_context, so the sweep
+        # runs it at 1,048,320 (-128, agreed with Tenstorrent):
+        # 1,048,320 + 52 + 128 = 1,048,500.
+        max_model_len: 1048576
+        # The prefill budget of each lane (vllm-tt-plugin gives every lane's
+        # scheduler this value): 4 x max_model_len, so a lane takes its 4
+        # prompts of any length in one prefill. The default (max_context) fits
+        # only 3 chat-templated 256K prompts (4 x 262,196 > 1,048,576) and
+        # splits the wave; the model has no chunked prefill in serving, so the
+        # second prefill stalls every decode.
+        max_num_batched_tokens: 4194304
         # One vLLM lane per mesh row (the model declares supports_tt_lane_dp, and
         # qwen38_vllm.py accepts exactly 8 lanes): max_num_seqs defaults to
         # max_concurrency / 8 = 4 per lane, one request per chip.
