@@ -1201,6 +1201,7 @@ def test_flux3_dp_worker_owns_a_galaxy_of_group_processes(
         ({"FLUX3_SERVED_SIZES": "1K,4K"}, (2, 2), "cannot serve"),
         ({"FLUX3_DP_CACHE_ROOT": ""}, (4, 2), "node-local directory"),
         ({"FLUX3_DP_DEPTH": "deep"}, (4, 2), "must be an integer"),
+        ({"FLUX3_DP_DEPTH": "0"}, (4, 2), "must be 1 or more"),
     ],
 )
 def test_flux3_dp_worker_refuses_a_wrong_setup(
@@ -1310,6 +1311,34 @@ def test_flux3_dp_group_errors_fail_the_job_or_the_worker(
         if c.args[0].startswith("FLUX3_DP DEGRADED")
     ]
     assert len(degraded) == (expected is runners.Flux3GroupLost)
+
+
+def test_flux3_dp_is_degraded_once_a_group_is_lost(dp_runner):
+    assert not dp_runner.degraded  # no groups yet
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+    assert not dp_runner.degraded
+    dp_runner.groups.alive_groups = 3
+    assert dp_runner.degraded
+
+
+def test_flux3_dp_groups_ended_by_kill_are_not_lost_groups(dp_runner):
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+    dp_runner.kill()
+
+    def answer(request):
+        dp_runner.groups.alive_groups = 3
+        raise RuntimeError("group process 0,1 group 1 died (EOFError)")
+
+    dp_runner.groups.answer = answer
+    request = _resolved(Flux3ImageKleinRequest(prompt="a cat", size="1K"), 1024, 1024)
+    request._task_id = "job-1"
+    with pytest.raises(RuntimeError):
+        dp_runner.run([request])
+    assert not [
+        c for c in dp_runner.logger.error.call_args_list if "DEGRADED" in c.args[0]
+    ]
 
 
 def test_flux3_dp_health_checks_the_groups_without_rendering(dp_runner):

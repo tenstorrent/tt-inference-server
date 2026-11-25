@@ -272,6 +272,40 @@ def test_an_exit_kills_the_runners_processes_first(exits):
     assert {task for _, task, _ in errors.items} == {"bad"}
 
 
+def test_a_degraded_runner_drains_then_exits(exits):
+    runner = _Runner()
+    runner.degraded = False
+    tasks = _TaskQueue([_request("a"), _request("b"), _request("c")])
+    _, results, errors = _start(runner, tasks)
+    _until(lambda: len(runner.running) == 2)
+    runner.degraded = True  # a group died while "a" and "b" render
+    runner.done("a")
+    time.sleep(0.2)
+    assert [item._task_id for item in tasks.items] == ["c"]  # no more dequeued
+    assert exits == []  # "b" still renders
+    runner.done("b")
+    _until(lambda: exits)
+    assert exits == [1]
+    assert {task for _, task, _ in results.items} == {"a", "b"}
+    assert errors.items == []  # it held nothing when it exited
+
+
+def test_an_exiting_worker_reports_a_request_once(exits):
+    runner = _KillableRunner()
+    runner.exits = exits
+    runner.errors["bad"] = RuntimeError("TT_FATAL")
+    # once the exit has begun, the sibling fails as its group dies with it
+    runner.errors["sibling"] = ValueError("group process 0 died (EOFError)")
+    tasks = _TaskQueue([_request("bad"), _request("sibling")])
+    _, _, errors = _start(runner, tasks)
+    _until(lambda: len(runner.running) == 2)
+    runner.done("bad")
+    _until(lambda: exits)
+    runner.done("sibling")
+    time.sleep(0.2)
+    assert sorted(task for _, task, _ in errors.items) == ["bad", "sibling"]
+
+
 class _StalledQueue(_Queue):
     """An error queue whose reader stalls: the flush never returns."""
 

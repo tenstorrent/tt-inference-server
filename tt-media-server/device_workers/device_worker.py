@@ -106,7 +106,8 @@ def _serve_slots(
     A request error (``ValueError``) fails only its job. Any other error, or a
     request still running after ``flux3_dp_slot_deadline_seconds`` (a hung
     group), fails every job this worker holds and exits the process, so the
-    scheduler restarts it.
+    scheduler restarts it. A runner that reports ``degraded`` (it lost device
+    groups) dequeues no more, finishes what it holds, then exits the same way.
     """
     free = queue.Queue()
     _give_back_slots(free, slots)
@@ -175,13 +176,15 @@ def _serve_slots(
             else:
                 result_queue.put((worker_id, request._task_id, responses[0]))
         except ValueError as e:
-            error_queue.put(
-                (
-                    worker_id,
-                    request._task_id,
-                    f"Worker {worker_id} execution error: {e}",
+            # an exiting worker reports every request it held itself
+            if not exiting.is_set():
+                error_queue.put(
+                    (
+                        worker_id,
+                        request._task_id,
+                        f"Worker {worker_id} execution error: {e}",
+                    )
                 )
-            )
         except Exception as e:
             exit_worker(f"slot {slot} task {request._task_id} failed: {e}")
         finally:
@@ -193,6 +196,13 @@ def _serve_slots(
 
     while True:
         slot = free.get()
+        if getattr(device_runner, "degraded", False) is True:
+            # lost device groups: finish what the others hold, then exit so
+            # the scheduler restarts the worker with all of them
+            free.put(slot)
+            logger.error(f"Worker {worker_id} degraded: draining before a restart")
+            _take_all_slots(free, slots)
+            exit_worker("degraded: drained, restarting with every device group")
         with dequeue_lock:
             stopping = exiting.is_set()
             requests = (

@@ -569,6 +569,8 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                 raise ValueError(
                     f"{FLUX3_DP_DEPTH}={raw!r} must be an integer"
                 ) from None
+            if self.depth < 1:
+                raise ValueError(f"{FLUX3_DP_DEPTH}={raw!r} must be 1 or more")
             # a given depth skips all the shape's defaults: keep the batches
             self.group_kwargs = {
                 "depth": self.depth,
@@ -731,8 +733,15 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         # to `depth` requests per group)
         return self.groups.alive_groups == self.groups_total
 
+    @property
+    def degraded(self) -> bool:
+        """A group process died: the slots worker drains, then exits so the
+        scheduler restarts the worker with every group."""
+        return self.groups is not None and self.groups.alive_groups < self.groups_total
+
     def kill(self):
         """Ends the group processes at once, for a worker about to os._exit."""
+        self._killed = True
         if self.groups is not None:
             self.groups.kill()
 
@@ -767,7 +776,9 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
             answered = _FLUX3_GROUP_ERROR.fullmatch(message)
             if answered and answered.group(1) == "ValueError":
                 raise ValueError(answered.group(2)) from e
-            if _FLUX3_GROUP_DIED.fullmatch(message) and self.groups.alive_groups:
+            # once kill() ran, every group dies with the worker: not a lost group
+            lost = not getattr(self, "_killed", False) and self.groups.alive_groups
+            if _FLUX3_GROUP_DIED.fullmatch(message) and lost:
                 self.logger.error(
                     f"FLUX3_DP DEGRADED alive={self.groups.alive_groups}/"
                     f"{self.groups_total}: {message}"
