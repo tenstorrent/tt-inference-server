@@ -15,6 +15,7 @@ The parameters the API leaves out (steps, guidance, sampler shift) are the
 models' reference defaults.
 """
 
+import importlib
 import os
 import re
 import shutil
@@ -528,8 +529,9 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         """Checks this worker owns a whole Galaxy of groups and sets a
         node-local JIT cache, before anything opens. The group processes set
         their own chips and mesh descriptor (dp_processes.group_env)."""
-        from models.tt_dit.pipelines.flux3_klein import dp_processes
-
+        dp_processes = importlib.import_module(
+            "models.tt_dit.pipelines.flux3_klein.dp_processes"
+        )
         if not upsampler_frozen():
             raise ValueError(
                 "data-parallel serving needs the prompt upsampler ahead "
