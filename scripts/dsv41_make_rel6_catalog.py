@@ -13,6 +13,9 @@ Changes (all other models and entries are copied unchanged, same JSON formatting
       DSV41_SPLIT_TAIL=1 DSV41_LAZY_DRAFT=1 TT_MOE_MUX_L1_FIT_Q=32768 (needs the MoE mux guard libraries of the image)
       DSV41_PREFILL_UP=1 (one prefill slot per mesh row), DSV41_APC_PAGED_UP=1,
       l1_small_size 20480 in additional_config / override_tt_config.
+    The stack entries do NOT carry TT_METAL_KERNEL_PATH (the t16_kernels/final JIT overlay): the recorded 218.9 / 219.9 tok/s runs mounted the
+    model dir over the image, which hid tt/t16_kernels/final, so they ran with the stock kernels. The overlay stays in the image; set
+    TT_METAL_KERNEL_PATH=/home/container_app_user/tt-metal/models/demos/blackhole/deepseek_v41_flash/tt/t16_kernels/final to enable it.
     B=16 additionally drops DSV41_PREFILL_SLOT_BUCKETS (the Up=4 slot-bucket windows do not apply at Up=1).
 """
 import json, sys
@@ -52,6 +55,7 @@ def main(src, dst):
         if name in STACK_ENTRIES:
             for blk in env_blocks(spec):
                 blk.update(STACK)
+                blk.pop("TT_METAL_KERNEL_PATH", None)
                 if STACK_ENTRIES[name] == 16:
                     blk.pop("DSV41_PREFILL_SLOT_BUCKETS", None)
             set_l1_small(spec)
