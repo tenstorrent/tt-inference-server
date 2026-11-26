@@ -10,7 +10,7 @@ Local image built for this release (nothing was pushed): `dsv41-flash-local:rel6
 |---|---|---|---|
 | tt-metal | `ssinghal/dsv4p1-release-0.25.0` | `b5fecbaade7` | the 0.24.0 release tree (`ssinghal/dsv4p1-release-0.24.0` `ae02574bb01`) + three C++ commits for the MoE combine mux L1 guard (`e836c698368`, `a534d5f6643`, `d97e92f91ab`, cherry-picked from `ssinghal/hy4-preview-b46`) + the model directory of `ssinghal/dsv4p1-dsP` `feaf5fff956` (tree-identical: `git rev-parse <dsP>:models/demos/blackhole/deepseek_v41_flash` equals the same path in `b5fecbaade7`) |
 | vllm-tt-plugin | `ssinghal/dsv4p1-release-0.25.0` | `c82da22` | `src/vllm_tt_plugin` = the `wt/ds_dsP_plugin` tree `9e7d647` (= plugin `44b25a7` without the four tracked `__pycache__/*.pyc` files, removed in `9e7d647`) on top of `ssinghal/dsv4p1-release-0.24.0` `a8962b0` |
-| tt-inference-server | `ssinghal/dsv4p1-release-0.25.0` | `f8f6c6048` (image build input), docs after it | catalog `release/dsv41_flash_rel6/model_spec.json`, generator `scripts/dsv41_make_rel6_catalog.py`, layer script `scripts/dsv41_build_rel6_layer.sh`, `agentx_metrics.py` as in the 0.24.0 image |
+| tt-inference-server | `ssinghal/dsv4p1-release-0.25.0` | `f8f6c6048` (image build input), docs in `1b7034f08` | catalog `release/dsv41_flash_rel6/model_spec.json`, generator `scripts/dsv41_make_rel6_catalog.py`, layer script `scripts/dsv41_build_rel6_layer.sh`, `agentx_metrics.py` as in the 0.24.0 image |
 
 The `wt/ds_dsP` branch itself is untouched. A new tt-metal branch was used because `ssinghal/dsv4p1-dsP` is based on `7717738ffdb` and does not contain the release C++ (`c2f3ab1725c`, in `ae02574bb01`).
 

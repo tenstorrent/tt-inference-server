@@ -9,7 +9,10 @@ Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-f8f6c6048`, started with the `
 | | B=8 | B=16 |
 |---|---|---|
 | AgentX output tok/s (3600 s) | 220.2 | 264.7 |
-| GSM8K / GPQA diamond (thinking) / tau3 | see the evals tables | see the evals tables |
+| GSM8K flexible-extract (gate 0.9577) | 0.9636 | 0.9598 |
+| GPQA diamond, thinking on (gate 0.76) | 0.9141 | 0.9444 |
+| tau3 airline (gate 0.60) | 0.680 | 0.760 |
+| Cache hit in AgentX | 96.7% | 95.5% |
 | Server log: Traceback / TT_FATAL / no prefill slot / d2d fallback | 0 | 0 |
 
 ## vs previous release (0.24.0, RESULTS.md of image 5)
