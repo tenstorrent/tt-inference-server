@@ -32,7 +32,11 @@ from domain.generation_request import MEDIA_MAX_BYTES
 from domain.ideogram4_request import Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.generation_models import GENERATION_MODELS
-from domain.minimax_h3_request import MiniMaxH3FL2VARequest, MiniMaxH3Ref2VARequest
+from domain.minimax_h3_request import (
+    MiniMaxH3FL2VARequest,
+    MiniMaxH3Ref2VARequest,
+    MiniMaxH3T2VARequest,
+)
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import WAN_NEGATIVE_PROMPT, Wan22i2vA14bRequest
 from fastapi import FastAPI
@@ -90,6 +94,7 @@ def _spec_param(runner, model):
             Wan22i2vA14bRequest,
             MiniMaxH3FL2VARequest,
             MiniMaxH3Ref2VARequest,
+            MiniMaxH3T2VARequest,
             Ideogram4Request,
         ),
     )
@@ -1139,6 +1144,7 @@ async def test_cancelled_jobs_report_their_status(
         ("tt-minimax-h3-ref2va-lightx2v", 4),
         ("tt-minimax-h3-fl2va-hyperflow", 8),
         ("tt-minimax-h3-ref2va-hyperflow", 8),
+        ("tt-minimax-h3-t2va-fasth3", 4),
     ],
 )
 def test_video_metrics_count_the_forwards_each_runner_runs(runner, forwards):
@@ -1473,6 +1479,24 @@ def test_h3_aspect_ratio_defaults_to_adaptive_with_a_frame():
     assert MiniMaxH3FL2VARequest(prompt="x").aspect_ratio == "16:9"
     with_frame = MiniMaxH3FL2VARequest(prompt="x", last_frame="https://x/a.png")
     assert with_frame.aspect_ratio == "adaptive"
+
+
+@requires_tt_metal_policy
+def test_h3_t2va_aspect_ratio_defaults_to_16_9():
+    assert MiniMaxH3T2VARequest(prompt="x").aspect_ratio == "16:9"
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"aspect_ratio": "adaptive"}, "Input should be"),
+        ({"first_frame": "https://x/a.png"}, "extra"),
+    ],
+)
+@requires_tt_metal_policy
+def test_h3_t2va_rejects_keyframe_inputs(fields, message):
+    with pytest.raises(ValidationError, match=message):
+        MiniMaxH3T2VARequest(prompt="x", **fields)
 
 
 @pytest.mark.parametrize("ratio", ["16x9", "16/9", " 16 : 9 ", "016:9"])

@@ -358,6 +358,26 @@ MINIMAX_H3_FL2VA_HYPERFLOW = GenerationModel(
 )
 
 
+class MiniMaxH3T2VARequest(_MiniMaxH3Request):
+    """MiniMax-H3 from text alone: FastH3 distilled the text-to-video+audio path only."""
+
+
+_T2VA_EXAMPLE = {"prompt": _FL2VA_EXAMPLE["prompt"], "duration": 5}
+MINIMAX_H3_T2VA_FASTH3 = GenerationModel(
+    id="fastvideo/minimax-h3-t2va-fasth3",
+    request=MiniMaxH3T2VARequest,
+    title="MiniMax-H3 T2VA FastH3",
+    summary="Submit a MiniMax-H3 T2VA FastH3 job",
+    description=(
+        "Video with sound from text, with FastVideo's FastH3 DMD student and video "
+        "sparse attention: 4 denoising steps, so faster, with somewhat different "
+        "output. FastH3 distilled the text-to-video path only, so there are no "
+        "keyframes."
+    ),
+    example=_T2VA_EXAMPLE,
+)
+
+
 class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
     MEDIA_FIELDS = ("images", "videos", "audios")
     MEDIA_KINDS = {"videos": "video", "audios": "audio"}
