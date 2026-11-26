@@ -2,7 +2,7 @@
 
 Start-up and benchmark commands: `GETTING_STARTED.md`. Build: `BUILD_FROM_SOURCE.md`. Measurements: `RESULTS.md`. Raw files behind every number: `RAW_DATA.md`.
 
-Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-f8f6c6048` (local tag, nothing pushed), a thin layer over the 0.24.0 release image.
+Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327` (local tag, nothing pushed), a thin layer over the 0.24.0 release image. The B=16 entry selects the `t16_kernels/final` kernel overlay (files are inside the image, nothing to mount); the B=8 entry runs on stock kernels.
 
 ## What is supported
 
@@ -11,7 +11,7 @@ Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-f8f6c6048` (local tag, nothing
 | Users | 8 | 16 |
 | Max context | 1,048,576 tokens per user | 1,048,576 tokens per user |
 | Launch | `--impl deepseek-v41-flash-b8-1m` | `--impl deepseek-v41-flash-b16-1m` |
-| Start-up (measured, warm cache) | 1,747 to 2,191 s (29 to 37 min) on three boots | 2,162 s (36 min) on a warm host; 3,672 s on a host with a partly empty cache |
+| Start-up (measured, warm cache) | 1,640 to 2,191 s (27 to 37 min) over five boots | 2,054 to 2,515 s (34 to 42 min) over three boots with the final image; 3,672 s on a host with a partly empty cache |
 
 Serving features, as in 0.24.0:
 - OpenAI-compatible API (chat, completions, streaming); requests beyond the user count queue.
@@ -38,7 +38,7 @@ Fix, three flags that are ON in the catalog entries (all default off in code):
 Catalog entries that carry the three flags: every DeepSeek-V4.1-Flash entry with image input and the paged prefix cache: `deepseek_v41_flash_b8_1m` (and `_bfp4`, `_nobfp4`), `deepseek_v41_flash_b16_1m` (and `_bfp4`, `_nobfp4`, `_bfp4_lt35`, `_bfp4_halo`), `deepseek_v41_flash_vlm_b8_1m`, `deepseek_v41_flash_vlm_1m`, `deepseek_v41_flash_1m`, `deepseek_v41_flash_b4_1m` (and `_bfp4`, `_nobfp4`). The two entries without the paged cache (`deepseek_v41_flash`, `deepseek_v41_flash_vlm`) are unchanged. The fix was verified on the `b8-1m` and `b16-1m` entries (RESULTS.md, vision section); the other entries carry the same flags but were not booted.
 
 ### 2. Optimisation stack on the B=8 and B=16 entries
-Flags in `deepseek_v41_flash_b8_1m`, `deepseek_v41_flash_b16_1m` and their `_bfp4` aliases (same flags at both batch sizes; only the batch size differs):
+Flags in `deepseek_v41_flash_b8_1m`, `deepseek_v41_flash_b16_1m` and their `_bfp4` aliases (same flags at both batch sizes; the only difference besides the batch size is the kernel overlay path, which only the B=16 entry carries, see below):
 
 | flag | what it does |
 |---|---|
@@ -49,9 +49,11 @@ Flags in `deepseek_v41_flash_b8_1m`, `deepseek_v41_flash_b16_1m` and their `_bfp
 | `TT_MOE_MUX_L1_FIT_Q=32768` | MoE combine mux L1 guard (C++, prebuilt libraries in the image) |
 | `l1_small_size` 20480 | in `additional_config` / `override_tt_config` (required by the stack) |
 
-Not in the release: bfp4 attention weights (`AF_WDT`), the shared/router merge (`DSV41_MERGE_SHARED_ROUTER` stays off), and the `tt/t16_kernels/final` JIT kernel overlay is NOT selected by these entries (the earlier measured stack ran on the stock kernels; the overlay directory stays in the image, and `TT_METAL_KERNEL_PATH=/home/container_app_user/tt-metal/models/demos/blackhole/deepseek_v41_flash/tt/t16_kernels/final` enables it).
+Kernel overlay (`TT_METAL_KERNEL_PATH`): the `deepseek_v41_flash_b16_1m` entry (and its `_bfp4` alias) sets `TT_METAL_KERNEL_PATH=/home/container_app_user/tt-metal/models/demos/blackhole/deepseek_v41_flash/tt/t16_kernels/final` (JIT kernel overlay: sparse-SDPA K-row cache / dedup readers and the unified routed-expert-FFN reader/writer). It is part of the image (9 files, identical to the 0.24.0 image's) and part of the baked catalog, so the server starts with it from the GETTING_STARTED.md command. **The B=8 entry does NOT select the overlay** (the measured B=8 stack of 220.2 tok/s ran on the stock kernels; the overlay was not tested at B=8). At B=16 the overlay measured faster at c16 than the stock kernels (AgentX 282.0 vs 264.7 tok/s, a single pair of runs inside the ~10% boot-to-boot spread; large-context c16 cells better; RESULT_OVERLAY_B16.md).
 
-Measured effect, AgentX 3600 s, same method (RESULTS.md, `vs previous release` table): B=8 AgentX 184.4 to 220.2 tok/s (+19.4%), B=16 227.5 to 264.7 tok/s (+16.3%), TTFT p99 36.2 to 15.6 s (B=8) and 66.4 to 27.7 s (B=16), cache hit unchanged (96.7% and 95.5%). Recorded earlier (BASELINES.md, B=8, not measured in this release): control 184.65 / 184.99, stack 206.4 / 207.0, stack plus lazy draft 218.9 / 219.9, noise ±2.3%; the Up=1 setting with cross-row copy is the main part of the gain (+11.8%), the lazy draft adds about 5.8%.
+Not in the release: bfp4 attention weights (`AF_WDT`) and the shared/router merge (`DSV41_MERGE_SHARED_ROUTER` stays off).
+
+Measured effect, AgentX 3600 s, same method (RESULTS.md, `vs previous release` table): B=8 (stock kernels) 184.4 to 220.2 tok/s (+19.4%), B=16 (overlay) 227.5 to 282.0 tok/s (+24.0%; 264.7 tok/s on stock kernels), TTFT p99 36.2 to 15.6 s (B=8) and 66.4 to 25.1 s (B=16), cache hit unchanged (96.7% and 95.7%). Recorded earlier (BASELINES.md, B=8, not measured in this release): control 184.65 / 184.99, stack 206.4 / 207.0, stack plus lazy draft 218.9 / 219.9, noise ±2.3%; the Up=1 setting with cross-row copy is the main part of the gain (+11.8%), the lazy draft adds about 5.8%.
 
 ## Benchmark results
 
@@ -76,39 +78,41 @@ Random prompts, cold, one request per user slot. TTFT is the time to first token
 
 | Input tokens | TTFT single (s) | TTFT full (s) | Decode single (tok/s/user) | Decode full (tok/s/user) |
 |---|---|---|---|---|
-| 128 | 0.3 | 0.5 | 123 | 72 |
-| 1,024 | 0.7 | 1.4 | 125 | 69 |
-| 4,096 | 1.6 | 4.3 | 118 | 73 |
-| 8,192 | 2.4 | 8.6 | 115 | 60 |
-| 32,768 | 7.4 | 31.1 | 112 | 78 |
-| 131,072 | 28.4 | 101.6 | 117 | 80 |
-| 262,144 | 56.8 | 196.8 | 128 | 64 |
-| 524,288 | 123.4 | 457.7 | 109 | 52 |
-| 1,044,224 | 251.2 | 934.5 | 103 | 43 |
+| 128 | 0.2 | 0.5 | 124 | 69 |
+| 1,024 | 0.7 | 1.4 | 130 | 68 |
+| 4,096 | 1.5 | 3.8 | 119 | 70 |
+| 8,192 | 2.3 | 7.7 | 69 | 69 |
+| 32,768 | 7.0 | 41.3 | 126 | 80 |
+| 131,072 | 27.0 | 95.4 | 49 | 75 |
+| 262,144 | 58.8 | 226.4 | 124 | 70 |
+| 524,288 | 119.9 | 460.1 | 118 | 63 |
+| 1,044,224 | 242.3 | 901.1 | 111 | 65 |
 
 ### AgentX (InferenceX agentic trace replay)
 3600 s, closed loop, sessions equal to the batch size.
 
-| | B=8 (8 sessions) | B=16 (16 sessions) |
+| | B=8 (8 sessions, stock kernels) | B=16 (16 sessions, overlay) |
 |---|---|---|
-| Requests completed | 875 | 920 |
-| Output tok/s | 220.2 | 264.7 |
-| TTFT p50 / p90 / p99 | 1.8 / 6.0 / 15.6 s | 2.4 / 11.1 / 27.7 s |
-| ITL mean / p50 / p90 / p99 | 26 / 20 / 41 / 113 ms | 54 / 35 / 82 / 247 ms |
-| Cache hit (prompt tokens) | 96.7% | 95.5% |
-| Prompts over 200k tokens: TTFT p50 / max | 3 s / 13 s | 3 s / 160 s |
+| Requests completed | 875 | 959 |
+| Output tok/s | 220.2 | 282.0 |
+| TTFT p50 / p90 / p99 | 1.8 / 6.0 / 15.6 s | 2.2 / 9.1 / 25.1 s |
+| ITL mean / p50 / p90 / p99 | 26 / 20 / 41 / 113 ms | 48 / 32 / 77 / 240 ms |
+| Cache hit (prompt tokens) | 96.7% | 95.7% |
+| Prompts over 200k tokens: TTFT p50 / max | 3 s / 13 s | 3 s / 154 s |
 
 ### Evals
 | | B=8 | B=16 | gate |
 |---|---|---|---|
-| GSM8K (flexible-extract) | 0.9636 | 0.9598 | 0.9577 |
-| GPQA diamond, thinking on | 0.9141 | 0.9444 | 0.76 |
-| tau3 airline | 0.680 | 0.760 | 0.60 |
+| GSM8K (flexible-extract) | 0.9636 | 0.9613 | 0.9577 |
+| GPQA diamond, thinking on | 0.9141 | 0.9141 | 0.76 |
+| tau3 airline | 0.680 | 0.680 | 0.60 |
 
 ## Known issues
 
-- B=16 with 16 simultaneous prompts of 262,144 to 1,044,224 tokens and long outputs (Grid B) is slower than in 0.24.0 (1,044,224 tokens: TPOT 295 ms vs 164 ms, E2EL 2,357 s vs 1,886 s; RESULTS.md); the same prompts with short outputs are faster. Single-user TTFT of long prompts at B=16 is about 5% slower. Cause not established (the cells ran on a second host and were not repeated).
-- B=16 GSM8K: the measured 0.9598 is above the 0.9577 gate, but the recorded history of the B=16 stack is noisier than B=8: an earlier B=16 combination that additionally used bfp4 attention weights scored GSM8K 0.9409 in one run and produced garbage in a probe (that combination is NOT in this release). Binomial standard error at 1,319 questions is about 0.5 points, so single runs scatter by about one point.
+- Grid B (4,096 output tokens) at full batch with 524,288 to 1,044,224-token prompts is not better than in 0.24.0: B=16 (overlay) 1,044,224 tokens E2EL 1,972 s vs 1,886 s, output 32.8 vs 34.4 tok/s (on stock kernels it was 2,357 s and 26.9 tok/s); B=8 (stock kernels) 1,044,224 tokens E2EL 772 s vs 608 s, output 41.7 vs 50.3 tok/s. The overlay was not tested at B=8. The same prompts with short outputs are faster than in 0.24.0 at both batch sizes.
+- B=16 GSM8K: the measured 0.9613 (overlay; 0.9598 on stock kernels) is above the 0.9577 gate, but the recorded history of the B=16 stack is noisier than B=8: an earlier B=16 combination that additionally used bfp4 attention weights scored GSM8K 0.9409 in one run and produced garbage in a probe (that combination is NOT in this release). Binomial standard error at 1,319 questions is about 0.5 points, so single runs scatter by about one point.
+- Two slow requests at c1 in the B=16 Grid B (ISL 8,192 and ISL 131,072: one request each with TPOT about 22 to 25 ms instead of 8 to 9 ms) were not repeated; it is unknown whether that is noise.
+- B=16 GPQA (0.9141) and tau3 (0.680) with the overlay have lower point estimates than the stock-kernel run (0.9444 and 0.760); both pass the gates and the differences are inside the standard error of single runs (GPQA about 2 points, tau3 about 6 points), so no quality difference can be claimed either way.
 - B=8 tau3 airline scored 0.680 (34 of 50); one trial was lost to a pip download timeout inside the task container (infrastructure, counted as 0), so the model-side score is 34 of 49 at most. With the 8-user server shared with GPQA at concurrency 16 the tau3 trials time out (a first attempt scored 0.56 with 10 errored trials and is not used): run tau3 alone on the server.
 - A single user prefills at about 4,000 to 5,000 tokens per second, so TTFT for prompts of hundreds of thousands of tokens is minutes (B=16 with 16 simultaneous 1M-token prompts: mean TTFT 16 to 19 minutes, the last prompt up to 39 minutes).
 - With more concurrent sessions than users (more than 8 at B=8, more than 16 at B=16) requests queue and the prefix-cache hit rate collapses; size client concurrency to the batch size.

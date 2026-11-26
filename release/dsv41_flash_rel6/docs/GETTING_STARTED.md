@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started
 
-Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-f8f6c6048` (release 0.25.0, local tag, not pushed; if you pushed it under another name, use that name as `IMG`)
+Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327` (release 0.25.0, local tag, not pushed; if you pushed it under another name, use that name as `IMG`)
 
 Server and benchmark client both run on the same host; everything below assumes that.
 
@@ -11,10 +11,10 @@ Server and benchmark client both run on the same host; everything below assumes 
 - The DeepSeek-V4.1-Flash checkpoint directory (`$CKPT`, with `config.json`, `tokenizer.json`, `tokenizer_config.json`).
 
 ## 2. Start the server
-Pick the entry by batch size: `deepseek-v41-flash-b8-1m` (8 users) or `deepseek-v41-flash-b16-1m` (16 users). Both give 1M context per user. Both entries carry the optimisation stack and the image/prefix-cache fix flags (see RELEASE_NOTES.md); no extra flags are needed.
+Pick the entry by batch size: `deepseek-v41-flash-b8-1m` (8 users) or `deepseek-v41-flash-b16-1m` (16 users). Both give 1M context per user. Both entries carry the optimisation stack and the image/prefix-cache fix flags (see RELEASE_NOTES.md); no extra flags are needed. The `b16-1m` entry selects the `t16_kernels/final` JIT kernel overlay (`TT_METAL_KERNEL_PATH` in the catalog); the 9 overlay files are already inside the image (`/home/container_app_user/tt-metal/models/demos/blackhole/deepseek_v41_flash/tt/t16_kernels/final`, sha256-identical to the 0.24.0 image's) and nothing has to be mounted. The `b8-1m` entry runs on the stock kernels (no `TT_METAL_KERNEL_PATH`).
 
 ```bash
-IMG=dsv41-flash-local:rel6-b5fecbaade7-c82da22-f8f6c6048
+IMG=dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327
 IMPL=deepseek-v41-flash-b8-1m                      # or deepseek-v41-flash-b16-1m
 CKPT=/path/to/DeepSeek-V4.1-Flash
 CACHE=/path/to/nvme/cache      # directory on the NVMe that holds the TT cache (weights/, unified/, kernels/); empty on a new host, the first boot fills it, reuse the same directory for later boots
@@ -37,7 +37,7 @@ docker run -d --name dsv41 --network host --ipc host \
   $IMG --model deepseek-ai/DeepSeek-V4.1-Flash --tt-device blackhole_galaxy --no-auth --impl $IMPL
 ```
 
-Boot took 29 to 37 minutes at B=8 and 36 minutes at B=16 on hosts that had run it before (measured with this image); the first boot on a new host builds the weight cache and took about 2 hours at B=8 on our slowest host (91 minutes just to build the model). Wait for `Application startup complete` in `docker logs dsv41` (or `curl localhost:8000/health` returning 200), then test:
+Boot took 27 to 37 minutes at B=8 (1,640 to 2,191 s) and 34 to 42 minutes at B=16 (2,054 to 2,515 s) on hosts that had run it before (measured with this image family; the B=16 first boot on a host with a partly empty cache took 61 minutes); the first boot on a new host builds the weight cache and took about 2 hours at B=8 on our slowest host (91 minutes just to build the model). Wait for `Application startup complete` in `docker logs dsv41` (or `curl localhost:8000/health` returning 200), then test:
 
 ```bash
 curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
