@@ -319,6 +319,13 @@ templates:
         # The trace region the model expects; it must equal trace_region_size
         # below, or the model refuses to start (check_trace_region).
         QWEN38_TRACE_REGION_SIZE: 943718400
+        # tt-metal's shared-memory tracking for tt-smi: with it on, every new
+        # program recounts the circular buffers of all programs on the device
+        # (Device::get_total_cb_allocated), so the start-up warm-up takes ~1.5 h
+        # instead of ~5 min. It is only on when this user owns the
+        # /dev/shm/tt_device_*_memory segments. Turning it off only loses
+        # tt-smi's per-process memory view.
+        TT_METAL_SHM_TRACKING_DISABLED: 1
       override_tt_config:
         # The 2D torus fabric of the mesh graph descriptor above: the model's
         # collectives run on the (8, 4) torus (vllm-tt-plugin maps this name).
