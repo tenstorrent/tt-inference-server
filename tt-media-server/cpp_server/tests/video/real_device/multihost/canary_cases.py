@@ -24,9 +24,13 @@ server listens on 8000. Run, from cpp_server:
 
     TT_METAL_HOME=<tt-metal> TT_DIT_CACHE_DIR=<tt_dit weight cache> \
         python3 tests/video/real_device/multihost/canary_cases.py [--reference <md5>]
+
+With `--i2v-image <png>` the same checks run on the Wan2.2 I2V deployment (every job
+conditions on that image at frame 0).
 """
 
 import argparse
+import base64
 import hashlib
 import http.client
 import json
@@ -146,7 +150,8 @@ def wait_until(fn, timeout, step=1.0):
 
 
 def run_job(port):
-    status, body = call(port, "POST", GEN, REQUEST)
+    path = GEN + "/i2v" if "image_prompts" in REQUEST else GEN
+    status, body = call(port, "POST", path, REQUEST)
     if status != 202:
         return None, None
     jid = body["id"]
@@ -176,12 +181,30 @@ def main():
     ap.add_argument(
         "--reference", help="md5 of the same request run on 2 ranks without the monitor"
     )
+    ap.add_argument(
+        "--i2v-image",
+        help="run the Wan2.2 I2V deployment instead of T2V: the image (PNG, JPEG) is the "
+        "first frame of every job",
+    )
     args = ap.parse_args()
     port = 8000
     problem = environment_problem()
     if problem:
         p("ABORT:", problem)
         return 2
+    if args.i2v_image:
+        with open(args.i2v_image, "rb") as image:
+            encoded = base64.b64encode(image.read()).decode()
+        REQUEST["image_prompts"] = [{"image": encoded, "frame_pos": 0}]
+        CANARY_ENV.extend(
+            [
+                "MODEL=Wan2.2-I2V-A14B-Diffusers",
+                "MODEL_RUNNER=tt-wan2.2-i2v",
+                # T3K: without these the I2V warmup runs out of DRAM
+                "WAN22_I2V_DBCACHE=0",
+                "I2V_ENCODE_FRAMES=5",
+            ]
+        )
 
     if chips_held() or call(port, "GET", "/tt-liveness")[0] != 0:
         p("ABORT: the chips are held or the port answers")
