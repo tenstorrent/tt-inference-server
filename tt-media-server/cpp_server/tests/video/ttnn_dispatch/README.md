@@ -1,6 +1,6 @@
 # Moving the Wan2.2 transformer from Python ttnn calls to C++ calls, one piece at a time
 
-Branch `abulatovicTT/ttnn-cpp-block` (from `cpp-dit-runners`). Status: work in progress, nothing committed.
+Branch `abulatovicTT/ttnn-cpp-block` (from `cpp-dit-runners`). Status: work in progress.
 
 ## What we are doing and why
 
@@ -38,18 +38,26 @@ measurement after every step, so a step that costs speed is seen at once.
 
 ## The pieces, and where each stands
 
-| Piece (Python code it replaces) | C++ function | Status |
-|---|---|---|
-| Timestep modulation at the start of a block (`scale_shift_table + temb`, 6 chunks, bf16 gates, `1 + scale`) | `block_modulation` | done: bit-identical on all six outputs; whole pipeline bit-identical, same time |
-| Core of self-attention with ring SDPA (heads of V, dtype casts, `ring_joint_scaled_dot_product_attention`, concatenate heads, unsqueeze) | `attention_core_ring` | done: whole pipeline bit-identical, time within noise (see below) |
-| Fused projection matmul of `ColParallelLinear` (QKV of self-attention, KV of cross-attention) | `minimal_matmul_split` (same arguments as the Python op) | done: whole pipeline bit-identical. Python still picks the matmul config from its block-size tables and passes it in, so the tables are not ported. |
-| `norm_q`/`norm_k` with rope | not started | the fused distributed rmsnorm op with CCL semaphores |
-| Output projection fused with addcmul | not started | same matmul config tables and the all-gather matmul with CCL buffers |
-| Cross-attention core | not started | like self-attention without the ring |
-| Feed-forward | not started | matmul configs and a reduce-scatter |
-| Norms with dynamic weights | not started | distributed layernorm (CCL) |
-| Whole block, then the 40-block loop, then trace capture and replay in C++ | not started | |
-| VAE decoder, scheduler, text encoder | not started | the VAE decode is the largest host cost that remains with trace on |
+Calls that reach the C++ functions in one whole generation (T3K, 4 steps, 28,783 ttnn calls in total from Python without the
+shim; 10,332 of them go through C++ with all shims installed, 36 %):
+
+| Piece (Python code it replaces) | C++ function | Calls | Status |
+|---|---|---|---|
+| Timestep modulation at the start of a block | `block_modulation` | 320 | done, bit-identical |
+| Core of self-attention with ring SDPA (`N` is an int or a uint32 device tensor) | `attention_core_ring` | 320 | done, bit-identical |
+| Fused QKV / KV projection matmul | `minimal_matmul_split` | 640 | done, bit-identical |
+| Output projection fused with addcmul (`WanAttention._to_out_fused_addcmul`) | `dit_minimal_matmul_addcmul_fused` | 320 | done, bit-identical |
+| `norm_q`/`norm_k` with rope (fused distributed rmsnorm) | `dit_fused_distributed_rmsnorm` | 1,280 | done, bit-identical |
+| Block norms (fused distributed layernorm) | `dit_fused_distributed_layernorm` | 968 | done, bit-identical |
+| Cross-attention core and non-ring self-attention | `scaled_dot_product_attention` | 320 | done, bit-identical |
+| All-gather and reduce-scatter of `CCLManager` | `all_gather_async`, `reduce_scatter_minimal_async` | 3,964 / 352 | done, bit-identical |
+| Plain linear and gated residual | `minimal_matmul`, `addcmul` | 1,528 / 320 | done, bit-identical |
+| Whole block as one C++ function, then the 40-block loop | not started | | the CCL buffer and semaphore ping-pong state, the weights and the matmul config tables live in Python and would have to move |
+| Trace capture and replay in C++ | not started | | |
+| VAE decoder, scheduler, text encoder | not started | | the VAE decode is the largest host cost that remains with trace on |
+
+What still runs through Python between these calls: `add`, `load_tensor` (weight loading), `reshape`, `permute`,
+`typecast`, `chunk`, `unsqueeze` and the model code that orders the calls (about 18,400 of the 28,783 calls).
 
 Each piece is accepted only if the whole pipeline output is bit-identical to the original run (same seed, prompt, steps)
 and the time is not worse.
@@ -128,3 +136,11 @@ The `nanobind_DIR` hash is the one of the nanobind checkout in `$TTM/.cpmcache/n
   the trace is captured (found, not fixed; see the report). The shim is tested untraced. On a galaxy (`dynamic_load` off) the
   trace works and the C++ pieces apply there too, but nothing here was run on a galaxy.
 - **No galaxy numbers.** Everything measured is from a T3K.
+
+### Whole-pipeline result with every shim installed (T3K, 4 steps, seed 7, untraced, 27 Nov)
+
+| Call | Time | Same video as the original |
+|---|---|---|
+| original | 78.34 s | reference |
+| all C++ pieces (10,332 calls) | 78.50 s | yes, bit-identical |
+| original again | 78.26 s | yes, bit-identical |

@@ -39,6 +39,7 @@ def main():
         for label, parts in (
             ("original", ()),
             ("cpp_all", ("block", "attention", "linear", "norms", "rest")),
+            ("original_3", ()),
         ):
             wan_cpp_shim.uninstall()
             if "block" in parts:

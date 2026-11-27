@@ -12,6 +12,8 @@
 #include <nanobind/stl/vector.h>
 
 #include <optional>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 #include <ttnn/operations/copy/typecast/typecast.hpp>
@@ -74,7 +76,7 @@ ttnn::Tensor attention_core_ring(
     const ttnn::operations::transformer::SDPAProgramConfig& program_config,
     std::optional<ttnn::DeviceComputeKernelConfig> compute_kernel_config,
     uint32_t n_local_heads,
-    uint32_t logical_n,
+    const std::variant<uint32_t, ttnn::Tensor>& logical_n,
     uint32_t num_links,
     uint32_t cluster_axis,
     const ttnn::MeshDevice& mesh_device,
@@ -90,6 +92,16 @@ ttnn::Tensor attention_core_ring(
     if (v.dtype() != *sdpa_input_dtype) v = ttnn::typecast(v, *sdpa_input_dtype);
     if (dummy.dtype() != *sdpa_input_dtype) dummy = ttnn::typecast(dummy, *sdpa_input_dtype);
   }
+  // N arrives as an int or, in the pipeline, as a uint32 device tensor (so that a trace can change it).
+  const ttnn::transformer::LogicalLength logical_n_length = std::visit(
+      [](const auto& n) -> ttnn::transformer::LogicalLength {
+        if constexpr (std::is_same_v<std::decay_t<decltype(n)>, uint32_t>) {
+          return static_cast<std::size_t>(n);
+        } else {
+          return n;
+        }
+      },
+      logical_n);
   auto outputs = ttnn::transformer::ring_joint_scaled_dot_product_attention(
       q_BHNE,
       k_BHNE,
@@ -100,7 +112,7 @@ ttnn::Tensor attention_core_ring(
       persistent_output_buffer_k,
       persistent_output_buffer_v,
       "rear",
-      ttnn::transformer::LogicalLength{static_cast<std::size_t>(logical_n)},
+      logical_n_length,
       ttnn::transformer::LogicalLength{static_cast<std::size_t>(0)},
       program_config,
       2,

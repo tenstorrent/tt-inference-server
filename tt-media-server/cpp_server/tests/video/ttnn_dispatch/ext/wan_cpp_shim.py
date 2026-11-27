@@ -114,7 +114,6 @@ _ATTENTION_PATCHES = [
         "            prompt_1BLP is None\n"
         "            and self.parallel_config.sequence_parallel.factor > 1\n"
         "            and not self.use_exp_ring_sdpa\n"
-        "            and isinstance(N, int)\n"
         "        )\n"
         "        if not _cpp_fast:\n"
         "            import sys as _sys\n"
@@ -212,6 +211,14 @@ _REST_PATCHES = [
         "4a87e520bc7caeb3",
         "tensor = ttnn.experimental.reduce_scatter_minimal_async(",
         "tensor = _ttnn_wan_cpp.reduce_scatter_minimal_async(",
+    ),
+    (
+        "models.tt_dit.models.transformers.wan2_2.attention_wan",
+        "WanAttention",
+        "_to_out_fused_addcmul",
+        "90f4f3d9e382418e",
+        "output = ttnn.experimental.dit_minimal_matmul_addcmul_fused(",
+        "output = _ttnn_wan_cpp.dit_minimal_matmul_addcmul_fused(",
     ),
     (
         "models.tt_dit.layers.linear",
