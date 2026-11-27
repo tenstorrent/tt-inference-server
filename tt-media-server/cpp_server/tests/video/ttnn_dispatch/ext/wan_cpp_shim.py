@@ -367,3 +367,309 @@ def install_norms() -> bool:
         _originals.setdefault("norm:" + class_name, cls.forward)
         cls.forward = namespace["forward"]
     return True
+
+
+# --- The whole 40-block loop of WanTransformer3DModel in one C++ call --------------------------------------------------
+#
+# WanBlocks (wan_blocks.hpp) runs every device call of all blocks. Python keeps the weights, the program configs and the
+# CCLManager state; CclBridge below hands the manager's ping-pong buffers, semaphores and indices to the C++ side when a
+# scope starts using them and takes the indices back when it ends, so a Python call after the loop continues the same
+# ping-pong. The first call for a shape runs the original Python blocks (it creates every persistent buffer through the
+# manager); the C++ loop is used from the second call on.
+
+EXPECTED_MODEL_SHA256_PREFIXES = {"forward": None, "inner_step": None}  # filled in by install_blocks from the source below
+
+_BLOCK_LOOP_FORWARD = """        for idx, block in enumerate(self.blocks):
+            spatial_1BND = block(
+                spatial_1BND=spatial_1BND,
+                prompt_1BLP=prompt_1BLP,
+                temb_1BTD=timestep_proj_1BTD,
+                N=N,
+                rope_cos=rope_cos_1HND,
+                rope_sin=rope_sin_1HND,
+                trans_mat=trans_mat,
+            )
+"""
+_BLOCK_LOOP_INNER = _BLOCK_LOOP_FORWARD.replace("for idx, block in enumerate(self.blocks):", "for block in self.blocks:")
+_BLOCK_LOOP_CALL = (
+    "        spatial_1BND = _wan_cpp_blocks(\n"
+    "            self, spatial_1BND, prompt_1BLP, timestep_proj_1BTD, N, rope_cos_1HND, rope_sin_1HND, trans_mat\n"
+    "        )\n"
+)
+
+
+class CclBridge:
+    """Gives the C++ CclScope the CCLManager's state and takes the cycled indices back."""
+
+    def __init__(self, manager):
+        self.m = manager
+
+    def _ag_key(self, shape, dim, axis, dtype):
+        m = self.m
+        d = m.get_dim(dim, shape)
+        out = list(shape)
+        out[d] = out[d] * m.mesh_device.shape[axis]
+        return ("ag", tuple(out), d, axis, dtype)
+
+    def _rs_key(self, shape, dim, axis):
+        return (tuple(shape), self.m.get_dim(dim, shape), axis)
+
+    def ag_buffers(self, shape, dim, axis, dtype):
+        key = self._ag_key(shape, dim, axis, dtype)
+        if key not in self.m._ping_pong_buffer_cache:
+            self.m.get_ag_ping_pong_buffer(shape, dim, axis, dtype=dtype)  # creates the pair
+        return self.m._ping_pong_buffer_cache[key], self.m._ping_pong_buffer_indices[key]
+
+    def rs_buffers(self, shape, dim, axis):
+        key = self._rs_key(shape, dim, axis)
+        if key not in self.m._ping_pong_buffer_cache:
+            self.m.get_rs_ping_pong_buffer(shape, dim, axis)
+        pairs = self.m._ping_pong_buffer_cache[key]
+        return [p[0] for p in pairs], [p[1] for p in pairs], self.m._ping_pong_buffer_indices[key]
+
+    def semaphores(self, kind, axis):
+        if kind == "ag":
+            return self.m.ag_ping_pong_semaphores[axis], self.m.ag_ping_pong_idx[axis]
+        return self.m.rs_ping_pong_semaphores[axis], self.m.rs_ping_pong_idx[axis]
+
+    def _stats_key(self, kind, shape, heads, rope, wshape):
+        if kind == "ln":
+            return ("ln", tuple(shape))
+        return ("rms", tuple(shape), heads, False, rope, tuple(wshape) if wshape is not None else None)
+
+    def stats_buffers(self, kind, shape, heads, rope, wshape):
+        entry = self.m._fused_norm_stats_buffer_cache.get(self._stats_key(kind, shape, heads, rope, wshape))
+        if entry is None:
+            raise RuntimeError(f"stats buffer not created yet for {kind} {tuple(shape)}: run the Python block first")
+        bufs = entry["bufs"]
+        return ([] if bufs[0] is None else bufs), entry["idx"]
+
+    def flush(self, records):
+        m = self.m
+        for args, idx in records:
+            if len(args) == 2:  # semaphores: (kind, axis)
+                (m.ag_ping_pong_idx if args[0] == "ag" else m.rs_ping_pong_idx)[args[1]] = idx
+            elif args[0] == "ag":
+                m._ping_pong_buffer_indices[self._ag_key(*args[1:])] = idx
+            elif args[0] == "rs":
+                m._ping_pong_buffer_indices[self._rs_key(*args[1:])] = idx
+            else:
+                m._fused_norm_stats_buffer_cache[self._stats_key(*args[1:])]["idx"] = idx
+
+
+class _Holder:
+    def __init__(self, data):
+        self.data = data
+
+
+_blocks_cache = {}  # (id(model), spatial shape, prompt shape) -> (model, WanBlocks)
+
+
+def _padded(t):
+    return list(t.padded_shape)
+
+
+def _build_blocks(model, spatial, prompt):
+    import ttnn_wan_cpp
+    from models.tt_dit.utils.matmul import get_matmul_config, get_matmul_core_grid
+
+    b0 = model.blocks[0]
+    a1, a2 = b0.attn1, b0.attn2
+    ccl = b0.ccl_manager
+    pc = b0.parallel_config
+    mesh = b0.mesh_device
+    tp, sp = pc.tensor_parallel, pc.sequence_parallel
+    if not (
+        ccl.topology == ttnn.Topology.Linear
+        and tp.factor > 1
+        and sp.factor > 1
+        and not a1.use_exp_ring_sdpa
+        and b0.norm2 is not None
+        and a1.to_out.fsdp_mesh_axis == sp.mesh_axis
+        and a1.to_qkv.fsdp_mesh_axis == sp.mesh_axis
+    ):
+        return None
+    sp_f = mesh.shape[sp.mesh_axis]
+    M = _padded(spatial)[-2]
+    grid = get_matmul_core_grid(mesh)
+    full_grid = mesh.compute_with_storage_grid_size()
+    dim = b0.dim
+
+    def gathered(w, gather_dim):
+        s = _padded(w.data)
+        s[gather_dim - 2] *= sp_f
+        return s
+
+    w_qkv = gathered(a1.to_qkv.weight, 2)
+    w_out1 = gathered(a1.to_out.weight, 2)
+    w_q2 = gathered(a2.to_q.weight, 2)
+    w_kv2 = gathered(a2.to_kv.weight, 2)
+    w_out2 = gathered(a2.to_out.weight, 2)
+    w_ff1 = gathered(b0.ffn.ff1.weight, 2)
+    w_ff2 = gathered(b0.ffn.ff2.weight, 3)
+    if M <= 128:
+        return None  # the plain linear would use the 1D matmul path, which is not ported
+    P = _padded(prompt)[-2]
+    common = {
+        "tp_axis": tp.mesh_axis,
+        "sp_axis": sp.mesh_axis,
+        "n_local_heads": a1.n_local_heads,
+        "sdpa_worker_grid_x": a1.sdpa_worker_grid[0],
+        "norm_eps": a1.norm_q.norm_eps,
+        "ln_eps": b0.norm1.norm_eps,
+        "sdpa_input_dtype": getattr(a1, "_sdpa_input_dtype", None),
+        "topology": ccl.topology,
+        "num_links": ccl.num_links,
+        "subdevice_id": ccl.ccl_sub_device_id,
+        "mesh_device": mesh,
+        "bridge": CclBridge(ccl),
+        "ln_reciprocals": b0.norm1._ensure_fused_ln_recip(spatial),
+        "ring_program_config": a1.ring_sdpa_program_config,
+        "sdpa_program_config": a2.sdpa_program_config,
+        "mm_ck": a1.mm_compute_kernel_config,
+        "sdpa_ck": a1.sdpa_compute_kernel_config,
+        "ff_ck": b0.ff_compute_kernel_config,
+        "rms_ck": a1.norm_q.compute_kernel_config,
+        "ln_ck": b0.norm1.compute_kernel_config,
+        "cfg_qkv": get_matmul_config(M, dim, w_qkv[-1], grid, None),
+        "cfg_out1": get_matmul_config(M, dim, w_out1[-1], full_grid),
+        "cfg_q2": get_matmul_config(M, dim, w_q2[-1], grid, None),
+        "cfg_kv2": get_matmul_config(P, _padded(prompt)[-1], w_kv2[-1], grid, None),
+        "cfg_out2": get_matmul_config(M, dim, w_out2[-1], grid, None),
+        "cfg_ff1": get_matmul_config(M, dim, w_ff1[-1], grid, None),
+        "cfg_ff2": get_matmul_config(M, w_ff2[-2], w_ff2[-1], grid, None),
+        "ff1_activation": b0.ffn.ff1.fused_activation_fn,
+    }
+    blocks = []
+    for blk in model.blocks:
+        x1, x2 = blk.attn1, blk.attn2
+        blocks.append(
+            {
+                "scale_shift_table": blk.scale_shift_table,
+                "norm2_w": blk.norm2.weight,
+                "norm2_b": blk.norm2.bias,
+                "a1_qkv_w": x1.to_qkv.weight,
+                "a1_qkv_b": x1.to_qkv.bias,
+                "a1_nq_w": x1.norm_q.weight,
+                "a1_nk_w": x1.norm_k.weight,
+                "a1_out_w": x1.to_out.weight,
+                "a1_out_b": x1.to_out.bias,
+                "a1_dummy": _Holder(x1.dummy_joint_input),
+                "a2_q_w": x2.to_q.weight,
+                "a2_q_b": x2.to_q.bias,
+                "a2_kv_w": x2.to_kv.weight,
+                "a2_kv_b": x2.to_kv.bias,
+                "a2_nq_w": x2.norm_q.weight,
+                "a2_nk_w": x2.norm_k.weight,
+                "a2_out_w": x2.to_out.weight,
+                "a2_out_b": x2.to_out.bias,
+                "a2_dummy": _Holder(x2.dummy_joint_input),
+                "ff1_w": blk.ffn.ff1.weight,
+                "ff1_b": blk.ffn.ff1.bias,
+                "ff2_w": blk.ffn.ff2.weight,
+                "ff2_b": blk.ffn.ff2.bias,
+            }
+        )
+    return ttnn_wan_cpp.make_wan_blocks(common, blocks)
+
+
+BLOCK_LOOP_STATS = {"python_blocks": 0, "cpp_blocks": 0, "not_eligible": 0}
+
+
+# Host-time measurement of one transformer pass: with TIMING the device is idle before the pass, so the time until the
+# last call returns is the dispatch cost of the 40 blocks (no waiting for a full queue). FORCE_PYTHON runs the Python blocks.
+TIMING = False
+FORCE_PYTHON = False
+TIMES = {"py": [], "cpp": []}
+
+
+def _timed(kind, mesh, fn):
+    import time
+
+    if not TIMING:
+        return fn()
+    ttnn.synchronize_device(mesh)
+    t0 = time.perf_counter()
+    out = fn()
+    TIMES[kind].append(time.perf_counter() - t0)
+    ttnn.synchronize_device(mesh)
+    return out
+
+
+def _python_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat):
+    for block in model.blocks:
+        spatial = block(
+            spatial_1BND=spatial,
+            prompt_1BLP=prompt,
+            temb_1BTD=temb,
+            N=N,
+            rope_cos=rope_cos,
+            rope_sin=rope_sin,
+            trans_mat=trans_mat,
+        )
+    return spatial
+
+
+def _wan_cpp_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat):
+    key = (id(model), tuple(spatial.shape), tuple(prompt.shape))
+    entry = _blocks_cache.get(key)
+    mesh = model.blocks[0].mesh_device
+    if entry is not None and entry[0] is model and entry[1] is not None:
+        if FORCE_PYTHON:
+            return _timed("py", mesh, lambda: _python_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat))
+        BLOCK_LOOP_STATS["cpp_blocks"] += 1
+        return _timed("cpp", mesh, lambda: entry[1].forward(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None))
+    # first call for this shape (or not eligible): the original Python blocks; they create the persistent buffers
+    BLOCK_LOOP_STATS["python_blocks"] += 1
+    spatial_in = spatial
+    for block in model.blocks:
+        spatial = block(
+            spatial_1BND=spatial,
+            prompt_1BLP=prompt,
+            temb_1BTD=temb,
+            N=N,
+            rope_cos=rope_cos,
+            rope_sin=rope_sin,
+            trans_mat=trans_mat,
+        )
+    if entry is None:
+        built = _build_blocks(model, spatial_in, prompt)
+        if built is None:
+            BLOCK_LOOP_STATS["not_eligible"] += 1
+        _blocks_cache[key] = (model, built)
+    return spatial
+
+
+def install_blocks() -> bool:
+    """Replaces the block loop of WanTransformer3DModel.forward and .inner_step by one C++ call per transformer pass."""
+    import textwrap
+
+    from models.tt_dit.models.transformers.wan2_2 import transformer_wan
+    from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
+
+    prepared = []
+    for name, needle in (("forward", _BLOCK_LOOP_FORWARD), ("inner_step", _BLOCK_LOOP_INNER)):
+        source = inspect.getsource(getattr(WanTransformer3DModel, name))
+        if source.count(needle) != 1:
+            warnings.warn(f"WanTransformer3DModel.{name}: block loop not found exactly once; the C++ loop is not installed")
+            return False
+        prepared.append((name, textwrap.dedent(source.replace(needle, _BLOCK_LOOP_CALL))))
+    transformer_wan._wan_cpp_blocks = _wan_cpp_blocks
+    for name, patched in prepared:
+        namespace = {}
+        exec(patched, transformer_wan.__dict__, namespace)  # noqa: S102 - our own patched copy of tt_dit's source
+        _originals.setdefault("model:" + name, getattr(WanTransformer3DModel, name))
+        setattr(WanTransformer3DModel, name, namespace[name])
+    return True
+
+
+_orig_uninstall = uninstall
+
+
+def uninstall() -> None:  # noqa: F811 - extends the function above
+    _orig_uninstall()
+    from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
+
+    for key in [k for k in _originals if k.startswith("model:")]:
+        setattr(WanTransformer3DModel, key[6:], _originals.pop(key))
+    _blocks_cache.clear()

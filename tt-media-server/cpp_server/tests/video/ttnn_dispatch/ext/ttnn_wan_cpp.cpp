@@ -7,6 +7,8 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/shared_ptr.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
@@ -17,6 +19,8 @@
 #include <vector>
 
 #include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/core/core.hpp>
+#include <ttnn/operations/data_movement/reshape_view/reshape.hpp>
 #include <ttnn/operations/data_movement/chunk/chunk.hpp>
 #include <ttnn/operations/data_movement/unsqueeze/unsqueeze.hpp>
 #include <ttnn/operations/eltwise/binary/binary.hpp>
@@ -315,6 +319,8 @@ ttnn::Tensor dit_fused_distributed_layernorm(
       subdevice_id, memory_config, compute_kernel_config, reciprocals);
 }
 
+#include "wan_blocks.hpp"
+
 }  // namespace
 
 NB_MODULE(ttnn_wan_cpp, m) {
@@ -377,6 +383,17 @@ NB_MODULE(ttnn_wan_cpp, m) {
         nb::arg("persistent_output_buffer").none() = nb::none(), nb::arg("num_preferred_links").none() = nb::none(),
         nb::arg("subdevice_id").none() = nb::none(), nb::arg("memory_config").none() = nb::none(),
         nb::arg("compute_kernel_config").none() = nb::none(), nb::arg("reciprocals").none() = nb::none());
+  nb::class_<wanblocks::WanBlocks>(m, "WanBlocks")
+      .def(
+          "forward",
+          [](wanblocks::WanBlocks& w, const ttnn::Tensor& spatial, const ttnn::Tensor& prompt, const ttnn::Tensor& temb,
+             const nb::object& n, const ttnn::Tensor& rope_cos, const ttnn::Tensor& rope_sin,
+             const ttnn::Tensor& trans_mat, const std::optional<ttnn::Tensor>& mask) {
+            return w.forward(spatial, prompt, temb, n, rope_cos, rope_sin, trans_mat, mask);
+          },
+          nb::arg("spatial"), nb::arg("prompt"), nb::arg("temb"), nb::arg("N"), nb::arg("rope_cos"), nb::arg("rope_sin"),
+          nb::arg("trans_mat"), nb::arg("cross_attn_mask").none() = nb::none());
+  m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));
   m.def("attention_core_ring", &attention_core_ring, nb::arg("q"), nb::arg("k"), nb::arg("v_1BNF"), nb::arg("dummy_joint"),
         nb::arg("persistent_output_buffer_k"), nb::arg("persistent_output_buffer_v"), nb::arg("semaphores"),
         nb::arg("program_config"), nb::arg("compute_kernel_config").none(), nb::arg("n_local_heads"), nb::arg("logical_n"),

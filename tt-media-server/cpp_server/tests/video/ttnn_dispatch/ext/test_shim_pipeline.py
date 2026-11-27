@@ -38,7 +38,9 @@ def main():
         runs = []
         for label, parts in (
             ("original", ()),
-            ("cpp_all", ("block", "attention", "linear", "norms", "rest")),
+            ("cpp_blocks", ("blocks",)),
+            ("time_py", ("blocks", "time", "force_python")),
+            ("time_cpp", ("blocks", "time")),
             ("original_3", ()),
         ):
             wan_cpp_shim.uninstall()
@@ -52,6 +54,14 @@ def main():
                 assert wan_cpp_shim.install_norms(), "norm shim not installed"
             if "rest" in parts:
                 assert wan_cpp_shim.install_rest(), "rest shim not installed"
+            if "blocks" in parts:
+                assert wan_cpp_shim.install_blocks(), "block loop shim not installed"
+            wan_cpp_shim.TIMING = "time" in parts
+            wan_cpp_shim.FORCE_PYTHON = "force_python" in parts
+            wan_cpp_shim.TIMES["py"].clear()
+            wan_cpp_shim.TIMES["cpp"].clear()
+            for k in wan_cpp_shim.BLOCK_LOOP_STATS:
+                wan_cpp_shim.BLOCK_LOOP_STATS[k] = 0
             # count the calls that really reach the C++ functions
             import ttnn_wan_cpp
 
@@ -74,6 +84,9 @@ def main():
                 for name, f in saved.items():
                     setattr(ttnn_wan_cpp, name, f)
             out.setdefault("cpp_calls", {})[label] = counts
+            out.setdefault("block_loop", {})[label] = dict(wan_cpp_shim.BLOCK_LOOP_STATS)
+            out.setdefault("host_seconds_per_pass", {})[label] = {k: list(v) for k, v in wan_cpp_shim.TIMES.items()}
+            print(label, "block loop:", wan_cpp_shim.BLOCK_LOOP_STATS, flush=True)
             out.setdefault("attention_skips", {})[label] = {str(k): v for k, v in wan_cpp_shim.SKIPS.items()}
             wan_cpp_shim.SKIPS.clear()
             print(label, "C++ calls:", counts, flush=True)
