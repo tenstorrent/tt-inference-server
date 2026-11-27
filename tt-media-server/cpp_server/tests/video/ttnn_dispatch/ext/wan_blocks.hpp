@@ -15,7 +15,9 @@
 // tensor parallel > 1, sequence parallel > 1, FSDP weights, minimal_matmul linears, prompt attention without a ring.
 // Anything else throws, and the shim does not install the C++ loop.
 
+#include <chrono>
 #include <map>
+#include <tt-metalium/distributed.hpp>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -382,6 +384,26 @@ struct WanBlocks {
     for (const auto& b : blocks) x = block_forward(c, ccl, b, x, prompt, temb, N, rope_cos, rope_sin, trans_mat, mask);
     ccl.flush();
     return x;
+  }
+
+  // The same pass with the device idle before every block: returns the output and, per block, the seconds until the
+  // last device call of the block returned to the host (the dispatch cost, with no waiting for a full queue).
+  std::pair<Tensor, std::vector<double>> forward_timed(
+      const Tensor& spatial, const Tensor& prompt, const Tensor& temb, const nb::object& N, const Tensor& rope_cos,
+      const Tensor& rope_sin, const Tensor& trans_mat, const std::optional<Tensor>& mask) {
+    CclScope ccl(c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
+    Tensor x = spatial;
+    std::vector<double> seconds;
+    auto& mesh = const_cast<ttnn::MeshDevice&>(*c.mesh);
+    for (const auto& b : blocks) {
+      tt::tt_metal::distributed::Synchronize(mesh, std::nullopt);
+      const auto t0 = std::chrono::steady_clock::now();
+      x = block_forward(c, ccl, b, x, prompt, temb, N, rope_cos, rope_sin, trans_mat, mask);
+      seconds.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+    tt::tt_metal::distributed::Synchronize(mesh, std::nullopt);
+    ccl.flush();
+    return {x, seconds};
   }
 };
 

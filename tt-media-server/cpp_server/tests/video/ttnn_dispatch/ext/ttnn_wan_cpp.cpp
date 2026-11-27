@@ -7,6 +7,7 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/string.h>
@@ -390,6 +391,15 @@ NB_MODULE(ttnn_wan_cpp, m) {
              const nb::object& n, const ttnn::Tensor& rope_cos, const ttnn::Tensor& rope_sin,
              const ttnn::Tensor& trans_mat, const std::optional<ttnn::Tensor>& mask) {
             return w.forward(spatial, prompt, temb, n, rope_cos, rope_sin, trans_mat, mask);
+          },
+          nb::arg("spatial"), nb::arg("prompt"), nb::arg("temb"), nb::arg("N"), nb::arg("rope_cos"), nb::arg("rope_sin"),
+          nb::arg("trans_mat"), nb::arg("cross_attn_mask").none() = nb::none())
+      .def(
+          "forward_timed",
+          [](wanblocks::WanBlocks& w, const ttnn::Tensor& spatial, const ttnn::Tensor& prompt, const ttnn::Tensor& temb,
+             const nb::object& n, const ttnn::Tensor& rope_cos, const ttnn::Tensor& rope_sin,
+             const ttnn::Tensor& trans_mat, const std::optional<ttnn::Tensor>& mask) {
+            return w.forward_timed(spatial, prompt, temb, n, rope_cos, rope_sin, trans_mat, mask);
           },
           nb::arg("spatial"), nb::arg("prompt"), nb::arg("temb"), nb::arg("N"), nb::arg("rope_cos"), nb::arg("rope_sin"),
           nb::arg("trans_mat"), nb::arg("cross_attn_mask").none() = nb::none());

@@ -38,6 +38,7 @@ def main():
         runs = []
         for label, parts in (
             ("original", ()),
+            ("original_2", ()),
             ("cpp_blocks", ("blocks",)),
             ("time_py", ("blocks", "time", "force_python")),
             ("time_cpp", ("blocks", "time")),
@@ -85,7 +86,7 @@ def main():
                     setattr(ttnn_wan_cpp, name, f)
             out.setdefault("cpp_calls", {})[label] = counts
             out.setdefault("block_loop", {})[label] = dict(wan_cpp_shim.BLOCK_LOOP_STATS)
-            out.setdefault("host_seconds_per_pass", {})[label] = {k: list(v) for k, v in wan_cpp_shim.TIMES.items()}
+            out.setdefault("host_seconds_per_block", {})[label] = {k: [list(x) for x in v] for k, v in wan_cpp_shim.TIMES.items()}
             print(label, "block loop:", wan_cpp_shim.BLOCK_LOOP_STATS, flush=True)
             out.setdefault("attention_skips", {})[label] = {str(k): v for k, v in wan_cpp_shim.SKIPS.items()}
             wan_cpp_shim.SKIPS.clear()
@@ -96,7 +97,8 @@ def main():
         for label, video, secs in runs:
             mse = float(((video.astype(np.float32) - ref.astype(np.float32)) ** 2).mean())
             psnr = float("inf") if mse == 0 else 10 * np.log10(255.0**2 / mse)
-            out[label] = {"seconds": secs, "bit_identical_to_original": bool(np.array_equal(video, ref)), "psnr_vs_original": psnr}
+            out[label] = {"seconds": secs, "bit_identical_to_original": bool(np.array_equal(video, ref)), "psnr_vs_original": psnr,
+                          "bit_identical_to_original_2": bool(np.array_equal(video, runs[1][1]))}
             print(label, out[label], flush=True)
     finally:
         ttnn.close_mesh_device(mesh)

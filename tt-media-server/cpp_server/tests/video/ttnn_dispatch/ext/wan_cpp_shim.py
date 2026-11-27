@@ -576,24 +576,34 @@ def _build_blocks(model, spatial, prompt):
 BLOCK_LOOP_STATS = {"python_blocks": 0, "cpp_blocks": 0, "not_eligible": 0}
 
 
-# Host-time measurement of one transformer pass: with TIMING the device is idle before the pass, so the time until the
-# last call returns is the dispatch cost of the 40 blocks (no waiting for a full queue). FORCE_PYTHON runs the Python blocks.
+# Host-time measurement: with TIMING the device is idle before every block, so the time until the last call of the block
+# returns is its dispatch cost (no waiting for a full queue). FORCE_PYTHON runs the Python blocks.
 TIMING = False
 FORCE_PYTHON = False
 TIMES = {"py": [], "cpp": []}
 
 
-def _timed(kind, mesh, fn):
+def _python_blocks_timed(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat):
     import time
 
-    if not TIMING:
-        return fn()
+    mesh = model.blocks[0].mesh_device
+    seconds = []
+    for block in model.blocks:
+        ttnn.synchronize_device(mesh)
+        t0 = time.perf_counter()
+        spatial = block(
+            spatial_1BND=spatial,
+            prompt_1BLP=prompt,
+            temb_1BTD=temb,
+            N=N,
+            rope_cos=rope_cos,
+            rope_sin=rope_sin,
+            trans_mat=trans_mat,
+        )
+        seconds.append(time.perf_counter() - t0)
     ttnn.synchronize_device(mesh)
-    t0 = time.perf_counter()
-    out = fn()
-    TIMES[kind].append(time.perf_counter() - t0)
-    ttnn.synchronize_device(mesh)
-    return out
+    TIMES["py"].append(seconds)
+    return spatial
 
 
 def _python_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat):
@@ -616,9 +626,14 @@ def _wan_cpp_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_m
     mesh = model.blocks[0].mesh_device
     if entry is not None and entry[0] is model and entry[1] is not None:
         if FORCE_PYTHON:
-            return _timed("py", mesh, lambda: _python_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat))
+            fn = _python_blocks_timed if TIMING else _python_blocks
+            return fn(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat)
         BLOCK_LOOP_STATS["cpp_blocks"] += 1
-        return _timed("cpp", mesh, lambda: entry[1].forward(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None))
+        if TIMING:
+            out, seconds = entry[1].forward_timed(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None)
+            TIMES["cpp"].append(seconds)
+            return out
+        return entry[1].forward(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None)
     # first call for this shape (or not eligible): the original Python blocks; they create the persistent buffers
     BLOCK_LOOP_STATS["python_blocks"] += 1
     spatial_in = spatial

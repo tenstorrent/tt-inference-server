@@ -52,8 +52,8 @@ shim; 10,332 of them go through C++ with all shims installed, 36 %):
 | Cross-attention core and non-ring self-attention | `scaled_dot_product_attention` | 320 | done, bit-identical |
 | All-gather and reduce-scatter of `CCLManager` | `all_gather_async`, `reduce_scatter_minimal_async` | 3,964 / 352 | done, bit-identical |
 | Plain linear and gated residual | `minimal_matmul`, `addcmul` | 1,528 / 320 | done, bit-identical |
-| Whole block as one C++ function, then the 40-block loop | not started | | the CCL buffer and semaphore ping-pong state, the weights and the matmul config tables live in Python and would have to move |
-| Trace capture and replay in C++ | not started | | |
+| Whole block as one C++ function, and the loop over the 40 blocks (`WanBlocks`, `ext/wan_blocks.hpp`) | `WanBlocks.forward` | 6 of 8 passes per generation (the first pass of each transformer runs the Python blocks and creates the persistent buffers) | done for the T3K configuration (Linear topology, TP 4, SP 2, FSDP), bit-identical |
+| Trace capture and replay in C++ | not started | | cannot be checked on this T3K (`dynamic_load` moves the weights) |
 | VAE decoder, scheduler, text encoder | not started | | the VAE decode is the largest host cost that remains with trace on |
 
 What still runs through Python between these calls: `add`, `load_tensor` (weight loading), `reshape`, `permute`,
@@ -144,3 +144,34 @@ The `nanobind_DIR` hash is the one of the nanobind checkout in `$TTM/.cpmcache/n
 | original | 78.34 s | reference |
 | all C++ pieces (10,332 calls) | 78.50 s | yes, bit-identical |
 | original again | 78.26 s | yes, bit-identical |
+
+### The whole block loop in C++ (T3K, 27 Nov)
+
+`WanBlocks` (`ext/wan_blocks.hpp`) runs the device calls of all 40 blocks in C++. Python keeps the weights (read from
+each `Parameter.data` on every call, because the pipeline reloads them), the matmul and SDPA program configs (chosen once
+from Python's tables with the same arguments) and the `CCLManager`. A `CclScope` reads the manager's ping-pong buffers,
+semaphore sets and indices when it first needs them, cycles them in C++, and writes the indices back when the pass ends,
+so Python calls before and after the loop continue the same ping-pong. `install_blocks()` replaces the block loops of
+`WanTransformer3DModel.forward` and `.inner_step` (sha-guarded text patch like the others). If the configuration is not
+the T3K one (Ring topology, no FSDP, 1D-matmul sizes) it is not installed for that model and the Python blocks run.
+
+Whole pipeline, 6 calls in one process, video of every call bit-identical to the first plain call:
+
+| Call | Time |
+|---|---|
+| original / original again | 78.46 s, 78.26 s |
+| C++ block loop | 78.18 s |
+| timing call, Python blocks / C++ blocks | 78.30 s, 78.50 s |
+| original again | 78.12 s |
+
+Host cost of one block with the device idle before it (time until the last device call of the block returned), 6 passes
+of 40 blocks each:
+
+| | per block (median) | per pass of 40 blocks | per generation (8 passes) |
+|---|---|---|---|
+| Python blocks | 3.44 to 3.64 ms | 141 to 153 ms | about 1.2 s |
+| C++ loop | 2.36 to 2.50 ms | 98 to 103 ms | about 0.8 s |
+
+The C++ loop takes about a third less host time than the Python blocks (about 1.1 ms per block, 46 ms per pass, about
+0.4 s per generation). The 2.4 ms that remains is the ttnn dispatch itself (about 110 device calls per block). On this
+T3K the generation is device-bound (78 s), so the saving is not visible in the total time.
