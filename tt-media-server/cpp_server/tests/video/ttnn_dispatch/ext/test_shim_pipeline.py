@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+"""Whole Wan2.2 pipeline calls, original block against the block with the C++ modulation (shim), untraced.
+
+Same seed and prompt. Prints the time of each call and whether the videos are bit-identical.
+"""
+
+import json
+import sys
+import time
+
+import numpy as np
+import ttnn
+
+import wan_cpp_shim
+from models.tt_dit.pipelines.wan.pipeline_wan import WanPipeline
+from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformerBlock
+
+
+def main():
+    out = {}
+    ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D)
+    mesh = ttnn.open_mesh_device(ttnn.MeshShape(2, 4))
+    try:
+        pipe = WanPipeline.create_pipeline(
+            mesh_device=mesh, checkpoint_name="Wan-AI/Wan2.2-T2V-A14B-Diffusers", height=480, width=832, num_frames=81
+        )
+
+        def call():
+            t0 = time.perf_counter()
+            v = pipe(
+                prompts=["a red ball rolling on grass"], num_inference_steps=4, guidance_scale=4.0, guidance_scale_2=3.0, seed=7, traced=False
+            )
+            return np.asarray(v), time.perf_counter() - t0
+
+        call()  # compile
+        runs = []
+        for label, parts in (
+            ("original", ()),
+            ("cpp_all", ("block", "attention", "linear", "norms", "rest")),
+        ):
+            wan_cpp_shim.uninstall()
+            if "block" in parts:
+                assert wan_cpp_shim.install(), "block shim not installed"
+            if "attention" in parts:
+                assert wan_cpp_shim.install_attention(), "attention shim not installed"
+            if "linear" in parts:
+                assert wan_cpp_shim.install_linear_split(), "linear shim not installed"
+            if "norms" in parts:
+                assert wan_cpp_shim.install_norms(), "norm shim not installed"
+            if "rest" in parts:
+                assert wan_cpp_shim.install_rest(), "rest shim not installed"
+            # count the calls that really reach the C++ functions
+            import ttnn_wan_cpp
+
+            counts = {}
+            saved = {}
+            if parts:
+                for name in dir(ttnn_wan_cpp):
+                    f = getattr(ttnn_wan_cpp, name)
+                    if callable(f) and not name.startswith("_") and name != "add":
+                        saved[name] = f
+
+                        def wrapped(*a, _f=f, _n=name, **k):
+                            counts[_n] = counts.get(_n, 0) + 1
+                            return _f(*a, **k)
+
+                        setattr(ttnn_wan_cpp, name, wrapped)
+            try:
+                video, secs = call()
+            finally:
+                for name, f in saved.items():
+                    setattr(ttnn_wan_cpp, name, f)
+            out.setdefault("cpp_calls", {})[label] = counts
+            out.setdefault("attention_skips", {})[label] = {str(k): v for k, v in wan_cpp_shim.SKIPS.items()}
+            wan_cpp_shim.SKIPS.clear()
+            print(label, "C++ calls:", counts, flush=True)
+            runs.append((label, video, secs))
+            print(f"{label}: {secs:.2f} s", flush=True)
+        ref = runs[0][1]
+        for label, video, secs in runs:
+            mse = float(((video.astype(np.float32) - ref.astype(np.float32)) ** 2).mean())
+            psnr = float("inf") if mse == 0 else 10 * np.log10(255.0**2 / mse)
+            out[label] = {"seconds": secs, "bit_identical_to_original": bool(np.array_equal(video, ref)), "psnr_vs_original": psnr}
+            print(label, out[label], flush=True)
+    finally:
+        ttnn.close_mesh_device(mesh)
+    json.dump(out, open(sys.argv[1], "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main()

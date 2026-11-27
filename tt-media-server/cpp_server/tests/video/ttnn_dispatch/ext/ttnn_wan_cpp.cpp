@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+//
+// Wan2.2 transformer pieces that run their ttnn operations with direct C++ calls. Python (tt_dit) keeps the model,
+// the weights and the CCL state; it hands the tensors to these functions, so a piece is one crossing instead of
+// several. Every function mirrors the Python code it replaces line by line (see wan_cpp_shim.py).
+
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/variant.h>
+#include <nanobind/stl/vector.h>
+
+#include <optional>
+#include <vector>
+
+#include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/data_movement/chunk/chunk.hpp>
+#include <ttnn/operations/data_movement/unsqueeze/unsqueeze.hpp>
+#include <ttnn/operations/eltwise/binary/binary.hpp>
+#include <ttnn/operations/experimental/ccl/dit_fused_distributed_rmsnorm/dit_fused_distributed_rmsnorm.hpp>
+#include <ttnn/operations/experimental/ccl/all_gather_async/all_gather_async.hpp>
+#include <ttnn/operations/experimental/ccl/reduce_scatter_minimal_async/reduce_scatter_minimal_async.hpp>
+#include <ttnn/operations/eltwise/ternary/ternary.hpp>
+#include <ttnn/operations/experimental/minimal_matmul/minimal_matmul.hpp>
+#include <ttnn/operations/experimental/minimal_matmul/minimal_matmul_split.hpp>
+#include <ttnn/operations/experimental/transformer/dit_minimal_matmul_addcmul_fused/dit_minimal_matmul_addcmul_fused.hpp>
+#include <ttnn/operations/experimental/transformer/nlp_create_qkv_heads/nlp_create_qkv_heads.hpp>
+#include <ttnn/operations/transformer/concatenate_heads/concatenate_heads.hpp>
+#include <ttnn/operations/transformer/sdpa/sdpa.hpp>
+#include <ttnn/tensor/tensor.hpp>
+
+namespace nb = nanobind;
+
+namespace {
+
+// WanTransformerBlock.forward, first lines:
+//   shifted = scale_shift_table + temb
+//   shift_msa, scale_msa, gate_msa, c_shift, c_scale, c_gate = ttnn.chunk(shifted, 6, dim=2)
+//   gate_msa, c_gate = typecast(gate_msa, bf16), typecast(c_gate, bf16)    # addcmul is less accurate with an fp32 gate
+//   the two norms later take (1.0 + scale) as their dynamic weight, so it is computed here
+// Returns {shift_msa, 1 + scale_msa, gate_msa(bf16), c_shift, 1 + c_scale, c_gate(bf16)}.
+std::vector<ttnn::Tensor> block_modulation(const ttnn::Tensor& scale_shift_table, const ttnn::Tensor& temb) {
+  const auto shifted = ttnn::add(scale_shift_table, temb);
+  auto chunks = ttnn::chunk(shifted, 6, 2);
+  if (chunks.size() != 6) {
+    throw std::runtime_error("block_modulation: expected 6 chunks of the timestep embedding");
+  }
+  return {chunks[0],
+          ttnn::add(chunks[1], 1.0f),
+          ttnn::typecast(chunks[2], ttnn::DataType::BFLOAT16),
+          chunks[3],
+          ttnn::add(chunks[4], 1.0f),
+          ttnn::typecast(chunks[5], ttnn::DataType::BFLOAT16)};
+}
+
+// WanAttention.forward, self-attention with sequence parallelism (ring SDPA), from "create_heads(v)" to the
+// unsqueeze after concatenate_heads:
+//   v_BHNE = nlp_create_qkv_heads(v_1BNF, num_heads=n_local_heads, num_kv_heads=0, transpose_k_heads=False)[0]
+//   v and the dummy joint tensor are cast to sdpa_input_dtype when it is set and they differ
+//   spatial, _, _ = ring_joint_scaled_dot_product_attention(q, k, v, dummy, dummy, dummy, persistent_output_buffer_k=buf_k,
+//       persistent_output_buffer_v=buf_v, joint_strategy="rear", logical_n=N, program_config=..., compute_kernel_config=...,
+//       dim=2, multi_device_global_semaphore=..., num_links=..., cluster_axis=..., mesh_device=..., topology=...,
+//       subdevice_id=..., ccl_core_grid_offset=(ccl_x, 0), use_column_major_ccl=True)
+//   spatial_1BND = unsqueeze(concatenate_heads(spatial), 0)
+ttnn::Tensor attention_core_ring(
+    const ttnn::Tensor& q_BHNE,
+    const ttnn::Tensor& k_BHNE,
+    const ttnn::Tensor& v_1BNF,
+    const ttnn::Tensor& dummy_joint,
+    ttnn::Tensor& persistent_output_buffer_k,
+    ttnn::Tensor& persistent_output_buffer_v,
+    const std::vector<tt::tt_metal::GlobalSemaphore>& semaphores,
+    const ttnn::operations::transformer::SDPAProgramConfig& program_config,
+    std::optional<ttnn::DeviceComputeKernelConfig> compute_kernel_config,
+    uint32_t n_local_heads,
+    uint32_t logical_n,
+    uint32_t num_links,
+    uint32_t cluster_axis,
+    const ttnn::MeshDevice& mesh_device,
+    ttnn::ccl::Topology topology,
+    std::optional<tt::tt_metal::SubDeviceId> subdevice_id,
+    uint32_t ccl_core_grid_offset_x,
+    std::optional<ttnn::DataType> sdpa_input_dtype) {
+  auto [v_BHNE, v_unused_k, v_unused_v] = ttnn::experimental::nlp_create_qkv_heads(
+      v_1BNF, std::nullopt, n_local_heads, std::optional<uint32_t>(0), false);
+  auto dummy = dummy_joint;
+  auto v = v_BHNE;
+  if (sdpa_input_dtype.has_value()) {
+    if (v.dtype() != *sdpa_input_dtype) v = ttnn::typecast(v, *sdpa_input_dtype);
+    if (dummy.dtype() != *sdpa_input_dtype) dummy = ttnn::typecast(dummy, *sdpa_input_dtype);
+  }
+  auto outputs = ttnn::transformer::ring_joint_scaled_dot_product_attention(
+      q_BHNE,
+      k_BHNE,
+      v,
+      dummy,
+      dummy,
+      dummy,
+      persistent_output_buffer_k,
+      persistent_output_buffer_v,
+      "rear",
+      ttnn::transformer::LogicalLength{static_cast<std::size_t>(logical_n)},
+      ttnn::transformer::LogicalLength{static_cast<std::size_t>(0)},
+      program_config,
+      2,
+      semaphores,
+      num_links,
+      cluster_axis,
+      mesh_device,
+      topology,
+      subdevice_id,
+      tt::tt_metal::CoreCoord{ccl_core_grid_offset_x, 0},
+      false,
+      false,
+      false,
+      std::nullopt,
+      compute_kernel_config,
+      ttnn::ccl::CoreAllocationStrategy::COL_MAJOR);
+  auto spatial = ttnn::transformer::concatenate_heads(std::get<0>(outputs));
+  return ttnn::unsqueeze(spatial, 0);
+}
+
+// ttnn.experimental.minimal_matmul_split with the same arguments and defaults, called through C++ directly. This is
+// the call ColParallelLinear.forward makes for a fused projection with `chunks` (QKV of self-attention, KV of
+// cross-attention). Python still picks the matmul config from its block-size tables and hands it in.
+std::vector<ttnn::Tensor> minimal_matmul_split(
+    const ttnn::Tensor& input_tensor,
+    const ttnn::Tensor& weight_tensor,
+    int32_t chunks,
+    int32_t dim,
+    const std::optional<ttnn::Tensor>& bias_tensor,
+    std::optional<ttnn::operations::unary::UnaryWithParam> fused_activation,
+    const std::optional<ttnn::experimental::prim::MinimalMatmulConfig>& config,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    std::optional<ttnn::DataType> dtype,
+    std::optional<ttnn::DeviceComputeKernelConfig> compute_kernel_config,
+    bool fuse_swiglu) {
+  return ttnn::experimental::minimal_matmul_split(
+      input_tensor, weight_tensor, chunks, dim, bias_tensor, fused_activation, config, memory_config, dtype,
+      compute_kernel_config, fuse_swiglu);
+}
+
+// ttnn.experimental.dit_minimal_matmul_addcmul_fused with the same arguments and defaults, called through C++ directly:
+// output = addcmul_a + scalar * (input @ weight + bias) * addcmul_b. This is the output projection (to_out) of the
+// attention blocks, with the gated residual fused into the matmul. Python still picks the matmul config.
+ttnn::Tensor dit_minimal_matmul_addcmul_fused(
+    const ttnn::Tensor& matmul_input_tensor,
+    const ttnn::Tensor& matmul_weight_tensor,
+    float scalar,
+    const ttnn::Tensor& addcmul_input_tensor1,
+    const ttnn::Tensor& addcmul_input_tensor2,
+    const std::optional<ttnn::Tensor>& bias_tensor,
+    const std::optional<ttnn::experimental::prim::MinimalMatmulConfig>& config,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    std::optional<ttnn::DataType> dtype,
+    std::optional<ttnn::DeviceComputeKernelConfig> compute_kernel_config) {
+  return ttnn::experimental::dit_minimal_matmul_addcmul_fused(
+      matmul_input_tensor, matmul_weight_tensor, scalar, addcmul_input_tensor1, addcmul_input_tensor2, bias_tensor,
+      config, memory_config, dtype, compute_kernel_config);
+}
+
+// The remaining device calls of the transformer, each with the same arguments and defaults as the Python op.
+// CCLManager.all_gather / reduce_scatter keep their reshapes, hyper-parameters, buffers and semaphores in Python and
+// make this one call; _linear makes the minimal_matmul call; the block makes addcmul; cross-attention makes sdpa.
+ttnn::Tensor all_gather_async(
+    const ttnn::Tensor& input_tensor,
+    const std::optional<ttnn::Tensor>& persistent_output_buffer,
+    int32_t dim,
+    const std::vector<tt::tt_metal::GlobalSemaphore>& multi_device_global_semaphore,
+    std::optional<uint32_t> num_links,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    ttnn::ccl::Topology topology,
+    std::optional<tt::tt_metal::SubDeviceId> subdevice_id,
+    std::optional<uint32_t> cluster_axis,
+    bool use_optimal_ccl_for_llama,
+    const std::optional<tt::tt_metal::GlobalSemaphore>& barrier_semaphore,
+    bool use_all_gather_async_via_broadcast,
+    std::optional<uint32_t> chunks_per_sync,
+    std::optional<uint32_t> num_workers_per_link,
+    std::optional<uint32_t> num_buffers_per_channel,
+    bool reverse_order,
+    const std::optional<tt::tt_metal::CoreRangeSet>& sub_core_grid) {
+  return ttnn::experimental::all_gather_async(
+      input_tensor, persistent_output_buffer, dim, multi_device_global_semaphore, num_links, memory_config, topology,
+      subdevice_id, cluster_axis, use_optimal_ccl_for_llama, barrier_semaphore, use_all_gather_async_via_broadcast,
+      chunks_per_sync, num_workers_per_link, num_buffers_per_channel, reverse_order, sub_core_grid);
+}
+
+ttnn::Tensor reduce_scatter_minimal_async(
+    const ttnn::Tensor& input_tensor,
+    const std::optional<std::vector<ttnn::Tensor>>& persistent_output_buffers,
+    int32_t dim,
+    const std::vector<tt::tt_metal::GlobalSemaphore>& multi_device_global_semaphore,
+    const std::optional<tt::tt_metal::GlobalSemaphore>& barrier_semaphore,
+    std::optional<uint32_t> num_links,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    const std::optional<ttnn::MemoryConfig>& intermediate_memory_config,
+    ttnn::ccl::Topology topology,
+    std::optional<tt::tt_metal::SubDeviceId> subdevice_id,
+    std::optional<uint32_t> cluster_axis,
+    std::optional<uint32_t> chunks_per_sync,
+    std::optional<uint32_t> num_workers_per_link,
+    std::optional<uint32_t> num_buffers_per_channel,
+    std::optional<ttnn::DeviceComputeKernelConfig> compute_kernel_config) {
+  return ttnn::experimental::reduce_scatter_minimal_async(
+      input_tensor, persistent_output_buffers, dim, multi_device_global_semaphore, barrier_semaphore, num_links,
+      memory_config, intermediate_memory_config, topology, subdevice_id, cluster_axis, chunks_per_sync,
+      num_workers_per_link, num_buffers_per_channel, compute_kernel_config);
+}
+
+// Single-tensor input only (the list form, used by one RowParallelLinear branch, stays in Python).
+ttnn::Tensor minimal_matmul(
+    const ttnn::Tensor& input_tensor,
+    const ttnn::Tensor& weight_tensor,
+    const std::optional<ttnn::Tensor>& bias_tensor,
+    std::optional<ttnn::operations::unary::UnaryWithParam> fused_activation,
+    const std::optional<ttnn::experimental::prim::MinimalMatmulConfig>& config,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    std::optional<ttnn::DataType> dtype,
+    std::optional<ttnn::DeviceComputeKernelConfig> compute_kernel_config,
+    bool fuse_swiglu) {
+  return ttnn::experimental::minimal_matmul(
+      input_tensor, weight_tensor, bias_tensor, fused_activation, config, memory_config, dtype, compute_kernel_config,
+      fuse_swiglu);
+}
+
+ttnn::Tensor addcmul(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& c, float value,
+                     const std::optional<ttnn::MemoryConfig>& memory_config) {
+  return ttnn::addcmul(a, b, c, value, memory_config, std::nullopt);
+}
+
+// The first ten arguments of ttnn.transformer.scaled_dot_product_attention (all the Wan call sites use); the windowed
+// and sink arguments keep their defaults.
+ttnn::Tensor scaled_dot_product_attention(
+    const ttnn::Tensor& q,
+    const ttnn::Tensor& k,
+    const ttnn::Tensor& v,
+    const std::optional<ttnn::Tensor>& attn_mask,
+    bool is_causal,
+    std::optional<float> scale,
+    std::optional<uint32_t> sliding_window_size,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    std::optional<ttnn::operations::transformer::SDPAProgramConfig> program_config,
+    std::optional<ttnn::DeviceComputeKernelConfig> compute_kernel_config) {
+  return ttnn::transformer::scaled_dot_product_attention(
+      q, k, v, attn_mask, is_causal, scale, sliding_window_size, memory_config, program_config, compute_kernel_config);
+}
+
+// ttnn.experimental.dit_fused_distributed_rmsnorm and ...layernorm with the same arguments and defaults, called through C++
+// directly. DistributedRMSNorm.forward / DistributedLayerNorm.forward make this one device call; the weight handling, the
+// stats-buffer cache and the semaphores stay in Python and arrive as arguments.
+ttnn::Tensor dit_fused_distributed_rmsnorm(
+    const ttnn::Tensor& input_tensor,
+    std::optional<uint32_t> cluster_axis,
+    const ttnn::MeshDevice& mesh_device,
+    const std::vector<tt::tt_metal::GlobalSemaphore>& multi_device_global_semaphore,
+    ttnn::ccl::Topology topology,
+    float epsilon,
+    uint32_t num_heads_per_device,
+    bool per_head_norm,
+    const std::optional<ttnn::Tensor>& weight,
+    const std::optional<ttnn::Tensor>& bias,
+    const std::optional<ttnn::Tensor>& transformation_mat,
+    const std::optional<ttnn::Tensor>& rope_cos,
+    const std::optional<ttnn::Tensor>& rope_sin,
+    const std::optional<ttnn::DataType>& dtype,
+    const std::optional<ttnn::Tensor>& persistent_output_buffer,
+    std::optional<size_t> num_preferred_links,
+    std::optional<tt::tt_metal::SubDeviceId> subdevice_id,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    const std::optional<ttnn::DeviceComputeKernelConfig>& compute_kernel_config,
+    const std::optional<ttnn::Tensor>& affine_tile_row_map) {
+  return ttnn::experimental::dit_fused_distributed_rmsnorm(
+      input_tensor, cluster_axis, mesh_device, multi_device_global_semaphore, topology, epsilon, num_heads_per_device,
+      per_head_norm, weight, bias, transformation_mat, rope_cos, rope_sin, dtype, persistent_output_buffer,
+      num_preferred_links, subdevice_id, memory_config, compute_kernel_config, affine_tile_row_map);
+}
+
+ttnn::Tensor dit_fused_distributed_layernorm(
+    const ttnn::Tensor& input_tensor,
+    std::optional<uint32_t> cluster_axis,
+    const ttnn::MeshDevice& mesh_device,
+    const std::vector<tt::tt_metal::GlobalSemaphore>& multi_device_global_semaphore,
+    ttnn::ccl::Topology topology,
+    float epsilon,
+    uint32_t num_heads_per_device,
+    const std::optional<ttnn::Tensor>& weight,
+    const std::optional<ttnn::Tensor>& bias,
+    const std::optional<ttnn::Tensor>& transformation_mat,
+    const std::optional<ttnn::Tensor>& rope_cos,
+    const std::optional<ttnn::Tensor>& rope_sin,
+    const std::optional<ttnn::DataType>& dtype,
+    const std::optional<ttnn::Tensor>& persistent_output_buffer,
+    std::optional<size_t> num_preferred_links,
+    std::optional<tt::tt_metal::SubDeviceId> subdevice_id,
+    const std::optional<ttnn::MemoryConfig>& memory_config,
+    const std::optional<ttnn::DeviceComputeKernelConfig>& compute_kernel_config,
+    const std::optional<ttnn::Tensor>& reciprocals) {
+  return ttnn::experimental::dit_fused_distributed_layernorm(
+      input_tensor, cluster_axis, mesh_device, multi_device_global_semaphore, topology, epsilon, num_heads_per_device,
+      weight, bias, transformation_mat, rope_cos, rope_sin, dtype, persistent_output_buffer, num_preferred_links,
+      subdevice_id, memory_config, compute_kernel_config, reciprocals);
+}
+
+}  // namespace
+
+NB_MODULE(ttnn_wan_cpp, m) {
+  m.doc() = "Wan2.2 transformer pieces with direct ttnn C++ calls";
+  // Smoke test of the type sharing: a ttnn.Tensor goes in and a ttnn.Tensor comes out.
+  m.def("add", [](const ttnn::Tensor& a, const ttnn::Tensor& b) { return ttnn::add(a, b); }, nb::arg("a"), nb::arg("b"));
+  m.def("block_modulation", &block_modulation, nb::arg("scale_shift_table"), nb::arg("temb"));
+  m.def("minimal_matmul_split", &minimal_matmul_split, nb::arg("input_tensor"), nb::arg("weight_tensor"), nb::arg("chunks") = 3,
+        nb::arg("dim") = -1, nb::arg("bias_tensor").none() = nb::none(), nb::arg("fused_activation").none() = nb::none(),
+        nb::arg("config").none() = nb::none(), nb::arg("memory_config").none() = nb::none(), nb::arg("dtype").none() = nb::none(),
+        nb::arg("compute_kernel_config").none() = nb::none(), nb::arg("fuse_swiglu") = false);
+  m.def("dit_minimal_matmul_addcmul_fused", &dit_minimal_matmul_addcmul_fused, nb::arg("matmul_input_tensor"),
+        nb::arg("matmul_weight_tensor"), nb::arg("scalar"), nb::arg("addcmul_input_tensor1"), nb::arg("addcmul_input_tensor2"),
+        nb::arg("bias_tensor").none() = nb::none(), nb::arg("config").none() = nb::none(),
+        nb::arg("memory_config").none() = nb::none(), nb::arg("dtype").none() = nb::none(),
+        nb::arg("compute_kernel_config").none() = nb::none());
+  m.def("all_gather_async", &all_gather_async, nb::arg("input_tensor"), nb::arg("persistent_output_buffer").none() = nb::none(),
+        nb::arg("dim"), nb::arg("multi_device_global_semaphore"), nb::arg("num_links").none() = nb::none(),
+        nb::arg("memory_config").none() = nb::none(), nb::arg("topology") = ttnn::ccl::Topology::Ring,
+        nb::arg("subdevice_id").none() = nb::none(), nb::arg("cluster_axis").none() = nb::none(),
+        nb::arg("use_optimal_ccl_for_llama") = false, nb::arg("barrier_semaphore").none() = nb::none(),
+        nb::arg("use_all_gather_async_via_broadcast") = false, nb::arg("chunks_per_sync").none() = nb::none(),
+        nb::arg("num_workers_per_link").none() = nb::none(), nb::arg("num_buffers_per_channel").none() = nb::none(),
+        nb::arg("reverse_order") = false, nb::arg("sub_core_grid").none() = nb::none());
+  m.def("reduce_scatter_minimal_async", &reduce_scatter_minimal_async, nb::arg("input_tensor"),
+        nb::arg("persistent_output_buffers").none() = nb::none(), nb::arg("dim"), nb::arg("multi_device_global_semaphore"),
+        nb::arg("barrier_semaphore").none() = nb::none(), nb::arg("num_links").none() = nb::none(),
+        nb::arg("memory_config").none() = nb::none(), nb::arg("intermediate_memory_config").none() = nb::none(),
+        nb::arg("topology") = ttnn::ccl::Topology::Ring, nb::arg("subdevice_id").none() = nb::none(),
+        nb::arg("cluster_axis").none() = nb::none(), nb::arg("chunks_per_sync").none() = nb::none(),
+        nb::arg("num_workers_per_link").none() = nb::none(), nb::arg("num_buffers_per_channel").none() = nb::none(),
+        nb::arg("compute_kernel_config").none() = nb::none());
+  m.def("minimal_matmul", &minimal_matmul, nb::arg("input_tensor"), nb::arg("weight_tensor"),
+        nb::arg("bias_tensor").none() = nb::none(), nb::arg("fused_activation").none() = nb::none(),
+        nb::arg("config").none() = nb::none(), nb::arg("memory_config").none() = nb::none(),
+        nb::arg("dtype").none() = nb::none(), nb::arg("compute_kernel_config").none() = nb::none(),
+        nb::arg("fuse_swiglu") = false);
+  m.def("addcmul", &addcmul, nb::arg("input_a"), nb::arg("input_b"), nb::arg("input_c"), nb::arg("value") = 1.0f,
+        nb::arg("memory_config").none() = nb::none());
+  m.def("scaled_dot_product_attention", &scaled_dot_product_attention, nb::arg("input_tensor_q"), nb::arg("input_tensor_k"),
+        nb::arg("input_tensor_v"), nb::arg("attn_mask").none() = nb::none(), nb::arg("is_causal") = true,
+        nb::arg("scale").none() = nb::none(), nb::arg("sliding_window_size").none() = nb::none(),
+        nb::arg("memory_config").none() = nb::none(), nb::arg("program_config").none() = nb::none(),
+        nb::arg("compute_kernel_config").none() = nb::none());
+  m.def("dit_fused_distributed_rmsnorm", &dit_fused_distributed_rmsnorm, nb::arg("input_tensor"), nb::arg("cluster_axis").none(),
+        nb::arg("mesh_device"), nb::arg("multi_device_global_semaphore"), nb::arg("topology") = ttnn::ccl::Topology::Ring,
+        nb::arg("epsilon") = 1e-5f, nb::arg("num_heads_per_device") = 1, nb::arg("per_head_norm") = false,
+        nb::arg("weight").none() = nb::none(), nb::arg("bias").none() = nb::none(),
+        nb::arg("transformation_mat").none() = nb::none(), nb::arg("rope_cos").none() = nb::none(),
+        nb::arg("rope_sin").none() = nb::none(), nb::arg("dtype").none() = nb::none(),
+        nb::arg("persistent_output_buffer").none() = nb::none(), nb::arg("num_preferred_links").none() = nb::none(),
+        nb::arg("subdevice_id").none() = nb::none(), nb::arg("memory_config").none() = nb::none(),
+        nb::arg("compute_kernel_config").none() = nb::none(), nb::arg("affine_tile_row_map").none() = nb::none());
+  m.def("dit_fused_distributed_layernorm", &dit_fused_distributed_layernorm, nb::arg("input_tensor"),
+        nb::arg("cluster_axis").none(), nb::arg("mesh_device"), nb::arg("multi_device_global_semaphore"),
+        nb::arg("topology") = ttnn::ccl::Topology::Ring, nb::arg("epsilon") = 1e-5f, nb::arg("num_heads_per_device") = 1,
+        nb::arg("weight").none() = nb::none(), nb::arg("bias").none() = nb::none(),
+        nb::arg("transformation_mat").none() = nb::none(), nb::arg("rope_cos").none() = nb::none(),
+        nb::arg("rope_sin").none() = nb::none(), nb::arg("dtype").none() = nb::none(),
+        nb::arg("persistent_output_buffer").none() = nb::none(), nb::arg("num_preferred_links").none() = nb::none(),
+        nb::arg("subdevice_id").none() = nb::none(), nb::arg("memory_config").none() = nb::none(),
+        nb::arg("compute_kernel_config").none() = nb::none(), nb::arg("reciprocals").none() = nb::none());
+  m.def("attention_core_ring", &attention_core_ring, nb::arg("q"), nb::arg("k"), nb::arg("v_1BNF"), nb::arg("dummy_joint"),
+        nb::arg("persistent_output_buffer_k"), nb::arg("persistent_output_buffer_v"), nb::arg("semaphores"),
+        nb::arg("program_config"), nb::arg("compute_kernel_config").none(), nb::arg("n_local_heads"), nb::arg("logical_n"),
+        nb::arg("num_links"), nb::arg("cluster_axis"), nb::arg("mesh_device"), nb::arg("topology"),
+        nb::arg("subdevice_id").none(), nb::arg("ccl_core_grid_offset_x"), nb::arg("sdpa_input_dtype").none());
+}
