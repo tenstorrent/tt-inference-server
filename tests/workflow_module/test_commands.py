@@ -637,6 +637,56 @@ class TestServerCommandBootRetry:
         assert len(attempts) == 2
         assert "server reported fatal health error (worker 0 is dead)" in result.error
 
+    def test_media_server_dead_worker_detail_fails_without_waiting_for_timeout(
+        self, monkeypatch, tmp_path
+    ):
+        """The Python media server's /health is a FastAPI HTTPException: {"detail": ...}."""
+        import io
+        import urllib.error
+        import urllib.request
+        import workflow_module.commands as commands
+
+        monkeypatch.setenv("TT_SERVER_BOOT_ATTEMPTS", "2")
+        log_path = tmp_path / "server.log"
+        log_path.write_text("starting server\n")
+
+        def running_docker(*args, **kwargs):
+            return {
+                "process": SimpleNamespace(poll=lambda: None),
+                "service_port": "8000",
+                "docker_log_file_path": str(log_path),
+            }
+
+        def dead_worker_503(*args, **kwargs):
+            body = io.BytesIO(b'{"detail":"no workers are alive"}')
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1:8000/health", 503, "Service Unavailable", {}, body
+            )
+
+        _install_fake_launchers(monkeypatch, docker=running_docker)
+        monkeypatch.setattr(urllib.request, "urlopen", dead_worker_503)
+        monkeypatch.setattr(commands, "_teardown_server", lambda *args: None)
+        monkeypatch.setattr(
+            "time.sleep",
+            lambda seconds: pytest.fail(
+                "dead worker health response must not sleep until timeout"
+            ),
+        )
+        spec = ServerLaunchSpec(
+            mode=ServerMode.DOCKER,
+            model_spec="ms",
+            runtime_config="rc",
+            setup_config="sc",
+            json_fpath="/j.json",
+        )
+
+        result = ServerCommand(spec).execute()
+
+        assert result.return_code == 1
+        assert "server reported fatal health error (no workers are alive)" in (
+            result.error
+        )
+
 
 def _llm_spec(*, version="0.16.0", tensor_cache_timeout=5400.0, engine="vLLM"):
     return SimpleNamespace(

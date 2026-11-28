@@ -139,6 +139,16 @@ class Scheduler:
 
     def check_is_model_ready(self) -> bool:
         if self.is_ready is not True:
+            # A worker that dies in warmup (e.g. a device OOM) never signals ready, so without this /health
+            # would answer "not ready" for good and a readiness wait would run to its deadline.
+            if (
+                self.worker_info
+                and not self.workers_to_open
+                and not any(
+                    info["process"].is_alive() for info in self.worker_info.values()
+                )
+            ):
+                raise HTTPException(503, "no workers are alive")
             raise HTTPException(405, "Model is not ready")
 
         # Check if at least one worker is ready
