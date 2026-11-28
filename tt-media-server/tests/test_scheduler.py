@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from fastapi import HTTPException
 
 # Mock external dependencies
 sys.modules["ttnn"] = Mock()
@@ -175,6 +176,29 @@ class TestScheduler:
         assert "405" in str(exc_info.value) or "Model is not ready" in str(
             exc_info.value
         )
+
+    def test_check_is_model_ready_while_warming_up(self, scheduler):
+        """A started worker that is still alive and not ready: 405, still warming up"""
+        scheduler.is_ready = False
+        scheduler.workers_to_open = []
+        scheduler.worker_info = {"0": {"process": Mock(is_alive=lambda: True)}}
+
+        with pytest.raises(HTTPException) as exc_info:
+            scheduler.check_is_model_ready()
+
+        assert exc_info.value.status_code == 405
+
+    def test_check_is_model_ready_when_every_worker_died_in_warmup(self, scheduler):
+        """Every worker exited before reporting ready: 503, so a readiness wait stops"""
+        scheduler.is_ready = False
+        scheduler.workers_to_open = []
+        scheduler.worker_info = {"0": {"process": Mock(is_alive=lambda: False)}}
+
+        with pytest.raises(HTTPException) as exc_info:
+            scheduler.check_is_model_ready()
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.detail == "no workers are alive"
 
     def test_process_request_queue_full(self, scheduler):
         """Test process_request when queue is full"""

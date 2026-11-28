@@ -266,7 +266,8 @@ def _fatal_health_error(exc: Any) -> Optional[str]:
         return None
     if not isinstance(data, Mapping):
         return None
-    error = str(data.get("error") or "")
+    # The C++ server answers {"error": ...}, the Python media server {"detail": ...}.
+    error = str(data.get("error") or data.get("detail") or "")
     if "is dead" in error or error == "no workers are alive":
         return error
     return None
