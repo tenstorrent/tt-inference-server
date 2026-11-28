@@ -31,6 +31,7 @@ from config.constants import (
     LTX_WIDTH,
     MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS,
     MINIMAX_H3_NUM_INFERENCE_STEPS,
+    OPENVDN_NUM_INFERENCE_STEPS,
     WAN22_I2V_A14B_NUM_STEPS,
     WAN22_NUM_FRAMES,
     Resolution,
@@ -47,6 +48,7 @@ from domain.generation_request import GenerationRequest
 from domain.ideogram4_request import IDEOGRAM_PRESETS, Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.minimax_h3_request import _MiniMaxH3Request
+from domain.openvdn_request import OPENVDN_DURATIONS_S, OPENVDN_RATIOS, OpenVDNRequest
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import Wan22i2vA14bRequest
 from models.common.utility_functions import is_blackhole
@@ -923,6 +925,49 @@ class TTMiniMaxH3TurboRef2VARunner(_MiniMaxH3TurboMixin, TTMiniMaxH3Ref2VARunner
 
     video_shift = 12.0
     audio_shift = 3.0
+
+
+class TTOpenVDNRunner(_MiniMaxH3Runner):
+    """OpenVDN (`OpenVDN/vdn-minimax-h3`), text to a video with its soundtrack:
+    the H3 text-to-video runner on tt-metal's OpenVDN pipeline, which swaps in
+    the hybrid-attention transformer and runs the DMD checkpoint's 8 forwards.
+
+    The checkpoint folder (e.g. ``stage-dmd-step-250``) is
+    ``OPENVDN_CHECKPOINT_DIR``. The weights path, or else
+    ``OPENVDN_WEIGHTS_DIR``, is an H3 diffusers snapshot: the VDN repo's
+    ``h3-base/`` plus MiniMax-H3's text encoder, tokenizer and processor, which
+    the VDN repo does not ship. The pipeline warms up the shapes
+    domain/openvdn_request.py serves when it is created.
+    """
+
+    num_inference_steps = OPENVDN_NUM_INFERENCE_STEPS
+    # The released 8-step checkpoint, under the weights unless
+    # OPENVDN_CHECKPOINT_DIR says otherwise.
+    checkpoint = "stage-dmd-step-250"
+
+    def _pipeline_factory(self):
+        from models.tt_dit.pipelines.openvdn.pipeline_openvdn import OpenVDNPipeline
+
+        return OpenVDNPipeline
+
+    def _create_pipeline_kwargs(self) -> dict:
+        checkpoint_dir = os.environ.get("OPENVDN_CHECKPOINT_DIR")
+        weights_dir = self._weights_dir()
+        if not checkpoint_dir and weights_dir:
+            checkpoint_dir = os.path.join(weights_dir, self.checkpoint)
+        # None: tt-metal reads OPENVDN_CHECKPOINT_DIR itself, or refuses.
+        return {"warmup": True, "checkpoint_dir": checkpoint_dir}
+
+    def _build_warmup_video_request(self) -> GenerationRequest:
+        """A multi-host deep canary's request: the one shape served."""
+        request = OpenVDNRequest.model_construct(
+            prompt=_WARMUP_PROMPT,
+            aspect_ratio=OPENVDN_RATIOS[0],
+            duration=OPENVDN_DURATIONS_S[0],
+        )
+        request._task_id = CANARY_DEEP_TASK_ID
+        request._prompt = _WARMUP_PROMPT
+        return request
 
 
 class TTIdeogram4Runner(_GenerationRunner):

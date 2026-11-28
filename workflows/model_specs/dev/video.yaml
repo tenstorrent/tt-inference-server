@@ -363,3 +363,45 @@ templates:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
   status: EXPERIMENTAL
+
+# OpenVDN (a MiniMax-H3 fine-tune with hybrid windowed-softmax and linear attention, 8-step DMD
+# checkpoint): text to video and audio on one Blackhole Galaxy (4x8 mesh, one worker, requests
+# serialise), 16:9 at 768p, 5 s. The VDN repo ships the H3 base under h3-base/ and no text encoder,
+# so the weights are an assembled H3 snapshot, passed with --host-weights-dir: h3-base/'s
+# transformer, vae, audio_vae, schedulers and model_index.json, MiniMax-H3's text_encoder,
+# tokenizer and processor, and the checkpoint folder stage-dmd-step-250/ (the runner's default
+# OPENVDN_CHECKPOINT_DIR is that folder under the weights). Ring CCLs, as the model was measured.
+- weights:
+    - OpenVDN/vdn-minimax-h3
+  impl: tt_transformers
+  # ~130 GB of weights plus the ttnn cache built on first start.
+  min_disk_gb: 300
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: OpenVDN/vdn-minimax-h3
+  env_vars:
+    MODEL_RUNNER: tt-openvdn
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+  metadata:
+    OpenVDN/vdn-minimax-h3:
+      hf_required_globs:
+        - "model_index.json"
+        - "transformer/config.json"
+        - "transformer/*.safetensors"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+        - "stage-dmd-step-250/*"
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
+  status: EXPERIMENTAL

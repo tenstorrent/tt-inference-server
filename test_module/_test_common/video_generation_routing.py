@@ -31,6 +31,7 @@ GENERATIONS_API_SUBMIT_ENDPOINTS = {
     "MiniMax-H3-Ref2VA": "v1/generations/minimaxai/minimax-h3-ref2va",
     "MiniMax-H3-FL2VA-LightX2V": "v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
     "MiniMax-H3-Ref2VA-LightX2V": "v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v",
+    "vdn-minimax-h3": "v1/generations/openvdn/vdn-minimax-h3",
 }
 FIXTURE_IMAGE_PATH = (
     Path("test_fixtures") / "datasets" / "imagenet_subset" / "imagenet_002_volcano.jpg"
@@ -50,6 +51,11 @@ def is_i2v_video_model(model_name: str) -> bool:
 
 def is_minimax_h3_model(model_name: str) -> bool:
     return model_name.split("/")[-1].startswith("MiniMax-H3")
+
+
+def is_openvdn_model(model_name: str) -> bool:
+    """OpenVDN: MiniMax-H3's text-to-video request, 16:9 for 5 s only."""
+    return model_name.split("/")[-1] == "vdn-minimax-h3"
 
 
 def uses_generations_api(model_name: str) -> bool:
@@ -80,6 +86,13 @@ def build_video_generation_payload(
 ) -> dict:
     """Build a T2V or I2V submit payload for ``model_name``. The generations
     API takes no step count: it runs the model's reference default."""
+    if is_openvdn_model(model_name):
+        return {
+            "prompt": prompt,
+            "duration": MINIMAX_H3_DURATION_SECONDS,
+            "aspect_ratio": "16:9",
+            "seed": 0,
+        }
     if is_minimax_h3_model(model_name):
         payload = {
             "prompt": prompt,

@@ -33,6 +33,7 @@ from .._test_common import (
     get_video_job_endpoint,
     is_i2v_video_model,
     is_minimax_h3_model,
+    is_openvdn_model,
     run_tiered_check,
 )
 from ..context import MediaContext, require_health
@@ -51,6 +52,7 @@ VIDEO_INFERENCE_STEPS = {
     # Fixed by the runner; labels the rows only.
     "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": 4,
     "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V": 4,
+    "OpenVDN/vdn-minimax-h3": 8,
 }
 # A shape the boot warmup did not cover compiles inside its first request.
 MINIMAX_H3_VIDEO_TIMEOUT_SECONDS = 1800
@@ -146,7 +148,8 @@ def _generate_video(
 ) -> tuple[bool, float, str, str]:
     logger.info(f"🎬 Generating video with prompt: {prompt}")
     model_name = ctx.model_spec.model_name
-    h3 = is_minimax_h3_model(model_name)
+    # OpenVDN is H3's pipeline: a prompt length warmup did not cover compiles too.
+    h3 = is_minimax_h3_model(model_name) or is_openvdn_model(model_name)
     submit_endpoint = get_video_generation_submit_endpoint(model_name)
     headers = {
         "accept": "application/json",

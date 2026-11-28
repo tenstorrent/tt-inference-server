@@ -38,6 +38,7 @@ class SupportedModels(Enum):
     MINIMAX_H3_REF2VA = "MiniMaxAI/MiniMax-H3"
     MINIMAX_H3_FL2VA_LIGHTX2V = "MiniMaxAI/MiniMax-H3"
     MINIMAX_H3_REF2VA_LIGHTX2V = "MiniMaxAI/MiniMax-H3"
+    OPENVDN = "OpenVDN/vdn-minimax-h3"
     DISTIL_WHISPER_LARGE_V3 = "distil-whisper/distil-large-v3"
     OPENAI_WHISPER_LARGE_V3 = "openai/whisper-large-v3"
     PYANNOTE_SPEAKER_DIARIZATION = "pyannote/speaker-diarization-3.0"
@@ -97,6 +98,7 @@ class ModelNames(Enum):
     MINIMAX_H3_REF2VA = "MiniMax-H3-Ref2VA"
     MINIMAX_H3_FL2VA_LIGHTX2V = "MiniMax-H3-FL2VA-LightX2V"
     MINIMAX_H3_REF2VA_LIGHTX2V = "MiniMax-H3-Ref2VA-LightX2V"
+    OPENVDN = "vdn-minimax-h3"
     DISTIL_WHISPER_LARGE_V3 = "distil-large-v3"
     OPENAI_WHISPER_LARGE_V3 = "whisper-large-v3"
     MICROSOFT_RESNET_50 = "resnet-50"
@@ -158,6 +160,7 @@ class ModelRunners(Enum):
     TT_MINIMAX_H3_REF2VA = "tt-minimax-h3-ref2va"
     TT_MINIMAX_H3_FL2VA_LIGHTX2V = "tt-minimax-h3-fl2va-lightx2v"
     TT_MINIMAX_H3_REF2VA_LIGHTX2V = "tt-minimax-h3-ref2va-lightx2v"
+    TT_OPENVDN = "tt-openvdn"
     TT_WHISPER = "tt-whisper"
     VLLMForge = "vllm_forge"
     TT_YOLOV4 = "tt-yolov4"
@@ -214,6 +217,7 @@ MODEL_SERVICE_RUNNER_MAP = {
         ModelRunners.TT_FLUX_2_KLEIN_4B,
         ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V,
         ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V,
+        ModelRunners.TT_OPENVDN,
         ModelRunners.TT_IDEOGRAM_4,
     },
     ModelServices.IMAGE: {
@@ -312,6 +316,9 @@ MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS = 5
 # defaults.
 WAN22_I2V_A14B_NUM_STEPS = 40
 MINIMAX_H3_NUM_INFERENCE_STEPS = 50
+# OpenVDN's DMD checkpoint is distilled for 8 forwards; like H3's, its step
+# count is grid points.
+OPENVDN_NUM_INFERENCE_STEPS = 9
 # LTX-2.3 distilled fixes its own schedules: 8 forwards at half resolution,
 # then 3 at full (tt_dit's DISTILLED_SIGMA_VALUES, STAGE_2_DISTILLED_SIGMA_VALUES).
 LTX23_DISTILLED_NUM_FORWARDS = 8 + 3
@@ -329,6 +336,7 @@ VIDEO_FORCED_INFERENCE_STEPS_BY_RUNNER = {
     ModelRunners.TT_MINIMAX_H3_REF2VA: _MINIMAX_H3_FORWARDS,
     ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V: _MINIMAX_H3_LIGHTX2V_FORWARDS,
     ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V: _MINIMAX_H3_LIGHTX2V_FORWARDS,
+    ModelRunners.TT_OPENVDN: OPENVDN_NUM_INFERENCE_STEPS - 1,
 }
 
 
@@ -381,6 +389,7 @@ INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP = {
     ModelRunners.TT_MINIMAX_H3_REF2VA: {ModelNames.MINIMAX_H3_REF2VA},
     ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V: {ModelNames.MINIMAX_H3_FL2VA_LIGHTX2V},
     ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V: {ModelNames.MINIMAX_H3_REF2VA_LIGHTX2V},
+    ModelRunners.TT_OPENVDN: {ModelNames.OPENVDN},
     ModelRunners.TT_WHISPER: {
         ModelNames.OPENAI_WHISPER_LARGE_V3,
         ModelNames.DISTIL_WHISPER_LARGE_V3,
@@ -1175,6 +1184,15 @@ ModelConfigs = {
         "request_processing_timeout_seconds": 5000,
     },
     (ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    # OpenVDN has run on the Blackhole Galaxy 4x8 only.
+    (ModelRunners.TT_OPENVDN, DeviceTypes.BLACKHOLE_GALAXY): {
         "device_mesh_shape": (4, 8),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,

@@ -33,6 +33,7 @@ from domain.ideogram4_request import Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.generation_models import GENERATION_MODELS
 from domain.minimax_h3_request import MiniMaxH3FL2VARequest, MiniMaxH3Ref2VARequest
+from domain.openvdn_request import OpenVDNRequest
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import WAN_NEGATIVE_PROMPT, Wan22i2vA14bRequest
 from fastapi import FastAPI
@@ -1137,6 +1138,7 @@ async def test_cancelled_jobs_report_their_status(
         ("tt-minimax-h3-ref2va", 49),
         ("tt-minimax-h3-fl2va-lightx2v", 4),
         ("tt-minimax-h3-ref2va-lightx2v", 4),
+        ("tt-openvdn", 8),
     ],
 )
 def test_video_metrics_count_the_forwards_each_runner_runs(runner, forwards):
@@ -1758,6 +1760,46 @@ async def test_h3_sees_a_keyframes_upright_size(generations_app):
     (request,) = device.requests
     assert request._image_sizes == {"first_frame": [(600, 800)]}
     assert (request._width, request._height) == (768, 1024)
+
+
+@requires_tt_metal_policy
+def test_openvdn_serves_16_9_for_5_s():
+    request = OpenVDNRequest(prompt="x")
+    assert (request.aspect_ratio, request.duration, request.frames) == ("16:9", 5, 124)
+    assert request.output_size() == (1344, 768)
+    assert OpenVDNRequest(prompt="x", aspect_ratio="16x9").aspect_ratio == "16:9"
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"aspect_ratio": "9:16"}, "16:9"),
+        ({"duration": 10}, "less than or equal to 5"),
+        ({"duration": 4}, "greater than or equal to 5"),
+        ({"first_frame": "https://x/a.png"}, "extra"),
+        ({"negative_prompt": "blur"}, "extra"),
+    ],
+)
+@requires_tt_metal_policy
+def test_openvdn_rejects(fields, message):
+    with pytest.raises(ValidationError, match=message):
+        OpenVDNRequest(prompt="x", **fields)
+
+
+@requires_tt_metal_policy
+async def test_openvdn_job(generations_app):
+    client, device = generations_app("tt-openvdn")
+    device.video = lambda request: _sound_video(request.frames, 48000, 24)
+    response = await client.post(
+        "/v1/generations/openvdn/vdn-minimax-h3", json={"prompt": "a fox in the snow"}
+    )
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (request,) = device.requests
+    assert (request._width, request._height) == (1344, 768)
+    (output,) = job["outputs"]
+    assert output["fps"] == 24 and output["num_frames"] == 124
 
 
 @requires_tt_metal_policy

@@ -24,6 +24,7 @@ from domain.minimax_h3_request import (
     MiniMaxH3FL2VARequest,
     MiniMaxH3Ref2VARequest,
 )
+from domain.openvdn_request import OpenVDNRequest
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import (
     WAN_NEGATIVE_PROMPT,
@@ -995,6 +996,73 @@ def test_h3_ref2va_keeps_its_l1_pool(class_name, l1_small_size, monkeypatch):
     monkeypatch.setattr(runners, "_minimax_h3_device_params", fake_params)
     _h3_runner(class_name).get_pipeline_device_params()
     assert captured["l1_small_size"] == l1_small_size
+
+
+def test_openvdn_is_the_h3_text_to_video_runner_at_nine_grid_points():
+    cls = runners.TTOpenVDNRunner
+    assert issubclass(cls, runners._MiniMaxH3Runner)
+    assert not issubclass(cls, runners._MiniMaxH3TurboMixin)
+    assert cls.pipeline_task == "t2va"
+    # The DMD checkpoint's 8 forwards, as sigma grid points.
+    assert cls.num_inference_steps == 9
+
+
+def test_openvdn_pipeline_warms_up_and_leaves_the_rest_to_its_preset(monkeypatch):
+    openvdn = Mock()
+    monkeypatch.setattr(runners.TTOpenVDNRunner, "_pipeline_factory", lambda self: openvdn)
+    monkeypatch.delenv("MINIMAX_H3_TRACE_DENOISE", raising=False)
+    monkeypatch.delenv("MINIMAX_H3_BUCKET_DENOISE", raising=False)
+    _h3_runner("TTOpenVDNRunner").create_pipeline()
+    kwargs = openvdn.create_pipeline.call_args.kwargs
+    assert kwargs["task"] == "t2va"
+    assert kwargs["warmup"] is True
+    # None: tt-metal's OpenVDN preset decides.
+    assert kwargs["trace_denoise"] is None and kwargs["bucket_denoise"] is None
+    assert "lora_path" not in kwargs
+
+
+def test_openvdn_checkpoint_is_under_the_weights_unless_the_env_says(
+    monkeypatch, tmp_path
+):
+    runner = _h3_runner("TTOpenVDNRunner")
+    runner.settings.model_weights_path = str(tmp_path)
+    monkeypatch.delenv("OPENVDN_CHECKPOINT_DIR", raising=False)
+    assert runner._create_pipeline_kwargs()["checkpoint_dir"] == str(
+        tmp_path / "stage-dmd-step-250"
+    )
+    monkeypatch.setenv("OPENVDN_CHECKPOINT_DIR", "/ckpt/other")
+    assert runner._create_pipeline_kwargs()["checkpoint_dir"] == "/ckpt/other"
+    # Neither: tt-metal reads its own env var, or refuses.
+    monkeypatch.delenv("OPENVDN_CHECKPOINT_DIR")
+    runner.settings.model_weights_path = None
+    assert runner._create_pipeline_kwargs()["checkpoint_dir"] is None
+
+
+@pytest.mark.requires_tt_metal_policy
+def test_openvdn_passes_the_shape_and_its_steps(h3_exports, tmp_path):
+    runner = _h3_runner("TTOpenVDNRunner")
+    request = _resolved(OpenVDNRequest(prompt="a fox in the snow"), 1344, 768)
+    (tmp_path / "generations" / request._task_id).mkdir(parents=True)
+    (path,) = runner.run([request])
+    (call,) = runner.pipeline.calls
+    assert call == {
+        "prompt": "a fox in the snow",
+        "num_frames": 124,
+        "aspect_ratio": (16, 9),
+        "num_inference_steps": 9,
+        "seed": 5,
+    }
+    assert path == str(tmp_path / "generations" / request._task_id / "h3.mp4")
+
+
+@pytest.mark.requires_tt_metal_policy
+def test_openvdn_deep_canary_is_the_served_shape(h3_exports):
+    runner = _h3_runner("TTOpenVDNRunner")
+    request = runner._build_warmup_video_request()
+    assert isinstance(request, OpenVDNRequest)
+    assert (request.frames, request.aspect_ratio) == (124, "16:9")
+    assert runner.run([request]) == [None]
+    assert h3_exports == []
 
 
 def test_ideogram_gets_the_caption_and_preset():
