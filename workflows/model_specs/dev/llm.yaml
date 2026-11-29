@@ -835,7 +835,7 @@ templates:
       default_impl: false  # selectable with --impl gemma4-12b-qb2
       env_vars:
         MESH_DEVICE: P300x2
-        EXTRA_MODELS_DIR: ../../tt-metal/agentic_models/models/gemma_4_12b_it
+        EXTRA_MODELS_DIR: /home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it
         VLLM_RPC_TIMEOUT: "300000"
       override_tt_config:
         sample_on_device_mode: all
@@ -2097,7 +2097,7 @@ templates:
       default_impl: true
       env_vars:
         MESH_DEVICE: P300x2
-        EXTRA_MODELS_DIR: ../../tt-metal/agentic_models/models/k2_horizon_mova_36b_a4b
+        EXTRA_MODELS_DIR: /home/container_app_user/agentic-models/src/agentic_models/models/k2_horizon_mova_36b_a4b
         K2_VLLM_HOST_COMPAT: "1"
         VLLM_RPC_TIMEOUT: "300000"
       override_tt_config:
