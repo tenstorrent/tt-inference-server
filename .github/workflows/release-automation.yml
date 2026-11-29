@@ -82,9 +82,8 @@ jobs:
     environment: release-automation
     permissions:
       contents: write       # generated files, tag, branches, draft Release
-      pull-requests: write  # draft post-release PR
       packages: write       # crane copy / append to the release images
-      id-token: write       # Vault login
+      id-token: write       # Vault login (tt-shield token, post-release PR token)
     env:
       PYTHONPATH: ${{ github.workspace }}
       DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
@@ -775,13 +774,29 @@ jobs:
           git push -f origin "${POST_RELEASE_BRANCH}"
           echo "Pushed '${POST_RELEASE_BRANCH}'."
 
+      # GitHub Actions may not open pull requests in this repository, so
+      # github.token cannot open the post-release PR. A short-lived token from
+      # the OSPO Vault (ITSEC-562) does it: pull requests write on this
+      # repository, no contents write, so it cannot merge or push. Only the
+      # next step uses it, only for `gh pr create`. A dry run opens no PR and
+      # gets no token. Revoked in the last step of the job.
+      - name: Get a token to open the post-release PR
+        id: pr_token
+        if: env.DRY_RUN != 'true'
+        timeout-minutes: 10
+        uses: tenstorrent/.github/actions/vault-secrets@8909e7247ace56b203bb0db68cc9dc8fd095c6bc # vault-secrets-v1.1.0
+        with:
+          role: release-automation
+          github-token: post-release-pr
+
       # ----- FINAL step: open the draft "Post release v<version>" PR
       #       (post-release branch -> main) in the PR #4398 format.
       - name: "Post-release: open draft PR -> main"
         env:
-          # github.token opens the PR in this repository; the Vault token
-          # reads the tt-shield jobs and job logs (CI job links, SW versions).
-          GH_TOKEN: ${{ github.token }}
+          # The Vault PR token opens the PR (empty on a dry run, which opens
+          # no PR); the tt-shield token reads the tt-shield jobs and job logs
+          # (CI job links, SW versions).
+          GH_TOKEN: ${{ steps.pr_token.outputs.token }}
           TT_SHIELD_TOKEN: ${{ steps.shield_token.outputs.token }}
           # Release-scoped publish list from the crane-plan step; rendered under
           # 'Images Promoted from Models CI' in the PR body.
@@ -881,12 +896,23 @@ jobs:
           gh release upload "${TAG}" "${ASSET}" --repo "${{ github.repository }}" --clobber
           echo "Uploaded v${RELEASE_VERSION}-release-manifest.json as an asset on Release '${TAG}'."
 
-      # The action does not revoke the token. Revoke it here so that it does
-      # not outlive the job. Keep this step last.
+      # The action does not revoke the tokens. Revoke them here so that they
+      # do not outlive the job. Keep these steps last.
       - name: Revoke the token
         if: always() && steps.shield_token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.shield_token.outputs.token }}
+        run: |
+          curl -fsS --max-time 30 -X DELETE \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/installation/token \
+            || echo "::warning::Token revoke failed; the token ends within 1 hour."
+
+      - name: Revoke the post-release PR token
+        if: always() && steps.pr_token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.pr_token.outputs.token }}
         run: |
           curl -fsS --max-time 30 -X DELETE \
             -H "Authorization: Bearer ${GH_TOKEN}" \
