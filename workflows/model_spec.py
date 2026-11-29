@@ -553,6 +553,19 @@ nemotron35_lightning_qb2_impl = ImplSpec(
     code_path="src/agentic_models/models/nemotron_3_5_lightning_30b_a3b/vllm",
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
+# thinkingmachines/Inkling-2-Mini TP4/EP4 on QB2 from the tenstorrent/agentic-models package
+# inkling_2_mini (vllm phase; architecture TTLlamaForCausalLM on the package's llama-typed config
+# shim, selected with TT_MODEL_CLASS_OVERRIDES). Its own revision: the package is not in
+# AGENTIC_MODELS_QB2_REVISION. Local branch agm/inkling-2-mini-qb2 head; replace with the
+# agentic-models merge commit before this leaves draft.
+AGENTIC_MODELS_INKLING_REVISION = "648f4b7e"
+inkling2_mini_qb2_impl = ImplSpec(
+    impl_id="inkling2_mini_qb2",
+    impl_name="inkling2-mini-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/inkling_2_mini/vllm",
+    code_revision=AGENTIC_MODELS_INKLING_REVISION,
+)
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
@@ -640,6 +653,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen36_27b_qb2": qwen36_27b_qb2_impl,
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
+    "inkling2_mini_qb2": inkling2_mini_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,

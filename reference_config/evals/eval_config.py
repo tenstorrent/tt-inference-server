@@ -12953,6 +12953,66 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(sampling=_ORNITH_CODING_SAMPLING),
         ],
     ),
+    # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2): GPQA Diamond only for now; the
+    # bring-up's SWE-bench Verified and Terminal-Bench runs were still going when this was
+    # written, so no agentic subsets or gates yet.
+    EvalConfig(
+        hf_model_repo="thinkingmachines/Inkling-2-Mini",
+        tasks=[
+            # The bring-up's GPQA Diamond setting: one run of all 198 at 16 concurrent requests,
+            # 85.86% (170/198), card sampling (temperature 1.0, no top_k/top_p), output budget
+            # context minus prompt, 0 truncated / blank / looping answers, median answer 8.1K
+            # tokens, longest 103K. max_gen_toks is the 131072 context minus ~2K for the prompt
+            # and chat template (the server 400s when prompt + output exceed max_model_len).
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # No published GPQA Diamond score for Inkling-2-Mini (model card
+                    # c9d02830 lists none; the larger Inkling models' scores do not apply).
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions (one run);
+                    # tolerance 0.10 needs 30/40, P(fail) 3% for a binomial at 34/40.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=85.0,
+                            ref="local QB2 GPQA (bring-up, one run of 198 = 85.86%) on the first 40 questions in dataset order: 34/40; needs 30/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                max_concurrent=16,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 28800,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 126 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
     # IFM/K2-Horizon-MoVA-36B-A4B (TP4/EP4, P300X2): GPQA Diamond (evals workflow) and a
     # 5-task Terminal-Bench 2.1 subset (agentic workflow, --ci-mode). Model-card settings:
     # reasoning_effort=high (the chat template default), temperature 1.0, top_p 0.95; 32768

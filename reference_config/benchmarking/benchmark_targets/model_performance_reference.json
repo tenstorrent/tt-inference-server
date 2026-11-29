@@ -7738,6 +7738,41 @@
             }
         ]
     },
+    "thinkingmachines/Inkling-2-Mini": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the other QB2 agentic-models entries; the release sweep is reported ungated.",
+                    "Theoretical: the bring-up's own decode roofline (state/PLAN.md, tests/probe_ops.py), NOT the 560 GB/s bf16 P300X2 convention: per-chip weight stream measured at 355 GB/s with the shipped dtypes (attention bf16, experts BFP8, top-8 of 128, looped core L6-17 read on each of its 3 passes) gives 5.1 ms per decode step = 196 t/s/u.",
+                    "TTFT: about 30 ms, every per-chip weight (~7.8 GB, experts all hit by a 128-token prompt) streamed once at 355 GB/s plus the two extra loop passes; approximate, to be redone with the P300X2 convention before this leaves EXPERIMENTAL.",
+                    "Measured: bring-up C1 sweep 2026-11-29 (tt-metal c48eecea, plugin daed924, vLLM 0.33.0, m8) at 128/128 c1 n=4: TTFT 573 ms, TPOT 36.79 ms (27.2 t/s/u), 24.4 tok/s. Not yet measured at the agentic-models pins.",
+                    "Tier: decode 27.2 t/s/u >= 19.6 functional; TTFT 573 ms > 300 ms functional (10x), so below FUNCTIONAL: status EXPERIMENTAL."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "inkling2_mini_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 30,
+                        "tput_user": 196,
+                        "tput": 196
+                    },
+                    "measured": {
+                        "ttft_ms": 573,
+                        "tput_user": 27.2,
+                        "tput": 24.4,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
     "google/gemma-4-26B-A4B-it": {
         "p300x2": [
             {

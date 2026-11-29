@@ -2055,6 +2055,66 @@ templates:
       reasoning_parser_name: nemotron_v3
       tool_call_parser_name: qwen3_coder
 
+# thinkingmachines/Inkling-2-Mini TP4/EP4 (agentic-models inkling_2_mini, vllm phase; bring-up
+# tt-metal c48eecea on v0.83.0-dev20261123, vllm-tt-plugin daed924, vLLM 0.33.0). Text path only.
+# 16 slots at the full 131072 context: KV pool 2,000,512 tokens (bf16), so no preemption by
+# construction. Card sampling (temperature 1.0, no top_k/top_p) runs on device inside the decode
+# trace (plugin capability device_sampler_full_vocab); bounding top_k/top_p sample on the host.
+# One request per prefill step (prefill_rows_per_step 1) and a decode step after every prefill
+# step (decode_interleave_prefill_steps 1), as on the bring-up's production server.
+# NOT YET RUNNABLE FROM THIS SPEC (open items, see the agentic-models package README):
+#  - the server needs the package's llama-typed served directory (serve/make_served_dir.py:
+#    architectures LlamaForCausalLM, num_hidden_layers 48) as --model, not the HF snapshot;
+#    vLLM 0.32's transformers (< 5.20) has no inkling2_loop config.
+#  - the adapter reads a one-time weight export (INKLING_EXPORT, ~88 GB, written with
+#    transformers >= 5.24) and its converted cache (INKLING_TT_CACHE, ~80 GB), not the
+#    checkpoint's safetensors.
+- weights:
+    - thinkingmachines/Inkling-2-Mini
+  impl: inkling2_mini_qb2
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 131072
+      max_tokens_all_users_override: 2000512
+      default_impl: true
+      env_vars:
+        MESH_DEVICE: P300x2
+        TT_MODEL_CLASS_OVERRIDES: "TTLlamaForCausalLM=agentic_models.models.inkling_2_mini.vllm.tt.generator_vllm:Inkling2LoopForConditionalGeneration"
+        VLLM_RPC_TIMEOUT: "900000"
+        QB2_KV_POOL_TOKENS: "2000000"
+      override_tt_config:
+        sample_on_device_mode: decode_only
+        trace_region_size: 268435456
+        l1_small_size: 32768
+        prefill_rows_per_step: 1
+        decode_interleave_prefill_steps: 1
+      vllm_args:
+        revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+        tokenizer_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "131072"
+        max_num_batched_tokens: "4096"
+        async_scheduling: true
+        enable-prefix-caching: true
+        chat-template-content-format: string
+        reasoning_parser: inkling
+        enable_auto_tool_choice: true
+        tool_call_parser: inkling
+  # EXPERIMENTAL: not yet run at the agentic-models pins (tt-metal 37178622 + patches,
+  # vllm-tt-plugin f6fe76b, vLLM 0.32.0); see the open items above.
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  metadata:
+    thinkingmachines/Inkling-2-Mini:
+      reasoning_parser_name: inkling
+      tool_call_parser_name: inkling
+
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
 # 4x p300c QB2). EXTRA_MODELS_DIR assumes the same image layout as gemma-4-12B-it above. The TT plugin registers

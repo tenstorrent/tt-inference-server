@@ -6,6 +6,7 @@ import pytest
 
 from workflows.model_spec import (
     _IMPL_REGISTRY,
+    AGENTIC_MODELS_INKLING_REVISION,
     AGENTIC_MODELS_QB2_REVISION,
     DeviceModelSpec,
     ImplSpec,
@@ -39,7 +40,10 @@ QB2_IMPLS = {
         True,
     ),
     "k2_horizon_mova_qb2": ("IFM/K2-Horizon-MoVA-36B-A4B", True),
+    "inkling2_mini_qb2": ("thinkingmachines/Inkling-2-Mini", True),
 }
+# Packages merged after AGENTIC_MODELS_QB2_REVISION link at their own revision.
+OWN_REVISION = {"inkling2_mini_qb2": AGENTIC_MODELS_INKLING_REVISION}
 
 
 def _p300x2_specs():
@@ -89,9 +93,10 @@ def test_agentic_models_impls_link_at_their_own_revision():
         if impl.repo_url == AGENTIC_MODELS_URL
     }
     assert set(agentic) == set(QB2_IMPLS)
-    assert {impl.code_revision for impl in agentic.values()} == {
-        AGENTIC_MODELS_QB2_REVISION
-    }
+    for impl_id, impl in agentic.items():
+        assert impl.code_revision == OWN_REVISION.get(
+            impl_id, AGENTIC_MODELS_QB2_REVISION
+        )
     tt_metal = [
         impl
         for impl in _IMPL_REGISTRY.values()
