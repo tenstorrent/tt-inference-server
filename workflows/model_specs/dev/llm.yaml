@@ -318,7 +318,12 @@ templates:
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
         # The trace region the model expects; it must equal trace_region_size
         # below, or the model refuses to start (check_trace_region).
-        QWEN38_TRACE_REGION_SIZE: 943718400
+        QWEN38_TRACE_REGION_SIZE: 4294967296
+        # Row-split prefill step traces captured at start-up, shortest prompt
+        # first, until the trace region (less the room kept for the decode
+        # traces) is full; the keys left out run eagerly. 64 lifts the model's
+        # default cap of 8: the 1M context has 59 keys, so the region is the bound.
+        QWEN38_MAX_SPLIT_TRACES: 64
         # tt-metal's shared-memory tracking for tt-smi: with it on, every new
         # program recounts the circular buffers of all programs on the device
         # (Device::get_total_cb_allocated), so the start-up warm-up takes ~1.5 h
@@ -333,14 +338,16 @@ templates:
         # The L1_SMALL region the GDN conv1d needs (GDN_CONV1D_L1_SMALL_SIZE in
         # tt-metal's qwen36 model_config).
         l1_small_size: 24576
-        # The traced decode (vllm-tt-plugin's default trace_mode "all"): one
-        # trace per QSA width, all captured at startup, sized as TRACE_REGION_SIZE
-        # in tt-metal qwen38_flash_next/tt/slot_trace.py: 75-83 MiB each for the 48-layer
-        # step (growing with the width): the served 200K (max_model_len below)
-        # has 8 widths, 655 MiB measured on 2026-11-09.
-        # 1M (max_model_len below): 10 widths, 606 MiB; 900 MiB leaves room
-        # for the prefill traces.
-        trace_region_size: 943718400  # 900 MB
+        # The traced decode (vllm-tt-plugin's default trace_mode "all") and the
+        # row-split prefill steps, all captured at start-up. The decode takes
+        # one trace per QSA width: 1M (max_model_len below) has 10 widths,
+        # 451-606 MiB. Each row-split step trace takes 93-152 MiB, and the
+        # cumulative total by prompt length is 1.9 GiB up to 32K, 2.8 GiB up to
+        # 64K and 3.8 GiB up to 128K. 4 GiB traces every step of prompts up to
+        # ~68K. At 1M about 3 GiB of DRAM per chip stays free. Longer prompts
+        # run the steps that do not fit eagerly; no trace is captured while
+        # serving.
+        trace_region_size: 4294967296  # 4 GiB
         # Decode tokens picked on the device from the model's top candidates
         # (greedy and top_k <= 32; the checkpoint's generation_config asks for
         # top_k 20) instead of reading every step's full logits to the host.
