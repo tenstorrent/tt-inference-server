@@ -220,18 +220,13 @@ def _resolve_server_url(
 
 
 def _resolve_eval_config(model_spec):
-    from .target_pack import get_target_pack
+    from .target_pack import eval_config_for_spec
 
-    hf_model_repo = model_spec.hf_model_repo
-    pack = get_target_pack()
-    # A pack may resolve per profile (catalog ``eval_config_variant``); packs
-    # without that hook resolve by HF repo as before.
-    for_spec = getattr(pack, "eval_config_for_spec", None)
-    cfg = for_spec(model_spec) if for_spec else pack.eval_config(hf_model_repo)
+    cfg = eval_config_for_spec(model_spec)
     if cfg is None:
         logger.warning(
             "No EvalConfig registered for model=%r; eval task metadata will be empty.",
-            hf_model_repo,
+            model_spec.hf_model_repo,
         )
     return cfg
 
