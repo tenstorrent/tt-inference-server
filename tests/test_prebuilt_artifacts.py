@@ -1790,6 +1790,96 @@ def test_download_removes_a_staged_file_that_is_not_the_one_of_the_hub(
     assert not staging.exists()
 
 
+# 24 more tensors of the variant's own cache directory, each of another size.
+MANY_TENSORS = {
+    f"tt_dit_cache/{OWN[VARIANT]}/blocks.{i}.weight.tensorbin": (b"tensor %d;" % i) * i
+    for i in range(1, 25)
+}
+
+
+@pytest.fixture
+def hub_with_many_tensors(empty_hub, cache_dir, monkeypatch):
+    """The variant published with MANY_TENSORS; a download hashes 8 files at a time."""
+    monkeypatch.setattr(tt_weights_download, "HASH_WORKERS", 8)
+    write_files(cache_dir.parent, MANY_TENSORS)
+    assert main(upload_argv(cache_dir)) == 0
+    return empty_hub
+
+
+def test_download_removes_exactly_the_staged_files_with_other_content(
+    hub_with_many_tensors, tmp_path, capsys
+):
+    """Two of the 26 files of a directory arrive with other bytes of the same size."""
+    hub = hub_with_many_tensors
+    damaged = [path for path in MANY_TENSORS if ".9." in path or ".16." in path]
+    fetch = hub.snapshot_download
+
+    def snapshot_download(repo_id, revision, allow_patterns, local_dir):
+        fetch(repo_id, revision, allow_patterns, local_dir)
+        for path in damaged:
+            (Path(local_dir) / path).write_bytes(MANY_TENSORS[path][::-1])
+
+    hub.snapshot_download = snapshot_download
+    dest = tmp_path / "deployment"
+    staging = dest / "tt_dit_cache/.tt_weights_download" / hub.head
+
+    assert download(dest) == 1
+
+    error = capsys.readouterr().err
+    assert f"{OWN[VARIANT]}: not the files {WEIGHTS_REPO} holds; 2 staged" in error
+    sent = {**published(VARIANT), **MANY_TENSORS}
+    assert sorted(set(sent) - set(tree(staging))) == sorted(damaged)
+    assert not list(dest.rglob("cache_dict.json")) and not (dest / "weights").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+def test_download_moves_nothing_when_a_staged_file_cannot_be_read(
+    hub_with_many_tensors, tmp_path, capsys
+):
+    hub = hub_with_many_tensors
+    locked = f"tt_dit_cache/{OWN[VARIANT]}/blocks.12.weight.tensorbin"
+    fetch = hub.snapshot_download
+
+    def snapshot_download(repo_id, revision, allow_patterns, local_dir):
+        fetch(repo_id, revision, allow_patterns, local_dir)
+        (Path(local_dir) / locked).chmod(0)
+
+    hub.snapshot_download = snapshot_download
+    dest = tmp_path / "deployment"
+    staging = f"tt_dit_cache/.tt_weights_download/{hub.head}"
+
+    assert download(dest) == 1
+
+    error = capsys.readouterr().err
+    assert "PermissionError" in error and locked in error
+    (dest / staging / locked).chmod(0o644)
+    sent = {**published(VARIANT), **MANY_TENSORS}
+    assert tree(dest) == {f"{staging}/{path}": data for path, data in sent.items()}
+
+
+def test_download_fetches_a_directory_again_at_its_first_file_that_differs(
+    hub_with_many_tensors, tmp_path
+):
+    """The file has other bytes of the size the Hub lists; one after it cannot be read."""
+    hub = hub_with_many_tensors
+    dest = tmp_path / "deployment"
+    assert download(dest) == 0
+    before = tree(dest)
+    directory = dest / "tt_dit_cache" / OWN[VARIANT]
+    names = list(tt_weights_download.tensor_sizes(directory))
+    changed, unreadable = directory / names[12], directory / names[-1]
+    changed.write_bytes(changed.read_bytes()[::-1])
+    unreadable.chmod(0)
+    shutil.rmtree(dest / RECORDS)
+    hub.fetched.clear()
+
+    assert download(dest) == 0
+
+    own = [path for path in hub.files() if f"/{OWN[VARIANT]}/" in path]
+    assert len(own) == 26 and sorted(hub.fetched) == sorted(own)
+    assert tree(dest) == before
+
+
 def test_download_takes_a_directory_the_hub_holds_a_marker_for(hub, tmp_path):
     """The upload sends no marker; this one was put in the repo by hand."""
     hub.files()[f"tt_dit_cache/{OWN[VARIANT]}/cache_dict.json"] = b""

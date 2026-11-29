@@ -35,6 +35,7 @@ import re
 import shutil
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 # One private repo holds every variant of a model family, side by side:
@@ -55,6 +56,8 @@ TT_WEIGHTS_STAGING = ".tt_weights_download"
 TT_WEIGHTS_RECORDS = ".tt_weights_complete"
 # Layout version of the manifests and the release file; a reader refuses another.
 SCHEMA_VERSION = 1
+# Converted files hashed at the same time; hashlib releases the GIL while it hashes.
+HASH_WORKERS = min(16, os.cpu_count() or 1)
 WEIGHTS_MANIFEST_FIELDS = (
     "variant",
     "cache_directories",
@@ -177,16 +180,28 @@ def tensor_sizes(directory: Path) -> dict:
     }
 
 
+def content_checks(directory: Path, sizes: dict, remote: dict):
+    """Per file of a cache directory: True when it is what the Hub lists under its name.
+
+    sizes is the tensor_sizes of the directory, remote its listing in the repo.
+    A caller that stops at a result leaves the files not yet started unread.
+    """
+
+    def held(name: str) -> bool:
+        return same_content(directory / name, sizes[name], remote.get(name))
+
+    with ThreadPoolExecutor(max_workers=HASH_WORKERS) as pool:
+        # map yields in the order of the names, and raises what a read raised.
+        yield from pool.map(held, sizes)
+
+
 def holds_directory(directory: Path, remote: dict) -> bool:
     """True when a local cache directory holds exactly the files the Hub lists for it."""
     local = tensor_sizes(directory)
     return (
         bool(remote)
         and remote.keys() == local.keys()
-        and all(
-            same_content(directory / name, size, remote[name])
-            for name, size in local.items()
-        )
+        and all(content_checks(directory, local, remote))
     )
 
 
@@ -383,8 +398,8 @@ def download_tt_weights(
         # file that is not the Hub's is removed: the next run fetches it again.
         other = [
             name
-            for name, size in sizes.items()
-            if not same_content(source / name, size, held.get(name))
+            for name, kept in zip(sizes, content_checks(source, sizes, held))
+            if not kept
         ]
         for name in other:
             (source / name).unlink()
