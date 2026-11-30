@@ -24,6 +24,8 @@
 #include <vector>
 
 #include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/creation/creation.hpp>
+#include <ttnn/operations/data_movement/copy/copy.hpp>
 #include <ttnn/tensor/serialization.hpp>
 #include <ttnn/operations/data_movement/concat/concat.hpp>
 #include <ttnn/operations/data_movement/squeeze/squeeze.hpp>
@@ -331,6 +333,7 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 
 #include "matmul_config.hpp"
 #include "wan_blocks.hpp"
+#include "wan_denoise.hpp"
 
 // Loads many .tensorbin files onto the mesh (what Parameter.load does one by one from Python), with the GIL released. With
 // threads > 1 the files are loaded by that many threads at once.
@@ -458,6 +461,22 @@ NB_MODULE(ttnn_wan_cpp, m) {
         nb::arg("grid_y"));
   m.attr("matmul_tables_source_sha256") = kMatmulTablesSourceSha256;
   m.def("load_tensors", &load_tensors, nb::arg("paths"), nb::arg("mesh_device"), nb::arg("threads") = 1);
+  nb::class_<wanblocks::Unipc>(m, "Unipc")
+      .def(nb::init<>())
+      .def("set_schedule", &wanblocks::Unipc::set_schedule, nb::arg("sigmas"), nb::arg("alphas"), nb::arg("order"),
+           nb::arg("bh2"));
+  m.def(
+      "denoise_step",
+      [](wanblocks::WanBlocks& blocks, wanblocks::Unipc& solver, int step, double t, const ttnn::Tensor& latent,
+         const ttnn::Tensor& prompt, const std::optional<ttnn::Tensor>& negative_prompt, const nb::object& n,
+         const ttnn::Tensor& rope_cos, const ttnn::Tensor& rope_sin, const ttnn::Tensor& trans_mat, bool cfg_enabled,
+         double guidance_scale, uint32_t batch) {
+        return wanblocks::denoise_step(blocks, solver, step, t, latent, prompt, negative_prompt, n, rope_cos, rope_sin,
+                                       trans_mat, cfg_enabled, guidance_scale, batch);
+      },
+      nb::arg("blocks"), nb::arg("solver"), nb::arg("step"), nb::arg("t"), nb::arg("latent"), nb::arg("prompt"),
+      nb::arg("negative_prompt").none(), nb::arg("N"), nb::arg("rope_cos"), nb::arg("rope_sin"), nb::arg("trans_mat"),
+      nb::arg("cfg_enabled"), nb::arg("guidance_scale"), nb::arg("batch"));
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));
   m.def("attention_core_ring", &attention_core_ring, nb::arg("q"), nb::arg("k"), nb::arg("v_1BNF"), nb::arg("dummy_joint"),
         nb::arg("persistent_output_buffer_k"), nb::arg("persistent_output_buffer_v"), nb::arg("semaphores"),

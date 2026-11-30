@@ -761,6 +761,102 @@ def install_step() -> bool:
     return True
 
 
+# --- WanPipeline._step: one whole denoising step in C++ ---------------------------------------------------------------------
+#
+# denoise_step (wan_denoise.hpp) does the timestep and guidance tensors, the bf16 model input, the two inner steps, the CFG
+# lerp and the UniPC solver step. The loop over steps, the choice of transformer, the first-iteration preparation and the
+# schedule (sigmas and alphas from the diffusers scheduler, handed over at step 0) stay in Python. Used only for the plain
+# path: not traced, not DBCache, UniPC solver, constant timestep per batch.
+
+STEP_STATS = {"cpp": 0, "python": 0}
+
+
+def install_denoise() -> bool:
+    from models.tt_dit.pipelines.wan.pipeline_wan import WanPipeline
+
+    original = WanPipeline._step
+    _originals.setdefault("pipe:_step", original)
+
+    def _step(
+        self,
+        *,
+        step,
+        t,
+        transformer_idx,
+        padded_sequence_length,
+        permuted_latent_tt,
+        mask,
+        cond_latents,
+        rope_args,
+        latents_batch_size,
+        cfg_enabled,
+        traced,
+    ):
+        import ttnn_wan_cpp
+        from models.tt_dit.utils.tensor import float32_tensor
+
+        eligible = (
+            not traced
+            and not self._expand_timesteps
+            and cond_latents is None
+            and type(self._solver).__name__ == "UniPCSolver"
+        )
+        if eligible:
+            ts = self.transformer_states[transformer_idx]
+            prompt = ts.prompt_buffer
+            key = (id(ts.model), tuple(permuted_latent_tt.shape), tuple(prompt.shape), "step")
+            entry = _blocks_cache.get(key)
+            if entry is None or entry[0] is not ts.model:
+                import torch
+
+                probe_timestep = float32_tensor(torch.zeros((latents_batch_size, 1, 1, 1)), device=self.mesh_device)
+                entry = (ts.model, _build_blocks(ts.model, permuted_latent_tt, prompt, timestep=probe_timestep))
+                ttnn.deallocate(probe_timestep)
+                _blocks_cache[key] = entry
+            if entry[1] is not None:
+                solver = getattr(self, "_cpp_unipc", None)
+                if solver is None:
+                    solver = self._cpp_unipc = ttnn_wan_cpp.Unipc()
+                if step == 0:
+                    s = self._solver
+                    solver.set_schedule(list(s.sigmas), list(s.alphas), s.order, s.variant.value == "bh2")
+                STEP_STATS["cpp"] += 1
+                return ttnn_wan_cpp.denoise_step(
+                    entry[1],
+                    solver,
+                    step,
+                    float(t),
+                    permuted_latent_tt,
+                    prompt,
+                    ts.negative_prompt_buffer if cfg_enabled else None,
+                    self._sequence_length,
+                    rope_args["rope_cos_1HND"],
+                    rope_args["rope_sin_1HND"],
+                    rope_args["trans_mat"],
+                    bool(cfg_enabled),
+                    float(ts.guidance_scale),
+                    int(latents_batch_size),
+                )
+        STEP_STATS["python"] += 1
+        return original(
+            self,
+            step=step,
+            t=t,
+            transformer_idx=transformer_idx,
+            padded_sequence_length=padded_sequence_length,
+            permuted_latent_tt=permuted_latent_tt,
+            mask=mask,
+            cond_latents=cond_latents,
+            rope_args=rope_args,
+            latents_batch_size=latents_batch_size,
+            cfg_enabled=cfg_enabled,
+            traced=traced,
+        )
+
+    WanPipeline._step = _step
+    return True
+
+
 def install_blocks() -> bool:
     """Replaces the block loop of WanTransformer3DModel.forward and .inner_step by one C++ call per transformer pass."""
     import textwrap
@@ -791,6 +887,10 @@ def uninstall() -> None:  # noqa: F811 - extends the function above
     _orig_uninstall()
     from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
 
+    if "pipe:_step" in _originals:
+        from models.tt_dit.pipelines.wan.pipeline_wan import WanPipeline
+
+        WanPipeline._step = _originals.pop("pipe:_step")
     for key in [k for k in _originals if k.startswith("model:")]:
         setattr(WanTransformer3DModel, key[6:], _originals.pop(key))
     _blocks_cache.clear()

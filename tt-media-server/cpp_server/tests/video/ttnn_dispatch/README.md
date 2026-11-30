@@ -55,6 +55,7 @@ shim; 10,332 of them go through C++ with all shims installed, 36 %):
 | `get_matmul_config` tables (`ext/matmul_config.hpp`, generated `matmul_tables.hpp`) | `get_matmul_config` | block setup | done: 4,856 shapes equal to Python, 0 differences; whole pipeline bit-identical |
 | Whole block as one C++ function, and the loop over the 40 blocks (`WanBlocks`, `ext/wan_blocks.hpp`) | `WanBlocks.forward` | all 8 passes per generation, from the very first call | done for the T3K configuration (Linear topology, TP 4, SP 2, FSDP), bit-identical |
 | `inner_step` around the blocks: sinusoidal timestep embedding, time embedder, time projection (reduce-scatter without persistent buffers), patch embedding, output norm, gather, `proj_out` | `WanBlocks.forward_step` | 8 of 8 steps per generation | done for the T3K configuration, bit-identical |
+| One denoising step (`WanPipeline._step`): timestep and guidance tensors, bf16 model input, cond and uncond `inner_step`, CFG `lerp`, UniPC solver step | `denoise_step`, `Unipc` (`ext/wan_denoise.hpp`) | 4 of 4 steps per generation | done for the plain path, bit-identical |
 | Trace capture and replay in C++ | not started | | cannot be checked on this T3K (`dynamic_load` moves the weights) |
 | VAE decoder, scheduler, text encoder | not started | | the VAE decode is the largest host cost that remains with trace on |
 
@@ -230,3 +231,18 @@ times it). The 855 tensors of one Wan2.2 transformer on the T3K (page cache warm
 1.99, 1.95), C++ one thread 1.91 s (1.92), C++ four threads 1.77 s. That is 3 to 10 % at best, 0.06 to 0.2 s per load, and a
 generation loads a transformer twice. The time is the upload to the device, not Python, so a C++ weight store was not written:
 it would also have to take over the load, eviction and reload lifecycle of `dynamic_load` for no measurable time.
+
+### One denoising step in C++ (30 Nov)
+
+`denoise_step` (`ext/wan_denoise.hpp`, `install_denoise()` in the shim) is `WanPipeline._step` for the plain path: the float32 timestep
+and guidance tensors (built with `Tensor::from_vector`, replicated over the mesh), the bf16 model input, `forward_step` with the prompt
+and with the negative prompt, `lerp(uncond, cond, guidance)` and the UniPC solver step. `Unipc` mirrors `solvers/unipc.py` line for line
+(order 1 and 2, BH1 and BH2, the same operations in the same order; the scalar coefficients are computed in double like Python's floats
+and handed to ttnn as float). It is used only when the step is untraced, not DBCache, the solver is UniPC and the timestep is
+constant per batch; otherwise the original `_step` runs.
+
+What stays in Python: the loop over steps and the choice of transformer, the first-iteration preparation (latents upload, rope
+features), the schedule itself (sigmas and alphas come from the diffusers scheduler and are handed to C++ at step 0) and the initial
+noise. The noise cannot move: it comes from torch's random generator, which C++ would not reproduce bit for bit.
+
+Whole pipeline, 5 calls: all 4 steps of the first call in C++, every video bit-identical (78.7 to 79.3 s).
