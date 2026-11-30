@@ -275,3 +275,17 @@ relative position ids stay in Python; the VAE decoder is not ported.
 
 Whole pipeline, 5 calls: the very first call runs the text encoder and all 4 denoising steps in C++; every video is bit-identical (78.7 to
 79.3 s, one 80.1 s call on a noisier minute of the machine).
+
+### PCC of one real block against torch (30 Nov)
+
+`ext/test_block_pcc.py` runs block 0 of Wan2.2 with real weights (same setup and inputs as tt_dit's `test_wan_transformer_block`: 2x4 mesh,
+sp axis 0, tp axis 1, 1 link, Linear, FSDP, seed 0) three ways: the torch reference (diffusers, fp32, CPU), tt_dit's Python block and the
+C++ block (`WanBlocks` with one block). tt_dit's own thresholds for this test are PCC >= 0.9995 and relative RMSE <= 0.032.
+
+| Input | Tokens | PCC Python vs torch | PCC C++ vs torch | Relative RMSE C++ vs torch | C++ vs Python |
+|---|---|---|---|---|---|
+| `short_seq` | 4,000 | 0.999969 | 0.999969 | 0.0097 | bit-identical (PCC 1.0, RMSE 0) |
+| `14b-480p` | 32,760 | 0.999922 | 0.999922 | 0.0144 | bit-identical (PCC 1.0, RMSE 0) |
+
+The C++ block has the same accuracy as the Python block against the torch reference (both above the thresholds), and its output equals the
+Python block's output bit for bit.
