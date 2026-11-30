@@ -3926,6 +3926,22 @@ templates:
       max_concurrency: 1
       max_context: 1044480  # 1020 * 1024
       default_impl: true
+      # Spec-test checks the tt-d-gen worker (dgen-worker 03dc0940) refuses by design: it answers each with 400
+      # "request asks for behaviour this worker does not implement: <option>" (tt-shield run 46395184335,
+      # 2026-11-30). Waived one by one, so the other six parameter checks still block.
+      known_issues:
+      - workflow_type: SPEC_TESTS
+        task_name: test_logprobs
+        reason: 'The tt-d-gen worker does not implement per-token logprobs: 400 "request asks for behaviour this
+          worker does not implement: logprobs (per-token logprobs)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_n
+        reason: 'The tt-d-gen worker does not implement more than one answer per request: 400 "request asks for
+          behaviour this worker does not implement: n (more than one sequence per request)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_penalties
+        reason: 'The tt-d-gen worker does not implement frequency_penalty, presence_penalty or repetition_penalty:
+          each of the 9 cases gets 400 "request asks for behaviour this worker does not implement: <penalty>".'
   status: EXPERIMENTAL
   env_vars:
     VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
