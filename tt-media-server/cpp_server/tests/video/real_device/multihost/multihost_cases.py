@@ -11,10 +11,13 @@ that job itself, several times, so no other server may use the chips. It needs a
 the Wan2.2 weights. The first start of a layout builds the per-rank weight cache from
 PyTorch (tens of minutes); later starts load it (about two minutes).
 
+The launcher gets its folders from the environment, not from the command line: export
+TT_METAL_HOME (the tt-metal folder) and TT_DIT_CACHE_DIR (the tt_dit weight cache), and
+OPENAI_API_KEY if the server should not use the default key. The server listens on 8000.
 Run, from cpp_server:
 
-    python3 tests/video/real_device/multihost/multihost_cases.py \
-        --tt-metal <tt-metal> --dit-cache <tt_dit weight cache> --api-key <token> \
+    TT_METAL_HOME=<tt-metal> TT_DIT_CACHE_DIR=<tt_dit weight cache> \
+        python3 tests/video/real_device/multihost/multihost_cases.py \
         [--ranks 2] [--reference <mp4 of the same request from a single host>]
 
 Phases (each from a fresh start unless said otherwise):
@@ -47,6 +50,14 @@ import urllib.request
 GEN = "/v1/videos/generations"
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN_SCRIPT = os.path.join(HERE, "run_tt_run_t3k.sh")
+PORT = 8000
+API_KEY = os.environ.get("OPENAI_API_KEY", "your-secret-key")
+# The launch command comes from this table only; nothing typed on the command line is
+# part of it (the folders and the key reach the launcher through the environment).
+LAUNCH = {
+    2: [RUN_SCRIPT, "--ranks", "2", "--port", "8000", "--workdir"],
+    4: [RUN_SCRIPT, "--ranks", "4", "--port", "8000", "--workdir"],
+}
 REQUEST = {"prompt": "a red ball rolling on grass", "seed": 7, "num_inference_steps": 4}
 results = []
 T0 = time.time()
@@ -111,7 +122,7 @@ class Job:
         self.dir = os.path.join(workdir, tag)
         os.makedirs(self.dir, exist_ok=True)
         self.log = os.path.join(self.dir, "job.log")
-        self.base = f"http://127.0.0.1:{args.port}"
+        self.base = f"http://127.0.0.1:{PORT}"
         self.proc = None
         self.mpirun = None
         self.rank_pids_at_ready = []
@@ -131,36 +142,11 @@ class Job:
 
     def start(self):
         a = self.args
-        # The folders and the key go to the launcher through its environment, and the
-        # numbers are built from integers, so no string from the command line is part
-        # of the command.
-        cmd = [
-            RUN_SCRIPT,
-            "--ranks",
-            str(int(a.ranks)),
-            "--port",
-            str(int(a.port)),
-            "--workdir",
-            self.dir,
-        ]
-        if a.ranks == 4:
-            cmd += [
-                "--host-topology",
-                ", ".join(str(n) for n in a.topology),
-                "--card-order",
-                " ".join(str(n) for n in a.cards),
-            ]
-        env = dict(
-            os.environ,
-            TT_METAL_HOME=a.tt_metal,
-            TT_DIT_CACHE_DIR=a.dit_cache,
-            OPENAI_API_KEY=a.api_key,
-        )
+        cmd = [*LAUNCH[a.ranks], self.dir]
         self.logf = open(self.log, "wb")
         self.t_start = time.time()
         self.proc = subprocess.Popen(
             cmd,
-            env=env,
             stdout=self.logf,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -179,7 +165,7 @@ class Job:
         )
         if body is not None:
             r.add_header("content-type", "application/json")
-        r.add_header("authorization", f"Bearer {self.args.api_key}")
+        r.add_header("authorization", f"Bearer {API_KEY}")
         try:
             with urllib.request.urlopen(r, timeout=timeout) as resp:
                 data, status = resp.read(), resp.status
@@ -241,9 +227,7 @@ class Job:
         t0 = time.time()
         mine = list(self.rank_pids_at_ready) + ([self.mpirun] if self.mpirun else [])
         while time.time() - t0 < timeout:
-            if not any(pid_alive(x) for x in mine) and not port_listeners(
-                self.args.port
-            ):
+            if not any(pid_alive(x) for x in mine) and not port_listeners(PORT):
                 return time.time() - t0
             time.sleep(0.5)
         return None
@@ -344,9 +328,7 @@ def reset_chips():
         [
             "bash",
             "-c",
-            'source "$1/python_env/bin/activate" && tt-smi -r',
-            "bash",
-            ARGS.tt_metal,
+            'source "$TT_METAL_HOME/python_env/bin/activate" && tt-smi -r',
         ],
         capture_output=True,
         text=True,
@@ -357,39 +339,19 @@ def reset_chips():
     return r.returncode == 0
 
 
-def check_launcher_args(ap, args):
-    """The launcher command is built from these values: accept only what a real launch
-    needs (existing folders, a plain token, a port, two digits, four card numbers)."""
-    for name in ("tt_metal", "dit_cache"):
-        value = os.path.realpath(getattr(args, name))
-        if not os.path.isdir(value):
-            ap.error(f"--{name.replace('_', '-')} is not a folder")
-        setattr(args, name, value)
-    if not os.path.isfile(os.path.join(args.tt_metal, "python_env", "bin", "activate")):
-        ap.error("--tt-metal has no python_env/bin/activate")
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", args.api_key):
-        ap.error("--api-key may only have letters, digits, '.', '_' and '-'")
-    if not 1024 <= args.port <= 65535:
-        ap.error("--port must be between 1024 and 65535")
-    if not re.fullmatch(r"[1-9], [1-9]", args.host_topology):
-        ap.error('--host-topology must look like "2, 2"')
-    if not re.fullmatch(r"[0-3]( [0-3]){3}", args.card_order):
-        ap.error('--card-order must be four card numbers like "0 1 2 3"')
-    args.topology = tuple(int(n) for n in re.findall(r"\d", args.host_topology))
-    args.cards = tuple(int(n) for n in re.findall(r"\d", args.card_order))
+def environment_problem():
+    """What is missing from the environment the launcher inherits, or None."""
+    metal = os.environ.get("TT_METAL_HOME", "")
+    if not os.path.isfile(os.path.join(metal, "python_env", "bin", "activate")):
+        return "TT_METAL_HOME must be the tt-metal folder (python_env/bin/activate)"
+    if not os.path.isdir(os.environ.get("TT_DIT_CACHE_DIR", "")):
+        return "TT_DIT_CACHE_DIR must be the tt_dit weight cache folder"
+    return None
 
 
 def main():
-    global ARGS
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tt-metal", required=True)
-    ap.add_argument("--dit-cache", required=True)
-    ap.add_argument("--api-key", default="your-secret-key")
-    ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--ranks", type=int, choices=(2, 4), default=2)
-    ap.add_argument("--host-topology", default="2, 2", help="4 ranks only")
-    ap.add_argument("--card-order", default="0 1 2 3", help="4 ranks only")
-    ap.add_argument("--workdir", default="")
     ap.add_argument(
         "--reference", default="", help="mp4 of REQUEST made on a single host"
     )
@@ -403,13 +365,14 @@ def main():
         "--skip-teardown-phases", action="store_true", help="only phases 1 and 2"
     )
     args = ap.parse_args()
-    check_launcher_args(ap, args)
-    ARGS = args
-    work = args.workdir or tempfile.mkdtemp(prefix="tt-video-multihost.")
+    problem = environment_problem()
+    if problem:
+        ap.error(problem)
+    work = tempfile.mkdtemp(prefix="tt-video-multihost.")
     os.makedirs(work, exist_ok=True)
     p("workdir:", work, "| ranks:", args.ranks)
 
-    if port_listeners(args.port) or chips_held():
+    if port_listeners(PORT) or chips_held():
         p("the port is taken or a process holds the chips; refusing to start")
         return 2
 
