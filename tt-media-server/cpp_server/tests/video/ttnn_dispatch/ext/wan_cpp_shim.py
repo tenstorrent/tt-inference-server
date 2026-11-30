@@ -1031,6 +1031,11 @@ def uninstall() -> None:  # noqa: F811 - extends the function above
     _orig_uninstall()
     from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
 
+    if "gen:__call__" in _originals:
+        from models.tt_dit.pipelines.wan.pipeline_wan import WanPipeline
+
+        WanPipeline.__call__ = _originals.pop("gen:__call__")
+        _generators.clear()
     if "sched:set_schedule" in _originals:
         from models.tt_dit.solvers.unipc import UniPCSolver
 
@@ -1271,4 +1276,153 @@ def install_schedule() -> bool:
         SCHEDULE_STATS["cpp"] += 1
 
     UniPCSolver.set_schedule = set_schedule
+    return True
+
+
+# --- WanPipeline.__call__ in C++ ------------------------------------------------------------------------------------------------------
+
+
+GENERATE_STATS = {"cpp": 0, "python": 0}
+_generators = {}  # id(pipeline) -> (pipeline, Generator)
+
+
+def build_generator(pipe, width, height):
+    """A C++ Generator for the plain T2V call of a tt_dit WanPipeline: the objects it needs, and callables for what still goes through Python
+    (loading the weights of the two transformers, the text encoder and the VAE; building the C++ block objects)."""
+    import glob
+    import os
+
+    import torch
+
+    import ttnn_wan_cpp
+    from models.tt_dit.utils.conv3d import aligned_channels
+    from models.tt_dit.utils.tensor import float32_tensor
+
+    mesh = pipe.mesh_device
+    dit_ccl = pipe.dit_ccl_manager
+    pc = pipe.parallel_config
+    vpc = pipe.vae_parallel_config
+    tp_axis, sp_axis = pc.tensor_parallel.mesh_axis, pc.sequence_parallel.mesh_axis
+    dp_axis = 1 - tp_axis
+    vae = pipe._vaes[(width, height)]
+    te = pipe._text_encoder
+
+    # the text encoder: tokenizer model file next to the checkpoint, the C++ encoder built against a probe of the tokens
+    tokenizer_dir = os.path.dirname(glob.glob(os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub",
+                                                            "models--" + pipe.checkpoint_name.replace("/", "--"), "snapshots", "*", "tokenizer", "spiece.model"))[0])
+    dims_dp = [-1, -1]
+    dims_dp[dp_axis] = 0
+    probe_tokens = ttnn_wan_cpp.upload_u32(mesh, [0] * (2 * te._max_sequence_length), [2, te._max_sequence_length], "row_major", dims_dp)
+    t5 = _build_t5(te, probe_tokens, dp_axis)
+    assert t5 is not None, "the C++ text encoder does not apply to this configuration"
+    decoder = build_decoder(vae._decoder)
+
+    def text(idx):
+        m = pipe.transformer_states[idx].model.condition_embedder.text_embedder
+        return {
+            "w1": m.linear_1.weight, "b1": m.linear_1.bias, "w2": m.linear_2.weight, "b2": m.linear_2.bias,
+            "ck1": m.linear_1.compute_config, "ck2": m.linear_2.compute_config, "act": m.linear_1.fused_activation_fn,
+        }
+
+    def build_blocks(idx, latent, prompt, batch):
+        model = pipe.transformer_states[idx].model
+        probe = float32_tensor(torch.zeros((batch, 1, 1, 1)), device=mesh)
+        built = _build_blocks(model, latent, prompt, timestep=probe)
+        ttnn.deallocate(probe)
+        assert built is not None, "the C++ blocks do not apply to this configuration"
+        return built
+
+    ctx = {}
+
+    def transient_enter():
+        ctx["c"] = pipe.vae_ccl_manager.transient_ping_pong_buffers()
+        ctx["c"].__enter__()
+
+    def transient_exit():
+        ctx.pop("c").__exit__(None, None, None)
+
+    ps = pipe.transformer.patch_size
+    t_chunk = vae._t_chunk_size
+    return ttnn_wan_cpp.make_generator(
+        {
+            "mesh_device": mesh,
+            "bridge": CclBridge(dit_ccl),
+            "store": _ccl_stores.setdefault(id(dit_ccl), (dit_ccl, ttnn_wan_cpp.CclStore()))[1],
+            "topology": dit_ccl.topology,
+            "num_links": dit_ccl.num_links,
+            "tp_axis": tp_axis, "sp_axis": sp_axis, "dp_axis": dp_axis,
+            "h_axis": vpc.height_parallel.mesh_axis, "w_axis": vpc.width_parallel.mesh_axis,
+            "h_factor": vpc.height_parallel.factor, "w_factor": vpc.width_parallel.factor,
+            "pF": ps[0], "pH": ps[1], "pW": ps[2],
+            "out_channels": pipe.transformer.out_channels, "head_dim": pipe.transformer.blocks[0].attn1.head_dim,
+            "z_dim": pipe._vae.config.z_dim,
+            "scale_t": pipe.vae_scale_factor_temporal, "scale_s": pipe.vae_scale_factor_spatial,
+            "num_frames": pipe._num_frames, "width": width, "height": height, "max_len": te._max_sequence_length,
+            "t_chunk": 0 if t_chunk is None else t_chunk, "channel_unit": aligned_channels(1),
+            "num_train_timesteps": int(pipe._solver.scheduler.config.num_train_timesteps),
+            "boundary_ratio": float(pipe._boundary_ratio),
+            "vae_mean": [float(v) for v in vae._latents_mean.flatten()],
+            "vae_std": [float(v) for v in vae._latents_std.flatten()],
+            "tokenizer_model": os.path.join(tokenizer_dir, "spiece.model"),
+            "t5": t5, "decoder": decoder,
+            "prepare_transformer": pipe._prepare_transformer,
+            "prepare_text_encoder": pipe._prepare_text_encoder,
+            "reload_vae": vae.reload_weights,
+            "build_blocks": build_blocks,
+            "transient_enter": transient_enter, "transient_exit": transient_exit,
+            "text": [text(0), text(1)],
+        }
+    )
+
+
+def install_generate() -> bool:
+    """WanPipeline.__call__ runs the plain T2V case (one prompt, untraced, no DBCache, uint8 output) as one C++ call."""
+    import torch
+
+    from models.tt_dit.pipelines.wan.pipeline_wan import WanPipeline
+
+    original = WanPipeline.__call__
+    _originals.setdefault("gen:__call__", original)
+    allowed = {"prompts", "negative_prompts", "num_inference_steps", "guidance_scale", "guidance_scale_2", "flow_shift", "seed", "output_type", "traced", "cache_config", "boundary_ratio", "num_videos_per_prompt"}
+
+    def __call__(self, **kwargs):
+        prompts = kwargs.get("prompts")
+        ok = (
+            set(kwargs) <= allowed
+            and self.model_type == "t2v"
+            and prompts is not None
+            and len(prompts) == 1
+            and not kwargs.get("traced", False)
+            and kwargs.get("cache_config", None) is None
+            and kwargs.get("boundary_ratio") is None
+            and kwargs.get("num_videos_per_prompt") in (None, 1)
+            and kwargs.get("output_type", "uint8") == "uint8"
+            and self._cfg_enabled
+            and self._expand_timesteps is False
+            and type(self._solver).__name__ == "UniPCSolver"
+            and len(self._resolutions) >= 1
+            and self._num_frames % self.vae_scale_factor_temporal == 1
+        )
+        if not ok:
+            GENERATE_STATS["python"] += 1
+            return original(self, **kwargs)
+        width, height = self._resolutions[0]
+        entry = _generators.get(id(self))
+        if entry is None or entry[0] is not self:
+            entry = (self, build_generator(self, width, height))
+            _generators[id(self)] = entry
+        negs = kwargs.get("negative_prompts")
+        negative = negs[0] if negs is not None else self.DEFAULT_NEGATIVE_PROMPT
+        g1 = float(kwargs.get("guidance_scale", 4.0))
+        g2 = kwargs.get("guidance_scale_2", 3.0)
+        g2 = g1 if g2 is None else float(g2)
+        shift = kwargs.get("flow_shift")
+        shift = float(self._solver._default_shift if shift is None else shift)
+        GENERATE_STATS["cpp"] += 1
+        data, shape = entry[1].generate(prompts[0], negative, int(kwargs["num_inference_steps"]), g1, g2, shift, int(kwargs.get("seed", 0)))
+        import numpy as np
+
+        return torch.from_numpy(np.frombuffer(data, dtype=np.uint8).reshape(shape).copy())
+
+    WanPipeline.__call__ = __call__
     return True

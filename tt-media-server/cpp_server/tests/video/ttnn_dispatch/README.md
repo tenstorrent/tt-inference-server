@@ -399,3 +399,13 @@ Not supported: ftfy's mojibake repair and Unicode NFC (they only matter for text
 `ext/test_device_io.py` on a T3K: the same data uploaded with the C++ functions and with tt_dit's torch path gives tensors with the same dtype, layout and
 shape and the same values device by device for the tokens (uint32, row-major, batch sharded), the mask (bf16), the latents and rope tables (fp32, sequence
 sharded), the rotation matrix (replicated) and the VAE input (bf16, height and width sharded); the two downloads equal `ttnn.to_torch` with the composers.
+
+## Whole `WanPipeline.__call__` in C++ (30 Nov)
+
+`wan_generate.hpp` (`Generator`) runs the plain T2V call as one C++ call: prompt cleaning and tokenizer, text encoder, flow schedule, initial
+noise, patchify/rope upload, the denoising loop with the transformer switch, the VAE decoder and the uint8 conversion. Python only supplies
+the already built objects and loads the weights (`_prepare_transformer`, `_prepare_text_encoder`, `vae.reload_weights`). `install_generate()`
+patches `WanPipeline.__call__` for one prompt, untraced, no cache, uint8 and falls back to the original otherwise. Test: `ext/test_generate.py`
+(T3K, 832x480, 81 frames, 4 steps, seed 7): the uint8 video of both C++ calls equals the Python one (max diff 0), and Python again equals it.
+Time: Python 79.5 / 79.9 s, C++ 81.7 / 81.5 s. C++ is about 2 s slower; not yet investigated (candidates: host noise and tokenizer on
+the critical path, weight reload not overlapped).

@@ -359,6 +359,7 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 #include "wan_schedule.hpp"
 #include "wan_t5.hpp"
 #include "wan_vae.hpp"
+#include "wan_generate.hpp"
 
 // Loads many .tensorbin files onto the mesh (what Parameter.load does one by one from Python), with the GIL released. With
 // threads > 1 the files are loaded by that many threads at once.
@@ -455,6 +456,17 @@ NB_MODULE(ttnn_wan_cpp, m) {
         nb::arg("persistent_output_buffer").none() = nb::none(), nb::arg("num_preferred_links").none() = nb::none(),
         nb::arg("subdevice_id").none() = nb::none(), nb::arg("memory_config").none() = nb::none(),
         nb::arg("compute_kernel_config").none() = nb::none(), nb::arg("reciprocals").none() = nb::none());
+  nb::class_<wangen::Generator>(m, "Generator")
+      .def(
+          "generate",
+          [](wangen::Generator& g, const std::string& prompt, const std::string& negative, uint32_t steps, double guidance,
+             double guidance_2, double flow_shift, uint64_t seed) {
+            auto r = g.generate(prompt, negative, steps, guidance, guidance_2, flow_shift, seed);
+            return std::make_pair(nb::bytes(reinterpret_cast<const char*>(r.first.data()), r.first.size()), r.second);
+          },
+          nb::arg("prompt"), nb::arg("negative_prompt"), nb::arg("steps"), nb::arg("guidance"), nb::arg("guidance_2"),
+          nb::arg("flow_shift"), nb::arg("seed"));
+  m.def("make_generator", &wangen::make_generator, nb::arg("common"));
   nb::class_<wanblocks::CclStore>(m, "CclStore").def(nb::init<>());
   nb::class_<wanblocks::WanBlocks>(m, "WanBlocks")
       .def(
