@@ -389,7 +389,7 @@ def case_shutdown(wd):
 
 def case_warmup(wd):
     print("=== warmup: the device runner fails its warmup in process mode ===")
-    port = 18179
+    port = 18180
     env = dict(TT_VIDEO_PYTHON_DIR="/nonexistent", MODEL_RUNNER_TYPE=None)
     proc, log, _ = server(port, "w", wd, **env)
     try:
