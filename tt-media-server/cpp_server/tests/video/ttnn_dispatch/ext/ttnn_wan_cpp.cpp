@@ -30,6 +30,8 @@
 #include <ttnn/operations/experimental/transformer/dit_rms_norm_unary_fused/dit_rms_norm_unary_fused.hpp>
 #include <ttnn/operations/normalization/softmax/softmax.hpp>
 #include <ttnn/operations/transformer/split_query_key_value_and_split_heads/split_query_key_value_and_split_heads.hpp>
+#include <ttnn/distributed/api.hpp>
+#include <ttnn/distributed/distributed_tensor.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
 #include <ttnn/operations/ccl/mesh_partition/mesh_partition.hpp>
 #include <ttnn/operations/eltwise/unary/unary_composite.hpp>
@@ -352,6 +354,7 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 #include "matmul_config.hpp"
 #include "wan_blocks.hpp"
 #include "wan_denoise.hpp"
+#include "wan_device_io.hpp"
 #include "wan_host.hpp"
 #include "wan_schedule.hpp"
 #include "wan_t5.hpp"
@@ -530,6 +533,47 @@ NB_MODULE(ttnn_wan_cpp, m) {
       .def("forward", &wanblocks::Decoder::forward, nb::arg("z"), nb::arg("logical_h"), nb::arg("t_chunk_size"),
            nb::arg("logical_w") = 0);
   m.def("make_decoder", &wanblocks::make_decoder, nb::arg("common"));
+  // ---- host to device and back (tests and the C++ pipeline) ----
+  m.def(
+      "upload_f32",
+      [](const ttnn::MeshDevice& mesh, nb::bytes data, const std::vector<uint32_t>& shape, const std::string& dtype,
+         const std::string& layout, const std::vector<int>& dims) {
+        const float* p = reinterpret_cast<const float*>(data.c_str());
+        std::vector<float> v(p, p + data.size() / sizeof(float));
+        return wandevio::upload<float>(
+            mesh, v, shape, dtype == "bfloat16" ? ttnn::DataType::BFLOAT16 : ttnn::DataType::FLOAT32,
+            layout == "row_major" ? ttnn::Layout::ROW_MAJOR : ttnn::Layout::TILE, dims);
+      },
+      nb::arg("mesh_device"), nb::arg("data"), nb::arg("shape"), nb::arg("dtype"), nb::arg("layout"), nb::arg("dims"));
+  m.def(
+      "upload_u32",
+      [](const ttnn::MeshDevice& mesh, const std::vector<uint32_t>& data, const std::vector<uint32_t>& shape, const std::string& layout,
+         const std::vector<int>& dims) {
+        return wandevio::upload<uint32_t>(
+            mesh, data, shape, ttnn::DataType::UINT32, layout == "row_major" ? ttnn::Layout::ROW_MAJOR : ttnn::Layout::TILE, dims);
+      },
+      nb::arg("mesh_device"), nb::arg("data"), nb::arg("shape"), nb::arg("layout"), nb::arg("dims"));
+  m.def(
+      "download_first_f32",
+      [](const ttnn::Tensor& t) {
+        auto r = wandevio::download_first_f32(t);
+        return std::make_pair(nb::bytes(reinterpret_cast<const char*>(r.first.data()), r.first.size() * sizeof(float)), r.second);
+      },
+      nb::arg("tensor"));
+  m.def(
+      "download_concat_u8",
+      [](const ttnn::Tensor& t, const ttnn::MeshDevice& mesh, const std::vector<int>& dims) {
+        auto r = wandevio::download_concat<uint8_t>(t, mesh, dims);
+        return std::make_pair(nb::bytes(reinterpret_cast<const char*>(r.first.data()), r.first.size()), r.second);
+      },
+      nb::arg("tensor"), nb::arg("mesh_device"), nb::arg("dims"));
+  m.def(
+      "download_concat_f32",
+      [](const ttnn::Tensor& t, const ttnn::MeshDevice& mesh, const std::vector<int>& dims) {
+        auto r = wandevio::download_concat<float>(t, mesh, dims);
+        return std::make_pair(nb::bytes(reinterpret_cast<const char*>(r.first.data()), r.first.size() * sizeof(float)), r.second);
+      },
+      nb::arg("tensor"), nb::arg("mesh_device"), nb::arg("dims"));
   // ---- host side of the pipeline (no device) ----
   m.def(
       "host_patchify_pad",

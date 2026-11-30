@@ -391,3 +391,11 @@ The sentencepiece C++ library itself was not built: its CMake downloads protobuf
 `prompt_clean` identical to tt_dit's (0 differences), token ids identical to Python sentencepiece (0), the T5 wrapper identical to the Hugging Face
 `T5Tokenizer` call of the pipeline (1 difference: a single unbroken string of 3,000 characters, which the Hugging Face wrapper splits differently).
 Not supported: ftfy's mojibake repair and Unicode NFC (they only matter for text that is already broken), and `<extra_id_N>` split by the wrapper.
+
+### Host to device and back from C++ (1 Dec)
+
+`ext/wan_device_io.hpp`: `upload` (a host array, the shape, dtype, layout and, per mesh axis, the dimension it shards or -1 for replicated; built on
+`create_distributed_tensor`), `download_first_f32` (the first device's tensor) and `download_concat` (all devices concatenated, `aggregate_tensor`).
+`ext/test_device_io.py` on a T3K: the same data uploaded with the C++ functions and with tt_dit's torch path gives tensors with the same dtype, layout and
+shape and the same values device by device for the tokens (uint32, row-major, batch sharded), the mask (bf16), the latents and rope tables (fp32, sequence
+sharded), the rotation matrix (replicated) and the VAE input (bf16, height and width sharded); the two downloads equal `ttnn.to_torch` with the composers.
