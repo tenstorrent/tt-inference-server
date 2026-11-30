@@ -608,6 +608,41 @@ def current_branch() -> str:
     ).stdout.strip()
 
 
+def _find_open_pr(repo, base, head) -> dict | None:
+    """The open PR from `head` into `base`, or None. Exits when gh cannot say."""
+    proc = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--base",
+            base,
+            "--head",
+            head,
+            "--state",
+            "open",
+            "--json",
+            "number,url",
+            "--limit",
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        sys.exit(f"ERROR: `gh pr list` failed:\n{proc.stderr}")
+    try:
+        prs = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        sys.exit(f"ERROR: `gh pr list` did not return JSON:\n{proc.stdout[:200]}")
+    if len(prs) > 1:
+        urls = [pr.get("url") for pr in prs]
+        sys.exit(f"ERROR: more than one open PR from '{head}' into '{base}': {urls}")
+    return prs[0] if prs else None
+
+
 def create_pr(repo, base, head, title, body) -> None:
     # Validate the values that flow into the gh command. The call is list-form
     # (not shell-interpreted), but validate anyway as defence-in-depth.
@@ -621,6 +656,28 @@ def create_pr(repo, base, head, title, body) -> None:
         fh.write(body)
         body_path = fh.name
     try:
+        existing = _find_open_pr(repo, base, head)
+        if existing is not None:
+            # A re-run after a later step failed: the branch was force-pushed again,
+            # so the open PR already has the new head. Reuse it, refresh its body.
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "pr",
+                    "edit",
+                    str(existing["number"]),
+                    "--repo",
+                    repo,
+                    "--body-file",
+                    body_path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                sys.exit(f"ERROR: `gh pr edit` failed:\n{proc.stderr}")
+            print(existing["url"])
+            return
         proc = subprocess.run(
             [
                 "gh",

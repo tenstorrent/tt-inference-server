@@ -92,10 +92,10 @@ Runs `export_model_spec.py` to rebuild `docs/model_support/**` and `release_mode
 Regenerates `charts/tt-inference-server/values.yaml` (helm generator) and the chart docs (`helm-docs`).
 
 ### 4.9 Commit the generated files (local)
-Commits all generated changes (prod specs, docs, `release_model_spec.json`, Helm files) as `v<version>` (e.g. commit message `v0.21.0`). The commit is **not pushed to `stable`**: `stable` takes changes only by pull request. The `v<version>` branch and the tag (4.16–4.17) keep it, and its content reaches `main` through the post-release PR (4.15).
+Commits all generated changes (prod specs, docs, `release_model_spec.json`, Helm files) as `v<version>` (e.g. commit message `v0.21.0`). The commit is **not pushed to `stable`**: `stable` takes changes only by pull request. The `v<version>` branch (4.16) and the tag (4.20) keep it, and its content reaches `main` through the post-release PR (4.15).
 
 ### 4.10 Build the release-artifacts zip
-Downloads the per-model/device workflow artifacts from the tt-shield run and packs them into `v<version>-release_artifacts.zip` (kept on the runner). This same zip is attached to the Release automatically in 4.19 (it is also uploaded as a workflow artifact for the Actions UI).
+Downloads the per-model/device workflow artifacts from the tt-shield run and packs them into `v<version>-release_artifacts.zip` (kept on the runner). This same zip is attached to the Release automatically in 4.18 (it is also uploaded as a workflow artifact for the Actions UI).
 One bundle per released model/device: `workflow_logs_release_<model>_<device>.zip`. A model/device released with more than one impl keeps that name for its default impl and adds `_<impl>` for each explicit one (e.g. `..._p300x2_llama31-8b-qb2.zip`).
 
 ### 4.11 Resolve source images and map to release images
@@ -113,28 +113,28 @@ Logs in to `ghcr.io` and copies each release-scoped image from the tt-shield reg
 Pulls the baked catalogue back out of the published vLLM image and confirms every spec pinned to that image resolves. Fails the release if anything is missing.
 
 ### 4.15 Create the post-release branch and draft PR
-Branches `post-release-v<version>` from `main`, carries this release's `VERSION` + `models-ci-config.json` onto it, regenerates the specs/docs/Helm there, commits and pushes the branch, then opens a **draft PR** into `main`. The PR body is pre-filled with the model-spec update table and the list of promoted images — this is the body a reviewer edits and which, once merged, becomes the Release notes (Steps 5–7).
+Branches `post-release-v<version>` from `main`, carries this release's `VERSION` + `models-ci-config.json` onto it, regenerates the specs/docs/Helm there, commits and pushes the branch, then opens a **draft PR** into `main`. The PR body is pre-filled with the model-spec update table and the list of promoted images — this is the body a reviewer edits and which, once merged, becomes the Release notes (Steps 5–7). If a PR from that branch is already open (a re-run), it is reused and its body refreshed instead of opening a second one.
 
 ### 4.16 Push the `v<version>` branch
-Cuts a `v<version>` branch at the release commit (4.9) and pushes it, so the released state is preserved as a branch as well as a tag. Uses `git branch` without switching; `stable` is left intact.
+Cuts a `v<version>` branch at the release commit (4.9) and pushes it, so the released state is preserved as a branch (the tag, 4.20, keeps it too) and the draft Release (4.17) can point at the commit. Uses `git branch` without switching; `stable` is left intact.
 
-### 4.17 Tag the release
-Creates the release tag (e.g. `v0.21.0`) at the release commit and pushes it, **without force**: a pushed `v*` tag cannot be moved or deleted. It runs after every step that can fail, so a failed run leaves no tag. This is the tag the draft Release (4.18) references.
+### 4.17 Create the draft GitHub Release
+Creates a **draft** GitHub Release named `v<version>` for the release commit (`--target`), with an **empty body**. The tag does not exist yet: a draft does not create it, and it is pushed last (4.20). (This automates the former manual "Create Release Object" step.) Skips if a Release for the tag already exists, so a re-run reuses the draft.
 
-### 4.18 Create the draft GitHub Release
-Creates a **draft** GitHub Release named `v<version>`, referencing the tag from 4.17, with an **empty body**. (This automates the former manual "Create Release Object" step.) Skips if a Release for the tag already exists.
+### 4.18 Upload the release-artifacts zip as a Release asset
+Attaches `v<version>-release_artifacts.zip` (from 4.10) to the draft Release as an asset, uploaded **directly** so it is a single zip — not the double-zipped workflow artifact. (This automates the former manual download-and-upload step.)
 
-### 4.19 Upload the release-artifacts zip as a Release asset
-Attaches `v<version>-release_artifacts.zip` (from 4.12) to the draft Release as an asset, uploaded **directly** so it is a single zip — not the double-zipped workflow artifact. (This automates the former manual download-and-upload step.)
-
-### 4.20 Build and upload the release manifest
+### 4.19 Build and upload the release manifest
 Builds `v<version>-release-manifest.json` from the exact release scope, promoted
 prod catalog, prior prod state, and tt-shield run. Each changed runtime leaf
 includes its exact identity and pins, the before-values used by the post-release
 PR, and its CI job link when available. The manifest is attached directly to
 the draft Release.
 
-> **After the pipeline:** the automation has already published the images, opened a **draft PR** into `main`, pushed the `v<version>` branch and the tag (they hold the generated files; `stable` is not changed), and created a **draft Release `v<version>`** with the release-artifacts ZIP and release-manifest JSON attached and an empty body. What remains is a human **review + merge** (Steps 5–6); **publishing (Step 7) is then automated** by a second workflow.
+### 4.20 Tag the release
+Creates the release tag (e.g. `v0.21.0`) at the release commit and pushes it, **without force**: a pushed `v*` tag cannot be moved or deleted. It is the last step that can fail, so a run that fails earlier leaves no tag and can be re-run with the same version: the open post-release PR, the draft Release and its assets are reused. (The guard in 4.3 only stops a version whose tag already exists.)
+
+> **After the pipeline:** the automation has already published the images, opened a **draft PR** into `main`, pushed the `v<version>` branch, created a **draft Release `v<version>`** with the release-artifacts ZIP and release-manifest JSON attached and an empty body, and pushed the tag as its last step (the branch and the tag hold the generated files; `stable` is not changed). What remains is a human **review + merge** (Steps 5–6); **publishing (Step 7) is then automated** by a second workflow.
 
 ## Step 5: Review the auto-created PR and draft Release  *(manual)*
 
