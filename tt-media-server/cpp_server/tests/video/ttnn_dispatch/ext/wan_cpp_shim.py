@@ -477,6 +477,22 @@ def _padded(t):
     return list(t.padded_shape)
 
 
+_tables_current = None
+
+
+def _cpp_tables_current() -> bool:
+    """True when the matmul tables compiled into the extension are those of the current tt_dit utils/matmul.py."""
+    global _tables_current
+    if _tables_current is None:
+        import ttnn_wan_cpp
+        from models.tt_dit.utils import matmul
+
+        _tables_current = ttnn_wan_cpp.matmul_tables_source_sha256 == hashlib.sha256(inspect.getsource(matmul).encode()).hexdigest()
+        if not _tables_current:
+            warnings.warn("utils/matmul.py changed since gen_matmul_tables.py ran; the matmul configs come from Python")
+    return _tables_current
+
+
 def _build_blocks(model, spatial, prompt):
     import ttnn_wan_cpp
     from models.tt_dit.utils.matmul import get_matmul_config, get_matmul_core_grid
@@ -499,6 +515,17 @@ def _build_blocks(model, spatial, prompt):
         return None
     sp_f = mesh.shape[sp.mesh_axis]
     M = _padded(spatial)[-2]
+    cfg_source = {"cpp": 0, "python": 0}
+
+    def matmul_config(M_, K_, N_, core_grid):
+        """The block's matmul config: from the C++ tables when they are the ones of the current utils/matmul.py."""
+        if _cpp_tables_current():
+            cfg = ttnn_wan_cpp.get_matmul_config(M_, K_, N_, core_grid.x, core_grid.y)
+            cfg_source["cpp"] += 1
+            return cfg
+        cfg_source["python"] += 1
+        return get_matmul_config(M_, K_, N_, core_grid, None)
+
     grid = get_matmul_core_grid(mesh)
     full_grid = mesh.compute_with_storage_grid_size()
     dim = b0.dim
@@ -540,13 +567,13 @@ def _build_blocks(model, spatial, prompt):
         "ff_ck": b0.ff_compute_kernel_config,
         "rms_ck": a1.norm_q.compute_kernel_config,
         "ln_ck": b0.norm1.compute_kernel_config,
-        "cfg_qkv": get_matmul_config(M, dim, w_qkv[-1], grid, None),
-        "cfg_out1": get_matmul_config(M, dim, w_out1[-1], full_grid),
-        "cfg_q2": get_matmul_config(M, dim, w_q2[-1], grid, None),
-        "cfg_kv2": get_matmul_config(P, _padded(prompt)[-1], w_kv2[-1], grid, None),
-        "cfg_out2": get_matmul_config(M, dim, w_out2[-1], grid, None),
-        "cfg_ff1": get_matmul_config(M, dim, w_ff1[-1], grid, None),
-        "cfg_ff2": get_matmul_config(M, w_ff2[-2], w_ff2[-1], grid, None),
+        "cfg_qkv": matmul_config(M, dim, w_qkv[-1], grid),
+        "cfg_out1": matmul_config(M, dim, w_out1[-1], full_grid),
+        "cfg_q2": matmul_config(M, dim, w_q2[-1], grid),
+        "cfg_kv2": matmul_config(P, _padded(prompt)[-1], w_kv2[-1], grid),
+        "cfg_out2": matmul_config(M, dim, w_out2[-1], grid),
+        "cfg_ff1": matmul_config(M, dim, w_ff1[-1], grid),
+        "cfg_ff2": matmul_config(M, w_ff2[-2], w_ff2[-1], grid),
         "ff1_activation": b0.ffn.ff1.fused_activation_fn,
     }
     blocks = []

@@ -320,6 +320,7 @@ ttnn::Tensor dit_fused_distributed_layernorm(
       subdevice_id, memory_config, compute_kernel_config, reciprocals);
 }
 
+#include "matmul_config.hpp"
 #include "wan_blocks.hpp"
 
 }  // namespace
@@ -404,6 +405,9 @@ NB_MODULE(ttnn_wan_cpp, m) {
           },
           nb::arg("spatial"), nb::arg("prompt"), nb::arg("temb"), nb::arg("N"), nb::arg("rope_cos"), nb::arg("rope_sin"),
           nb::arg("trans_mat"), nb::arg("cross_attn_mask").none() = nb::none());
+  m.def("get_matmul_config", &wanblocks::get_matmul_config, nb::arg("M"), nb::arg("K"), nb::arg("N"), nb::arg("grid_x"),
+        nb::arg("grid_y"));
+  m.attr("matmul_tables_source_sha256") = kMatmulTablesSourceSha256;
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));
   m.def("attention_core_ring", &attention_core_ring, nb::arg("q"), nb::arg("k"), nb::arg("v_1BNF"), nb::arg("dummy_joint"),
         nb::arg("persistent_output_buffer_k"), nb::arg("persistent_output_buffer_v"), nb::arg("semaphores"),

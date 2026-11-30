@@ -52,6 +52,7 @@ shim; 10,332 of them go through C++ with all shims installed, 36 %):
 | Cross-attention core and non-ring self-attention | `scaled_dot_product_attention` | 320 | done, bit-identical |
 | All-gather and reduce-scatter of `CCLManager` | `all_gather_async`, `reduce_scatter_minimal_async` | 3,964 / 352 | done, bit-identical |
 | Plain linear and gated residual | `minimal_matmul`, `addcmul` | 1,528 / 320 | done, bit-identical |
+| `get_matmul_config` tables (`ext/matmul_config.hpp`, generated `matmul_tables.hpp`) | `get_matmul_config` | block setup | done: 4,856 shapes equal to Python, 0 differences; whole pipeline bit-identical |
 | Whole block as one C++ function, and the loop over the 40 blocks (`WanBlocks`, `ext/wan_blocks.hpp`) | `WanBlocks.forward` | all 8 passes per generation, from the very first call | done for the T3K configuration (Linear topology, TP 4, SP 2, FSDP), bit-identical |
 | Trace capture and replay in C++ | not started | | cannot be checked on this T3K (`dynamic_load` moves the weights) |
 | VAE decoder, scheduler, text encoder | not started | | the VAE decode is the largest host cost that remains with trace on |
@@ -195,3 +196,14 @@ persistent buffers are about 175 MB per bank):
 Test (`WAN_OWN_BUFFERS_ONLY=1`): the manager's buffers are freed first, so C++ has to allocate all of its own (DRAM 690 -> 868 MB
 per bank); the video of that first call is bit-identical to plain Python. The normal test (5 calls, all videos bit-identical,
 79.3 to 79.8 s on a noisier machine day) passes too.
+
+### The matmul config tables in C++ (30 Nov)
+
+`get_matmul_config` of `utils/matmul.py` (exact table entry, then the entry with the same M tiles per core, then 8x8x8 with a 2x2
+subblock) is in C++ (`ext/matmul_config.hpp`); the 307 table rows of the 7 core grids are generated from the Python module by
+`gen_matmul_tables.py` into `matmul_tables.hpp`, together with the sha256 of the source. `test_matmul_config.py` (no device) compares
+it with Python on every table key, its neighbours, unknown K and random shapes: 4,856 shapes, 0 differences (a first version had 5,
+because ties between equally near M must keep the first table entry, so the generator keeps the dict order). The shim uses the C++
+tables only while the sha matches the current `utils/matmul.py`, otherwise it falls back to Python and warns. Limits: configs added at
+run time with `register_matmul_configs` are not in the generated table; the heuristic and nearest-blocking branches are not ported
+(the block does not use them). Whole pipeline with the C++ configs: 5 calls, all videos bit-identical.
