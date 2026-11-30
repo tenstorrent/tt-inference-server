@@ -65,6 +65,10 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
     - device: P150X4
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
