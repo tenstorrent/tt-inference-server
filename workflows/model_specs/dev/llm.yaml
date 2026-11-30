@@ -3539,6 +3539,42 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# MiMo-V2.6-Flash-MOPD on the Blaze d-gen P/D deployment on exabox: the -RL setup above with the MOPD checkpoint, the
+# same model implementation (tt-orchestration values.mimo-v2.6-flash-mopd.yaml, at agentic-models main 166a553a:
+# Mooncake store, tt-d-gen 50af33e3). Remote-served like the -RL entry; its GPU eval config above grades the runs
+# against the GPU references. Same slot, context, parsers and spec-test waivers as -RL.
+- weights:
+    - XiaomiMiMo/MiMo-V2.6-Flash-MOPD
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 1
+      max_context: 1044480  # 1020 * 1024
+      default_impl: true
+      # The checks the tt-d-gen worker refuses by design (measured on -RL, tt-shield run 46395184335).
+      known_issues:
+      - workflow_type: SPEC_TESTS
+        task_name: test_logprobs
+        reason: 'The tt-d-gen worker does not implement per-token logprobs: 400 "request asks for behaviour this
+          worker does not implement: logprobs (per-token logprobs)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_n
+        reason: 'The tt-d-gen worker does not implement more than one answer per request: 400 "request asks for
+          behaviour this worker does not implement: n (more than one sequence per request)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_penalties
+        reason: 'The tt-d-gen worker does not implement frequency_penalty, presence_penalty or repetition_penalty:
+          each of the 9 cases gets 400 "request asks for behaviour this worker does not implement: <penalty>".'
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    XiaomiMiMo/MiMo-V2.6-Flash-MOPD:
+      remote_api_model: XiaomiMiMo/MiMo-V2.6-Flash-MOPD
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+
 - weights:
     - moonshotai/Kimi-K2.7-Code
   impl: blaze
