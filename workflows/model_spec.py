@@ -560,7 +560,7 @@ nanbeige43_33b_qb2_impl = ImplSpec(
     impl_name="nanbeige43-33b-qb2",
     repo_url="https://github.com/tenstorrent/agentic-models",
     code_path="src/agentic_models/models/nanbeige_4_3_33b/vllm",
-    # agentic-models vkovacevic/nanbeige-4.3-33b-qb2-uplift (re-port on tt-metal 37178622; not on main yet).
+    # agentic-models Nanbeige package (re-port on tt-metal 37178622); its own revision, after the shared one.
     code_revision="83d7edefa1cd3a7b260088688f635f144c92c625",
 )
 

@@ -39,7 +39,7 @@ QB2_IMPLS = {
         True,
     ),
     "k2_horizon_mova_qb2": ("IFM/K2-Horizon-MoVA-36B-A4B", True),
-    # CI branch only: Nanbeige links at its own (not yet merged) agentic-models revision.
+    # Nanbeige links at its own agentic-models revision (its package lands after the shared one).
     "nanbeige43_33b_qb2": ("Nanbeige/Nanbeige4.3-33B", True),
 }
 
