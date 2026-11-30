@@ -100,3 +100,17 @@ def test_spec_tests_run_the_api_parameter_checks_with_thinking_off():
         c for c in suite["test_cases"] if c["name"] == "VLLMParamConformanceTest"
     ]
     assert case["test_config"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_only_what_the_tt_d_gen_worker_refuses_is_waived():
+    """The worker answers logprobs, n > 1 and the three penalties with 400 "request asks for behaviour this worker does
+    not implement" (tt-shield run 46395184335). Those three checks are waived one by one; there is no waiver for the
+    whole spec workflow, so any of the other six checks failing still blocks."""
+    issues = _spec().device_model_spec.known_issues
+    spec_waivers = [i for i in issues if i.workflow_type.name == "SPEC_TESTS"]
+    assert sorted(i.task_name for i in spec_waivers) == [
+        "test_logprobs",
+        "test_n",
+        "test_penalties",
+    ]
+    assert all("does not implement" in i.reason for i in spec_waivers)
