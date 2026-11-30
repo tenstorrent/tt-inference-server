@@ -19,14 +19,16 @@ namespace tt::runners {
 MockVideoRunner::MockVideoRunner(config::VideoConfig config)
     : videoConfig(std::move(config)) {}
 
-bool MockVideoRunner::healthCheck(bool /*deep*/) {
+bool MockVideoRunner::healthCheck(bool deep) {
   if (const char* ms = std::getenv("TT_VIDEO_MOCK_CANARY_DELAY_MS");
       ms && *ms) {
     std::this_thread::sleep_for(
         std::chrono::milliseconds(std::strtol(ms, nullptr, 10)));
   }
   const char* fail = std::getenv("TT_VIDEO_MOCK_CANARY_FAIL");
-  return !(fail && std::string(fail) == "1");
+  if (fail && std::string(fail) == "1") return false;
+  const char* deepFail = std::getenv("TT_VIDEO_MOCK_CANARY_DEEP_FAIL");
+  return !(deep && deepFail && std::string(deepFail) == "1");
 }
 
 bool MockVideoRunner::warmup() {
