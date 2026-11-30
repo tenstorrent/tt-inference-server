@@ -1508,6 +1508,23 @@ class TestMediaServerDockerEnvVars:
         # The C++ parent throws on a non-LLM MODEL value.
         assert "MODEL" not in env_vars
 
+    def test_cpp_media_server_gets_high_nofile_ulimit(self):
+        from workflows.run_docker_server import _docker_ulimit_args
+
+        cpp_spec, _, _ = get_runtime_model_spec(
+            model="Wan2.2-T2V-A14B-Diffusers", device="blackhole_galaxy"
+        )
+        python_spec = SimpleNamespace(
+            inference_engine="media",
+            model_name="Wan2.2-T2V-A14B-Diffusers",
+            device_type=SimpleNamespace(name="N150"),
+        )
+
+        args = _docker_ulimit_args(cpp_spec)
+        assert args[0] == "--ulimit"
+        assert args[1].startswith("nofile=")
+        assert _docker_ulimit_args(python_spec) == []
+
     @pytest.mark.parametrize(
         ("device", "cpp_device", "chips"),
         [

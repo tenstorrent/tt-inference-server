@@ -601,6 +601,10 @@ def _resolve_training_store_root(setup_config) -> str:
 
 
 _DEFAULT_CPP_MEDIA_SHM_SIZE = "8g"
+# The C++ media server opens every chip of the mesh in one process, and tt-metal
+# keeps a seat lock file open per chip ("Too many open files" at device open on a
+# 32-chip galaxy otherwise), so it gets a high open-file limit.
+_CPP_MEDIA_NOFILE_ULIMIT = "1048576:1048576"
 
 
 def _media_pre_downloaded_weights_path(setup_config, model_spec):
@@ -633,6 +637,14 @@ def _docker_ipc_args(model_spec) -> List[str]:
     if shm_size:
         return ["--ipc", "private", "--shm-size", str(shm_size)]
     return ["--ipc", "host"]
+
+
+def _docker_ulimit_args(model_spec) -> List[str]:
+    """Open-file limit for the container: raised for the C++ media server, which opens
+    every chip of the mesh in one process (see ``_CPP_MEDIA_NOFILE_ULIMIT``)."""
+    if _is_cpp_media_spec(model_spec):
+        return ["--ulimit", f"nofile={_CPP_MEDIA_NOFILE_ULIMIT}"]
+    return []
 
 
 def generate_docker_run_command(
@@ -684,6 +696,7 @@ def generate_docker_run_command(
         *( ["--user", str(runtime_config.image_user)] if runtime_config.image_user and str(runtime_config.image_user) != "1000" else []),
         "--env-file", str(default_dotenv_path),
         *_docker_ipc_args(model_spec),
+        *_docker_ulimit_args(model_spec),
         *device_map_strs,
         "--mount", "type=bind,src=/dev/hugepages-1G,dst=/dev/hugepages-1G",
     ]
