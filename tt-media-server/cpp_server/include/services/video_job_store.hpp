@@ -147,13 +147,15 @@ class VideoJobStore {
   /**
    * The in-process runner takes a task: false when its job was cancelled (or
    * failed by the sweep) before the task reached the queue, so the task must
-   * not run. A job that is queued becomes in progress; a task without a job
-   * record (a synchronous request) always runs.
+   * not run. A job that is queued becomes in progress. A task that is not a
+   * job (`isJob` false: a synchronous request) has no record and always runs;
+   * a job whose record is gone (cancelled, then deleted before the claim)
+   * must not.
    */
-  bool claimForRun(uint32_t taskId) {
+  bool claimForRun(uint32_t taskId, bool isJob) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = jobs_.find(taskId);
-    if (it == jobs_.end()) return true;
+    if (it == jobs_.end()) return !isJob;
     if (it->second.status != domain::video::JobStatus::QUEUED) {
       return !domain::video::isTerminal(it->second.status);
     }
