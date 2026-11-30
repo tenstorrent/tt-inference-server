@@ -1031,6 +1031,10 @@ def uninstall() -> None:  # noqa: F811 - extends the function above
     _orig_uninstall()
     from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
 
+    if "sched:set_schedule" in _originals:
+        from models.tt_dit.solvers.unipc import UniPCSolver
+
+        UniPCSolver.set_schedule = _originals.pop("sched:set_schedule")
     if "vae:forward" in _originals:
         from models.tt_dit.models.vae.vae_wan2_1 import WanDecoder
 
@@ -1218,4 +1222,53 @@ def install_vae() -> bool:
         return entry[1].forward(z_BTHWC, logical_h, 0 if t_chunk_size is None else t_chunk_size, logical_w)
 
     WanDecoder.forward = forward
+    return True
+
+
+# --- The noise schedule of the UniPC solver in C++ ----------------------------------------------------------------------------------
+
+
+SCHEDULE_STATS = {"cpp": 0, "python": 0}
+
+
+def install_schedule() -> bool:
+    """UniPCSolver.set_schedule computes sigmas, alphas and timesteps in C++ instead of through the diffusers scheduler.
+
+    Only for the Wan scheduler setup (flow sigmas, final sigma zero, no dynamic or terminal shift, no karras, exponential or beta sigmas);
+    any other setup, or extra arguments, runs the original.
+    """
+    from models.tt_dit.solvers.schedule import Schedule
+    from models.tt_dit.solvers.unipc import UniPCSolver, _State
+
+    original = UniPCSolver.set_schedule
+    _originals.setdefault("sched:set_schedule", original)
+
+    def set_schedule(self, num_inference_steps=None, *, shift=None, **kwargs):
+        import ttnn_wan_cpp
+
+        c = self._scheduler.config
+        supported = (
+            not kwargs
+            and num_inference_steps
+            and c.use_flow_sigmas
+            and not c.use_dynamic_shifting
+            and not (c.use_karras_sigmas or c.use_exponential_sigmas or c.use_beta_sigmas)
+            and c.shift_terminal is None
+            and c.final_sigmas_type == "zero"
+        )
+        if not supported:
+            SCHEDULE_STATS["python"] += 1
+            return original(self, num_inference_steps, shift=shift, **kwargs)
+        value = self._default_shift if shift is None else shift
+        self._scheduler.register_to_config(flow_shift=value)  # the same side effect as the original
+        sigmas, alphas, timesteps = ttnn_wan_cpp.make_flow_schedule(int(num_inference_steps), float(value), int(c.num_train_timesteps))
+        self._schedule = Schedule(
+            sigmas=tuple(sigmas), alphas=tuple(alphas), timesteps=tuple(timesteps), num_train_timesteps=int(c.num_train_timesteps)
+        )
+        self._states = {shape: _State(s.clean_preds, s.corrected, 0) for shape, s in self._states.items()}
+        if self._state is not None:
+            self._state = self._states[tuple(self._state.corrected.shape)]
+        SCHEDULE_STATS["cpp"] += 1
+
+    UniPCSolver.set_schedule = set_schedule
     return True

@@ -357,3 +357,21 @@ The benchmark found a bug: the pipeline decodes inside `CCLManager.transient_pin
 decode when it ends, and the C++ decoder kept them in its store between decodes, so the second decode failed with a `KeyError` in the
 manager. Every variant of the pipeline test decodes only once, so it did not show. Each decode now has a `CclStore` of its own, dropped at the
 end of the call.
+
+### Taking Python out of the host side: schedule, noise, host prep (1 Dec)
+
+Pure C++ (no device), each one compared with the Python/torch code it replaces, bit for bit:
+
+| Piece | File | Check |
+|---|---|---|
+| Noise schedule of the UniPC scheduler (flow sigmas, shift, timesteps, alphas) | `wan_schedule.hpp`, `install_schedule()` | `test_schedule.py`: 60 combinations (12 step counts x 5 shifts), sigmas, alphas and timesteps identical |
+| `torch.manual_seed(s); torch.randn(shape)` | `wan_noise.cpp`, `avx_mathfun_torch.h` | `test_noise.py`: 70 cases (Wan latent shapes, odd sizes, 7 seeds), identical |
+| Patchify and pad, unpatchify, rope cos/sin tables, VAE input (denormalise, channels last, padding) | `wan_host.hpp` | `test_host.py`: 23 cases against torch and diffusers, identical |
+
+Two things found on the way, both about the last bit of floating point:
+
+- The compiler fuses a multiply and an add into one FMA, which rounds once. Python's doubles never do that, so with FMA the schedule differed in
+  one timestep out of 60 (666 against 667). The module is now built with `-ffp-contract=off`.
+- `torch.randn` on this CPU takes torch's AVX2 Box-Muller path with the polynomial log, sin and cos of `avx_mathfun.h` (not libm) and GCC's fused
+  multiply-adds. The C++ copy uses the same header and is built with `-ffp-contract=fast`, in a file of its own because a pragma cannot do it for
+  intrinsics. It reproduces torch only for a torch that picks this kernel (checked with torch 2.14); sizes below 16 are not ported.

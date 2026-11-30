@@ -63,6 +63,8 @@
 #include <ttnn/operations/transformer/sdpa/sdpa.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
+#include "wan_noise.hpp"
+
 namespace nb = nanobind;
 
 namespace {
@@ -349,6 +351,8 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 #include "matmul_config.hpp"
 #include "wan_blocks.hpp"
 #include "wan_denoise.hpp"
+#include "wan_host.hpp"
+#include "wan_schedule.hpp"
 #include "wan_t5.hpp"
 #include "wan_vae.hpp"
 
@@ -525,6 +529,56 @@ NB_MODULE(ttnn_wan_cpp, m) {
       .def("forward", &wanblocks::Decoder::forward, nb::arg("z"), nb::arg("logical_h"), nb::arg("t_chunk_size"),
            nb::arg("logical_w") = 0);
   m.def("make_decoder", &wanblocks::make_decoder, nb::arg("common"));
+  // ---- host side of the pipeline (no device) ----
+  m.def(
+      "host_patchify_pad",
+      [](nb::bytes latents, uint32_t B, uint32_t C, uint32_t F, uint32_t H, uint32_t W, uint32_t pF, uint32_t pH, uint32_t pW,
+         uint32_t padded_n) {
+        auto out = wanhost::patchify_pad(reinterpret_cast<const float*>(latents.c_str()), B, C, F, H, W, pF, pH, pW, padded_n);
+        return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size() * sizeof(float));
+      },
+      nb::arg("latents"), nb::arg("B"), nb::arg("C"), nb::arg("F"), nb::arg("H"), nb::arg("W"), nb::arg("pF"), nb::arg("pH"),
+      nb::arg("pW"), nb::arg("padded_n"));
+  m.def(
+      "host_unpatchify",
+      [](nb::bytes x, uint32_t B, uint32_t padded_n, uint32_t C, uint32_t F, uint32_t H, uint32_t W, uint32_t pF, uint32_t pH,
+         uint32_t pW) {
+        auto out = wanhost::unpatchify(reinterpret_cast<const float*>(x.c_str()), B, padded_n, C, F, H, W, pF, pH, pW);
+        return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size() * sizeof(float));
+      },
+      nb::arg("x"), nb::arg("B"), nb::arg("padded_n"), nb::arg("C"), nb::arg("F"), nb::arg("H"), nb::arg("W"), nb::arg("pF"),
+      nb::arg("pH"), nb::arg("pW"));
+  m.def(
+      "host_rope_features",
+      [](uint32_t head_dim, uint32_t F, uint32_t H, uint32_t W, uint32_t pF, uint32_t pH, uint32_t pW, uint32_t padded_n) {
+        auto r = wanhost::rope_features(head_dim, F, H, W, pF, pH, pW, padded_n);
+        return std::make_pair(
+            nb::bytes(reinterpret_cast<const char*>(r.first.data()), r.first.size() * sizeof(float)),
+            nb::bytes(reinterpret_cast<const char*>(r.second.data()), r.second.size() * sizeof(float)));
+      },
+      nb::arg("head_dim"), nb::arg("F"), nb::arg("H"), nb::arg("W"), nb::arg("pF"), nb::arg("pH"), nb::arg("pW"), nb::arg("padded_n"));
+  m.def(
+      "host_vae_input",
+      [](nb::bytes latents, uint32_t B, uint32_t C, uint32_t T, uint32_t H, uint32_t W, const std::vector<float>& mean,
+         const std::vector<float>& stdv, uint32_t channel_unit, uint32_t h_factor, uint32_t w_factor) {
+        auto r = wanhost::vae_input(
+            reinterpret_cast<const float*>(latents.c_str()), B, C, T, H, W, mean, stdv, channel_unit, h_factor, w_factor);
+        return std::make_tuple(
+            nb::bytes(reinterpret_cast<const char*>(r.data.data()), r.data.size() * sizeof(float)), r.Hpad, r.Wpad, r.Cpad,
+            r.logical_h, r.logical_w);
+      },
+      nb::arg("latents"), nb::arg("B"), nb::arg("C"), nb::arg("T"), nb::arg("H"), nb::arg("W"), nb::arg("mean"), nb::arg("std"),
+      nb::arg("channel_unit"), nb::arg("h_factor"), nb::arg("w_factor"));
+  m.def(
+      "torch_randn",
+      [](uint64_t seed, const std::vector<uint64_t>& shape) {
+        uint64_t n = 1;
+        for (auto d : shape) n *= d;
+        auto v = wannoise::torch_randn_f32(seed, n);
+        return nb::bytes(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(float));
+      },
+      nb::arg("seed"), nb::arg("shape"));
+  m.def("make_flow_schedule", &wanblocks::make_flow_schedule, nb::arg("steps"), nb::arg("shift"), nb::arg("num_train_timesteps") = 1000);
   m.def("make_residual_block", &wanblocks::make_residual_block, nb::arg("common"));
   m.def("make_causal_conv3d", &wanblocks::make_causal_conv3d, nb::arg("common"));
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));

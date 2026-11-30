@@ -55,12 +55,13 @@ def main():
             m._fused_norm_stats_buffer_cache.clear()
         # the very first call of the process (it also compiles the kernels) already runs the block loop in C++: no Python
         # block has run before it, so nothing but the C++ code has created the persistent buffers
-        assert wan_cpp_shim.install_blocks() and wan_cpp_shim.install_step() and wan_cpp_shim.install_denoise() and wan_cpp_shim.install_t5() and wan_cpp_shim.install_vae(), "denoise/t5/vae shim not installed"
+        assert wan_cpp_shim.install_blocks() and wan_cpp_shim.install_step() and wan_cpp_shim.install_denoise() and wan_cpp_shim.install_t5() and wan_cpp_shim.install_vae() and wan_cpp_shim.install_schedule(), "denoise/t5/vae/schedule shim not installed"
         v_first, s_first = call()
         print("cpp_first block loop:", wan_cpp_shim.BLOCK_LOOP_STATS, flush=True)
         out["block_loop_first_call"] = dict(wan_cpp_shim.BLOCK_LOOP_STATS)
         out["denoise_steps_first_call"] = dict(wan_cpp_shim.STEP_STATS)
         out["t5_first_call"] = dict(wan_cpp_shim.T5_STATS)
+        out["schedule_first_call"] = dict(wan_cpp_shim.SCHEDULE_STATS)
         wan_cpp_shim.uninstall()
         wan_cpp_shim._blocks_cache.clear()
         wan_cpp_shim._ccl_stores.clear()
@@ -89,13 +90,15 @@ def main():
             if "blocks" in parts:
                 assert wan_cpp_shim.install_blocks(), "block loop shim not installed"
             if "denoise" in parts:
-                assert wan_cpp_shim.install_blocks() and wan_cpp_shim.install_step() and wan_cpp_shim.install_denoise() and wan_cpp_shim.install_t5() and wan_cpp_shim.install_vae(), "denoise/t5/vae shim not installed"
+                assert wan_cpp_shim.install_blocks() and wan_cpp_shim.install_step() and wan_cpp_shim.install_denoise() and wan_cpp_shim.install_t5() and wan_cpp_shim.install_vae() and wan_cpp_shim.install_schedule(), "denoise/t5/vae/schedule shim not installed"
             if "step" in parts:
                 assert wan_cpp_shim.install_blocks() and wan_cpp_shim.install_step(), "step shim not installed"
             wan_cpp_shim.TIMING = "time" in parts
             wan_cpp_shim.FORCE_PYTHON = "force_python" in parts
             wan_cpp_shim.TIMES["py"].clear()
             wan_cpp_shim.TIMES["cpp"].clear()
+            for k in wan_cpp_shim.SCHEDULE_STATS:
+                wan_cpp_shim.SCHEDULE_STATS[k] = 0
             for k in wan_cpp_shim.T5_STATS:
                 wan_cpp_shim.T5_STATS[k] = 0
             for k in wan_cpp_shim.STEP_STATS:
@@ -127,6 +130,7 @@ def main():
             out.setdefault("block_loop", {})[label] = dict(wan_cpp_shim.BLOCK_LOOP_STATS)
             out.setdefault("denoise_steps", {})[label] = dict(wan_cpp_shim.STEP_STATS)
             out.setdefault("t5", {})[label] = dict(wan_cpp_shim.T5_STATS)
+            out.setdefault("schedule", {})[label] = dict(wan_cpp_shim.SCHEDULE_STATS)
             out.setdefault("host_seconds_per_block", {})[label] = {k: [list(x) for x in v] for k, v in wan_cpp_shim.TIMES.items()}
             print(label, "block loop:", wan_cpp_shim.BLOCK_LOOP_STATS, flush=True)
             out.setdefault("attention_skips", {})[label] = {str(k): v for k, v in wan_cpp_shim.SKIPS.items()}
