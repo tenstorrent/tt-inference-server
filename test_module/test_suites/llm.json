@@ -66,6 +66,26 @@
                     "description": "Qwen3-32B streaming reasoning/tool-call regressions"
                 }
             ]
+        },
+        {
+            "models": [
+                "qwen38_flash_next"
+            ],
+            "devices": [
+                "blackhole_galaxy"
+            ],
+            "test_cases": [
+                {
+                    "template": "VLLMParamConformanceTest",
+                    "enabled": true,
+                    "description": "vLLM chat/completions parameter conformance, thinking off (the suite reads message.content under small max_tokens)",
+                    "targets": {
+                        "chat_template_kwargs": {
+                            "enable_thinking": false
+                        }
+                    }
+                }
+            ]
         }
     ]
 }

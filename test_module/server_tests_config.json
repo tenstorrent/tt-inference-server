@@ -43,7 +43,8 @@
             "Llama-3.1-8B-Instruct",
             "Llama-3.3-70B-Instruct",
             "gpt-oss-20b",
-            "Mistral-Small-3.1-24B-Instruct-2503"
+            "Mistral-Small-3.1-24B-Instruct-2503",
+            "Qwen3.8-Flash-Next"
         ]
     },
     "available_markers": {
@@ -389,6 +390,16 @@
                 "galaxy_t3k",
                 "p150x8",
                 "p300x2"
+            ]
+        },
+        "qwen38_flash_next": {
+            "id_name": "qwen3.8-flash-next",
+            "weights": [
+                "Qwen3.8-Flash-Next"
+            ],
+            "category": "LLM",
+            "compatible_devices": [
+                "blackhole_galaxy"
             ]
         },
         "llama_70b_family": {

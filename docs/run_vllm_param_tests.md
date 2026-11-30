@@ -49,7 +49,15 @@ pytest llm_module/test_vllm_chat_completions.py -sv \
 ```
 
 The supported pytest options (`--endpoint-url`, `--model-name`, `--task-name`,
-`--output-path`) are declared in `llm_module/conftest.py`.
+`--output-path`, `--chat-template-kwargs`) are declared in `llm_module/conftest.py`.
+
+`--chat-template-kwargs` takes a JSON object that is sent as `chat_template_kwargs`
+with every request that does not set its own. The suite reads `message.content`
+under small `max_tokens`, so a model that thinks by default (its answer would
+still be in the reasoning field) needs thinking turned off, e.g.
+`--chat-template-kwargs '{"enable_thinking": false}'`. In the `spec_tests`
+workflow the value comes from the test case's `targets.chat_template_kwargs` in
+`test_module/test_suites/llm.json`.
 
 You will see outputs where you specify `--output-path`, e.g.
 `$TT_INFERENCE_SERVER_REPO_ROOT/workflow_logs/reports_output/spec_tests/test_my_output_path/parameter_report_vllm_chat_completions.json`

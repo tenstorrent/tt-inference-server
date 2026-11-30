@@ -5,13 +5,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 
+from test_fixtures.conftest import _with_payload_defaults
 from test_module._test_common import TestConfig
+from test_module.llm_tests import vllm_param_conformance_test
 from test_module.llm_tests.vllm_param_conformance_test import (
     DEFAULT_MODEL_NAME,
     VLLMParamConformanceTest,
 )
+from test_module.test_categorization_system import TestFilter
+
+THINKING_OFF = {"enable_thinking": False}
 
 
 def _make_test(ctx) -> VLLMParamConformanceTest:
@@ -54,3 +61,92 @@ def test_resolve_model_name_defaults_when_unresolved():
     test = _make_test(ctx)
 
     assert test._resolve_model_name() == DEFAULT_MODEL_NAME
+
+
+def _suite_command(monkeypatch, tmp_path, targets) -> list[str]:
+    """The child pytest command ``_run_pytest_suite`` builds for ``targets``."""
+    commands = []
+
+    class _FakeProcess:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", None
+
+    async def _fake_exec(*command, **kwargs):
+        commands.append(list(command))
+        report = tmp_path / "parameter_report_vllm_chat_completions.json"
+        report.write_text(json.dumps({"results": {}}))
+        return _FakeProcess()
+
+    monkeypatch.setattr(
+        vllm_param_conformance_test.asyncio, "create_subprocess_exec", _fake_exec
+    )
+    test = VLLMParamConformanceTest(TestConfig({}), targets, ctx=_fake_ctx())
+    asyncio.run(
+        test._run_pytest_suite(
+            str(tmp_path), "http://127.0.0.1:8000/v1/chat/completions", "org/model"
+        )
+    )
+    return commands[0]
+
+
+def test_chat_template_kwargs_target_reaches_the_suite(monkeypatch, tmp_path):
+    command = _suite_command(
+        monkeypatch, tmp_path, {"chat_template_kwargs": THINKING_OFF}
+    )
+
+    value = command[command.index("--chat-template-kwargs") + 1]
+    assert json.loads(value) == THINKING_OFF
+
+
+def test_suite_command_has_no_chat_template_kwargs_by_default(monkeypatch, tmp_path):
+    command = _suite_command(monkeypatch, tmp_path, {"num_of_devices": 32})
+
+    assert "--chat-template-kwargs" not in command
+
+
+def test_payload_defaults_fill_only_what_the_test_left_out():
+    defaults = {"model": "org/model", "chat_template_kwargs": THINKING_OFF}
+
+    assert _with_payload_defaults({"max_tokens": 5}, defaults) == {
+        "max_tokens": 5,
+        "model": "org/model",
+        "chat_template_kwargs": THINKING_OFF,
+    }
+    own = {"model": "other", "chat_template_kwargs": {"enable_thinking": True}}
+    assert _with_payload_defaults(own, defaults) == own
+
+
+def test_payload_defaults_skip_unset_options():
+    defaults = {"model": None, "chat_template_kwargs": None}
+
+    assert _with_payload_defaults({"max_tokens": 5}, defaults) == {"max_tokens": 5}
+
+
+def test_payload_defaults_keep_falsy_values():
+    defaults = {"stream": False, "n": 0, "chat_template_kwargs": {}}
+
+    assert _with_payload_defaults({"max_tokens": 5}, defaults) == {
+        "max_tokens": 5,
+        **defaults,
+    }
+
+
+def test_qwen38_flash_next_runs_the_chat_suite_with_thinking_off():
+    """The served model thinks by default and the suite reads message.content."""
+    suites = (
+        TestFilter()
+        .filter_by_model("Qwen3.8-Flash-Next")
+        .filter_by_device("blackhole_galaxy")
+        .filter_prerequisites_by_engine("vLLM")
+        .get_tests()
+    )
+
+    assert [suite["id"] for suite in suites] == ["qwen3.8-flash-next-blackhole_galaxy"]
+    cases = {case["name"]: case for case in suites[0]["test_cases"]}
+    # LLM suites run bare vllm serve, which has no /tt-liveness route.
+    assert "DeviceLivenessTest" not in cases
+    chat_suite = cases["VLLMParamConformanceTest"]
+    assert chat_suite["enabled"]
+    assert chat_suite["targets"]["chat_template_kwargs"] == THINKING_OFF
