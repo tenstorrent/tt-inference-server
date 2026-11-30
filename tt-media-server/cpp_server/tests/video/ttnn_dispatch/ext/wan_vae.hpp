@@ -547,7 +547,10 @@ struct Decoder {
   // t_chunk_size == 0 means None (the full clip in one pass without a cache)
   std::tuple<Tensor, uint32_t, uint32_t> forward(const Tensor& z, uint32_t logical_h, uint32_t t_chunk_size, uint32_t logical_w) {
     auto& c0 = *conv_in;
-    CclScope ccl(*c0.store, c0.bridge, *c0.mesh, c0.topology, c0.num_links, std::nullopt);
+    // The pipeline decodes inside CCLManager.transient_ping_pong_buffers(): the manager frees the buffers first made during the
+    // decode when it ends. So the buffers of one decode must not outlive it: a store of its own, dropped at the end of the call.
+    CclStore decode_store;
+    CclScope ccl(decode_store, c0.bridge, *c0.mesh, c0.topology, c0.num_links, std::nullopt);
     const uint32_t T = z.logical_shape()[1];
     if (logical_w == 0) logical_w = z.logical_shape()[3];
 

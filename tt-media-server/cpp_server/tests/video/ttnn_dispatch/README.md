@@ -339,3 +339,21 @@ Tests on a T3K:
 - `ext/test_vae_attention.py`: the attention block is bit-identical to `WanAttentionBlock` with T = 3, T = 1 and with padded rows and columns.
 - `ext/test_shim_pipeline.py`: whole pipeline, 5 calls. The very first call runs the text encoder, the 4 denoising steps and the VAE decoder in C++
   (no Python block before it); every video is bit-identical to the Python pipeline (79.2 to 79.5 s).
+
+### VAE decode: C++ against Python, and a bug the pipeline test could not see (30 Nov)
+
+`ext/bench_vae_stage.py` times the VAE decode stage of a whole generation in one process, three generations with the Python decoder and then four
+with the C++ decoder (T3K, 832x480, 81 frames, bf16):
+
+| | VAE decode stage |
+|---|---|
+| Python decoder | 3.053, 3.059, 3.059 s |
+| C++ decoder | 3.058 (first, builds the decoder), 3.057, 3.052, 3.060 s |
+
+No difference: the stage is the conv3d and attention on the chips (2.70 of 3.05 s were spent inside ttnn calls waiting). The host dispatch of
+the 6,709 calls that the C++ decoder takes out of Python is at most 0.2 s and hidden behind the device.
+
+The benchmark found a bug: the pipeline decodes inside `CCLManager.transient_ping_pong_buffers()`, which frees the buffers first made during a
+decode when it ends, and the C++ decoder kept them in its store between decodes, so the second decode failed with a `KeyError` in the
+manager. Every variant of the pipeline test decodes only once, so it did not show. Each decode now has a `CclStore` of its own, dropped at the
+end of the call.
