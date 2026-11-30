@@ -318,7 +318,7 @@ templates:
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
         # The trace region the model expects; it must equal trace_region_size
         # below, or the model refuses to start (check_trace_region).
-        QWEN38_TRACE_REGION_SIZE: 4294967296
+        QWEN38_TRACE_REGION_SIZE: 3221225472
         # Row-split prefill step traces captured at start-up, shortest prompt
         # first, until the trace region (less the room kept for the decode
         # traces) is full; the keys left out run eagerly. 64 lifts the model's
@@ -343,11 +343,11 @@ templates:
         # one trace per QSA width: 1M (max_model_len below) has 10 widths,
         # 451-606 MiB. Each row-split step trace takes 93-152 MiB, and the
         # cumulative total by prompt length is 1.9 GiB up to 32K, 2.8 GiB up to
-        # 64K and 3.8 GiB up to 128K. 4 GiB traces every step of prompts up to
-        # ~68K. At 1M about 3 GiB of DRAM per chip stays free. Longer prompts
-        # run the steps that do not fit eagerly; no trace is captured while
-        # serving.
-        trace_region_size: 4294967296  # 4 GiB
+        # 64K and 3.8 GiB up to 128K. 3 GiB traces every step of prompts up to
+        # ~48K and leaves 4.5 GiB of DRAM per chip free during a 1M c32 wave;
+        # 4 GiB runs out of DRAM there. Longer prompts run the steps that do
+        # not fit eagerly; no trace is captured while serving.
+        trace_region_size: 3221225472  # 3 GiB
         # Decode tokens picked on the device from the model's top candidates
         # (greedy and top_k <= 32; the checkpoint's generation_config asks for
         # top_k 20) instead of reading every step's full logits to the host.
