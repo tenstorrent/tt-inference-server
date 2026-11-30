@@ -198,6 +198,8 @@ class TestVideoMatrixExpansion:
         "wan-i2v-p150x4",
         "wan-i2v-p150x8",
         "wan-i2v-p300x2",
+        "wan-blackhole_galaxy",
+        "wan-i2v-blackhole_galaxy",
         "mochi-t3k",
         "mochi-galaxy",
         "mochi-p150x4",
@@ -307,6 +309,17 @@ class TestVideoMatrixExpansion:
                 "VideoGenerationI2VTest",
                 "VideoGenerationI2VParamTest",
             ], f"{suite_id}: unexpected templates {templates}"
+
+    def test_blackhole_galaxy_suites_run_only_the_sync_test(self):
+        # C++ server only; the test reports NA on any other server.
+        suite_map = self._suite_map()
+        for suite_id in ["wan-blackhole_galaxy", "wan-i2v-blackhole_galaxy"]:
+            templates = [tc["template"] for tc in suite_map[suite_id]["test_cases"]]
+            assert templates == ["VideoGenerationSyncTest"], suite_id
+            assert self._case_targets(suite_id, "VideoGenerationSyncTest") == {
+                "num_inference_steps": 4,
+                "request_timeout": 600,
+            }
 
     def test_all_video_suites_single_device(self):
         for suite in self._suite_map().values():

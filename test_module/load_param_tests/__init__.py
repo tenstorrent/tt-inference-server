@@ -57,6 +57,10 @@ from .video_generation_load_test import (
     VideoGenerationLoadTest,
     run_video_generation_load,
 )
+from .video_generation_sync_test import (
+    VideoGenerationSyncTest,
+    run_video_generation_sync,
+)
 from .video_generation_param_test import (
     VideoGenerationParamTest,
     run_video_generation_param,
@@ -88,6 +92,7 @@ __all__ = [
     "VideoGenerationI2VTest",
     "VideoGenerationLoadTest",
     "VideoGenerationParamTest",
+    "VideoGenerationSyncTest",
     "run_audio_transcription_load",
     "run_audio_transcription_load_dp2_chunk30",
     "run_audio_transcription_load_dp2_chunk5",
@@ -107,4 +112,5 @@ __all__ = [
     "run_video_generation_i2v_param",
     "run_video_generation_load",
     "run_video_generation_param",
+    "run_video_generation_sync",
 ]
