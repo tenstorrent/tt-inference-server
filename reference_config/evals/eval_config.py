@@ -780,6 +780,9 @@ def _kimi_k31_tau3_task(
             verifier_env={
                 "TAU2_NL_ASSERTIONS_MODEL": "openai/moonshotai/Kimi-K3.1-Pro",
             },
+            # Kimi K3.1 expects its reasoning sent back with the history (the Harbor
+            # patch in reference_config/evals/patches adds this switch).
+            agent_env={"TAU3_AGENT_PRESERVE_REASONING": "1"},
             task_names_map=task_names_map or {},
         ),
         limit_samples_map={
