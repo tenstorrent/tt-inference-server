@@ -229,9 +229,10 @@ VideoService::VideoService(
 VideoService::VideoService(config::VideoConfig config)
     : BaseAsyncService("VideoService", nullptr, nullptr),
       videoConfig(std::move(config)),
-      jobs(static_cast<size_t>(std::max<int64_t>(
-               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-           envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      jobs(
+          static_cast<size_t>(std::max<int64_t>(
+              1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
+          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
       inProcess_(true) {
   videoConfig.worker_id = 0;
   videoConfig.visible_devices = config::visibleDevicesForWorker(0);
@@ -732,10 +733,9 @@ void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
       if (inQueue_.size() + (inRunning_ ? 1 : 0) >= maxQueueSize) {
         throw QueueFullException{};
       }
-      inQueue_.push_back(InProcessTask{std::move(request),
-                                       std::move(onComplete),
-                                       std::chrono::steady_clock::now(),
-                                       isJob});
+      inQueue_.push_back(
+          InProcessTask{std::move(request), std::move(onComplete),
+                        std::chrono::steady_clock::now(), isJob});
     }
   }
   if (stopping) {
