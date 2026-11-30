@@ -1,6 +1,9 @@
-# AIME 2024 for Kimi-K3.1: the pinned lm-eval fork's r1_aime24 task (r1_evals/aime24.yaml), with the same
-# dataset, prompt, generation settings and metrics. Only the grader differs: utils.py's,
-# which adds the right-hand side of a boxed equation to what the fork's grader accepts.
+# AIME 2024 for Kimi-K3.1: the pinned lm-eval fork's r1_aime24 task (r1_evals/aime24.yaml) with the same
+# dataset, prompt and metrics. Two things differ. The grader is utils.py's, which adds
+# the right-hand side of a boxed equation to what the fork's grader accepts. And the
+# fork's top_k: 40 and n: 1 are left out: the endpoint samples from at most the top 32
+# tokens whatever top_k asks for, and n (completions per request) is 1 by default.
+# eval_config.py's gen_kwargs replace max_gen_toks, temperature, top_p and until.
 task: r1_aime24
 dataset_path: HuggingFaceH4/aime_2024
 output_type: generate_until
@@ -17,9 +20,7 @@ generation_kwargs:
   do_sample: false
   max_gen_toks: 32768
   temperature: 0.6
-  top_k: 40
   top_p: 0.95
-  n: 1
 metric_list:
   - metric: acc
   - metric: exact_match

@@ -25,7 +25,7 @@ from lm_eval.tasks.r1_evals.utils import doc_to_target  # noqa: F401  (r1_math50
 _OPEN, _CLOSE = "{([", "})]"
 # A box holding several values or an inequality is never reduced to one side of an "=".
 _SEVERAL = re.compile(
-    r",|;|\\text\{\s*(and|or)\s*\}|\\quad|\\qquad|<|>|\\le|\\ge|\\ne|\\lt|\\gt"
+    r",|;|\\text\{\s*(and|or)\s*\}|\\quad|\\qquad|<|>|\\(le|ge|ne|lt|gt|leq|geq|neq)(?![a-zA-Z])"
 )
 
 
@@ -94,11 +94,13 @@ def process_results_aime(doc: dict, results: List[str]) -> Dict[str, int]:
     if boxed is None:
         return {"exact_match": 0}
     target = str(doc[next(k for k in doc if k.lower() == "answer")])
-    return {"exact_match": int(any(is_equiv(c, target) for c in regrade_candidates(boxed)))}
+    return {
+        "exact_match": int(any(is_equiv(c, target) for c in regrade_candidates(boxed)))
+    }
 
 
 def _plus_minus(s: str) -> Optional[List[str]]:
-    """"a\\pm b" with exactly one top-level \\pm -> ["a-b", "a+b"], else None."""
+    """ "a\\pm b" with exactly one top-level \\pm -> ["a-b", "a+b"], else None."""
     p = _split_top_level(s, "\\pm")
     if len(p) == 2 and p[0].strip() and p[1].strip():
         return [f"{p[0]}-{p[1]}", f"{p[0]}+{p[1]}"]
@@ -110,10 +112,12 @@ def _r1_equal(a: str, b: str) -> bool:
 
 
 def _plus_minus_equal(pred: str, gold: str) -> bool:
-    """"a\\pm b" against the two-element list "a-b, a+b", in either order and on either side."""
+    """ "a\\pm b" against the two-element list "a-b, a+b", in either order and on either side."""
     for one, other in ((gold, pred), (pred, gold)):
         pair = _plus_minus(one)
-        items = [x.strip() for x in _split_top_level(re.sub(r"\\[,;! ]", "", other), ",")]
+        items = [
+            x.strip() for x in _split_top_level(re.sub(r"\\[,;! ]", "", other), ",")
+        ]
         items = [x for x in items if x]
         if pair and len(items) == 2:
             if (_r1_equal(items[0], pair[0]) and _r1_equal(items[1], pair[1])) or (
