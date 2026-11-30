@@ -14,12 +14,17 @@
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
+#include <atomic>
+#include <exception>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <type_traits>
 #include <variant>
 #include <vector>
 
 #include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/tensor/serialization.hpp>
 #include <ttnn/operations/data_movement/concat/concat.hpp>
 #include <ttnn/operations/data_movement/squeeze/squeeze.hpp>
 #include <ttnn/operations/eltwise/unary/unary.hpp>
@@ -327,6 +332,39 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 #include "matmul_config.hpp"
 #include "wan_blocks.hpp"
 
+// Loads many .tensorbin files onto the mesh (what Parameter.load does one by one from Python), with the GIL released. With
+// threads > 1 the files are loaded by that many threads at once.
+std::vector<ttnn::Tensor> load_tensors(const std::vector<std::string>& paths, ttnn::MeshDevice* mesh, uint32_t threads) {
+  nb::gil_scoped_release release;
+  std::vector<std::optional<ttnn::Tensor>> loaded(paths.size());
+  std::atomic<size_t> next{0};
+  std::exception_ptr error;
+  std::mutex error_mutex;
+  auto work = [&]() {
+    for (size_t i = next++; i < paths.size(); i = next++) {
+      try {
+        loaded[i] = ttnn::load_tensor_flatbuffer(paths[i], mesh);
+      } catch (...) {
+        std::lock_guard<std::mutex> lock(error_mutex);
+        if (!error) error = std::current_exception();
+        next = paths.size();
+      }
+    }
+  };
+  if (threads <= 1) {
+    work();
+  } else {
+    std::vector<std::thread> pool;
+    for (uint32_t t = 0; t < threads; ++t) pool.emplace_back(work);
+    for (auto& t : pool) t.join();
+  }
+  if (error) std::rethrow_exception(error);
+  std::vector<ttnn::Tensor> out;
+  out.reserve(loaded.size());
+  for (auto& t : loaded) out.push_back(std::move(*t));
+  return out;
+}
+
 }  // namespace
 
 NB_MODULE(ttnn_wan_cpp, m) {
@@ -419,6 +457,7 @@ NB_MODULE(ttnn_wan_cpp, m) {
   m.def("get_matmul_config", &wanblocks::get_matmul_config, nb::arg("M"), nb::arg("K"), nb::arg("N"), nb::arg("grid_x"),
         nb::arg("grid_y"));
   m.attr("matmul_tables_source_sha256") = kMatmulTablesSourceSha256;
+  m.def("load_tensors", &load_tensors, nb::arg("paths"), nb::arg("mesh_device"), nb::arg("threads") = 1);
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));
   m.def("attention_core_ring", &attention_core_ring, nb::arg("q"), nb::arg("k"), nb::arg("v_1BNF"), nb::arg("dummy_joint"),
         nb::arg("persistent_output_buffer_k"), nb::arg("persistent_output_buffer_v"), nb::arg("semaphores"),

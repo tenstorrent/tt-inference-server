@@ -222,3 +222,11 @@ bit-identical (78.7 to 79.3 s on this day's machine).
 
 Still Python around it: `combined_step` and the pipeline loop, the scheduler, weight loading, the 1D config choice, VAE and text
 encoder.
+
+### Weight loading from C++: measured, no gain (30 Nov)
+
+`ttnn_wan_cpp.load_tensors(paths, mesh, threads)` loads many `.tensorbin` files with the GIL released (`bench_load_weights.py`
+times it). The 855 tensors of one Wan2.2 transformer on the T3K (page cache warm): Python `ttnn.load_tensor` loop 1.97 s (twice:
+1.99, 1.95), C++ one thread 1.91 s (1.92), C++ four threads 1.77 s. That is 3 to 10 % at best, 0.06 to 0.2 s per load, and a
+generation loads a transformer twice. The time is the upload to the device, not Python, so a C++ weight store was not written:
+it would also have to take over the load, eviction and reload lifecycle of `dynamic_load` for no measurable time.
