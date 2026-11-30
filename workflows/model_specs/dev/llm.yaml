@@ -3494,6 +3494,35 @@ templates:
       reasoning_parser_name: mistral
       tool_call_parser_name: mistral
 
+# MiMo-V2.6-Flash-RL on the Blaze d-gen P/D deployment on exabox (decode:
+# agentic-models' Reload ring on tt-blaze, one galaxy; prefill: agentic-models'
+# tt-metal runner, one galaxy; chart values in tt-orchestration
+# charts/ttop-pmix-disaggregated-dgen/values/values.mimo-v2.6-flash-rl.yaml, at
+# agentic-models main 7e407152). Remote-served like the entries above: evaluated
+# against the dynamo frontend via `--server-url`; the device entry only lets the
+# model resolve through MODEL_SPECS / EVAL_CONFIGS (r1_gpqa_diamond) and the
+# benchmark sweep. max_concurrency follows the chart's global.pd.maxSlots (1),
+# so the sweep runs every point at one user; max_context is the chart's
+# global.model.maxSeqLen (1,044,480). The parsers are the dgen-workers'
+# (--reasoning-parser qwen3, --tool-call-parser qwen3_coder).
+- weights:
+    - XiaomiMiMo/MiMo-V2.6-Flash-RL
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 1
+      max_context: 1044480  # 1020 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    XiaomiMiMo/MiMo-V2.6-Flash-RL:
+      remote_api_model: XiaomiMiMo/MiMo-V2.6-Flash-RL
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+
 - weights:
     - moonshotai/Kimi-K2.7-Code
   impl: blaze

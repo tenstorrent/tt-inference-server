@@ -5193,6 +5193,72 @@ _eval_config_list = [
             ),
         ],
     ),
+    # =========================================================================
+    # MiMo-V2.6-Flash-RL - GPQA-Diamond for the Blaze d-gen P/D deployment on
+    # exabox (tt-orchestration charts/ttop-pmix-disaggregated-dgen/values/
+    # values.mimo-v2.6-flash-rl.yaml, agentic-models main 7e407152), resolved
+    # through the SUPER_CLUSTER spec in workflows/model_specs/dev/llm.yaml and
+    # run against the dynamo frontend with --server-url. Same task settings as
+    # the Mistral-Small-4 d-gen config above, with MiMo's own sampling.
+    #   - Thinking is on by default: MiMo's chat template only skips it when a
+    #     request sets enable_thinking=false, and the dgen-worker's qwen3
+    #     reasoning parser moves the <think> block out of the final message.
+    #   - Sampling is the model card's recommendation (temperature=1.0,
+    #     top_p=0.95, also in generation_config.json).
+    #   - No reference score: the MiMo-V2.6 model card publishes no
+    #     GPQA-Diamond result and there is no GPU reference run yet, so the
+    #     score is informational.
+    #   - The deployment serves one request at a time, so a full 198-question
+    #     run is sequential.
+    # =========================================================================
+    EvalConfig(
+        hf_model_repo="XiaomiMiMo/MiMo-V2.6-Flash-RL",
+        tasks=[
+            EvalTask(
+                # R1-style zero-shot reasoning GPQA Diamond: the model reasons
+                # then emits a final answer; the task's extractor scores
+                # exact_match,none.
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="MiMo-V2.6 model card (Evaluation Results) lists no GPQA-Diamond score",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref="no GPU reference run yet",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                # Chat endpoint so the server applies MiMo's chat template and
+                # reasoning parser.
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 1044480,
+                },
+                # stream=false is REQUIRED: lm-eval's local-chat-completions
+                # streaming parser raises KeyError 'message' on every response.
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 64 * 1024,
+                    # Never empty: the Dynamo frontend rejects `stop: []` with 400
+                    # "Stop sequences array cannot be empty". MiMo's end-of-turn
+                    # token; generation still ends at the model's EOS.
+                    "until": ["<|im_end|>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.05,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
     EvalConfig(
         hf_model_repo="Qwen/QwQ-32B",
         tasks=[
