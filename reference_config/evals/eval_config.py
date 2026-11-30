@@ -689,6 +689,110 @@ _KIMI_K31_LM_EVAL_TASKS = os.path.join(
 # an HF repo, so they use the checkpoint's public one.
 _KIMI_K31_TOKENIZER = "moonshotai/Kimi-K3.1-Pro"
 
+
+def _kimi_k31_model_kwargs(timeout: int = 7200) -> dict:
+    """lm-eval model arguments of every Kimi-K3.1 task: the 1048576-token context, the
+    checkpoint's tokenizer and the per-request client timeout in seconds."""
+    return {
+        "max_length": 1048576,
+        "tokenizer": _KIMI_K31_TOKENIZER,
+        "timeout": timeout,
+    }
+
+
+def _kimi_k31_gen_kwargs(max_gen_toks: int, stream: str = "false") -> dict:
+    """Request settings of every Kimi-K3.1 lm-eval task. The prompt and max_gen_toks
+    together must fit the 1048576-token context."""
+    return {
+        "max_gen_toks": max_gen_toks,
+        # Dynamo rejects an empty stop list with 400; this is K3/K3.1's EOS string.
+        "until": ["[EOS]"],
+        "do_sample": "true",
+        # Moonshot reports single-step benchmarks at temperature 1.0 / top_p 0.95.
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "stream": stream,
+    }
+
+
+def _kimi_k31_tau3_task(
+    task_name: str,
+    task_glob: str,
+    n_tasks: int,
+    task_names_map: Optional[dict] = None,
+) -> "EvalTask":
+    """A tau3-bench domain for Kimi-K3.1: the domains share the agent, sampling and
+    harness timeouts and differ in the tasks they select."""
+    return EvalTask(
+        task_name=task_name,
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=EvalTaskScore(
+            # Not yet measured for K3.1.
+            published_score=None,
+            published_score_ref=None,
+            gpu_reference_score=None,
+            gpu_reference_score_ref=None,
+            score_func=score_task_single_key,
+            score_func_kwargs={
+                "result_keys": ["accuracy"],
+                "unit": "percent",
+            },
+            tolerance=0.10,
+        ),
+        agentic_eval_config=TerminalBenchEvalConfig(
+            dataset="sierra-research/tau3-bench",
+            agent="tau3_llm_agent",
+            agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+            task_names=[task_glob],
+            # A single served instance is shared by the agent,
+            # the simulated user, and the Natural Language verifier.
+            n_concurrent_trials=15,
+            n_attempts=1,
+            n_tasks=n_tasks,
+            override_cpus=4,
+            override_memory_mb=8 * 1024,
+            agent_timeout_sec=3600,
+            agent_kwargs={
+                "tau2_trial_index": 0,
+                "temperature": 1.0,
+                # The adapter's build_llm_args() sets only temperature,
+                # so top_p has to be pinned here to reach the agent.
+                #
+                # Must stay a JSON *string*: agent_kwargs are written
+                # verbatim into the harbor config file, and the adapter
+                # shlex.quotes this value onto the container command
+                # line, which fails with TypeError on a dict.
+                "llm_args_json": '{"top_p": 1.0}',
+                "max_steps": 200,
+                # Default is 120s; a single reasoning user-sim turn under
+                # load can exceed that and trip an MCP request timeout.
+                "tool_timeout_sec": 900,
+                # MCP session.initialize exceeds the 120s default when
+                # many sandboxes start at once.
+                "read_timeout_sec": 900,
+            },
+            # NOTE: values injected here are passed to the Harbor
+            # container verbatim. Unlike the task.toml env, the
+            # "${VAR:-default}" template syntax is NOT resolved on this
+            # path, so use literal values -- a templated model name
+            # reaches litellm unexpanded and fails with "LLM Provider
+            # NOT provided". OPENAI_BASE_URL / OPENAI_API_KEY are
+            # injected into environment.env by build_harbor_config after
+            # runtime authentication configures the endpoint.
+            environment_env={
+                "TAU2_USER_MODEL": "openai/moonshotai/Kimi-K3.1",
+            },
+            verifier_env={
+                "TAU2_NL_ASSERTIONS_MODEL": "openai/moonshotai/Kimi-K3.1",
+            },
+            task_names_map=task_names_map or {},
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: 3,
+        },
+    )
+
+
 # Per-request client timeout for QwQ-32B r1_* tasks (lm-eval local-completions
 # `timeout`, an aiohttp ClientTimeout total per request; harness default 1800 s).
 # The r1 task YAMLs generate up to max_gen_toks=32768 and the GPU reference
@@ -2486,150 +2590,24 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 5,
                 },
             ),
-            EvalTask(
-                task_name="tau3_bench_banking",
-                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
-                score=EvalTaskScore(
-                    # Not yet measured for K3.1.
-                    published_score=None,
-                    published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
-                    score_func=score_task_single_key,
-                    score_func_kwargs={
-                        "result_keys": ["accuracy"],
-                        "unit": "percent",
-                    },
-                    tolerance=0.10,
-                ),
-                agentic_eval_config=TerminalBenchEvalConfig(
-                    dataset="sierra-research/tau3-bench",
-                    agent="tau3_llm_agent",
-                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
-                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
-                    # A single served instance is shared by the agent,
-                    # the simulated user, and the Natural Language verifier.
-                    n_concurrent_trials=15,
-                    n_attempts=1,
-                    n_tasks=97,
-                    override_cpus=4,
-                    override_memory_mb=8 * 1024,
-                    agent_timeout_sec=3600,
-                    agent_kwargs={
-                        "tau2_trial_index": 0,
-                        "temperature": 1.0,
-                        # The adapter's build_llm_args() sets only temperature,
-                        # so top_p has to be pinned here to reach the agent.
-                        #
-                        # Must stay a JSON *string*: agent_kwargs are written
-                        # verbatim into the harbor config file, and the adapter
-                        # shlex.quotes this value onto the container command
-                        # line, which fails with TypeError on a dict.
-                        "llm_args_json": '{"top_p": 1.0}',
-                        "max_steps": 200,
-                        # Default is 120s; a single reasoning user-sim turn under
-                        # load can exceed that and trip an MCP request timeout.
-                        "tool_timeout_sec": 900,
-                        # MCP session.initialize exceeds the 120s default when
-                        # many sandboxes start at once.
-                        "read_timeout_sec": 900,
-                    },
-                    # NOTE: values injected here are passed to the Harbor
-                    # container verbatim. Unlike the task.toml env, the
-                    # "${VAR:-default}" template syntax is NOT resolved on this
-                    # path, so use literal values -- a templated model name
-                    # reaches litellm unexpanded and fails with "LLM Provider
-                    # NOT provided". OPENAI_BASE_URL / OPENAI_API_KEY are
-                    # injected into environment.env by build_harbor_config after
-                    # runtime authentication configures the endpoint.
-                    environment_env={
-                        "TAU2_USER_MODEL": "openai/moonshotai/Kimi-K3.1",
-                    },
-                    verifier_env={
-                        "TAU2_NL_ASSERTIONS_MODEL": "openai/moonshotai/Kimi-K3.1",
-                    },
-                    task_names_map={
-                        EvalLimitMode.CI_NIGHTLY: [
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-001",
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-022",
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-050",
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-075",
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-100",
-                        ],
-                    },
-                ),
-                limit_samples_map={
-                    EvalLimitMode.SMOKE_TEST: 3,
+            _kimi_k31_tau3_task(
+                "tau3_bench_banking",
+                "sierra-research/tau3-bench__tau3-banking_knowledge-*",
+                n_tasks=97,
+                task_names_map={
+                    EvalLimitMode.CI_NIGHTLY: [
+                        "sierra-research/tau3-bench__tau3-banking_knowledge-task-001",
+                        "sierra-research/tau3-bench__tau3-banking_knowledge-task-022",
+                        "sierra-research/tau3-bench__tau3-banking_knowledge-task-050",
+                        "sierra-research/tau3-bench__tau3-banking_knowledge-task-075",
+                        "sierra-research/tau3-bench__tau3-banking_knowledge-task-100",
+                    ],
                 },
             ),
-            # tau3 airline domain (50 tasks): same agent, sampling and harness
-            # timeouts as the banking entry above.
-            EvalTask(
-                task_name="tau3_bench_airline",
-                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
-                score=EvalTaskScore(
-                    # Not yet measured for K3.1.
-                    published_score=None,
-                    published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
-                    score_func=score_task_single_key,
-                    score_func_kwargs={
-                        "result_keys": ["accuracy"],
-                        "unit": "percent",
-                    },
-                    tolerance=0.10,
-                ),
-                agentic_eval_config=TerminalBenchEvalConfig(
-                    dataset="sierra-research/tau3-bench",
-                    agent="tau3_llm_agent",
-                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
-                    task_names=["sierra-research/tau3-bench__tau3-airline-*"],
-                    # A single served instance is shared by the agent,
-                    # the simulated user, and the Natural Language verifier.
-                    n_concurrent_trials=15,
-                    n_attempts=1,
-                    n_tasks=50,
-                    override_cpus=4,
-                    override_memory_mb=8 * 1024,
-                    agent_timeout_sec=3600,
-                    agent_kwargs={
-                        "tau2_trial_index": 0,
-                        "temperature": 1.0,
-                        # The adapter's build_llm_args() sets only temperature,
-                        # so top_p has to be pinned here to reach the agent.
-                        #
-                        # Must stay a JSON *string*: agent_kwargs are written
-                        # verbatim into the harbor config file, and the adapter
-                        # shlex.quotes this value onto the container command
-                        # line, which fails with TypeError on a dict.
-                        "llm_args_json": '{"top_p": 1.0}',
-                        "max_steps": 200,
-                        # Default is 120s; a single reasoning user-sim turn under
-                        # load can exceed that and trip an MCP request timeout.
-                        "tool_timeout_sec": 900,
-                        # MCP session.initialize exceeds the 120s default when
-                        # many sandboxes start at once.
-                        "read_timeout_sec": 900,
-                    },
-                    # NOTE: values injected here are passed to the Harbor
-                    # container verbatim. Unlike the task.toml env, the
-                    # "${VAR:-default}" template syntax is NOT resolved on this
-                    # path, so use literal values -- a templated model name
-                    # reaches litellm unexpanded and fails with "LLM Provider
-                    # NOT provided". OPENAI_BASE_URL / OPENAI_API_KEY are
-                    # injected into environment.env by build_harbor_config after
-                    # runtime authentication configures the endpoint.
-                    environment_env={
-                        "TAU2_USER_MODEL": "openai/moonshotai/Kimi-K3.1",
-                    },
-                    verifier_env={
-                        "TAU2_NL_ASSERTIONS_MODEL": "openai/moonshotai/Kimi-K3.1",
-                    },
-                ),
-                limit_samples_map={
-                    EvalLimitMode.SMOKE_TEST: 3,
-                },
+            _kimi_k31_tau3_task(
+                "tau3_bench_airline",
+                "sierra-research/tau3-bench__tau3-airline-*",
+                n_tasks=50,
             ),
             # Short-prompt generation evals. Only mmlu_pro (5-shot) has prompts
             # above the workers' default min_disagg_tokens (1024); the others
@@ -2654,21 +2632,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 1000000,  # prompt + answer must fit the 1048576 context
-                    # Dynamo rejects an empty stop list with 400; K3/K3.1's EOS string.
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    # Moonshot reports single-step benchmarks at temperature 1.0 / top_p 0.95.
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(1000000),
                 limit_samples_map={EvalLimitMode.SMOKE_TEST: 0.1},
             ),
             EvalTask(
@@ -2691,21 +2656,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 1000000,  # prompt + answer must fit the 1048576 context
-                    # Dynamo rejects an empty stop list with 400; K3/K3.1's EOS string.
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    # Moonshot reports single-step benchmarks at temperature 1.0 / top_p 0.95.
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(1000000),
                 limit_samples_map={EvalLimitMode.SMOKE_TEST: 0.1},
             ),
             EvalTask(
@@ -2728,21 +2680,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 1000000,  # prompt + answer must fit the 1048576 context
-                    # Dynamo rejects an empty stop list with 400; K3/K3.1's EOS string.
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    # Moonshot reports single-step benchmarks at temperature 1.0 / top_p 0.95.
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(1000000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.5,
                     EvalLimitMode.SMOKE_TEST: 0.05,
@@ -2768,21 +2707,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 1000000,  # prompt + answer must fit the 1048576 context
-                    # Dynamo rejects an empty stop list with 400; K3/K3.1's EOS string.
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    # Moonshot reports single-step benchmarks at temperature 1.0 / top_p 0.95.
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(1000000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.02,
@@ -2806,21 +2732,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 1000000,  # prompt + answer must fit the 1048576 context
-                    # Dynamo rejects an empty stop list with 400; K3/K3.1's EOS string.
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    # Moonshot reports single-step benchmarks at temperature 1.0 / top_p 0.95.
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(1000000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.05,
                     EvalLimitMode.SMOKE_TEST: 0.01,
@@ -2852,19 +2765,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "stream": "false",
-                    "max_gen_toks": 900000,  # prompt + answer must fit the 1048576 context
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: None,
                     EvalLimitMode.SMOKE_TEST: None,
@@ -2894,19 +2796,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 900000,  # prompt + answer must fit the 1048576 context
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.05,
@@ -2930,19 +2821,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 900000,  # prompt + answer must fit the 1048576 context
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.05,
@@ -2966,19 +2846,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 900000,  # prompt + answer must fit the 1048576 context
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.05,
@@ -3002,19 +2871,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 900000,  # prompt + answer must fit the 1048576 context
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.05,
@@ -3038,19 +2896,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 900000,  # prompt + answer must fit the 1048576 context
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.05,
@@ -3074,19 +2921,8 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 900000,  # prompt + answer must fit the 1048576 context
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "false",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.05,
@@ -3114,20 +2950,9 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 140000,  # 1048576 minus the longest prompt (~900K) and its template
-                    # https://huggingface.co/moonshotai/Kimi-K3/blob/main/tokenizer_config.json
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                    "stream": "true",
-                },
+                model_kwargs=_kimi_k31_model_kwargs(),
+                # max_gen_toks: 1048576 minus the longest prompt (~900K) and its template
+                gen_kwargs=_kimi_k31_gen_kwargs(140000, stream="true"),
                 # Select samples by input sequence length (ISL). ISL is measured
                 # by tokenizing each sample's context with `pretrained`; only
                 # samples with minimum_isl <= ISL <= maximum_isl are kept.
@@ -3168,19 +2993,9 @@ _eval_config_list = [
                 ),
                 workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
                 use_chat_api=True,
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 14400,
-                },
-                gen_kwargs={
-                    "stream": "false",
-                    "max_gen_toks": 1000000,  # prompts are under 1K tokens
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                },
+                model_kwargs=_kimi_k31_model_kwargs(timeout=14400),
+                # max_gen_toks: prompts are under 1K tokens
+                gen_kwargs=_kimi_k31_gen_kwargs(1000000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 33,
                     EvalLimitMode.SMOKE_TEST: 2,
@@ -3201,19 +3016,8 @@ _eval_config_list = [
                     score_func=score_task_single_key,
                     score_func_kwargs={"result_keys": ["f1,none"], "unit": "percent"},
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 14400,
-                },
-                gen_kwargs={
-                    "stream": "false",
-                    "max_gen_toks": 900000,
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                },
+                model_kwargs=_kimi_k31_model_kwargs(timeout=14400),
+                gen_kwargs=_kimi_k31_gen_kwargs(900000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.01,
@@ -3235,19 +3039,8 @@ _eval_config_list = [
                     score_func=score_task_single_key,
                     score_func_kwargs={"result_keys": ["f1,none"], "unit": "percent"},
                 ),
-                model_kwargs={
-                    "max_length": 1048576,
-                    "tokenizer": _KIMI_K31_TOKENIZER,
-                    "timeout": 14400,
-                },
-                gen_kwargs={
-                    "stream": "false",
-                    "max_gen_toks": 34000,
-                    "until": ["[EOS]"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.95,
-                },
+                model_kwargs=_kimi_k31_model_kwargs(timeout=14400),
+                gen_kwargs=_kimi_k31_gen_kwargs(34000),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.25,
                     EvalLimitMode.SMOKE_TEST: 0.01,
