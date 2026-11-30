@@ -131,27 +131,39 @@ class Job:
 
     def start(self):
         a = self.args
+        # The folders and the key go to the launcher through its environment, and the
+        # numbers are built from integers, so no string from the command line is part
+        # of the command.
         cmd = [
             RUN_SCRIPT,
-            "--tt-metal",
-            a.tt_metal,
-            "--dit-cache",
-            a.dit_cache,
-            "--api-key",
-            a.api_key,
             "--ranks",
-            str(a.ranks),
+            str(int(a.ranks)),
             "--port",
-            str(a.port),
+            str(int(a.port)),
             "--workdir",
             self.dir,
         ]
         if a.ranks == 4:
-            cmd += ["--host-topology", a.host_topology, "--card-order", a.card_order]
+            cmd += [
+                "--host-topology",
+                ", ".join(str(n) for n in a.topology),
+                "--card-order",
+                " ".join(str(n) for n in a.cards),
+            ]
+        env = dict(
+            os.environ,
+            TT_METAL_HOME=a.tt_metal,
+            TT_DIT_CACHE_DIR=a.dit_cache,
+            OPENAI_API_KEY=a.api_key,
+        )
         self.logf = open(self.log, "wb")
         self.t_start = time.time()
         self.proc = subprocess.Popen(
-            cmd, stdout=self.logf, stderr=subprocess.STDOUT, start_new_session=True
+            cmd,
+            env=env,
+            stdout=self.logf,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
         return self
 
@@ -363,6 +375,8 @@ def check_launcher_args(ap, args):
         ap.error('--host-topology must look like "2, 2"')
     if not re.fullmatch(r"[0-3]( [0-3]){3}", args.card_order):
         ap.error('--card-order must be four card numbers like "0 1 2 3"')
+    args.topology = tuple(int(n) for n in re.findall(r"\d", args.host_topology))
+    args.cards = tuple(int(n) for n in re.findall(r"\d", args.card_order))
 
 
 def main():
