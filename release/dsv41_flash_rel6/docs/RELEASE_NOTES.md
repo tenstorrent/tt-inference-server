@@ -2,7 +2,7 @@
 
 Start-up and benchmark commands: `GETTING_STARTED.md`. Build: `BUILD_FROM_SOURCE.md`. Measurements: `RESULTS.md`. Raw files behind every number: `RAW_DATA.md`.
 
-Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327` (local tag, nothing pushed), a thin layer over the 0.24.0 release image. The B=16 entry selects the `t16_kernels/final` kernel overlay (files are inside the image, nothing to mount); the B=8 entry runs on stock kernels.
+Image `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.25.0-b5fecba-c82da22` (image id `ddb441207b25`, the same image as the local build tag `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327`), a thin layer over the 0.24.0 release image. The B=16 entry selects the `t16_kernels/final` kernel overlay (files are inside the image, nothing to mount); the B=8 entry runs on stock kernels.
 
 ## What is supported
 

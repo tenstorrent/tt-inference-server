@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started
 
-Image `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327` (release 0.25.0, local tag, not pushed; if you pushed it under another name, use that name as `IMG`)
+Image `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.25.0-b5fecba-c82da22` (release 0.25.0, image id `ddb441207b25`; local build tag `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327` is the same image)
 
 Server and benchmark client both run on the same host; everything below assumes that.
 
@@ -14,7 +14,7 @@ Server and benchmark client both run on the same host; everything below assumes 
 Pick the entry by batch size: `deepseek-v41-flash-b8-1m` (8 users) or `deepseek-v41-flash-b16-1m` (16 users). Both give 1M context per user. Both entries carry the optimisation stack and the image/prefix-cache fix flags (see RELEASE_NOTES.md); no extra flags are needed. The `b16-1m` entry selects the `t16_kernels/final` JIT kernel overlay (`TT_METAL_KERNEL_PATH` in the catalog); the 9 overlay files are already inside the image (`/home/container_app_user/tt-metal/models/demos/blackhole/deepseek_v41_flash/tt/t16_kernels/final`, sha256-identical to the 0.24.0 image's) and nothing has to be mounted. The `b8-1m` entry runs on the stock kernels (no `TT_METAL_KERNEL_PATH`).
 
 ```bash
-IMG=dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327
+IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.25.0-b5fecba-c82da22
 IMPL=deepseek-v41-flash-b8-1m                      # or deepseek-v41-flash-b16-1m
 CKPT=/path/to/DeepSeek-V4.1-Flash
 CACHE=/path/to/nvme/cache      # directory on the NVMe that holds the TT cache (weights/, unified/, kernels/); empty on a new host, the first boot fills it, reuse the same directory for later boots

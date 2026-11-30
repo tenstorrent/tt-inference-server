@@ -1,11 +1,11 @@
 ## 3. Run AgentX (from inside the image, no other files needed)
 
-Image with the AgentX client: `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327`. The AgentX client tree and baked client environment are those of the 0.24.0 release image (scripts/dsv41_agentx/agentx_metrics.py only has a clearer import error).
+Image with the AgentX client: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.25.0-b5fecba-c82da22`. The AgentX client tree and baked client environment are those of the 0.24.0 release image (scripts/dsv41_agentx/agentx_metrics.py only has a clearer import error).
 
 The default is the full run: full trace corpus, 3600 s, sessions = batch size (8 or 16). Start the client in a second container on the same host as the server (server uses `--network host`):
 
 ```bash
-IMG=dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327
+IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.25.0-b5fecba-c82da22
 OUT=$HOME/agentx_out/b8_$(date -u +%m%d_%H%M)     # NOT on the cache NVMe (a board reset can detach it)
 HFC=$HOME/agentx_hf                              # keeps the trace dataset between runs
 mkdir -p $OUT $HFC

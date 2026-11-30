@@ -2,7 +2,7 @@
 
 The release image is a thin layer over the 0.24.0 release image. This guide reproduces that layer (route A, the route we built and verified) and describes the from-source alternative (route B, not run by us). To run the image follow [GETTING_STARTED.md](GETTING_STARTED.md) with `IMG` set to the image you build.
 
-Local image built for this release (nothing was pushed): `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327` (image id `sha256:ddb441207b25f26fabccc164e0147d1d26ad680eaf81a6466a3cfd8498f6e9fe`). An earlier tag `dsv41-flash-local:rel6-b5fecbaade7-c82da22-f8f6c6048` (id `26e75552...`) differs from it only in the baked catalog (no kernel overlay in the B=16 entry); it is kept for the stock-kernel comparison measurements.
+Release image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.25.0-b5fecba-c82da22`, tagged from the local build `dsv41-flash-local:rel6-b5fecbaade7-c82da22-5e13a0327` (image id `sha256:ddb441207b25f26fabccc164e0147d1d26ad680eaf81a6466a3cfd8498f6e9fe`). An earlier tag `dsv41-flash-local:rel6-b5fecbaade7-c82da22-f8f6c6048` (id `26e75552...`) differs from it only in the baked catalog (no kernel overlay in the B=16 entry); it is kept for the stock-kernel comparison measurements.
 
 ## 1. Repositories and commits (all local branches, nothing pushed)
 
