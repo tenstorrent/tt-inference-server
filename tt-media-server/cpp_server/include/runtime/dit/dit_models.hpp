@@ -46,11 +46,21 @@ class WanModel : public DiTModel {
   int stepsFor(const DiTRequest& request) const override;
 };
 
+/** The one size the image-to-video pipeline is built for, on every mesh:
+ *  480p 16:9, the tier the generations API (`/v1/generations/...`) and the
+ *  Python server's evals and benchmarks request. Other sizes are refused at the
+ *  route (domain/video/wan_generations.hpp). */
+constexpr int kWan22I2VHeight = 480;
+constexpr int kWan22I2VWidth = 832;
+
 /** Image-conditioned Wan2.2: image_prompts go to the pipeline. */
 class WanI2VModel : public WanModel {
  public:
   WanI2VModel(RunnerConfig config, ModelSpec spec)
-      : WanModel(std::move(config), std::move(spec)) {}
+      : WanModel(std::move(config), std::move(spec)) {
+    height_ = kWan22I2VHeight;
+    width_ = kWan22I2VWidth;
+  }
   std::string adapterName() const override { return "wan_i2v"; }
   Json::Value buildCall(const DiTRequest& request) const override;
   bool requiresImageConditioning() const override { return true; }

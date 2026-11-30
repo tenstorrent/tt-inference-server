@@ -21,6 +21,7 @@
 #include "domain/video/video_deployment.hpp"
 #include "domain/video/video_media.hpp"
 #include "domain/video/video_mode.hpp"
+#include "domain/video/wan_generations.hpp"
 #include "domain/video_generate_request.hpp"
 #include "services/service_container.hpp"
 #include "utils/http_range.hpp"
@@ -374,10 +375,10 @@ void VideoController::generateI2VUpload(const drogon::HttpRequestPtr& req,
   handle(req, std::move(callback), dv::VideoRoute::I2V, &body);
 }
 
-void VideoController::handle(const drogon::HttpRequestPtr& req,
-                             Callback&& callback,
-                             domain::video::VideoRoute route,
-                             const Json::Value* prepared) {
+void VideoController::handle(
+    const drogon::HttpRequestPtr& req, Callback&& callback,
+    domain::video::VideoRoute route, const Json::Value* prepared,
+    std::function<Json::Value(const Json::Value&)> shapeJob) {
   namespace dv = domain::video;
   // The deployment decides which route it serves (422, Python's wording).
   if (const auto no = dv::routeRefusal(route, deployment_)) {
@@ -562,7 +563,7 @@ void VideoController::submit(const drogon::HttpRequestPtr& req,
     auto job = service->createJob(std::move(request));
     TT_LOG_INFO("[VideoController] generations req={} job={} queued", reqNum,
                 job["id"].asString());
-    callback(jsonBody(job, drogon::k202Accepted));
+    callback(jsonBody(shapeJob ? shapeJob(job) : job, drogon::k202Accepted));
   } catch (const tt::services::QueueFullException& e) {
     auto resp = videoError(drogon::k429TooManyRequests, e.what(),
                            "rate_limit_exceeded");
@@ -681,6 +682,87 @@ void VideoController::deleteJob(const drogon::HttpRequestPtr& /*req*/,
   body["object"] = "video";
   body["deleted"] = true;
   callback(jsonBody(body, drogon::k200OK));
+}
+
+bool VideoController::servesGenerations(const Callback& callback) const {
+  if (deployment_ == domain::video::VideoDeployment::ImageOnly && service) {
+    return true;
+  }
+  callback(videoError(drogon::k404NotFound,
+                      "This deployment does not serve that model.",
+                      "invalid_request_error"));
+  return false;
+}
+
+void VideoController::generateWanI2V(const drogon::HttpRequestPtr& req,
+                                     Callback&& callback) {
+  if (!servesGenerations(callback)) return;
+  auto json = req->getJsonObject();
+  if (!json) {
+    callback(refusal(422, "Invalid JSON body"));
+    return;
+  }
+  Json::Value translated;
+  try {
+    translated = domain::video::wanI2VBody(*json);
+  } catch (const domain::video::MediaRequestError& e) {
+    callback(refusal(e.status(), e.what()));
+    return;
+  }
+  handle(req, std::move(callback), domain::video::VideoRoute::I2V, &translated,
+         [](const Json::Value& job) {
+           return domain::video::wanGenerationsJob(job);
+         });
+}
+
+void VideoController::getGenerationsJob(const drogon::HttpRequestPtr& /*req*/,
+                                        Callback&& callback,
+                                        std::string jobId) {
+  if (!servesGenerations(callback)) return;
+  auto id = service->resolveJobId(jobId);
+  auto job = id ? service->getJob(*id) : std::nullopt;
+  if (!job) {
+    callback(videoError(drogon::k404NotFound, "Job not found",
+                        "invalid_request_error"));
+    return;
+  }
+  callback(jsonBody(domain::video::wanGenerationsJob(*job), drogon::k200OK));
+}
+
+void VideoController::generationsContent(const drogon::HttpRequestPtr& req,
+                                         Callback&& callback,
+                                         std::string jobId,
+                                         std::string index) {
+  if (!servesGenerations(callback)) return;
+  // One output per job. A job that is not completed answers 409 and an unknown
+  // one 404, from the download path.
+  if (index != "0") {
+    callback(videoError(drogon::k404NotFound, "Job has 1 outputs",
+                        "invalid_request_error"));
+    return;
+  }
+  download(req, std::move(callback), std::move(jobId));
+}
+
+void VideoController::cancelGenerationsJob(
+    const drogon::HttpRequestPtr& /*req*/, Callback&& callback,
+    std::string jobId) {
+  if (!servesGenerations(callback)) return;
+  auto id = service->resolveJobId(jobId);
+  auto job = id ? service->cancelJob(*id) : std::nullopt;
+  if (!job) {
+    callback(videoError(drogon::k404NotFound, "Job not found",
+                        "invalid_request_error"));
+    return;
+  }
+  callback(jsonBody(domain::video::wanGenerationsJob(*job), drogon::k200OK));
+}
+
+void VideoController::deleteGenerationsJob(const drogon::HttpRequestPtr& req,
+                                           Callback&& callback,
+                                           std::string jobId) {
+  if (!servesGenerations(callback)) return;
+  deleteJob(req, std::move(callback), std::move(jobId));
 }
 
 }  // namespace tt::api

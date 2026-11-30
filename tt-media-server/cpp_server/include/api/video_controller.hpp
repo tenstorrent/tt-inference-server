@@ -48,6 +48,18 @@ class VideoController : public drogon::HttpController<VideoController> {
                 drogon::Post);
   ADD_METHOD_TO(VideoController::deleteJob, "/v1/videos/generations/{1}",
                 drogon::Delete);
+  // The generations API of the Python server, for Wan2.2 I2V: the same jobs
+  // under /v1/jobs. Served only when the deployment is I2V (404 otherwise).
+  ADD_METHOD_TO(VideoController::generateWanI2V,
+                "/v1/generations/wan-ai/wan2.2-i2v-a14b", drogon::Post);
+  ADD_METHOD_TO(VideoController::getGenerationsJob, "/v1/jobs/{job_id}",
+                drogon::Get);
+  ADD_METHOD_TO(VideoController::generationsContent,
+                "/v1/jobs/{job_id}/content/{index}", drogon::Get);
+  ADD_METHOD_TO(VideoController::cancelGenerationsJob,
+                "/v1/jobs/{job_id}/cancel", drogon::Post);
+  ADD_METHOD_TO(VideoController::deleteGenerationsJob, "/v1/jobs/{job_id}",
+                drogon::Delete);
   METHOD_LIST_END
 
   VideoController();
@@ -78,13 +90,38 @@ class VideoController : public drogon::HttpController<VideoController> {
   void deleteJob(const drogon::HttpRequestPtr& req,
                  std::function<void(const drogon::HttpResponsePtr&)>&& callback,
                  std::string jobId);
+  void generateWanI2V(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void getGenerationsJob(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId);
+  void generationsContent(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId, std::string index);
+  void cancelGenerationsJob(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId);
+  void deleteGenerationsJob(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId);
 
  private:
   /** The shared submit path of the four generation routes. `prepared` is a
    *  body built by the caller (the upload route); null = the JSON body. */
   void handle(const drogon::HttpRequestPtr& req,
               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
-              domain::video::VideoRoute route, const Json::Value* prepared);
+              domain::video::VideoRoute route, const Json::Value* prepared,
+              std::function<Json::Value(const Json::Value&)> shapeJob = {});
+
+  /** False (and the 404 sent) when this deployment is not the Wan2.2 I2V one
+   *  the generations routes belong to. */
+  bool servesGenerations(
+      const std::function<void(const drogon::HttpResponsePtr&)>& callback) const;
 
   /** The rest of a generation request once it has passed the checks: sync or
    *  async submit and the answer. */
