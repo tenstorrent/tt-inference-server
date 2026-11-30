@@ -25,7 +25,9 @@
 # follower ranks never read DEVICE_IDS.
 set -euo pipefail
 
-TT_METAL=""; DIT_CACHE=""; API_KEY="your-secret-key"; RANKS=2; PORT=8000
+# The tt-metal folder, the weight cache and the API key default to TT_METAL_HOME, TT_DIT_CACHE_DIR
+# and OPENAI_API_KEY, so a caller can hand them over in the environment instead of the command line.
+TT_METAL="${TT_METAL_HOME:-}"; DIT_CACHE="${TT_DIT_CACHE_DIR:-}"; API_KEY="${OPENAI_API_KEY:-your-secret-key}"; RANKS=2; PORT=8000
 OUTDIR=""; WORKDIR=""; HOST_TOPOLOGY="2, 2"; CARD_ORDER="0 1 2 3"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -41,7 +43,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
-[ -n "$TT_METAL" ] && [ -n "$DIT_CACHE" ] || { echo "--tt-metal and --dit-cache are required" >&2; exit 2; }
+[ -n "$TT_METAL" ] && [ -n "$DIT_CACHE" ] || { echo "--tt-metal and --dit-cache (or TT_METAL_HOME and TT_DIT_CACHE_DIR) are required" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")/../../../.." && pwd)"   # cpp_server
 WORKDIR="${WORKDIR:-$(mktemp -d /tmp/tt-multihost-XXXXXX)}"
 OUTDIR="${OUTDIR:-$WORKDIR/videos}"
