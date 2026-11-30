@@ -23,6 +23,12 @@
 #include <variant>
 #include <vector>
 
+#include <ttnn/operations/data_movement/permute/permute.hpp>
+#include <ttnn/operations/data_movement/repeat/repeat.hpp>
+#include <ttnn/operations/embedding/embedding.hpp>
+#include <ttnn/operations/experimental/transformer/dit_rms_norm_unary_fused/dit_rms_norm_unary_fused.hpp>
+#include <ttnn/operations/normalization/softmax/softmax.hpp>
+#include <ttnn/operations/transformer/split_query_key_value_and_split_heads/split_query_key_value_and_split_heads.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
 #include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/operations/data_movement/copy/copy.hpp>
@@ -334,6 +340,7 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 #include "matmul_config.hpp"
 #include "wan_blocks.hpp"
 #include "wan_denoise.hpp"
+#include "wan_t5.hpp"
 
 // Loads many .tensorbin files onto the mesh (what Parameter.load does one by one from Python), with the GIL released. With
 // threads > 1 the files are loaded by that many threads at once.
@@ -477,6 +484,10 @@ NB_MODULE(ttnn_wan_cpp, m) {
       nb::arg("blocks"), nb::arg("solver"), nb::arg("step"), nb::arg("t"), nb::arg("latent"), nb::arg("prompt"),
       nb::arg("negative_prompt").none(), nb::arg("N"), nb::arg("rope_cos"), nb::arg("rope_sin"), nb::arg("trans_mat"),
       nb::arg("cfg_enabled"), nb::arg("guidance_scale"), nb::arg("batch"));
+  nb::class_<wanblocks::T5Encoder>(m, "T5Encoder")
+      .def("encode", &wanblocks::T5Encoder::encode, nb::arg("tokens"), nb::arg("mask"), nb::arg("batch_size"),
+           nb::arg("num_videos"));
+  m.def("make_t5_encoder", &wanblocks::make_t5_encoder, nb::arg("common"), nb::arg("layers"));
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));
   m.def("attention_core_ring", &attention_core_ring, nb::arg("q"), nb::arg("k"), nb::arg("v_1BNF"), nb::arg("dummy_joint"),
         nb::arg("persistent_output_buffer_k"), nb::arg("persistent_output_buffer_v"), nb::arg("semaphores"),

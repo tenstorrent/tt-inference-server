@@ -857,6 +857,129 @@ def install_denoise() -> bool:
     return True
 
 
+# --- The umT5 text encoder of the Wan pipeline in C++ ------------------------------------------------------------------------
+#
+# T5Encoder (wan_t5.hpp) runs the embedding, the layers, the final norm, the mask, the gather over the data-parallel axis,
+# repeat and reshape. The tokenizer, the upload of tokens and mask and the relative position ids stay in Python.
+
+T5_STATS = {"cpp": 0, "python": 0}
+_t5_cache = {}  # id(TextEncoder) -> (encoder, T5Encoder or None)
+
+_T5_TAIL = """        prompt_embeds = self._tt_encoder(tt_prompt, attention_mask=tt_mask)[-1]
+
+        # use the mask to zero out the padding tokens.
+        prompt_embeds = prompt_embeds * ttnn.unsqueeze(tt_mask, -1)
+
+        prompt_embeds = self._ccl_manager.all_gather(prompt_embeds, dim=0, mesh_axis=DP_axis, use_hyperparams=True)
+
+        _, seq_len, _ = prompt_embeds.shape
+        prompt_embeds = ttnn.repeat(prompt_embeds, (1, num_videos_per_prompt, 1))
+        return ttnn.reshape(prompt_embeds, (1, batch_size * num_videos_per_prompt, seq_len, -1))
+"""
+_T5_CALL = "        return _wan_cpp_t5(self, tt_prompt, tt_mask, DP_axis, batch_size, num_videos_per_prompt)\n"
+
+
+def _build_t5(enc, tt_prompt, dp_axis):
+    import ttnn_wan_cpp
+    from models.tt_dit.encoders.t5.model_t5 import _compute_relative_position_bias
+    from models.tt_dit.utils.matmul import get_matmul_core_grid
+
+    m = enc._tt_encoder
+    ccl = enc._ccl_manager
+    mesh = enc._device
+    pc = enc._encoder_parallel_config
+    cfg = m.config
+    tp = pc.tensor_parallel
+    layers = list(m.encoder.layers)
+    if ccl.topology != ttnn.Topology.Linear and tp.factor <= 1:
+        return None
+    grid = get_matmul_core_grid(mesh)
+    l0 = layers[0]
+    seq = tt_prompt.shape[-1]
+
+    def w(p):
+        return _padded(p.data)
+
+    M = seq  # rows of the hidden states (padded[-2]); the batch per device is 1 for the Wan prompt pair
+    if _padded(tt_prompt)[0] * seq <= 128:
+        return None  # the plain linear would use the 1D matmul path, which is not ported here
+    qw, wi, wo = w(l0.self_attn.q_proj.weight), w(l0.ff.dense_gated_dense.wi0.weight), w(l0.ff.dense_gated_dense.wo.weight)
+    common = {
+        "mesh_device": mesh,
+        "bridge": CclBridge(ccl),
+        "store": _ccl_stores.setdefault(id(ccl), (ccl, ttnn_wan_cpp.CclStore()))[1],
+        "topology": ccl.topology,
+        "num_links": ccl.num_links,
+        "tp_axis": tp.mesh_axis,
+        "dp_axis": dp_axis,
+        "local_heads": cfg.num_heads // tp.factor,
+        "eps": cfg.layer_norm_eps,
+        "tok_w": m.token_embeddings.weight,
+        "final_norm_w": m.final_layer_norm.weight,
+        "position_ids": _compute_relative_position_bias(
+            seq_length=seq,
+            device=mesh,
+            relative_attention_num_buckets=cfg.relative_attention_num_buckets,
+            relative_attention_max_distance=cfg.relative_attention_max_distance,
+        ),
+        "cfg_qkvo": ttnn_wan_cpp.get_matmul_config(M, qw[-2], qw[-1], grid.x, grid.y),
+        "cfg_wi": ttnn_wan_cpp.get_matmul_config(M, wi[-2], wi[-1], grid.x, grid.y),
+        "cfg_wo": ttnn_wan_cpp.get_matmul_config(M, wo[-2], wo[-1], grid.x, grid.y),
+        "gelu": l0.ff.dense_gated_dense.wi0.fused_activation_fn,
+        "lin_ck": l0.self_attn.q_proj.compute_config,
+        "wo_ck": l0.ff.dense_gated_dense.wo.compute_config,
+        "norm_ck": l0.self_attn.layer_norm.compute_kernel_config,
+        "hifi4_ck": l0.self_attn.hifi4_compute_config,
+    }
+    layer_dicts = [
+        {
+            "q_w": l.self_attn.q_proj.weight, "k_w": l.self_attn.k_proj.weight,
+            "v_w": l.self_attn.v_proj.weight, "o_w": l.self_attn.o_proj.weight,
+            "attn_norm_w": l.self_attn.layer_norm.weight, "ff_norm_w": l.ff.layer_norm.weight,
+            "wi0_w": l.ff.dense_gated_dense.wi0.weight, "wi1_w": l.ff.dense_gated_dense.wi1.weight,
+            "wo_w": l.ff.dense_gated_dense.wo.weight, "rel_w": l.self_attn.relative_attention_bias.weight,
+        }
+        for l in layers
+    ]
+    if not all(l.self_attn.use_relative_position_bias for l in layers):
+        return None  # only UMT5 (a bias table in every layer) is ported
+    return ttnn_wan_cpp.make_t5_encoder(common, layer_dicts)
+
+
+def _wan_cpp_t5(enc, tt_prompt, tt_mask, dp_axis, batch_size, num_videos):
+    entry = _t5_cache.get(id(enc))
+    if entry is None or entry[0] is not enc:
+        entry = (enc, _build_t5(enc, tt_prompt, dp_axis))
+        _t5_cache[id(enc)] = entry
+    if entry[1] is not None:
+        T5_STATS["cpp"] += 1
+        return entry[1].encode(tt_prompt, tt_mask, batch_size, num_videos)
+    T5_STATS["python"] += 1
+    prompt_embeds = enc._tt_encoder(tt_prompt, attention_mask=tt_mask)[-1]
+    prompt_embeds = prompt_embeds * ttnn.unsqueeze(tt_mask, -1)
+    prompt_embeds = enc._ccl_manager.all_gather(prompt_embeds, dim=0, mesh_axis=dp_axis, use_hyperparams=True)
+    _, seq_len, _ = prompt_embeds.shape
+    prompt_embeds = ttnn.repeat(prompt_embeds, (1, num_videos, 1))
+    return ttnn.reshape(prompt_embeds, (1, batch_size * num_videos, seq_len, -1))
+
+
+def install_t5() -> bool:
+    import textwrap
+
+    from models.tt_dit.pipelines.wan import text_encoder as te_mod
+
+    source = inspect.getsource(te_mod.TextEncoder._encode)
+    if source.count(_T5_TAIL) != 1:
+        warnings.warn("TextEncoder._encode: tail not found exactly once; the C++ text encoder is not installed")
+        return False
+    te_mod._wan_cpp_t5 = _wan_cpp_t5
+    namespace = {}
+    exec(textwrap.dedent(source.replace(_T5_TAIL, _T5_CALL)), te_mod.__dict__, namespace)  # noqa: S102
+    _originals.setdefault("t5:_encode", te_mod.TextEncoder._encode)
+    te_mod.TextEncoder._encode = namespace["_encode"]
+    return True
+
+
 def install_blocks() -> bool:
     """Replaces the block loop of WanTransformer3DModel.forward and .inner_step by one C++ call per transformer pass."""
     import textwrap
@@ -887,6 +1010,11 @@ def uninstall() -> None:  # noqa: F811 - extends the function above
     _orig_uninstall()
     from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
 
+    if "t5:_encode" in _originals:
+        from models.tt_dit.pipelines.wan import text_encoder as te_mod
+
+        te_mod.TextEncoder._encode = _originals.pop("t5:_encode")
+        _t5_cache.clear()
     if "pipe:_step" in _originals:
         from models.tt_dit.pipelines.wan.pipeline_wan import WanPipeline
 

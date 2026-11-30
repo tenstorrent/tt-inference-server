@@ -129,6 +129,67 @@ class CclScope {
         std::nullopt, std::nullopt, std::nullopt, false, std::nullopt);
   }
 
+  // CCLManager.all_gather for any rank <= 4 (reshaped to rank 4 and back, as the manager does), optionally with the
+  // hyper-parameters of get_ag_hyperparams and with or without a persistent buffer (a barrier semaphore without).
+  Tensor all_gather_ex(const Tensor& t, int dim, uint32_t axis, bool persistent, bool hyper) {
+    if (mesh_size(axis) == 1) return t;
+    const size_t rank = t.logical_shape().rank();
+    if (dim < 0) dim += static_cast<int>(rank);
+    Tensor x = t;
+    if (rank < 4) {
+      std::vector<uint32_t> sh(4 - rank, 1);
+      for (size_t i = 0; i < rank; ++i) sh.push_back(t.logical_shape()[i]);
+      x = ttnn::reshape(t, ttnn::Shape(sh));
+      dim += static_cast<int>(4 - rank);
+    }
+    std::optional<uint32_t> chunks, workers, buffers;
+    if (hyper) {
+      if (x.logical_shape()[2] > 512) {
+        chunks = 16; workers = 3; buffers = 2;
+      } else {
+        chunks = 10; workers = 2; buffers = 2;
+      }
+    }
+    std::optional<Tensor> buffer;
+    std::optional<tt::tt_metal::GlobalSemaphore> barrier;
+    if (persistent) {
+      buffer = ag_buffer_for(x, dim, axis, x.dtype());
+    } else {
+      barrier = nb::cast<tt::tt_metal::GlobalSemaphore>(bridge_.attr("barrier_semaphore")(axis));
+    }
+    auto sems = ag_semaphores(axis);
+    auto out = ttnn::experimental::all_gather_async(
+        x, buffer, dim, sems, num_links_, std::nullopt, topology_, std::nullopt, axis, false, barrier, false, chunks,
+        workers, buffers, false, std::nullopt);
+    if (rank < 4) {
+      std::vector<uint32_t> sh;
+      for (size_t i = 4 - rank; i < 4; ++i) sh.push_back(out.logical_shape()[i]);
+      out = ttnn::reshape(out, ttnn::Shape(sh));
+    }
+    return out;
+  }
+
+  // CCLManager.reduce_scatter with persistent buffers for any rank <= 4.
+  Tensor reduce_scatter_any(const Tensor& t, int dim, uint32_t axis) {
+    if (mesh_size(axis) == 1) return t;
+    const size_t rank = t.logical_shape().rank();
+    if (dim < 0) dim += static_cast<int>(rank);
+    Tensor x = t;
+    if (rank < 4) {
+      std::vector<uint32_t> sh(4 - rank, 1);
+      for (size_t i = 0; i < rank; ++i) sh.push_back(t.logical_shape()[i]);
+      x = ttnn::reshape(t, ttnn::Shape(sh));
+      dim += static_cast<int>(4 - rank);
+    }
+    auto out = reduce_scatter(x, dim, axis);
+    if (rank < 4) {
+      std::vector<uint32_t> sh;
+      for (size_t i = 4 - rank; i < 4; ++i) sh.push_back(out.logical_shape()[i]);
+      out = ttnn::reshape(out, ttnn::Shape(sh));
+    }
+    return out;
+  }
+
   // CCLManager.reduce_scatter with persistent buffers, rank-4 tensor.
   Tensor reduce_scatter(const Tensor& t, int dim, uint32_t axis) {
     if (mesh_size(axis) == 1) return t;

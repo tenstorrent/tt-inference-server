@@ -56,6 +56,7 @@ shim; 10,332 of them go through C++ with all shims installed, 36 %):
 | Whole block as one C++ function, and the loop over the 40 blocks (`WanBlocks`, `ext/wan_blocks.hpp`) | `WanBlocks.forward` | all 8 passes per generation, from the very first call | done for the T3K configuration (Linear topology, TP 4, SP 2, FSDP), bit-identical |
 | `inner_step` around the blocks: sinusoidal timestep embedding, time embedder, time projection (reduce-scatter without persistent buffers), patch embedding, output norm, gather, `proj_out` | `WanBlocks.forward_step` | 8 of 8 steps per generation | done for the T3K configuration, bit-identical |
 | One denoising step (`WanPipeline._step`): timestep and guidance tensors, bf16 model input, cond and uncond `inner_step`, CFG `lerp`, UniPC solver step | `denoise_step`, `Unipc` (`ext/wan_denoise.hpp`) | 4 of 4 steps per generation | done for the plain path, bit-identical |
+| umT5 text encoder (embedding, 24 layers, final norm, mask, gather, repeat) | `T5Encoder` (`ext/wan_t5.hpp`) | 1 of 1 encode per generation | done, bit-identical (tokenizer, token/mask upload and relative position ids stay in Python) |
 | Trace capture and replay in C++ | not started | | cannot be checked on this T3K (`dynamic_load` moves the weights) |
 | VAE decoder, scheduler, text encoder | not started | | the VAE decode is the largest host cost that remains with trace on |
 
@@ -262,3 +263,15 @@ about 0.03 s (the Python layer) and at most 0.22 s (all host dispatch, if it cou
 VAE decoder alone is 2,138 lines of Python (conv3d blockings, causal caches, group norms) and the umT5 encoder is a second model, so it
 was not ported: weeks of work for a gain smaller than the run-to-run noise of the machine (about 0.3 s). Worth doing only if the goal is
 a server with no Python interpreter at all, not for speed.
+
+### The umT5 text encoder in C++ (30 Nov)
+
+`T5Encoder` (`ext/wan_t5.hpp`, `install_t5()`) runs the encoder of `pipelines/wan/text_encoder.py` after the tokens and the mask are on the
+device: embedding, 24 layers (RMS norm with an fp32 round trip, q/k/v, split heads, scores plus relative position bias plus mask, fp32 softmax,
+output projection with two gathers; gated GELU feed-forward with a row-parallel projection and reduce-scatter), the final norm, the mask, the
+gather over the data-parallel axis (barrier semaphore, no persistent buffer), repeat and reshape. `CclScope` gained `all_gather_ex` and
+`reduce_scatter_any` for rank 3 tensors and the hyper-parameters of `get_ag_hyperparams`. The tokenizer, the upload of tokens and mask and the
+relative position ids stay in Python; the VAE decoder is not ported.
+
+Whole pipeline, 5 calls: the very first call runs the text encoder and all 4 denoising steps in C++; every video is bit-identical (78.7 to
+79.3 s, one 80.1 s call on a noisier minute of the machine).
