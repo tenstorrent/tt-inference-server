@@ -68,6 +68,7 @@ struct RsBufferEntry {
 struct CclStore {
   std::map<std::string, BufferEntry> ag, stats;
   std::map<std::string, RsBufferEntry> rs;
+  std::map<std::string, BufferEntry> np;  // neighbor-pad output buffers (zero-filled by the manager)
 };
 
 inline Tensor allocate_dram_tile(const ttnn::MeshDevice& mesh, const std::vector<uint32_t>& shape, ttnn::DataType dtype) {
@@ -257,6 +258,41 @@ class CclScope {
         axis, 2, 2, 2, std::nullopt);
   }
 
+  // CCLManager.get_np_ping_pong_buffer: the zero-filled output buffer of a neighbor pad (the manager makes the pair).
+  Tensor np_buffer(
+      const std::vector<uint32_t>& in_shape, const std::vector<int>& dims, const std::vector<uint32_t>& pad_left,
+      const std::vector<uint32_t>& pad_right, ttnn::DataType dtype, uint32_t t_front) {
+    std::vector<uint32_t> out_shape = in_shape;
+    for (size_t i = 0; i < dims.size(); ++i) out_shape[dims[i]] += pad_left[i] + pad_right[i];
+    if (t_front > 0) out_shape[dims[0] - 1] += t_front;
+    std::ostringstream os;
+    os << "np|";
+    for (auto d : out_shape) os << d << ",";
+    os << "|" << static_cast<int>(dtype);
+    const std::string key = os.str();
+    auto it = store_.np.find(key);
+    if (it == store_.np.end()) {
+      nb::list sh, dl, pl, pr;
+      for (auto d : in_shape) sh.append(d);
+      for (auto d : dims) dl.append(d);
+      for (auto d : pad_left) pl.append(d);
+      for (auto d : pad_right) pr.append(d);
+      nb::tuple r = nb::cast<nb::tuple>(bridge_.attr("np_buffers")(sh, dl, pl, pr, nb::cast(dtype), t_front));
+      BufferEntry e;
+      e.bufs = nb::cast<std::vector<Tensor>>(r[0]);
+      e.idx = nb::cast<int>(r[1]);
+      e.args = nb::make_tuple("np", r[2], nb::cast(dtype));
+      it = store_.np.emplace(key, std::move(e)).first;
+    }
+    auto& e = it->second;
+    touch(key, e);
+    const Tensor& out = e.bufs[e.idx];
+    e.idx = 1 - e.idx;
+    return out;
+  }
+  tt::tt_metal::GlobalSemaphore np_semaphore(uint32_t axis) { return sems("np", axis, 1)[0]; }
+  tt::tt_metal::GlobalSemaphore barrier_semaphore(uint32_t axis) { return sems("barrier", axis, 1)[0]; }
+
   // Makes sure the reduce-scatter pair of the feed-forward exists before anything else of the pass is alive. It is by far
   // the largest persistent allocation (2 x [2, 1, M, D] per device) and DRAM is nearly full once a pass is running, so
   // it has to be placed while the memory is still in one piece.
@@ -320,6 +356,8 @@ class CclScope {
         records.append(nb::make_tuple(r->second.args, r->second.idx));
       } else if (auto st = store_.stats.find(k); st != store_.stats.end()) {
         records.append(nb::make_tuple(st->second.args, st->second.idx));
+      } else if (auto n = store_.np.find(k); n != store_.np.end()) {
+        records.append(nb::make_tuple(n->second.args, n->second.idx));
       }
     }
     bridge_.attr("flush")(records);

@@ -6,6 +6,7 @@
 // several. Every function mirrors the Python code it replaces line by line (see wan_cpp_shim.py).
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -30,6 +31,9 @@
 #include <ttnn/operations/normalization/softmax/softmax.hpp>
 #include <ttnn/operations/transformer/split_query_key_value_and_split_heads/split_query_key_value_and_split_heads.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/data_movement/pad/pad.hpp>
+#include <ttnn/operations/experimental/ccl/neighbor_pad_async/neighbor_pad_async.hpp>
+#include <ttnn/operations/experimental/conv3d/conv3d.hpp>
 #include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/operations/data_movement/copy/copy.hpp>
 #include <ttnn/tensor/serialization.hpp>
@@ -341,6 +345,7 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 #include "wan_blocks.hpp"
 #include "wan_denoise.hpp"
 #include "wan_t5.hpp"
+#include "wan_vae.hpp"
 
 // Loads many .tensorbin files onto the mesh (what Parameter.load does one by one from Python), with the GIL released. With
 // threads > 1 the files are loaded by that many threads at once.
@@ -488,6 +493,10 @@ NB_MODULE(ttnn_wan_cpp, m) {
       .def("encode", &wanblocks::T5Encoder::encode, nb::arg("tokens"), nb::arg("mask"), nb::arg("batch_size"),
            nb::arg("num_videos"));
   m.def("make_t5_encoder", &wanblocks::make_t5_encoder, nb::arg("common"), nb::arg("layers"));
+  nb::class_<wanblocks::CausalConv3d>(m, "CausalConv3d")
+      .def("forward", &wanblocks::CausalConv3d::forward, nb::arg("x"), nb::arg("logical_h"),
+           nb::arg("cache_x").none() = nb::none(), nb::arg("logical_w") = 0);
+  m.def("make_causal_conv3d", &wanblocks::make_causal_conv3d, nb::arg("common"));
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));
   m.def("attention_core_ring", &attention_core_ring, nb::arg("q"), nb::arg("k"), nb::arg("v_1BNF"), nb::arg("dummy_joint"),
         nb::arg("persistent_output_buffer_k"), nb::arg("persistent_output_buffer_v"), nb::arg("semaphores"),

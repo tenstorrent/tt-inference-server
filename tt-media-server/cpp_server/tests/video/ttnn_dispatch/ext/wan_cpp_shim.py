@@ -427,9 +427,26 @@ class CclBridge:
         return [p[0] for p in pairs], [p[1] for p in pairs], self.m._ping_pong_buffer_indices[key]
 
     def semaphores(self, kind, axis):
+        m = self.m
         if kind == "ag":
-            return self.m.ag_ping_pong_semaphores[axis], self.m.ag_ping_pong_idx[axis]
-        return self.m.rs_ping_pong_semaphores[axis], self.m.rs_ping_pong_idx[axis]
+            return m.ag_ping_pong_semaphores[axis], m.ag_ping_pong_idx[axis]
+        if kind == "np":
+            return m.np_ping_pong_semaphores[axis], m.np_ping_pong_idx[axis]
+        if kind == "barrier":
+            return m.barrier_semaphores[axis], m.barrier_idx[axis]
+        return m.rs_ping_pong_semaphores[axis], m.rs_ping_pong_idx[axis]
+
+    def np_buffers(self, in_shape, dims, pad_left, pad_right, dtype, t_front):
+        m = self.m
+        out = list(in_shape)
+        for i, d in enumerate(dims):
+            out[d] += pad_left[i] + pad_right[i]
+        if t_front > 0:
+            out[dims[0] - 1] += t_front
+        key = ("np", tuple(out), dtype)
+        if key not in m._ping_pong_buffer_cache:
+            m.get_np_ping_pong_buffer(in_shape, dims, pad_left, pad_right, dtype=dtype, t_front_pad=t_front)
+        return m._ping_pong_buffer_cache[key], m._ping_pong_buffer_indices[key], out
 
     def _stats_key(self, kind, shape, heads, rope, wshape):
         if kind == "ln":
@@ -452,13 +469,17 @@ class CclBridge:
             return m._ping_pong_buffer_indices[self._ag_key(*args[1:])]
         if args[0] == "rs":
             return m._ping_pong_buffer_indices[self._rs_key(*args[1:])]
+        if args[0] == "np":
+            return m._ping_pong_buffer_indices[("np", tuple(args[1]), args[2])]
         return m._fused_norm_stats_buffer_cache[self._stats_key(*args[1:])]["idx"]
 
     def flush(self, records):
         m = self.m
         for args, idx in records:
             if len(args) == 2:  # semaphores: (kind, axis)
-                (m.ag_ping_pong_idx if args[0] == "ag" else m.rs_ping_pong_idx)[args[1]] = idx
+                {"ag": m.ag_ping_pong_idx, "rs": m.rs_ping_pong_idx, "np": m.np_ping_pong_idx, "barrier": m.barrier_idx}[args[0]][args[1]] = idx
+            elif args[0] == "np":
+                m._ping_pong_buffer_indices[("np", tuple(args[1]), args[2])] = idx
             elif args[0] == "ag":
                 m._ping_pong_buffer_indices[self._ag_key(*args[1:])] = idx
             elif args[0] == "rs":
@@ -1023,3 +1044,45 @@ def uninstall() -> None:  # noqa: F811 - extends the function above
         setattr(WanTransformer3DModel, key[6:], _originals.pop(key))
     _blocks_cache.clear()
     _ccl_stores.clear()
+
+
+# --- The Wan VAE decoder, bottom-up: WanCausalConv3d ----------------------------------------------------------------------------
+
+
+def build_causal_conv3d(layer):
+    """A C++ CausalConv3d (wan_vae.hpp) with the weights, configs and mesh layout of a tt_dit WanCausalConv3d."""
+    import ttnn_wan_cpp
+    from types import SimpleNamespace
+
+    from models.tt_dit.models.vae.vae_wan2_1 import _get_w_mask
+
+    ccl, pc = layer.ccl_manager, layer.parallel_config
+
+    def mask_provider(sharded_w, logical_w):
+        probe = SimpleNamespace(shape=(1, 1, 1, sharded_w, 1))
+        return _get_w_mask(layer._w_mask_cache, probe, logical_w, pc, layer.mesh_device, layer.dtype)
+
+    return ttnn_wan_cpp.make_causal_conv3d(
+        {
+            "weight": layer.weight,
+            "bias": layer.bias,
+            "mesh_device": layer.mesh_device,
+            "bridge": CclBridge(ccl),
+            "store": _ccl_stores.setdefault(id(ccl), (ccl, ttnn_wan_cpp.CclStore()))[1],
+            "mask_provider": mask_provider,
+            "topology": ccl.topology,
+            "num_links": ccl.num_links,
+            "out_channels": layer.out_channels,
+            "kernel_size": list(layer.kernel_size),
+            "stride": list(layer.stride),
+            "internal_padding": list(layer.internal_padding),
+            "external_padding": list(layer.external_padding),
+            "conv_config": layer.conv_config,
+            "compute_kernel_config": layer.compute_kernel_config,
+            "dtype": layer.dtype,
+            "h_factor": pc.height_parallel.factor,
+            "w_factor": pc.width_parallel.factor,
+            "h_axis": pc.height_parallel.mesh_axis,
+            "w_axis": pc.width_parallel.mesh_axis,
+        }
+    )

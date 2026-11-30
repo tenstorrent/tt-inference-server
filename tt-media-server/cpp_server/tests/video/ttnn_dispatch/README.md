@@ -289,3 +289,17 @@ C++ block (`WanBlocks` with one block). tt_dit's own thresholds for this test ar
 
 The C++ block has the same accuracy as the Python block against the torch reference (both above the thresholds), and its output equals the
 Python block's output bit for bit.
+
+### The Wan VAE decoder in C++, step 1: WanCausalConv3d (30 Nov)
+
+`ext/wan_vae.hpp` has `CausalConv3d.forward` (`WanCausalConv3d.forward` of `models/vae/vae_wan2_1.py`): concatenation with the cache of the
+previous chunk, the width mask, the causal zero padding in time (fused into the neighbor pad when there is a height halo, a standalone
+`pad` otherwise), the halo exchange (`neighbor_pad_async` over the height and width mesh axes with the manager's zero-filled persistent
+buffers and the np and barrier semaphores, cycled in C++) and `conv3d`. `CclScope` gained `np_buffer`, `np_semaphore` and
+`barrier_semaphore`.
+
+`ext/test_vae_conv.py` (one layer, 96 to 96 channels, kernel 3, padding 1, the T3K VAE layout: height over mesh axis 1 with factor 4,
+width over axis 0 with factor 2): the C++ output equals tt_dit's Python layer bit for bit in all three cases: plain, with the cache of the
+previous chunk, and with padded rows and columns (logical size smaller than the padded one).
+
+Next in the decoder: the residual block, the mid block, the upsample, the attention block, then the whole decoder with the time chunks.
