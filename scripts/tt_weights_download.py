@@ -58,6 +58,9 @@ TT_WEIGHTS_RECORDS = ".tt_weights_complete"
 SCHEMA_VERSION = 1
 # Converted files hashed at the same time; hashlib releases the GIL while it hashes.
 HASH_WORKERS = min(16, os.cpu_count() or 1)
+# Upper limit of allow patterns per snapshot_download call. Up to Python 3.10 fnmatch
+# keeps 256 compiled patterns; with more it compiles each again for every repo file.
+ALLOW_PATTERNS_PER_CALL = 200
 WEIGHTS_MANIFEST_FIELDS = (
     "variant",
     "cache_directories",
@@ -376,11 +379,11 @@ def download_tt_weights(
     ] + [
         f"{ORIGINAL_SUBSET_FOLDER}/{glob.escape(entry['path'])}" for entry in originals
     ]
-    if patterns:
+    for start in range(0, len(patterns), ALLOW_PATTERNS_PER_CALL):
         api.snapshot_download(
             repo_id=repo,
             revision=commit,
-            allow_patterns=patterns,
+            allow_patterns=patterns[start : start + ALLOW_PATTERNS_PER_CALL],
             local_dir=str(staging),
         )
     step(f"download: {variant} of {repo} into {staging}")

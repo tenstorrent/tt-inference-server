@@ -1880,6 +1880,36 @@ def test_download_fetches_a_directory_again_at_its_first_file_that_differs(
     assert tree(dest) == before
 
 
+def test_download_asks_for_its_files_a_few_patterns_at_a_time(
+    hub_with_many_tensors, tmp_path, monkeypatch, capsys
+):
+    """No call holds more patterns than the limit; each file is fetched once."""
+    hub = hub_with_many_tensors
+    calls = []
+    fetch = hub.snapshot_download
+
+    def snapshot_download(repo_id, revision, allow_patterns, local_dir):
+        calls.append(len(allow_patterns))
+        fetch(repo_id, revision, allow_patterns, local_dir)
+
+    hub.snapshot_download = snapshot_download
+    monkeypatch.setattr(tt_weights_download, "ALLOW_PATTERNS_PER_CALL", 5)
+    dest = tmp_path / "deployment"
+
+    assert download(dest) == 0
+
+    assert len(calls) > 1 and max(calls) <= 5
+    assert sorted(hub.fetched) == sorted({**published(VARIANT), **MANY_TENSORS})
+    lines = capsys.readouterr().out.splitlines()
+    assert len([line for line in lines if line.startswith("download: ")]) == 1
+    expected = {**published(VARIANT, original="weights"), **MANY_TENSORS}
+    for directory in (OWN[VARIANT], SHARED):
+        expected[f"tt_dit_cache/{directory}/cache_dict.json"] = b""
+    files = tree(dest)
+    del files[f"{RECORDS}/{VARIANT}.json"]
+    assert files == expected
+
+
 def test_download_takes_a_directory_the_hub_holds_a_marker_for(hub, tmp_path):
     """The upload sends no marker; this one was put in the repo by hand."""
     hub.files()[f"tt_dit_cache/{OWN[VARIANT]}/cache_dict.json"] = b""
