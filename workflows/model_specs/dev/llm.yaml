@@ -816,8 +816,8 @@ templates:
 # package gemma_4_12b_it (tenstorrent/agentic-models#278; tt-model-bringup multigoal pipeline,
 # Claude Opus 5.5 high). Selectable with --impl gemma4-12b-qb2; the P300X2 default stays the
 # tt_transformers entry. The adapter registers through EXTRA_MODELS_DIR from the package's
-# vllm_metadata.json; the path assumes the image layout the five agentic-models specs below
-# use (the agentic_models package at the tt-metal checkout root).
+# vllm_metadata.json; the path is the package's place in the tenstorrent/agentic-models
+# vllm-server image (/home/container_app_user/agentic-models/src/agentic_models).
 # Server settings are the bring-up's validated stage-10/11 ones (1M-token vLLM-owned KV, full
 # 262144 context). Precision bfp8_gelu_tanh (the package's tt/precision_config.json): BFP8
 # weights on every layer and the exact GELU; GPQA Diamond 144 / 145 / 144 at seeds 42 / 43 / 44.
