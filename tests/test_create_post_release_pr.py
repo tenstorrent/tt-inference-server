@@ -11,6 +11,7 @@ import pytest
 
 from scripts.release.create_post_release_pr import (
     build_rows,
+    create_pr,
     fetch_run_jobs,
     jobs_that_ran,
     render_body,
@@ -559,3 +560,79 @@ def test_fetch_run_jobs_is_none_when_the_run_cannot_be_read(monkeypatch):
     ]
     monkeypatch.setattr("scripts.release.create_post_release_pr._api_get", api)
     assert fetch_run_jobs("tenstorrent/tt-shield", "7", "token") is None
+
+
+def _fake_gh(monkeypatch, open_prs, calls):
+    """Fake `gh`: `pr list` answers with open_prs, `pr create` and `pr edit` succeed."""
+
+    def run(args, **kwargs):
+        calls.append(list(args))
+        if args[2] == "list":
+            return SimpleNamespace(returncode=0, stdout=json.dumps(open_prs), stderr="")
+        if args[2] == "create":
+            return SimpleNamespace(
+                returncode=0, stdout="https://github.com/o/r/pull/9\n", stderr=""
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_create_pr_opens_a_draft_pr_when_none_is_open(monkeypatch, capsys):
+    calls = []
+    _fake_gh(monkeypatch, [], calls)
+    create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list", "create"]
+    listing, creating = calls
+    assert listing[listing.index("--head") + 1] == "post-release-v1.2.3"
+    assert listing[listing.index("--base") + 1] == "main"
+    assert listing[listing.index("--state") + 1] == "open"
+    assert "--draft" in creating
+    assert capsys.readouterr().out.strip() == "https://github.com/o/r/pull/9"
+
+
+def test_create_pr_reuses_the_open_pr_on_a_rerun(monkeypatch, capsys):
+    calls = []
+    open_prs = [{"number": 77, "url": "https://github.com/o/r/pull/77"}]
+    _fake_gh(monkeypatch, open_prs, calls)
+    create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list", "edit"]
+    edit = calls[1]
+    assert edit[3] == "77"
+    assert "--body-file" in edit
+    assert capsys.readouterr().out.strip() == "https://github.com/o/r/pull/77"
+
+
+def test_create_pr_stops_when_gh_cannot_list_pull_requests(monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(list(args))
+        return SimpleNamespace(returncode=1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SystemExit, match="gh pr list"):
+        create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list"]
+
+
+def test_create_pr_refuses_two_open_pull_requests_for_one_branch(monkeypatch):
+    calls = []
+    open_prs = [{"number": 1, "url": "u1"}, {"number": 2, "url": "u2"}]
+    _fake_gh(monkeypatch, open_prs, calls)
+    with pytest.raises(SystemExit, match="more than one open PR"):
+        create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list"]
+
+
+def test_create_pr_stops_when_the_edit_of_the_open_pr_fails(monkeypatch):
+    def run(args, **kwargs):
+        if args[2] == "list":
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps([{"number": 5, "url": "u"}]), stderr=""
+            )
+        return SimpleNamespace(returncode=1, stdout="", stderr="nope")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SystemExit, match="gh pr edit"):
+        create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
