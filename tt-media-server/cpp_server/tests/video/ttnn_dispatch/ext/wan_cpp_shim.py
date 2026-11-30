@@ -1106,3 +1106,17 @@ def build_residual_block(layer):
             "mm_ck": layer.matmul_compute_kernel_config,
         }
     )
+
+
+def build_resample(layer):
+    """A C++ Resample (wan_vae.hpp) for a tt_dit WanResample in upsample2d or upsample3d mode."""
+    import ttnn_wan_cpp
+
+    assert layer.is_upsample, "only the decoder's upsample modes are ported"
+    return ttnn_wan_cpp.make_resample(
+        {
+            "conv": build_causal_conv3d(layer.conv),
+            "is_3d": layer.is_3d,
+            "time_conv": build_causal_conv3d(layer.time_conv) if layer.is_3d else None,
+        }
+    )

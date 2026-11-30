@@ -31,6 +31,7 @@
 #include <ttnn/operations/normalization/softmax/softmax.hpp>
 #include <ttnn/operations/transformer/split_query_key_value_and_split_heads/split_query_key_value_and_split_heads.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/pool/upsample/upsample.hpp>
 #include <ttnn/operations/core/to_layout/to_layout_op.hpp>
 #include <ttnn/operations/data_movement/slice/slice.hpp>
 #include <ttnn/operations/data_movement/pad/pad.hpp>
@@ -505,6 +506,10 @@ NB_MODULE(ttnn_wan_cpp, m) {
   nb::class_<wanblocks::ResidualBlock>(m, "ResidualBlock")
       .def("forward", &wanblocks::ResidualBlock::forward, nb::arg("x"), nb::arg("logical_h"),
            nb::arg("feat_cache").none() = nb::none(), nb::arg("logical_w") = 0);
+  nb::class_<wanblocks::Resample>(m, "Resample")
+      .def("forward", &wanblocks::Resample::forward, nb::arg("x"), nb::arg("logical_h"),
+           nb::arg("feat_cache").none() = nb::none(), nb::arg("logical_w") = 0);
+  m.def("make_resample", &wanblocks::make_resample, nb::arg("common"));
   m.def("make_residual_block", &wanblocks::make_residual_block, nb::arg("common"));
   m.def("make_causal_conv3d", &wanblocks::make_causal_conv3d, nb::arg("common"));
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));

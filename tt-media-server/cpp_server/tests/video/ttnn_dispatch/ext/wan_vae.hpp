@@ -133,9 +133,11 @@ inline std::shared_ptr<CausalConv3d> make_causal_conv3d(const nb::dict& d) {
 // The cache of the previous chunk, one slot per cached conv of the decoder (feat_cache and feat_idx of the Python decoder).
 struct FeatCache {
   std::vector<std::optional<Tensor>> slots;
+  std::vector<char> rep;  // the "Rep" marker of the upsample3d first chunk (a string in the Python cache)
   uint32_t idx = 0;
   void reset(uint32_t n) {
     slots.assign(n, std::nullopt);
+    rep.assign(n, 0);
     idx = 0;
   }
   void begin_chunk() { idx = 0; }
@@ -223,6 +225,119 @@ inline std::shared_ptr<ResidualBlock> make_residual_block(const nb::dict& d) {
   b->norm_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(d["norm_ck"]);
   b->mm_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(d["mm_ck"]);
   return b;
+}
+
+
+inline Tensor slice_range(const Tensor& x, uint32_t t0, uint32_t t1) {
+  const auto& s = x.logical_shape();
+  ttsl::SmallVector<int32_t> begins{0, static_cast<int32_t>(t0), 0, 0, 0};
+  ttsl::SmallVector<int32_t> ends{
+      static_cast<int32_t>(s[0]), static_cast<int32_t>(t1), static_cast<int32_t>(s[2]), static_cast<int32_t>(s[3]),
+      static_cast<int32_t>(s[4])};
+  ttsl::SmallVector<int32_t> step{1, 1, 1, 1, 1};
+  return ttnn::slice(x, begins, ends, step);
+}
+
+// zero frames in front of the time axis: reshape to (B, T, H*W, C), pad, reshape back
+inline Tensor pad_front_frames(const Tensor& x, uint32_t pad_t) {
+  const auto& s = x.logical_shape();
+  auto flat = ttnn::reshape(x, ttnn::Shape({s[0], s[1], s[2] * s[3], s[4]}));
+  flat = ttnn::pad(flat, ttsl::SmallVector<std::array<uint32_t, 2>>{{0, 0}, {pad_t, 0}, {0, 0}, {0, 0}}, 0.0f);
+  return ttnn::reshape(flat, ttnn::Shape({s[0], s[1] + pad_t, s[2], s[3], s[4]}));
+}
+
+// (B, T, H, W, 2C) -> (B, 2T, H, W, C): the temporal doubling of upsample3d
+inline Tensor double_time(const Tensor& x, uint32_t C) {
+  const auto& s = x.logical_shape();
+  auto a = ttnn::reshape(x, ttnn::Shape({s[0], s[1], s[2], s[3], 2, C}));
+  a = ttnn::permute(a, ttsl::SmallVector<int64_t>{0, 1, 4, 2, 3, 5});
+  return ttnn::reshape(a, ttnn::Shape({s[0], s[1] * 2, s[2], s[3], C}));
+}
+
+struct ResampleResult {
+  Tensor x;
+  uint32_t logical_h, logical_w;
+};
+
+// WanResample for the decoder: mode upsample2d or upsample3d (the downsample modes belong to the encoder).
+struct Resample {
+  std::shared_ptr<CausalConv3d> conv, time_conv;  // time_conv only for upsample3d
+  bool is_3d = false;
+
+  ResampleResult forward_in_scope(
+      CclScope& ccl, Tensor x, uint32_t logical_h, FeatCache* fc, uint32_t logical_w) {
+    const auto& s0 = x.logical_shape();
+    const uint32_t B = s0[0], T = s0[1], H = s0[2], W = s0[3], C = s0[4];
+    if (is_3d) {
+      if (fc != nullptr) {
+        const uint32_t idx = fc->idx;
+        if (!fc->slots[idx] && !fc->rep[idx]) {
+          fc->idx++;
+          if (T > 2) {
+            auto x_first = slice_range(x, 0, 1);
+            auto x_rest = slice_range(x, 1, T);
+            auto x_time_rest = time_conv->forward_in_scope(ccl, x_rest, logical_h, std::nullopt, logical_w);
+            auto doubled = double_time(x_time_rest, C);
+            x = ttnn::concat(std::vector<Tensor>{x_first, doubled}, 1);
+            const uint32_t rest_t = x_rest.logical_shape()[1];
+            const uint32_t cache_start = rest_t > 2 ? rest_t - 2 : 0;
+            Tensor cache_x = slice_range(x_rest, cache_start, rest_t);
+            if (cache_x.logical_shape()[1] < 2) cache_x = pad_front_frames(cache_x, 2 - cache_x.logical_shape()[1]);
+            fc->slots[idx] = cache_x;
+          } else {
+            fc->rep[idx] = 1;
+          }
+        } else {
+          const bool is_rep = fc->rep[idx] != 0;
+          const uint32_t t_start = T >= 2 ? T - 2 : 0;  // x[:, T-2:], or the whole chunk when it has one frame
+          Tensor cache_x = slice_range(x, t_start, T);
+          if (cache_x.logical_shape()[1] < 2 && fc->slots[idx] && !is_rep) {
+            const auto& prev = *fc->slots[idx];
+            cache_x = ttnn::concat(
+                std::vector<Tensor>{slice_range(prev, prev.logical_shape()[1] - 1, prev.logical_shape()[1]), cache_x}, 1);
+          }
+          if (cache_x.logical_shape()[1] < 2 && is_rep) cache_x = pad_front_frames(cache_x, 1);
+          Tensor x_time = is_rep ? time_conv->forward_in_scope(ccl, x, logical_h, std::nullopt, logical_w)
+                                 : time_conv->forward_in_scope(ccl, x, logical_h, fc->slots[idx], logical_w);
+          fc->slots[idx] = cache_x;
+          fc->rep[idx] = 0;
+          fc->idx++;
+          x = double_time(x_time, C);
+        }
+      } else {
+        auto x_first = slice_range(x, 0, 1);
+        if (T > 2) {
+          auto x_rest = slice_range(x, 1, T);
+          auto x_time_rest = time_conv->forward_in_scope(ccl, x_rest, logical_h, std::nullopt, logical_w);
+          x = ttnn::concat(std::vector<Tensor>{x_first, double_time(x_time_rest, C)}, 1);
+        }
+      }
+    }
+    // upsample (x2, nearest) then the spatial conv at the upsampled resolution
+    const uint32_t T2 = x.logical_shape()[1];
+    auto nhwc = ttnn::reshape(x, ttnn::Shape({B * T2, H, W, C}));
+    auto up = ttnn::upsample(nhwc, 2);
+    logical_h *= 2;
+    if (logical_w > 0) logical_w *= 2;
+    const uint32_t H2 = up.logical_shape()[1], W2 = up.logical_shape()[2];
+    auto up5 = ttnn::reshape(up, ttnn::Shape({B, T2, H2, W2, C}));
+    return {conv->forward_in_scope(ccl, up5, logical_h, std::nullopt, logical_w), logical_h, logical_w};
+  }
+
+  std::tuple<Tensor, uint32_t, uint32_t> forward(const Tensor& x, uint32_t logical_h, FeatCache* fc, uint32_t logical_w) {
+    CclScope ccl(*conv->store, conv->bridge, *conv->mesh, conv->topology, conv->num_links, std::nullopt);
+    auto r = forward_in_scope(ccl, x, logical_h, fc, logical_w);
+    ccl.flush();
+    return {r.x, r.logical_h, r.logical_w};
+  }
+};
+
+inline std::shared_ptr<Resample> make_resample(const nb::dict& d) {
+  auto r = std::make_shared<Resample>();
+  r->conv = nb::cast<std::shared_ptr<CausalConv3d>>(d["conv"]);
+  r->is_3d = nb::cast<bool>(d["is_3d"]);
+  if (r->is_3d) r->time_conv = nb::cast<std::shared_ptr<CausalConv3d>>(d["time_conv"]);
+  return r;
 }
 
 }  // namespace wanblocks

@@ -313,3 +313,16 @@ channels (with the shortcut), two chunks in a row (the first with an empty cache
 all four cases bit-identical to tt_dit's `WanResidualBlock`.
 
 Next: the mid block, the upsample, the attention block, then the whole decoder with the time chunks.
+
+### The Wan VAE decoder in C++, step 3: WanResample (upsample) (30 Nov)
+
+`Resample` (`ext/wan_vae.hpp`): upsample2d and upsample3d of the decoder. upsample3d: the temporal doubling (`time_conv`, reshape to
+(B, T, H, W, 2, C), permute, reshape to (B, 2T, H, W, C)) with every case of the feature cache: an empty cache with one frame (the "Rep" marker,
+kept as a flag next to the cache slot), the Rep path (zero frame in front), a real cache, an empty cache with more than two frames (frame 0
+passes through, the rest goes through `time_conv`, the last frames are cached and zero-padded in front when fewer than two), and the no-cache mode
+(T = 1, 2, 3). Then the nearest x2 upsample and the spatial conv at the upsampled resolution (`WanConv2d` is the same C++ layer as the causal
+conv without cache and without time padding). `ext/test_vae_resample.py` on a T3K: seven cases, all bit-identical to tt_dit's `WanResample`,
+including the returned logical height and width.
+
+The downsample modes belong to the encoder, which the T2V pipeline does not use, and are not ported.
+Next: the attention block, the mid block, the up block, then the whole decoder with the time chunks.
