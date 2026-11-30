@@ -16,6 +16,7 @@
 // Anything else throws, and the shim does not install the C++ loop.
 
 #include <chrono>
+#include <memory>
 #include <map>
 #include <set>
 #include <tt-metalium/distributed.hpp>
@@ -182,6 +183,18 @@ class CclScope {
     return pair;
   }
   std::vector<tt::tt_metal::GlobalSemaphore> rs_semaphores(uint32_t axis) { return sems("rs", axis, 3); }
+
+  // CCLManager.reduce_scatter without persistent buffers (use_persistent_buffer=False): a barrier semaphore instead.
+  Tensor reduce_scatter_no_buffers(const Tensor& t, int dim, uint32_t axis) {
+    if (mesh_size(axis) == 1) return t;
+    if (t.logical_shape().rank() != 4) throw std::runtime_error("wan step: reduce_scatter expects a rank-4 tensor");
+    if (dim < 0) dim += 4;
+    auto barrier = nb::cast<tt::tt_metal::GlobalSemaphore>(bridge_.attr("barrier_semaphore")(axis));
+    auto sems = rs_semaphores(axis);
+    return ttnn::experimental::reduce_scatter_minimal_async(
+        t, std::nullopt, dim, sems, barrier, num_links_, ttnn::DRAM_MEMORY_CONFIG, std::nullopt, topology_, std::nullopt,
+        axis, 2, 2, 2, std::nullopt);
+  }
 
   // Makes sure the reduce-scatter pair of the feed-forward exists before anything else of the pass is alive. It is by far
   // the largest persistent allocation (2 x [2, 1, M, D] per device) and DRAM is nearly full once a pass is running, so
@@ -488,10 +501,37 @@ Tensor block_forward(
   return ttnn::addcmul(x, o, c_gate, 1.0f, std::nullopt, std::nullopt);
 }
 
+// One linear of the pass outside the blocks, as tt_dit's `_linear` runs it: ttnn.linear with a 1D program config for
+// small row counts, minimal_matmul with a block config otherwise. The choice and the configs are made by Python at setup.
+struct LinPlan {
+  std::optional<ttnn::operations::matmul::MatmulProgramConfig> prog1d;
+  std::optional<ttnn::experimental::prim::MinimalMatmulConfig> cfg;
+  std::optional<ttnn::DeviceComputeKernelConfig> ck;
+  std::optional<ttnn::DataType> dtype;
+};
+
+inline Tensor plan_linear(const Tensor& x, const Tensor& w, const std::optional<Tensor>& bias, const LinPlan& p) {
+  if (p.prog1d) {
+    return ttnn::linear(x, w, bias, false, false, std::nullopt, p.dtype, p.prog1d, std::nullopt, p.ck);
+  }
+  return ttnn::experimental::minimal_matmul(x, w, bias, std::nullopt, p.cfg, std::nullopt, p.dtype, p.ck, false);
+}
+
+// The parts of WanTransformer3DModel.inner_step around the blocks.
+struct Step {
+  Tensor time_proj_factor;
+  nb::object te1_w, te1_b, te2_w, te2_b, tp_w, tp_b;  // time embedder linears and time projection (Parameters)
+  nb::object patch_w, patch_b, scale_shift_table;       // patch embedding, model scale_shift_table
+  nb::object out_w, out_b;                              // proj_out
+  LinPlan te1, te2, tproj, outp;
+  std::optional<ttnn::DeviceComputeKernelConfig> patch_ck, norm_out_ck;
+};
+
 // The 40 blocks of one transformer pass.
 struct WanBlocks {
   Common c;
   std::vector<Block> blocks;
+  std::unique_ptr<Step> step;
   nb::object store_obj;  // the CclStore, shared by the WanBlocks of every transformer (like CCLManager's cache)
   CclStore* store = nullptr;
 
@@ -504,6 +544,60 @@ struct WanBlocks {
     for (const auto& b : blocks) x = block_forward(c, ccl, b, x, prompt, temb, N, rope_cos, rope_sin, trans_mat, mask);
     ccl.flush();
     return x;
+  }
+
+  // inner_step: timestep conditioning, patch embedding, the 40 blocks, output norm, projection and the final gather.
+  Tensor forward_step(
+      const Tensor& timestep, const Tensor& spatial_1BNI, const Tensor& prompt, const nb::object& N,
+      const Tensor& rope_cos, const Tensor& rope_sin, const Tensor& trans_mat, bool gather_output) {
+    if (!step) throw std::runtime_error("wan step: not configured");
+    const Step& st = *step;
+    CclScope ccl(*store, c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
+
+    // prepare_timestep_conditioning: sinusoidal embedding, time embedder, time projection
+    auto emb = ttnn::multiply(ttnn::multiply(timestep, 1.0f), st.time_proj_factor);
+    auto cos_emb = ttnn::cos(emb);
+    auto sin_emb = ttnn::sin(emb);
+    auto tsp = ttnn::concat(std::vector<Tensor>{cos_emb, sin_emb}, -1);
+    auto h = plan_linear(tsp, param(st.te1_w), param_opt(st.te1_b), st.te1);
+    h = ttnn::silu(h);
+    auto temb = plan_linear(h, param(st.te2_w), param_opt(st.te2_b), st.te2);
+    auto tproj = plan_linear(ttnn::silu(temb), param(st.tp_w), param_opt(st.tp_b), st.tproj);
+    tproj = ccl.reduce_scatter_no_buffers(tproj, -1, c.tp_axis);
+    {
+      auto sq = ttnn::squeeze(tproj, -2);
+      const auto& sh = sq.logical_shape();
+      std::vector<uint32_t> dims;
+      for (size_t i = 0; i + 1 < sh.rank(); ++i) dims.push_back(sh[i]);
+      dims.push_back(6);
+      dims.push_back(sh[sh.rank() - 1] / 6);
+      tproj = ttnn::reshape(sq, ttnn::Shape(dims));
+    }
+
+    // patch embedding (WanPatchEmbed: unfolded conv as a matmul)
+    Tensor x = ttnn::experimental::minimal_matmul(
+        spatial_1BNI, param(st.patch_w), param_opt(st.patch_b), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+        st.patch_ck, false);
+
+    ccl.reserve_reduce_scatter(x, c.tp_axis);
+    for (const auto& b : blocks) x = block_forward(c, ccl, b, x, prompt, tproj, N, rope_cos, rope_sin, trans_mat, std::nullopt);
+
+    // output: modulation, norm, gather over tensor parallel, projection, gather over sequence parallel
+    auto scale_shift = ttnn::add(param(st.scale_shift_table), temb);
+    auto chunks = ttnn::chunk(scale_shift, 2, 2);
+    auto shift = chunks[0];
+    auto scale_plus_one = ttnn::add(chunks[1], 1.0f);
+    auto stats = ccl.stats_buffer(false, x, 1, std::nullopt, std::nullopt, std::nullopt, std::nullopt, c.tp_axis);
+    auto sems = ccl.ag_semaphores(c.tp_axis);
+    auto normed = ttnn::experimental::dit_fused_distributed_layernorm(
+        x, c.tp_axis, *c.mesh, sems, ccl.topology(), c.ln_eps, 1, scale_plus_one, shift, std::nullopt, std::nullopt,
+        std::nullopt, ttnn::DataType::FLOAT32, stats, ccl.num_links(), std::nullopt, std::nullopt, st.norm_out_ck,
+        c.ln_reciprocals);
+    normed = ccl.all_gather(normed, 3, c.tp_axis);
+    auto out = plan_linear(normed, param(st.out_w), param_opt(st.out_b), st.outp);
+    if (gather_output) out = ccl.all_gather(out, 2, c.sp_axis);
+    ccl.flush();
+    return out;
   }
 
   // The same pass with the device idle before every block: returns the output and, per block, the seconds until the
@@ -571,6 +665,27 @@ inline std::shared_ptr<WanBlocks> make_wan_blocks(const nb::dict& common, const 
   c.cfg_ff2 = cast_opt_cfg("cfg_ff2");
   c.ff1_activation = nb::cast<std::optional<ttnn::operations::unary::UnaryWithParam>>(get(common, "ff1_activation"));
 
+  if (common.contains("step")) {
+    nb::dict sd = nb::cast<nb::dict>(common["step"]);
+    auto st = std::make_unique<Step>();
+    auto plan = [&](const char* name) {
+      nb::dict d = nb::cast<nb::dict>(sd[name]);
+      LinPlan p;
+      p.prog1d = nb::cast<std::optional<ttnn::operations::matmul::MatmulProgramConfig>>(d["prog1d"]);
+      p.cfg = nb::cast<std::optional<ttnn::experimental::prim::MinimalMatmulConfig>>(d["cfg"]);
+      p.ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(d["ck"]);
+      p.dtype = nb::cast<std::optional<ttnn::DataType>>(d["dtype"]);
+      return p;
+    };
+    st->time_proj_factor = nb::cast<Tensor>(sd["time_proj_factor"]);
+    st->te1_w = sd["te1_w"]; st->te1_b = sd["te1_b"]; st->te2_w = sd["te2_w"]; st->te2_b = sd["te2_b"];
+    st->tp_w = sd["tp_w"]; st->tp_b = sd["tp_b"]; st->patch_w = sd["patch_w"]; st->patch_b = sd["patch_b"];
+    st->scale_shift_table = sd["scale_shift_table"]; st->out_w = sd["out_w"]; st->out_b = sd["out_b"];
+    st->te1 = plan("te1"); st->te2 = plan("te2"); st->tproj = plan("tproj"); st->outp = plan("outp");
+    st->patch_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(sd["patch_ck"]);
+    st->norm_out_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(sd["norm_out_ck"]);
+    w->step = std::move(st);
+  }
   for (const auto& d : blocks) {
     Block b;
     b.scale_shift_table = get(d, "scale_shift_table");

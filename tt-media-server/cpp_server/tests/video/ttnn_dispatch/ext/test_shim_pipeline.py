@@ -55,7 +55,7 @@ def main():
             m._fused_norm_stats_buffer_cache.clear()
         # the very first call of the process (it also compiles the kernels) already runs the block loop in C++: no Python
         # block has run before it, so nothing but the C++ code has created the persistent buffers
-        assert wan_cpp_shim.install_blocks(), "block loop shim not installed"
+        assert wan_cpp_shim.install_blocks() and wan_cpp_shim.install_step(), "step shim not installed"
         v_first, s_first = call()
         print("cpp_first block loop:", wan_cpp_shim.BLOCK_LOOP_STATS, flush=True)
         out["block_loop_first_call"] = dict(wan_cpp_shim.BLOCK_LOOP_STATS)
@@ -70,7 +70,7 @@ def main():
         ) if own_only else (
             ("original", ()),
             ("original_2", ()),
-            ("cpp_blocks", ("blocks",)),
+            ("cpp_blocks", ("step",)),
             ("original_3", ()),
         ):
             wan_cpp_shim.uninstall()
@@ -86,6 +86,8 @@ def main():
                 assert wan_cpp_shim.install_rest(), "rest shim not installed"
             if "blocks" in parts:
                 assert wan_cpp_shim.install_blocks(), "block loop shim not installed"
+            if "step" in parts:
+                assert wan_cpp_shim.install_blocks() and wan_cpp_shim.install_step(), "step shim not installed"
             wan_cpp_shim.TIMING = "time" in parts
             wan_cpp_shim.FORCE_PYTHON = "force_python" in parts
             wan_cpp_shim.TIMES["py"].clear()

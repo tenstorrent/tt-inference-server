@@ -54,6 +54,7 @@ shim; 10,332 of them go through C++ with all shims installed, 36 %):
 | Plain linear and gated residual | `minimal_matmul`, `addcmul` | 1,528 / 320 | done, bit-identical |
 | `get_matmul_config` tables (`ext/matmul_config.hpp`, generated `matmul_tables.hpp`) | `get_matmul_config` | block setup | done: 4,856 shapes equal to Python, 0 differences; whole pipeline bit-identical |
 | Whole block as one C++ function, and the loop over the 40 blocks (`WanBlocks`, `ext/wan_blocks.hpp`) | `WanBlocks.forward` | all 8 passes per generation, from the very first call | done for the T3K configuration (Linear topology, TP 4, SP 2, FSDP), bit-identical |
+| `inner_step` around the blocks: sinusoidal timestep embedding, time embedder, time projection (reduce-scatter without persistent buffers), patch embedding, output norm, gather, `proj_out` | `WanBlocks.forward_step` | 8 of 8 steps per generation | done for the T3K configuration, bit-identical |
 | Trace capture and replay in C++ | not started | | cannot be checked on this T3K (`dynamic_load` moves the weights) |
 | VAE decoder, scheduler, text encoder | not started | | the VAE decode is the largest host cost that remains with trace on |
 
@@ -207,3 +208,17 @@ because ties between equally near M must keep the first table entry, so the gene
 tables only while the sha matches the current `utils/matmul.py`, otherwise it falls back to Python and warns. Limits: configs added at
 run time with `register_matmul_configs` are not in the generated table; the heuristic and nearest-blocking branches are not ported
 (the block does not use them). Whole pipeline with the C++ configs: 5 calls, all videos bit-identical.
+
+### The whole inner_step in C++ (30 Nov)
+
+`WanBlocks.forward_step` (`ext/wan_blocks.hpp`, `install_step()` in the shim) runs `WanTransformer3DModel.inner_step` as one C++
+call: `prepare_timestep_conditioning` (sinusoidal embedding with cos/sin/concat, the two time-embedder linears with silu, the time
+projection with a reduce-scatter that uses a barrier semaphore and no persistent buffers, squeeze and unflatten), the patch
+embedding, the 40 blocks, the output modulation, the distributed layernorm with fp32 output, the gather over tensor parallel,
+`proj_out` and the gather over sequence parallel. The three small linears of the timestep path run as `ttnn.linear` with a 1D
+program config (rows <= 128, as `_linear` does); those 1D configs are still chosen in Python at setup (`get_1d_matmul_config`), the
+`proj_out` block config comes from the C++ tables. Whole pipeline, 5 calls: all 8 steps of the first call in C++, every video
+bit-identical (78.7 to 79.3 s on this day's machine).
+
+Still Python around it: `combined_step` and the pipeline loop, the scheduler, weight loading, the 1D config choice, VAE and text
+encoder.

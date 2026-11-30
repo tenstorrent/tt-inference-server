@@ -20,6 +20,10 @@
 #include <vector>
 
 #include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/data_movement/concat/concat.hpp>
+#include <ttnn/operations/data_movement/squeeze/squeeze.hpp>
+#include <ttnn/operations/eltwise/unary/unary.hpp>
+#include <ttnn/operations/matmul/matmul.hpp>
 #include <ttnn/operations/core/core.hpp>
 #include <ttnn/operations/data_movement/reshape_view/reshape.hpp>
 #include <ttnn/operations/data_movement/chunk/chunk.hpp>
@@ -396,6 +400,13 @@ NB_MODULE(ttnn_wan_cpp, m) {
           },
           nb::arg("spatial"), nb::arg("prompt"), nb::arg("temb"), nb::arg("N"), nb::arg("rope_cos"), nb::arg("rope_sin"),
           nb::arg("trans_mat"), nb::arg("cross_attn_mask").none() = nb::none())
+      .def(
+          "forward_step",
+          [](wanblocks::WanBlocks& w, const ttnn::Tensor& timestep, const ttnn::Tensor& spatial, const ttnn::Tensor& prompt,
+             const nb::object& n, const ttnn::Tensor& rope_cos, const ttnn::Tensor& rope_sin, const ttnn::Tensor& trans_mat,
+             bool gather_output) { return w.forward_step(timestep, spatial, prompt, n, rope_cos, rope_sin, trans_mat, gather_output); },
+          nb::arg("timestep"), nb::arg("spatial_1BNI"), nb::arg("prompt"), nb::arg("N"), nb::arg("rope_cos"),
+          nb::arg("rope_sin"), nb::arg("trans_mat"), nb::arg("gather_output") = true)
       .def(
           "forward_timed",
           [](wanblocks::WanBlocks& w, const ttnn::Tensor& spatial, const ttnn::Tensor& prompt, const ttnn::Tensor& temb,

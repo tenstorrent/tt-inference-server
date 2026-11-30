@@ -443,6 +443,9 @@ class CclBridge:
         bufs = entry["bufs"]
         return ([] if bufs[0] is None else bufs), entry["idx"]
 
+    def barrier_semaphore(self, axis):
+        return self.m.get_barrier_semaphore(axis)
+
     def get_index(self, args):
         m = self.m
         if args[0] == "ag":
@@ -493,7 +496,7 @@ def _cpp_tables_current() -> bool:
     return _tables_current
 
 
-def _build_blocks(model, spatial, prompt):
+def _build_blocks(model, spatial, prompt, timestep=None):
     import ttnn_wan_cpp
     from models.tt_dit.utils.matmul import get_matmul_config, get_matmul_core_grid
 
@@ -576,6 +579,8 @@ def _build_blocks(model, spatial, prompt):
         "cfg_ff2": matmul_config(M, w_ff2[-2], w_ff2[-1], grid),
         "ff1_activation": b0.ffn.ff1.fused_activation_fn,
     }
+    if timestep is not None:
+        common["step"] = _build_step(model, timestep, spatial, prompt, M, grid, matmul_config)
     blocks = []
     for blk in model.blocks:
         x1, x2 = blk.attn1, blk.attn2
@@ -690,6 +695,70 @@ def _wan_cpp_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_m
         TIMES["cpp"].append(seconds)
         return out
     return entry[1].forward(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None)
+
+
+def _build_step(model, timestep, spatial_in, prompt, M, grid, matmul_config):
+    """What the C++ inner_step needs besides the blocks: weights (as Parameters), compute configs and the matmul plans."""
+    import math
+
+    from models.tt_dit.utils.matmul import get_1d_matmul_config
+
+    ce = model.condition_embedder
+    te, tproj_layer = ce.time_embedder, ce.time_proj
+    factor = ce.timesteps_proj.time_proj_factor
+    probe = ttnn.multiply(timestep, factor)  # only to read the padded shape the embedding has
+    rows_total = math.prod(_padded(probe)[:-1])
+    ttnn.deallocate(probe)
+
+    def plan(weight, ck, rows_total_, dtype=None, M_=None):
+        w = _padded(weight.data)
+        K_, N_ = w[-2], w[-1]
+        if rows_total_ <= 128:  # _linear: ttnn.linear with a 1D program config
+            return {"prog1d": get_1d_matmul_config(rows_total_, K_, N_, grid), "cfg": None, "ck": ck, "dtype": dtype}
+        return {"prog1d": None, "cfg": matmul_config(M_ if M_ is not None else rows_total_, K_, N_, grid), "ck": ck, "dtype": dtype}
+
+    return {
+        "time_proj_factor": factor,
+        "te1_w": te.linear_1.weight, "te1_b": te.linear_1.bias,
+        "te2_w": te.linear_2.weight, "te2_b": te.linear_2.bias,
+        "tp_w": tproj_layer.weight, "tp_b": tproj_layer.bias,
+        "patch_w": model.patch_embedding.proj_weight, "patch_b": model.patch_embedding.proj_bias,
+        "scale_shift_table": model.scale_shift_table,
+        "out_w": model.proj_out.weight, "out_b": model.proj_out.bias,
+        "te1": plan(te.linear_1.weight, te.linear_1.compute_config, rows_total),
+        "te2": plan(te.linear_2.weight, te.linear_2.compute_config, rows_total),
+        "tproj": plan(tproj_layer.weight, tproj_layer.compute_config, rows_total),
+        "outp": plan(model.proj_out.weight, model.hifi4_compute_kernel_config, M, model.output_dtype, M),
+        "patch_ck": model.patch_embedding.compute_kernel_config,
+        "norm_out_ck": model.norm_out.compute_kernel_config,
+    }
+
+
+def _wan_cpp_inner_step(model, fallback, spatial_1BNI, prompt_1BLP, rope_cos, rope_sin, trans_mat, N, timestep, gather_output=True):
+    key = (id(model), tuple(spatial_1BNI.shape), tuple(prompt_1BLP.shape), "step")
+    entry = _blocks_cache.get(key)
+    if entry is None or entry[0] is not model:
+        built = _build_blocks(model, spatial_1BNI, prompt_1BLP, timestep=timestep)
+        entry = (model, built)
+        _blocks_cache[key] = entry
+    if entry[1] is None:
+        return fallback(model, spatial_1BNI, prompt_1BLP, rope_cos, rope_sin, trans_mat, N, timestep, gather_output=gather_output)
+    BLOCK_LOOP_STATS["cpp_steps"] = BLOCK_LOOP_STATS.get("cpp_steps", 0) + 1
+    return entry[1].forward_step(timestep, spatial_1BNI, prompt_1BLP, N, rope_cos, rope_sin, trans_mat, gather_output)
+
+
+def install_step() -> bool:
+    """Replaces WanTransformer3DModel.inner_step by one C++ call: timestep conditioning, patch embedding, blocks, output."""
+    from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
+
+    fallback = WanTransformer3DModel.inner_step
+    _originals.setdefault("model:inner_step", fallback)
+
+    def inner_step(self, spatial_1BNI, prompt_1BLP, rope_cos_1HND, rope_sin_1HND, trans_mat, N, timestep, gather_output=True):
+        return _wan_cpp_inner_step(self, fallback, spatial_1BNI, prompt_1BLP, rope_cos_1HND, rope_sin_1HND, trans_mat, N, timestep, gather_output)
+
+    WanTransformer3DModel.inner_step = inner_step
+    return True
 
 
 def install_blocks() -> bool:
