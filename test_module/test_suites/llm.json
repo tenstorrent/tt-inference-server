@@ -295,7 +295,8 @@
     },
     {
       "models": [
-        "mimo_v2_6_flash_rl"
+        "mimo_v2_6_flash_rl",
+        "mimo_v2_6_flash_mopd"
       ],
       "devices": [
         "super_cluster"
