@@ -365,6 +365,27 @@ client knows to keep polling), `404` completed job whose file is missing.
 A single `Range: bytes=...` is honoured (`206`, `Content-Range`); an unsatisfiable
 range is `416`. `Accept-Ranges: bytes` is always sent.
 
+### Generations API (Wan2.2 I2V)
+
+A Wan2.2 I2V deployment (`MODEL_RUNNER=tt-wan2.2-i2v`) also serves the Python
+server's generations API on the same jobs, which is what the repo's evals and
+benchmarks call for this model (`test_module/_test_common/video_generation_routing.py`):
+
+| Route | |
+|---|---|
+| `POST /v1/generations/wan-ai/wan2.2-i2v-a14b` | submit; `202` and the job |
+| `GET /v1/jobs/{job_id}` | the job; `outputs[0].url` (`v1/jobs/{id}/content/0`) once `completed` |
+| `GET /v1/jobs/{job_id}/content/0` | the mp4 (same rules as `download`) |
+| `POST /v1/jobs/{job_id}/cancel`, `DELETE /v1/jobs/{job_id}` | cancel, delete |
+
+The body is `prompt`, `first_frame` (a data URI), `aspect_ratio`, `size`, and
+optionally `negative_prompt`, `last_frame`, `frames` (81), `seed`. Unknown fields
+are `422`, a URL for a frame is `400` (media downloads are off). The request runs
+Wan2.2's reference step count (40), at 16 fps; there is no `steps` field.
+**Only `size: "480p"` with `aspect_ratio: "16:9"` (832x480) is served**: the
+pipeline is built for that one size, and any other is `422`. Every other
+deployment answers these routes with `404`. `GET /v1/jobs` (list) is not served.
+
 ### Errors
 
 Errors have the FastAPI-style `detail` and an OpenAI-style `error` object:
@@ -495,6 +516,7 @@ codes, error cases and the `Range` behaviour are the same):
 | `HEAD` on `download` | `405` | `200` |
 | `?async=false` | ignored (the server setting decides) | supported, and `?async=banana` is `422` |
 | default `MAX_QUEUE_SIZE` | 5000 | 1000 (set `MAX_QUEUE_SIZE=5000` for the same limit) |
+| Wan2.2 I2V sizes | 480p and 720p, both ratios, all built at start | 480p 16:9 only (`422` for the others) |
 | worker crash on a device | the held job stays `in_progress`, liveness `503`, the process keeps running | the held job becomes `failed`, the process exits with code 1 |
 
 

@@ -16,6 +16,7 @@
 #include <map>
 #include <sstream>
 
+#include "domain/video/wan_generations.hpp"
 #include "runtime/dit/device_params.hpp"
 #include "runtime/dit/dit_model.hpp"
 #include "runtime/dit/dit_models.hpp"
@@ -195,6 +196,21 @@ TEST(DiTWan, ResolutionAndDeviceParams) {
   EXPECT_EQ(bh.traceRegionBytes, 125'000'000);
   EXPECT_EQ(bh.routerPayloadBytes, 8192);
   EXPECT_TRUE(make("tt-wan2.2", "p150x4")->deviceParams({true}).ring);
+}
+
+TEST(DiTWan, ImageToVideoIsBuiltFor480pOnEveryMesh) {
+  // The generations API serves 480p 16:9 only (domain/video/wan_generations.hpp),
+  // so the pipeline is built for that size also on a Galaxy, where text-to-video
+  // is 720p.
+  for (const char* device : {"t3k", "galaxy", "bh-galaxy"}) {
+    const Json::Value o = make("tt-wan2.2-i2v", device)->adapterOptions({});
+    EXPECT_EQ(o["height"].asInt(), 480) << device;
+    EXPECT_EQ(o["width"].asInt(), 832) << device;
+  }
+  EXPECT_EQ(kWan22I2VHeight, tt::domain::video::kWanServedHeight);
+  EXPECT_EQ(kWan22I2VWidth, tt::domain::video::kWanServedWidth);
+  EXPECT_EQ(make("tt-wan2.2", "galaxy")->adapterOptions({})["height"].asInt(),
+            720);
 }
 
 TEST(DiTWan, ImageConditionedModelsCheckAndForwardImagePrompts) {
