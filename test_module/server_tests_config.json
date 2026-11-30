@@ -68,6 +68,7 @@
       "google/gemma-4-31B-it",
       "google/gemma-4-12B-it",
       "zai-org/GLM-5.3",
+      "XiaomiMiMo/MiMo-V2.6-Flash-RL",
       "deepcogito/cogito-v1-preview-llama-3B",
       "arcee-ai/Arcee-Spark",
       "Qwen/Qwen2.5-7B-Instruct",
@@ -645,6 +646,16 @@
       "id_name": "glm-5.3",
       "weights": [
         "zai-org/GLM-5.3"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "super_cluster"
+      ]
+    },
+    "mimo_v2_6_flash_rl": {
+      "id_name": "mimo-v2.6-flash-rl",
+      "weights": [
+        "XiaomiMiMo/MiMo-V2.6-Flash-RL"
       ],
       "category": "LLM",
       "compatible_devices": [
