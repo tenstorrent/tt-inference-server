@@ -18,10 +18,14 @@ run-name: ${{ inputs.version && format('Release automation v{0}', inputs.version
 #   - resolve tt-shield source images -> map to release images -> crane copy
 #     (publish) -> re-bake the prod catalogue into the vLLM image -> verify.
 #   - create post-release-v<version> off main (carry VERSION + models-ci-config,
-#     re-run the 4 generators) and open a draft PR to main.
-#   - push the branch v<version> and the tag v<version> at the release commit
-#     (they keep it; its content reaches main through the post-release PR). Last,
-#     because a pushed v* tag cannot be moved or deleted. Then the draft Release.
+#     re-run the 4 generators) and open a draft PR to main (a re-run reuses the
+#     open PR).
+#   - push the branch v<version> at the release commit, create the draft Release
+#     with its assets, and push the tag v<version> as the very last step. The
+#     branch and the tag keep the release commit (its content reaches main through
+#     the post-release PR). A pushed v* tag cannot be moved or deleted, so nothing
+#     that can fail runs after it: a run that fails earlier leaves no tag and can
+#     be re-run.
 # Suffixes (tag-suffix / post-release-suffix) mark testing artifacts; empty = real release.
 # dry-run runs every step but writes nothing outside this run: no git push,
 # tag, crane copy/append, PR or GitHub Release. The branch guard lets it run
@@ -817,13 +821,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # ----- Push the branch v<version> and the tag v<version> at the release commit.
-      #       stable takes changes only by pull request, so the release commit is not
-      #       pushed to it: this branch and this tag keep it, and its content reaches
-      #       main through the post-release PR above. A pushed v* tag cannot be moved or
-      #       deleted (repository ruleset), so the tag is pushed last, after every step
-      #       that can fail. RELEASE_COMMIT is used because the post-release steps moved
-      #       HEAD. -----
+      # ----- Push the branch v<version> at the release commit. stable takes changes only
+      #       by pull request, so the release commit is not pushed to it: this branch and
+      #       (at the very end of the job) the tag keep it, and its content reaches main
+      #       through the post-release PR above. The branch goes first because the draft
+      #       Release below needs the commit on the remote. RELEASE_COMMIT is used because
+      #       the post-release steps moved HEAD. -----
       - name: "git branch <tag> at the release commit + push"
         run: |
           TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
@@ -835,24 +838,13 @@ jobs:
           git push -f origin "refs/heads/${TAG}"
           echo "Created branch '${TAG}' at ${RELEASE_COMMIT} and pushed it (stable left intact)."
 
-      - name: "git tag + git push origin <tag>"
-        run: |
-          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
-          if [ "$DRY_RUN" = true ]; then
-            echo "Dry run: would tag ${RELEASE_COMMIT} and push '${TAG}'."; exit 0
-          fi
-          # No force: a pushed v* tag cannot be moved or deleted. The guard at the
-          # start of the job already refused a tag that exists.
-          git tag "${TAG}" "${RELEASE_COMMIT}"
-          git push origin "refs/tags/${TAG}"
-          echo "Tagged ${RELEASE_COMMIT} and pushed '${TAG}'."
-
-      # ----- FINAL step: create a DRAFT GitHub Release named after the version,
-      #       referencing the tag pushed earlier in THIS run. (Verified: a Release
-      #       targets an existing tag by tag_name; a same-named branch does not
-      #       interfere.) Body is intentionally EMPTY (filled in later, e.g. from
+      # ----- Create a DRAFT GitHub Release named after the version. The tag does not
+      #       exist yet (it is pushed last): a draft does not create it, and --target
+      #       names the commit the tag will point at (it is on the remote through the
+      #       branch above). Body is intentionally EMPTY (filled in later, e.g. from
       #       the PR notes). Idempotent: skips if a Release for the tag already
-      #       exists (GitHub allows only one Release per tag). -----
+      #       exists (GitHub allows only one Release per tag), so a re-run reuses the
+      #       draft and its assets (--clobber). -----
       - name: "Create draft GitHub Release (v<version>)"
         if: env.DRY_RUN != 'true'
         env:
@@ -868,9 +860,10 @@ jobs:
           gh release create "${TAG}" \
             --repo "${{ github.repository }}" \
             --draft \
+            --target "${RELEASE_COMMIT}" \
             --title "${TAG}" \
             --notes ""
-          echo "Created draft Release '${TAG}' (references existing tag '${TAG}', empty body)."
+          echo "Created draft Release '${TAG}' for ${RELEASE_COMMIT} (tag pushed last, empty body)."
 
       # ----- Attach the release-artifacts zip to the Release as an asset. The zip
       #       built earlier lives at ${RUNNER_TEMP}/release_artifacts/ (outside the
@@ -919,6 +912,23 @@ jobs:
           fi
           gh release upload "${TAG}" "${ASSET}" --repo "${{ github.repository }}" --clobber
           echo "Uploaded v${RELEASE_VERSION}-release-manifest.json as an asset on Release '${TAG}'."
+
+      # ----- LAST step that can fail: push the tag at the release commit. A pushed v*
+      #       tag cannot be moved or deleted (repository ruleset), so nothing that can
+      #       fail runs after it. If a step above fails there is no tag, and the run can
+      #       be started again with the same version: the open post-release PR, the draft
+      #       Release and its assets are reused. -----
+      - name: "git tag + git push origin <tag>"
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would tag ${RELEASE_COMMIT} and push '${TAG}'."; exit 0
+          fi
+          # No force: a pushed v* tag cannot be moved or deleted. The guard at the
+          # start of the job already refused a tag that exists.
+          git tag "${TAG}" "${RELEASE_COMMIT}"
+          git push origin "refs/tags/${TAG}"
+          echo "Tagged ${RELEASE_COMMIT} and pushed '${TAG}'."
 
       # The action does not revoke the tokens. Revoke them here so that they
       # do not outlive the job. Keep these steps last.
