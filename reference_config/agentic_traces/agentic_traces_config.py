@@ -294,10 +294,14 @@ class AgenticTracesConfig:
     AGENTIC_TRACES venv. It is per-spec on purpose: the client, the scenario
     definition, and the dataset loaders all live in that repo, so reproducing a
     number means reproducing the client that produced it.
+
+    ``tokenizer`` names the HF repo AIPerf loads its tokenizer from when the
+    served model name is not one; ``None`` uses the served name.
     """
 
     model_id: str
     inferencex_git_ref: str
+    tokenizer: Optional[str] = None
     runs: Tuple[AgenticTracesRunSpec, ...] = (AgenticTracesRunSpec(),)
     mode_settings: Dict[AgenticTracesMode, AgenticTracesModeSettings] = field(
         default_factory=lambda: dict(DEFAULT_MODE_SETTINGS)
@@ -482,6 +486,9 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
     AgenticTracesConfig(
         model_id="id_blaze_Kimi-K3.1_super_cluster",
         inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        # The served name moonshotai/Kimi-K3.1 is not an HF repo (unlike
+        # Kimi-K3's); the checkpoint's public repo carries the tokenizer.
+        tokenizer="moonshotai/Kimi-K3.1-Pro",
         runs=(
             AgenticTracesRunSpec(
                 trace_source=TraceSource.INFERENCEX_AGENTX,
