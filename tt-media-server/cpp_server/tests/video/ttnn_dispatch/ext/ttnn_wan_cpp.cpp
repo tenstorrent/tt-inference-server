@@ -31,6 +31,8 @@
 #include <ttnn/operations/normalization/softmax/softmax.hpp>
 #include <ttnn/operations/transformer/split_query_key_value_and_split_heads/split_query_key_value_and_split_heads.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/ccl/mesh_partition/mesh_partition.hpp>
+#include <ttnn/operations/eltwise/unary/unary_composite.hpp>
 #include <ttnn/operations/pool/upsample/upsample.hpp>
 #include <ttnn/operations/core/to_layout/to_layout_op.hpp>
 #include <ttnn/operations/data_movement/slice/slice.hpp>
@@ -510,6 +512,19 @@ NB_MODULE(ttnn_wan_cpp, m) {
       .def("forward", &wanblocks::Resample::forward, nb::arg("x"), nb::arg("logical_h"),
            nb::arg("feat_cache").none() = nb::none(), nb::arg("logical_w") = 0);
   m.def("make_resample", &wanblocks::make_resample, nb::arg("common"));
+  nb::class_<wanblocks::AttentionBlock>(m, "AttentionBlock")
+      .def("forward", &wanblocks::AttentionBlock::forward, nb::arg("x"), nb::arg("logical_h"), nb::arg("logical_w") = 0);
+  m.def("make_attention_block", &wanblocks::make_attention_block, nb::arg("common"));
+  nb::class_<wanblocks::MidBlock>(m, "MidBlock")
+      .def("forward", &wanblocks::MidBlock::forward, nb::arg("x"), nb::arg("logical_h"),
+           nb::arg("feat_cache").none() = nb::none(), nb::arg("logical_w") = 0);
+  m.def("make_mid_block", &wanblocks::make_mid_block, nb::arg("common"));
+  nb::class_<wanblocks::UpBlock>(m, "UpBlock");
+  m.def("make_up_block", &wanblocks::make_up_block, nb::arg("common"));
+  nb::class_<wanblocks::Decoder>(m, "Decoder")
+      .def("forward", &wanblocks::Decoder::forward, nb::arg("z"), nb::arg("logical_h"), nb::arg("t_chunk_size"),
+           nb::arg("logical_w") = 0);
+  m.def("make_decoder", &wanblocks::make_decoder, nb::arg("common"));
   m.def("make_residual_block", &wanblocks::make_residual_block, nb::arg("common"));
   m.def("make_causal_conv3d", &wanblocks::make_causal_conv3d, nb::arg("common"));
   m.def("make_wan_blocks", &wanblocks::make_wan_blocks, nb::arg("common"), nb::arg("blocks"));

@@ -326,3 +326,16 @@ including the returned logical height and width.
 
 The downsample modes belong to the encoder, which the T2V pipeline does not use, and are not ported.
 Next: the attention block, the mid block, the up block, then the whole decoder with the time chunks.
+
+### The whole Wan VAE decoder in C++ (30 Nov)
+
+Steps 4 to 6 of the decoder, all in `ext/wan_vae.hpp`: `AttentionBlock` (gather H and W, slice the padding, split T over the devices with
+`mesh_partition`, RMS norm, qkv, one-head SDPA, projection, gather T, re-pad, scatter, residual), `MidBlock`, `UpBlock`, and `Decoder`
+(`WanDecoder.forward`: `post_quant_conv`, the time chunks with the feature cache (frame 0 alone, then groups of `t_chunk_size`), `conv_in`, the mid
+block, the up blocks, the output norm, `conv_out`, permute, concat, clamp). `install_vae()` replaces `WanDecoder.forward` by one C++ call.
+Not ported: the fp32 path (the decoder runs in bf16), the 1D linear path (rows <= 128) and the encoder.
+
+Tests on a T3K:
+- `ext/test_vae_attention.py`: the attention block is bit-identical to `WanAttentionBlock` with T = 3, T = 1 and with padded rows and columns.
+- `ext/test_shim_pipeline.py`: whole pipeline, 5 calls. The very first call runs the text encoder, the 4 denoising steps and the VAE decoder in C++
+  (no Python block before it); every video is bit-identical to the Python pipeline (79.2 to 79.5 s).

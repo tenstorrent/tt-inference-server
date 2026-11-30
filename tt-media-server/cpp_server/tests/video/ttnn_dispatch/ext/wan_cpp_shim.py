@@ -1031,6 +1031,11 @@ def uninstall() -> None:  # noqa: F811 - extends the function above
     _orig_uninstall()
     from models.tt_dit.models.transformers.wan2_2.transformer_wan import WanTransformer3DModel
 
+    if "vae:forward" in _originals:
+        from models.tt_dit.models.vae.vae_wan2_1 import WanDecoder
+
+        WanDecoder.forward = _originals.pop("vae:forward")
+        _vae_cache.clear()
     if "t5:_encode" in _originals:
         from models.tt_dit.pipelines.wan import text_encoder as te_mod
 
@@ -1120,3 +1125,97 @@ def build_resample(layer):
             "time_conv": build_causal_conv3d(layer.time_conv) if layer.is_3d else None,
         }
     )
+
+
+def build_attention_block(layer, ctx_conv):
+    """A C++ AttentionBlock for a tt_dit WanAttentionBlock; ctx_conv is any C++ CausalConv3d of the same decoder (mesh, bridge, store)."""
+    import ttnn_wan_cpp
+
+    pc = layer.parallel_config
+    return ttnn_wan_cpp.make_attention_block(
+        {
+            "norm_w": layer.norm.weight,
+            "qkv_w": layer.to_qkv.weight,
+            "qkv_b": layer.to_qkv.bias,
+            "proj_w": layer.proj.weight,
+            "proj_b": layer.proj.bias,
+            "any_conv": ctx_conv,
+            "h_factor": pc.height_parallel.factor,
+            "w_factor": pc.width_parallel.factor,
+            "h_axis": pc.height_parallel.mesh_axis,
+            "w_axis": pc.width_parallel.mesh_axis,
+            "w_only": layer.sdpa_t_fracture_w_only,
+            "sdpa_program_config": layer.sdpa_program_config,
+            "sdpa_ck": layer.sdpa_compute_kernel_config,
+            "hifi4_ck": layer.hifi4_compute_kernel_config,
+            "mm_ck": layer.mm_compute_kernel_config,
+        }
+    )
+
+
+def build_mid_block(layer, ctx_conv):
+    import ttnn_wan_cpp
+
+    return ttnn_wan_cpp.make_mid_block(
+        {
+            "resnets": [build_residual_block(r) for r in layer.resnets],
+            "attentions": [build_attention_block(a, ctx_conv) for a in layer.attentions],
+        }
+    )
+
+
+def build_up_block(layer):
+    import ttnn_wan_cpp
+
+    return ttnn_wan_cpp.make_up_block(
+        {
+            "resnets": [build_residual_block(r) for r in layer.resnets],
+            "upsampler": build_resample(layer.upsamplers) if layer.upsamplers is not None else None,
+        }
+    )
+
+
+def build_decoder(dec):
+    """A C++ Decoder for a tt_dit WanDecoder (post_quant_conv, the time chunks, the whole decoder3d, clamp)."""
+    import ttnn_wan_cpp
+
+    d3 = dec.decoder
+    conv_in = build_causal_conv3d(d3.conv_in)
+    return ttnn_wan_cpp.make_decoder(
+        {
+            "pq_w": dec.post_quant_conv.weight,
+            "pq_b": dec.post_quant_conv.bias,
+            "pq_ck": dec.post_quant_conv.compute_config,
+            "norm_out_w": d3.norm_out.weight,
+            "eps": d3.norm_out.norm_eps,
+            "cached_conv_count": dec.cached_conv_count,
+            "conv_in": conv_in,
+            "conv_out": build_causal_conv3d(d3.conv_out),
+            "mid": build_mid_block(d3.mid_block, conv_in),
+            "ups": [build_up_block(u) for u in d3.up_blocks],
+        }
+    )
+
+
+_vae_cache = {}  # id(WanDecoder) -> (decoder, C++ Decoder)
+
+
+def install_vae() -> bool:
+    """Replaces WanDecoder.forward (the whole VAE decoder from the latents to the clamped video) by one C++ call."""
+    from models.tt_dit.models.vae.vae_wan2_1 import WanDecoder
+
+    original = WanDecoder.forward
+    _originals.setdefault("vae:forward", original)
+
+    def forward(self, z_BTHWC, logical_h, t_chunk_size=1, logical_w=0):
+        if self.dtype != ttnn.bfloat16:
+            return original(self, z_BTHWC, logical_h, t_chunk_size, logical_w)
+        entry = _vae_cache.get(id(self))
+        if entry is None or entry[0] is not self:
+            entry = (self, build_decoder(self))
+            _vae_cache[id(self)] = entry
+        STEP_STATS["vae"] = STEP_STATS.get("vae", 0) + 1
+        return entry[1].forward(z_BTHWC, logical_h, 0 if t_chunk_size is None else t_chunk_size, logical_w)
+
+    WanDecoder.forward = forward
+    return True

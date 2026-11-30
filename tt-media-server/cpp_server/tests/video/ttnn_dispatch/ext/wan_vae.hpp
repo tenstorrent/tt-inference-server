@@ -340,4 +340,274 @@ inline std::shared_ptr<Resample> make_resample(const nb::dict& d) {
   return r;
 }
 
+
+// A Linear.forward for rows above 128 (the VAE's): minimal_matmul with the block config of the C++ tables.
+inline Tensor vae_linear(
+    const Tensor& x, const Tensor& w, const std::optional<Tensor>& bias, const ttnn::MeshDevice& mesh,
+    const std::optional<ttnn::DeviceComputeKernelConfig>& ck) {
+  const auto ps = x.padded_shape();
+  uint64_t total_rows = 1;
+  for (size_t i = 0; i + 1 < ps.rank(); ++i) total_rows *= ps[i];
+  if (total_rows <= 128) throw std::runtime_error("wan vae: the 1D linear path is not ported");
+  const auto wp = w.padded_shape();
+  const auto g = mesh.compute_with_storage_grid_size();
+  auto cfg = get_matmul_config(ps[ps.rank() - 2], ps[ps.rank() - 1], wp[wp.rank() - 1], g.x, g.y);
+  return ttnn::experimental::minimal_matmul(x, w, bias, std::nullopt, cfg, std::nullopt, std::nullopt, ck, false);
+}
+
+// WanAttentionBlock: gather H and W, slice the padding, split T over the devices, RMS norm, qkv, one-head SDPA, projection, gather T,
+// re-pad, scatter H and W, add the residual.
+struct AttentionBlock {
+  nb::object norm_w, qkv_w, qkv_b, proj_w, proj_b;
+  std::shared_ptr<CausalConv3d> any_conv;  // only for the mesh, bridge, store and the parallel layout
+  uint32_t h_factor = 1, w_factor = 1, h_axis = 0, w_axis = 1;
+  bool w_only = false;
+  float eps = 1e-12f;
+  ttnn::operations::transformer::SDPAProgramConfig sdpa_program_config;
+  std::optional<ttnn::DeviceComputeKernelConfig> sdpa_ck, hifi4_ck, mm_ck;
+
+  Tensor forward_in_scope(CclScope& ccl, const Tensor& x_tile, uint32_t logical_h, uint32_t logical_w) {
+    Tensor residual = x_tile;
+    Tensor x = x_tile;
+    if (h_factor > 1) x = ccl.all_gather_ex(x, 2, h_axis, true, false);
+    if (w_factor > 1) x = ccl.all_gather_ex(x, 3, w_axis, true, false);
+    x = ttnn::to_layout(x, ttnn::Layout::ROW_MAJOR);
+
+    const uint32_t padded_h = x.logical_shape()[2], padded_w = x.logical_shape()[3];
+    auto cut = [&](const Tensor& t, uint32_t h, uint32_t w) {
+      const auto& s = t.logical_shape();
+      ttsl::SmallVector<int32_t> begins{0, 0, 0, 0, 0};
+      ttsl::SmallVector<int32_t> ends{
+          static_cast<int32_t>(s[0]), static_cast<int32_t>(s[1]), static_cast<int32_t>(h), static_cast<int32_t>(w),
+          static_cast<int32_t>(s[4])};
+      ttsl::SmallVector<int32_t> step{1, 1, 1, 1, 1};
+      return ttnn::slice(t, begins, ends, step);
+    };
+    if (padded_h > logical_h) x = cut(x, logical_h, x.logical_shape()[3]);
+    if (logical_w > 0 && padded_w > logical_w) x = cut(x, x.logical_shape()[2], logical_w);
+    const uint32_t B = x.logical_shape()[0], T = x.logical_shape()[1], H = x.logical_shape()[2], W = x.logical_shape()[3],
+                   C = x.logical_shape()[4];
+    Tensor tnc = ttnn::reshape(x, ttnn::Shape({B * T, H * W, C}));
+
+    const uint32_t fracture = w_only ? w_factor : h_factor * w_factor;
+    const uint32_t BT = B * T;
+    const bool split_t = fracture > 1 && T > 1;
+    uint32_t padded_bt = BT;
+    if (split_t) {
+      padded_bt = ((BT + fracture - 1) / fracture) * fracture;
+      if (padded_bt > BT) {
+        tnc = ttnn::pad(tnc, ttsl::SmallVector<std::array<uint32_t, 2>>{{0, padded_bt - BT}, {0, 0}, {0, 0}}, 0.0f);
+      }
+      tnc = w_only ? ttnn::mesh_partition(tnc, 0, w_axis) : ttnn::mesh_partition(tnc, 0, std::nullopt);
+    }
+
+    tnc = ttnn::to_layout(tnc, ttnn::Layout::TILE);
+    tnc = ttnn::experimental::dit_rms_norm_unary_fused(
+        tnc, eps, param(norm_w), std::nullopt, std::nullopt, std::nullopt, std::nullopt, hifi4_ck, std::nullopt);
+    if (tnc.dtype() == ttnn::DataType::FLOAT32) throw std::runtime_error("wan vae attention: only bf16 is ported");
+    auto tnd = vae_linear(tnc, param(qkv_w), param_opt(qkv_b), *any_conv->mesh, mm_ck);
+    auto [q, k, v] = ttnn::transformer::split_query_key_value_and_split_heads(tnd, std::nullopt, 1, std::nullopt, false, std::nullopt);
+    auto bf = [](const Tensor& t) { return t.dtype() != ttnn::DataType::BFLOAT16 ? ttnn::typecast(t, ttnn::DataType::BFLOAT16) : t; };
+    auto o = ttnn::transformer::scaled_dot_product_attention(
+        bf(q), bf(k), bf(v), std::nullopt, false, std::nullopt, std::nullopt, std::nullopt, sdpa_program_config, sdpa_ck);
+    if (o.dtype() != q.dtype()) o = ttnn::typecast(o, q.dtype());
+    auto otnc = ttnn::transformer::concatenate_heads(o);
+    auto out = vae_linear(otnc, param(proj_w), param_opt(proj_b), *any_conv->mesh, mm_ck);
+
+    if (split_t) {
+      out = ccl.all_gather_ex(out, 0, w_axis, true, false);
+      if (!w_only) out = ccl.all_gather_ex(out, 0, h_axis, true, false);
+      if (padded_bt > BT) {
+        const auto& s = out.logical_shape();
+        ttsl::SmallVector<int32_t> begins{0, 0, 0};
+        ttsl::SmallVector<int32_t> ends{static_cast<int32_t>(BT), static_cast<int32_t>(s[1]), static_cast<int32_t>(s[2])};
+        ttsl::SmallVector<int32_t> step{1, 1, 1};
+        out = ttnn::slice(out, begins, ends, step);
+      }
+    }
+    out = ttnn::to_layout(out, ttnn::Layout::ROW_MAJOR);
+
+    const bool needs_h = padded_h > logical_h, needs_w = logical_w > 0 && padded_w > logical_w;
+    Tensor out5;
+    if (needs_h || needs_w) {
+      Tensor thwc = ttnn::reshape(out, ttnn::Shape({B * T, H, W, C}));
+      if (needs_w) thwc = ttnn::pad(thwc, ttsl::SmallVector<std::array<uint32_t, 2>>{{0, 0}, {0, 0}, {0, padded_w - W}, {0, 0}}, 0.0f);
+      if (needs_h) thwc = ttnn::pad(thwc, ttsl::SmallVector<std::array<uint32_t, 2>>{{0, 0}, {0, padded_h - H}, {0, 0}, {0, 0}}, 0.0f);
+      out5 = ttnn::reshape(thwc, ttnn::Shape({B, T, thwc.logical_shape()[1], thwc.logical_shape()[2], C}));
+    } else {
+      out5 = ttnn::reshape(out, ttnn::Shape({B, T, H, W, C}));
+    }
+    if (h_factor > 1) out5 = ttnn::mesh_partition(out5, 2, h_axis);
+    if (w_factor > 1) out5 = ttnn::mesh_partition(out5, 3, w_axis);
+    out5 = ttnn::to_layout(out5, ttnn::Layout::TILE);
+    return ttnn::add(out5, residual);
+  }
+
+  Tensor forward(const Tensor& x_tile, uint32_t logical_h, uint32_t logical_w) {
+    CclScope ccl(*any_conv->store, any_conv->bridge, *any_conv->mesh, any_conv->topology, any_conv->num_links, std::nullopt);
+    auto out = forward_in_scope(ccl, x_tile, logical_h, logical_w);
+    ccl.flush();
+    return out;
+  }
+};
+
+inline std::shared_ptr<AttentionBlock> make_attention_block(const nb::dict& d) {
+  auto a = std::make_shared<AttentionBlock>();
+  a->norm_w = d["norm_w"]; a->qkv_w = d["qkv_w"]; a->qkv_b = d["qkv_b"]; a->proj_w = d["proj_w"]; a->proj_b = d["proj_b"];
+  a->any_conv = nb::cast<std::shared_ptr<CausalConv3d>>(d["any_conv"]);
+  a->h_factor = nb::cast<uint32_t>(d["h_factor"]); a->w_factor = nb::cast<uint32_t>(d["w_factor"]);
+  a->h_axis = nb::cast<uint32_t>(d["h_axis"]); a->w_axis = nb::cast<uint32_t>(d["w_axis"]);
+  a->w_only = nb::cast<bool>(d["w_only"]);
+  a->sdpa_program_config = nb::cast<ttnn::operations::transformer::SDPAProgramConfig>(d["sdpa_program_config"]);
+  a->sdpa_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(d["sdpa_ck"]);
+  a->hifi4_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(d["hifi4_ck"]);
+  a->mm_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(d["mm_ck"]);
+  return a;
+}
+
+// The cached conv at the entry and exit of the decoder (conv_in, conv_out): the activation of the chunk is cached for the next one.
+inline Tensor cached_conv(
+    CclScope& ccl, CausalConv3d& conv, const Tensor& in, uint32_t logical_h, FeatCache* fc, uint32_t logical_w) {
+  if (fc == nullptr) return conv.forward_in_scope(ccl, in, logical_h, std::nullopt, logical_w);
+  const uint32_t idx = fc->idx;
+  const uint32_t t = in.logical_shape()[1];
+  Tensor cache_x = slice_range(in, t >= 2 ? t - 2 : 0, t);
+  if (cache_x.logical_shape()[1] < 2 && fc->slots[idx]) {
+    const auto& prev = *fc->slots[idx];
+    cache_x = ttnn::concat(std::vector<Tensor>{slice_range(prev, prev.logical_shape()[1] - 1, prev.logical_shape()[1]), cache_x}, 1);
+  }
+  Tensor out = conv.forward_in_scope(ccl, in, logical_h, fc->slots[idx], logical_w);
+  fc->slots[idx] = cache_x;
+  fc->idx++;
+  return out;
+}
+
+struct MidBlock {
+  std::vector<std::shared_ptr<ResidualBlock>> resnets;
+  std::vector<std::shared_ptr<AttentionBlock>> attentions;
+
+  Tensor forward_in_scope(CclScope& ccl, const Tensor& x_tile, uint32_t logical_h, FeatCache* fc, uint32_t logical_w) {
+    Tensor x = resnets[0]->forward_in_scope(ccl, x_tile, logical_h, fc, logical_w);
+    for (size_t i = 0; i < attentions.size(); ++i) {
+      Tensor a = attentions[i]->forward_in_scope(ccl, x, logical_h, logical_w);
+      x = resnets[i + 1]->forward_in_scope(ccl, a, logical_h, fc, logical_w);
+    }
+    return x;
+  }
+  Tensor forward(const Tensor& x_tile, uint32_t logical_h, FeatCache* fc, uint32_t logical_w) {
+    auto& c = *resnets[0]->conv1;
+    CclScope ccl(*c.store, c.bridge, *c.mesh, c.topology, c.num_links, std::nullopt);
+    auto out = forward_in_scope(ccl, x_tile, logical_h, fc, logical_w);
+    ccl.flush();
+    return out;
+  }
+};
+
+struct UpBlock {
+  std::vector<std::shared_ptr<ResidualBlock>> resnets;
+  std::shared_ptr<Resample> upsampler;  // null when the block does not upsample
+
+  ResampleResult forward_in_scope(CclScope& ccl, Tensor x, uint32_t logical_h, FeatCache* fc, uint32_t logical_w) {
+    for (auto& r : resnets) x = r->forward_in_scope(ccl, x, logical_h, fc, logical_w);
+    if (!upsampler) return {x, logical_h, logical_w};
+    auto up = upsampler->forward_in_scope(ccl, ttnn::to_layout(x, ttnn::Layout::ROW_MAJOR), logical_h, fc, logical_w);
+    return {ttnn::to_layout(up.x, ttnn::Layout::TILE), up.logical_h, up.logical_w};
+  }
+};
+
+// WanDecoder3d and WanDecoder.forward: post_quant_conv, the time chunks, conv_in, mid block, up blocks, norm, conv_out, clamp.
+struct Decoder {
+  nb::object pq_w, pq_b, norm_out_w;
+  std::shared_ptr<CausalConv3d> conv_in, conv_out;
+  std::shared_ptr<MidBlock> mid;
+  std::vector<std::shared_ptr<UpBlock>> ups;
+  float eps = 1e-12f;
+  uint32_t cached_conv_count = 0;
+  std::optional<ttnn::DeviceComputeKernelConfig> pq_ck;
+
+  std::tuple<Tensor, uint32_t, uint32_t> run_decoder3d(
+      CclScope& ccl, Tensor x, uint32_t logical_h, FeatCache* fc, uint32_t logical_w) {
+    x = cached_conv(ccl, *conv_in, x, logical_h, fc, logical_w);
+    x = ttnn::to_layout(x, ttnn::Layout::TILE);
+    x = mid->forward_in_scope(ccl, x, logical_h, fc, logical_w);
+    for (auto& u : ups) {
+      auto r = u->forward_in_scope(ccl, x, logical_h, fc, logical_w);
+      x = r.x;
+      logical_h = r.logical_h;
+      logical_w = r.logical_w;
+    }
+    auto n = ttnn::experimental::dit_rms_norm_unary_fused(
+        x, eps, param(norm_out_w), std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+        ttnn::operations::unary::UnaryWithParam{ttnn::operations::unary::UnaryOpType::SILU});
+    x = ttnn::to_layout(n, ttnn::Layout::ROW_MAJOR);
+    x = cached_conv(ccl, *conv_out, x, logical_h, fc, logical_w);
+    return {x, logical_h, logical_w};
+  }
+
+  // t_chunk_size == 0 means None (the full clip in one pass without a cache)
+  std::tuple<Tensor, uint32_t, uint32_t> forward(const Tensor& z, uint32_t logical_h, uint32_t t_chunk_size, uint32_t logical_w) {
+    auto& c0 = *conv_in;
+    CclScope ccl(*c0.store, c0.bridge, *c0.mesh, c0.topology, c0.num_links, std::nullopt);
+    const uint32_t T = z.logical_shape()[1];
+    if (logical_w == 0) logical_w = z.logical_shape()[3];
+
+    Tensor zt = ttnn::to_layout(z, ttnn::Layout::TILE);
+    Tensor x = vae_linear(zt, param(pq_w), param_opt(pq_b), *c0.mesh, pq_ck);
+    x = ttnn::to_layout(x, ttnn::Layout::ROW_MAJOR);
+
+    Tensor out;
+    uint32_t new_h = logical_h, new_w = logical_w;
+    if (t_chunk_size == 0 || t_chunk_size >= T) {
+      auto r = run_decoder3d(ccl, x, logical_h, nullptr, logical_w);
+      out = ttnn::permute(std::get<0>(r), ttsl::SmallVector<int64_t>{0, 4, 1, 2, 3});
+      new_h = std::get<1>(r);
+      new_w = std::get<2>(r);
+    } else {
+      FeatCache fc;
+      fc.reset(cached_conv_count);
+      std::vector<std::pair<uint32_t, uint32_t>> bounds{{0, 1}};
+      for (uint32_t s = 1; s < T; s += t_chunk_size) bounds.emplace_back(s, std::min(s + t_chunk_size, T));
+      bool first = true;
+      for (auto [t0, t1] : bounds) {
+        fc.begin_chunk();
+        auto r = run_decoder3d(ccl, slice_range(x, t0, t1), logical_h, &fc, logical_w);
+        auto chunk = ttnn::permute(std::get<0>(r), ttsl::SmallVector<int64_t>{0, 4, 1, 2, 3});
+        new_h = std::get<1>(r);
+        new_w = std::get<2>(r);
+        out = first ? chunk : ttnn::concat(std::vector<Tensor>{out, chunk}, 2);
+        first = false;
+      }
+    }
+    auto tile = ttnn::to_layout(out, ttnn::Layout::TILE);
+    auto clamped = ttnn::clamp(tile, std::optional<std::variant<float, int32_t>>(-1.0f), std::optional<std::variant<float, int32_t>>(1.0f));
+    ccl.flush();
+    return {ttnn::to_layout(clamped, ttnn::Layout::ROW_MAJOR), new_h, new_w};
+  }
+};
+
+inline std::shared_ptr<MidBlock> make_mid_block(const nb::dict& d) {
+  auto m = std::make_shared<MidBlock>();
+  m->resnets = nb::cast<std::vector<std::shared_ptr<ResidualBlock>>>(d["resnets"]);
+  m->attentions = nb::cast<std::vector<std::shared_ptr<AttentionBlock>>>(d["attentions"]);
+  return m;
+}
+inline std::shared_ptr<UpBlock> make_up_block(const nb::dict& d) {
+  auto u = std::make_shared<UpBlock>();
+  u->resnets = nb::cast<std::vector<std::shared_ptr<ResidualBlock>>>(d["resnets"]);
+  if (!d["upsampler"].is_none()) u->upsampler = nb::cast<std::shared_ptr<Resample>>(d["upsampler"]);
+  return u;
+}
+inline std::shared_ptr<Decoder> make_decoder(const nb::dict& d) {
+  auto c = std::make_shared<Decoder>();
+  c->pq_w = d["pq_w"]; c->pq_b = d["pq_b"]; c->norm_out_w = d["norm_out_w"];
+  c->conv_in = nb::cast<std::shared_ptr<CausalConv3d>>(d["conv_in"]);
+  c->conv_out = nb::cast<std::shared_ptr<CausalConv3d>>(d["conv_out"]);
+  c->mid = nb::cast<std::shared_ptr<MidBlock>>(d["mid"]);
+  c->ups = nb::cast<std::vector<std::shared_ptr<UpBlock>>>(d["ups"]);
+  c->eps = nb::cast<float>(d["eps"]);
+  c->cached_conv_count = nb::cast<uint32_t>(d["cached_conv_count"]);
+  c->pq_ck = nb::cast<std::optional<ttnn::DeviceComputeKernelConfig>>(d["pq_ck"]);
+  return c;
+}
+
 }  // namespace wanblocks
