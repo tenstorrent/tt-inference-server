@@ -375,3 +375,6 @@ Two things found on the way, both about the last bit of floating point:
 - `torch.randn` on this CPU takes torch's AVX2 Box-Muller path with the polynomial log, sin and cos of `avx_mathfun.h` (not libm) and GCC's fused
   multiply-adds. The C++ copy uses the same header and is built with `-ffp-contract=fast`, in a file of its own because a pragma cannot do it for
   intrinsics. It reproduces torch only for a torch that picks this kernel (checked with torch 2.14); sizes below 16 are not ported.
+
+Whole pipeline with the schedule in C++ and the module built with `-ffp-contract=off` (5 calls): the first call runs the text encoder, the 4 denoising
+steps, the VAE decoder and the noise schedule in C++; every video bit-identical to the Python pipeline (79.1 to 79.6 s).
