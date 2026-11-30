@@ -303,3 +303,13 @@ width over axis 0 with factor 2): the C++ output equals tt_dit's Python layer bi
 previous chunk, and with padded rows and columns (logical size smaller than the padded one).
 
 Next in the decoder: the residual block, the mid block, the upsample, the attention block, then the whole decoder with the time chunks.
+
+### The Wan VAE decoder in C++, step 2: WanResidualBlock (30 Nov)
+
+`ResidualBlock` and `FeatCache` (`ext/wan_vae.hpp`): the optional shortcut linear (a `minimal_matmul` with the block config of the C++ tables;
+the 1D path is not ported), RMS norm with fused SiLU, the two causal convs with the feature cache of the previous chunk (slot per cached conv,
+shared index like `feat_cache` and `feat_idx`), the second norm, the residual add. `ext/test_vae_resblock.py` on a T3K: 96 to 96 and 96 to 192
+channels (with the shortcut), two chunks in a row (the first with an empty cache, the second with the cache of the first) and without a cache:
+all four cases bit-identical to tt_dit's `WanResidualBlock`.
+
+Next: the mid block, the upsample, the attention block, then the whole decoder with the time chunks.

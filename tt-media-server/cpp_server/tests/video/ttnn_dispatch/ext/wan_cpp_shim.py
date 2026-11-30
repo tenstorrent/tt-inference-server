@@ -1086,3 +1086,23 @@ def build_causal_conv3d(layer):
             "w_axis": pc.width_parallel.mesh_axis,
         }
     )
+
+
+def build_residual_block(layer):
+    """A C++ ResidualBlock (wan_vae.hpp) with the weights and configs of a tt_dit WanResidualBlock."""
+    import ttnn_wan_cpp
+
+    sc = layer.conv_shortcut
+    return ttnn_wan_cpp.make_residual_block(
+        {
+            "norm1_w": layer.norm1.weight,
+            "norm2_w": layer.norm2.weight,
+            "sc_w": sc.weight if sc is not None else None,
+            "sc_b": sc.bias if sc is not None else None,
+            "conv1": build_causal_conv3d(layer.conv1),
+            "conv2": build_causal_conv3d(layer.conv2),
+            "eps": layer.norm1.norm_eps,
+            "norm_ck": layer.norm_compute_kernel_config,
+            "mm_ck": layer.matmul_compute_kernel_config,
+        }
+    )
