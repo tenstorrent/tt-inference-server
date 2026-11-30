@@ -374,8 +374,7 @@ def install_norms() -> bool:
 # WanBlocks (wan_blocks.hpp) runs every device call of all blocks. Python keeps the weights, the program configs and the
 # CCLManager state; CclBridge below hands the manager's ping-pong buffers, semaphores and indices to the C++ side when a
 # scope starts using them and takes the indices back when it ends, so a Python call after the loop continues the same
-# ping-pong. The first call for a shape runs the original Python blocks (it creates every persistent buffer through the
-# manager); the C++ loop is used from the second call on.
+# ping-pong. The persistent buffers are allocated by the C++ code itself on first use, so every pass runs in C++.
 
 EXPECTED_MODEL_SHA256_PREFIXES = {"forward": None, "inner_step": None}  # filled in by install_blocks from the source below
 
@@ -414,16 +413,16 @@ class CclBridge:
     def _rs_key(self, shape, dim, axis):
         return (tuple(shape), self.m.get_dim(dim, shape), axis)
 
-    def ag_buffers(self, shape, dim, axis, dtype):
+    def ag_lookup(self, shape, dim, axis, dtype):
         key = self._ag_key(shape, dim, axis, dtype)
         if key not in self.m._ping_pong_buffer_cache:
-            self.m.get_ag_ping_pong_buffer(shape, dim, axis, dtype=dtype)  # creates the pair
+            return None
         return self.m._ping_pong_buffer_cache[key], self.m._ping_pong_buffer_indices[key]
 
-    def rs_buffers(self, shape, dim, axis):
+    def rs_lookup(self, shape, dim, axis):
         key = self._rs_key(shape, dim, axis)
         if key not in self.m._ping_pong_buffer_cache:
-            self.m.get_rs_ping_pong_buffer(shape, dim, axis)
+            return None
         pairs = self.m._ping_pong_buffer_cache[key]
         return [p[0] for p in pairs], [p[1] for p in pairs], self.m._ping_pong_buffer_indices[key]
 
@@ -437,12 +436,20 @@ class CclBridge:
             return ("ln", tuple(shape))
         return ("rms", tuple(shape), heads, False, rope, tuple(wshape) if wshape is not None else None)
 
-    def stats_buffers(self, kind, shape, heads, rope, wshape):
+    def stats_lookup(self, kind, shape, heads, rope, wshape):
         entry = self.m._fused_norm_stats_buffer_cache.get(self._stats_key(kind, shape, heads, rope, wshape))
         if entry is None:
-            raise RuntimeError(f"stats buffer not created yet for {kind} {tuple(shape)}: run the Python block first")
+            return None
         bufs = entry["bufs"]
         return ([] if bufs[0] is None else bufs), entry["idx"]
+
+    def get_index(self, args):
+        m = self.m
+        if args[0] == "ag":
+            return m._ping_pong_buffer_indices[self._ag_key(*args[1:])]
+        if args[0] == "rs":
+            return m._ping_pong_buffer_indices[self._rs_key(*args[1:])]
+        return m._fused_norm_stats_buffer_cache[self._stats_key(*args[1:])]["idx"]
 
     def flush(self, records):
         m = self.m
@@ -463,6 +470,7 @@ class _Holder:
 
 
 _blocks_cache = {}  # (id(model), spatial shape, prompt shape) -> (model, WanBlocks)
+_ccl_stores = {}  # id(CCLManager) -> (manager, CclStore): one pool of persistent buffers for all transformers of a manager
 
 
 def _padded(t):
@@ -523,6 +531,7 @@ def _build_blocks(model, spatial, prompt):
         "subdevice_id": ccl.ccl_sub_device_id,
         "mesh_device": mesh,
         "bridge": CclBridge(ccl),
+        "store": _ccl_stores.setdefault(id(ccl), (ccl, ttnn_wan_cpp.CclStore()))[1],
         "ln_reciprocals": b0.norm1._ensure_fused_ln_recip(spatial),
         "ring_program_config": a1.ring_sdpa_program_config,
         "sdpa_program_config": a2.sdpa_program_config,
@@ -620,39 +629,40 @@ def _python_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_ma
     return spatial
 
 
+def memlog(tag, mesh):
+    """Prints how much DRAM is allocated per bank (MB), for comparing where the memory goes (WAN_MEMLOG=1)."""
+    import os
+
+    if os.environ.get("WAN_MEMLOG"):
+        v = ttnn.get_memory_view(mesh, ttnn.BufferType.DRAM)
+        print(f"MEMLOG {tag}: allocated {v.total_bytes_allocated_per_bank / 2**20:.1f} MB/bank, free {v.total_bytes_free_per_bank / 2**20:.1f}, "
+              f"largest free block {v.largest_contiguous_bytes_free_per_bank / 2**20:.1f}", flush=True)
+
+
 def _wan_cpp_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat):
     key = (id(model), tuple(spatial.shape), tuple(prompt.shape))
+    memlog(f"before blocks (model {id(model) % 1000})", model.blocks[0].mesh_device)
     entry = _blocks_cache.get(key)
-    mesh = model.blocks[0].mesh_device
-    if entry is not None and entry[0] is model and entry[1] is not None:
-        if FORCE_PYTHON:
-            fn = _python_blocks_timed if TIMING else _python_blocks
-            return fn(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat)
-        BLOCK_LOOP_STATS["cpp_blocks"] += 1
-        if TIMING:
-            out, seconds = entry[1].forward_timed(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None)
-            TIMES["cpp"].append(seconds)
-            return out
-        return entry[1].forward(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None)
-    # first call for this shape (or not eligible): the original Python blocks; they create the persistent buffers
-    BLOCK_LOOP_STATS["python_blocks"] += 1
-    spatial_in = spatial
-    for block in model.blocks:
-        spatial = block(
-            spatial_1BND=spatial,
-            prompt_1BLP=prompt,
-            temb_1BTD=temb,
-            N=N,
-            rope_cos=rope_cos,
-            rope_sin=rope_sin,
-            trans_mat=trans_mat,
-        )
-    if entry is None:
-        built = _build_blocks(model, spatial_in, prompt)
+    if entry is None or entry[0] is not model:
+        # first pass for this shape: pick the program configs (the same arguments the Python path uses) and build the C++
+        # blocks; the persistent buffers are allocated by the C++ code on first use, so this pass already runs in C++
+        built = _build_blocks(model, spatial, prompt)
         if built is None:
             BLOCK_LOOP_STATS["not_eligible"] += 1
-        _blocks_cache[key] = (model, built)
-    return spatial
+        entry = (model, built)
+        _blocks_cache[key] = entry
+    if entry[1] is None:
+        BLOCK_LOOP_STATS["python_blocks"] += 1
+        return _python_blocks(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat)
+    if FORCE_PYTHON:
+        fn = _python_blocks_timed if TIMING else _python_blocks
+        return fn(model, spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat)
+    BLOCK_LOOP_STATS["cpp_blocks"] += 1
+    if TIMING:
+        out, seconds = entry[1].forward_timed(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None)
+        TIMES["cpp"].append(seconds)
+        return out
+    return entry[1].forward(spatial, prompt, temb, N, rope_cos, rope_sin, trans_mat, None)
 
 
 def install_blocks() -> bool:
@@ -688,3 +698,4 @@ def uninstall() -> None:  # noqa: F811 - extends the function above
     for key in [k for k in _originals if k.startswith("model:")]:
         setattr(WanTransformer3DModel, key[6:], _originals.pop(key))
     _blocks_cache.clear()
+    _ccl_stores.clear()

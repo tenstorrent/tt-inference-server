@@ -384,6 +384,7 @@ NB_MODULE(ttnn_wan_cpp, m) {
         nb::arg("persistent_output_buffer").none() = nb::none(), nb::arg("num_preferred_links").none() = nb::none(),
         nb::arg("subdevice_id").none() = nb::none(), nb::arg("memory_config").none() = nb::none(),
         nb::arg("compute_kernel_config").none() = nb::none(), nb::arg("reciprocals").none() = nb::none());
+  nb::class_<wanblocks::CclStore>(m, "CclStore").def(nb::init<>());
   nb::class_<wanblocks::WanBlocks>(m, "WanBlocks")
       .def(
           "forward",

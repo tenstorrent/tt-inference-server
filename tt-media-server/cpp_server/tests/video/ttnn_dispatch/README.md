@@ -52,7 +52,7 @@ shim; 10,332 of them go through C++ with all shims installed, 36 %):
 | Cross-attention core and non-ring self-attention | `scaled_dot_product_attention` | 320 | done, bit-identical |
 | All-gather and reduce-scatter of `CCLManager` | `all_gather_async`, `reduce_scatter_minimal_async` | 3,964 / 352 | done, bit-identical |
 | Plain linear and gated residual | `minimal_matmul`, `addcmul` | 1,528 / 320 | done, bit-identical |
-| Whole block as one C++ function, and the loop over the 40 blocks (`WanBlocks`, `ext/wan_blocks.hpp`) | `WanBlocks.forward` | 6 of 8 passes per generation (the first pass of each transformer runs the Python blocks and creates the persistent buffers) | done for the T3K configuration (Linear topology, TP 4, SP 2, FSDP), bit-identical |
+| Whole block as one C++ function, and the loop over the 40 blocks (`WanBlocks`, `ext/wan_blocks.hpp`) | `WanBlocks.forward` | all 8 passes per generation, from the very first call | done for the T3K configuration (Linear topology, TP 4, SP 2, FSDP), bit-identical |
 | Trace capture and replay in C++ | not started | | cannot be checked on this T3K (`dynamic_load` moves the weights) |
 | VAE decoder, scheduler, text encoder | not started | | the VAE decode is the largest host cost that remains with trace on |
 
@@ -175,3 +175,23 @@ of 40 blocks each:
 The C++ loop takes about a third less host time than the Python blocks (about 1.1 ms per block, 46 ms per pass, about
 0.4 s per generation). The 2.4 ms that remains is the ttnn dispatch itself (about 110 device calls per block). On this
 T3K the generation is device-bound (78 s), so the saving is not visible in the total time.
+
+### No Python block on the first pass (30 Nov)
+
+The C++ code now makes the persistent CCL buffers itself (`CclStore`, `ext/wan_blocks.hpp`): when `CCLManager` already holds the
+pair for a shape the pair is shared with it (its ping-pong index is read at the start of a pass and written back at the end),
+otherwise C++ allocates it with the same allocations the manager makes (ping-pong pairs for all-gather and reduce-scatter,
+stats pairs from `dit_fused_distributed_*_create_stats_buffer`). One `CclStore` serves both transformers of a manager.
+Every pass of the first call already runs in C++ (8 of 8).
+
+Two things found on the way, both about DRAM, which is nearly full (about 870 of 1020 MB per bank before the blocks, and the
+persistent buffers are about 175 MB per bank):
+
+- The buffers must exist once, not once per owner. C++ and the manager must share a pair, and the two transformers must share
+  the pool (a second pool per transformer ran out of DRAM).
+- The reduce-scatter pair is by far the largest (2 x [2, 1, M, D] per device). It is allocated before anything else of the
+  first pass (`reserve_reduce_scatter`), while the memory is still in one piece.
+
+Test (`WAN_OWN_BUFFERS_ONLY=1`): the manager's buffers are freed first, so C++ has to allocate all of its own (DRAM 690 -> 868 MB
+per bank); the video of that first call is bit-identical to plain Python. The normal test (5 calls, all videos bit-identical,
+79.3 to 79.8 s on a noisier machine day) passes too.

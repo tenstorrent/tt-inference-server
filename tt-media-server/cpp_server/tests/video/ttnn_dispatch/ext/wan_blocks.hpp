@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <map>
+#include <set>
 #include <tt-metalium/distributed.hpp>
 #include <memory>
 #include <sstream>
@@ -47,17 +48,68 @@ inline nb::list shape_list(const Tensor& t) {
   return l;
 }
 
-// The CCL state for the calls of one scope. `bridge` is a Python object (wan_cpp_shim.CclBridge) with the methods
-// ag_buffers, rs_buffers, semaphores, stats_buffers (fetch: current list and index) and flush (write the indices back).
+// The persistent CCL buffers of the block loop. When CCLManager already holds the pair for a shape (the Python pipeline
+// ran something with that shape before) the pair is shared with it, so the memory is not allocated twice (DRAM is nearly
+// full); otherwise the C++ code allocates it itself, with the same allocations CCLManager makes (a pair of ping-pong
+// buffers per all-gather / reduce-scatter shape, a pair of stats buffers per fused-norm shape), so the first pass does
+// not need Python. A pair shared with the manager has its ping-pong index read from it at the start of every pass and
+// written back at the end. The store lives as long as WanBlocks.
+struct BufferEntry {
+  std::vector<Tensor> bufs;
+  int idx = 0;
+  nb::object args;  // set when the pair belongs to CCLManager
+};
+struct RsBufferEntry {
+  std::vector<Tensor> inter, out;
+  int idx = 0;
+  nb::object args;
+};
+struct CclStore {
+  std::map<std::string, BufferEntry> ag, stats;
+  std::map<std::string, RsBufferEntry> rs;
+};
+
+inline Tensor allocate_dram_tile(const ttnn::MeshDevice& mesh, const std::vector<uint32_t>& shape, ttnn::DataType dtype) {
+  tt::tt_metal::TensorSpec spec(
+      ttnn::Shape(shape),
+      tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(ttnn::Layout::TILE), ttnn::DRAM_MEMORY_CONFIG));
+  try {
+    return ttnn::create_device_tensor(spec, const_cast<ttnn::MeshDevice*>(&mesh));
+  } catch (const std::exception& e) {
+    std::ostringstream os;
+    os << "wan block: allocating a persistent buffer of shape [";
+    for (auto d : shape) os << d << ",";
+    os << "] dtype " << static_cast<int>(dtype) << " failed: " << std::string(e.what()).substr(0, 300);
+    throw std::runtime_error(os.str());
+  }
+}
+
+inline std::vector<uint32_t> shape_vec(const Tensor& t) {
+  std::vector<uint32_t> v;
+  const auto& s = t.logical_shape();
+  for (size_t i = 0; i < s.rank(); ++i) v.push_back(static_cast<uint32_t>(s[i]));
+  return v;
+}
+
+inline nb::list to_list(const std::vector<uint32_t>& v) {
+  nb::list l;
+  for (auto d : v) l.append(static_cast<int64_t>(d));
+  return l;
+}
+
+// The CCL calls of one pass. Buffers come from the persistent CclStore; the semaphore sets are CCLManager's (created
+// when the manager is built), read through `bridge` (wan_cpp_shim.CclBridge) when first needed, cycled here, and their
+// indices written back with flush() when the pass ends, so Python calls before and after continue the same ping-pong.
 class CclScope {
  public:
   CclScope(
+      CclStore& store,
       nb::object bridge,
       const ttnn::MeshDevice& mesh,
       ttnn::ccl::Topology topology,
       uint32_t num_links,
       std::optional<tt::tt_metal::SubDeviceId> subdevice) :
-      bridge_(std::move(bridge)), mesh_(mesh), topology_(topology), num_links_(num_links), subdevice_(subdevice) {}
+      store_(store), bridge_(std::move(bridge)), mesh_(mesh), topology_(topology), num_links_(num_links), subdevice_(subdevice) {}
 
   uint32_t mesh_size(uint32_t axis) const { return mesh_.shape()[axis]; }
   ttnn::ccl::Topology topology() const { return topology_; }
@@ -69,7 +121,7 @@ class CclScope {
     if (mesh_size(axis) == 1) return t;
     if (t.logical_shape().rank() != 4) throw std::runtime_error("wan block: all_gather expects a rank-4 tensor");
     if (dim < 0) dim += 4;
-    auto buffer = ag_buffer(t, dim, axis);
+    auto buffer = ag_buffer_for(t, dim, axis, t.dtype());
     auto sems = ag_semaphores(axis);
     return ttnn::experimental::all_gather_async(
         t, buffer, dim, sems, num_links_, std::nullopt, topology_, std::nullopt, axis, false, std::nullopt, false,
@@ -81,107 +133,173 @@ class CclScope {
     if (mesh_size(axis) == 1) return t;
     if (t.logical_shape().rank() != 4) throw std::runtime_error("wan block: reduce_scatter expects a rank-4 tensor");
     if (dim < 0) dim += 4;
-    auto buffers = rs_buffers(t, dim, axis);
+    auto buffers = rs_buffers_for(shape_vec(t), dim, axis);
     auto sems = rs_semaphores(axis);
     return ttnn::experimental::reduce_scatter_minimal_async(
         t, buffers, dim, sems, std::nullopt, num_links_, ttnn::DRAM_MEMORY_CONFIG, std::nullopt, topology_,
         std::nullopt, axis, 2, 2, 2, std::nullopt);
   }
 
-  // The persistent output buffer and semaphores of the fused norms, and of the ring SDPA.
-  std::optional<Tensor> ag_buffer(const Tensor& t, int dim, uint32_t axis) {
-    return ag_buffer_for(shape_key(t), shape_list(t), dim, axis, t.dtype());
-  }
-  std::optional<Tensor> ag_buffer_for(
-      const std::string& skey, const nb::list& shape, int dim, uint32_t axis, ttnn::DataType dtype) {
-    const std::string key = "ag|" + skey + "|" + std::to_string(dim) + "|" + std::to_string(axis) + "|" +
+  // CCLManager.get_ag_ping_pong_buffer: the current buffer of a pair, then the other one.
+  std::optional<Tensor> ag_buffer_for(const Tensor& like, int dim, uint32_t axis, ttnn::DataType dtype) {
+    const std::string key = "ag|" + shape_key(like) + "|" + std::to_string(dim) + "|" + std::to_string(axis) + "|" +
                             std::to_string(static_cast<int>(dtype));
-    auto it = ag_.find(key);
-    if (it == ag_.end()) {
-      nb::tuple r = nb::cast<nb::tuple>(bridge_.attr("ag_buffers")(shape, dim, axis, nb::cast(dtype)));
-      Entry e;
-      e.bufs = nb::cast<std::vector<Tensor>>(r[0]);
-      e.idx = nb::cast<int>(r[1]);
-      e.args = nb::make_tuple("ag", shape, dim, axis, nb::cast(dtype));
-      it = ag_.emplace(key, std::move(e)).first;
+    auto it = store_.ag.find(key);
+    if (it == store_.ag.end()) {
+      BufferEntry e;
+      nb::object found = bridge_.attr("ag_lookup")(shape_list(like), dim, axis, nb::cast(dtype));
+      if (!found.is_none()) {
+        nb::tuple r = nb::cast<nb::tuple>(found);
+        e.bufs = nb::cast<std::vector<Tensor>>(r[0]);
+        e.idx = nb::cast<int>(r[1]);
+        e.args = nb::make_tuple("ag", shape_list(like), dim, axis, nb::cast(dtype));
+      } else {
+        auto out_shape = shape_vec(like);
+        out_shape[dim] *= mesh_size(axis);
+        sync();
+        for (int i = 0; i < 2; ++i) e.bufs.push_back(allocate_dram_tile(mesh_, out_shape, dtype));
+        sync();
+      }
+      it = store_.ag.emplace(key, std::move(e)).first;
     }
     auto& e = it->second;
+    touch(key, e);
     const Tensor& out = e.bufs[e.idx];
     e.idx = 1 - e.idx;
     return out;
   }
   std::vector<tt::tt_metal::GlobalSemaphore> ag_semaphores(uint32_t axis) { return sems("ag", axis, 2); }
 
-  std::vector<Tensor> rs_buffers(const Tensor& t, int dim, uint32_t axis) {
-    const std::string key = "rs|" + shape_key(t) + "|" + std::to_string(dim) + "|" + std::to_string(axis);
-    auto it = rs_.find(key);
-    if (it == rs_.end()) {
-      nb::tuple r = nb::cast<nb::tuple>(bridge_.attr("rs_buffers")(shape_list(t), dim, axis));
-      RsEntry e;
-      e.inter = nb::cast<std::vector<Tensor>>(r[0]);
-      e.out = nb::cast<std::vector<Tensor>>(r[1]);
-      e.idx = nb::cast<int>(r[2]);
-      e.args = nb::make_tuple("rs", shape_list(t), dim, axis);
-      it = rs_.emplace(key, std::move(e)).first;
-    }
+  // CCLManager.get_rs_ping_pong_buffer: [intermediate, output] of the current pair.
+  std::vector<Tensor> rs_buffers_for(const std::vector<uint32_t>& shape, int dim, uint32_t axis) {
+    const std::string key = rs_key(shape, dim, axis);
+    auto it = store_.rs.find(key);
+    if (it == store_.rs.end()) it = create_rs(key, shape, dim, axis);
     auto& e = it->second;
+    touch(key, e);
     std::vector<Tensor> pair{e.inter[e.idx], e.out[e.idx]};
     e.idx = 1 - e.idx;
     return pair;
   }
   std::vector<tt::tt_metal::GlobalSemaphore> rs_semaphores(uint32_t axis) { return sems("rs", axis, 3); }
 
-  // CCLManager.get_fused_norm_stats_buffer for ("ln", shape) and ("rms", shape, heads, per_head, rope, weight shape).
+  // Makes sure the reduce-scatter pair of the feed-forward exists before anything else of the pass is alive. It is by far
+  // the largest persistent allocation (2 x [2, 1, M, D] per device) and DRAM is nearly full once a pass is running, so
+  // it has to be placed while the memory is still in one piece.
+  void reserve_reduce_scatter(const Tensor& spatial, uint32_t axis) {
+    auto shape = shape_vec(spatial);
+    shape.back() *= mesh_size(axis);
+    const std::string key = rs_key(shape, 3, axis);
+    if (store_.rs.find(key) == store_.rs.end()) create_rs(key, shape, 3, axis);
+  }
+
+  // CCLManager.get_fused_norm_stats_buffer: a pair per fused-norm shape, created with the op's own create_stats_buffer
+  // (the same arguments the norm modules pass), rotated on every call. Empty when the op needs no all-gather scratch.
   std::optional<Tensor> stats_buffer(
-      const std::string& kind, const Tensor& x, uint32_t heads, bool rope, const std::optional<Tensor>& weight) {
+      bool is_rms, const Tensor& x, uint32_t heads, const std::optional<Tensor>& weight,
+      const std::optional<Tensor>& trans_mat, const std::optional<Tensor>& rope_cos, const std::optional<Tensor>& rope_sin,
+      uint32_t axis) {
     std::ostringstream os;
-    os << "st|" << kind << "|" << shape_key(x) << "|" << heads << "|" << rope << "|";
-    if (weight) os << shape_key(*weight);
+    os << "st|" << (is_rms ? "rms" : "ln") << "|" << shape_key(x) << "|" << heads << "|" << rope_cos.has_value() << "|";
+    if (weight && is_rms) os << shape_key(*weight);
     const std::string key = os.str();
-    auto it = stats_.find(key);
-    if (it == stats_.end()) {
-      nb::object wshape = weight ? nb::object(shape_list(*weight)) : nb::none();
-      nb::tuple r = nb::cast<nb::tuple>(bridge_.attr("stats_buffers")(kind, shape_list(x), heads, rope, wshape));
-      Entry e;
-      e.bufs = nb::cast<std::vector<Tensor>>(r[0]);
-      e.idx = nb::cast<int>(r[1]);
-      e.args = nb::make_tuple("st", kind, shape_list(x), heads, rope, wshape);
-      it = stats_.emplace(key, std::move(e)).first;
+    auto it = store_.stats.find(key);
+    if (it == store_.stats.end()) {
+      BufferEntry e;
+      nb::object wshape = (weight && is_rms) ? nb::object(shape_list(*weight)) : nb::none();
+      nb::object found =
+          bridge_.attr("stats_lookup")(is_rms ? "rms" : "ln", shape_list(x), heads, rope_cos.has_value(), wshape);
+      if (!found.is_none()) {
+        nb::tuple r = nb::cast<nb::tuple>(found);
+        e.bufs = nb::cast<std::vector<Tensor>>(r[0]);
+        e.idx = nb::cast<int>(r[1]);
+        e.args = nb::make_tuple("st", is_rms ? "rms" : "ln", shape_list(x), heads, rope_cos.has_value(), wshape);
+      } else {
+        for (int i = 0; i < 2; ++i) {
+          std::optional<Tensor> b =
+              is_rms ? ttnn::experimental::dit_fused_distributed_rmsnorm_create_stats_buffer(
+                           x, axis, mesh_, heads, false, num_links_, weight, trans_mat, rope_cos, rope_sin)
+                     : ttnn::experimental::dit_fused_distributed_layernorm_create_stats_buffer(x, axis, mesh_, 1, num_links_);
+          if (!b) break;
+          e.bufs.push_back(*b);
+        }
+        if (!e.bufs.empty()) sync();
+      }
+      it = store_.stats.emplace(key, std::move(e)).first;
     }
     auto& e = it->second;
+    touch(key, e);
     if (e.bufs.empty()) return std::nullopt;  // the op needs no all-gather scratch
     const Tensor& out = e.bufs[e.idx];
     e.idx = (e.idx + 1) % static_cast<int>(e.bufs.size());
     return out;
   }
 
-  // Writes every cycled index back to the manager, so the next Python call continues the same ping-pong.
+  // Writes the cycled indices (semaphore sets and manager-backed buffer pairs) back to the manager.
   void flush() {
     nb::list records;
-    for (auto& [k, e] : ag_) records.append(nb::make_tuple(e.args, e.idx));
-    for (auto& [k, e] : rs_) records.append(nb::make_tuple(e.args, e.idx));
-    for (auto& [k, e] : stats_) records.append(nb::make_tuple(e.args, e.idx));
     for (auto& [k, s] : sems_) records.append(nb::make_tuple(nb::make_tuple(s.kind, s.axis), s.idx));
+    for (const auto& k : touched_) {
+      if (auto a = store_.ag.find(k); a != store_.ag.end()) {
+        records.append(nb::make_tuple(a->second.args, a->second.idx));
+      } else if (auto r = store_.rs.find(k); r != store_.rs.end()) {
+        records.append(nb::make_tuple(r->second.args, r->second.idx));
+      } else if (auto st = store_.stats.find(k); st != store_.stats.end()) {
+        records.append(nb::make_tuple(st->second.args, st->second.idx));
+      }
+    }
     bridge_.attr("flush")(records);
   }
 
  private:
-  struct Entry {
-    std::vector<Tensor> bufs;
-    int idx = 0;
-    nb::object args;
-  };
-  struct RsEntry {
-    std::vector<Tensor> inter, out;
-    int idx = 0;
-    nb::object args;
-  };
   struct SemEntry {
     std::string kind;
     uint32_t axis = 0;
     std::vector<tt::tt_metal::GlobalSemaphore> flat;
     int idx = 0;
   };
+
+  void sync() { tt::tt_metal::distributed::Synchronize(const_cast<ttnn::MeshDevice&>(mesh_), std::nullopt); }
+
+  // First use of a manager-backed pair in this pass: take the manager's current index.
+  template <class Entry>
+  void touch(const std::string& key, Entry& e) {
+    if (e.args.is_none() || !e.args.is_valid()) return;
+    if (touched_.insert(key).second) e.idx = nb::cast<int>(bridge_.attr("get_index")(e.args));
+  }
+
+  static std::string rs_key(const std::vector<uint32_t>& shape, int dim, uint32_t axis) {
+    std::ostringstream os;
+    os << "rs|";
+    for (auto d : shape) os << d << ",";
+    os << "|" << dim << "|" << axis;
+    return os.str();
+  }
+
+  std::map<std::string, RsBufferEntry>::iterator create_rs(
+      const std::string& key, const std::vector<uint32_t>& shape, int dim, uint32_t axis) {
+    RsBufferEntry e;
+    nb::object found = bridge_.attr("rs_lookup")(to_list(shape), dim, axis);
+    if (!found.is_none()) {
+      nb::tuple r = nb::cast<nb::tuple>(found);
+      e.inter = nb::cast<std::vector<Tensor>>(r[0]);
+      e.out = nb::cast<std::vector<Tensor>>(r[1]);
+      e.idx = nb::cast<int>(r[2]);
+      e.args = nb::make_tuple("rs", to_list(shape), dim, axis);
+      return store_.rs.emplace(key, std::move(e)).first;
+    }
+    auto out_shape = shape;
+    out_shape[dim] /= mesh_size(axis);
+    auto inter_shape = shape;
+    if (topology_ == ttnn::ccl::Topology::Linear) inter_shape[0] *= 2;
+    sync();
+    for (int i = 0; i < 2; ++i) {
+      e.inter.push_back(allocate_dram_tile(mesh_, inter_shape, ttnn::DataType::BFLOAT16));
+      e.out.push_back(allocate_dram_tile(mesh_, out_shape, ttnn::DataType::BFLOAT16));
+    }
+    sync();
+    return store_.rs.emplace(key, std::move(e)).first;
+  }
 
   std::vector<tt::tt_metal::GlobalSemaphore> sems(const std::string& kind, uint32_t axis, size_t n) {
     const std::string key = kind + std::to_string(axis);
@@ -201,14 +319,14 @@ class CclScope {
     return out;
   }
 
+  CclStore& store_;
   nb::object bridge_;
   const ttnn::MeshDevice& mesh_;
   ttnn::ccl::Topology topology_;
   uint32_t num_links_;
   std::optional<tt::tt_metal::SubDeviceId> subdevice_;
-  std::map<std::string, Entry> ag_, stats_;
-  std::map<std::string, RsEntry> rs_;
   std::map<std::string, SemEntry> sems_;
+  std::set<std::string> touched_;
 };
 
 // Everything that does not change from block to block (configs and constants chosen by Python at setup).
@@ -285,9 +403,8 @@ Tensor attention_forward(
     v = outs[1];
   }
 
-  const bool rope = rope_cos.has_value();
   auto rms = [&](const Tensor& in, const Tensor& weight) {
-    auto stats = ccl.stats_buffer("rms", in, c.n_local_heads, rope, weight);
+    auto stats = ccl.stats_buffer(true, in, c.n_local_heads, weight, trans_mat, rope_cos, rope_sin, c.tp_axis);
     auto sems = ccl.ag_semaphores(c.tp_axis);
     return ttnn::experimental::dit_fused_distributed_rmsnorm(
         in, c.tp_axis, *c.mesh, sems, ccl.topology(), c.norm_eps, c.n_local_heads, false, weight, std::nullopt,
@@ -301,8 +418,8 @@ Tensor attention_forward(
   if (is_self) {
     // ring SDPA over the sequence-parallel axis (attention_core_ring creates the heads of V itself)
     const auto v_dtype = c.sdpa_input_dtype ? *c.sdpa_input_dtype : v.dtype();
-    auto buf_k = ccl.ag_buffer_for(shape_key(k), shape_list(k), 2, c.sp_axis, k.dtype());
-    auto buf_v = ccl.ag_buffer_for(shape_key(k), shape_list(k), 2, c.sp_axis, v_dtype);
+    auto buf_k = ccl.ag_buffer_for(k, 2, c.sp_axis, k.dtype());
+    auto buf_v = ccl.ag_buffer_for(k, 2, c.sp_axis, v_dtype);
     auto sems = ccl.ag_semaphores(c.sp_axis);
     Tensor bk = *buf_k, bv = *buf_v;
     auto dummy = param(b.a1_dummy);
@@ -341,7 +458,7 @@ Tensor block_forward(
   const Tensor &c_shift = mod[3], &c_scale1 = mod[4], &c_gate = mod[5];
 
   auto layernorm = [&](const Tensor& in, const std::optional<Tensor>& weight, const std::optional<Tensor>& bias) {
-    auto stats = ccl.stats_buffer("ln", in, 1, false, std::nullopt);
+    auto stats = ccl.stats_buffer(false, in, 1, std::nullopt, std::nullopt, std::nullopt, std::nullopt, c.tp_axis);
     auto sems = ccl.ag_semaphores(c.tp_axis);
     return ttnn::experimental::dit_fused_distributed_layernorm(
         in, c.tp_axis, *c.mesh, sems, ccl.topology(), c.ln_eps, 1, weight, bias, std::nullopt, std::nullopt,
@@ -375,11 +492,14 @@ Tensor block_forward(
 struct WanBlocks {
   Common c;
   std::vector<Block> blocks;
+  nb::object store_obj;  // the CclStore, shared by the WanBlocks of every transformer (like CCLManager's cache)
+  CclStore* store = nullptr;
 
   Tensor forward(
       const Tensor& spatial, const Tensor& prompt, const Tensor& temb, const nb::object& N, const Tensor& rope_cos,
       const Tensor& rope_sin, const Tensor& trans_mat, const std::optional<Tensor>& mask) {
-    CclScope ccl(c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
+    CclScope ccl(*store, c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
+    ccl.reserve_reduce_scatter(spatial, c.tp_axis);
     Tensor x = spatial;
     for (const auto& b : blocks) x = block_forward(c, ccl, b, x, prompt, temb, N, rope_cos, rope_sin, trans_mat, mask);
     ccl.flush();
@@ -391,7 +511,8 @@ struct WanBlocks {
   std::pair<Tensor, std::vector<double>> forward_timed(
       const Tensor& spatial, const Tensor& prompt, const Tensor& temb, const nb::object& N, const Tensor& rope_cos,
       const Tensor& rope_sin, const Tensor& trans_mat, const std::optional<Tensor>& mask) {
-    CclScope ccl(c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
+    CclScope ccl(*store, c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
+    ccl.reserve_reduce_scatter(spatial, c.tp_axis);
     Tensor x = spatial;
     std::vector<double> seconds;
     auto& mesh = const_cast<ttnn::MeshDevice&>(*c.mesh);
@@ -431,6 +552,8 @@ inline std::shared_ptr<WanBlocks> make_wan_blocks(const nb::dict& common, const 
   c.mesh_obj = get(common, "mesh_device");
   c.mesh = &nb::cast<const ttnn::MeshDevice&>(c.mesh_obj);
   c.bridge = get(common, "bridge");
+  w->store_obj = get(common, "store");
+  w->store = nb::cast<CclStore*>(w->store_obj);
   c.ln_reciprocals = nb::cast<Tensor>(get(common, "ln_reciprocals"));
   c.ring_program_config = nb::cast<ttnn::operations::transformer::SDPAProgramConfig>(get(common, "ring_program_config"));
   c.sdpa_program_config = nb::cast<ttnn::operations::transformer::SDPAProgramConfig>(get(common, "sdpa_program_config"));

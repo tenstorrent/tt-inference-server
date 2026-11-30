@@ -6,7 +6,9 @@
 Same seed and prompt. Prints the time of each call and whether the videos are bit-identical.
 """
 
+import gc
 import json
+import os
 import sys
 import time
 
@@ -34,14 +36,41 @@ def main():
             )
             return np.asarray(v), time.perf_counter() - t0
 
-        call()  # compile
+        own_only = bool(os.environ.get("WAN_OWN_BUFFERS_ONLY"))
+        if own_only:
+            # Python's pipeline made the CCL buffers while it was being created. Free them, so that the C++ code has to
+            # allocate its own persistent buffers (nothing of the manager is shared), then compare with plain Python.
+            m = pipe.dit_ccl_manager
+            for bufs in m._ping_pong_buffer_cache.values():
+                for b in bufs:
+                    for t in (b if isinstance(b, list) else [b]):
+                        if t is not None:
+                            ttnn.deallocate(t)
+            m._ping_pong_buffer_cache.clear()
+            m._ping_pong_buffer_indices.clear()
+            for e in m._fused_norm_stats_buffer_cache.values():
+                for t in e["bufs"]:
+                    if t is not None:
+                        ttnn.deallocate(t)
+            m._fused_norm_stats_buffer_cache.clear()
+        # the very first call of the process (it also compiles the kernels) already runs the block loop in C++: no Python
+        # block has run before it, so nothing but the C++ code has created the persistent buffers
+        assert wan_cpp_shim.install_blocks(), "block loop shim not installed"
+        v_first, s_first = call()
+        print("cpp_first block loop:", wan_cpp_shim.BLOCK_LOOP_STATS, flush=True)
+        out["block_loop_first_call"] = dict(wan_cpp_shim.BLOCK_LOOP_STATS)
+        wan_cpp_shim.uninstall()
+        wan_cpp_shim._blocks_cache.clear()
+        wan_cpp_shim._ccl_stores.clear()
+        gc.collect()
         runs = []
         for label, parts in (
             ("original", ()),
             ("original_2", ()),
+        ) if own_only else (
+            ("original", ()),
+            ("original_2", ()),
             ("cpp_blocks", ("blocks",)),
-            ("time_py", ("blocks", "time", "force_python")),
-            ("time_cpp", ("blocks", "time")),
             ("original_3", ()),
         ):
             wan_cpp_shim.uninstall()
@@ -93,6 +122,7 @@ def main():
             print(label, "C++ calls:", counts, flush=True)
             runs.append((label, video, secs))
             print(f"{label}: {secs:.2f} s", flush=True)
+        runs.append(("cpp_first", v_first, s_first))
         ref = runs[0][1]
         for label, video, secs in runs:
             mse = float(((video.astype(np.float32) - ref.astype(np.float32)) ** 2).mean())
