@@ -214,7 +214,7 @@ def test_qb2_only_repos_have_no_other_profile():
             "terminal_bench_2_1",
             "swe_bench_verified",
         ],
-        "thinkingmachines/Inkling-2-Mini": [],
+        "thinkingmachines/Inkling-2-Mini": ["terminal_bench_2_1", "swe_bench_verified"],
     }
 
 

@@ -556,9 +556,9 @@ nemotron35_lightning_qb2_impl = ImplSpec(
 # thinkingmachines/Inkling-2-Mini TP4/EP4 on QB2 from the tenstorrent/agentic-models package
 # inkling_2_mini (vllm phase; architecture TTLlamaForCausalLM on the package's llama-typed config
 # shim, selected with TT_MODEL_CLASS_OVERRIDES). Its own revision: the package is not in
-# AGENTIC_MODELS_QB2_REVISION. Local branch agm/inkling-2-mini-qb2 head; replace with the
+# AGENTIC_MODELS_QB2_REVISION. Head of agentic-models#335 (vkovacevic/inkling-2-mini-qb2); replace with the
 # agentic-models merge commit before this leaves draft.
-AGENTIC_MODELS_INKLING_REVISION = "648f4b7e"
+AGENTIC_MODELS_INKLING_REVISION = "1208e136"
 inkling2_mini_qb2_impl = ImplSpec(
     impl_id="inkling2_mini_qb2",
     impl_name="inkling2-mini-qb2",

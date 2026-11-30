@@ -2056,19 +2056,19 @@ templates:
       tool_call_parser_name: qwen3_coder
 
 # thinkingmachines/Inkling-2-Mini TP4/EP4 (agentic-models inkling_2_mini, vllm phase; bring-up
-# tt-metal c48eecea on v0.83.0-dev20261123, vllm-tt-plugin daed924, vLLM 0.33.0). Text path only.
-# 16 slots at the full 131072 context: KV pool 2,000,512 tokens (bf16), so no preemption by
-# construction. Card sampling (temperature 1.0, no top_k/top_p) runs on device inside the decode
+# tt-metal 9ed292b7 on v0.83.0-dev20261123, vllm-tt-plugin daed924, vLLM 0.33.0). Text path only.
+# 16 slots at the full 131072 context: KV pool 2,000,512 tokens (bf16; vLLM counts 1.45M tokens of
+# per-request capacity, 11 full-context slots; forced preemption resumed cleanly, B13). Card sampling (temperature 1.0, no top_k/top_p) runs on device inside the decode
 # trace (plugin capability device_sampler_full_vocab); bounding top_k/top_p sample on the host.
 # One request per prefill step (prefill_rows_per_step 1) and a decode step after every prefill
 # step (decode_interleave_prefill_steps 1), as on the bring-up's production server.
-# NOT YET RUNNABLE FROM THIS SPEC (open items, see the agentic-models package README):
-#  - the server needs the package's llama-typed served directory (serve/make_served_dir.py:
-#    architectures LlamaForCausalLM, num_hidden_layers 48) as --model, not the HF snapshot;
-#    vLLM 0.32's transformers (< 5.20) has no inkling2_loop config.
-#  - the adapter reads a one-time weight export (INKLING_EXPORT, ~88 GB, written with
-#    transformers >= 5.24) and its converted cache (INKLING_TT_CACHE, ~80 GB), not the
-#    checkpoint's safetensors.
+# The server runs on the package's llama-typed served directory (architectures LlamaForCausalLM,
+# num_hidden_layers 48; vLLM 0.32's transformers has no inkling2_loop config), built at start by
+# the package's serve/prestart.py through metadata.served_model_dir_builder. On the first start
+# per cache volume prestart.py also writes the weight export the adapter reads
+# ($TT_CACHE_PATH/hf_export, ~88 GB, a few minutes; needs uv and network for the exporter's own
+# transformers 5.24 environment), and the adapter converts its device tensors into
+# $TT_CACHE_PATH/tt_weights (~80 GB).
 - weights:
     - thinkingmachines/Inkling-2-Mini
   impl: inkling2_mini_qb2
@@ -2106,14 +2106,17 @@ templates:
         reasoning_parser: inkling
         enable_auto_tool_choice: true
         tool_call_parser: inkling
-  # EXPERIMENTAL: not yet run at the agentic-models pins (tt-metal 37178622 + patches,
-  # vllm-tt-plugin f6fe76b, vLLM 0.32.0); see the open items above.
+  # EXPERIMENTAL: 128/128 c1 TTFT 557-578 ms is above the FUNCTIONAL bar (10x the 45 ms
+  # bf16 streaming roofline = 450 ms); decode 26.9 t/s/u clears it (>= 22.8). Served manually at
+  # the agentic-models pins (tt-metal 37178622 + patches, vllm-tt-plugin f6fe76b, vLLM 0.32.0).
   status: EXPERIMENTAL
   has_builtin_warmup: true
   metadata:
     thinkingmachines/Inkling-2-Mini:
       reasoning_parser_name: inkling
       tool_call_parser_name: inkling
+      # run_vllm_api_server.py runs this module before vLLM starts (served directory + weight export).
+      served_model_dir_builder: agentic_models.models.inkling_2_mini.vllm.serve.prestart
 
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a

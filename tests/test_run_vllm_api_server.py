@@ -1875,3 +1875,69 @@ def test_vllm_router_starts_once_every_engine_is_healthy_and_stops_with_them(
         )
     )
     assert code == 5
+
+
+def test_served_model_dir_builder_rewrites_model_and_tokenizer(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    package = tmp_path / "pkg" / "fake_served_dir_builder"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "build.py").write_text(
+        "import json, os, sys\n"
+        "os.makedirs(sys.argv[1], exist_ok=True)\n"
+        "json.dump({'snapshot': os.environ['MODEL_SNAPSHOT']},"
+        " open(os.path.join(sys.argv[1], 'config.json'), 'w'))\n"
+    )
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "pkg"))
+    monkeypatch.setenv("MODEL_WEIGHTS_DIR", str(snapshot))
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path / "cache"))
+    spec = {
+        "hf_model_repo": "org/Some-Model",
+        "metadata": {"served_model_dir_builder": "fake_served_dir_builder.build"},
+    }
+    vllm_args = {
+        "model": "org/Some-Model",
+        "revision": "a" * 40,
+        "tokenizer_revision": "a" * 40,
+        "max_model_len": "4096",
+    }
+    out = module.prepare_served_model_dir(spec, vllm_args)
+    assert out == tmp_path / "cache" / "served_model_dir" / "Some-Model"
+    assert json.loads((out / "config.json").read_text()) == {"snapshot": str(snapshot)}
+    assert vllm_args == {
+        "model": str(out),
+        "tokenizer": str(out),
+        "served_model_name": "org/Some-Model",
+        "max_model_len": "4096",
+    }
+
+
+def test_served_model_dir_builder_absent_or_invalid(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    vllm_args = {"model": "org/Some-Model"}
+    assert module.prepare_served_model_dir({"metadata": {}}, vllm_args) is None
+    assert vllm_args == {"model": "org/Some-Model"}
+    monkeypatch.setenv("MODEL_WEIGHTS_DIR", str(tmp_path))
+    with pytest.raises(ValueError):
+        module.prepare_served_model_dir(
+            {"hf_model_repo": "org/m", "metadata": {"served_model_dir_builder": "x; rm"}},
+            vllm_args,
+        )
+
+
+def test_inkling_spec_builds_its_served_dir_from_its_own_package():
+    template = next(
+        t
+        for t in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        if t.impl.impl_id == "inkling2_mini_qb2"
+    )
+    spec = template.expand_to_specs()[0]
+    builder = spec.metadata["served_model_dir_builder"]
+    package = spec.impl.code_path.removeprefix("src/").replace("/", ".")
+    assert builder == f"{package}.serve.prestart"
