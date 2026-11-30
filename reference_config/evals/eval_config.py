@@ -2680,6 +2680,29 @@ _eval_config_list = [
                 },
             ),
             EvalTask(
+                # GPQA-Diamond, zero-shot CoT, the fork's task as GLM-5.3 runs it: the
+                # score is the last "(X)" in the answer (flexible-extract).
+                task_name="gpqa_diamond_cot_zeroshot",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=15,
+                use_chat_api=True,
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,flexible-extract"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs=_kimi_k31_model_kwargs(),
+                gen_kwargs=_kimi_k31_gen_kwargs(1000000),
+                limit_samples_map={EvalLimitMode.SMOKE_TEST: 0.01},
+            ),
+            EvalTask(
                 # r1_math500 from lm_eval_tasks/kimi_k31: the fork's task with a grader that
                 # also accepts a boxed equation.
                 task_name="r1_math500",
