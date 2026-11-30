@@ -246,3 +246,19 @@ features), the schedule itself (sigmas and alphas come from the diffusers schedu
 noise. The noise cannot move: it comes from torch's random generator, which C++ would not reproduce bit for bit.
 
 Whole pipeline, 5 calls: all 4 steps of the first call in C++, every video bit-identical (78.7 to 79.3 s).
+
+### Text encoder and VAE: measured before porting, the gain is below 0.3 % (30 Nov)
+
+`count_wan_stages.py` times the two stages that are still Python and counts their ttnn calls (one warm-up generation, one measured
+one, T3K, 4 steps, 79.1 s in total):
+
+| Stage | Wall time | ttnn calls | Time inside the calls | Python call layer (calls x 3.4 us) | All host dispatch (calls x ~29 us, upper bound) |
+|---|---|---|---|---|---|
+| text encoder (umT5) | 0.12 s | 906 | 0.08 s | 3 ms | 26 ms |
+| VAE decode | 3.05 s | 6,709 | 2.70 s | 23 ms | 195 ms |
+
+The VAE host is mostly waiting for the conv3d on the chips (2.70 of 3.05 s inside ttnn calls). Moving both stages to C++ would save
+about 0.03 s (the Python layer) and at most 0.22 s (all host dispatch, if it could be hidden completely): 0.04 to 0.3 % of 79 s. The
+VAE decoder alone is 2,138 lines of Python (conv3d blockings, causal caches, group norms) and the umT5 encoder is a second model, so it
+was not ported: weeks of work for a gain smaller than the run-to-run noise of the machine (about 0.3 s). Worth doing only if the goal is
+a server with no Python interpreter at all, not for speed.
