@@ -229,9 +229,10 @@ VideoService::VideoService(
 VideoService::VideoService(config::VideoConfig config)
     : BaseAsyncService("VideoService", nullptr, nullptr),
       videoConfig(std::move(config)),
-      jobs(static_cast<size_t>(std::max<int64_t>(
-               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-           envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      jobs(
+          static_cast<size_t>(std::max<int64_t>(
+              1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
+          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
       inProcess_(true) {
   videoConfig.worker_id = 0;
   videoConfig.visible_devices = config::visibleDevicesForWorker(0);
@@ -600,7 +601,9 @@ void VideoService::start() {
   }
   // The runner thread and the HTTP threads read the environment while they
   // run; setenv() is only safe before they exist, so it all happens here, on
-  // the thread that starts the service.
+  // the thread that starts the service. The sweeper thread already runs (the
+  // constructor starts it), but it only touches the job store and the metrics,
+  // and the two JOB_* variables it needs were read before it was created.
   setWorkerEnvInProcess(videoConfig);
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     tt::runners::VideoDeviceRunner::prepareProcessEnvironment(videoConfig);
@@ -706,6 +709,15 @@ void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
 
 void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
                                     Callback onComplete) {
+  bool isJob = false;
+  {
+    // createJob() registers the task before it submits it, and deleteJob()
+    // does not unregister it, so a job stays a job even when its record is
+    // already gone. Read before inMutex_ is taken (cancelJob() takes the two
+    // in the other order).
+    std::lock_guard<std::mutex> lock(submitMutex_);
+    isJob = jobTasks_.count(request.task_id) > 0;
+  }
   bool stopping = false;
   {
     std::lock_guard<std::mutex> lock(inMutex_);
@@ -714,9 +726,16 @@ void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
     // queue nobody reads.
     stopping = inStop_ || inLoopExited_.load(std::memory_order_acquire);
     if (!stopping) {
-      inQueue_.push_back(InProcessTask{std::move(request),
-                                       std::move(onComplete),
-                                       std::chrono::steady_clock::now()});
+      // The capacity check and the push are one decision: preProcess() has
+      // looked at the queue earlier, but several HTTP threads can pass it
+      // before any of them pushes (a synchronous request has no job record
+      // for the store's own limit to count).
+      if (inQueue_.size() + (inRunning_ ? 1 : 0) >= maxQueueSize) {
+        throw QueueFullException{};
+      }
+      inQueue_.push_back(
+          InProcessTask{std::move(request), std::move(onComplete),
+                        std::chrono::steady_clock::now(), isJob});
     }
   }
   if (stopping) {
@@ -818,7 +837,7 @@ void VideoService::inProcessLoop() {
       // "in progress", never a task that is neither. A job cancelled between
       // jobs.create() and the enqueue is not in the deque for cancelJob() to
       // remove; the claim refuses it here instead.
-      if (jobs.claimForRun(taken->request.task_id)) {
+      if (jobs.claimForRun(taken->request.task_id, taken->isJob)) {
         inRunning_ = taken->request.task_id;
       } else {
         cancelledBeforeClaim = true;

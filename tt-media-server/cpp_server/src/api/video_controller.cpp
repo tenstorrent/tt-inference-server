@@ -80,6 +80,7 @@ drogon::HttpResponsePtr syncFileResponse(
   }
   const auto size = fs::file_size(response.videoPath, ec);
   if (ec || size == 0) {
+    discard(response.videoPath);
     return videoError(drogon::k500InternalServerError,
                       "Video generation failed: empty file generated",
                       "server_error");
@@ -90,6 +91,7 @@ drogon::HttpResponsePtr syncFileResponse(
   {
     std::ifstream in(response.videoPath, std::ios::binary);
     if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
+      discard(response.videoPath);
       return videoError(
           drogon::k500InternalServerError,
           "Video generation failed: cannot read " + response.videoPath,
