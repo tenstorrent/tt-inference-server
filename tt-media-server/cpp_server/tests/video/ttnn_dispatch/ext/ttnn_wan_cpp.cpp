@@ -64,6 +64,7 @@
 #include <ttnn/tensor/tensor.hpp>
 
 #include "wan_noise.hpp"
+#include "wan_tokenizer.hpp"
 
 namespace nb = nanobind;
 
@@ -569,6 +570,11 @@ NB_MODULE(ttnn_wan_cpp, m) {
       },
       nb::arg("latents"), nb::arg("B"), nb::arg("C"), nb::arg("T"), nb::arg("H"), nb::arg("W"), nb::arg("mean"), nb::arg("std"),
       nb::arg("channel_unit"), nb::arg("h_factor"), nb::arg("w_factor"));
+  nb::class_<wantok::Tokenizer>(m, "Tokenizer")
+      .def(nb::init<const std::string&>(), nb::arg("model_path"))
+      .def("encode", &wantok::Tokenizer::encode, nb::arg("text"))
+      .def("encode_t5", &wantok::Tokenizer::encode_t5, nb::arg("text"), nb::arg("max_length") = 512, nb::arg("eos_id") = 1, nb::arg("pad_id") = 0);
+  m.def("prompt_clean", &wantok::prompt_clean, nb::arg("text"));
   m.def(
       "torch_randn",
       [](uint64_t seed, const std::vector<uint64_t>& shape) {

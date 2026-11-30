@@ -378,3 +378,16 @@ Two things found on the way, both about the last bit of floating point:
 
 Whole pipeline with the schedule in C++ and the module built with `-ffp-contract=off` (5 calls): the first call runs the text encoder, the 4 denoising
 steps, the VAE decoder and the noise schedule in C++; every video bit-identical to the Python pipeline (79.1 to 79.6 s).
+
+### The UMT5 tokenizer and prompt_clean in C++ (1 Dec)
+
+`ext/wan_tokenizer.hpp`: a reader of `spiece.model` (the protobuf wire format, no protobuf library), the sentencepiece normalizer (this model has
+the `identity` rule and an empty character map; the nmt_nfkc map with the darts-clone double-array trie is ported too), the unigram Viterbi encoder with
+byte fallback, the T5 wrapper (eos 1, pad 0, truncation to 511 + eos, 512 tokens and the attention mask) and a subset of tt_dit's `prompt_clean`
+(plain text, HTML entities, fullwidth ASCII, curly quotes, Latin ligatures, whitespace). `darts.h` is darts-clone (BSD, copied with its licence).
+The sentencepiece C++ library itself was not built: its CMake downloads protobuf from GitHub, which the session's permission check refused.
+
+`ext/test_tokenizer.py` (no device), 713 texts: the default Chinese negative prompt, prompts, Unicode, emoji, entities, 300 random character strings:
+`prompt_clean` identical to tt_dit's (0 differences), token ids identical to Python sentencepiece (0), the T5 wrapper identical to the Hugging Face
+`T5Tokenizer` call of the pipeline (1 difference: a single unbroken string of 3,000 characters, which the Hugging Face wrapper splits differently).
+Not supported: ftfy's mojibake repair and Unicode NFC (they only matter for text that is already broken), and `<extra_id_N>` split by the wrapper.
