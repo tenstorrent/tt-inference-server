@@ -685,17 +685,12 @@ _KIMI_K31_LM_EVAL_TASKS = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "lm_eval_tasks", "kimi_k31"
 )
 
-# The tokenizer the Kimi-K3.1 evals load: the served name moonshotai/Kimi-K3.1 is not
-# an HF repo, so they use the checkpoint's public one.
-_KIMI_K31_TOKENIZER = "moonshotai/Kimi-K3.1-Pro"
-
 
 def _kimi_k31_model_kwargs(timeout: int = 7200) -> dict:
-    """lm-eval model arguments of every Kimi-K3.1 task: the 1048576-token context, the
-    checkpoint's tokenizer and the per-request client timeout in seconds."""
+    """lm-eval model arguments of every Kimi-K3.1 task: the 1048576-token context and the
+    per-request client timeout in seconds."""
     return {
         "max_length": 1048576,
-        "tokenizer": _KIMI_K31_TOKENIZER,
         "timeout": timeout,
     }
 
@@ -780,10 +775,10 @@ def _kimi_k31_tau3_task(
             # injected into environment.env by build_harbor_config after
             # runtime authentication configures the endpoint.
             environment_env={
-                "TAU2_USER_MODEL": "openai/moonshotai/Kimi-K3.1",
+                "TAU2_USER_MODEL": "openai/moonshotai/Kimi-K3.1-Pro",
             },
             verifier_env={
-                "TAU2_NL_ASSERTIONS_MODEL": "openai/moonshotai/Kimi-K3.1",
+                "TAU2_NL_ASSERTIONS_MODEL": "openai/moonshotai/Kimi-K3.1-Pro",
             },
             task_names_map=task_names_map or {},
         ),
@@ -2523,14 +2518,11 @@ _eval_config_list = [
             ),
         ],
     ),
-    # Kimi-K3.1 (checkpoint Kimi-K3.1-Pro), served as moonshotai/Kimi-K3.1 by the
+    # Kimi-K3.1 (checkpoint Kimi-K3.1-Pro), served under its HF repo name by the
     # tt-d-gen Dynamo frontend. The tasks shared with Kimi-K3 keep its chat API,
     # reasoning capture, sampling and [EOS] stop (K3.1 keeps K3's tokenizer).
     # No published or GPU-reference scores yet, so every score is None
     # (reported, not gated).
-    #
-    # "moonshotai/Kimi-K3.1" is not an HF repo, so lm-eval's tokenizer and the
-    # dataset length filters are pointed at the checkpoint's tokenizer.
     #
     # terminal_bench_2_1 carries the single-ring endpoint's
     # 25 users; the other tasks carry the 15 users of the disaggregated
@@ -2538,7 +2530,7 @@ _eval_config_list = [
     # TT_EVAL_CLIENT_CONCURRENCY and AGENTIC_MAX_CONCURRENT_TRIALS set the
     # concurrency of a given run.
     EvalConfig(
-        hf_model_repo="moonshotai/Kimi-K3.1",
+        hf_model_repo="moonshotai/Kimi-K3.1-Pro",
         tasks=[
             EvalTask(
                 task_name="terminal_bench_2_1",
@@ -2773,7 +2765,7 @@ _eval_config_list = [
                 },
                 custom_dataset_kwargs={
                     "max_seq_lengths": [4096, 8192, 16384, 32768, 65536, 131072],
-                    "pretrained": _KIMI_K31_TOKENIZER,
+                    "pretrained": "moonshotai/Kimi-K3.1-Pro",
                     "num_samples_per_length": 50,
                     "limit_factor": 0.1,
                 },
@@ -2964,7 +2956,7 @@ _eval_config_list = [
                 custom_dataset_kwargs={
                     "minimum_isl": 256 * 1024,  # 256K
                     "maximum_isl": 900 * 1000,  # 900K
-                    "pretrained": _KIMI_K31_TOKENIZER,
+                    "pretrained": "moonshotai/Kimi-K3.1-Pro",
                     "tokenizer_num_proc": 32,  # pre-process up to 32 samples in parallel
                 },
                 limit_samples_map={

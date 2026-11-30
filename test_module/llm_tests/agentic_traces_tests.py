@@ -208,8 +208,7 @@ def run_agentic_traces(
         base_url=ctx.server_host,
         service_port=ctx.server_port,
         model=model_repo,
-        # The config names a tokenizer when the served model name is not an HF repo.
-        tokenizer=config.tokenizer or model_repo,
+        tokenizer=model_repo,
         auth_token=auth_token,
         # The scenario's own --tokenizer-trust-remote-code flag covers AIPerf,
         # but ServerConnection carries it too so the field stays consistent with
