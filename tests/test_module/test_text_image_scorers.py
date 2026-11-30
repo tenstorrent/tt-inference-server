@@ -102,7 +102,9 @@ def test_dpg_zeroes_children_in_order_and_categories_use_the_raw_answers(csv_byt
     assert result["score"] == 0.0
 
 
-def test_dpg_score_leaves_out_an_image_with_a_missing_parent(tmp_path, csv_bytes, monkeypatch):
+def test_dpg_score_leaves_out_an_image_with_a_missing_parent(
+    tmp_path, csv_bytes, monkeypatch
+):
     pytest.importorskip("PIL")
     from PIL import Image
 

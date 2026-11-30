@@ -97,14 +97,10 @@ def test_a_reference_that_covers_some_cases_leaves_the_others_out(
         "snapshot",
         lambda model_id, patterns: fetched.append(patterns) or tmp_path,
     )
-    root, cases = data.load_cases(
-        "qwen/qwen-image-edit-2511", "ci", "refs/r2/tt"
-    )
+    root, cases = data.load_cases("qwen/qwen-image-edit-2511", "ci", "refs/r2/tt")
     assert root == tmp_path and [c["case_id"] for c in cases] == ["a", "c"]
     # Only the kept cases' inputs and reference images are fetched.
-    assert (
-        "inputs/b.png" not in fetched[-1] and "refs/r2/tt/c.png" in fetched[-1]
-    )
+    assert "inputs/b.png" not in fetched[-1] and "refs/r2/tt/c.png" in fetched[-1]
     assert data.reference_for("qwen/qwen-image-edit-2511") == "refs/r2/tt"
     assert data.reference_for("ideogram-ai/ideogram-4") == "refs/r1"
 
@@ -620,4 +616,3 @@ def test_a_datasets_checks_of_its_own_gpu_run_are_no_cases():
     ]
     for subset in data.SUBSETS:
         assert [c["case_id"] for c in data.select_cases(manifest, subset)] == ["a"]
-
