@@ -12,12 +12,20 @@ run-name: ${{ inputs.version && format('Release automation v{0}', inputs.version
 #   2. export_model_spec.py         (docs/model_support + release_model_spec.json)
 #   3. python -m workflows.helm_generator  (charts/.../values.yaml)
 #   4. helm-docs                    (chart README / supported-models docs)
-#   - commit + push the generated files to the release branch, then tag.
+#   - commit the generated files (local commit: stable takes changes only by pull
+#     request, so the commit is not pushed to it).
 #   - build the release-artifacts zip from the tt-shield run (upload artifact).
 #   - resolve tt-shield source images -> map to release images -> crane copy
 #     (publish) -> re-bake the prod catalogue into the vLLM image -> verify.
 #   - create post-release-v<version> off main (carry VERSION + models-ci-config,
-#     re-run the 4 generators) and open a draft PR to main.
+#     re-run the 4 generators) and open a draft PR to main (a re-run reuses the
+#     open PR).
+#   - push the branch v<version> at the release commit, create the draft Release
+#     with its assets, and push the tag v<version> as the very last step. The
+#     branch and the tag keep the release commit (its content reaches main through
+#     the post-release PR). A pushed v* tag cannot be moved or deleted, so nothing
+#     that can fail runs after it: a run that fails earlier leaves no tag and can
+#     be re-run.
 # Suffixes (tag-suffix / post-release-suffix) mark testing artifacts; empty = real release.
 # dry-run runs every step but writes nothing outside this run: no git push,
 # tag, crane copy/append, PR or GitHub Release. The branch guard lets it run
@@ -81,10 +89,9 @@ jobs:
     # 'stable' in this environment.
     environment: release-automation
     permissions:
-      contents: write       # generated files, tag, branches, draft Release
-      pull-requests: write  # draft post-release PR
+      contents: write       # branches, tag, draft Release
       packages: write       # crane copy / append to the release images
-      id-token: write       # Vault login
+      id-token: write       # Vault login (tt-shield token, post-release PR token)
     env:
       PYTHONPATH: ${{ github.workspace }}
       DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
@@ -212,6 +219,28 @@ jobs:
           echo "commit/tag       = v${RELEASE_VERSION}${TAG_SUFFIX}"
           echo "post-release br  = post-release-v${RELEASE_VERSION}${POST_RELEASE_SUFFIX} (from main)"
 
+      # A pushed v* tag cannot be moved or deleted (repository ruleset). A real run
+      # refuses a tag that already exists before it publishes anything. A dry run only
+      # warns, so a finished release can be replayed.
+      - name: "Guard: the release tag must not exist yet"
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1 || rc=$?
+          if [ "$rc" = 0 ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::Tag '${TAG}' already exists. A real run would stop here: use another tag-suffix."
+            else
+              echo "::error::Tag '${TAG}' already exists and a pushed v* tag cannot be moved. Use another tag-suffix."
+              exit 1
+            fi
+          elif [ "$rc" = 2 ]; then
+            echo "Tag '${TAG}' does not exist yet."
+          else
+            echo "::error::Could not check the tags on origin (git ls-remote exit code ${rc})."
+            exit 1
+          fi
+
       # ----- Cross-check the hand-typed commits against what the tt-shield run
       #       actually built, BEFORE any promote/commit/tag/publish. Fails fast on
       #       a typo'd tt-metal-commit / vllm-commit (wrong pins + wrong image
@@ -281,60 +310,28 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ----- Commit + push + tag, from the pipeline (only if steps 1-4 ok) -----
+      # ----- Commit, from the pipeline (only if steps 1-4 ok). stable takes changes only
+      #       by pull request, so the release commit is NOT pushed to it. It stays local
+      #       until the branch v<version> and the tag v<version> are pushed at the end of
+      #       this job. -----
       - name: Configure git identity for push operation
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: "git add + git commit on stable branch"
+      - name: "git add + git commit (release commit, local)"
         run: |
           TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
           git add .
           if git diff --cached --quiet; then
             echo "No changes produced by the release-prep scripts — nothing to commit."
-            echo "COMMITTED=false" >> "$GITHUB_ENV"
           else
             git commit -m "${TAG}"
             echo "Committed as '${TAG}'."
-            echo "COMMITTED=true" >> "$GITHUB_ENV"
           fi
-
-      - name: "git push on stable branch"
-        if: env.COMMITTED == 'true'
-        run: |
-          if [ "$DRY_RUN" = true ]; then
-            echo "Dry run: would push HEAD to '${{ github.ref_name }}'."; exit 0
-          fi
-          git push origin "HEAD:${{ github.ref_name }}"
-
-      - name: "git tag + git push origin <tag>"
-        # Force so re-runs of the pipeline re-point/replace the (temp) tag
-        # instead of failing on an already-existing tag.
-        run: |
-          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
-          if [ "$DRY_RUN" = true ]; then
-            echo "Dry run: would tag HEAD and push '${TAG}'."; exit 0
-          fi
-          git tag -f "${TAG}"
-          git push -f origin "refs/tags/${TAG}"
-          echo "Tagged HEAD and pushed '${TAG}'."
-
-      - name: "git branch <tag> from release HEAD + push"
-        # README_MANUAL also cuts a v<version> BRANCH (besides the tag) from the
-        # release HEAD. Use `git branch -f` (NOT switch/checkout) so HEAD stays on
-        # the current release branch — later steps (crane copy / re-bake / verify /
-        # post-release) are unaffected. The branch is taken from HEAD (never
-        # references 'stable' or the branch name), and NO branch is deleted. Force
-        # so a re-run re-points the (temp) branch instead of failing.
-        run: |
-          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
-          if [ "$DRY_RUN" = true ]; then
-            echo "Dry run: would create and push branch '${TAG}'."; exit 0
-          fi
-          git branch -f "${TAG}" HEAD
-          git push -f origin "refs/heads/${TAG}"
-          echo "Created branch '${TAG}' at release HEAD and pushed it (stable left intact)."
+          # The branch and the tag are taken from this commit later, after the
+          # post-release steps have moved HEAD.
+          echo "RELEASE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       # Preserve the generated files so they can be inspected / downloaded.
       - name: "Upload generated changes as an artifact"
@@ -775,13 +772,29 @@ jobs:
           git push -f origin "${POST_RELEASE_BRANCH}"
           echo "Pushed '${POST_RELEASE_BRANCH}'."
 
+      # GitHub Actions may not open pull requests in this repository, so
+      # github.token cannot open the post-release PR. A short-lived token from
+      # the OSPO Vault (ITSEC-562) does it: pull requests write on this
+      # repository, no contents write, so it cannot merge or push. Only the
+      # next step uses it, only for `gh pr create`. A dry run opens no PR and
+      # gets no token. Revoked in the last step of the job.
+      - name: Get a token to open the post-release PR
+        id: pr_token
+        if: env.DRY_RUN != 'true'
+        timeout-minutes: 10
+        uses: tenstorrent/.github/actions/vault-secrets@8909e7247ace56b203bb0db68cc9dc8fd095c6bc # vault-secrets-v1.1.0
+        with:
+          role: release-automation
+          github-token: post-release-pr
+
       # ----- FINAL step: open the draft "Post release v<version>" PR
       #       (post-release branch -> main) in the PR #4398 format.
       - name: "Post-release: open draft PR -> main"
         env:
-          # github.token opens the PR in this repository; the Vault token
-          # reads the tt-shield jobs and job logs (CI job links, SW versions).
-          GH_TOKEN: ${{ github.token }}
+          # The Vault PR token opens the PR (empty on a dry run, which opens
+          # no PR); the tt-shield token reads the tt-shield jobs and job logs
+          # (CI job links, SW versions).
+          GH_TOKEN: ${{ steps.pr_token.outputs.token }}
           TT_SHIELD_TOKEN: ${{ steps.shield_token.outputs.token }}
           # Release-scoped publish list from the crane-plan step; rendered under
           # 'Images Promoted from Models CI' in the PR body.
@@ -808,12 +821,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # ----- FINAL step: create a DRAFT GitHub Release named after the version,
-      #       referencing the tag pushed earlier in THIS run. (Verified: a Release
-      #       targets an existing tag by tag_name; a same-named branch does not
-      #       interfere.) Body is intentionally EMPTY (filled in later, e.g. from
+      # ----- Push the branch v<version> at the release commit. stable takes changes only
+      #       by pull request, so the release commit is not pushed to it: this branch and
+      #       (at the very end of the job) the tag keep it, and its content reaches main
+      #       through the post-release PR above. The branch goes first because the draft
+      #       Release below needs the commit on the remote. RELEASE_COMMIT is used because
+      #       the post-release steps moved HEAD. -----
+      - name: "git branch <tag> at the release commit + push"
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would create and push branch '${TAG}' at ${RELEASE_COMMIT}."; exit 0
+          fi
+          # Force so a re-run re-points the branch (branches have no rule).
+          git branch -f "${TAG}" "${RELEASE_COMMIT}"
+          git push -f origin "refs/heads/${TAG}"
+          echo "Created branch '${TAG}' at ${RELEASE_COMMIT} and pushed it (stable left intact)."
+
+      # ----- Create a DRAFT GitHub Release named after the version. The tag does not
+      #       exist yet (it is pushed last): a draft does not create it, and --target
+      #       names the commit the tag will point at (it is on the remote through the
+      #       branch above). Body is intentionally EMPTY (filled in later, e.g. from
       #       the PR notes). Idempotent: skips if a Release for the tag already
-      #       exists (GitHub allows only one Release per tag). -----
+      #       exists (GitHub allows only one Release per tag), so a re-run reuses the
+      #       draft and its assets (--clobber). -----
       - name: "Create draft GitHub Release (v<version>)"
         if: env.DRY_RUN != 'true'
         env:
@@ -829,9 +860,10 @@ jobs:
           gh release create "${TAG}" \
             --repo "${{ github.repository }}" \
             --draft \
+            --target "${RELEASE_COMMIT}" \
             --title "${TAG}" \
             --notes ""
-          echo "Created draft Release '${TAG}' (references existing tag '${TAG}', empty body)."
+          echo "Created draft Release '${TAG}' for ${RELEASE_COMMIT} (tag pushed last, empty body)."
 
       # ----- Attach the release-artifacts zip to the Release as an asset. The zip
       #       built earlier lives at ${RUNNER_TEMP}/release_artifacts/ (outside the
@@ -881,12 +913,40 @@ jobs:
           gh release upload "${TAG}" "${ASSET}" --repo "${{ github.repository }}" --clobber
           echo "Uploaded v${RELEASE_VERSION}-release-manifest.json as an asset on Release '${TAG}'."
 
-      # The action does not revoke the token. Revoke it here so that it does
-      # not outlive the job. Keep this step last.
+      # ----- LAST step that can fail: push the tag at the release commit. A pushed v*
+      #       tag cannot be moved or deleted (repository ruleset), so nothing that can
+      #       fail runs after it. If a step above fails there is no tag, and the run can
+      #       be started again with the same version: the open post-release PR, the draft
+      #       Release and its assets are reused. -----
+      - name: "git tag + git push origin <tag>"
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would tag ${RELEASE_COMMIT} and push '${TAG}'."; exit 0
+          fi
+          # No force: a pushed v* tag cannot be moved or deleted. The guard at the
+          # start of the job already refused a tag that exists.
+          git tag "${TAG}" "${RELEASE_COMMIT}"
+          git push origin "refs/tags/${TAG}"
+          echo "Tagged ${RELEASE_COMMIT} and pushed '${TAG}'."
+
+      # The action does not revoke the tokens. Revoke them here so that they
+      # do not outlive the job. Keep these steps last.
       - name: Revoke the token
         if: always() && steps.shield_token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.shield_token.outputs.token }}
+        run: |
+          curl -fsS --max-time 30 -X DELETE \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/installation/token \
+            || echo "::warning::Token revoke failed; the token ends within 1 hour."
+
+      - name: Revoke the post-release PR token
+        if: always() && steps.pr_token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.pr_token.outputs.token }}
         run: |
           curl -fsS --max-time 30 -X DELETE \
             -H "Authorization: Bearer ${GH_TOKEN}" \
