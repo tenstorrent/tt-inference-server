@@ -12,6 +12,7 @@ chat API, the vLLM benchmark sweep at the one user the deployment serves, and sp
 
 from reference_config.benchmarking.benchmark_config import build_benchmark_config
 from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+from test_module.test_categorization_system import TestFilter
 from workflows.model_spec import load_templates_from_yaml, resolve_model_spec
 from workflows.utils import get_repo_root_path
 from workflows.workflow_types import BenchmarkTaskType, DeviceTypes
@@ -82,3 +83,20 @@ def test_the_benchmark_sweep_reaches_128k_inputs_at_the_one_user_it_serves():
         (point.isl, point.osl) for point in points
     }
     assert max(point.isl + point.osl for point in points) <= 1044480
+
+
+def test_spec_tests_run_the_api_parameter_checks_with_thinking_off():
+    """run.py --workflow spec_tests resolves its suites by repo id and device (test_module/dispatch.py). MiMo gets the
+    vLLM parameter-conformance checks; they read message.content with small token budgets, so each request turns
+    thinking off with the switch MiMo's chat template reads (enable_thinking)."""
+    (suite,) = (
+        TestFilter()
+        .filter_by_model(MIMO_REPO)
+        .filter_by_device("super_cluster")
+        .filter_by_impl("blaze")
+        .get_tests()
+    )
+    (case,) = [
+        c for c in suite["test_cases"] if c["name"] == "VLLMParamConformanceTest"
+    ]
+    assert case["test_config"]["chat_template_kwargs"] == {"enable_thinking": False}
