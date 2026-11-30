@@ -138,6 +138,27 @@
                     "description": "Video generation param test"
                 }
             ]
+        },
+        {
+            "models": [
+                "wan",
+                "wan_i2v"
+            ],
+            "devices": [
+                "blackhole_galaxy"
+            ],
+            "num_of_devices": 1,
+            "test_cases": [
+                {
+                    "template": "VideoGenerationSyncTest",
+                    "enabled": true,
+                    "description": "Synchronous video generation (?async=false), C++ server only",
+                    "targets": {
+                        "num_inference_steps": 4,
+                        "request_timeout": 600
+                    }
+                }
+            ]
         }
     ]
 }

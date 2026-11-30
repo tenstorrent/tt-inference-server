@@ -330,7 +330,8 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "blackhole_galaxy"
       ]
     },
     "wan_i2v": {
@@ -344,7 +345,8 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "blackhole_galaxy"
       ]
     },
     "mochi": {
@@ -1477,6 +1479,21 @@
         "param",
         "e2e",
         "slow"
+      ],
+      "test_config": {
+        "test_timeout": 3600,
+        "retry_attempts": 1,
+        "retry_delay": 60,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "VideoGenerationSyncTest": {
+      "module": "test_module.load_param_tests.video_generation_sync_test",
+      "markers": [
+        "e2e",
+        "slow",
+        "heavy"
       ],
       "test_config": {
         "test_timeout": 3600,
