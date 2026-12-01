@@ -263,7 +263,23 @@ class TestE2EOutputThroughputTable:
         out = _render(_record())
         throughput = out.split("#### Per-run Throughput")[1].split("####")[0]
         assert "E2E Output Token Throughput" not in throughput
-        assert "Norm Intvty" not in throughput
+
+    def test_e2e_norm_intvty_columns_are_still_rendered(self):
+        """The new table is additive: the throughput table keeps its E2E Norm
+        Intvty columns, and their definition stays in the legend."""
+        out = _render(
+            _record(p75_e2e_norm_intvty=22.75, p90_e2e_norm_intvty=12.05)
+        )
+        throughput = out.split("#### Per-run Throughput")[1].split("####")[0]
+        for header in (
+            "E2E Norm Intvty Avg",
+            "E2E Norm Intvty P75",
+            "E2E Norm Intvty P90",
+        ):
+            assert header in throughput
+        for cell in ("31.30", "22.75", "12.05"):
+            assert cell in throughput
+        assert "**E2E Tok/s/User**: divides by whole-request wall clock" in out
 
     def test_is_defined_under_the_aiperf_name(self):
         out = _render(_record())
