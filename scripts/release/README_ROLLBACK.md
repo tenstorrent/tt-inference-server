@@ -3,6 +3,8 @@
 How to undo the side effects of a release-automation run (`.github/workflows/release-automation.yml`)
 or a manual catalogue backfill when a run **fails partway** or **produces bad output**.
 
+> **Since ITSEC-562:** the pipeline no longer pushes to `stable` (it takes pull requests only), so there is **no release-branch bot commit to revert**: the release commit lives on the branch `v<version>` and on the tag. A pushed `v*` tag cannot be moved or deleted (repository ruleset), so the tag steps below need the repository owners, or a new tag suffix for the next try. The tag is the last step that can fail, so a run that fails before it leaves no tag and can be re-run with the same version: the open post-release PR, the draft Release and its assets are reused.
+
 ## Principle
 - **Undo in reverse order of creation** (last thing first), and only what the run actually created.
 - **Reversibles** (git commit/tag, post-release branch, PR) → undo freely, they're fully in your control.

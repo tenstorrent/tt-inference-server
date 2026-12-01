@@ -150,22 +150,29 @@ TEST(VideoJobStoreTest, MarkInProgressDoesNotOverrideCancel) {
 TEST(VideoJobStoreTest, ClaimForRunRefusesAJobCancelledBeforeTheEnqueue) {
   VideoJobStore store(10, 0);
   store.create(10, "tt-wan2.2", params("queued"));
-  EXPECT_TRUE(store.claimForRun(10));
+  EXPECT_TRUE(store.claimForRun(10, true));
   EXPECT_EQ(statusOf(*store.get(10)), "in_progress");
-  EXPECT_TRUE(store.claimForRun(10));  // already running: still true
+  EXPECT_TRUE(store.claimForRun(10, true));  // already running: still true
 
   store.create(11, "tt-wan2.2", params("cancelled first"));
   ASSERT_TRUE(store.cancel(11).has_value());  // between create and enqueue
-  EXPECT_FALSE(store.claimForRun(11));
+  EXPECT_FALSE(store.claimForRun(11, true));
   EXPECT_EQ(statusOf(*store.get(11)), "cancelled");
 
   store.create(12, "tt-wan2.2", params("done"));
   store.markInProgress(12);
   store.complete(12, "", "boom");
-  EXPECT_FALSE(store.claimForRun(12));  // terminal: nothing to run
+  EXPECT_FALSE(store.claimForRun(12, true));  // terminal: nothing to run
+
+  // Cancelled, then deleted before the task was claimed: the record is gone,
+  // but the task is still a job and must not run.
+  store.create(13, "tt-wan2.2", params("cancelled and deleted"));
+  ASSERT_TRUE(store.cancel(13).has_value());
+  ASSERT_TRUE(store.remove(13));
+  EXPECT_FALSE(store.claimForRun(13, true));
 
   // A synchronous request has no job record and always runs.
-  EXPECT_TRUE(store.claimForRun(99));
+  EXPECT_TRUE(store.claimForRun(99, false));
 }
 
 TEST(VideoJobStoreTest, FailedCompletionKeepsTheFileOffTheResultPath) {

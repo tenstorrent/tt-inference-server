@@ -159,6 +159,7 @@ class VideoService
     domain::VideoGenerateRequest request;
     Callback onComplete;
     std::chrono::steady_clock::time_point submitTime;
+    bool isJob = false;  // created by createJob(); false for a sync request
   };
   void enqueueInProcess(domain::VideoGenerateRequest request,
                         Callback onComplete);
