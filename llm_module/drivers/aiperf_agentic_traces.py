@@ -948,8 +948,10 @@ def _log_run_summary(run: AgenticTracesRun, metrics: Mapping[str, Any]) -> None:
         float(metrics.get("p99_e2e_output_token_throughput", 0) or 0),
     )
     logger.info(
-        "[agentic-traces]   output tok/s/user streaming = %.1f; total tok/s = %.1f",
+        "[agentic-traces]   output tok/s/user streaming/e2e = %.1f/%.1f; "
+        "total tok/s = %.1f",
         float(metrics.get("output_token_throughput_per_user", 0) or 0),
+        float(metrics.get("mean_e2e_norm_intvty", 0) or 0),
         float(metrics.get("total_token_throughput", 0) or 0),
     )
     measured_cache = metrics.get("measured_prefix_cache_hit_pct")
