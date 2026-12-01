@@ -13,26 +13,26 @@
 namespace tt::dit {
 
 namespace {
-constexpr char kRunTag = 'R';
-constexpr char kShutdownTag = 'S';
+constexpr char K_RUN_TAG = 'R';
+constexpr char K_SHUTDOWN_TAG = 'S';
 }  // namespace
 
 std::string encodeRun(const DiTRequest& request) {
   Json::StreamWriterBuilder writer;
   writer["indentation"] = "";
-  std::string message(1, kRunTag);
+  std::string message(1, K_RUN_TAG);
   message += Json::writeString(writer, request.toJson());
   return message;
 }
 
-std::string encodeShutdown() { return std::string(1, kShutdownTag); }
+std::string encodeShutdown() { return std::string(1, K_SHUTDOWN_TAG); }
 
 bool isShutdown(const std::string& message) {
-  return !message.empty() && message[0] == kShutdownTag;
+  return !message.empty() && message[0] == K_SHUTDOWN_TAG;
 }
 
 DiTRequest decodeRun(const std::string& message) {
-  if (message.empty() || message[0] != kRunTag) {
+  if (message.empty() || message[0] != K_RUN_TAG) {
     throw std::invalid_argument("unknown message from rank 0");
   }
   Json::Value json;
