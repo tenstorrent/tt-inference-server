@@ -591,6 +591,100 @@ def finish(base, token, jid, timeout=30):
     return status
 
 
+# ---- the generations API (phases i2v and ref2va) ----------------------------------
+
+WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
+H3_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
+H3_BASE_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
+
+
+def fetch_bytes(base, path, token):
+    """(status, body bytes) of a GET that answers with a file."""
+    req = urllib.request.Request(base + path, method="GET")
+    req.add_header("authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.status, exc.read()
+
+
+def poll_generations_job(base, token, job_id, timeout=30):
+    """The job of GET /v1/jobs/{id} once it is terminal (or the last answer)."""
+    deadline = time.time() + timeout
+    job = {}
+    while time.time() < deadline:
+        status, _, job = raw(base, "GET", f"/v1/jobs/{job_id}", token=token)
+        if status == 200 and job.get("status") in ("completed", "failed", "cancelled"):
+            return job
+        time.sleep(0.3)
+    return job
+
+
+def check_generations_job(base, token, label, submit_path, body, models, download):
+    """Submit through the generations API, poll /v1/jobs, look at the output."""
+    status, job = expect(base, token, f"{label}: the generations submit is accepted", submit_path, body, 202)
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    note(job.get("model") in models, f"{label}: the job names its model", f"model={job.get('model')!r}")
+    note("outputs" not in job or job.get("status") == "completed", f"{label}: no outputs before the job is completed",
+         f"keys={sorted(job)}")
+    done = poll_generations_job(base, token, jid)
+    note(done.get("status") == "completed", f"{label}: /v1/jobs/{{id}} reports the job completed", f"status={done.get('status')}")
+    outputs = done.get("outputs") or [{}]
+    note(outputs[0].get("url") == f"v1/jobs/{jid}/content/0" and outputs[0].get("content_type") == "video/mp4",
+         f"{label}: the output points at v1/jobs/{{id}}/content/0", f"output={outputs[0]}")
+    if download:
+        code, data = fetch_bytes(base, f"/v1/jobs/{jid}/content/0", token)
+        note(code == 200 and len(data) > 0, f"{label}: the content of the output is the mp4", f"status={code} bytes={len(data)}")
+    code, _, _ = raw(base, "GET", f"/v1/jobs/{jid}/content/1", token=token)
+    note(code == 404, f"{label}: there is no second output", f"status={code}")
+    code, _, _ = raw(base, "GET", "/v1/jobs/00000000-0000-0000-0000-000000000000", token=token)
+    note(code == 404, f"{label}: an unknown job is 404", f"status={code}")
+    code, _, payload = raw(base, "DELETE", f"/v1/jobs/{jid}", token=token)
+    note(code == 200 and payload.get("deleted") is True, f"{label}: DELETE /v1/jobs/{{id}} removes the job", f"status={code}")
+    code, _, _ = raw(base, "GET", f"/v1/jobs/{jid}", token=token)
+    note(code == 404, f"{label}: the deleted job is gone", f"status={code}")
+
+
+def check_wan_generations(base, token):
+    """Wan2.2 I2V deployment: the generations API the evals and benchmarks use."""
+    frame = "data:image/png;base64," + png_b64(64, 48)
+    body = {"prompt": "a stream", "first_frame": frame, "size": "480p", "aspect_ratio": "16:9", "seed": 42}
+    check_generations_job(base, token, "generations i2v", WAN_GENERATIONS, body,
+                          ("wan-ai/wan2.2-i2v-a14b",), download=True)
+    expect(base, token, "generations i2v: a size the pipeline is not built for", WAN_GENERATIONS,
+           {**body, "size": "720p"}, 422, "serves only size=480p")
+    expect(base, token, "generations i2v: an unknown field", WAN_GENERATIONS,
+           {**body, "num_inference_steps": 4}, 422, "Extra inputs are not permitted")
+    expect(base, token, "generations i2v: first_frame is required", WAN_GENERATIONS,
+           {k: v for k, v in body.items() if k != "first_frame"}, 422, "first_frame")
+    expect(base, token, "generations i2v: a URL is refused (no allowed domains)", WAN_GENERATIONS,
+           {**body, "first_frame": "https://example.com/a.png"}, 400, "Media URL")
+    expect(base, token, "generations i2v: the MiniMax route is not served here", H3_GENERATIONS,
+           {"prompt": "p", "images": [frame]}, 404, "does not serve")
+
+
+def check_h3_generations(base, token):
+    """MiniMax-H3 Ref2VA deployment: the generations API the benchmark uses."""
+    frame = "data:image/png;base64," + png_b64(64, 64)
+    body = {"prompt": "a stream", "duration": 5, "seed": 0, "aspect_ratio": "16:9", "images": [frame]}
+    models = ("minimaxai/minimax-h3-ref2va", "tenstorrent/minimax-h3-ref2va-lightx2v")
+    check_generations_job(base, token, "generations ref2va", H3_GENERATIONS, body, models, download=False)
+    check_generations_job(base, token, "generations ref2va (base route)", H3_BASE_GENERATIONS, body, models,
+                          download=False)
+    expect(base, token, "generations ref2va: an unknown field", H3_GENERATIONS,
+           {**body, "first_frame": frame}, 422, "Extra inputs are not permitted")
+    expect(base, token, "generations ref2va: images must be a list", H3_GENERATIONS,
+           {**body, "images": frame}, 422, "images must be a list")
+    expect(base, token, "generations ref2va: no reference is refused by the Ref2VA rule", H3_GENERATIONS,
+           {"prompt": "p", "duration": 5}, 422, "reference")
+    expect(base, token, "generations ref2va: the Wan route is not served here", WAN_GENERATIONS,
+           {"prompt": "p", "first_frame": frame}, 404, "does not serve")
+
+
+
 def check_i2v(base, token):
     """Wan2.2 I2V deployment (MODEL_RUNNER=tt-wan2.2-i2v)."""
     png = png_b64(64, 48)
@@ -894,12 +988,14 @@ def main():
             check_cancel_race(base, token)
         elif args.phase == "i2v":
             check_i2v(base, token)
+            check_wan_generations(base, token)
         elif args.phase == "media-url":
             check_media_url(base, token)
         elif args.phase == "fl2va":
             check_fl2va(base, token)
         elif args.phase == "ref2va":
             check_ref2va(base, token)
+            check_h3_generations(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 
