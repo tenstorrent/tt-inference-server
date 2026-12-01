@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -409,6 +410,42 @@ def prefer_latest_successful(
     return kept
 
 
+def report_fallback(model, device, artifacts, jobs, kinds, impl) -> dict | None:
+    """The leaf's ``report_<kind>_<model>_<runner>_<job id>`` artifact, for when
+    the run has no logs bundle for it (the job passed but its logs upload
+    failed). Only a report whose job id is a successful job of the run's latest
+    attempt (``jobs``) for this (model, runner, impl) leaf on ``device`` counts.
+    """
+    impl = None if impl is ANY_IMPL else impl
+    successful = {j.get("id"): j for j in jobs if j.get("conclusion") == "success"}
+    for artifact in artifacts:
+        for kind in kinds:
+            for token in model_name_variants(model):
+                head = f"report_{kind}_{token}_"
+                if not artifact["name"].startswith(head):
+                    continue
+                runner, _, job_id = artifact["name"][len(head) :].rpartition("_")
+                job = successful.get(int(job_id)) if job_id.isdigit() else None
+                if job is None or job not in jobs_for_leaf(
+                    jobs, model, runner, kind, impl
+                ):
+                    continue
+                if (
+                    device_from_jobs([job], model, runner, kind, impl) or ""
+                ).lower() == device.lower():
+                    message = (
+                        f"no workflow-logs bundle for model '{model}' device "
+                        f"'{device}' in this run; packing report artifact "
+                        f"'{artifact['name']}' of successful job {job['id']} "
+                        f"(attempt {job.get('run_attempt')}) instead."
+                    )
+                    print(f"  WARNING: {message}")
+                    if os.environ.get("GITHUB_ACTIONS") == "true":
+                        print(f"::warning::{message}")
+                    return artifact
+    return None
+
+
 def token_in_names(names: list[str], device: str) -> bool:
     """True if `device` appears as a standalone token in any path (so that
     ``p150`` does NOT match inside the runner label ``p150b``)."""
@@ -506,6 +543,11 @@ def resolve_model(
                 candidates.append(artifact)
                 break
     if not candidates:
+        reports = {
+            d: report_fallback(model, d, artifacts, jobs, kinds, impl) for d in devices
+        }
+        if all(reports.values()):
+            return reports
         # Every token a producer may have used is tried, for every kind in play
         # (the canonical token is the '__' form -- GitHub forbids '/' in artifact
         # names), so a miss here is almost never a naming mismatch: it means the
@@ -553,6 +595,10 @@ def resolve_model(
     chosen: dict[str, dict] = {}
     for d in devices:
         if d not in by_device:
+            report = report_fallback(model, d, artifacts, jobs, kinds, impl)
+            if report is not None:
+                chosen[d] = report
+                continue
             found = ", ".join(sorted(by_device)) or "none"
             runners = ", ".join(
                 runner_of(a["name"], model, kind_of[a["name"]]) for a in candidates
@@ -786,11 +832,16 @@ def main() -> None:
             for device in devices:
                 artifact = chosen[device]
                 src = download_artifact(args.repo, artifact, tmp_dir, cache)
+                # A report fallback holds no runtime spec or logs; its job id
+                # already pinned it to this leaf (report_fallback).
+                is_report = artifact["name"].startswith("report_")
 
                 expected_identity = expected_identities.get(
                     (model, device, config_impl)
                 )
-                if expected_identity is not None:
+                if expected_identity is not None and is_report:
+                    validated_identities.add(expected_identity)
+                elif expected_identity is not None:
                     try:
                         validated_identities.add(
                             validate_bundle_identity(src, expected_identity)
@@ -804,7 +855,7 @@ def main() -> None:
                 # ground-truth check: the device must appear as a token inside the bundle
                 with zipfile.ZipFile(src) as zf:
                     names = zf.namelist()
-                if not token_in_names(names, device):
+                if not is_report and not token_in_names(names, device):
                     msg = (
                         f"device token '{device}' not found inside bundle "
                         f"'{artifact['name']}' (resolved from runner "
@@ -817,6 +868,10 @@ def main() -> None:
                 inner_name = bundle_name(
                     model, device, config_impl, per_device[(model, device)] > 1
                 )
+                if is_report:
+                    inner_name = inner_name.replace(
+                        ARTIFACT_PREFIX, "report_release_", 1
+                    )
                 staged_path = tmp_dir / inner_name
                 staged_path.write_bytes(src.read_bytes())
                 staged[inner_name] = staged_path
