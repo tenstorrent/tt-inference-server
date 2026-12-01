@@ -4,7 +4,7 @@
 
 import os
 from dataclasses import dataclass, replace
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from workflows.utils_report import BenchmarkTaskParams, BenchmarkTaskParamsCNN
 from workflows.workflow_types import (
@@ -175,6 +175,31 @@ STRUCTURED_OUTPUT_NUM_PROMPTS = 100
 STRUCTURED_OUTPUT_OSL = 128
 STRUCTURED_OUTPUT_MAX_CONCURRENCY = 4
 
+# BENCHMARK_CONCURRENCIES=1,2,4,8,16,32,64 runs every text sweep pair at exactly
+# these concurrencies instead of at one user and at the largest that fits.
+BENCHMARK_CONCURRENCIES_ENV = "BENCHMARK_CONCURRENCIES"
+
+
+def requested_benchmark_concurrencies() -> Optional[List[int]]:
+    """The concurrencies BENCHMARK_CONCURRENCIES asks for, or None when it is unset.
+
+    A malformed value raises: a typo must not report the catalog sweep as the
+    requested one.
+    """
+    raw = os.getenv(BENCHMARK_CONCURRENCIES_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        values = sorted({int(part) for part in raw.split(",")})
+    except ValueError:
+        values = []
+    if not values or values[0] < 1:
+        raise ValueError(
+            f"{BENCHMARK_CONCURRENCIES_ENV}={raw!r}: expected positive integers "
+            "separated by commas, e.g. 1,2,4,8,16,32,64"
+        )
+    return values
+
 
 def _expand_text_sweep_params(
     isl: int,
@@ -193,6 +218,10 @@ def _expand_text_sweep_params(
     concurrencies = [1]
     if allowed_max_concurrency > 1:
         concurrencies.append(allowed_max_concurrency)
+    requested = requested_benchmark_concurrencies()
+    if requested is not None:
+        # A requested point the model cannot serve is left out, not replaced.
+        concurrencies = [c for c in requested if c <= allowed_max_concurrency]
 
     return [
         BenchmarkTaskParams(

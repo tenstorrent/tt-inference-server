@@ -483,3 +483,60 @@ def test_gemma4_default_entries_gate_at_their_max_users():
         assert multi == {dms.max_concurrency}, (
             f"{spec.model_id}: multi-user rows at {multi}, max users {dms.max_concurrency}"
         )
+
+
+def _glm53_super_cluster_spec():
+    """GLM-5.3 on the remote SUPER_CLUSTER endpoint: 80 users, a 1 M context."""
+    spec = MODEL_SPECS[
+        _find_model_id(model_name="GLM-5.3", device=DeviceTypes.SUPER_CLUSTER)
+    ]
+    assert spec.device_model_spec.max_concurrency == 80
+    return spec
+
+
+def _sweep_points(benchmark_config, spec):
+    """(isl, osl, concurrency) of the sweep task, without the perf-reference rows."""
+    config = benchmark_config.get_benchmark_config(spec)
+    return _extract_sweep_triplets(config.tasks[1].param_map[spec.device_type])
+
+
+def test_requested_concurrencies_apply_to_every_catalog_pair(monkeypatch):
+    monkeypatch.delenv("BENCHMARK_CONCURRENCIES", raising=False)
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _glm53_super_cluster_spec()
+    catalog_points = _sweep_points(benchmark_config, spec)
+    catalog_pairs = {(isl, osl) for isl, osl, _ in catalog_points}
+    assert {c for _, _, c in catalog_points} == {1, 80}
+
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "64, 1,2,4,8,16,32")
+    points = _sweep_points(benchmark_config, spec)
+
+    assert {(isl, osl) for isl, osl, _ in points} == catalog_pairs
+    for pair in catalog_pairs:
+        assert [c for isl, osl, c in points if (isl, osl) == pair] == [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+        ], pair
+
+
+def test_a_requested_concurrency_above_the_model_limit_is_left_out(monkeypatch):
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "1,64,128")
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    points = _sweep_points(benchmark_config, _glm53_super_cluster_spec())
+
+    assert {c for _, _, c in points} == {1, 64}
+
+
+@pytest.mark.parametrize("value", ["1,two", "0,8", "-4", "1;2;4", ","])
+def test_a_malformed_concurrency_request_fails_the_run(monkeypatch, value):
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", value)
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    with pytest.raises(ValueError, match="BENCHMARK_CONCURRENCIES"):
+        benchmark_config.get_benchmark_config(_glm53_super_cluster_spec())
