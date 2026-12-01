@@ -432,6 +432,24 @@ Wan2.2's reference step count (40), at 16 fps; there is no `steps` field.
 pipeline is built for that one size, and any other is `422`. Every other
 deployment answers these routes with `404`. `GET /v1/jobs` (list) is not served.
 
+### Generations API (MiniMax-H3 Ref2VA)
+
+A Ref2VA deployment (`MODEL_RUNNER=tt-minimax-h3-ref2va` or `-lightx2v`) serves the Python server's generations
+API for MiniMax-H3 Ref2VA on the same job machinery as the Wan2.2 I2V one above; every other deployment answers
+`404` on these routes.
+
+| Route | What |
+|---|---|
+| `POST /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v` | submit (LightX2V adapter), `202` and the job |
+| `POST /v1/generations/minimaxai/minimax-h3-ref2va` | submit (base model) |
+| `GET /v1/jobs/{id}`, `/v1/jobs/{id}/content/0`, `POST /v1/jobs/{id}/cancel`, `DELETE /v1/jobs/{id}` | shared with the Wan2.2 I2V routes; the job is shaped as the served model's |
+
+The request is `prompt`, `aspect_ratio`, `size`, `duration`, `seed` and the reference lists `images`, `videos`,
+`audios` (each entry a URL or a data URI); an unknown field is `422`. It is translated into the body of
+`/v1/videos/generations/ref2va` (`references` with `b64` or `url` sources), so the media URL policy, the reference
+rules and the MiniMax-H3 limits are the ones of that route. A generations job is always polled: `?async=false` does
+not apply.
+
 ### Errors
 
 Errors have the FastAPI-style `detail` and an OpenAI-style `error` object:
@@ -580,3 +598,26 @@ Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
 | Contract and server tests on the mock runner | [tests/video/mock/README.md](../tests/video/mock/README.md) |
 | Tests on a real server and device | [tests/video/real_device/README.md](../tests/video/real_device/README.md) |
 | Reports of runs on a T3K | [docs/tests/](tests/README.md) |
+
+## Runs in CI on a Blackhole Galaxy (tt-shield)
+
+What each run needs, and what has and has not been checked. The C++ server is selected by the branch's
+`workflows/run_docker_server.py` (`_CPP_VIDEO_RUNNER_BY_MODEL_NAME`); a ref without that mapping runs the Python
+server, which is the baseline for every comparison.
+
+| Run | Model | Workflow | Notes |
+|---|---|---|---|
+| Ref2VA, C++ server | `MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V` | `benchmarks` | the client posts to `/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v` (4 steps, fixed by the runner) |
+| Ref2VA, Python server | the same | `benchmarks` | ref `main` |
+| Multihost, 2 ranks on one galaxy | `MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V-Multihost2` | `benchmarks` | the same runner started by `run_cpp.sh` under `tt-run`; C++ only |
+| Synchronous mode | `Wan-AI/Wan2.2-I2V-A14B-Diffusers` or `...T2V...` | `spec_tests` | `VideoGenerationSyncTest` posts `?async=false` and expects the mp4 |
+
+`release` does not work for MiniMax-H3: it requires an eval configuration for the model (`validate_setup.py`), and
+there is none. Use `benchmarks`.
+
+Multihost on one galaxy (`TT_VIDEO_MULTIHOST_RANKS=2`, see `tt-media-server/run_cpp.sh`): rank 0 sees PCIe ids 0 to
+15 and rank 1 ids 16 to 31, joined by a mesh graph descriptor (`device_topology [8, 4]`, `host_topology [2, 1]`)
+written at start. The split follows the row grouping of tt-metal's `1galaxy_pp4` rank bindings. Not run on a
+galaxy: tt-metal may refuse the split (`Inconsistent host ranks`). `TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY`,
+`TT_VIDEO_MULTIHOST_HOST_TOPOLOGY` and `TT_VIDEO_MULTIHOST_CARDS_0/_1` change it; `TT_VIDEO_MULTIHOST_DRY_RUN=1`
+prints the command without starting anything. Whether the image has `tt-run` and MPI is not checked.

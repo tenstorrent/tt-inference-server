@@ -51,6 +51,7 @@ VIDEO_INFERENCE_STEPS = {
     # Fixed by the runner; labels the rows only.
     "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": 4,
     "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V": 4,
+    "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V-Multihost2": 4,
 }
 # A shape the boot warmup did not cover compiles inside its first request.
 MINIMAX_H3_VIDEO_TIMEOUT_SECONDS = 1800

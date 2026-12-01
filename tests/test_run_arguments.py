@@ -1624,6 +1624,25 @@ class TestMediaServerDockerEnvVars:
         # the checkpoint folder the Python server reads as MINIMAX_H3_MODEL_PATH
         assert env["MODEL_WEIGHTS_PATH"].endswith("/MiniMax-H3-Ref2VA-LightX2V")
 
+    def test_the_multihost_variant_runs_the_same_runner_on_the_cpp_server(self):
+        spec = SimpleNamespace(
+            inference_engine="media",
+            model_name="MiniMax-H3-Ref2VA-LightX2V-Multihost2",
+            device_type=SimpleNamespace(name="BLACKHOLE_GALAXY"),
+            env_vars={
+                "MODEL_RUNNER": "tt-minimax-h3-ref2va-lightx2v",
+                "TT_VIDEO_MULTIHOST_RANKS": "2",
+                "MINIMAX_H3_MODEL_PATH": "/home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-LightX2V",
+            },
+        )
+
+        assert _is_cpp_media_spec(spec) is True
+        env = get_media_server_docker_env_vars(spec)
+        assert env["MODEL_RUNNER"] == "tt-minimax-h3-ref2va-lightx2v"
+        assert env["DEVICE"] == "bh-galaxy"
+        # the weights of the base model, not a second copy
+        assert env["MODEL_WEIGHTS_PATH"].endswith("/MiniMax-H3-Ref2VA-LightX2V")
+
     def test_a_video_spec_without_a_checkpoint_folder_sets_no_weights_path(self):
         spec = SimpleNamespace(
             inference_engine="media",

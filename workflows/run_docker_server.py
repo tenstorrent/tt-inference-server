@@ -119,6 +119,9 @@ _CPP_VIDEO_RUNNER_BY_MODEL_NAME = {
     # MiniMax-H3 Ref2VA with the lightx2v 4-step adapter (bh-galaxy only: the C++
     # server refuses the other devices at start).
     "MiniMax-H3-Ref2VA-LightX2V": "tt-minimax-h3-ref2va-lightx2v",
+    # The same runner started as 2 multihost ranks on one galaxy (TT_VIDEO_MULTIHOST_RANKS
+    # in the spec's env_vars, read by run_cpp.sh).
+    "MiniMax-H3-Ref2VA-LightX2V-Multihost2": "tt-minimax-h3-ref2va-lightx2v",
 }
 
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS: one group)
