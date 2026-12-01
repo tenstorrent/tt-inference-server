@@ -16,7 +16,8 @@ namespace {
 
 // Python BaseService.check_is_model_ready: with CANARY_GATE_READINESS on, a
 // DEAD canary answers 503 on /tt-liveness and /health.
-constexpr const char* kCanaryNotServing = "Canary monitor: model not serving";
+constexpr const char* K_CANARY_NOT_SERVING =
+    "Canary monitor: model not serving";
 
 bool canaryGatesOut(const tt::services::IService& service) {
   const auto canary = service.canaryStatus();
@@ -25,7 +26,7 @@ bool canaryGatesOut(const tt::services::IService& service) {
 
 drogon::HttpResponsePtr canaryNotServingResponse() {
   Json::Value body;
-  body["detail"] = kCanaryNotServing;
+  body["detail"] = K_CANARY_NOT_SERVING;
   auto resp = drogon::HttpResponse::newHttpJsonResponse(body);
   resp->setStatusCode(drogon::k503ServiceUnavailable);
   return resp;
