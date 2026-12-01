@@ -989,9 +989,8 @@ def handle_secrets(runtime_config):
     # HF_TOKEN is optional for client-side scripts workflows. These run
     # against an inference server (local, docker, or external via
     # --server-url) and don't need to load HF weights/tokenizers themselves.
-    # AGENTIC_TRACES is deliberately absent despite being client-side: its
-    # SemiAnalysis Weka trace datasets are gated on the Hub, so the client
-    # itself needs a token to fetch them.
+    # AGENTIC_TRACES is client-side too: the SemiAnalysis Weka trace datasets
+    # it replays are public on the Hub, so it downloads them without a token.
     client_side_workflows = {
         WorkflowType.BENCHMARKS,
         WorkflowType.EVALS,
@@ -1000,6 +999,7 @@ def handle_secrets(runtime_config):
         WorkflowType.SERVING_BENCH,
         WorkflowType.PREFILL_DECODE,
         WorkflowType.AGENTIC,
+        WorkflowType.AGENTIC_TRACES,
     }
     # --docker-server requires the HF_TOKEN env var to be available
     huggingface_required = (
