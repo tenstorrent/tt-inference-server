@@ -88,7 +88,8 @@ class VideoOutput(_OutputBase):
     track and `audio` is null."""
 
     type: Literal["video"]
-    fps: int
+    # Not always whole: MAGI-2 runs at 12.5 fps.
+    fps: float
     num_frames: int
     duration: float = Field(description="Seconds.")
     audio: Optional[AudioTrack] = None

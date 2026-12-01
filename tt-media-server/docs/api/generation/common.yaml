@@ -504,7 +504,8 @@ components:
             height:
               type: integer
             fps:
-              type: integer
+              type: number
+              description: Frames per second; not always whole (e.g. 12.5).
             num_frames:
               type: integer
             duration:

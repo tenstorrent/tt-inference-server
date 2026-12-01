@@ -740,7 +740,7 @@ components:
           const: video
           title: Type
         fps:
-          type: integer
+          type: number
           title: Fps
         num_frames:
           type: integer
