@@ -381,6 +381,14 @@ inline FusedMmrsParams get_fused_mmrs_params(uint32_t M, uint32_t K, uint32_t N,
   return {0, c.gy, num_links, make_mm_config(c.m, c.k, c.n, c.sh, c.sw, c.gx, c.gy), c.num_buffers, c.chunk_width, static_cast<uint32_t>(workers), window};
 }
 
+// get_matmul_core_grid: the compute grid, clamped to 11x10 on a Blackhole galaxy (power constraint)
+inline tt::tt_metal::CoreCoord matmul_core_grid(const ttnn::MeshDevice& mesh) {
+  auto g = mesh.compute_with_storage_grid_size();
+  if (mesh.arch() == tt::ARCH::BLACKHOLE && mesh.num_devices() >= 32)
+    g = tt::tt_metal::CoreCoord{std::min<size_t>(g.x, 11), std::min<size_t>(g.y, 10)};
+  return g;
+}
+
 // ---- fabric-bound strided all-gather matmul
 struct FabricAgmm {
   uint32_t mm_x, mm_y, ag_off_x, ag_off_y, m, k, n, sh, sw, workers, buffers;

@@ -47,7 +47,7 @@ struct Generator {
       if (rows <= 128) throw std::runtime_error("generate: the 1D linear path of the text embedder is not ported");
       auto wt = wanblocks::param(w);
       const auto wp = wt.padded_shape();
-      const auto g = mesh->compute_with_storage_grid_size();
+      const auto g = wanblocks::matmul_core_grid(*mesh);
       auto cfg = wanblocks::get_matmul_config(ps[ps.rank() - 2], ps[ps.rank() - 1], wp[wp.rank() - 1], g.x, g.y);
       return ttnn::experimental::minimal_matmul(x, wt, wanblocks::param_opt(b), act, cfg, std::nullopt, std::nullopt, ck, false);
     };

@@ -426,6 +426,27 @@ class CclBridge:
         pairs = self.m._ping_pong_buffer_cache[key]
         return [p[0] for p in pairs], [p[1] for p in pairs], self.m._ping_pong_buffer_indices[key]
 
+    def rs_out_lookup(self, shape, dim, axis):
+        """Only the outputs of a reduce-scatter pair (the fused matmul + reduce-scatter allocates no intermediate)."""
+        key = self._rs_key(shape, dim, axis)
+        if key not in self.m._ping_pong_buffer_cache:
+            return None
+        return [p[1] for p in self.m._ping_pong_buffer_cache[key]], self.m._ping_pong_buffer_indices[key]
+
+    def strided_pool(self, axis, workers):
+        m = self.m
+        key = (axis, workers)
+        if key not in m._strided_ag_mm_sem_cache:
+            m.get_strided_ag_mm_semaphore(axis, workers)  # creates the pool (and rotates the index: put it back)
+            m._strided_ag_mm_sem_idx[key] = 1 - m._strided_ag_mm_sem_idx[key]
+        return m._strided_ag_mm_sem_cache[key], m._strided_ag_mm_sem_idx[key]
+
+    def mm_progress(self):
+        return self.m.get_mm_progress_counters_buffer()
+
+    def mm_credit(self):
+        return self.m.get_mm_credit_counters_buffer()
+
     def semaphores(self, kind, axis):
         m = self.m
         if kind == "ag":
@@ -476,7 +497,9 @@ class CclBridge:
     def flush(self, records):
         m = self.m
         for args, idx in records:
-            if len(args) == 2:  # semaphores: (kind, axis)
+            if len(args) == 2 and args[0] == "strided":
+                m._strided_ag_mm_sem_idx[tuple(args[1])] = idx
+            elif len(args) == 2:  # semaphores: (kind, axis)
                 {"ag": m.ag_ping_pong_idx, "rs": m.rs_ping_pong_idx, "np": m.np_ping_pong_idx, "barrier": m.barrier_idx}[args[0]][args[1]] = idx
             elif args[0] == "np":
                 m._ping_pong_buffer_indices[("np", tuple(args[1]), args[2])] = idx
@@ -517,6 +540,51 @@ def _cpp_tables_current() -> bool:
     return _tables_current
 
 
+def _ring_plans(model, spatial, M, w_qkv, w_out1, w_q2, w_out2, w_ff1, w_ff2, full_grid, matmul_config):
+    """The program configs the Python layers pick on the Ring path: ColParallelLinear.forward (all-gather matmul, or the strided
+    fabric variant for shapes in the fabric table), WanAttention._to_out_fused_addcmul and RowParallelLinear.forward_fused_addcmul."""
+    from models.common.utility_functions import is_blackhole
+    from models.tt_dit.utils.matmul import get_agmm_config, get_fabric_agmm_config, get_fused_mmrs_config
+
+    b0 = model.blocks[0]
+    a1, a2 = b0.attn1, b0.attn2
+    ccl = b0.ccl_manager
+    tp = b0.parallel_config.tensor_parallel
+    buffers = 24 if is_blackhole() else 48
+    unit_batch = all(d == 1 for d in _padded(spatial)[:-2])
+
+    def plan(strided, cfg, workers, buffers_, chunks=1, chunk_sizes=(), ag=(0, 0)):
+        return {"strided": strided, "cfg": cfg, "workers": workers, "buffers": buffers_, "force_transpose": True, "chunks": chunks,
+                "chunk_sizes": list(chunk_sizes), "ag_x": ag[0], "ag_y": ag[1]}
+
+    def col(layer, w):
+        K, N = w[-2], w[-1]
+        chunks = layer.chunks or 1
+        fabric = get_fabric_agmm_config(M, K, N, chunks, full_grid)
+        if fabric is not None and layer.chunks in (None, 1) and unit_batch:
+            cfg = ttnn.MinimalMatmulConfig(
+                M_block_size=fabric.M_block_size, K_block_size=fabric.K_block_size, N_block_size=fabric.N_block_size,
+                subblock_h=fabric.subblock_h, subblock_w=fabric.subblock_w, compute_with_storage_grid_size=fabric.mm_core_grid)
+            return plan(True, cfg, fabric.num_workers_per_link, fabric.num_buffers_per_channel, ag=fabric.ag_core_grid_offset)
+        _, cfg, workers = get_agmm_config(
+            M, K, N, full_grid=full_grid, cluster_size=tp.factor, num_links=ccl.num_links, core_grid=None, default_block_size=None,
+            use_heuristic=False, fuse_swiglu=layer.fuse_swiglu, use_addcmul=False, force_transpose=True)
+        sizes = [s // tp.factor for s in layer.chunk_sizes] if layer.chunk_sizes else []
+        return plan(False, cfg, workers, buffers, chunks, sizes)
+
+    out = {
+        "p_qkv": col(a1.to_qkv, w_qkv), "p_q2": col(a2.to_q, w_q2), "p_out2": col(a2.to_out, w_out2), "p_ff1": col(b0.ffn.ff1, w_ff1),
+        # WanAttention._to_out_fused_addcmul: its own grid (one row less than the device), blocking from get_matmul_config
+        "p_out1": plan(False, matmul_config(M, w_out1[-2], w_out1[-1], ttnn.CoreCoord(full_grid.x, full_grid.y - 1)), full_grid.x // ccl.num_links, buffers),
+    }
+    params = get_fused_mmrs_config(M, w_ff2[-2], w_ff2[-1], full_grid, ccl.num_links)
+    off = params["reduce_scatter_core_grid_offset"]
+    out["p_ff2"] = {"rs_x": off.x, "rs_y": off.y, "num_links": params["num_links"], "cfg": params["config"],
+                    "buffers": params["num_buffers_per_channel"], "window": params["mm_window_blocks"],
+                    "chunk_width": params["chunk_width_in_mm_blocks"], "workers": params["num_workers_per_link"]}
+    return out
+
+
 def _build_blocks(model, spatial, prompt, timestep=None):
     import ttnn_wan_cpp
     from models.tt_dit.utils.matmul import get_matmul_config, get_matmul_core_grid
@@ -527,14 +595,17 @@ def _build_blocks(model, spatial, prompt, timestep=None):
     pc = b0.parallel_config
     mesh = b0.mesh_device
     tp, sp = pc.tensor_parallel, pc.sequence_parallel
+    ring = ccl.topology == ttnn.Topology.Ring
+    fsdp = a1.to_out.fsdp_mesh_axis is not None
+    layers = (a1.to_qkv, a1.to_out, a2.to_q, a2.to_out, b0.ffn.ff1, b0.ffn.ff2)
     if not (
-        ccl.topology == ttnn.Topology.Linear
+        ccl.topology in (ttnn.Topology.Linear, ttnn.Topology.Ring)
         and tp.factor > 1
         and sp.factor > 1
         and not a1.use_exp_ring_sdpa
         and b0.norm2 is not None
-        and a1.to_out.fsdp_mesh_axis == sp.mesh_axis
-        and a1.to_qkv.fsdp_mesh_axis == sp.mesh_axis
+        and all((l.fsdp_mesh_axis == sp.mesh_axis) if fsdp else (l.fsdp_mesh_axis is None) for l in layers)
+        and not any(getattr(l, "pin_output_bf16", False) or getattr(l, "activation_dtype", None) is not None for l in layers)
     ):
         return None
     sp_f = mesh.shape[sp.mesh_axis]
@@ -556,7 +627,8 @@ def _build_blocks(model, spatial, prompt, timestep=None):
 
     def gathered(w, gather_dim):
         s = _padded(w.data)
-        s[gather_dim - 2] *= sp_f
+        if fsdp:
+            s[gather_dim - 2] *= sp_f
         return s
 
     w_qkv = gathered(a1.to_qkv.weight, 2)
@@ -600,6 +672,10 @@ def _build_blocks(model, spatial, prompt, timestep=None):
         "cfg_ff2": matmul_config(M, w_ff2[-2], w_ff2[-1], grid),
         "ff1_activation": b0.ffn.ff1.fused_activation_fn,
     }
+    common["fsdp"] = fsdp
+    if ring:
+        common["ring"] = True
+        common.update(_ring_plans(model, spatial, M, w_qkv, w_out1, w_q2, w_out2, w_ff1, w_ff2, full_grid, matmul_config))
     if timestep is not None:
         common["step"] = _build_step(model, timestep, spatial, prompt, M, grid, matmul_config)
     blocks = []
@@ -1312,7 +1388,9 @@ def build_generator(pipe, width, height):
                                                             "models--" + pipe.checkpoint_name.replace("/", "--"), "snapshots", "*", "tokenizer", "spiece.model"))[0])
     dims_dp = [-1, -1]
     dims_dp[dp_axis] = 0
-    probe_tokens = ttnn_wan_cpp.upload_u32(mesh, [0] * (2 * te._max_sequence_length), [2, te._max_sequence_length], "row_major", dims_dp)
+    dp_size = mesh.shape[dp_axis]
+    n_prompts = -(-2 // dp_size) * dp_size  # positive and negative prompt, padded with blanks to a multiple of the data-parallel axis
+    probe_tokens = ttnn_wan_cpp.upload_u32(mesh, [0] * (n_prompts * te._max_sequence_length), [n_prompts, te._max_sequence_length], "row_major", dims_dp)
     t5 = _build_t5(te, probe_tokens, dp_axis)
     assert t5 is not None, "the C++ text encoder does not apply to this configuration"
     decoder = build_decoder(vae._decoder)

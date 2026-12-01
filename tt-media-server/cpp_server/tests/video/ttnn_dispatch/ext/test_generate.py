@@ -5,6 +5,7 @@
 Order: Python, C++, Python, C++ (the first C++ call builds the objects)."""
 
 import json
+import os
 import sys
 import time
 
@@ -15,14 +16,17 @@ import wan_cpp_shim
 from models.tt_dit.pipelines.wan.pipeline_wan import WanPipeline
 
 PROMPT = "a red ball rolling on grass"
+WIDTH, HEIGHT = (int(v) for v in os.environ.get("WAN_RESOLUTION", "832x480").split("x"))
 
 
 def main():
-    ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D)
-    mesh = ttnn.open_mesh_device(ttnn.MeshShape(2, 4))
+    # T3K (8 chips): 2x4, line fabric. Galaxy (32 chips): 4x8; the Ring topology of its preset needs the ring fabric (as the pipeline tests open it).
+    galaxy = ttnn.get_num_devices() >= 32
+    ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D_RING if galaxy else ttnn.FabricConfig.FABRIC_1D)
+    mesh = ttnn.open_mesh_device(ttnn.MeshShape(4, 8) if galaxy else ttnn.MeshShape(2, 4))
     out = {}
     try:
-        pipe = WanPipeline.create_pipeline(mesh_device=mesh, checkpoint_name="Wan-AI/Wan2.2-T2V-A14B-Diffusers", height=480, width=832, num_frames=81)
+        pipe = WanPipeline.create_pipeline(mesh_device=mesh, checkpoint_name="Wan-AI/Wan2.2-T2V-A14B-Diffusers", height=HEIGHT, width=WIDTH, num_frames=81)
 
         def call():
             t0 = time.perf_counter()

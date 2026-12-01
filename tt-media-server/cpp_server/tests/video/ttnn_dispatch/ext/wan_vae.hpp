@@ -174,7 +174,7 @@ struct ResidualBlock {
     for (size_t i = 0; i + 1 < ps.rank(); ++i) total_rows *= ps[i];
     if (total_rows <= 128) throw std::runtime_error("wan vae: the 1D linear path is not ported");
     auto w = param(sc_w);
-    const auto g = conv1->mesh->compute_with_storage_grid_size();
+    const auto g = matmul_core_grid(*conv1->mesh);
     auto cfg = get_matmul_config(ps[ps.rank() - 2], ps[ps.rank() - 1], w.padded_shape()[w.padded_shape().rank() - 1], g.x, g.y);
     return ttnn::experimental::minimal_matmul(
         x, w, param_opt(sc_b), std::nullopt, cfg, std::nullopt, std::nullopt, mm_ck, false);
@@ -350,7 +350,7 @@ inline Tensor vae_linear(
   for (size_t i = 0; i + 1 < ps.rank(); ++i) total_rows *= ps[i];
   if (total_rows <= 128) throw std::runtime_error("wan vae: the 1D linear path is not ported");
   const auto wp = w.padded_shape();
-  const auto g = mesh.compute_with_storage_grid_size();
+  const auto g = matmul_core_grid(mesh);
   auto cfg = get_matmul_config(ps[ps.rank() - 2], ps[ps.rank() - 1], wp[wp.rank() - 1], g.x, g.y);
   return ttnn::experimental::minimal_matmul(x, w, bias, std::nullopt, cfg, std::nullopt, std::nullopt, ck, false);
 }

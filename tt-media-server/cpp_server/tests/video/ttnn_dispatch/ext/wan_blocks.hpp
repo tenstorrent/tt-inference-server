@@ -345,10 +345,72 @@ class CclScope {
     return out;
   }
 
+  // CCLManager.get_rs_ping_pong_buffer(..., return_intermediate=False)[1]: only the output of the pair (the fused matmul +
+  // reduce-scatter of the Ring path needs no intermediate). `consume` False only makes sure the pair exists.
+  std::optional<Tensor> rs_output_for(const std::vector<uint32_t>& shape, uint32_t axis, bool consume) {
+    const std::string key = rs_key(shape, 3, axis);
+    auto it = store_.rs.find(key);
+    if (it == store_.rs.end()) {
+      RsBufferEntry e;
+      nb::object found = bridge_.attr("rs_out_lookup")(to_list(shape), 3, axis);
+      if (!found.is_none()) {
+        nb::tuple r = nb::cast<nb::tuple>(found);
+        e.out = nb::cast<std::vector<Tensor>>(r[0]);
+        e.idx = nb::cast<int>(r[1]);
+        e.args = nb::make_tuple("rs", to_list(shape), 3, axis);
+      } else {
+        auto out_shape = shape;
+        out_shape[3] /= mesh_size(axis);
+        sync();
+        for (int i = 0; i < 2; ++i) e.out.push_back(allocate_dram_tile(mesh_, out_shape, ttnn::DataType::BFLOAT16));
+        sync();
+      }
+      it = store_.rs.emplace(key, std::move(e)).first;
+    }
+    if (!consume) return std::nullopt;
+    auto& e = it->second;
+    touch(key, e);
+    Tensor out = e.out[e.idx];
+    e.idx = 1 - e.idx;
+    return out;
+  }
+
+  // CCLManager.get_strided_ag_mm_semaphore: a 2-deep pool per (axis, workers per link), rotated on every call.
+  std::vector<tt::tt_metal::GlobalSemaphore> strided_semaphores(uint32_t axis, uint32_t workers) {
+    const std::string key = std::to_string(axis) + "," + std::to_string(workers);
+    auto it = strided_.find(key);
+    if (it == strided_.end()) {
+      nb::tuple r = nb::cast<nb::tuple>(bridge_.attr("strided_pool")(axis, workers));
+      StridedEntry s;
+      s.axis = axis;
+      s.workers = workers;
+      nb::list pools = nb::cast<nb::list>(r[0]);
+      for (auto pool : pools) s.pools.push_back(nb::cast<std::vector<tt::tt_metal::GlobalSemaphore>>(pool));
+      s.idx = nb::cast<int>(r[1]);
+      it = strided_.emplace(key, std::move(s)).first;
+    }
+    auto& s = it->second;
+    auto out = s.pools[s.idx];
+    s.idx = 1 - s.idx;
+    return out;
+  }
+
+  // CCLManager.get_mm_progress_counters_buffer / get_mm_credit_counters_buffer (one array each, shared). The credit array is only
+  // allocated when a windowed matmul asks for it, as in Python.
+  Tensor mm_progress() {
+    if (!progress_) progress_ = nb::cast<Tensor>(bridge_.attr("mm_progress")());
+    return *progress_;
+  }
+  Tensor mm_credit() {
+    if (!credit_) credit_ = nb::cast<Tensor>(bridge_.attr("mm_credit")());
+    return *credit_;
+  }
+
   // Writes the cycled indices (semaphore sets and manager-backed buffer pairs) back to the manager.
   void flush() {
     nb::list records;
     for (auto& [k, s] : sems_) records.append(nb::make_tuple(nb::make_tuple(s.kind, s.axis), s.idx));
+    for (auto& [k, s] : strided_) records.append(nb::make_tuple(nb::make_tuple("strided", nb::make_tuple(s.axis, s.workers)), s.idx));
     for (const auto& k : touched_) {
       if (auto a = store_.ag.find(k); a != store_.ag.end()) {
         records.append(nb::make_tuple(a->second.args, a->second.idx));
@@ -368,6 +430,12 @@ class CclScope {
     std::string kind;
     uint32_t axis = 0;
     std::vector<tt::tt_metal::GlobalSemaphore> flat;
+    int idx = 0;
+  };
+
+  struct StridedEntry {
+    uint32_t axis = 0, workers = 0;
+    std::vector<std::vector<tt::tt_metal::GlobalSemaphore>> pools;
     int idx = 0;
   };
 
@@ -438,7 +506,29 @@ class CclScope {
   uint32_t num_links_;
   std::optional<tt::tt_metal::SubDeviceId> subdevice_;
   std::map<std::string, SemEntry> sems_;
+  std::map<std::string, StridedEntry> strided_;
+  std::optional<Tensor> progress_, credit_;
   std::set<std::string> touched_;
+};
+
+// One all-gather matmul of the Ring path: all_gather_minimal_matmul_async, or the strided variant when the shape is in the
+// fabric table (ColParallelLinear._forward_fabric_agmm).
+struct AgPlan {
+  bool strided = false;
+  ttnn::experimental::prim::MinimalMatmulConfig cfg;
+  uint32_t workers = 1, buffers = 1;
+  bool force_transpose = true;
+  int32_t chunks = 1;
+  std::vector<uint32_t> chunk_sizes;
+  uint32_t ag_x = 0, ag_y = 0;  // strided: core grid offset of the all-gather workers
+};
+
+// The fused matmul + reduce-scatter of the feed-forward output (RowParallelLinear.forward_fused_addcmul).
+struct MmrsPlan {
+  uint32_t rs_x = 0, rs_y = 0, num_links = 1;
+  ttnn::experimental::prim::MinimalMatmulConfig cfg;
+  std::optional<uint32_t> buffers, window;
+  uint32_t chunk_width = 1, workers = 1;
 };
 
 // Everything that does not change from block to block (configs and constants chosen by Python at setup).
@@ -458,6 +548,13 @@ struct Common {
   std::optional<ttnn::experimental::prim::MinimalMatmulConfig> cfg_qkv, cfg_out1, cfg_q2, cfg_kv2, cfg_out2, cfg_ff1,
       cfg_ff2;
   std::optional<ttnn::operations::unary::UnaryWithParam> ff1_activation;
+
+  // Ring (galaxy) path: the projections are fused all-gather matmuls and the feed-forward output a fused matmul +
+  // reduce-scatter. The plans (program configs, worker counts) are chosen by Python at setup, as the Python layers choose them.
+  bool ring = false;
+  bool fsdp = true;  // weights fractured on the sequence-parallel axis and gathered before use
+  AgPlan p_qkv, p_out1, p_q2, p_out2, p_ff1;
+  MmrsPlan p_ff2;
 };
 
 struct Block {
@@ -479,6 +576,47 @@ inline Tensor fsdp_weight(CclScope& ccl, const Tensor& w, int gather_dim, uint32
   return ttnn::reshape(gathered, ttnn::Shape({s[s.rank() - 2], s[s.rank() - 1]}));
 }
 
+inline Tensor fsdp_weight(const Common& c, CclScope& ccl, const Tensor& w, int gather_dim) {
+  if (!c.fsdp) return w;
+  return fsdp_weight(ccl, w, gather_dim, c.sp_axis);
+}
+
+// The all-gather matmul of one projection on the Ring path: ColParallelLinear.forward with parallel_config (or
+// WanAttention._to_out_fused_addcmul). `x` is fractured on the tensor-parallel axis; the op gathers it. Returns the matmul
+// outputs (one per chunk).
+inline std::vector<Tensor> agmm_apply(
+    const Common& c, CclScope& ccl, const Tensor& x, const Tensor& w, const std::optional<Tensor>& bias, const AgPlan& p,
+    const std::optional<ttnn::operations::unary::UnaryWithParam>& activation, std::optional<float> scalar,
+    const std::optional<Tensor>& addcmul_a, const std::optional<Tensor>& addcmul_b,
+    const std::optional<ttnn::DeviceComputeKernelConfig>& ck) {
+  const auto dram = ttnn::DRAM_MEMORY_CONFIG;
+  if (p.strided) {
+    // _forward_fabric_agmm: the op gathers on dim 3 of a rank-4 input
+    const size_t rank = x.logical_shape().rank();
+    Tensor x4 = rank == 4 ? x : ttnn::unsqueeze_to_4D(x);
+    auto buffer = ccl.ag_buffer_for(x4, 3, c.tp_axis, x4.dtype());
+    auto sems = ccl.strided_semaphores(c.tp_axis, p.workers);
+    auto outs = ttnn::experimental::strided_all_gather_minimal_matmul_async(
+        x4, w, buffer, 3, sems, tt::tt_metal::CoreCoord{p.ag_x, p.ag_y}, ccl.num_links(), dram, ccl.topology(), c.tp_axis, bias,
+        activation, p.cfg, dram, ck, p.workers, p.buffers, true, std::nullopt, std::nullopt, std::nullopt, 1,
+        ttnn::experimental::prim::MMSignalAggregatorMode::Auto, false);
+    Tensor out = outs[1];
+    if (rank != 4) {
+      const auto& s = out.logical_shape();
+      std::vector<uint32_t> dims;
+      for (size_t i = s.rank() - rank; i < s.rank(); ++i) dims.push_back(s[i]);
+      out = ttnn::reshape(out, ttnn::Shape(dims));
+    }
+    return {out};
+  }
+  auto buffer = ccl.ag_buffer_for(x, 3, c.tp_axis, x.dtype());
+  auto sems = ccl.ag_semaphores(c.tp_axis);
+  return ttnn::all_gather_minimal_matmul_async(
+      x, w, bias, scalar, addcmul_a, addcmul_b, activation, p.cfg, sems, ccl.topology(), std::nullopt, std::nullopt, ck,
+      buffer, ccl.num_links(), c.tp_axis, std::nullopt, p.force_transpose, p.workers, p.buffers, p.chunks, -1, std::nullopt,
+      std::vector<tt::tt_metal::GlobalSemaphore>{}, std::nullopt, std::nullopt, false, p.chunk_sizes);
+}
+
 inline std::variant<uint32_t, Tensor> as_variant(const nb::object& n) {
   if (nb::isinstance<nb::int_>(n)) return nb::cast<uint32_t>(n);
   return nb::cast<Tensor>(n);
@@ -491,23 +629,25 @@ Tensor attention_forward(
     const std::optional<Tensor>& prompt, const std::optional<Tensor>& mask, const std::optional<Tensor>& rope_cos,
     const std::optional<Tensor>& rope_sin, const std::optional<Tensor>& trans_mat,
     const std::optional<Tensor>& addcmul_residual, const std::optional<Tensor>& addcmul_gate) {
-  // use_nonfused_agmm: Linear topology and tensor parallel > 1 -> gather the activation first
-  auto x = ccl.all_gather(spatial_1BND, 3, c.tp_axis);
+  // use_nonfused_agmm: Linear topology and tensor parallel > 1 -> gather the activation first (Ring: the projections gather)
+  auto x = c.ring ? spatial_1BND : ccl.all_gather(spatial_1BND, 3, c.tp_axis);
 
   Tensor q, k, v;
   const std::optional<ttnn::DataType> norm_dtype = is_self ? c.sdpa_input_dtype : std::nullopt;
   if (is_self) {
-    auto w = fsdp_weight(ccl, param(b.a1_qkv_w), 2, c.sp_axis);
-    auto outs = ttnn::experimental::minimal_matmul_split(
-        x, w, 3, -1, param_opt(b.a1_qkv_b), std::nullopt, c.cfg_qkv, std::nullopt, std::nullopt, c.mm_ck, false);
+    auto w = fsdp_weight(c, ccl, param(b.a1_qkv_w), 2);
+    auto outs = c.ring ? agmm_apply(c, ccl, x, w, param_opt(b.a1_qkv_b), c.p_qkv, std::nullopt, std::nullopt, std::nullopt, std::nullopt, c.mm_ck)
+                       : ttnn::experimental::minimal_matmul_split(
+                             x, w, 3, -1, param_opt(b.a1_qkv_b), std::nullopt, c.cfg_qkv, std::nullopt, std::nullopt, c.mm_ck, false);
     q = outs[0];
     k = outs[1];
     v = outs[2];
   } else {
-    auto wq = fsdp_weight(ccl, param(b.a2_q_w), 2, c.sp_axis);
-    q = ttnn::experimental::minimal_matmul(
-        x, wq, param_opt(b.a2_q_b), std::nullopt, c.cfg_q2, std::nullopt, std::nullopt, c.mm_ck, false);
-    auto wkv = fsdp_weight(ccl, param(b.a2_kv_w), 2, c.sp_axis);
+    auto wq = fsdp_weight(c, ccl, param(b.a2_q_w), 2);
+    q = c.ring ? agmm_apply(c, ccl, x, wq, param_opt(b.a2_q_b), c.p_q2, std::nullopt, std::nullopt, std::nullopt, std::nullopt, c.mm_ck)[0]
+               : ttnn::experimental::minimal_matmul(
+                     x, wq, param_opt(b.a2_q_b), std::nullopt, c.cfg_q2, std::nullopt, std::nullopt, c.mm_ck, false);
+    auto wkv = fsdp_weight(c, ccl, param(b.a2_kv_w), 2);
     auto outs = ttnn::experimental::minimal_matmul_split(
         *prompt, wkv, 2, -1, param_opt(b.a2_kv_b), std::nullopt, c.cfg_kv2, std::nullopt, std::nullopt, c.mm_ck,
         false);
@@ -548,14 +688,22 @@ Tensor attention_forward(
   }
 
   // output projection: gather the heads over tensor parallel first
+  if (c.ring) {
+    if (is_self) {
+      auto w = fsdp_weight(c, ccl, param(b.a1_out_w), 2);
+      return agmm_apply(c, ccl, attn, w, param_opt(b.a1_out_b), c.p_out1, std::nullopt, 1.0f, addcmul_residual, addcmul_gate, c.mm_ck)[0];
+    }
+    auto w = fsdp_weight(c, ccl, param(b.a2_out_w), 2);
+    return agmm_apply(c, ccl, attn, w, param_opt(b.a2_out_b), c.p_out2, std::nullopt, std::nullopt, std::nullopt, std::nullopt, c.mm_ck)[0];
+  }
   auto attn_g = ccl.all_gather(attn, 3, c.tp_axis);
   if (is_self) {
-    auto w = fsdp_weight(ccl, param(b.a1_out_w), 2, c.sp_axis);
+    auto w = fsdp_weight(c, ccl, param(b.a1_out_w), 2);
     return ttnn::experimental::dit_minimal_matmul_addcmul_fused(
         attn_g, w, 1.0f, *addcmul_residual, *addcmul_gate, param_opt(b.a1_out_b), c.cfg_out1, std::nullopt,
         std::nullopt, c.mm_ck);
   }
-  auto w = fsdp_weight(ccl, param(b.a2_out_w), 2, c.sp_axis);
+  auto w = fsdp_weight(c, ccl, param(b.a2_out_w), 2);
   return ttnn::experimental::minimal_matmul(
       attn_g, w, param_opt(b.a2_out_b), std::nullopt, c.cfg_out2, std::nullopt, std::nullopt, c.mm_ck, false);
 }
@@ -587,13 +735,33 @@ Tensor block_forward(
   x = ttnn::add(x, attn2);
 
   normed = layernorm(x, c_scale1, c_shift);
+  if (c.ring) {
+    // Ring: ff1 is a fused all-gather matmul; ff2 a matmul fused with the reduce-scatter and the gated residual
+    auto w1 = fsdp_weight(c, ccl, param(b.ff1_w), 2);
+    auto h = agmm_apply(c, ccl, normed, w1, param_opt(b.ff1_b), c.p_ff1, c.ff1_activation, std::nullopt, std::nullopt, std::nullopt, c.ff_ck)[0];
+    auto w2 = fsdp_weight(c, ccl, param(b.ff2_w), 3);
+    const auto& wp = w2.padded_shape();
+    std::vector<uint32_t> pre_rs;
+    for (size_t i = 0; i + 1 < h.logical_shape().rank(); ++i) pre_rs.push_back(h.logical_shape()[i]);  // Python: x.shape (logical)
+    pre_rs.push_back(wp[wp.rank() - 1]);
+    auto rs_out = ccl.rs_output_for(pre_rs, c.tp_axis, true);
+    auto sems = ccl.rs_semaphores(c.tp_axis);
+    const Tensor progress = ccl.mm_progress();
+    const auto& m = c.p_ff2;
+    const auto dram = ttnn::DRAM_MEMORY_CONFIG;
+    auto outs = ttnn::experimental::minimal_matmul_strided_reduce_scatter_async(
+        h, w2, 3, sems, tt::tt_metal::CoreCoord{m.rs_x, m.rs_y}, *c.ff_ck, m.num_links, m.window ? ttnn::L1_MEMORY_CONFIG : dram, dram, dram,
+        ccl.topology(), c.tp_axis, param_opt(b.ff2_b), std::nullopt, m.cfg, std::nullopt, true, std::nullopt, m.workers, m.buffers,
+        m.chunk_width, rs_out, 1.0f, x, c_gate, std::nullopt, progress, m.window, m.window ? std::optional<Tensor>(ccl.mm_credit()) : std::nullopt);
+    return outs[1];
+  }
   auto gathered = ccl.all_gather(normed, 3, c.tp_axis);
 
   // feed-forward: ff1 (column parallel, gelu_tanh fused), ff2 (row parallel, reduce-scatter)
-  auto w1 = fsdp_weight(ccl, param(b.ff1_w), 2, c.sp_axis);
+  auto w1 = fsdp_weight(c, ccl, param(b.ff1_w), 2);
   auto h = ttnn::experimental::minimal_matmul(
       gathered, w1, param_opt(b.ff1_b), c.ff1_activation, c.cfg_ff1, std::nullopt, std::nullopt, c.ff_ck, false);
-  auto w2 = fsdp_weight(ccl, param(b.ff2_w), 3, c.sp_axis);
+  auto w2 = fsdp_weight(c, ccl, param(b.ff2_w), 3);
   auto o = ttnn::experimental::minimal_matmul(
       h, w2, param_opt(b.ff2_b), std::nullopt, c.cfg_ff2, std::nullopt, std::nullopt, c.ff_ck, false);
   o = ccl.reduce_scatter(o, -1, c.tp_axis);
@@ -634,11 +802,22 @@ struct WanBlocks {
   nb::object store_obj;  // the CclStore, shared by the WanBlocks of every transformer (like CCLManager's cache)
   CclStore* store = nullptr;
 
+  // Makes sure the persistent reduce-scatter pair of the feed-forward exists (the Ring path needs only its outputs).
+  void reserve(CclScope& ccl, const Tensor& spatial) {
+    if (c.ring) {
+      auto shape = shape_vec(spatial);
+      shape.back() *= ccl.mesh_size(c.tp_axis);
+      ccl.rs_output_for(shape, c.tp_axis, false);
+    } else {
+      ccl.reserve_reduce_scatter(spatial, c.tp_axis);
+    }
+  }
+
   Tensor forward(
       const Tensor& spatial, const Tensor& prompt, const Tensor& temb, const nb::object& N, const Tensor& rope_cos,
       const Tensor& rope_sin, const Tensor& trans_mat, const std::optional<Tensor>& mask) {
     CclScope ccl(*store, c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
-    ccl.reserve_reduce_scatter(spatial, c.tp_axis);
+    reserve(ccl, spatial);
     Tensor x = spatial;
     for (const auto& b : blocks) x = block_forward(c, ccl, b, x, prompt, temb, N, rope_cos, rope_sin, trans_mat, mask);
     ccl.flush();
@@ -678,7 +857,7 @@ struct WanBlocks {
         spatial_1BNI, param(st.patch_w), param_opt(st.patch_b), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
         st.patch_ck, false);
 
-    ccl.reserve_reduce_scatter(x, c.tp_axis);
+    reserve(ccl, x);
     for (const auto& b : blocks) x = block_forward(c, ccl, b, x, prompt, tproj, N, rope_cos, rope_sin, trans_mat, std::nullopt);
 
     // output: modulation, norm, gather over tensor parallel, projection, gather over sequence parallel
@@ -705,7 +884,7 @@ struct WanBlocks {
       const Tensor& spatial, const Tensor& prompt, const Tensor& temb, const nb::object& N, const Tensor& rope_cos,
       const Tensor& rope_sin, const Tensor& trans_mat, const std::optional<Tensor>& mask) {
     CclScope ccl(*store, c.bridge, *c.mesh, c.topology, c.num_links, c.subdevice);
-    ccl.reserve_reduce_scatter(spatial, c.tp_axis);
+    reserve(ccl, spatial);
     Tensor x = spatial;
     std::vector<double> seconds;
     auto& mesh = const_cast<ttnn::MeshDevice&>(*c.mesh);
@@ -763,6 +942,38 @@ inline std::shared_ptr<WanBlocks> make_wan_blocks(const nb::dict& common, const 
   c.cfg_ff1 = cast_opt_cfg("cfg_ff1");
   c.cfg_ff2 = cast_opt_cfg("cfg_ff2");
   c.ff1_activation = nb::cast<std::optional<ttnn::operations::unary::UnaryWithParam>>(get(common, "ff1_activation"));
+  c.fsdp = common.contains("fsdp") ? nb::cast<bool>(common["fsdp"]) : true;
+  if (common.contains("ring") && nb::cast<bool>(common["ring"])) {
+    c.ring = true;
+    auto ag_plan = [&](const char* name) {
+      nb::dict d = nb::cast<nb::dict>(common[name]);
+      AgPlan p;
+      p.strided = nb::cast<bool>(d["strided"]);
+      p.cfg = nb::cast<ttnn::experimental::prim::MinimalMatmulConfig>(d["cfg"]);
+      p.workers = nb::cast<uint32_t>(d["workers"]);
+      p.buffers = nb::cast<uint32_t>(d["buffers"]);
+      p.force_transpose = nb::cast<bool>(d["force_transpose"]);
+      p.chunks = nb::cast<int32_t>(d["chunks"]);
+      p.chunk_sizes = nb::cast<std::vector<uint32_t>>(d["chunk_sizes"]);
+      p.ag_x = nb::cast<uint32_t>(d["ag_x"]);
+      p.ag_y = nb::cast<uint32_t>(d["ag_y"]);
+      return p;
+    };
+    c.p_qkv = ag_plan("p_qkv");
+    c.p_out1 = ag_plan("p_out1");
+    c.p_q2 = ag_plan("p_q2");
+    c.p_out2 = ag_plan("p_out2");
+    c.p_ff1 = ag_plan("p_ff1");
+    nb::dict d = nb::cast<nb::dict>(common["p_ff2"]);
+    c.p_ff2.rs_x = nb::cast<uint32_t>(d["rs_x"]);
+    c.p_ff2.rs_y = nb::cast<uint32_t>(d["rs_y"]);
+    c.p_ff2.num_links = nb::cast<uint32_t>(d["num_links"]);
+    c.p_ff2.cfg = nb::cast<ttnn::experimental::prim::MinimalMatmulConfig>(d["cfg"]);
+    c.p_ff2.buffers = nb::cast<std::optional<uint32_t>>(d["buffers"]);
+    c.p_ff2.window = nb::cast<std::optional<uint32_t>>(d["window"]);
+    c.p_ff2.chunk_width = nb::cast<uint32_t>(d["chunk_width"]);
+    c.p_ff2.workers = nb::cast<uint32_t>(d["workers"]);
+  }
 
   if (common.contains("step")) {
     nb::dict sd = nb::cast<nb::dict>(common["step"]);

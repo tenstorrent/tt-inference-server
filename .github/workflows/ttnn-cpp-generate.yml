@@ -12,6 +12,14 @@ on:
       dit_cache_dir:
         description: 'Path of the tt_dit weight cache on the runner'
         required: true
+      reset_cmd:
+        description: 'Command that resets the chips (a galaxy needs its own; default tt-smi -r)'
+        required: false
+        default: 'tt-smi -r'
+      resolution:
+        description: 'WIDTHxHEIGHT of the video'
+        required: false
+        default: '832x480'
 
 jobs:
   generate:
@@ -26,6 +34,8 @@ jobs:
         env:
           TT_METAL_HOME: ${{ github.event.inputs.tt_metal_home }}
           TT_DIT_CACHE_DIR: ${{ github.event.inputs.dit_cache_dir }}
+          RESET_CMD: ${{ github.event.inputs.reset_cmd }}
+          WAN_RESOLUTION: ${{ github.event.inputs.resolution }}
           OUT: ${{ runner.temp }}/ttnn_generate
         run: bash tt-media-server/cpp_server/tests/video/ttnn_dispatch/run_ci.sh
       - name: Upload times and log

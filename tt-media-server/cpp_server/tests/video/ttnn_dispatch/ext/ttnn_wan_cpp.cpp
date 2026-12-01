@@ -57,6 +57,9 @@
 #include <ttnn/operations/experimental/ccl/all_gather_async/all_gather_async.hpp>
 #include <ttnn/operations/experimental/ccl/reduce_scatter_minimal_async/reduce_scatter_minimal_async.hpp>
 #include <ttnn/operations/eltwise/ternary/ternary.hpp>
+#include <ttnn/operations/experimental/ccl/all_gather_minimal_matmul_async/all_gather_minimal_matmul_async.hpp>
+#include <ttnn/operations/experimental/ccl/minimal_matmul_strided_reduce_scatter_async/minimal_matmul_strided_reduce_scatter_async.hpp>
+#include <ttnn/operations/experimental/ccl/strided_all_gather_minimal_matmul_async/strided_all_gather_minimal_matmul_async.hpp>
 #include <ttnn/operations/experimental/minimal_matmul/minimal_matmul.hpp>
 #include <ttnn/operations/experimental/minimal_matmul/minimal_matmul_split.hpp>
 #include <ttnn/operations/experimental/transformer/dit_minimal_matmul_addcmul_fused/dit_minimal_matmul_addcmul_fused.hpp>

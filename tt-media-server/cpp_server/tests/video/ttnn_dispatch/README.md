@@ -409,3 +409,19 @@ patches `WanPipeline.__call__` for one prompt, untraced, no cache, uint8 and fal
 (T3K, 832x480, 81 frames, 4 steps, seed 7): the uint8 video of both C++ calls equals the Python one (max diff 0), and Python again equals it.
 Time: Python 79.5 / 79.9 s, C++ 81.7 / 81.5 s. C++ is about 2 s slower; not yet investigated (candidates: host noise and tokenizer on
 the critical path, weight reload not overlapped).
+
+## Ring path for a Blackhole galaxy (1 Dec) — written, NOT run on a galaxy
+
+Target: the tt_dit preset `_PRESETS_BH[(4, 8)]` (Ring, 2 links, TP 4 on axis 0, SP 8 on axis 1, no FSDP, no dynamic load). Only a T3K was
+available, so none of this has run on its hardware. What exists:
+- `wan_galaxy_configs.hpp`: C++ `get_agmm_config` (v3 rules), `get_fused_mmrs_params` (v2.3 rules), `get_fabric_agmm_config`, tables generated
+  by `gen_matmul_tables.py`; `test_galaxy_configs.py` compares them with the Python functions on 33,858 shapes (Wormhole and patched
+  Blackhole branches), 0 mismatches.
+- `wan_blocks.hpp`: `c.ring` branch: projections as `all_gather_minimal_matmul_async` (or the strided variant for fabric-table shapes),
+  to_out with the fused addcmul, feed-forward output as `minimal_matmul_strided_reduce_scatter_async`; new buffer/semaphore handling in
+  `CclScope` (outputs-only RS pair, strided semaphore pool, progress/credit counters). Plans are chosen by Python at setup (`_ring_plans`).
+- `matmul_core_grid` (11x10 clamp on a Blackhole galaxy) in the VAE linears and the text embedder; the prompts are padded to the data-parallel axis.
+- Not covered: `exp_ring` SDPA (TP 4 / SP 32 quad galaxy), the 1D matmul path, anything not in the single-galaxy preset.
+- Checked here: it compiles; the Linear path on a T3K is unchanged (video bit-identical to Python, 2 C++ calls); an independent read of every Ring
+  call against the Python layers found no argument discrepancy (two small points fixed). The fused matmul + reduce-scatter accepts only Ring, so it
+  cannot be exercised on the T3K. `ext/test_generate.py` opens 4x8 with the ring fabric when it sees 32 devices.
