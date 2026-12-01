@@ -216,6 +216,9 @@ The setup for other supported DiT models is very similar to [Standard SD-3.5 Set
 | MiniMax-H3-Ref2VA | galaxy, galaxy_quad |
 | MiniMax-H3-FL2VA-LightX2V | galaxy, galaxy_quad |
 | MiniMax-H3-Ref2VA-LightX2V | galaxy, galaxy_quad |
+| MAGI-2-preview | blackhole_galaxy |
+
+MAGI-2-preview (runner `tt-magi2`, `POST /v1/generations/sand-ai/magi-2-preview`) makes an 896x512 video with stereo sound from text, 1 or 2 s at 12.5 fps, 100 steps; a 1 s video takes 10-17 min. `MODEL_WEIGHTS_DIR` (or `MAGI2_CKPT`) is the `sand-ai/MAGI-2-preview` checkout and `MAGI2_DIT_CACHE` a writable directory for the converted DiT weights. Startup loads the DiT (2-14 min from the cache), the VAE and audio decoder, then runs one warmup request (~5 min).
 
 A server can start from compiled kernels and converted weights that CI produced; see [Image with prebuilt kernels and weights](#image-with-prebuilt-kernels-and-weights).
 

@@ -534,6 +534,7 @@ class TestGalaxyQuadDevice:
         [
             ("MiniMax-H3-FL2VA-LightX2V", "tt-minimax-h3-fl2va-lightx2v"),
             ("MiniMax-H3-Ref2VA-LightX2V", "tt-minimax-h3-ref2va-lightx2v"),
+            ("MAGI-2-preview", "tt-magi2"),
         ],
     )
     def test_lightx2v_on_blackhole_galaxy_is_4x8(self, monkeypatch, model, runner):

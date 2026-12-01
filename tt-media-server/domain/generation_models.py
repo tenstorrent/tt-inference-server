@@ -76,5 +76,9 @@ GENERATION_MODELS: Mapping[str, GenerationModel] = _GenerationModels(
             "domain.ideogram4_request",
             "IDEOGRAM_4",
         ),
+        ModelRunners.TT_MAGI_2.value: (
+            "domain.magi2_request",
+            "MAGI_2",
+        ),
     }
 )

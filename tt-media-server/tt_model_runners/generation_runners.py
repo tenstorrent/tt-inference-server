@@ -29,6 +29,7 @@ from config.constants import (
     LTX_HEIGHT,
     LTX_NUM_FRAMES,
     LTX_WIDTH,
+    MAGI2_NUM_INFERENCE_STEPS,
     MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS,
     MINIMAX_H3_NUM_INFERENCE_STEPS,
     WAN22_I2V_A14B_NUM_STEPS,
@@ -46,6 +47,7 @@ from domain.flux2_klein_4b_request import KLEIN_STEPS, Flux2klein4bRequest
 from domain.generation_request import GenerationRequest
 from domain.ideogram4_request import IDEOGRAM_PRESETS, Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
+from domain.magi2_request import MAGI2_HEIGHT, MAGI2_WIDTH, Magi2Request
 from domain.minimax_h3_request import _MiniMaxH3Request
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import Wan22i2vA14bRequest
@@ -987,3 +989,85 @@ class TTIdeogram4Runner(_GenerationRunner):
         if recorder is not None:
             recorder.flush(images)
         return images
+
+
+class TTMagi2Runner(_GenerationRunner):
+    """MAGI-2 (sand-ai/MAGI-2-preview): a 896x512 video and its stereo
+    soundtrack from text, on the Blackhole Galaxy 4x8 mesh.
+
+    Weights: ``settings.model_weights_path`` (MODEL_WEIGHTS_DIR) when it is a
+    directory holding the sand-ai/MAGI-2-preview layout (``preview/``,
+    ``text_encoder/``, ``turbo_vae/``, ``stable-audio-open-1.0/``); otherwise
+    the pipeline reads ``MAGI2_CKPT``. ``MAGI2_DIT_CACHE`` is the pipeline's
+    writable DiT weight cache directory; with it warm, the DiT loads in
+    minutes rather than converting the checkpoint again.
+    """
+
+    # Off on the other ranks of a multi-host mesh, whose output is discarded.
+    export_in_runner = True
+
+    def _weights_dir(self) -> str | None:
+        configured = self.settings.model_weights_path
+        if configured and os.path.isdir(configured):
+            return configured
+        return None
+
+    def create_pipeline(self):
+        from models.tt_dit.pipelines.magi2.pipeline_magi2 import Magi2Pipeline
+
+        # Loads every component and runs its own one-request warmup.
+        try:
+            return Magi2Pipeline.create_pipeline(
+                mesh_device=self.ttnn_device, weights_dir=self._weights_dir()
+            )
+        except Exception as e:
+            log_exception_chain(
+                self.logger, self.device_id, "MAGI-2 pipeline creation failed", e
+            )
+            raise
+
+    def get_pipeline_device_params(self):
+        from models.tt_dit.pipelines.magi2.pipeline_magi2 import device_params
+
+        return device_params(tuple(self.settings.device_mesh_shape))
+
+    def warmup_requests(self) -> list[GenerationRequest]:
+        # The pipeline warms up when it is created.
+        return []
+
+    def _build_warmup_video_request(self) -> GenerationRequest:
+        """A multi-host deep canary's request: the shortest video."""
+        request = Magi2Request.model_construct(prompt=_WARMUP_PROMPT, duration=1)
+        request._task_id = CANARY_DEEP_TASK_ID
+        request._prompt = _WARMUP_PROMPT
+        return request
+
+    @_inference_timer
+    def run(self, requests: list[Magi2Request]):
+        """Generates the video and writes it, with its soundtrack, as an MP4
+        into the job's directory; returns its path, or None where no job keeps
+        the video."""
+        request = requests[0]
+        output = self.pipeline(
+            request._prompt,
+            seconds=float(request.duration),
+            width=MAGI2_WIDTH,
+            height=MAGI2_HEIGHT,
+            num_inference_steps=self._steps(MAGI2_NUM_INFERENCE_STEPS, request),
+            seed=request._seed,
+        )
+        if (
+            self._warming_up
+            or not self.export_in_runner
+            or request._task_id == CANARY_DEEP_TASK_ID
+        ):
+            return [None]
+        # video: uint8 (T, H, W, 3) RGB; audio: float32 (samples, channels),
+        # which the exporter takes as (channels, samples).
+        encoded = VideoManager().export_to_mp4_with_audio(
+            np.ascontiguousarray(output["video"]),
+            np.ascontiguousarray(np.asarray(output["audio"]).T),
+            int(output["audio_sample_rate"]),
+            fps=output["fps"],
+        )
+        return [_move_into_job_dir(encoded, request, "magi2.mp4")]

@@ -1,0 +1,84 @@
+openapi: 3.1.0
+info:
+  title: MAGI-2 generation API (tt-media-server)
+  version: 0.1.0
+  description: |
+    What a `sand-ai/magi-2-preview` deployment serves: its submit endpoint and
+    the common `/v1/jobs` API. Shared schemas, responses and auth live in
+    `common.yaml`, which also describes the API as a whole.
+security:
+  - Bearer: []
+paths:
+  /v1/generations/sand-ai/magi-2-preview:
+    post:
+      operationId: submitMagi2
+      tags: [MAGI-2]
+      summary: Submit a MAGI-2 job
+      description: |
+        Video with sound from text, 896×512 at 12.5 fps. Runs
+        `sand-ai/MAGI-2-preview` with 100 denoising steps. A 1 s video takes
+        10–17 minutes on a Blackhole Galaxy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Magi2Request"
+            example:
+              prompt: >-
+                A red fox trots across a snowy meadow at dawn, its breath
+                steaming in the cold air, birds calling in the distance.
+              duration: 1
+      responses:
+        "202":
+          $ref: "../../common.yaml#/components/responses/Submitted"
+        "400":
+          $ref: "../../common.yaml#/components/responses/MediaUrlNotAllowed"
+        "401":
+          $ref: "../../common.yaml#/components/responses/Unauthorized"
+        "404":
+          $ref: "../../common.yaml#/components/responses/NotServed"
+        "413":
+          $ref: "../../common.yaml#/components/responses/MediaTooLarge"
+        "422":
+          $ref: "../../common.yaml#/components/responses/Invalid"
+        "429":
+          $ref: "../../common.yaml#/components/responses/QueueFull"
+        "503":
+          $ref: "../../common.yaml#/components/responses/Unavailable"
+  /v1/jobs:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs
+  /v1/jobs/{job_id}:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D
+  /v1/jobs/{job_id}/content/{index}:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D~1content~1%7Bindex%7D
+  /v1/jobs/{job_id}/cancel:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D~1cancel
+components:
+  securitySchemes:
+    Bearer:
+      $ref: "../../common.yaml#/components/securitySchemes/Bearer"
+  schemas:
+    Magi2Request:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      description: |
+        One output shape: 896×512 (landscape), the size the model was trained
+        at, so there is no size field. The negative prompt is the reference
+        pipeline's fixed one, so there is no negative prompt field.
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+        duration:
+          type: integer
+          enum: [1, 2]
+          default: 1
+          description: |
+            Seconds, 1 or 2. The video is 896×512 at 12.5 fps (a non-integer
+            `fps` in the output), with a stereo 44.1 kHz soundtrack. Each output
+            reports its exact `duration` and `num_frames`. Only 1 s is measured
+            on device so far.
+        seed:
+          $ref: "../../common.yaml#/components/schemas/Seed"

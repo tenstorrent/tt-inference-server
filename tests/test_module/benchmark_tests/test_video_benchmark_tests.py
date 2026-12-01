@@ -242,6 +242,65 @@ def test_minimax_h3_fl2va_benchmark_loads_the_keyframe(monkeypatch):
     assert status.num_inference_steps == 4
 
 
+def test_magi2_generation_sends_a_1_s_text_request(monkeypatch):
+    # Text only: no image, step count or shape fields; 1 s, the measured length.
+    captured = {}
+
+    class _Resp:
+        status_code = 202
+
+        @staticmethod
+        def json():
+            return {"id": "job-magi2"}
+
+    def _fake_post(url, json, headers, timeout):
+        captured["url"] = url
+        captured["payload"] = json
+        return _Resp()
+
+    def _fake_poll(ctx, job_id, headers, **kwargs):
+        captured["poll_timeout"] = kwargs.get("timeout")
+        return "/tmp/magi2.mp4"
+
+    monkeypatch.setattr(mod.requests, "post", _fake_post)
+    monkeypatch.setattr(mod, "_poll_video_completion", _fake_poll)
+
+    ctx = SimpleNamespace(
+        model_spec=SimpleNamespace(model_name="MAGI-2-preview"),
+        base_url="http://localhost:8000",
+        device=SimpleNamespace(name="BLACKHOLE_GALAXY"),
+    )
+    ok, _elapsed, job_id, _path = mod._generate_video(
+        ctx, prompt="a fox in the snow", num_inference_steps=100
+    )
+
+    assert ok is True
+    assert job_id == "job-magi2"
+    assert captured["url"].endswith("v1/generations/sand-ai/magi-2-preview")
+    assert captured["payload"] == {
+        "prompt": "a fox in the snow",
+        "duration": 1,
+        "seed": 0,
+    }
+    # A request takes 10-17 min.
+    assert captured["poll_timeout"] >= 40 * 60
+
+
+def test_magi2_benchmark_runs_100_steps_without_an_image(monkeypatch):
+    seen = {}
+
+    def _fake_generate(ctx, prompt, num_inference_steps, image_b64):
+        seen["image_b64"] = image_b64
+        return True, 900.0, "job", "/tmp/magi2.mp4"
+
+    monkeypatch.setattr(mod, "_generate_video", _fake_generate)
+    ctx = _ctx("sand-ai/MAGI-2-preview")
+    ctx.model_spec.model_name = "MAGI-2-preview"
+    (status,) = mod._run_video_generation_benchmark(ctx, 1)
+    assert seen["image_b64"] is None
+    assert status.num_inference_steps == 100
+
+
 def test_minimax_h3_ref2va_lightx2v_has_its_four_step_profile():
     assert mod.VIDEO_INFERENCE_STEPS["MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V"] == 4
 

@@ -20,6 +20,7 @@ format or quantization suffixes. Models covered:
 | MiniMax-H3 Ref2VA | `POST /v1/generations/minimaxai/minimax-h3-ref2va` |
 | MiniMax-H3 Ref2VA, LightX2V | `POST /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v` |
 | LTX-2.3 22B distilled | `POST /v1/generations/lightricks/ltx-2.3-22b-distilled` |
+| MAGI-2 | `POST /v1/generations/sand-ai/magi-2-preview` |
 
 When one upstream repo holds several checkpoints, the checkpoint's name is
 appended (`minimax-h3-fl2va`, `ltx-2.3-22b-distilled`). Variants we derive,

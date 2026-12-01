@@ -32,6 +32,7 @@ from domain.generation_request import MEDIA_MAX_BYTES
 from domain.ideogram4_request import Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.generation_models import GENERATION_MODELS
+from domain.magi2_request import Magi2Request
 from domain.minimax_h3_request import MiniMaxH3FL2VARequest, MiniMaxH3Ref2VARequest
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import WAN_NEGATIVE_PROMPT, Wan22i2vA14bRequest
@@ -1137,6 +1138,7 @@ async def test_cancelled_jobs_report_their_status(
         ("tt-minimax-h3-ref2va", 49),
         ("tt-minimax-h3-fl2va-lightx2v", 4),
         ("tt-minimax-h3-ref2va-lightx2v", 4),
+        ("tt-magi2", 100),
     ],
 )
 def test_video_metrics_count_the_forwards_each_runner_runs(runner, forwards):
@@ -2587,4 +2589,72 @@ async def test_ideogram_rejects_an_unserved_size(
     assert error["msg"] == (
         "unsupported size 2048x1152; this deployment serves [(2048, 2048)]"
     )
+    assert device.requests == [] and (await client.get("/v1/jobs")).json() == []
+
+
+_MAGI2 = "/v1/generations/sand-ai/magi-2-preview"
+
+
+def test_magi2_serves_one_shape_and_defaults_to_1_s():
+    request = Magi2Request(prompt="a fox")
+    assert request.duration == 1 and request.seed is None
+    assert request.output_size() == (896, 512)
+    assert request.fps == 12.5
+    assert Magi2Request.warmup_sizes() == []
+    assert Magi2Request(prompt="a fox", duration=2).duration == 2
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"prompt": ""},
+        {"prompt": "  "},
+        {"prompt": "a fox", "duration": 0},
+        {"prompt": "a fox", "duration": 3},
+        {"prompt": "a fox", "duration": 1.5},
+        {"prompt": "a fox", "size": "896x512"},
+        {"prompt": "a fox", "aspect_ratio": "16:9"},
+        {"prompt": "a fox", "negative_prompt": "blurry"},
+        {"duration": 1},
+    ],
+)
+def test_magi2_rejects(fields):
+    with pytest.raises(ValidationError):
+        Magi2Request(**fields)
+
+
+async def test_magi2_job_reports_its_video_with_sound(generations_app):
+    import av
+
+    client, device = generations_app("tt-magi2")
+    # 1 s at 12.5 fps, stereo at 44.1 kHz, as the runner writes it.
+    device.video = lambda request: VideoManager().export_to_mp4_with_audio(
+        np.zeros((13, 64, 64, 3), np.uint8),
+        np.zeros((2, 44100), np.float32),
+        44100,
+        fps=12.5,
+    )
+    response = await client.post(_MAGI2, json={"prompt": "a fox", "seed": 3})
+    assert response.status_code == 202, response.text
+    assert response.json()["model"] == "sand-ai/magi-2-preview"
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (request,) = device.requests
+    assert (request._width, request._height) == (896, 512)
+    assert (request._seed, request._prompt, request.duration) == (3, "a fox", 1)
+    (output,) = job["outputs"]
+    assert output["fps"] == 12.5
+    assert output["num_frames"] == 13 and output["duration"] == 13 / 12.5
+    assert output["audio"] == {"codec": "aac", "sample_rate": 44100, "channels": 2}
+    content = await client.get(output["url"])
+    with av.open(BytesIO(content.content)) as container:
+        assert container.streams.video and container.streams.audio
+
+
+async def test_magi2_rejects_a_3_s_video_before_queueing(generations_app):
+    client, device = generations_app("tt-magi2")
+    response = await client.post(_MAGI2, json={"prompt": "a fox", "duration": 3})
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "duration"]
     assert device.requests == [] and (await client.get("/v1/jobs")).json() == []

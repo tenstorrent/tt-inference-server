@@ -588,6 +588,31 @@ def test_minimax_h3_lightx2v_dev_spec_serves_the_lightx2v_runner(
     assert set(prebuilt["kernel_build_env"]) <= set(env)
 
 
+def test_magi2_dev_spec_serves_the_magi2_runner():
+    templates = load_templates_from_yaml(MODEL_SPECS_DIR / "dev" / "video.yaml")
+    template = next(t for t in templates if t.weights == ["sand-ai/MAGI-2-preview"])
+    (spec,) = template.expand_to_specs()
+
+    # MODEL in the container is the weights basename; tt-magi2 accepts only it.
+    assert spec.model_name == "MAGI-2-preview"
+    assert spec.hf_weights_repo == "sand-ai/MAGI-2-preview"
+    assert spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
+    assert spec.device_model_spec.max_concurrency == 1
+    # DiT load, VAE and audio decoder load, and the pipeline's warmup request.
+    assert spec.device_model_spec.tensor_cache_timeout >= 45 * 60
+
+    env = spec.env_vars
+    assert env["MODEL_RUNNER"] == "tt-magi2"
+    # run.py's --host-weights-dir sets it.
+    assert "MODEL_WEIGHTS_DIR" not in env
+    assert env["MAGI2_DIT_CACHE"].startswith("/home/container_app_user/cache_root/")
+
+    required = spec.metadata["hf_required_globs"]
+    for folder in ("preview", "text_encoder", "turbo_vae", "stable-audio-open-1.0"):
+        assert f"{folder}/*" in required
+    assert not set(required) & set(spec.metadata["hf_download_excludes"])
+
+
 def test_device_profile_can_narrow_the_template_modalities():
     """``supported_modalities`` is template-wide; a device block that serves the
     text model only narrows it for that profile, the others keep the template's."""

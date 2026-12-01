@@ -32,6 +32,7 @@ from .._test_common import (
     get_video_generation_submit_endpoint,
     get_video_job_endpoint,
     is_i2v_video_model,
+    is_magi2_model,
     is_minimax_h3_model,
     run_tiered_check,
 )
@@ -51,9 +52,12 @@ VIDEO_INFERENCE_STEPS = {
     # Fixed by the runner; labels the rows only.
     "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": 4,
     "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V": 4,
+    "sand-ai/MAGI-2-preview": 100,
 }
 # A shape the boot warmup did not cover compiles inside its first request.
 MINIMAX_H3_VIDEO_TIMEOUT_SECONDS = 1800
+# A 1 s MAGI-2 video at 100 steps takes 10-17 min; allow 45.
+MAGI2_VIDEO_TIMEOUT_SECONDS = 2700
 
 
 VIDEO_JOB_STATUS_COMPLETED = "completed"
@@ -185,7 +189,9 @@ def _generate_video(
             job_id,
             headers,
             timeout=(
-                MINIMAX_H3_VIDEO_TIMEOUT_SECONDS
+                MAGI2_VIDEO_TIMEOUT_SECONDS
+                if is_magi2_model(model_name)
+                else MINIMAX_H3_VIDEO_TIMEOUT_SECONDS
                 if h3
                 else DEFAULT_VIDEO_TIMEOUT_SECONDS
             ),

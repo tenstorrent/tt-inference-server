@@ -20,6 +20,7 @@ from domain.flux3_image_klein_request import Flux3ImageKleinRequest
 from domain.flux2_klein_4b_request import Flux2klein4bRequest
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.ideogram4_request import Ideogram4Request
+from domain.magi2_request import Magi2Request
 from domain.minimax_h3_request import (
     MiniMaxH3FL2VARequest,
     MiniMaxH3Ref2VARequest,
@@ -1080,3 +1081,126 @@ def test_ideogram_pipeline_gets_the_weights_path_as_is(monkeypatch):
     runner.create_pipeline()
     kwargs = pipeline.Ideogram4Pipeline.create_pipeline.call_args.kwargs
     assert kwargs["weights_dir"] == "ideogram-ai/ideogram-4-fp8"
+
+
+class _Magi2Pipeline:
+    """Returns what Magi2Pipeline returns: uint8 (T, H, W, 3) RGB frames and a
+    float32 (samples, 2) soundtrack."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, prompt, **kwargs):
+        self.calls.append({"prompt": prompt, **kwargs})
+        frames = round(kwargs["seconds"] * 12.5)
+        return {
+            "video": np.zeros((frames, 8, 14, 3), dtype=np.uint8),
+            "fps": 12.5,
+            "audio": np.zeros((44100, 2), dtype=np.float32),
+            "audio_sample_rate": 44100,
+        }
+
+
+def _magi2_runner(warming_up: bool = False):
+    runner = _runner("TTMagi2Runner", warming_up=warming_up)
+    runner.pipeline = _Magi2Pipeline()
+    runner.settings = SimpleNamespace(
+        model_runner="tt-magi2",
+        model_weights_path="sand-ai/MAGI-2-preview",
+        device_mesh_shape=(4, 8),
+    )
+    runner.ttnn_device = Mock()
+    return runner
+
+
+def _magi2_pipeline_module(monkeypatch):
+    module = ModuleType("pipeline_magi2")
+    module.Magi2Pipeline = Mock()
+    module.device_params = Mock(return_value={"l1_small_size": 32768})
+    monkeypatch.setitem(
+        sys.modules, "models.tt_dit.pipelines.magi2.pipeline_magi2", module
+    )
+    return module
+
+
+def test_magi2_passes_the_request_and_writes_the_video_with_its_sound(
+    h3_exports, tmp_path
+):
+    runner = _magi2_runner()
+    request = _resolved(Magi2Request(prompt="a fox", duration=2), 896, 512)
+    (tmp_path / "generations" / request._task_id).mkdir(parents=True)
+    (path,) = runner.run([request])
+    (call,) = runner.pipeline.calls
+    assert call == {
+        "prompt": "a fox",
+        "seconds": 2.0,
+        "width": 896,
+        "height": 512,
+        "num_inference_steps": 100,
+        "seed": 5,
+    }
+    assert path == str(tmp_path / "generations" / request._task_id / "magi2.mp4")
+    assert pathlib.Path(path).read_bytes() == b"mp4"
+    ((frames, audio, sampling_rate, kwargs),) = h3_exports
+    assert frames.shape == (25, 8, 14, 3)
+    # The exporter takes (channels, samples).
+    assert (audio.shape, sampling_rate) == ((2, 44100), 44100)
+    assert kwargs == {"fps": 12.5}
+
+
+def test_magi2_does_not_bring_back_a_deleted_jobs_directory(h3_exports, tmp_path):
+    runner = _magi2_runner()
+    request = _resolved(Magi2Request(prompt="a fox"), 896, 512)
+    with pytest.raises(runners.JobDeletedError):
+        runner.run([request])
+    assert not (tmp_path / "generations").exists()
+    assert not any((tmp_path / "encoded").iterdir())
+
+
+def test_magi2_exports_nothing_where_no_job_keeps_the_video(h3_exports):
+    from config.constants import CANARY_DEEP_TASK_ID
+
+    runner = _magi2_runner()
+    # The deep canary: the shortest video, at warmup steps.
+    request = runner._build_warmup_video_request()
+    assert request._task_id == CANARY_DEEP_TASK_ID
+    assert request.duration == 1 and request._prompt
+    assert runner.run([request]) == [None]
+    (call,) = runner.pipeline.calls
+    assert (call["seconds"], call["num_inference_steps"]) == (1.0, 2)
+    # The other ranks of a multi-host mesh.
+    runner.export_in_runner = False
+    assert runner.run([_resolved(Magi2Request(prompt="a fox"), 896, 512)]) == [None]
+    # Warmup.
+    runner = _magi2_runner(warming_up=True)
+    assert runner.run([_resolved(Magi2Request(prompt="a fox"), 896, 512)]) == [None]
+    assert h3_exports == []
+
+
+def test_magi2_pipeline_warms_itself_up():
+    assert _magi2_runner().warmup_requests() == []
+
+
+@pytest.mark.parametrize(
+    "weights_path, expected", [("sand-ai/MAGI-2-preview", None), ("dir", "dir")]
+)
+def test_magi2_pipeline_gets_a_weights_dir_only_when_it_is_one(
+    monkeypatch, tmp_path, weights_path, expected
+):
+    module = _magi2_pipeline_module(monkeypatch)
+    runner = _magi2_runner()
+    if weights_path == "dir":
+        runner.settings.model_weights_path = expected = str(tmp_path)
+    else:
+        runner.settings.model_weights_path = weights_path
+    runner.create_pipeline()
+    module.Magi2Pipeline.create_pipeline.assert_called_once_with(
+        mesh_device=runner.ttnn_device, weights_dir=expected
+    )
+
+
+def test_magi2_device_params_come_from_the_pipeline(monkeypatch):
+    module = _magi2_pipeline_module(monkeypatch)
+    params = _magi2_runner().get_pipeline_device_params()
+    module.device_params.assert_called_once_with((4, 8))
+    assert params == {"l1_small_size": 32768}
