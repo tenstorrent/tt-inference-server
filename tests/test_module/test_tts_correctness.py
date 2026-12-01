@@ -37,6 +37,70 @@ class TestWordErrors:
         assert correctness.normalize("It's DONE, ok?") == ["its", "done", "ok"]
 
 
+class TestNumbers:
+    @pytest.mark.parametrize(
+        "n,words",
+        [
+            (0, "zero"),
+            (15, "fifteen"),
+            (40, "forty"),
+            (128, "one hundred twenty eight"),
+            (1000, "one thousand"),
+            (12_480, "twelve thousand four hundred eighty"),
+            (1_000_001, "one million one"),
+            (10**15, "1000000000000000"),
+        ],
+    )
+    def test_spell_number(self, n, words):
+        assert correctness.spell_number(n) == words
+
+    def test_normalize_spells_out_digits(self):
+        assert correctness.normalize("Seats 12,480 (or 16).") == (
+            "seats twelve thousand four hundred eighty or sixteen".split()
+        )
+
+    @pytest.mark.parametrize(
+        "spoken",
+        [
+            "there are one hundred twenty-eight workers",
+            "there are one hundred and twenty-eight workers",
+            "there are a hundred twenty eight workers",
+        ],
+    )
+    def test_spoken_forms_normalize_like_digits(self, spoken):
+        assert correctness.normalize(spoken) == (
+            correctness.normalize("There are 128 workers.")
+        )
+
+    @pytest.mark.parametrize(
+        "hyp,missing,extra",
+        [
+            ("There are 128 workers and 640 requests.", [], []),
+            ("there are one hundred twenty-eight workers and 640 requests", [], []),
+            ("There are 118 workers and 640 requests.", ["one hundred twenty eight"], ["one hundred eighteen"]),
+            ("There are 1 2 8 workers and 640 requests.", ["one hundred twenty eight"], ["one two eight"]),
+            ("There are workers and requests.", ["one hundred twenty eight", "six hundred forty"], []),
+            ("There are 128 workers and 640 requests, 3 times.", [], ["three"]),
+        ],
+    )  # fmt: skip
+    def test_number_errors(self, hyp, missing, extra):
+        ref = correctness.normalize("There are 128 workers and 640 requests.")
+        assert correctness.number_errors(ref, correctness.normalize(hyp)) == {
+            "missing_numbers": missing,
+            "extra_numbers": extra,
+        }
+
+    def test_number_inside_a_longer_one_is_not_said(self):
+        ref = correctness.normalize("Wait 20 minutes.")
+        hyp = correctness.normalize("Wait 120 minutes.")
+        assert correctness.number_errors(ref, hyp)["missing_numbers"] == ["twenty"]
+
+    def test_repeated_number_must_be_said_each_time(self):
+        ref = correctness.normalize("Gate 7, then gate 7 again.")
+        hyp = correctness.normalize("Gate 7, then gate 9 again.")
+        assert correctness.number_errors(ref, hyp)["missing_numbers"] == ["seven"]
+
+
 def _rec(tag, i, ok=True, wer=0.0, sha="a", audio_s=2.0):
     return {"tag": tag, "i": i, "ok": ok, "wer": wer if ok else None,
             "sha256": sha, "audio_s": audio_s, "error": None if ok else "http 500"}  # fmt: skip
@@ -62,6 +126,16 @@ class TestGrade:
         records = [_rec("load", 0, wer=None)]
         correctness.grade(records, max_wer=0.05)
         assert records[0]["reasons"] == ["no transcript"]
+
+    def test_misread_number_fails_under_max_wer(self):
+        records = [_rec("load", 0, wer=0.02)]
+        records[0]["missing_numbers"] = ["one hundred twenty eight"]
+        records[0]["extra_numbers"] = ["one hundred eighteen"]
+        correctness.grade(records, max_wer=0.05)
+        assert records[0]["reasons"] == [
+            "numbers not spoken: one hundred twenty eight",
+            "numbers not in text: one hundred eighteen",
+        ]
 
 
 def _ctx(workflow_args=""):

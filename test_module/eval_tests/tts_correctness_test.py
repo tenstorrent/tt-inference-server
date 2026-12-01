@@ -5,11 +5,17 @@
 """Same-prompt correctness eval for the tt-tts server (``tts_api=tt_tts``).
 
 ``refs`` sequential reference requests, then ``requests`` copies of the same
-request at ``concurrency``. Each response, reference or load, fails on either:
+request at ``concurrency``. Each response, reference or load, fails on any of:
   * no audio: HTTP error, transport error, or a header-only WAV;
   * transcript: Whisper WER against the input text above ``max_wer``.
     Substitutions point at garbled words, deletions at dropped or truncated
-    audio, insertions at runaway output.
+    audio, insertions at runaway output;
+  * numbers: the transcript says a number the text does not, or misses one it
+    does. Numbers are brought to one spoken form on both sides first, so "128"
+    and "one hundred and twenty-eight" match, and a single misread number
+    fails the response even in a text long enough to keep it under
+    ``max_wer``. Only plain cardinals are understood: keep years, ordinals and
+    numbers with more than one natural reading ("2,300") out of the text.
 Any failure fails the eval. Duration against the reference median and whether
 the PCM matches a reference are recorded for information only: the server
 samples, so slow but intelligible speech is not a failure. References run with
@@ -23,12 +29,14 @@ arrives, on ``asr_workers`` parallel workers that split the CPU budget.
 
 import asyncio
 import hashlib
+import itertools
 import json
 import logging
 import os
 import re
 import statistics as st
 import time
+from collections import Counter
 from math import gcd
 from pathlib import Path
 
@@ -63,10 +71,83 @@ ASR_SAMPLE_RATE = 16000
 MAX_ASR_WORKERS = 4
 RESULTS_FILE = "correctness.json"
 
+_ONES = (
+    "zero one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
+).split()
+_TENS = ("", "", *"twenty thirty forty fifty sixty seventy eighty ninety".split())
+_SCALES = ("", "thousand", "million", "billion", "trillion")
+_MULTIPLIERS = ("hundred", *_SCALES[1:])
+_NUMBER_WORDS = frozenset([*_ONES, *_TENS[2:], *_MULTIPLIERS])
+# A run of digits, with optional thousands separators ("1,500").
+_DIGITS = re.compile(r"\d+(?:,\d{3})*")
+# Other wordings of the same number: "a hundred" is "one hundred", and
+# "one hundred and five" is "one hundred five".
+_A_MULTIPLIER = re.compile(rf"\ba\s+({'|'.join(_MULTIPLIERS)})\b")
+_MULTIPLIER_AND = re.compile(rf"\b({'|'.join(_MULTIPLIERS)})\s+and\b")
+
+
+def spell_number(n: int) -> str:
+    """Cardinal words for ``n`` (128 -> "one hundred twenty eight").
+
+    Numbers beyond the scale table stay as digits.
+    """
+    if n >= 1000 ** len(_SCALES):
+        return str(n)
+    if n == 0:
+        return "zero"
+    words = []
+    for power in reversed(range(len(_SCALES))):
+        group = n // 1000**power % 1000
+        if not group:
+            continue
+        hundreds, rest = divmod(group, 100)
+        if hundreds:
+            words += [_ONES[hundreds], "hundred"]
+        if rest >= 20:
+            words.append(_TENS[rest // 10])
+            rest %= 10
+        if rest:
+            words.append(_ONES[rest])
+        if power:
+            words.append(_SCALES[power])
+    return " ".join(words)
+
 
 def normalize(text: str) -> list:
-    """Lowercase words with punctuation dropped ("It's done." -> ["its", "done"])."""
-    return re.sub(r"[^a-z0-9 ]+", " ", text.lower().replace("'", "")).split()
+    """Lowercase words with punctuation dropped and numbers in one spoken form
+    ("It's a hundred and 5." -> ["its", "one", "hundred", "five"])."""
+    text = _DIGITS.sub(
+        lambda m: f" {spell_number(int(m.group().replace(',', '')))} ",
+        text.lower().replace("'", ""),
+    )
+    text = re.sub(r"[^a-z0-9 ]+", " ", text)
+    text = _A_MULTIPLIER.sub(r"one \1", text)
+    return _MULTIPLIER_AND.sub(r"\1", text).split()
+
+
+def _number_runs(words: list) -> list:
+    """Maximal runs of number words, each joined into one string."""
+    return [
+        " ".join(run)
+        for is_number, run in itertools.groupby(words, lambda w: w in _NUMBER_WORDS)
+        if is_number
+    ]
+
+
+def number_errors(ref: list, hyp: list) -> dict:
+    """Numbers ``ref`` says that ``hyp`` does not (``missing_numbers``) and the
+    other way round (``extra_numbers``), from ``normalize``d words.
+
+    A number is a whole run of number words: "one hundred eighteen" does not
+    say "one hundred twenty eight", and "one hundred twenty eight" does not
+    say "twenty". A number said twice must be heard twice.
+    """
+    said, heard = Counter(_number_runs(ref)), Counter(_number_runs(hyp))
+    return {
+        "missing_numbers": list((said - heard).elements()),
+        "extra_numbers": list((heard - said).elements()),
+    }
 
 
 def word_errors(ref: list, hyp: list) -> dict:
@@ -106,8 +187,17 @@ def grade(records: list, max_wer: float) -> dict:
             r["pcm_matches_ref"] = r["sha256"] in ref_hashes if refs else None
             if r.get("wer") is None:
                 reasons.append("no transcript")
-            elif r["wer"] > max_wer:
-                reasons.append(f"wer {r['wer']:.1%} > {max_wer:.1%}")
+            else:
+                if r["wer"] > max_wer:
+                    reasons.append(f"wer {r['wer']:.1%} > {max_wer:.1%}")
+                if r.get("missing_numbers"):
+                    reasons.append(
+                        f"numbers not spoken: {', '.join(r['missing_numbers'])}"
+                    )
+                if r.get("extra_numbers"):
+                    reasons.append(
+                        f"numbers not in text: {', '.join(r['extra_numbers'])}"
+                    )
         r["reasons"] = reasons
         r["pass"] = not reasons
     load = [r for r in records if r["tag"] == "load"]
@@ -248,7 +338,9 @@ class TTSCorrectnessTest(BaseTest):
         for r in records:
             if r["ok"]:
                 r["transcript"] = transcripts[r["wav"]]
-                r.update(word_errors(ref_words, normalize(r["transcript"])))
+                hyp = normalize(r["transcript"])
+                r.update(word_errors(ref_words, hyp))
+                r.update(number_errors(ref_words, hyp))
         summary = grade(records, max_wer)
 
         graded = records
@@ -366,4 +458,12 @@ class TTSCorrectnessTest(BaseTest):
         return transcribe
 
 
-__all__ = ["TTSCorrectnessTest", "cpu_budget", "grade", "normalize", "word_errors"]
+__all__ = [
+    "TTSCorrectnessTest",
+    "cpu_budget",
+    "grade",
+    "normalize",
+    "number_errors",
+    "spell_number",
+    "word_errors",
+]
