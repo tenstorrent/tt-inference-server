@@ -841,8 +841,9 @@ def test_h3_decodes_the_keyframes(keyframes, expected):
 def test_h3_ref2va_packs_images_then_videos_then_audio(monkeypatch):
     packing = ModuleType("packing_ref2va")
     packing.MiniMaxH3Reference = lambda **kwargs: kwargs
-    packing.reference_from_video_file = lambda path: {
-        "video": pathlib.Path(path).read_bytes()
+    packing.reference_from_video_file = lambda path, with_audio: {
+        "video": pathlib.Path(path).read_bytes(),
+        "with_audio": with_audio,
     }
     packing.decode_reference_audio = lambda path: (
         pathlib.Path(path).read_bytes(),
@@ -853,7 +854,14 @@ def test_h3_ref2va_packs_images_then_videos_then_audio(monkeypatch):
     )
     runner = _h3_runner("TTMiniMaxH3Ref2VARunner")
     request = _resolved(
-        MiniMaxH3Ref2VARequest(prompt="a song", images=["https://x/a.png"]), 1344, 768
+        MiniMaxH3Ref2VARequest(
+            prompt="a song",
+            images=["https://x/a.png"],
+            videos=["https://x/a.mp4"] * 2,
+            use_audio=[True, False],
+        ),
+        1344,
+        768,
     )
     request._files = {
         "images": [_png(48, 64)],
@@ -863,8 +871,8 @@ def test_h3_ref2va_packs_images_then_videos_then_audio(monkeypatch):
     image, *clips = runner._inputs(request)["references"]
     assert image["image"].size == (48, 64)
     assert clips == [
-        {"video": b"v0"},
-        {"video": b"v1"},
+        {"video": b"v0", "with_audio": True},
+        {"video": b"v1", "with_audio": False},
         {"audio": b"a0", "sample_rate": 16000},
     ]
 
@@ -874,7 +882,7 @@ def test_h3_undecodable_input_fails_only_the_request(monkeypatch, h3_exports):
     packing = ModuleType("packing_ref2va")
     packing.MiniMaxH3Reference = lambda **kwargs: kwargs
 
-    def truncated(path):
+    def truncated(path, with_audio):
         raise EOFError("end of stream")
 
     packing.reference_from_video_file = truncated

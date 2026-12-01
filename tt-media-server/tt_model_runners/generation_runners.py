@@ -852,7 +852,11 @@ class _MiniMaxH3ReferencesRunner(_MiniMaxH3Runner):
             for index, data in enumerate(request._files.get("videos", [])):
                 path = Path(directory) / f"video{index}.mp4"
                 path.write_bytes(data)
-                references.append(reference_from_video_file(str(path)))
+                references.append(
+                    reference_from_video_file(
+                        str(path), with_audio=request.soundtrack_enabled(index)
+                    )
+                )
             for index, data in enumerate(request._files.get("audios", [])):
                 path = Path(directory) / f"audio{index}.wav"
                 path.write_bytes(data)

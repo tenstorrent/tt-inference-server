@@ -9,7 +9,7 @@ transformers, so each is its own model.
 
 The served values and the checks over them come from tt-metal's
 models/tt_dit/pipelines/minimax_h3/policy.py; this module defines only the
-API's wiring and the product rules tt-metal does not have.
+API's wiring.
 """
 
 from typing import Annotated, Literal, Optional
@@ -43,10 +43,14 @@ from models.tt_dit.pipelines.minimax_h3.policy import (
     MINIMAX_H3_MAX_REFERENCE_VIDEOS,
     MINIMAX_H3_MAX_REFERENCES,
     MINIMAX_H3_MIN_ASPECT_RATIO,
+    MINIMAX_H3_REFERENCE_CLIP_MAX_S,
+    MINIMAX_H3_REFERENCE_CLIP_MIN_S,
+    MINIMAX_H3_REFERENCE_CLIPS_MAX_S,
     MINIMAX_H3_SHORT_EDGE,
     MiniMaxH3AdmissionError,
     MiniMaxH3ReferenceInfo,
     admit_request,
+    check_keyframe_aspect_ratio,
     check_reference_kinds,
     get_num_frames,
     minimax_h3_parse_aspect_ratio,
@@ -76,10 +80,6 @@ H3KeyframesRatio = Annotated[
 ]
 _SIZE = f"{MINIMAX_H3_SHORT_EDGE}p"
 H3Size = Literal[_SIZE]
-# Ref2VA reference clips: the product's limits; the pipeline truncates instead.
-H3_CLIP_MIN_S = 2.0
-H3_CLIP_MAX_S = 15.0
-H3_CLIPS_MAX_S = 15.0
 
 
 def h3_canvas(width: float, height: float) -> tuple[int, int]:
@@ -98,7 +98,9 @@ _SIZE_RULE = (
     f"sides multiples of {MINIMAX_H3_CANVAS_MULTIPLE}"
 )
 _FRAME_RULE = f"{MINIMAX_H3_FRAMES_PER_CHUNK}k + {MINIMAX_H3_LATENTS_PER_CHUNK}"
-_CLIP_RANGE = f"{H3_CLIP_MIN_S:g}–{H3_CLIP_MAX_S:g} s"
+_CLIP_RANGE = (
+    f"{MINIMAX_H3_REFERENCE_CLIP_MIN_S:g}–{MINIMAX_H3_REFERENCE_CLIP_MAX_S:g} s"
+)
 
 
 def _frames_for(duration: int) -> str:
@@ -264,35 +266,21 @@ class _MiniMaxH3KeyframesRequest(_MiniMaxH3Request):
             self.aspect_ratio = "adaptive" if has_frame else H3_DEFAULT_RATIO
             # A default, not the caller's choice (model_fields_set).
             self.__pydantic_fields_set__.discard("aspect_ratio")
-        elif has_frame and self.aspect_ratio != "adaptive":
-            raise ValueError(
-                "with a first_frame or last_frame, aspect_ratio must be adaptive: "
-                "the output follows the frame's shape"
-            )
         elif not has_frame and self.aspect_ratio == "adaptive":
+            # `adaptive` is this API's word, which tt-metal does not have.
             raise ValueError("aspect_ratio adaptive needs a first_frame or last_frame")
+        else:
+            check_keyframe_aspect_ratio(
+                None
+                if self.aspect_ratio == "adaptive"
+                else tuple(map(int, self.aspect_ratio.split(":"))),
+                has_frame,
+            )
         return self
 
     def media_errors(self) -> list[tuple[str, int | None, str]]:
-        errors = []
-        keyframe_sizes = {}
-        for name, sizes in self._image_sizes.items():
-            width, height = keyframe_sizes[name] = sizes[0]
-            # tt-metal leaves the side limits to the server.
-            if not (
-                MINIMAX_H3_KEYFRAME_MIN_SIDE <= min(width, height)
-                and max(width, height) <= MINIMAX_H3_KEYFRAME_MAX_SIDE
-            ):
-                errors.append(
-                    (
-                        name,
-                        0,
-                        f"is {width}×{height}; each side must be from "
-                        f"{MINIMAX_H3_KEYFRAME_MIN_SIDE} to "
-                        f"{MINIMAX_H3_KEYFRAME_MAX_SIDE} px",
-                    )
-                )
-        return errors + self._admission_errors(
+        keyframe_sizes = {name: sizes[0] for name, sizes in self._image_sizes.items()}
+        return self._admission_errors(
             "first_frame",
             {name: (name, 0) for name in keyframe_sizes},
             keyframe_sizes=keyframe_sizes,
@@ -387,9 +375,10 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
         description=(
             "Refer to references by kind and position: `Picture i` is the i-th of "
             "`images` and `Video k` the k-th of `videos`. `Audio j` numbers "
-            "everything with sound: first the soundtracks of `videos`, in order, "
-            "then `audios`. So with one video that has sound, the first of "
-            "`audios` is `Audio 2`. The model sees each reference under that label."
+            "everything with sound: first the enabled soundtracks of `videos` (see "
+            "`use_audio`), in order, then `audios`. So with one video whose "
+            "soundtrack is enabled, the first of `audios` is `Audio 2`. The model "
+            "sees each reference under that label."
         ),
     )
     images: list[Media] = Field(
@@ -402,9 +391,19 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
         max_length=MINIMAX_H3_MAX_REFERENCE_VIDEOS,
         description=(
             f"Reference video clips, {_CLIP_RANGE} each, at most "
-            f"{H3_CLIPS_MAX_S:g} s combined. A clip's soundtrack, if it has one, "
-            "is also audio conditioning and counts toward the audio limits (see "
-            "`audios`)."
+            f"{MINIMAX_H3_REFERENCE_CLIPS_MAX_S:g} s combined. A clip's soundtrack, "
+            "if it has one and its `use_audio` entry is on, is also audio "
+            "conditioning and counts toward the audio limits (see `audios`)."
+        ),
+    )
+    use_audio: list[bool] = Field(
+        default_factory=list,
+        description=(
+            "Per entry of `videos`, whether its soundtrack is a reference too. On "
+            "by default. `false` sends the clip for motion only; its sound is "
+            "ignored. An enabled soundtrack is `Audio j`, numbered before "
+            "`audios`, and counts toward the audio limits. One entry per entry of "
+            "`videos`; omitted means all on."
         ),
     )
     audios: list[AudioMedia] = Field(
@@ -412,9 +411,10 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
         max_length=MINIMAX_H3_MAX_REFERENCE_AUDIOS,
         description=(
             f"Reference audio clips, {_CLIP_RANGE} each. The audio limits cover "
-            "these clips plus the soundtrack of every reference video that has "
-            f"one: at most {MINIMAX_H3_MAX_REFERENCE_AUDIOS} audio references and "
-            f"at most {H3_CLIPS_MAX_S:g} s of audio combined, or 422."
+            "these clips plus the enabled soundtracks of `videos` (see "
+            f"`use_audio`): at most {MINIMAX_H3_MAX_REFERENCE_AUDIOS} audio "
+            f"references and at most {MINIMAX_H3_REFERENCE_CLIPS_MAX_S:g} s of audio "
+            "combined, or 422."
         ),
     )
     aspect_ratio: H3Ratio = Field(
@@ -434,10 +434,18 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
             + ["video"] * len(self.videos)
             + ["audio"] * len(self.audios)
         )
+        if self.use_audio and len(self.use_audio) != len(self.videos):
+            raise ValueError(
+                f"use_audio has {len(self.use_audio)} entries; it needs one per "
+                f"entry of videos ({len(self.videos)})"
+            )
         return self
 
+    def soundtrack_enabled(self, index: int) -> bool:
+        """Whether the ``index``-th video's soundtrack is a reference."""
+        return self.use_audio[index] if self.use_audio else True
+
     def media_errors(self) -> list[tuple[str, int | None, str]]:
-        errors = []
         references = []
         locs = {}
 
@@ -453,63 +461,16 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
             add("images", index, size=size)
         for name in ("videos", "audios"):
             for index, probe in enumerate(self._probes.get(name, [])):
+                enabled = name == "audios" or self.soundtrack_enabled(index)
                 add(
                     name,
                     index,
                     size=probe.size,
                     fps=probe.fps,
-                    audio_channels=probe.audio_channels,
+                    audio_channels=probe.audio_channels if enabled else None,
+                    duration_s=probe.duration_s,
                 )
-                if not H3_CLIP_MIN_S <= probe.duration_s <= H3_CLIP_MAX_S:
-                    errors.append(
-                        (
-                            name,
-                            index,
-                            f"is {probe.duration_s:g} s; each clip must "
-                            f"be {H3_CLIP_MIN_S:g} to {H3_CLIP_MAX_S:g} s",
-                        )
-                    )
-                # admit_request checks a reference's shape only when it has one.
-                if name == "videos" and probe.size is None:
-                    errors.append((name, index, "has no video stream"))
-        errors += self._admission_errors("references", locs, references=references)
-        videos = self._probes.get("videos", [])
-        total = sum(probe.duration_s for probe in videos)
-        if total > H3_CLIPS_MAX_S:
-            errors.append(
-                (
-                    "videos",
-                    None,
-                    f"the clips are {total:g} s together; at most {H3_CLIPS_MAX_S:g} s",
-                )
-            )
-        # tt-metal counts references by kind; a video's soundtrack also counts
-        # toward the audio limits here. The soundtracks of the videos alone stay
-        # within them, or the videos are over theirs.
-        audios = self._probes.get("audios", [])
-        if audios:
-            sounds = audios + [probe for probe in videos if probe.audio_channels]
-            if len(sounds) > MINIMAX_H3_MAX_REFERENCE_AUDIOS:
-                errors.append(
-                    (
-                        "audios",
-                        None,
-                        f"with the videos' soundtracks, "
-                        f"{len(sounds)} audio references; at most "
-                        f"{MINIMAX_H3_MAX_REFERENCE_AUDIOS}",
-                    )
-                )
-            total = sum(probe.duration_s for probe in sounds)
-            if total > H3_CLIPS_MAX_S:
-                errors.append(
-                    (
-                        "audios",
-                        None,
-                        f"with the videos' soundtracks, "
-                        f"{total:g} s of audio together; at most {H3_CLIPS_MAX_S:g} s",
-                    )
-                )
-        return errors
+        return self._admission_errors("references", locs, references=references)
 
 
 class MiniMaxH3Ref2VARequest(_MiniMaxH3ReferencesRequest):
@@ -518,12 +479,13 @@ class MiniMaxH3Ref2VARequest(_MiniMaxH3ReferencesRequest):
 
     References: at most {MINIMAX_H3_MAX_REFERENCES} in total, and at least one image or video (audio
     alone is rejected with 422). Video and audio clips are {_CLIP_RANGE} each and
-    at most {H3_CLIPS_MAX_S:g} s combined per kind.
+    at most {MINIMAX_H3_REFERENCE_CLIPS_MAX_S:g} s combined per kind.
 
-    A reference video's soundtrack is audio conditioning: it counts toward
-    the audio limits (at most {MINIMAX_H3_MAX_REFERENCE_AUDIOS} audio references, at most {H3_CLIPS_MAX_S:g} s of audio
-    combined) as well as the video ones. A video with sound counts once
-    toward the {MINIMAX_H3_MAX_REFERENCES}-reference total."""
+    The soundtrack of every video whose `use_audio` entry is on (the default)
+    is audio conditioning: it counts toward the audio limits (at most {MINIMAX_H3_MAX_REFERENCE_AUDIOS} audio
+    references, at most {MINIMAX_H3_REFERENCE_CLIPS_MAX_S:g} s of audio combined) as well as
+    the video ones. A video with sound counts once toward the {MINIMAX_H3_MAX_REFERENCES}-reference
+    total."""
 
 
 _REF2VA_EXAMPLE = {

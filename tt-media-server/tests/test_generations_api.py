@@ -1458,7 +1458,8 @@ def test_h3_output_size(fields, images, expected):
         ({"aspect_ratio": "adaptive"}, "needs a first_frame or last_frame"),
         (
             {"first_frame": "https://x/a.png", "aspect_ratio": "16:9"},
-            "must be adaptive",
+            "aspect_ratio must not be set with a keyframe; "
+            "the output follows the keyframe's shape",
         ),
         ({"size": "720p"}, "'768p'"),
         ({"width": 832, "height": 480}, "extra"),
@@ -1543,7 +1544,8 @@ def test_h3_prompt_must_not_be_blank(prompt):
 )
 @requires_tt_metal_policy
 def test_h3_keyframe_limits(images, errors):
-    request = _with_image_sizes(MiniMaxH3FL2VARequest(prompt="x"), **images)
+    frames = {name: f"https://x/{name}.png" for name in images}
+    request = _with_image_sizes(MiniMaxH3FL2VARequest(prompt="x", **frames), **images)
     got = request.media_errors()
     assert [(name, index) for name, index, _ in got] == [(n, 0) for n, _ in errors]
     for (_, _, message), (_, expected) in zip(got, errors):
@@ -1590,18 +1592,24 @@ def test_h3_ref2va_rejects(fields, message):
         ({"videos": [_probe(1.5)]}, [("videos", 0, "2 to 15 s")]),
         (
             {"audios": [_probe(16.0, None, None)]},
-            [("audios", 0, "2 to 15 s"), ("audios", None, "16 s of audio together")],
+            [
+                ("references", None, "16 s of audio together"),
+                ("audios", 0, "2 to 15 s"),
+            ],
         ),
         # A video's soundtrack counts toward the audio limits.
         (
             {"videos": [_probe(5.0)], "audios": [_probe(11.0, None, None)]},
-            [("audios", None, "16 s of audio together")],
+            [("references", None, "16 s of audio together")],
         ),
         (
             {"videos": [_probe(3.0)] * 3, "audios": [_probe(3.0, None, None)]},
-            [("audios", None, "4 audio references")],
+            [("references", None, "4 audio references")],
         ),
-        ({"videos": [_probe(8.0), _probe(8.0)]}, [("videos", None, "16 s together")]),
+        (
+            {"videos": [_probe(8.0), _probe(8.0)]},
+            [("references", None, "16 s together")],
+        ),
         ({"videos": [_probe(size=None)]}, [("videos", 0, "no video stream")]),
         ({"videos": [_probe(size=(64, 300))]}, [("videos", 0, "within 1:4 and 4:1")]),
         ({"videos": [_probe(fps=None)]}, [("videos", 0, "no frame rate")]),
@@ -1618,6 +1626,59 @@ def test_h3_reference_clip_limits(probes, errors):
     assert [(name, index) for name, index, _ in got] == [(n, i) for n, i, _ in errors]
     for (_, _, message), (_, _, expected) in zip(got, errors):
         assert expected in message
+
+
+@pytest.mark.parametrize(
+    ("use_audio", "errors"),
+    [
+        (
+            [],
+            [
+                ("references", None, "4 audio references"),
+                ("videos", 0, "mono or stereo"),
+            ],
+        ),
+        (
+            [True, True, True],
+            [
+                ("references", None, "4 audio references"),
+                ("videos", 0, "mono or stereo"),
+            ],
+        ),
+        # A disabled soundtrack is neither counted nor checked.
+        ([False, True, True], []),
+    ],
+)
+@requires_tt_metal_policy
+def test_h3_use_audio_decides_which_soundtracks_count(use_audio, errors):
+    request = MiniMaxH3Ref2VARequest(
+        prompt="x",
+        images=["https://x/a.png"],
+        videos=["https://x/a.mp4"] * 3,
+        audios=["https://x/a.wav"],
+        use_audio=use_audio,
+    )
+    request._image_sizes = {"images": [(64, 64)]}
+    request._probes = {
+        "videos": [_probe(3.0, audio_channels=6), _probe(3.0), _probe(3.0)],
+        "audios": [_probe(3.0, None, None)],
+    }
+    got = request.media_errors()
+    assert [(name, index) for name, index, _ in got] == [(n, i) for n, i, _ in errors]
+    for (_, _, message), (_, _, expected) in zip(got, errors):
+        assert expected in message
+
+
+@pytest.mark.parametrize("use_audio", [[True], [True, False, True]])
+@requires_tt_metal_policy
+def test_h3_use_audio_needs_one_entry_per_video(use_audio):
+    with pytest.raises(ValidationError, match="one per entry of videos"):
+        MiniMaxH3Ref2VARequest(
+            prompt="x",
+            images=["https://x/a.png"],
+            videos=["https://x/a.mp4"] * 2,
+            use_audio=use_audio,
+        )
 
 
 def _admission_failing_with(monkeypatch, errors):
@@ -1674,13 +1735,13 @@ async def test_h3_ref2va_reports_every_bad_input_in_one_422(generations_app):
     assert response.status_code == 422
     errors = response.json()["detail"]
     assert [error["loc"] for error in errors] == [
+        ["body", "references"],
         ["body", "images", 0],
         ["body", "images", 2],
-        ["body", "videos"],
     ]
-    assert errors[0]["msg"] == "images[0] must be within 1:4 and 4:1, got 64x300"
-    assert errors[1]["msg"] == "images[2] must be within 1:4 and 4:1, got 300x64"
-    assert "the clips are 16 s together" in errors[2]["msg"]
+    assert errors[0]["msg"] == "the clips are 16 s together; at most 15 s"
+    assert errors[1]["msg"] == "images[0] must be within 1:4 and 4:1, got 64x300"
+    assert errors[2]["msg"] == "images[2] must be within 1:4 and 4:1, got 300x64"
     assert device.requests == []
 
 
@@ -1696,6 +1757,22 @@ async def test_h3_keyframe_ratio_is_checked_by_tt_metal(generations_app):
     assert error["loc"] == ["body", "first_frame"]
     assert error["msg"] == (
         "first_frame is 300x1500; its aspect ratio must be from 1:4 to 4:1"
+    )
+    assert device.requests == []
+
+
+@requires_tt_metal_policy
+async def test_h3_keyframe_sides_are_checked_by_tt_metal(generations_app):
+    client, device = generations_app("tt-minimax-h3-fl2va")
+    response = await client.post(
+        "/v1/generations/minimaxai/minimax-h3-fl2va",
+        json={"prompt": "x", "first_frame": _data_uri(200, 200)},
+    )
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "first_frame"]
+    assert error["msg"] == (
+        "first_frame is 200×200; each side must be from 256 to 5760 px"
     )
     assert device.requests == []
 

@@ -34,6 +34,7 @@ paths:
                 - https://storage.internal/inputs/man.png
               videos:
                 - https://storage.internal/inputs/market.mp4
+              use_audio: [false]
               audios:
                 - https://storage.internal/inputs/voice.wav
               duration: 5
