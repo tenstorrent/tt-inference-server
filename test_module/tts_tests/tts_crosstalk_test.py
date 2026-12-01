@@ -2,9 +2,11 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""Standalone cross-talk test for the tt-tts server.
+"""Cross-talk test for the tt-tts server.
 
     python -m test_module.tts_tests.tts_crosstalk_test --server-url http://HOST:8000
+
+It also runs as the ``tts_crosstalk`` eval task (``run.py --workflow evals``).
 
 Requests in flight together must not leak words into each other's audio. The
 sentences in ``TEXTS`` share no words except a few short ``SHARED_WORDS``, so a
