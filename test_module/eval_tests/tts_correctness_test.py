@@ -63,6 +63,9 @@ DEFAULT_TEXTS = (
     # regression once misread "128" in this sentence in most responses.
     "There are 128 workers and 640 concurrent requests.",
     "Room 42 seats 16 people, and the arena seats 12,480.",
+    # The same number in other formats, each graded on its own.
+    "The arena seats 12480 people.",
+    "The arena seats 12'480 people.",
 )
 DEFAULT_REFS = 5
 DEFAULT_REQUESTS = 100
