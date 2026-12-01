@@ -7772,6 +7772,33 @@
                         "tolerance": 0.3
                     }
                 }
+            },
+            {
+                "_comment": [
+                    "Same 128/128 point for the agentic-models package impl (spec: package), which is what the QB2 workflow serves; without it the package run is ungraded. Package build from perf-night b4ae437f: traced prefill for prompts <= 1024 tokens, TTFT 0.298 s on m8."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "agentic_models_inkling_2_mini",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 45,
+                        "tput_user": 228,
+                        "tput": 228
+                    },
+                    "measured": {
+                        "ttft_ms": 578,
+                        "tput_user": 26.9,
+                        "tput": 24.3,
+                        "tolerance": 0.3
+                    }
+                }
             }
         ]
     },
