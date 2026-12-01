@@ -1,0 +1,38 @@
+name: ttnn C++ Wan2.2 T2V (T3K)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label of a T3K machine'
+        required: true
+      tt_metal_home:
+        description: 'Path of a built tt-metal on the runner'
+        required: true
+      dit_cache_dir:
+        description: 'Path of the tt_dit weight cache on the runner'
+        required: true
+
+jobs:
+  generate:
+    name: Python pipeline against C++ Generator
+    runs-on: ${{ github.event.inputs.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the extension and run the test
+        env:
+          TT_METAL_HOME: ${{ github.event.inputs.tt_metal_home }}
+          TT_DIT_CACHE_DIR: ${{ github.event.inputs.dit_cache_dir }}
+          OUT: ${{ runner.temp }}/ttnn_generate
+        run: bash tt-media-server/cpp_server/tests/video/ttnn_dispatch/run_ci.sh
+      - name: Upload times and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ttnn-generate
+          path: |
+            ${{ runner.temp }}/ttnn_generate/generate.json
+            ${{ runner.temp }}/ttnn_generate/generate.log
