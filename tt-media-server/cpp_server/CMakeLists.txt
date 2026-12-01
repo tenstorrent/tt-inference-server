@@ -1237,7 +1237,8 @@ target_include_directories(image_generate_request_test PRIVATE
 
 add_executable(video_generate_request_test
     tests/unit/api/video_generate_request_test.cpp
-    tests/unit/api/video_job_store_test.cpp)
+    tests/unit/api/video_job_store_test.cpp
+    tests/unit/api/media_url_policy_test.cpp)
 target_link_libraries(video_generate_request_test PRIVATE
     JsonCpp::JsonCpp
     GTest::gtest_main
@@ -1253,6 +1254,9 @@ add_executable(dit_runner_test
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_video.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
     src/utils/logger.cpp)
 target_link_libraries(dit_runner_test PRIVATE
@@ -1262,9 +1266,6 @@ target_link_libraries(dit_runner_test PRIVATE
 )
 target_include_directories(dit_runner_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-target_compile_definitions(dit_runner_test PRIVATE
-    DIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/dit"
 )
 
 add_executable(embedding_ipc_test tests/unit/ipc/embedding_ipc_test.cpp)
@@ -1418,6 +1419,9 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_video.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
@@ -1571,6 +1575,9 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_video.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
@@ -2090,6 +2097,7 @@ set(SOURCES
     src/services/embedding_service.cpp
     src/api/image_controller.cpp
     src/api/video_controller.cpp
+    src/utils/media_url_downloader.cpp
     src/api/video_ui_controller.cpp
     src/runtime/runners/sdxl/sdxl_runner.cpp
     src/runtime/runners/media_ipc_runner.cpp
@@ -2113,6 +2121,9 @@ set(SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_video.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_image.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp

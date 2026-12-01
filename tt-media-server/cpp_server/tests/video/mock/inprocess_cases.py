@@ -37,7 +37,6 @@ from pathlib import Path
 import worker_crash_cases as w
 
 GEN = w.GENERATIONS
-FINAL = ("completed", "failed", "cancelled")
 note = w.note
 
 
@@ -53,6 +52,7 @@ def server(port, tag, workdir, **env):
     proc, log = w.start(
         port,
         f"ip{tag}",
+        0,
         workdir,
         {k: (None if v is None else str(v)) for k, v in base.items()},
     )
@@ -229,9 +229,9 @@ def case_queue(wd):
             "cancel of the running job: cancelling",
             f"{st} {body.get('status')}",
         )
-        first = w.wait_job(port, ids[0], FINAL, 20)
+        first = w.wait_job(port, ids[0], w.FINAL, 20)
         note(first[0] == "cancelled", "the running job ends cancelled", first[0])
-        third = w.wait_job(port, ids[2], FINAL, 20)
+        third = w.wait_job(port, ids[2], w.FINAL, 20)
         note(third[0] == "completed", "the third job runs next and completes", third[0])
         second = w.job(port, ids[1])[0]
         note(second == "cancelled", "the cancelled queued job stays cancelled", second)
@@ -270,8 +270,8 @@ def case_sync(wd):
     )
     try:
         note(ready(port), "server ready")
-        import urllib.request
         import json
+        import urllib.request
 
         def sync(prompt):
             req = urllib.request.Request(
@@ -389,7 +389,7 @@ def case_shutdown(wd):
 
 def case_warmup(wd):
     print("=== warmup: the device runner fails its warmup in process mode ===")
-    port = 18180
+    port = 18179
     env = dict(TT_VIDEO_PYTHON_DIR="/nonexistent", MODEL_RUNNER_TYPE=None)
     proc, log, _ = server(port, "w", wd, **env)
     try:

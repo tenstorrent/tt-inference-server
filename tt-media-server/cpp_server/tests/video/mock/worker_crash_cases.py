@@ -7,17 +7,17 @@
 Starts its own tt_media_server_cpp (private shm names and ports, a temporary
 output folder) with two DEVICE_IDS groups (two worker processes; one group would
 run the runner in the server process), kills a worker process with SIGKILL and
-checks what the service does. A dead worker is not restarted: the service is marked failed and
-the server process exits with code 1, so a supervisor (systemd, Kubernetes)
-starts a fresh one. The job table lives in the server process, so no job is left
-waiting for a worker that is gone.
+checks what the service does:
 
-  A. kill -9 of the worker while a job runs and another one waits in the queue:
-     the server exits with code 1 and says why in its log.
-  B. warmup failure of the device runner (a wrong TT_VIDEO_PYTHON_DIR, so the
-     cpp_dit_adapters package is not found and no chip is opened): the worker
-     process must exit, so that the service sees the dead worker and shuts the
-     server down with code 1. Before the fix the worker
+  A. default restart limit: of the two jobs running, the one the dead worker had
+     taken becomes `failed` (`processing_error`) and the other completes, a new
+     worker starts, the job that was waiting in the queue is served, and a new
+     job completes.
+  B. TT_VIDEO_WORKER_MAX_RESTARTS=1: the first crash is recovered, the second
+     one makes the server exit with code 1.
+  C. warmup failure of the device runner (a wrong TT_VIDEO_PYTHON_DIR, so
+     the cpp_dit_adapters package is not found and no chip is opened): the worker process must exit, so that the service sees the dead
+     worker and shuts the server down with code 1. Before the fix the worker
      logged "exiting after fatal error" but hung on exit (the Python GIL was
      still held), and the server kept running with `model_ready=true`. A second
      defect hid behind it: `stop()` called `attr()` on null Python handles and the
@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[3]
 BINARY = ROOT / "build" / "tt_media_server_cpp"
 KEY = "test"
 GENERATIONS = "/v1/videos/generations"
+FINAL = ("completed", "failed", "cancelled")
 
 results = []
 
@@ -50,7 +51,7 @@ def note(ok, name, detail=""):
     print(f"{'PASS' if ok else 'FAIL'}  {name} {detail}".rstrip(), flush=True)
 
 
-def start(port, tag, workdir, extra_env=None):
+def start(port, tag, max_restarts, workdir, extra_env=None):
     env = dict(
         os.environ,
         MODEL_SERVICE="video",
@@ -63,10 +64,11 @@ def start(port, tag, workdir, extra_env=None):
         TT_MEDIA_RESULT_QUEUE=f"wc{tag}_results",
         TT_WARMUP_SIGNALS_QUEUE=f"wc{tag}_warm",
         TT_WORKER_METRICS_SHM=f"/wc{tag}_metrics",
-        # These cases are about worker processes (kill one, shm queues). One
-        # DEVICE_IDS group runs the runner in the server process, so the mock
-        # server gets two groups, hence two workers (the mock runner opens no
-        # chip). inprocess_cases.py covers one group.
+        TT_VIDEO_WORKER_MAX_RESTARTS=str(max_restarts),
+        # These cases are about worker processes (kill one, restart it, shm
+        # queues). One DEVICE_IDS group runs the runner in the server process, so
+        # the mock server gets two groups, hence two workers (the mock runner
+        # opens no chip). inprocess_cases.py covers one group.
         DEVICE_IDS="(0),(1)",
     )
     for key, value in (extra_env or {}).items():
@@ -146,6 +148,11 @@ def worker(port, worker_id="0"):
     return workers(port).get(worker_id, (None, None))
 
 
+def new_worker_ready(port, old_pid):
+    pid, alive = worker(port)
+    return pid if pid and pid != old_pid and alive and model_ready(port) else None
+
+
 def job(port, jid):
     status, body = call(port, "GET", f"{GENERATIONS}/{jid}")
     return (body.get("status") if status == 200 else f"http{status}"), body
@@ -164,11 +171,9 @@ def wait_job(port, jid, wanted, timeout):
 
 
 def case_a(workdir):
-    print(
-        "=== A. kill -9 of one of two workers while both run a job and a third waits ==="
-    )
+    print("=== A. kill -9 of one of two workers while both run a job and a third waits ===")
     port = 18150
-    proc, log = start(port, "a", workdir)
+    proc, _ = start(port, "a", 3, workdir)
     try:
         note(bool(wait_until(lambda: model_ready(port), 60)), "server ready")
         pid0, _ = worker(port)
@@ -192,29 +197,68 @@ def case_a(workdir):
 
         os.kill(pid0, signal.SIGKILL)
         t0 = time.time()
-        exited = wait_until(lambda: proc.poll() is not None, 30)
+        s1, body1 = wait_job(port, id1, FINAL, 40)
+        s2, body2 = wait_job(port, id2, FINAL, 40)
+        errors = [(b.get("error") or {}).get("code") for b in (body1, body2)]
         note(
-            bool(exited) and proc.returncode == 1,
-            "the server process exits with code 1 (nothing waits for the dead worker)",
-            f"exit code={proc.poll()} after {time.time() - t0:.1f}s",
+            sorted([s1, s2]) == ["completed", "failed"] and "processing_error" in errors,
+            "the job of the dead worker becomes failed/processing_error, the other completes",
+            f"status={s1},{s2} codes={errors} after {time.time() - t0:.1f}s",
         )
-        text = log.read_text(errors="replace")
+        pid1 = wait_until(lambda: new_worker_ready(port, pid0), 60)
         note(
-            "fatal worker error" in text,
-            "the log says the server exits because of a fatal worker error",
+            pid1 is not None,
+            "a new worker process is started and the model is ready again",
+            f"old pid={pid0} new pid={pid1} after {time.time() - t0:.1f}s",
         )
+        s3, _ = wait_job(port, id3, FINAL, 40)
+        note(
+            s3 == "completed",
+            "job 3 (still waiting in the queue) is served",
+            f"status={s3}",
+        )
+        id4 = call(port, "POST", GENERATIONS, {"prompt": "job four"})[1]["id"]
+        s4, _ = wait_job(port, id4, FINAL, 40)
+        note(s4 == "completed", "a new job after the restart completes", f"status={s4}")
     finally:
         stop(proc)
 
 
 def case_b(workdir):
-    print("=== B. the device runner fails its warmup: the worker must exit ===")
+    print("=== B. restart limit: TT_VIDEO_WORKER_MAX_RESTARTS=1, kill worker 0 twice ===")
     port = 18151
+    proc, log = start(port, "b", 1, workdir)
+    try:
+        note(bool(wait_until(lambda: model_ready(port), 60)), "server ready")
+        pid0, _ = worker(port)
+        os.kill(pid0, signal.SIGKILL)
+        pid1 = wait_until(lambda: new_worker_ready(port, pid0), 60)
+        note(
+            pid1 is not None,
+            "first crash: the worker is restarted (within the limit)",
+            f"old={pid0} new={pid1}",
+        )
+        os.kill(pid1, signal.SIGKILL)
+        t0 = time.time()
+        exited = wait_until(lambda: proc.poll() is not None, 60)
+        note(
+            bool(exited) and proc.returncode == 1,
+            "second crash (over the limit): the server process exits with code 1",
+            f"exit code={proc.poll()} after {time.time() - t0:.1f}s",
+        )
+        note("giving up" in log.read_text(errors="replace"), "the log says the service gave up")
+    finally:
+        stop(proc)
+
+
+def case_c(workdir):
+    print("=== C. the device runner fails its warmup: the worker must exit ===")
+    port = 18152
     # MODEL_RUNNER_TYPE is removed so that the real VideoDeviceRunner is used. The
-    # runner looks for the cpp_dit_adapters package before importing anything, so
-    # with a wrong directory it fails before any device is touched.
+    # runner looks for the cpp_dit_adapters package before importing anything, so with a
+    # wrong directory it fails before any device is touched.
     env = dict(TT_VIDEO_PYTHON_DIR="/nonexistent", MODEL_RUNNER_TYPE=None)
-    proc, log = start(port, "b", workdir, env)
+    proc, log = start(port, "c", 0, workdir, env)
     try:
         t0 = time.time()
         exited = wait_until(lambda: proc.poll() is not None, 30)
@@ -240,6 +284,7 @@ def main():
         workdir = Path(tmp)
         case_a(workdir)
         case_b(workdir)
+        case_c(workdir)
     failed = results.count(False)
     print(f"\n{len(results) - failed} PASS, {failed} FAIL")
     raise SystemExit(1 if failed else 0)

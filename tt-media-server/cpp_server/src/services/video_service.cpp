@@ -73,9 +73,9 @@ domain::video::VideoResponse responseFromJson(uint32_t taskId,
   return response;
 }
 
-constexpr size_t DEFAULT_MAX_JOBS = 10000;
-// Python job_retention_seconds
-constexpr int64_t DEFAULT_JOB_RETENTION_SECONDS = 86400;
+constexpr size_t kMaxJobs = 10000;
+constexpr int64_t kJobRetentionSeconds = 86400;  // Python job_retention_seconds
+constexpr int64_t kRestartWindowSeconds = 3600;
 
 int64_t envInt64(const char* name, int64_t fallback) {
   const char* value = std::getenv(name);
@@ -206,11 +206,12 @@ VideoService::VideoService(
       videoConfig(std::move(config)),
       payloadDir(std::filesystem::temp_directory_path() /
                  ("tt-video-ipc-" + std::to_string(::getpid()))),
-      jobs(
-          static_cast<size_t>(std::max<int64_t>(
-              1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)) {
+      jobs(static_cast<size_t>(std::max<int64_t>(
+               1, envInt64("MAX_JOBS", static_cast<int64_t>(kMaxJobs)))),
+           envInt64("JOB_RETENTION_SECONDS", kJobRetentionSeconds)) {
   std::filesystem::create_directories(payloadDir);
+  maxWorkerRestarts_ = static_cast<size_t>(
+      std::max<int64_t>(0, envInt64("TT_VIDEO_WORKER_MAX_RESTARTS", 3)));
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
   }
@@ -229,10 +230,9 @@ VideoService::VideoService(
 VideoService::VideoService(config::VideoConfig config)
     : BaseAsyncService("VideoService", nullptr, nullptr),
       videoConfig(std::move(config)),
-      jobs(
-          static_cast<size_t>(std::max<int64_t>(
-              1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      jobs(static_cast<size_t>(std::max<int64_t>(
+               1, envInt64("MAX_JOBS", static_cast<int64_t>(kMaxJobs)))),
+           envInt64("JOB_RETENTION_SECONDS", kJobRetentionSeconds)),
       inProcess_(true) {
   videoConfig.worker_id = 0;
   videoConfig.visible_devices = config::visibleDevicesForWorker(0);
@@ -285,6 +285,46 @@ void VideoService::stopSweeper() {
   if (sweeper_.joinable()) sweeper_.join();
 }
 
+// A dead video worker is restarted (the shm task queue keeps the queued tasks,
+// the new worker takes them after its warmup) unless: it is a multihost launch
+// (all ranks run in lockstep, one cannot be replaced alone), restarts are
+// disabled (TT_VIDEO_WORKER_MAX_RESTARTS=0), or it already restarted that many
+// times within the last hour (a crash loop). Then the service fails as before
+// and the process exits so a supervisor can restart it.
+bool VideoService::tryRecoverWorker(size_t workerIdx) {
+  if (maxWorkerRestarts_ == 0 || !workerManager()) return false;
+  if (envInt64("OMPI_COMM_WORLD_SIZE", 1) > 1) return false;
+  {
+    std::lock_guard<std::mutex> lock(restartMutex_);
+    const auto now = std::chrono::steady_clock::now();
+    while (!restartTimes_.empty() &&
+           now - restartTimes_.front() >
+               std::chrono::seconds(kRestartWindowSeconds)) {
+      restartTimes_.pop_front();
+    }
+    if (restartTimes_.size() >= maxWorkerRestarts_) {
+      TT_LOG_ERROR(
+          "[VideoService] Worker {} died; {} restarts within the last hour, "
+          "giving up",
+          workerIdx, restartTimes_.size());
+      tt::metrics::ServerMetrics::instance().onVideoWorkerRestart("gave_up");
+      return false;
+    }
+    restartTimes_.push_back(now);
+  }
+  try {
+    workerManager()->restartWorker(workerIdx);
+  } catch (const std::exception& e) {
+    TT_LOG_ERROR("[VideoService] Restart of worker {} failed: {}", workerIdx,
+                 e.what());
+    tt::metrics::ServerMetrics::instance().onVideoWorkerRestart("failed");
+    return false;
+  }
+  tt::metrics::ServerMetrics::instance().onVideoWorkerRestart("ok");
+  TT_LOG_WARN("[VideoService] Worker {} died and was restarted", workerIdx);
+  return true;
+}
+
 std::string VideoService::runnerInUse() const {
   if (!videoConfig.pythonRunner.empty()) return videoConfig.pythonRunner;
   return config::toClientRunnerName(videoConfig.runner_type);
@@ -308,34 +348,16 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
   }
   const uint32_t taskId = request.task_id;
   // Python order (_enforceAdmissionLimits): outstanding jobs vs queue size
-  // (429) first, then stored records vs max jobs (503). Both are checked in
-  // create(), under the store lock, so two requests cannot both pass the check.
-  Json::Value metadata;
+  // (429) first, then stored records vs max jobs (503, thrown by create()).
+  if (jobs.activeCount() >= maxQueueSize) throw QueueFullException{};
+  auto metadata = jobs.create(taskId, servedModelName(),
+                              request.toJson(/*withMedia=*/false));
   try {
-    metadata = jobs.create(taskId, servedModelName(),
-                           request.toJson(/*withMedia=*/false), maxQueueSize);
-  } catch (const ActiveJobLimitException&) {
-    throw QueueFullException{};
-  }
-  {
-    std::lock_guard<std::mutex> lock(submitMutex_);
-    jobTasks_.insert(taskId);
-  }
-  try {
-    submitRequestAsync(
-        std::move(request), [this, taskId](domain::video::VideoResponse&& r) {
-          // Counted by what the job ended as: a cancelled or
-          // stale job's discarded result is not an "ok" task.
-          if (const auto ok = jobs.complete(taskId, r.videoPath, r.error)) {
-            tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-                *ok, r.generationTimeSeconds, r.e2eSeconds);
-          }
-        });
+    submitRequestAsync(std::move(request),
+                       [this, taskId](domain::video::VideoResponse&& r) {
+                         jobs.complete(taskId, r.videoPath, r.error);
+                       });
   } catch (...) {
-    {
-      std::lock_guard<std::mutex> lock(submitMutex_);
-      jobTasks_.erase(taskId);
-    }
     jobs.erase(taskId);
     throw;
   }
@@ -395,10 +417,6 @@ std::optional<Json::Value> VideoService::cancelJob(uint32_t jobId) {
           removedFromQueue = true;
         }
       }
-    }
-    if (removedFromQueue) {
-      std::lock_guard<std::mutex> lock(submitMutex_);
-      jobTasks_.erase(jobId);  // its task never runs
     }
     if (cancelled) {
       TT_LOG_INFO(
@@ -460,7 +478,7 @@ void VideoService::removeCancelMarker(uint32_t taskId) const {
 }
 
 void VideoService::onTaskClaimed(
-    size_t /*workerIdx*/, const IpcResult& result,
+    size_t workerIdx, const IpcResult& result,
     std::chrono::steady_clock::time_point /*claimTime*/, double queueWaitMs,
     double shmEnqueueMs) {
   auto& metrics = tt::metrics::ServerMetrics::instance();
@@ -468,7 +486,15 @@ void VideoService::onTaskClaimed(
   metrics.onVideoOverhead(
       tt::metrics::ServerMetrics::VideoOverheadPhase::ShmEnqueue,
       shmEnqueueMs / 1000.0);
-  jobs.markInProgress(result.getTaskId());
+  // Remember which worker process holds the job (Python's
+  // `worker_assignment.identity`), for stopping or replacing it later.
+  int pid = 0;
+  if (auto* manager = workerManager()) {
+    if (auto* worker = manager->worker(workerIdx)) {
+      pid = static_cast<int>(worker->pid.load());
+    }
+  }
+  jobs.markInProgress(result.getTaskId(), static_cast<int>(workerIdx), pid);
   refreshJobGauges();
 }
 
@@ -543,20 +569,8 @@ domain::video::VideoResponse VideoService::buildResponse(
                        .count();
     }
   }
-  response.e2eSeconds = e2eSeconds;
-  // A job's outcome is only known once jobs.complete() has applied the final
-  // status (a cancelled or stale job's result is discarded), so a job records
-  // its outcome in createJob(). A request without a job (sync mode) is done
-  // now.
-  bool belongsToJob = false;
-  {
-    std::lock_guard<std::mutex> lock(submitMutex_);
-    belongsToJob = jobTasks_.count(taskId) > 0;
-  }
-  if (!belongsToJob) {
-    tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-        response.error.empty(), result.generation_time_seconds, e2eSeconds);
-  }
+  tt::metrics::ServerMetrics::instance().onVideoTaskDone(
+      response.error.empty(), result.generation_time_seconds, e2eSeconds);
   return response;
 }
 
@@ -564,7 +578,6 @@ void VideoService::cleanupTask(uint32_t taskId) {
   {
     std::lock_guard<std::mutex> lock(submitMutex_);
     submitTimes_.erase(taskId);
-    jobTasks_.erase(taskId);
   }
   std::error_code ec;
   std::filesystem::remove(payloadPath(taskId, "request"), ec);
@@ -601,9 +614,7 @@ void VideoService::start() {
   }
   // The runner thread and the HTTP threads read the environment while they
   // run; setenv() is only safe before they exist, so it all happens here, on
-  // the thread that starts the service. The sweeper thread already runs (the
-  // constructor starts it), but it only touches the job store and the metrics,
-  // and the two JOB_* variables it needs were read before it was created.
+  // the thread that starts the service.
   setWorkerEnvInProcess(videoConfig);
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     tt::runners::VideoDeviceRunner::prepareProcessEnvironment(videoConfig);
@@ -709,15 +720,6 @@ void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
 
 void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
                                     Callback onComplete) {
-  bool isJob = false;
-  {
-    // createJob() registers the task before it submits it, and deleteJob()
-    // does not unregister it, so a job stays a job even when its record is
-    // already gone. Read before inMutex_ is taken (cancelJob() takes the two
-    // in the other order).
-    std::lock_guard<std::mutex> lock(submitMutex_);
-    isJob = jobTasks_.count(request.task_id) > 0;
-  }
   bool stopping = false;
   {
     std::lock_guard<std::mutex> lock(inMutex_);
@@ -726,16 +728,9 @@ void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
     // queue nobody reads.
     stopping = inStop_ || inLoopExited_.load(std::memory_order_acquire);
     if (!stopping) {
-      // The capacity check and the push are one decision: preProcess() has
-      // looked at the queue earlier, but several HTTP threads can pass it
-      // before any of them pushes (a synchronous request has no job record
-      // for the store's own limit to count).
-      if (inQueue_.size() + (inRunning_ ? 1 : 0) >= maxQueueSize) {
-        throw QueueFullException{};
-      }
-      inQueue_.push_back(
-          InProcessTask{std::move(request), std::move(onComplete),
-                        std::chrono::steady_clock::now(), isJob});
+      inQueue_.push_back(InProcessTask{std::move(request),
+                                       std::move(onComplete),
+                                       std::chrono::steady_clock::now()});
     }
   }
   if (stopping) {
@@ -837,7 +832,8 @@ void VideoService::inProcessLoop() {
       // "in progress", never a task that is neither. A job cancelled between
       // jobs.create() and the enqueue is not in the deque for cancelJob() to
       // remove; the claim refuses it here instead.
-      if (jobs.claimForRun(taken->request.task_id, taken->isJob)) {
+      if (jobs.claimForRun(taken->request.task_id, 0,
+                           static_cast<int>(::getpid()))) {
         inRunning_ = taken->request.task_id;
       } else {
         cancelledBeforeClaim = true;
@@ -849,10 +845,6 @@ void VideoService::inProcessLoop() {
           "[VideoService] Skipping task {}: its job was cancelled before it "
           "was queued",
           task.request.task_id);
-      {
-        std::lock_guard<std::mutex> lock(submitMutex_);
-        jobTasks_.erase(task.request.task_id);
-      }
       refreshJobGauges();
       continue;
     }
@@ -899,23 +891,9 @@ void VideoService::serveInProcessTask(InProcessTask& task) {
   domain::video::VideoResponse response = runInProcessTask(task);
 
   const auto done = std::chrono::steady_clock::now();
-  response.e2eSeconds =
-      std::chrono::duration<double>(done - task.submitTime).count();
-  // As in the worker mode (buildResponse): a job's outcome is recorded by
-  // createJob()'s callback once jobs.complete() has applied the final status
-  // (a cancelled job's result is discarded, not counted); a request without a
-  // job (sync mode) is counted here.
-  const uint32_t taskId = task.request.task_id;
-  bool belongsToJob = false;
-  {
-    std::lock_guard<std::mutex> lock(submitMutex_);
-    belongsToJob = jobTasks_.erase(taskId) > 0;
-  }
-  if (!belongsToJob) {
-    metrics.onVideoTaskDone(response.error.empty(),
-                            response.generationTimeSeconds,
-                            response.e2eSeconds);
-  }
+  metrics.onVideoTaskDone(
+      response.error.empty(), response.generationTimeSeconds,
+      std::chrono::duration<double>(done - task.submitTime).count());
   // inRunning_ stays set until the callback has recorded the result (the loop
   // clears it), so the queue size does not drop while the job is in progress.
   if (task.onComplete) task.onComplete(std::move(response));

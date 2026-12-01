@@ -23,7 +23,6 @@ Usage:
 """
 
 import argparse
-import http.client
 import json
 import math
 import re
@@ -31,46 +30,33 @@ import statistics
 import sys
 import threading
 import time
-import urllib.parse
+import urllib.error
+import urllib.request
 
 GEN = "/v1/videos/generations"
 
 
 # ---------------------------------------------------------------- http helpers
 class Client:
-    """HTTP client of a server on this machine (the benchmark runs next to it).
-
-    The host is one of two constants, chosen by comparison, so the address that was
-    passed in never reaches the connection.
-    """
-
     def __init__(self, base, key):
-        parsed = urllib.parse.urlparse(base)
-        if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
-            raise SystemExit(
-                "--base-url must be http://127.0.0.1:PORT or http://localhost:PORT"
-            )
-        self.host = "127.0.0.1" if parsed.hostname == "127.0.0.1" else "localhost"
-        self.port = int(parsed.port or 80)
+        self.base = base.rstrip("/")
         self.key = key
 
     def call(self, method, path, body=None, auth=True, timeout=120, read=True):
-        """Returns (status, headers, bytes, seconds), for any status."""
+        """Returns (status, headers, bytes, seconds)."""
         data = None if body is None else json.dumps(body).encode()
-        headers = {}
+        r = urllib.request.Request(self.base + path, data=data, method=method)
         if auth and self.key:
-            headers["authorization"] = f"Bearer {self.key}"
+            r.add_header("authorization", f"Bearer {self.key}")
         if data is not None:
-            headers["content-type"] = "application/json"
-        conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+            r.add_header("content-type", "application/json")
         t0 = time.perf_counter()
         try:
-            conn.request(method, path, body=data, headers=headers)
-            resp = conn.getresponse()
-            raw = resp.read() if read else b""
-            return resp.status, resp.headers, raw, time.perf_counter() - t0
-        finally:
-            conn.close()
+            with urllib.request.urlopen(r, timeout=timeout) as resp:
+                raw = resp.read() if read else b""
+                return resp.status, resp.headers, raw, time.perf_counter() - t0
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read(), time.perf_counter() - t0
 
     def json(self, *a, **k):
         st, h, raw, dt = self.call(*a, **k)
@@ -104,9 +90,7 @@ def summarize(values):
 
 
 # ---------------------------------------------------------------- /metrics
-_LINE = re.compile(
-    r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([-+0-9.eE]+|NaN|\+Inf)$"
-)
+_LINE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([-+0-9.eE]+|NaN|\+Inf)$")
 
 
 def scrape(client):
@@ -143,7 +127,6 @@ def hist_delta(before, after, name, label_filter=""):
     tot = sum(pick(after, "_sum").values()) - sum(pick(before, "_sum").values())
     if cnt <= 0:
         return {"n": 0}
-
     # cumulative buckets summed over matching label sets
     def buckets(snap):
         acc = {}
@@ -181,18 +164,17 @@ def generic_deltas(before, after):
     gauges: the change, and the value at the end. Buckets are left out.
     """
     out = {}
-    names = {(n, lbl) for (n, lbl) in list(before) + list(after)}
-    for n, lbl in sorted(names):
+    names = {(n, l) for (n, l) in list(before) + list(after)}
+    for (n, l) in sorted(names):
         if n.endswith("_bucket") or n.endswith("_created") or n.endswith("_timestamp"):
             continue
-        b, a = before.get((n, lbl), 0.0), after.get((n, lbl), 0.0)
-        key = n + lbl
+        b, a = before.get((n, l), 0.0), after.get((n, l), 0.0)
+        key = n + l
         if n.endswith("_sum"):
-            cnt = after.get((n[:-4] + "_count", lbl), 0.0) - before.get(
-                (n[:-4] + "_count", lbl), 0.0
-            )
+            base = n[:-4] + "_count" + l
+            cnt = after.get((n[:-4] + "_count", l), 0.0) - before.get((n[:-4] + "_count", l), 0.0)
             if cnt > 0:
-                out[n[:-4] + lbl] = {"count": cnt, "sum": a - b, "mean": (a - b) / cnt}
+                out[n[:-4] + l] = {"count": cnt, "sum": a - b, "mean": (a - b) / cnt}
         elif n.endswith("_count"):
             continue
         elif a != b:
@@ -206,7 +188,9 @@ def server_side(before, after):
     res = {
         "queue_wait_s": hist_delta(before, after, "tt_video_queue_wait_seconds"),
         "generation_s": hist_delta(before, after, "tt_video_generation_seconds"),
-        "e2e_ok_s": hist_delta(before, after, "tt_video_e2e_seconds", 'outcome="ok"'),
+        "e2e_ok_s": hist_delta(
+            before, after, "tt_video_e2e_seconds", 'outcome="ok"'
+        ),
     }
     for phase in ("request_write", "shm_enqueue", "response_handling"):
         res[f"overhead_{phase}_s"] = hist_delta(
@@ -281,9 +265,7 @@ def run_job(client, prompt, steps, poll, timeout, download=True, extra=None):
             import os
 
             os.makedirs(SAVE_DIR, exist_ok=True)
-            rec["file"] = os.path.join(
-                SAVE_DIR, f"{prompt.replace(' ', '_')}-{steps}steps-{jid[:8]}.mp4"
-            )
+            rec["file"] = os.path.join(SAVE_DIR, f"{prompt.replace(' ', '_')}-{steps}steps-{jid[:8]}.mp4")
             with open(rec["file"], "wb") as handle:
                 handle.write(raw)
     else:
@@ -297,13 +279,7 @@ def phase_sequential(c, a):
     before = scrape(c)
     recs = []
     for i in range(a.calls):
-        r = run_job(
-            c,
-            FIXED_PROMPT or f"Test video generation {i + 1}",
-            a.steps,
-            a.poll,
-            a.timeout,
-        )
+        r = run_job(c, FIXED_PROMPT or f"Test video generation {i + 1}", a.steps, a.poll, a.timeout)
         r["index"] = i + 1
         # same formula as the Python benchmark: steps / elapsed (elapsed = until completed)
         r["steps_per_second"] = (a.steps / r["elapsed_s"]) if r.get("ok") else 0
@@ -323,9 +299,7 @@ def phase_sequential(c, a):
         "submit_ms": summarize([r["submit_s"] * 1000 for r in ok]),
         "download_s": summarize([r["download_s"] for r in ok]),
         "steps_per_second": summarize([r["steps_per_second"] for r in ok]),
-        "ttft_python_def_s": statistics.fmean([r["elapsed_s"] for r in ok])
-        if ok
-        else 0,
+        "ttft_python_def_s": statistics.fmean([r["elapsed_s"] for r in ok]) if ok else 0,
         "size_mb": summarize([r["size_bytes"] / 1e6 for r in ok]),
         "server": server_side(before, after),
         "metrics_delta": generic_deltas(before, after),
@@ -394,11 +368,7 @@ def phase_control(c, a):
         while pending and time.time() < deadline:
             for jid in list(pending):
                 st, g, _ = c.json("GET", f"{GEN}/{jid}")
-                if st == 200 and g.get("status") in (
-                    "completed",
-                    "failed",
-                    "cancelled",
-                ):
+                if st == 200 and g.get("status") in ("completed", "failed", "cancelled"):
                     pending.discard(jid)
             time.sleep(0.2)
         return wall, len(pending)
@@ -408,7 +378,9 @@ def phase_control(c, a):
         st, _, raw, _ = c.call("GET", "/v1/videos/jobs")
         lst = timed_loop(lambda: c.call("GET", "/v1/videos/jobs")[3], 10)
         stat = timed_loop(lambda: c.call("GET", f"{GEN}/{ids[0]}")[3], 50)
-        total = sum(v for (nm, _), v in scrape(c).items() if nm == "tt_video_jobs")
+        total = sum(
+            v for (nm, _), v in scrape(c).items() if nm == "tt_video_jobs"
+        )
         row = {
             "jobs_in_store": int(total) or len(ids),
             "unfinished": unfinished,
@@ -418,11 +390,8 @@ def phase_control(c, a):
             "get_status_ms_p50": stat["p50"],
         }
         curve.append(row)
-        print(
-            f"  store {row['jobs_in_store']} jobs: GET /jobs {row['list_ms_p50']:.1f} ms, "
-            f"{row['list_bytes'] / 1e3:.0f} KB",
-            flush=True,
-        )
+        print(f"  store {row['jobs_in_store']} jobs: GET /jobs {row['list_ms_p50']:.1f} ms, "
+              f"{row['list_bytes'] / 1e3:.0f} KB", flush=True)
     jid = ids[0]
     out = {
         "list_scaling": curve,
@@ -463,9 +432,7 @@ def phase_throughput(c, a):
                 if i >= a.jobs:
                     return
                 counter["next"] += 1
-            r = run_job(
-                c, f"throughput {i}", a.steps, a.poll, a.timeout, download=a.download
-            )
+            r = run_job(c, f"throughput {i}", a.steps, a.poll, a.timeout, download=a.download)
             with lock:
                 recs.append(r)
 
@@ -508,28 +475,16 @@ def main():
     ap.add_argument("--steps", type=int, default=40)
     ap.add_argument("--calls", type=int, default=3, help="sequential: videos")
     ap.add_argument("--burst", type=int, default=3, help="burst: videos at once")
-    ap.add_argument(
-        "--fill", default="100,500,1000,2000", help="control: store sizes to measure at"
-    )
-    ap.add_argument(
-        "--samples", type=int, default=200, help="control: calls per endpoint"
-    )
+    ap.add_argument("--fill", default="100,500,1000,2000", help="control: store sizes to measure at")
+    ap.add_argument("--samples", type=int, default=200, help="control: calls per endpoint")
     ap.add_argument("--jobs", type=int, default=300, help="throughput: jobs")
-    ap.add_argument(
-        "--clients", type=int, default=16, help="throughput: client threads"
-    )
+    ap.add_argument("--clients", type=int, default=16, help="throughput: client threads")
     ap.add_argument("--no-download", dest="download", action="store_false")
     ap.add_argument("--poll", type=float, default=1.0, help="poll interval in seconds")
     ap.add_argument("--timeout", type=float, default=1200)
     ap.add_argument("--out", default="")
-    ap.add_argument(
-        "--prompt",
-        default="",
-        help="prompt of every video (default: 'Test video generation N')",
-    )
-    ap.add_argument(
-        "--image", default="", help="image-to-video: PNG/JPEG file pinned at frame 0"
-    )
+    ap.add_argument("--prompt", default="", help="prompt of every video (default: 'Test video generation N')")
+    ap.add_argument("--image", default="", help="image-to-video: PNG/JPEG file pinned at frame 0")
     ap.add_argument("--save-dir", default="", help="keep the downloaded mp4 files here")
     a = ap.parse_args()
     global I2V_PROMPTS, SAVE_DIR, FIXED_PROMPT
@@ -538,9 +493,7 @@ def main():
         import base64
 
         with open(a.image, "rb") as handle:
-            I2V_PROMPTS = [
-                {"image": base64.b64encode(handle.read()).decode(), "frame_pos": 0}
-            ]
+            I2V_PROMPTS = [{"image": base64.b64encode(handle.read()).decode(), "frame_pos": 0}]
     SAVE_DIR = a.save_dir or None
 
     c = Client(a.base_url, a.api_key)
@@ -548,10 +501,7 @@ def main():
     if not (st == 200 and lv.get("model_ready") is True):
         print(f"server not ready at {a.base_url}: http{st} {lv}", file=sys.stderr)
         return 2
-    print(
-        f"phase {a.phase} against {a.base_url} (runner: {lv.get('runner_in_use')})",
-        flush=True,
-    )
+    print(f"phase {a.phase} against {a.base_url} (runner: {lv.get('runner_in_use')})", flush=True)
     result = PHASES[a.phase](c, a)
     result["phase"] = a.phase
     result["base_url"] = a.base_url

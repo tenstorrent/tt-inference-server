@@ -52,9 +52,16 @@ struct RunnerConfig {
   static RunnerConfig fromEnv();
 };
 
+/** MiniMax-H3's per-mesh preset, which only the pipeline module knows. */
+struct MiniMaxPreset {
+  bool ring = false;
+  bool traceDenoise = false;
+};
+
 /** Facts about the host that the models need and only tt-metal can answer. */
 struct HostEnv {
   bool blackhole = false;
+  std::function<MiniMaxPreset(MeshShape)> minimaxPreset;
 };
 
 /** How the mesh is opened (see openMesh in dit_runner.cpp). Anything unset

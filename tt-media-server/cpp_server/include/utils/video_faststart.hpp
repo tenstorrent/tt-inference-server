@@ -33,35 +33,36 @@ constexpr int kFaststartTimeoutSeconds = 60;
  */
 inline bool ensureFaststart(const std::string& input, const std::string& output,
                             int timeoutSeconds = kFaststartTimeoutSeconds) {
-  // posix_spawnp, not fork() + freopen() + exec: the server is multithreaded,
-  // and between fork() and exec() the child may only call async-signal-safe
-  // functions (freopen takes locks that another thread can hold at the fork,
-  // which would hang the child). The child is quiet: ffmpeg is chatty on stderr
-  // and must not read the server's stdin.
+  // posix_spawnp, not fork: the server has many threads (HTTP, Python, logger)
+  // and a fork child that calls freopen/malloc can deadlock on a lock another
+  // thread held at the time of the fork. The child's stdin/stdout/stderr point
+  // at /dev/null (ffmpeg is chatty and must not read the server stdin).
   posix_spawn_file_actions_t actions;
-  if (posix_spawn_file_actions_init(&actions) != 0) return false;
-  const bool actionsOk =
-      posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
-                                       O_RDONLY, 0) == 0 &&
-      posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null",
-                                       O_WRONLY, 0) == 0 &&
-      posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
-                                       O_WRONLY, 0) == 0;
-  if (!actionsOk) {
-    posix_spawn_file_actions_destroy(&actions);
+  if (::posix_spawn_file_actions_init(&actions) != 0) return false;
+  struct ActionsGuard {
+    posix_spawn_file_actions_t* a;
+    ~ActionsGuard() { ::posix_spawn_file_actions_destroy(a); }
+  } guard{&actions};
+  if (::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
+                                         O_RDONLY, 0) != 0 ||
+      ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null",
+                                         O_WRONLY, 0) != 0 ||
+      ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
+                                         O_WRONLY, 0) != 0) {
     return false;
   }
   std::vector<std::string> args = {"ffmpeg",    "-y",        "-i",
                                    input,       "-c",        "copy",
                                    "-movflags", "faststart", output};
   std::vector<char*> argv;
+  argv.reserve(args.size() + 1);
   for (auto& a : args) argv.push_back(a.data());
   argv.push_back(nullptr);
   pid_t pid = 0;
-  const int rc =
-      ::posix_spawnp(&pid, "ffmpeg", &actions, nullptr, argv.data(), environ);
-  posix_spawn_file_actions_destroy(&actions);
-  if (rc != 0) return false;  // ffmpeg is not installed, or no process left
+  if (::posix_spawnp(&pid, "ffmpeg", &actions, nullptr, argv.data(),
+                     ::environ) != 0) {
+    return false;  // no ffmpeg on PATH, or the spawn failed
+  }
 
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);

@@ -4,25 +4,31 @@
 #include "api/video_controller.hpp"
 
 #include <drogon/MultiPart.h>
+#include <trantor/utils/ConcurrentTaskQueue.h>
 #include <json/json.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iomanip>
 #include <optional>
 #include <sstream>
+#include <vector>
 
 #include "config/settings.hpp"
+#include "domain/video/ordered_json.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "domain/video/video_media.hpp"
 #include "domain/video/video_mode.hpp"
 #include "domain/video_generate_request.hpp"
 #include "services/service_container.hpp"
 #include "utils/http_range.hpp"
-#include "utils/id_generator.hpp"
 #include "utils/image_codec.hpp"
+#include "utils/id_generator.hpp"
 #include "utils/logger.hpp"
+#include "utils/media_url_downloader.hpp"
+#include "utils/media_url_policy.hpp"
 
 namespace tt::api {
 
@@ -32,8 +38,10 @@ using Callback = std::function<void(const drogon::HttpResponsePtr&)>;
 
 drogon::HttpResponsePtr jsonBody(const Json::Value& value,
                                  drogon::HttpStatusCode status) {
-  auto resp = drogon::HttpResponse::newHttpJsonResponse(value);
+  auto resp = drogon::HttpResponse::newHttpResponse();
   resp->setStatusCode(status);
+  resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+  resp->setBody(tt::domain::video::orderedJson(value));
   return resp;
 }
 
@@ -80,7 +88,6 @@ drogon::HttpResponsePtr syncFileResponse(
   }
   const auto size = fs::file_size(response.videoPath, ec);
   if (ec || size == 0) {
-    discard(response.videoPath);
     return videoError(drogon::k500InternalServerError,
                       "Video generation failed: empty file generated",
                       "server_error");
@@ -91,7 +98,6 @@ drogon::HttpResponsePtr syncFileResponse(
   {
     std::ifstream in(response.videoPath, std::ios::binary);
     if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
-      discard(response.videoPath);
       return videoError(
           drogon::k500InternalServerError,
           "Video generation failed: cannot read " + response.videoPath,
@@ -142,6 +148,11 @@ void VideoController::generateI2V(const drogon::HttpRequestPtr& req,
   handle(req, std::move(callback), domain::video::VideoRoute::I2V, nullptr);
 }
 
+void VideoController::generateRef2va(const drogon::HttpRequestPtr& req,
+                                     Callback&& callback) {
+  handle(req, std::move(callback), domain::video::VideoRoute::Ref2va, nullptr);
+}
+
 namespace {
 
 /** "png", "jpeg" or "webp" from the magic bytes; empty for anything else. */
@@ -164,23 +175,133 @@ drogon::HttpResponsePtr refusal(int status, const std::string& message) {
                     status >= 500 ? "server_error" : "invalid_request_error");
 }
 
-/** URLs are refused with 400 unless the operator enables downloads: with the
- *  Python default (no allowed domains, no public hosts) every URL-valued media
- *  field is refused the same way. Downloading is a separate step. */
-std::optional<std::string> mediaUrlRefusal(const Json::Value& body) {
-  const char* message =
-      "Media URL downloads are not enabled on this server; send the media "
-      "as base64";
-  const Json::Value& prompts = body["image_prompts"];
-  if (prompts.isArray()) {
-    for (const auto& entry : prompts) {
-      if (entry.isObject() && entry["image"].isString() &&
-          domain::video::isMediaUrl(entry["image"].asString())) {
-        return message;
+namespace mu = tt::utils::media_url;
+
+/** The URL policy of this deployment, read once from the environment (see
+ *  utils/media_url_policy.hpp). With no MEDIA_URL_ALLOWED_DOMAINS every URL is
+ *  refused with 400, as on the Python server. */
+const mu::Config& mediaUrlConfig() {
+  static const mu::Config config = [] {
+    mu::Config c;
+    try {
+      c = mu::Config::fromEnv();
+    } catch (const std::exception& e) {
+      TT_LOG_ERROR("[VideoController] {}; media URLs are refused", e.what());
+      c.enabled = false;
+    }
+    if (c.allowPublicHosts) {
+      TT_LOG_WARN(
+          "[VideoController] MEDIA_URL_ALLOW_PUBLIC_HOSTS is not supported by "
+          "this server and is ignored: only MEDIA_URL_ALLOWED_DOMAINS decides");
+    }
+    return c;
+  }();
+  return config;
+}
+
+/** One media field that holds a URL: the node to fix up and the cap of the
+ *  base64 it turns into. */
+struct UrlSlot {
+  Json::Value* node;
+  bool imagePrompt;  // image_prompts[].image, else references.*[].url
+  size_t capChars;
+  std::string url;
+  std::string kind;  // "image", "video" or "audio"
+};
+
+std::vector<UrlSlot> urlSlots(domain::VideoGenerateRequest& request) {
+  namespace dv = domain::video;
+  std::vector<UrlSlot> slots;
+  if (request.imagePrompts) {
+    for (auto& entry : *request.imagePrompts) {
+      if (entry["image"].isString() &&
+          dv::isMediaUrl(entry["image"].asString())) {
+        slots.push_back({&entry, true, dv::kMaxBase64ImageLen,
+                         entry["image"].asString(), "image"});
       }
     }
   }
-  return std::nullopt;
+  if (request.references) {
+    struct Group {
+      const char* key;
+      size_t cap;
+      const char* kind;
+    };
+    for (const Group& group : {Group{"images", dv::kMaxBase64ImageLen, "image"},
+                               Group{"videos", dv::kMaxBase64VideoLen, "video"},
+                               Group{"audios", dv::kMaxBase64AudioLen, "audio"}}) {
+      for (auto& source : (*request.references)[group.key]) {
+        if (source.isMember("url")) {
+          slots.push_back({&source, false, group.cap,
+                           source["url"].asString(), group.kind});
+        }
+      }
+    }
+  }
+  return slots;
+}
+
+/** Base64 characters the request carries in its body (URLs are not in it). */
+size_t inlineMediaChars(const domain::VideoGenerateRequest& request) {
+  namespace dv = domain::video;
+  size_t total = 0;
+  if (request.imagePrompts) {
+    for (const auto& entry : *request.imagePrompts) {
+      const std::string image = entry["image"].asString();
+      if (!dv::isMediaUrl(image)) total += image.size();
+    }
+  }
+  if (request.references) {
+    for (const char* kind : {"images", "videos", "audios"}) {
+      for (const auto& source : (*request.references)[kind]) {
+        if (source.isMember("b64")) total += source["b64"].asString().size();
+      }
+    }
+  }
+  return total;
+}
+
+/** Downloads every URL of the request and puts its base64 in its place, so the
+ *  runner and the checks see what an inline request would have carried
+ *  (Python's `_resolve_image_prompt_urls` / `_resolve_media_source_urls`).
+ *  All the URLs of one request share one time budget. Throws MediaUrlError or
+ *  MediaRequestError. */
+void resolveMediaUrls(domain::VideoGenerateRequest& request) {
+  const mu::Config& config = mediaUrlConfig();
+  const auto deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+          std::chrono::duration<double>(config.timeoutSeconds));
+  for (const UrlSlot& slot : urlSlots(request)) {
+    const std::string bytes = mu::downloadMediaUrl(slot.url, slot.kind, config, deadline);
+    const std::string encoded = tt::utils::image_codec::base64Encode(
+        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    if (encoded.size() > slot.capChars) {
+      throw domain::video::MediaRequestError(
+          413, "Downloaded media base64-encodes to " +
+                   std::to_string(encoded.size()) + " chars, over the " +
+                   std::to_string(slot.capChars) + "-char cap");
+    }
+    if (slot.imagePrompt) {
+      (*slot.node)["image"] = encoded;
+    } else {
+      slot.node->removeMember("url");
+      (*slot.node)["b64"] = encoded;
+    }
+  }
+}
+
+/** Four threads for the ffprobe runs of the media checks. */
+trantor::ConcurrentTaskQueue& mediaCheckQueue() {
+  static trantor::ConcurrentTaskQueue queue(4, "video-media-check");
+  return queue;
+}
+
+/** Four threads for the media downloads (a download can take minutes, so it
+ *  does not share the threads of the quick ffprobe runs). */
+trantor::ConcurrentTaskQueue& mediaDownloadQueue() {
+  static trantor::ConcurrentTaskQueue queue(4, "video-media-download");
+  return queue;
 }
 
 }  // namespace
@@ -194,9 +315,8 @@ void VideoController::generateI2VUpload(const drogon::HttpRequestPtr& req,
   }
   drogon::MultiPartParser parser;
   if (parser.parse(req) != 0 || parser.getFiles().empty()) {
-    callback(refusal(422,
-                     "Request must be multipart/form-data with an "
-                     "`image` file and a `prompt` field"));
+    callback(refusal(422, "Request must be multipart/form-data with an "
+                          "`image` file and a `prompt` field"));
     return;
   }
   const auto& params = parser.getParameters();
@@ -211,16 +331,14 @@ void VideoController::generateI2VUpload(const drogon::HttpRequestPtr& req,
   }
   const std::string_view content = image->fileContent();
   if (content.size() > dv::kMaxUploadBytes) {
-    callback(refusal(413, "Image exceeds " +
-                              std::to_string(dv::kMaxUploadBytes) +
+    callback(refusal(413, "Image exceeds " + std::to_string(dv::kMaxUploadBytes) +
                               "-byte upload cap"));
     return;
   }
   const std::string format = imageFormat(std::string(content.substr(0, 16)));
   if (format.empty()) {
-    callback(refusal(415,
-                     "Unsupported image content_type; allowed: "
-                     "['image/jpeg', 'image/png', 'image/webp']"));
+    callback(refusal(415, "Unsupported image content_type; allowed: "
+                          "['image/jpeg', 'image/png', 'image/webp']"));
     return;
   }
   Json::Value body;
@@ -234,18 +352,19 @@ void VideoController::generateI2VUpload(const drogon::HttpRequestPtr& req,
       if (it == params.end() || it->second.empty()) return std::nullopt;
       return std::stoll(it->second);
     };
-    entry["frame_pos"] =
-        static_cast<Json::Int64>(number("frame_pos").value_or(0));
+    entry["frame_pos"] = static_cast<Json::Int64>(number("frame_pos").value_or(0));
     body["image_prompts"].append(entry);
-    body["num_inference_steps"] =
-        static_cast<Json::Int64>(number("num_inference_steps").value_or(12));
+    // MiniMax-H3 takes no step count; the others default to 12 here.
+    if (!dv::isMiniMaxH3(deployment_)) {
+      body["num_inference_steps"] =
+          static_cast<Json::Int64>(number("num_inference_steps").value_or(12));
+    }
     if (const auto seed = number("seed")) {
       body["seed"] = static_cast<Json::Int64>(*seed);
     }
   } catch (const std::exception&) {
-    callback(refusal(422,
-                     "frame_pos, num_inference_steps and seed must be "
-                     "integers"));
+    callback(refusal(422, "frame_pos, num_inference_steps and seed must be "
+                          "integers"));
     return;
   }
   const auto negative = params.find("negative_prompt");
@@ -270,10 +389,8 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
     body = *prepared;
   } else {
     auto json = req->getJsonObject();
-    if (!json || !json->isObject()) {
-      // 422 like FastAPI/pydantic for every malformed or invalid body; valid
-      // JSON that is not an object (`[]`, `123`) would make the member calls
-      // below throw.
+    if (!json) {
+      // 422 like FastAPI/pydantic for every malformed or invalid body.
       callback(videoError(drogon::k422UnprocessableEntity, "Invalid JSON body",
                           "invalid_request_error"));
       return;
@@ -302,17 +419,17 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
   }
 
   // Each route reads only its own media field, like the Python request
-  // classes: `/generations` ignores image_prompts, `/i2v` needs them.
-  if (const auto no = mediaUrlRefusal(body)) {
-    callback(refusal(400, *no));
-    return;
-  }
+  // classes: `/generations` ignores image_prompts and references, `/i2v` needs
+  // image_prompts and ignores references, `/ref2va` the other way round.
   Json::Value shaped = body;
   if (route != dv::VideoRoute::I2V) shaped.removeMember("image_prompts");
-  shaped.removeMember("references");
-  if (route == dv::VideoRoute::I2V &&
-      (!shaped.isMember("image_prompts") || shaped["image_prompts"].isNull())) {
-    callback(refusal(422, "Missing required field: image_prompts"));
+  if (route != dv::VideoRoute::Ref2va) shaped.removeMember("references");
+  const char* required = route == dv::VideoRoute::I2V    ? "image_prompts"
+                         : route == dv::VideoRoute::Ref2va ? "references"
+                                                           : nullptr;
+  if (required != nullptr &&
+      (!shaped.isMember(required) || shaped[required].isNull())) {
+    callback(refusal(422, std::string("Missing required field: ") + required));
     return;
   }
 
@@ -320,16 +437,86 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
   try {
     request = domain::VideoGenerateRequest::fromJson(
         shaped, tt::utils::TaskIDGenerator::generate());
-    dv::checkRequestMedia(*request, deployment_);
-  } catch (const dv::MediaRequestError& e) {
-    callback(refusal(e.status(), e.what()));
-    return;
   } catch (const std::exception& e) {
     callback(videoError(drogon::k422UnprocessableEntity, e.what(),
                         "invalid_request_error"));
     return;
   }
 
+  // URL media (allowed domains only): every URL is checked against the policy
+  // now, without any network, so a refused one answers at once; the downloads
+  // and the checks then run on a helper thread, like the clip probes.
+  const bool hasUrls = !urlSlots(*request).empty();
+  if (hasUrls) {
+    try {
+      for (const UrlSlot& slot : urlSlots(*request)) {
+        mu::checkPolicy(slot.url, mediaUrlConfig());
+      }
+    } catch (const mu::MediaUrlError& e) {
+      callback(refusal(e.status(), e.what()));
+      return;
+    }
+  }
+  // The media checks read the image headers and run ffprobe on each video and
+  // audio clip (tens of milliseconds each). A request with clips is checked on
+  // a helper thread, so the HTTP thread keeps answering other requests; the
+  // answer is sent from there (the sync path already answers from another
+  // thread). Requests with images only are cheap and stay inline.
+  const bool hasClips =
+      request->references &&
+      ((*request->references)["videos"].size() +
+           (*request->references)["audios"].size() >
+       0);
+  if (!hasClips && !hasUrls) {
+    try {
+      dv::checkRequestMedia(*request, deployment_);
+    } catch (const dv::MediaRequestError& e) {
+      callback(refusal(e.status(), e.what()));
+      return;
+    } catch (const std::exception& e) {
+      callback(videoError(drogon::k422UnprocessableEntity, e.what(),
+                          "invalid_request_error"));
+      return;
+    }
+    submit(req, std::move(callback), body, std::move(*request));
+    return;
+  }
+  struct Pending {
+    Callback callback;
+    domain::VideoGenerateRequest request;
+  };
+  auto pending = std::make_shared<Pending>(
+      Pending{std::move(callback), std::move(*request)});
+  auto work = [this, req, body, pending, hasUrls]() {
+    try {
+      std::optional<size_t> inlineChars;
+      if (hasUrls) {
+        // What was inline, counted before the downloads fill the URL fields.
+        inlineChars = inlineMediaChars(pending->request);
+        resolveMediaUrls(pending->request);
+      }
+      dv::checkRequestMedia(pending->request, deployment_, inlineChars);
+    } catch (const mu::MediaUrlError& e) {
+      pending->callback(refusal(e.status(), e.what()));
+      return;
+    } catch (const dv::MediaRequestError& e) {
+      pending->callback(refusal(e.status(), e.what()));
+      return;
+    } catch (const std::exception& e) {
+      pending->callback(videoError(drogon::k422UnprocessableEntity, e.what(),
+                                   "invalid_request_error"));
+      return;
+    }
+    submit(req, std::move(pending->callback), body,
+           std::move(pending->request));
+  };
+  (hasUrls ? mediaDownloadQueue() : mediaCheckQueue())
+      .runTaskInQueue(std::move(work));
+}
+
+void VideoController::submit(const drogon::HttpRequestPtr& req,
+                             Callback&& callback, const Json::Value& body,
+                             domain::VideoGenerateRequest request) {
   const uint64_t reqNum = requestCounter.fetch_add(1);
   bool asyncMode = true;
   try {
@@ -345,31 +532,16 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
     auto callbackPtr = std::make_shared<Callback>(std::move(callback));
     try {
       service->submitRequestAsync(
-          std::move(*request),
-          [callbackPtr, svc = service](domain::video::VideoResponse response) {
+          std::move(request),
+          [this, callbackPtr](domain::video::VideoResponse response) {
             if (!response.error.empty()) {
               (*callbackPtr)(videoError(drogon::k500InternalServerError,
                                         response.error, "server_error"));
               return;
             }
-            // The same rule as a job's result: only a file inside the output
-            // directory is served. A path outside it is not ours to read or
-            // delete, so it is refused and left alone.
-            if (!svc->isResultPathAllowed(response.videoPath)) {
-              TT_LOG_ERROR(
-                  "[VideoController] sync task {}: result '{}' is outside the "
-                  "output dir",
-                  response.task_id, response.videoPath);
-              (*callbackPtr)(videoError(
-                  drogon::k500InternalServerError,
-                  "Video generation failed: result file is outside the "
-                  "output directory",
-                  "server_error"));
-              return;
-            }
             (*callbackPtr)(
-                syncFileResponse(response, [svc](const std::string& path) {
-                  svc->discardSyncResult(path);
+                syncFileResponse(response, [this](const std::string& path) {
+                  service->discardSyncResult(path);
                 }));
           });
     } catch (const tt::services::QueueFullException& e) {
@@ -387,7 +559,7 @@ void VideoController::handle(const drogon::HttpRequestPtr& req,
   }
 
   try {
-    auto job = service->createJob(std::move(*request));
+    auto job = service->createJob(std::move(request));
     TT_LOG_INFO("[VideoController] generations req={} job={} queued", reqNum,
                 job["id"].asString());
     callback(jsonBody(job, drogon::k202Accepted));

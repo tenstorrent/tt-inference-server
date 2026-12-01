@@ -1,6 +1,6 @@
 # Tests on a real server and device
 
-Most of these tests send HTTP requests to an already running `tt_media_server_cpp` with a
+Most of these tests send HTTP requests to an already running `tt_media_server_cpp` (the ones in `lifecycle/` start the server themselves) with a
 real runner and wait for real generation (about 80 s per job on a T3K with 4
 steps). They do not start the server themselves: the server must be
 `model_ready`.
@@ -32,7 +32,7 @@ Notes:
 - `TT_DIT_CACHE_DIR` should point at an existing weight cache. Otherwise the weights are
   built from PyTorch at every start, which is slow.
 - If the start fails with `Read unexpected run_mailbox value`, the chips are in a stale
-  state and need `tt-smi -r`.
+  state and need `tt-smi -r`. Details: `docs/tests/2026-11-14-device-reset-problem.md`.
 - On a T3K, Wan2.2 runs untraced by default (traced output is noise there, unlike
   the Python server's default). `TT_VIDEO_TRACED=0` in the command above is therefore
   not needed on a T3K, but it makes the setting explicit; `TT_VIDEO_TRACED=1` forces
@@ -53,6 +53,7 @@ Notes:
 |---|---|
 | `cancel/` | cancelling jobs: in the queue, while running, the race with `CLAIMED` |
 | `jobs/` | job queue, `download` and `Range`, repeatability, sync mode, validation |
+| `lifecycle/` | tests that start and stop the server themselves: restart, purge, SIGTERM, warmup answers, queue limits. Nothing else may use the chips while they run |
 | (shared) `common.py` | helpers: HTTP calls, waiting for statuses, reading the log, the PASS/FAIL list. Not a test |
 
 The tests that use the mock runner (`server_cases.py`, `contract_cases.py`,
@@ -76,5 +77,6 @@ those parameters, not failed. The exit code is 0 only if no check failed.
 2. At the top put `sys.path.insert(0, <folder above the script>)` and then
    `import common as c` (the same pattern as in the existing scripts).
 3. Use `c.add_common_args(ap)` and `c.setup(args)` at the start and `c.finish()` at the end.
-4. In the docstring write the command to run it, and add the script to the table in
+4. In the docstring write the report the script belongs to and the command to run it.
+5. Write a report in `docs/tests/` and add it to `docs/tests/README.md` and to the table in
    `tests/video/README.md`.

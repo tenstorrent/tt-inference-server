@@ -11,8 +11,18 @@ DeviceParams wan22DeviceParams(MeshShape mesh, bool blackhole) {
   p.ring = isLargeMesh(mesh) || (blackhole && mesh == MeshShape{1, 4});
   p.relaxedInit = blackhole;
   if (isLargeMesh(mesh) && blackhole) {
-    p.traceRegionBytes = GALAXY_BH_TRACE_REGION_BYTES;
-    p.routerPayloadBytes = GALAXY_ROUTER_PAYLOAD_BYTES;
+    p.traceRegionBytes = kGalaxyBhTraceRegionBytes;
+    p.routerPayloadBytes = kGalaxyRouterPayloadBytes;
+  }
+  return p;
+}
+
+DeviceParams prodiaDeviceParams(MeshShape mesh, bool blackhole) {
+  DeviceParams p;
+  p.ring = true;
+  if (mesh.size() >= kLargeMeshSize && blackhole) {
+    p.traceRegionBytes = kProdiaBhTraceRegionBytes;
+    p.routerPayloadBytes = kGalaxyRouterPayloadBytes;
   }
   return p;
 }

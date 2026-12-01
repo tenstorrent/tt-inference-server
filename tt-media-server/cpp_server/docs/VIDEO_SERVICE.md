@@ -19,11 +19,13 @@ Wan2.2. See [Tests](#tests) and [Known limitations](#known-limitations).
 | queue | a deque in memory | shared-memory queue (`boost::interprocess::message_queue`) |
 | request / result | passed as objects | JSON files in `/tmp/tt-video-ipc-<server pid>/` |
 | cancel of a queued job | taken out of the deque; no marker file | a `cancel-<id>` marker file the worker checks |
-| runner crash (segfault) | takes the server down | the service fails and the server exits |
+| task lost before `CLAIMED` | cannot happen | possible (see Known limitations) |
+| runner crash (segfault) | takes the server down | the worker is restarted (`TT_VIDEO_WORKER_MAX_RESTARTS`) |
 | warmup timeout | none (a hung warmup is not killed) | `WARMUP_TIMEOUT_MS` / weights distribution timeout |
 
 Only the number of `DEVICE_IDS` groups decides the mode; there is no variable for it. A
-Python exception in the runner is caught in both modes and fails only that job. Everything below describes the worker
+Python exception in the runner is
+caught in both modes and fails only that job. Everything below describes the worker
 process mode unless it says otherwise; the API, statuses, limits, sweeper and output
 directory work the same in both.
 
@@ -96,67 +98,126 @@ Mock runner (no device, for development and CI-style checks):
 While the model warms up (can take minutes) `POST` returns `503` with
 `Retry-After: 30`, and `/tt-liveness` reports `model_ready=false`.
 
+### Media URLs
+
+A request can name an image or reference by URL instead of base64. Nothing is fetched
+unless the operator lists the hosts that may be fetched, in the environment of the
+server process (set it like `MODEL_RUNNER`, before the server starts; a client cannot
+change it):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEDIA_URL_ALLOWED_DOMAINS` | empty | Comma-separated host names: exact (`bucket.s3.us-east-1.amazonaws.com`) or a wildcard (`*.s3.us-east-1.amazonaws.com`, any subdomain, never the bare suffix or `evil-s3...`). Empty: every URL is refused with `400`. A bare `*` is a configuration error (`500`). |
+| `MEDIA_URL_DOWNLOAD_ENABLED` | on | `0` refuses every URL even if hosts are listed |
+| `MEDIA_URL_MAX_BYTES` | 50000000 | Largest download; over it is `413` |
+| `MEDIA_URL_TIMEOUT_SECONDS` | 300 | One budget for all the URLs of a request, redirects included; over it is `422` |
+| `MEDIA_URL_MAX_REDIRECTS` | 5 | Redirects followed; over it is `400` |
+| `MEDIA_URL_MAX_LENGTH` | 4096 | Longest URL in characters (a presigned URL is about 1 to 2 thousand); over it is `400`. Checked on every redirect too |
+
+How a URL is checked (the same as the Python server, with its messages):
+- only `http` and `https`; the host must be on the list, and so must the host of every
+  redirect, checked before the server connects to it;
+- a `400` for a policy violation, `413` for a body over the cap, `422` when the origin
+  fails (an HTTP error, for example an expired presigned URL answers `403`, a network
+  error or the deadline);
+- the `Content-Type` of the answer must fit the field: `image/*` for an image, `video/*`
+  for a video, `audio/*` for an audio; `application/octet-stream` (what a bucket sends for
+  an upload made without a type) and no header at all are accepted. An HTML error or
+  login page (`text/html`) is a `422` with the type in the message. The content is
+  decoded later anyway, so this gives a clear message and stops a wrong answer early;
+- the query string never appears in an error message or a log line (presigned URLs keep
+  their credentials there), and the job record says nothing about the media;
+- once downloaded, the asset goes through the same checks as an inline one (decoding,
+  size caps, MiniMax-H3 rules). Downloaded media does not count towards the 64,000,000
+  characters of inline media.
+
+Differences from the Python server:
+- `media_url_allow_public_hosts` (any public host, the connection pinned to the checked
+  address) is not supported: the HTTP client cannot pin an address, so only the list
+  decides. `MEDIA_URL_ALLOW_PUBLIC_HOSTS` is ignored with a warning.
+- A URL with user info (`user:pass@host`) is refused; host names with non-ASCII
+  characters are refused (use the punycode form).
+- The body is read whole before the byte cap is checked (a `Content-Length` over the cap
+  is refused first), so list only hosts you trust.
+
 ## Models
 
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
-Python server's `tt_model_runners/dit_runners.py` for **Wan2.2 text-to-video and
-image-to-video**, the two models that have been run on a device. The other runners of
-that file (the Wan2.2 fine-tunes, Mochi-1, LTX-2.3, MiniMax-H3, the image models) are
-not served by this server yet; they are kept on a working branch and will follow once
-they are tested. The values (mesh shapes, fabric, trace regions, pipeline arguments,
-mp4 encoding) are copied by hand from the Python server; a test compares the mesh
-table with the Python server's config.
+Python server's `tt_model_runners/dit_runners.py`: every `MODEL_RUNNER` that file serves
+is served here, with the same mesh shapes, fabric, trace regions, pipeline arguments and
+mp4 encoding. The values are copied by hand; a test compares the runner list and the
+mesh table with the Python server's config.
 
 What is C++ and what is Python:
 
 | | |
 |---|---|
-| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
-| Python (`python/cpp_dit_adapters/`) | per model a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
+| C++ (`src/runtime/dit/`) | the model classes (`DiTModel` and one subclass per family: `WanModel`, `MiniMaxModel`, ...), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
+| Python (`python/cpp_dit_adapters/`) | per model family a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
-The pipelines themselves (`WanPipeline`, `WanPipelineI2V`) exist only in Python, in
-tt-metal.
+The pipelines themselves (`WanPipeline`, `MochiPipeline`, `MiniMaxH3Pipeline`, ...) exist
+only in Python, in tt-metal.
 
 | `MODEL_RUNNER` | Input | `DEVICE` |
 |---|---|---|
 | `tt-wan2.2` | text | n150, t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-wan2.2-i2v` | text + `image_prompts` | as `tt-wan2.2`, without n150 |
+| `tt-wan2.2-i2v-anisora`, `-i2v-distill`, `-i2v-lora`, `-i2v-lightning` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-wan2.2-t2v-prodia`, `tt-wan2.2-i2v-prodia` | text (+ `image_prompts`) | galaxy, galaxy_quad (needs Prodia's `pipelines` package) |
+| `tt-mochi-1` | text | t3k, galaxy, p150x4, p150x8, p300x2, galaxy_quad |
+| `tt-ltx-2.3-distilled` | text; video with sound, fixed 1088x1920, 153 frames, 25 fps | galaxy |
+| `tt-minimax-h3-t2va`, `-fasth3` | text; video with sound | galaxy, galaxy_quad |
+| `tt-minimax-h3-fl2va` (`-lightx2v`) | text + optional first/last keyframe (`frame_pos` 0 / -1) | galaxy, galaxy_quad (+ bh-galaxy) |
+| `tt-minimax-h3-ref2va` (`-lightx2v`) | text + `references` | galaxy, galaxy_quad (+ bh-galaxy) |
 
-Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
+The image models of the same file (`tt-sd3.5`, `tt-flux.1-dev`, `tt-flux.1-schnell`,
+`tt-flux.1-kontext-dev`, `tt-motif-image-6b-preview`, `tt-qwen-image`,
+`tt-qwen-image-2512`) are in the registry too (they return PNG bytes), but the video
+service refuses them at warmup; the C++ image service does not use them yet.
 
-Image-to-video has its own routes, as in the Python server (`POST /v1/videos/generations`
-is text-only and ignores `image_prompts`):
+Image-to-video and Ref2VA have their own routes, as in the Python server (`POST /v1/videos/generations`
+is text-only and ignores `image_prompts` and `references`):
 
 | Route | Body | Served by |
 |---|---|---|
-| `POST /v1/videos/generations/i2v` | JSON with `image_prompts` | `tt-wan2.2-i2v`; also accepted on the T2V runner, which ignores the image |
-| `POST /v1/videos/generations/i2v/upload` | multipart: `prompt`, `image` (PNG, JPEG or WebP, at most 30,000,000 bytes), `frame_pos` (0), `num_inference_steps` (12), `seed`, `negative_prompt` | the same |
+| `POST /v1/videos/generations/i2v` | JSON with `image_prompts` | `tt-wan2.2-i2v*`, `tt-minimax-h3-fl2va*`; also accepted on a T2V runner, which ignores the image |
+| `POST /v1/videos/generations/i2v/upload` | multipart: `prompt`, `image` (PNG, JPEG or WebP, at most 30,000,000 bytes), `frame_pos` (0), `num_inference_steps` (12; not for MiniMax-H3), `seed`, `negative_prompt` | the same |
+| `POST /v1/videos/generations/ref2va` | JSON with `references` | `tt-minimax-h3-ref2va*` |
 
 - `image_prompts`: `[{"image": "<base64>", "frame_pos": 0}, ...]`, 1 to 81 entries,
-  `frame_pos` in [-1, 81), each frame once. Required on `/i2v`.
+  `frame_pos` in [-1, 81), each frame once. Required on `/i2v`. MiniMax-H3 FL2VA takes at
+  most two, with `frame_pos` 0 and -1.
+- `references`: `{"images": [{"b64": ...}], "videos": [...], "audios": [...]}` for
+  Ref2VA: at most 9 images, 3 videos, 3 audios and 12 in total, audio never alone; every
+  video and audio clip 2 to 15 s and at most 15 s together per kind (`ffprobe` reads the
+  length).
 - The deployment (`MODEL_RUNNER`) decides which routes it serves; the others answer `422`
   with Python's message (for example `/generations` on `tt-wan2.2-i2v`: "This
   deployment requires image conditioning. Use POST /generations/i2v ...").
-- Checked at submit, so a bad asset is a 4xx and not a failed job: every image is read
-  from its header (`422` "is not a decodable image"), one asset over its base64 cap is
-  `422`, all inline media over 64,000,000 characters is `413`, the upload route answers
-  `415` for a file that is not PNG, JPEG or WebP and `413` over 30,000,000 bytes.
-- Media must be inline base64. A media URL (`image_prompts[].image` starting with
-  `http(s)://`) is refused with `400`, which is what the Python server does until its
-  operator allows URL downloads; this server has no downloader.
-- The job record (`GET`) shows only `frame_pos`, not the base64.
-
-Model-specific limits are checked by the runner; a request it refuses fails as a job
-with the runner's message.
-
-To add a model: write a `DiTModel` subclass (or a subclass of `WanModel`) in
-`src/runtime/dit/`: pass a `ModelSpec` (mesh per `DEVICE`, checkpoint, defaults), and
-implement `adapterName()`, `adapterOptions()` and `buildCall()`; override
-`deviceParams()` or `validate()` where the model differs. Add one row to
-`src/runtime/dit/dit_registry.cpp` and, in `python/cpp_dit_adapters/`, an adapter
-registered with `@register("<name>")` that builds the pipeline and calls it. Mesh
-selection, warmup and export come from the shared code.
-Tests: `build/dit_runner_test` (C++) and `tests/video/python` (adapters).
+- Checked at submit, so a bad asset or a request the model cannot serve is a 4xx and not
+  a failed job: every image is read
+  from its header (`422` "is not a decodable image"), MiniMax-H3 keyframe sides must be
+  256 to 5760 pixels, one asset over its base64 cap is `422`, all inline media over
+  64,000,000 characters is `413`, the upload route answers `415` for a file that is not
+  PNG, JPEG or WebP and `413` over 30,000,000 bytes.
+- Media is sent as base64 or as a URL (`image_prompts[].image` starting with `http(s)://`,
+  `references.*[].url`). A URL is fetched by the server before the job is queued and
+  replaced by its base64, so the model sees what an inline request carries. It follows
+  the Python server's rules (`utils/media_downloader.py`, allowed-domains mode); see
+  [Media URLs](#media-urls) below. With no allowed domains every URL is refused with `400`.
+- The job record (`GET`) says nothing about the media: `request_parameters` has no
+  `image_prompts` and no `references` (no images, no `frame_pos`, no counts). The Python
+  server stores and echoes the whole request on every poll, media included. Jobs are kept
+  in memory here (up to `MAX_JOBS`, each with up to 64,000,000 characters of media), so
+  the media is not kept. The media itself goes to the model as before.
+- On a MiniMax-H3 deployment the request is admitted at submit against the model's served
+  envelope, as Python's `admit_request` does, with its messages: `aspect_ratio` (21:9, 16:9,
+  4:3, 1:1, 3:4, 9:16), `duration` (a whole number of seconds from 4 to 15), an explicit
+  `height` and `width` (both or neither, multiples of 32, at most 768 x 1344 pixels, between
+  1:4 and 4:1), keyframes and reference images and videos between 1:4 and 4:1, a reference
+  video with a frame rate, a reference audio with a mono or stereo stream. A request outside
+  it is a `422` now and not a failed job later. The rules are in
+  `include/domain/video/h3_admission.hpp`, which the model (`models_minimax.cpp`) uses too.
 
 ## Trying it with curl
 
@@ -386,11 +447,12 @@ Errors have the FastAPI-style `detail` and an OpenAI-style `error` object:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAX_QUEUE_SIZE` | 1000 | Maximum active jobs before `429` (the default of every service of this server; the Python server's is 5000) |
+| `MAX_QUEUE_SIZE` | 5000 | Maximum active jobs before `429` |
 | `MAX_JOBS` | 10000 | Maximum stored job records before `503` |
 | `JOB_RETENTION_SECONDS` | 86400 | How long a finished job (and its mp4) is kept |
 | `JOB_CLEANUP_INTERVAL_SECONDS` | 300 | Cleanup pass interval; `<= 0` disables the thread |
 | `JOB_MAX_STUCK_TIME_SECONDS` | 10800 | A running job with no progress for this long becomes `failed` (`stale_job`); `<= 0` disables |
+| `TT_VIDEO_WORKER_MAX_RESTARTS` | 3 | Automatic worker restarts per hour (`0` disables; worker process mode only) |
 | `TT_VIDEO_OUTPUT_DIR` | `<binary dir>/../videos` | Where mp4 files are written |
 | `TT_VIDEO_PURGE_ON_START` | on | `0` keeps the results of a previous run at start (see below) |
 | `SERVED_MODEL_NAME` | `MODEL_WEIGHTS_PATH`, else the runner name (e.g. `tt-wan2.2`) | Value of `model` in the job |
@@ -398,49 +460,7 @@ Errors have the FastAPI-style `detail` and an OpenAI-style `error` object:
 
 Test-only hooks (never set in production): `TT_VIDEO_MOCK_DELAY_MS`,
 `TT_VIDEO_MOCK_WRITE_FILE`, `TT_VIDEO_MOCK_WARMUP_MS`,
-`TT_MEDIA_TEST_PRECLAIM_DELAY_MS`, `TT_VIDEO_MOCK_CANARY_FAIL`,
-`TT_VIDEO_MOCK_CANARY_DELAY_MS`.
-
-## Canary monitor
-
-A port of the Python server's `health_monitoring/canary_monitor.py`
-(`services/canary_monitor.hpp`), in both execution modes. While no request is in
-flight, the service sends a probe the same way requests go (worker mode: a task
-with `FLAG_CANARY` on the shm queue; in process: a slot the runner thread takes
-before its next task). The runner answers it with `healthCheck(deep)` instead
-of running the model. Consecutive misses (timeout, error, false) move the state
-`healthy` -> `suspect` -> `dead`; a real request in flight counts as proof of
-life and clears the misses.
-
-- **Shallow probe:** the worker loop or the runner thread takes work.
-- **Deep probe** (every Nth probe, off by default): also a small computation on
-  every chip of the mesh, read back and checked on the host
-  (`python/cpp_dit_adapters/device_check.py`: each chip doubles its own tile,
-  with new values on every probe). It does not use the links between chips. A
-  hung device does not answer and the probe times out.
-- Misses are counted per depth, so a passing shallow probe does not hide a
-  failing deep one; `suspect` and `dead` stay visible while the next probe runs.
-- At most one probe is on the queue; one that timed out is waited for again on
-  the next tick. The shm task queue has one extra slot for it.
-- `/tt-liveness` adds `canary_alive` and `canary_state`. With
-  `CANARY_GATE_READINESS=1`, a `dead` monitor makes `/tt-liveness` and `/health`
-  answer `503 {"detail": "Canary monitor: model not serving"}`.
-- Metrics: `tt_canary_state`, `tt_canary_failures_total`,
-  `tt_canary_probe_latency_seconds`, `tt_canary_last_success_timestamp` (the
-  Python names and labels).
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `CANARY_ENABLED` | true | Run the monitor (`canary_state` is `disabled` otherwise) |
-| `CANARY_GATE_READINESS` | false | A `dead` monitor answers `503` on `/tt-liveness` and `/health` |
-| `CANARY_WAIT_SECONDS` | 5 | Idle time before a probe |
-| `CANARY_PROBE_TIMEOUT_SECONDS` | 3 | Deadline of a shallow probe |
-| `CANARY_TICK_SECONDS` | 1 | Monitor loop period |
-| `CANARY_DEAD_MISSES` | 3 | Consecutive misses before `dead` |
-| `CANARY_STARTUP_GRACE_SECONDS` | 30 | No probe for this long after the service is ready |
-| `CANARY_DEEP_PROBE_ENABLED` | false | Send deep probes |
-| `CANARY_DEEP_EVERY_N` | 3 | Every Nth probe is deep |
-| `CANARY_DEEP_PROBE_TIMEOUT_SECONDS` | 60 | Deadline of a deep probe (the first one compiles the kernel) |
+`TT_MEDIA_TEST_PRECLAIM_DELAY_MS`.
 
 ## Behaviour to be aware of
 
@@ -460,9 +480,10 @@ life and clears the misses.
   never deleted (`..` and symlinks are resolved first).
 - **A stuck job is only marked failed.** The worker process is not interrupted; if
   its result arrives later it is discarded and its mp4 removed.
-- **Worker crash.** A dead worker is not restarted: the service is marked failed, the
-  jobs it held or that were still waiting become `failed`, and the process exits with
-  code 1, so it needs a supervisor (systemd, container restart policy) to come back.
+- **Worker crash.** The worker is restarted (up to the limit above). Tasks it had
+  already taken become `failed`; tasks still waiting in the queue are served by the
+  new worker. Past the limit the service becomes failed and the process exits, so
+  it needs a supervisor (systemd, container restart policy) to come back.
 - **In process mode: crash and shutdown.** A Python exception fails only its job. A
   crash of the native code (a segfault in tt-metal) takes the whole server down and
   nothing restarts it, so it needs a supervisor, and on a T3K the chips need
@@ -493,9 +514,9 @@ codes, error cases and the `Range` behaviour are the same):
 | `ETag`, `Last-Modified` on `download` | sent | not sent (`If-Range` is not usable) |
 | `HEAD` on `download` | `405` | `200` |
 | `?async=false` | ignored (the server setting decides) | supported, and `?async=banana` is `422` |
-| default `MAX_QUEUE_SIZE` | 5000 | 1000 (set `MAX_QUEUE_SIZE=5000` for the same limit) |
-| worker crash on a device | the held job stays `in_progress`, liveness `503`, the process keeps running | the held job becomes `failed`, the process exits with code 1 |
+| worker crash on a device | the held job stays `in_progress`, liveness `503`, the process keeps running | the held job becomes `failed`, the process exits after the restart limit |
 
+Details: [the report](tests/2026-11-14-video-real-device-extended-checks.md).
 
 ## Known limitations
 
@@ -503,9 +524,14 @@ codes, error cases and the `Range` behaviour are the same):
 - No `org_id` filtering in the API, no per-step progress, no metrics/logs/checkpoints routes.
 - `GET /v1/videos/jobs` returns every job, without pagination or filters.
 - A running generation cannot be interrupted (cancel waits for the end of the run).
-- **Worker crash on a device needs a chip reset.** The job it held becomes `failed` and
-  the server exits with code 1 (there is no automatic restart). The chips cannot be
-  opened again without `tt-smi -r`: reset them and start the server again.
+- **Worker crash on a device needs a chip reset.** With the mock runner the restart
+  works (`kill -9` of the worker: the job it held becomes `failed`, the queued job is
+  served, the restart limit is respected). On a T3K the job also becomes `failed`, but
+  the chips cannot be opened again without `tt-smi -r`, so every restarted worker fails
+  its warmup and exits; after the restart limit the server exits with code 1. Reset the
+  chips and start the server again. While a restarted worker is warming up,
+  `/tt-liveness` still reports `model_ready=true` and `POST` is accepted. Details:
+  [the report](tests/2026-11-14-video-curl-examples-and-worker-crash-real-device.md).
 - Worker process mode: a worker that is **idle** (waiting in the shared task queue) and is
   killed with `SIGKILL` can leave the queue's process-shared condition variable in a state
   that blocks the next `POST` for good (the HTTP thread sits in `pthread_cond_signal` inside
@@ -514,6 +540,10 @@ codes, error cases and the `Range` behaviour are the same):
   is not caused by in process mode. A worker killed while it runs a job does not trigger
   it (the tests kill busy workers). A fix means not waiting on the shared condition
   variable in the workers (poll) or a robust synchronisation primitive.
+- Worker process mode: a task taken by a worker that dies before it is claimed stays
+  `queued` (the stuck-job sweep only fails running jobs); cancel and resubmit. Seen on
+  the mock runner and on a T3K. It cannot happen in process mode, where there is no
+  hand-over between processes.
 - When `TT_VIDEO_OUTPUT_DIR` cannot be written (missing and not creatable, read-only,
   full), `POST` (async and sync) is refused with `503` before any device time is spent;
   the server logs an error at start and checks again on every request, so fixing the
@@ -523,9 +553,11 @@ codes, error cases and the `Range` behaviour are the same):
 - A stuck-job sweep against a real device hang, a full disk, and several workers are
   not tested on a device.
 - On a T3K, Wan2.2 (T2V and I2V) runs untraced by default: with tracing the output
-  is noise. Other devices keep the Python server's default (traced);
-  `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
-- `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
+  is noise. Every other model and device keeps the Python server's default
+  (traced); `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
+- `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server. The
+  other models are covered by device-free tests of their pipeline arguments (C++) and
+  adapters (fake pipelines); their weights are not on the test machine.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
@@ -533,10 +565,18 @@ codes, error cases and the `Range` behaviour are the same):
   galaxies) and `I2V_ENCODE_FRAMES=5` (the pipeline's own variable: the VAE encoder
   of a (2, 4) mesh runs out of DRAM when it encodes all 81 frames, so only the frames
   up to the last conditioned one, at least 5, are encoded). A keyframe at a late
-  `frame_pos` (for example -1) makes the encoder cover that many frames and fails the
-  same way: on a T3K only the first frames can be conditioned.
-- No media URL download (a URL is refused with `400`): images are sent as base64 in the
-  JSON body or as a multipart upload on `/i2v/upload`.
+  `frame_pos` makes the encoder cover that many frames: on a T3K a second image works up
+  to `frame_pos` 44 (45 frames encoded) and fails from 45 on, including -1, with the
+  same out-of-memory error (measured: 4 to 44 pass, 48 and 64 fail). The first request
+  with a new frame count is about 25 s slower, while the encoder compiles its programs.
+- MiniMax-H3 (`tt-minimax-h3-*`) is a galaxy model: on a T3K this server refuses it at
+  start with `DEVICE='t3k' is not supported ...; expected one of: galaxy, galaxy_quad`
+  and exits with code 1. Its submit checks (FL2VA, Ref2VA) are tested against the mock
+  runner and compared with the Python server's checks.
+- The clips of a Ref2VA request are probed with `ffprobe` (about 40 ms each) on a pool of
+  four helper threads, not on the HTTP thread.
+- Media URLs work only for the hosts in `MEDIA_URL_ALLOWED_DOMAINS` (see [Media URLs](#media-urls)); images and references are otherwise sent as
+  base64.
 
 ## Tests
 
@@ -544,7 +584,7 @@ codes, error cases and the `Range` behaviour are the same):
 |---|---|
 | C++ runner layer without a device (every model's mesh, device parameters, validation and pipeline call, mp4 export with and without sound) | `tests/unit/dit/dit_runner_test.cpp`, run `build/dit_runner_test` |
 | Python adapters without a device (fake `tt_dit` pipelines; the mesh and runner tables against the Python server) | `tests/video/python/test_cpp_dit_adapters.py`, run with `python -m pytest tests/video/python` |
-| Canary monitor states, tiers and settings | `tests/unit/services/canary_monitor_test.cpp`, run `build/canary_monitor_test` |
 | Unit tests (job store, request validation, Range, faststart, UUID) | `tests/unit/api/video_generate_request_test.cpp`, `tests/unit/api/video_job_store_test.cpp`, run with `ctest` |
 | Contract and server tests on the mock runner | [tests/video/mock/README.md](../tests/video/mock/README.md) |
 | Tests on a real server and device | [tests/video/real_device/README.md](../tests/video/real_device/README.md) |
+| Reports of runs on a T3K | [docs/tests/](tests/README.md) |

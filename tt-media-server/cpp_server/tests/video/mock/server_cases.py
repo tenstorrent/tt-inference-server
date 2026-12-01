@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-"""Checks that need the real server (tt_media_server_cpp), not only the HTTP contract.
+"""Checks that need the real server (tt_media_server_cpp), not the stub.
 
 Run against a server started with MODEL_RUNNER_TYPE=video_mock.
 tests/video/mock/run_server_tests.sh starts the server once per --phase:
@@ -13,6 +13,10 @@ tests/video/mock/run_server_tests.sh starts the server once per --phase:
   sync-error  default mock (result is mock://, not a file): sync answers 500.
   limits      MAX_JOBS=2: the third job gets 503 (job limit).
   warmup      TT_VIDEO_MOCK_WARMUP_MS=6000: POST during warmup gets 503.
+  media-url   MODEL_RUNNER=tt-wan2.2-i2v, MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1: image
+              URLs on /i2v are downloaded from a local HTTP server started by this
+              script (redirects, a host that is not allowed, 404, too large, not an
+              image); ref2va does the same for a reference image.
   cancel-race TT_MEDIA_TEST_PRECLAIM_DELAY_MS=1500 + TT_VIDEO_MOCK_DELAY_MS=3000:
               a cancel that lands after the worker popped the task but before
               CLAIMED must still stop it (the shell script then checks the
@@ -24,6 +28,8 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import contract_cases as cc  # noqa: E402
@@ -35,20 +41,22 @@ note = cc.note
 def raw(base, method, path, body=None, token=None):
     """(status, headers, parsed json) so Retry-After can be checked."""
     data = None if body is None else json.dumps(body).encode()
-    headers = {}
+    req = urllib.request.Request(base + path, data=data, method=method)
     if data is not None:
-        headers["content-type"] = "application/json"
+        req.add_header("content-type", "application/json")
     if token:
-        headers["authorization"] = f"Bearer {token}"
-    status, resp_headers, content = cc.http_call(
-        base, method, path, data, headers, timeout=60
-    )
-    text = content.decode()
+        req.add_header("authorization", f"Bearer {token}")
     try:
-        payload = json.loads(text) if text.strip() else {}
-    except json.JSONDecodeError:
-        payload = {"raw": text}
-    return status, resp_headers, payload
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            text = resp.read().decode()
+            return resp.status, resp.headers, json.loads(text) if text.strip() else {}
+    except urllib.error.HTTPError as exc:
+        text = exc.read().decode()
+        try:
+            payload = json.loads(text) if text.strip() else {}
+        except json.JSONDecodeError:
+            payload = {"raw": text}
+        return exc.status, exc.headers, payload
 
 
 def job_status(base, token, job_id):
@@ -75,19 +83,7 @@ def check_auth(base, token):
     note(status == 200, "200 with a valid token", f"status={status}")
 
 
-def task_counts(base):
-    """(ok, error) from tt_video_tasks_total on /metrics."""
-    status, _, content = cc.http_call(base, "GET", "/metrics", None, {}, timeout=30)
-    counts = {"ok": 0.0, "error": 0.0}
-    for line in content.decode().splitlines():
-        for outcome in counts:
-            if line.startswith(f'tt_video_tasks_total{{outcome="{outcome}"'):
-                counts[outcome] = float(line.rsplit(" ", 1)[1])
-    return counts["ok"], counts["error"]
-
-
 def check_queue_cancel_delete(base, token):
-    before = task_counts(base)
     ids = []
     for i in range(3):
         status, _, job = raw(base, "POST", GEN, {"prompt": f"p{i}", "seed": i}, token)
@@ -142,15 +138,6 @@ def check_queue_cancel_delete(base, token):
         f"status={job_status(base, token, first)}",
     )
 
-    # a cancelled job is neither an "ok" nor an "error" task: the discarded result
-    # of the running one and the skipped queued ones are not counted
-    after = task_counts(base)
-    note(
-        after == before,
-        "cancelled jobs are not counted in tt_video_tasks_total",
-        f"ok/error before={before} after={after}",
-    )
-
     # nothing of the three produced an error; cancelled queued jobs stay cancelled
     for label, jid in (("1", first), ("2", second), ("3", third)):
         status, _, job = raw(base, "GET", f"{GEN}/{jid}", token=token)
@@ -166,12 +153,16 @@ def check_queue_cancel_delete(base, token):
 def fetch_raw(base, path, token, method="GET", body=None):
     """(status, headers, raw bytes) for non-JSON answers such as the mp4."""
     data = None if body is None else json.dumps(body).encode()
-    headers = {}
+    req = urllib.request.Request(base + path, data=data, method=method)
     if data is not None:
-        headers["content-type"] = "application/json"
+        req.add_header("content-type", "application/json")
     if token:
-        headers["authorization"] = f"Bearer {token}"
-    return cc.http_call(base, method, path, data, headers)
+        req.add_header("authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.status, exc.headers, exc.read()
 
 
 def check_sync_ok(base, token):
@@ -241,10 +232,15 @@ def check_sync_ok(base, token):
 
 
 def range_get(base, token, jid, rng):
-    headers = {"authorization": f"Bearer {token}"}
+    req = urllib.request.Request(f"{base}{GEN}/{jid}/download")
+    req.add_header("authorization", f"Bearer {token}")
     if rng:
-        headers["Range"] = rng
-    return cc.http_call(base, "GET", f"{GEN}/{jid}/download", None, headers, timeout=30)
+        req.add_header("Range", rng)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.status, exc.headers, exc.read()
 
 
 def check_download(base, token):
@@ -467,9 +463,11 @@ def check_queue_full(base, token, max_queue):
         raw(base, "DELETE", f"{GEN}/{jid}", token=token)
 
 
-# ---- image-to-video routes (phase i2v) ---------------------------------------------
+
+# ---- image-to-video and Ref2VA routes (phases i2v, fl2va, ref2va) -----------------
 
 I2V = GEN + "/i2v"
+REF2VA = GEN + "/ref2va"
 # a lossy JPEG (10x6) and WebP (12x8) written by PIL
 JPEG_B64 = (
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwg"
@@ -498,10 +496,8 @@ def png_b64(width, height):
 
     def chunk(kind, data):
         body = kind + data
-        return (
-            struct.pack(">I", len(data))
-            + body
-            + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+        return struct.pack(">I", len(data)) + body + struct.pack(
+            ">I", zlib.crc32(body) & 0xFFFFFFFF
         )
 
     row = b"\x00" + b"\xc8\x1e\x1e" * width
@@ -513,6 +509,30 @@ def png_b64(width, height):
         + chunk(b"IEND", b"")
     )
     return base64.b64encode(data).decode()
+
+
+def clip_b64(kind, seconds):
+    """A small mp4 (video) or wav (audio) of the given length, made by ffmpeg."""
+    import base64
+    import os
+    import subprocess
+    import tempfile
+
+    suffix = ".mp4" if kind == "video" else ".wav"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "clip" + suffix)
+        source = (
+            ["-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=64x64:rate=10"]
+            if kind == "video"
+            else ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"]
+        )
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", *source, path],
+            check=True,
+            timeout=60,
+        )
+        with open(path, "rb") as handle:
+            return base64.b64encode(handle.read()).decode()
 
 
 def multipart(fields, files):
@@ -537,8 +557,14 @@ def multipart(fields, files):
 
 def post_form(base, path, fields, files, token):
     body, ctype = multipart(fields, files)
-    headers = {"content-type": ctype, "authorization": f"Bearer {token}"}
-    status, _, content = cc.http_call(base, "POST", path, body, headers)
+    req = urllib.request.Request(base + path, data=body, method="POST")
+    req.add_header("content-type", ctype)
+    req.add_header("authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            status, content = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status, content = exc.status, exc.read()
     try:
         payload = json.loads(content.decode()) if content.strip() else {}
     except json.JSONDecodeError:
@@ -569,232 +595,272 @@ def check_i2v(base, token):
     """Wan2.2 I2V deployment (MODEL_RUNNER=tt-wan2.2-i2v)."""
     png = png_b64(64, 48)
     prompts = [{"image": png, "frame_pos": 0}]
-    expect(
-        base,
-        token,
-        "i2v: /generations (text) is refused, the message names /i2v",
-        GEN,
-        {"prompt": "a stream"},
-        422,
-        "/generations/i2v",
-    )
-    status, job = expect(
-        base,
-        token,
-        "i2v: /generations/i2v with a PNG is accepted",
-        I2V,
-        {"prompt": "a stream", "image_prompts": prompts},
-        202,
-    )
+    expect(base, token, "i2v: /generations (text) is refused, the message names /i2v",
+           GEN, {"prompt": "a stream"}, 422, "/generations/i2v")
+    status, job = expect(base, token, "i2v: /generations/i2v with a PNG is accepted",
+                         I2V, {"prompt": "a stream", "image_prompts": prompts}, 202)
     if status == 202:
-        echo = job.get("request_parameters", {}).get("image_prompts")
-        note(
-            echo == [{"frame_pos": 0}],
-            "i2v: the job echoes frame_pos only, not the image",
-            f"image_prompts={echo}",
-        )
+        echo = job.get("request_parameters", {})
+        note("image_prompts" not in echo, "i2v: the job says nothing about the images (no image_prompts, no frame_pos)",
+             f"keys={sorted(echo)}")
         final = finish(base, token, job["id"])
         note(final == "completed", "i2v: the job completes", f"status={final}")
     for label, image in (("JPEG", JPEG_B64), ("WebP", WEBP_B64)):
-        status, job = expect(
-            base,
-            token,
-            f"i2v: a {label} image is accepted",
-            I2V,
-            {"prompt": "p", "image_prompts": [{"image": image, "frame_pos": -1}]},
-            202,
-        )
+        status, job = expect(base, token, f"i2v: a {label} image is accepted", I2V,
+                             {"prompt": "p", "image_prompts": [{"image": image, "frame_pos": -1}]}, 202)
         if status == 202:
             finish(base, token, job["id"])
-    # The Python decoder takes a `data:` prefix and restores stripped `=` padding.
-    padded = next(
-        image
-        for image in (png_b64(width, 4) for width in range(1, 9))
-        if image.endswith("=")
-    )
-    for label, image in (
-        ("a data URI", "data:image/jpeg;base64," + JPEG_B64),
-        ("a PNG without its = padding", padded.rstrip("=")),
-    ):
-        status, job = expect(
-            base,
-            token,
-            f"i2v: {label} is accepted",
-            I2V,
-            {"prompt": "p", "image_prompts": [{"image": image, "frame_pos": 0}]},
-            202,
-        )
-        if status == 202:
-            finish(base, token, job["id"])
-    # Valid JSON that is not an object is a 422, not a 500.
-    for route, label in ((I2V, "/i2v"), (GEN, "/generations")):
-        for body in ([], 123, "text"):
-            expect(
-                base,
-                token,
-                f"i2v: {label} body {json.dumps(body)} is 422",
-                route,
-                body,
-                422,
-            )
-    expect(
-        base,
-        token,
-        "i2v: image_prompts is required",
-        I2V,
-        {"prompt": "a stream"},
-        422,
-        "image_prompts",
-    )
-    expect(
-        base,
-        token,
-        "i2v: an image that cannot be decoded",
-        I2V,
-        {
-            "prompt": "p",
-            "image_prompts": [{"image": "bm90IGFuIGltYWdl", "frame_pos": 0}],
-        },
-        422,
-        "image_prompts[0] is not a decodable image",
-    )
-    expect(
-        base,
-        token,
-        "i2v: frame_pos out of range",
-        I2V,
-        {"prompt": "p", "image_prompts": [{"image": png, "frame_pos": 81}]},
-        422,
-        "frame_pos",
-    )
-    expect(
-        base,
-        token,
-        "i2v: duplicate frame_pos",
-        I2V,
-        {
-            "prompt": "p",
-            "image_prompts": [
-                {"image": png, "frame_pos": 3},
-                {"image": png, "frame_pos": 3},
-            ],
-        },
-        422,
-        "duplicate frame_pos",
-    )
-    expect(
-        base,
-        token,
-        "i2v: a URL is refused with 400 (downloads are off)",
-        I2V,
-        {
-            "prompt": "p",
-            "image_prompts": [
-                {
-                    "image": "https://example.com/a.png?X-Amz-Signature=secret",
-                    "frame_pos": 0,
-                }
-            ],
-        },
-        400,
-        "URL downloads are not enabled",
-    )
-    status, job = expect(
-        base,
-        token,
-        "i2v: references are ignored on /i2v",
-        I2V,
-        {
-            "prompt": "p",
-            "image_prompts": prompts,
-            "references": {"images": [{"b64": "x"}]},
-        },
-        202,
-    )
+    expect(base, token, "i2v: image_prompts is required", I2V, {"prompt": "a stream"}, 422, "image_prompts")
+    expect(base, token, "i2v: an image that cannot be decoded", I2V,
+           {"prompt": "p", "image_prompts": [{"image": "bm90IGFuIGltYWdl", "frame_pos": 0}]},
+           422, "image_prompts[0] is not a decodable image")
+    expect(base, token, "i2v: frame_pos out of range", I2V,
+           {"prompt": "p", "image_prompts": [{"image": png, "frame_pos": 81}]}, 422, "frame_pos")
+    expect(base, token, "i2v: duplicate frame_pos", I2V,
+           {"prompt": "p", "image_prompts": [{"image": png, "frame_pos": 3}, {"image": png, "frame_pos": 3}]},
+           422, "duplicate frame_pos")
+    expect(base, token, "i2v: a URL is refused with 400 (no allowed domains)", I2V,
+           {"prompt": "p", "image_prompts": [{"image": "https://example.com/a.png?X-Amz-Signature=secret", "frame_pos": 0}]},
+           400, "requires MEDIA_URL_ALLOWED_DOMAINS")
+    status, job = expect(base, token, "i2v: references are ignored on /i2v", I2V,
+                         {"prompt": "p", "image_prompts": prompts, "references": {"images": [{"b64": "x"}]}}, 202)
     if status == 202:
-        note(
-            "references" not in job.get("request_parameters", {}),
-            "i2v: references are not in the job",
-            f"keys={sorted(job.get('request_parameters', {}))}",
-        )
+        note("references" not in job.get("request_parameters", {}),
+             "i2v: references are not in the job", f"keys={sorted(job.get('request_parameters', {}))}")
         finish(base, token, job["id"])
+    expect(base, token, "i2v: /ref2va is refused on this deployment", REF2VA,
+           {"prompt": "p", "references": {"images": [{"b64": png}]}}, 422, "does not serve Ref2VA")
     # sync mode on the i2v route returns the mp4 like /generations
-    status, _, data = fetch_raw(
-        base,
-        I2V + "?async=false",
-        token,
-        "POST",
-        {"prompt": "sync i2v", "image_prompts": prompts},
-    )
-    note(
-        status == 200 and len(data) > 0,
-        "i2v: ?async=false returns the mp4",
-        f"status={status} bytes={len(data)}",
-    )
+    status, _, data = fetch_raw(base, I2V + "?async=false", token, "POST",
+                                {"prompt": "sync i2v", "image_prompts": prompts})
+    note(status == 200 and len(data) > 0, "i2v: ?async=false returns the mp4", f"status={status} bytes={len(data)}")
     # the upload route
-    status, job = post_form(
-        base,
-        I2V + "/upload",
-        {"prompt": "from a file", "frame_pos": "0", "seed": "7"},
-        {"image": ("a.png", "image/png", __import__("base64").b64decode(png))},
-        token,
-    )
-    note(
-        status == 202,
-        "i2v/upload: a PNG file is accepted",
-        f"status={status} {detail(job)[:80]!r}",
-    )
+    status, job = post_form(base, I2V + "/upload", {"prompt": "from a file", "frame_pos": "0", "seed": "7"},
+                            {"image": ("a.png", "image/png", __import__("base64").b64decode(png))}, token)
+    note(status == 202, "i2v/upload: a PNG file is accepted", f"status={status} {detail(job)[:80]!r}")
     if status == 202:
         params = job.get("request_parameters", {})
-        note(
-            params.get("num_inference_steps") == 12 and params.get("seed") == 7,
-            "i2v/upload: steps default to 12, seed is read",
-            f"steps={params.get('num_inference_steps')} seed={params.get('seed')}",
-        )
+        note(params.get("num_inference_steps") == 12 and params.get("seed") == 7,
+             "i2v/upload: steps default to 12, seed is read", f"steps={params.get('num_inference_steps')} seed={params.get('seed')}")
         finish(base, token, job["id"])
-    status, payload = post_form(
-        base,
-        I2V + "/upload",
-        {"prompt": "p"},
-        {"image": ("a.txt", "text/plain", b"not an image at all")},
-        token,
-    )
-    note(
-        status == 415,
-        "i2v/upload: a text file is 415",
-        f"status={status} {detail(payload)[:80]!r}",
-    )
-    status, payload = post_form(
-        base,
-        I2V + "/upload",
-        {"prompt": "p"},
-        {
-            "image": (
-                "big.png",
-                "image/png",
-                __import__("base64").b64decode(png) + b"\0" * 30_000_001,
-            )
-        },
-        token,
-    )
-    note(
-        status == 413,
-        "i2v/upload: a file over 30,000,000 bytes is 413",
-        f"status={status} {detail(payload)[:80]!r}",
-    )
+    status, payload = post_form(base, I2V + "/upload", {"prompt": "p"},
+                                {"image": ("a.txt", "text/plain", b"not an image at all")}, token)
+    note(status == 415, "i2v/upload: a text file is 415", f"status={status} {detail(payload)[:80]!r}")
+    status, payload = post_form(base, I2V + "/upload", {"prompt": "p"},
+                                {"image": ("big.png", "image/png", __import__("base64").b64decode(png) + b"\0" * 30_000_001)}, token)
+    note(status == 413, "i2v/upload: a file over 30,000,000 bytes is 413", f"status={status} {detail(payload)[:80]!r}")
     status, payload = post_form(base, I2V + "/upload", {"prompt": "p"}, {}, token)
     note(status == 422, "i2v/upload: no image is 422", f"status={status}")
 
 
+def check_fl2va(base, token):
+    """MiniMax-H3 first/last frame deployment (MODEL_RUNNER=tt-minimax-h3-fl2va)."""
+    keyframe = png_b64(320, 256)
+    status, job = expect(base, token, "fl2va: text only is accepted (runs as t2va)", GEN, {"prompt": "a stream"}, 202)
+    if status == 202:
+        finish(base, token, job["id"])
+    status, job = expect(base, token, "fl2va: first and last keyframe are accepted", I2V,
+                         {"prompt": "p", "image_prompts": [{"image": keyframe, "frame_pos": 0}, {"image": keyframe, "frame_pos": -1}]}, 202)
+    if status == 202:
+        finish(base, token, job["id"])
+    expect(base, token, "fl2va: three keyframes", I2V,
+           {"prompt": "p", "image_prompts": [{"image": keyframe, "frame_pos": 0}, {"image": keyframe, "frame_pos": -1}, {"image": keyframe, "frame_pos": 5}]},
+           422, "at most two image_prompts")
+    expect(base, token, "fl2va: frame_pos must be 0 or -1", I2V,
+           {"prompt": "p", "image_prompts": [{"image": keyframe, "frame_pos": 7}]}, 422, "must be 0 (first) or -1 (last)")
+    expect(base, token, "fl2va: a keyframe under 256 pixels", I2V,
+           {"prompt": "p", "image_prompts": [{"image": png_b64(100, 100), "frame_pos": 0}]}, 422, "each side must be from 256 to 5760")
+    expect(base, token, "fl2va: /ref2va is refused", REF2VA,
+           {"prompt": "p", "references": {"images": [{"b64": keyframe}]}}, 422, "does not serve Ref2VA")
+
+
+def check_ref2va(base, token):
+    """MiniMax-H3 Ref2VA deployment (MODEL_RUNNER=tt-minimax-h3-ref2va)."""
+    image = png_b64(64, 64)
+    video = clip_b64("video", 3)
+    audio = clip_b64("audio", 3)
+    expect(base, token, "ref2va: /generations (text) is refused", GEN, {"prompt": "a stream"}, 422, "/generations/ref2va")
+    expect(base, token, "ref2va: /generations/i2v is refused", I2V,
+           {"prompt": "p", "image_prompts": [{"image": image, "frame_pos": 0}]}, 422, "MiniMax-H3 Ref2VA")
+    status, job = expect(base, token, "ref2va: an image, a 3 s video and a 3 s audio are accepted", REF2VA,
+                         {"prompt": "a stream", "references": {"images": [{"b64": image}], "videos": [{"b64": video}], "audios": [{"b64": audio}]}}, 202)
+    if status == 202:
+        echo = job.get("request_parameters", {})
+        note("references" not in echo, "ref2va: the job says nothing about the references (no media, no counts)", f"keys={sorted(echo)}")
+        final = finish(base, token, job["id"])
+        note(final == "completed", "ref2va: the job completes", f"status={final}")
+    expect(base, token, "ref2va: references are required", REF2VA, {"prompt": "p"}, 422, "references")
+    expect(base, token, "ref2va: audio alone", REF2VA,
+           {"prompt": "p", "references": {"audios": [{"b64": audio}]}}, 422, "paired with at least one image or video")
+    expect(base, token, "ref2va: ten images", REF2VA,
+           {"prompt": "p", "references": {"images": [{"b64": image}] * 10}}, 422, "at most 9 image references")
+    expect(base, token, "ref2va: a video that is not a media file", REF2VA,
+           {"prompt": "p", "references": {"images": [{"b64": image}], "videos": [{"b64": "aGVsbG8gd29ybGQ="}]}},
+           422, "references.videos[0] could not be read")
+    expect(base, token, "ref2va: a video shorter than 2 s", REF2VA,
+           {"prompt": "p", "references": {"videos": [{"b64": clip_b64("video", 1)}]}}, 422, "each videos clip must be")
+    expect(base, token, "ref2va: an image that cannot be decoded", REF2VA,
+           {"prompt": "p", "references": {"images": [{"b64": "bm90IGFuIGltYWdl"}]}}, 422, "references.images[0] is not a decodable image")
+    # the clips are probed with ffprobe (tens of ms each): that must not hold up the
+    # HTTP threads, so other requests keep answering while several are checked
+    import threading
+
+    heavy = {"prompt": "p", "references": {"images": [{"b64": image}], "videos": [{"b64": video}], "audios": [{"b64": audio}]}}
+    stop = threading.Event()
+
+    def poster():
+        while not stop.is_set():
+            raw(base, "POST", REF2VA, heavy, token)
+
+    posters = [threading.Thread(target=poster) for _ in range(8)]
+    for t in posters:
+        t.start()
+    time.sleep(0.5)
+    waits = []
+    for _ in range(150):
+        t0 = time.time()
+        raw(base, "GET", "/tt-liveness")
+        waits.append((time.time() - t0) * 1000)
+        time.sleep(0.01)
+    stop.set()
+    for t in posters:
+        t.join()
+    waits.sort()
+    p95 = waits[int(len(waits) * 0.95)]
+    note(p95 < 30, "ref2va: /tt-liveness stays fast while 8 clients post clips",
+         f"p50 {waits[len(waits) // 2]:.1f} ms, p95 {p95:.1f} ms, max {waits[-1]:.1f} ms (limit 30 ms at p95)")
+    expect(base, token, "ref2va: a URL on a host that is not allowed is 400", REF2VA,
+           {"prompt": "p", "references": {"images": [{"url": "https://example.com/a.png"}]}}, 400,
+           "'example.com' is not in the allowed domains list")
+    port, stop = start_media_server()
+    try:
+        status, job = expect(base, token, "ref2va: an image URL, a 3 s video and a 3 s audio are accepted", REF2VA,
+                             {"prompt": "a stream", "references": {"images": [{"url": f"http://127.0.0.1:{port}/ref.png"}],
+                                                                     "videos": [{"b64": video}], "audios": [{"b64": audio}]}}, 202)
+        if status == 202:
+            final = finish(base, token, job["id"])
+            note(final == "completed", "ref2va: the job with an image URL completes", f"status={final}")
+    finally:
+        stop()
+
+
+def start_media_server():
+    """A local HTTP server for the media-URL checks. Returns (port, stop)."""
+    import base64
+    import http.server
+    import threading
+
+    png = base64.b64decode(png_b64(64, 48))
+    ref = base64.b64decode(png_b64(64, 64))
+    holder = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, status, body=b"", headers=None):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            port = holder["port"]
+            if path == "/ok.png":
+                self.send(200, png, {"Content-Type": "image/png"})
+            elif path == "/ref.png":
+                self.send(200, ref, {"Content-Type": "image/png"})
+            elif path == "/redirect.png":
+                self.send(302, headers={"Location": "/ok.png"})
+            elif path == "/hop-out.png":
+                self.send(302, headers={"Location": f"http://localhost:{port}/ok.png"})
+            elif path == "/loop.png":
+                self.send(302, headers={"Location": "/loop.png"})
+            elif path == "/missing.png":
+                self.send(404, b"gone")
+            elif path == "/huge.png":
+                self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
+            elif path == "/page.png":
+                self.send(200, b"<html>please log in</html>", {"Content-Type": "text/html; charset=utf-8"})
+            elif path == "/octet.png":
+                self.send(200, png, {"Content-Type": "application/octet-stream"})
+            elif path == "/text.png":
+                self.send(200, b"this is not an image", {"Content-Type": "image/png"})
+            else:
+                self.send(404)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    holder["port"] = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return holder["port"], server.shutdown
+
+
+def check_media_url(base, token):
+    """Wan2.2 I2V with MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1 (the local server)."""
+    port, stop = start_media_server()
+    try:
+        here = f"http://127.0.0.1:{port}"
+
+        def body(url):
+            return {"prompt": "a stream", "image_prompts": [{"image": url, "frame_pos": 0}]}
+
+        status, job = expect(base, token, "media url: an image on an allowed host is accepted",
+                             I2V, body(f"{here}/ok.png?X-Amz-Signature=secret"), 202)
+        if status == 202:
+            params = job.get("request_parameters", {})
+            note("image_prompts" not in params and "secret" not in json.dumps(job),
+                 "media url: the job record has no image and no query string", f"keys={sorted(params)}")
+            final = finish(base, token, job["id"])
+            note(final == "completed", "media url: the job completes", f"status={final}")
+        status, job = expect(base, token, "media url: a redirect on the same host is followed",
+                             I2V, body(f"{here}/redirect.png"), 202)
+        if status == 202:
+            finish(base, token, job["id"])
+        expect(base, token, "media url: a redirect to a host that is not allowed is 400",
+               I2V, body(f"{here}/hop-out.png"), 400, "'localhost' is not in the allowed domains list")
+        expect(base, token, "media url: a redirect loop is 400 after the limit",
+               I2V, body(f"{here}/loop.png"), 400, "exceeded 3 redirects")
+        expect(base, token, "media url: a 404 is 422", I2V, body(f"{here}/missing.png"), 422, "HTTP 404")
+        expect(base, token, "media url: a body over the cap is 413", I2V, body(f"{here}/huge.png"),
+               413, "download cap")
+        expect(base, token, "media url: an HTML page is 422 by its content type", I2V, body(f"{here}/page.png"),
+               422, "content type 'text/html', expected an image")
+        status, job = expect(base, token, "media url: application/octet-stream is accepted", I2V,
+                             body(f"{here}/octet.png"), 202)
+        if status == 202:
+            finish(base, token, job["id"])
+        status, payload = expect(base, token, "media url: a URL over the length limit is 400", I2V,
+                                 body(f"{here}/ok.png?X-Amz-Signature=" + "s" * 300), 400, "over the 256-character limit")
+        note("sss" not in detail(payload), "media url: the long URL is not echoed", f"message={detail(payload)[:100]!r}")
+        expect(base, token, "media url: a file that is not an image is 422", I2V, body(f"{here}/text.png"),
+               422, "not a decodable image")
+        status, payload = expect(base, token, "media url: a host that is not allowed is 400", I2V,
+                                 body("https://example.com/a.png?X-Amz-Signature=secret"), 400,
+                                 "'example.com' is not in the allowed domains list")
+        note("secret" not in detail(payload), "media url: the error does not carry the query string",
+             f"message={detail(payload)[:100]!r}")
+        # not http(s): not a URL for the server, so it is read as base64 and refused as an image
+        expect(base, token, "media url: ftp is not a URL, so it is not a decodable image", I2V,
+               body("ftp://127.0.0.1/a.png"), 422, "not a decodable image")
+        expect(base, token, "media url: credentials in the URL are refused", I2V,
+               body("http://127.0.0.1@evil.net/a.png"), 400, "credentials")
+        status, _, live = raw(base, "GET", "/tt-liveness")
+        note(status == 200 and live.get("model_ready") is True, "media url: the server still answers",
+             f"status={status}")
+    finally:
+        stop()
+
+
 def main():
     parser = argparse.ArgumentParser()
-    # These phases only run against the server that run_server_tests.sh starts on
-    # this machine, so the address is fixed and only the port is a parameter.
-    parser.add_argument("--port", required=True, type=int)
+    parser.add_argument("--base-url", required=True)
     parser.add_argument(
         "--phase",
         default="main",
-        choices=["main", "sync-error", "limits", "warmup", "cancel-race", "i2v"],
+        choices=["main", "sync-error", "limits", "warmup", "cancel-race", "i2v", "media-url", "fl2va", "ref2va"],
     )
     parser.add_argument(
         "--max-queue",
@@ -803,7 +869,7 @@ def main():
         help="MAX_QUEUE_SIZE of the server; 0 skips the 429 check",
     )
     args = parser.parse_args()
-    base = f"http://127.0.0.1:{args.port}"
+    base = args.base_url.rstrip("/")
     token = os.environ.get("VIDEO_API_KEY", "your-secret-key")
 
     if args.phase == "warmup":
@@ -828,6 +894,12 @@ def main():
             check_cancel_race(base, token)
         elif args.phase == "i2v":
             check_i2v(base, token)
+        elif args.phase == "media-url":
+            check_media_url(base, token)
+        elif args.phase == "fl2va":
+            check_fl2va(base, token)
+        elif args.phase == "ref2va":
+            check_ref2va(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 

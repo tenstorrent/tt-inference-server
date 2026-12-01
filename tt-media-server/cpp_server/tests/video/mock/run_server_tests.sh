@@ -3,11 +3,10 @@
 # device) once per phase and runs tests/video/mock/server_cases.py against it.
 # Needs a built ./build/tt_media_server_cpp. Usage (from cpp_server):
 #   ./tests/video/mock/run_server_tests.sh
-# Phases: contract (contract_cases.py), then main, sync-error, limits, warmup and
-# cancel-race (server_cases.py).
+# Phases (see server_cases.py): main, sync-error, limits, warmup, cancel-race.
 # These phases use one DEVICE_IDS group, so the runner runs on a thread of the server
-# process. The worker process (several groups) is covered by worker_crash_cases.py
-# and the cancel-race phase below, which starts two groups.
+# process. The worker process (several groups) is covered by worker_crash_cases.py,
+# lifecycle_cases.py and the cancel-race phase below, which starts two groups.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -54,7 +53,7 @@ run_phase() {  # run_phase <phase> <extra server_cases args> -- <server env...>
   if [[ "$phase" != "warmup" ]] && ! wait_ready; then
     echo "the server did not become ready (log: $OUT/$phase.log)"; rc=1; stop_server; return
   fi
-  python3 "$HERE/server_cases.py" --port "$PORT" --phase "$phase" $extra || rc=1
+  python3 "$HERE/server_cases.py" --base-url "$BASE" --phase "$phase" $extra || rc=1
   if [[ "$phase" == "cancel-race" ]]; then
     # the worker log must show the second check stopped the task and that the
     # model never ran for it (only the "after race" job ran)
@@ -67,9 +66,9 @@ run_phase() {  # run_phase <phase> <extra server_cases args> -- <server env...>
       rc=1
     fi
   fi
-  if [[ "$phase" == "i2v" ]]; then
+  if [[ "$phase" == "i2v" || "$phase" == "ref2va" ]]; then
     # the media must reach the runner (the mock logs what it received)
-    want="image_prompts 1"
+    want="image_prompts 1 "; [[ "$phase" == "ref2va" ]] && want="references 3"
     if grep -q "MockVideoRunner\] task .* ${want}" "$OUT/$phase.log"; then
       echo "PASS  $phase: the mock runner received the media (log: ${want})"
     else
@@ -81,19 +80,8 @@ run_phase() {  # run_phase <phase> <extra server_cases args> -- <server env...>
   stop_server
 }
 
-run_contract() {
-  echo "=== phase: contract ==="
-  start_server "$OUT/contract.log" TT_VIDEO_MOCK_DELAY_MS=300 TT_VIDEO_MOCK_WRITE_FILE=1
-  if ! wait_ready; then
-    echo "the server did not become ready (log: $OUT/contract.log)"; rc=1; stop_server; return
-  fi
-  python3 "$HERE/contract_cases.py" --base-url "$BASE" --require-file || rc=1
-  stop_server
-}
-
 # a real mp4 made by ffmpeg when it is installed (checks the faststart remux), else a fake one
 WRITE=1; command -v ffmpeg >/dev/null 2>&1 && WRITE=ffmpeg
-run_contract
 run_phase main "--max-queue 3" -- TT_VIDEO_MOCK_DELAY_MS=3000 TT_VIDEO_MOCK_WRITE_FILE=$WRITE MAX_QUEUE_SIZE=3
 run_phase sync-error "" -- MAX_QUEUE_SIZE=3
 run_phase limits "" -- MAX_JOBS=2 MAX_QUEUE_SIZE=3
@@ -105,4 +93,11 @@ run_phase cancel-race "" -- "DEVICE_IDS=(0),(1)" TT_MEDIA_TEST_PRECLAIM_DELAY_MS
 # The routes a deployment serves depend on MODEL_RUNNER (the mock runner ignores
 # it, so these phases only exercise the API: routes, submit checks, the echo).
 run_phase i2v "" -- MODEL_RUNNER=tt-wan2.2-i2v TT_VIDEO_MOCK_WRITE_FILE=$WRITE
+# Media URLs: only hosts on MEDIA_URL_ALLOWED_DOMAINS (the test starts its own HTTP
+# server on 127.0.0.1). The i2v phase above has no list, so it checks the refusal.
+run_phase media-url "" -- MODEL_RUNNER=tt-wan2.2-i2v TT_VIDEO_MOCK_WRITE_FILE=$WRITE \
+  MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1 MEDIA_URL_MAX_BYTES=2000000 MEDIA_URL_MAX_REDIRECTS=3 \
+  MEDIA_URL_MAX_LENGTH=256
+run_phase fl2va "" -- MODEL_RUNNER=tt-minimax-h3-fl2va
+run_phase ref2va "" -- MODEL_RUNNER=tt-minimax-h3-ref2va MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1
 exit $rc

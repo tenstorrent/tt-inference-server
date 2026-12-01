@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -15,7 +16,6 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "config/runner_config.hpp"
 #include "domain/video/video_response.hpp"
@@ -95,12 +95,6 @@ class VideoService
   std::optional<Json::Value> getJob(uint32_t jobId) const;
   Json::Value listJobs() const;
   std::optional<std::string> jobResultPath(uint32_t jobId) const;
-  /** Whether a result file the runner reported may be served: the same rule a
-   *  job's result goes through (inside the output directory). Used by the sync
-   *  path, which has no job. */
-  bool isResultPathAllowed(const std::string& path) const {
-    return jobs.isResultPathAllowed(path);
-  }
   /** nullopt = unknown or already terminal. */
   std::optional<Json::Value> cancelJob(uint32_t jobId);
   /** false = unknown; throws JobStillActiveException if not terminal. */
@@ -120,6 +114,7 @@ class VideoService
                        std::chrono::steady_clock::time_point gotResultTime,
                        std::chrono::steady_clock::time_point doneTime) override;
   void onStopped() override;
+  bool tryRecoverWorker(size_t workerIdx) override;
   size_t currentQueueSize() const override;
   std::vector<tt::worker::WorkerInfo> getWorkerInfo() const override;
 
@@ -142,9 +137,6 @@ class VideoService
   std::mutex submitMutex_;
   std::unordered_map<uint32_t, std::chrono::steady_clock::time_point>
       submitTimes_;
-  // Tasks that belong to a job (not sync requests): their outcome is recorded
-  // once the job has its final status. Guarded by submitMutex_.
-  std::unordered_set<uint32_t> jobTasks_;
 
   // Periodic job cleanup (Python job_cleanup_interval_seconds etc.).
   int64_t sweepIntervalSeconds_ = 300;
@@ -159,7 +151,6 @@ class VideoService
     domain::VideoGenerateRequest request;
     Callback onComplete;
     std::chrono::steady_clock::time_point submitTime;
-    bool isJob = false;  // created by createJob(); false for a sync request
   };
   void enqueueInProcess(domain::VideoGenerateRequest request,
                         Callback onComplete);
@@ -184,6 +175,11 @@ class VideoService
   std::atomic<bool> inLoopExited_{false};
   mutable std::mutex inFailureMutex_;
   std::string inFailureReason_;
+
+  // Automatic worker restart (not used for multihost launches).
+  size_t maxWorkerRestarts_ = 3;
+  std::mutex restartMutex_;
+  std::deque<std::chrono::steady_clock::time_point> restartTimes_;
 };
 
 }  // namespace tt::services

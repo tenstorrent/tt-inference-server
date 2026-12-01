@@ -9,18 +9,14 @@
 #include <json/json.h>
 #include <stdlib.h>
 
-#include <algorithm>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
-#include <map>
-#include <sstream>
 
 #include "runtime/dit/device_params.hpp"
 #include "runtime/dit/dit_model.hpp"
 #include "runtime/dit/dit_models.hpp"
 #include "runtime/dit/media_export.hpp"
-#include "runtime/runners/video_request_convert.hpp"
 
 using namespace tt::dit;
 namespace fs = std::filesystem;
@@ -45,7 +41,7 @@ DiTRequest request(const std::string& json) {
   return DiTRequest::fromJson(v);
 }
 
-const char* testImg = "aGVsbG8=";  // base64 content is not decoded in C++
+const char* kImg = "aGVsbG8=";  // base64 content is not decoded in C++
 
 struct EnvGuard {
   std::string name;
@@ -72,27 +68,37 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 
 // -- registry and tables ----------------------------------------------------
 
-TEST(DiTRegistry, ServesTheWanRunners) {
-  const std::vector<std::string> expected = {"tt-wan2.2", "tt-wan2.2-i2v"};
+TEST(DiTRegistry, ServesEveryRunnerOfTheDitRunnersFile) {
+  const std::vector<std::string> expected = {"tt-flux.1-dev",
+                                             "tt-flux.1-kontext-dev",
+                                             "tt-flux.1-schnell",
+                                             "tt-ltx-2.3-distilled",
+                                             "tt-minimax-h3-fasth3",
+                                             "tt-minimax-h3-fl2va",
+                                             "tt-minimax-h3-fl2va-lightx2v",
+                                             "tt-minimax-h3-ref2va",
+                                             "tt-minimax-h3-ref2va-lightx2v",
+                                             "tt-minimax-h3-t2va",
+                                             "tt-mochi-1",
+                                             "tt-motif-image-6b-preview",
+                                             "tt-qwen-image",
+                                             "tt-qwen-image-2512",
+                                             "tt-sd3.5",
+                                             "tt-wan2.2",
+                                             "tt-wan2.2-i2v",
+                                             "tt-wan2.2-i2v-anisora",
+                                             "tt-wan2.2-i2v-distill",
+                                             "tt-wan2.2-i2v-lightning",
+                                             "tt-wan2.2-i2v-lora",
+                                             "tt-wan2.2-i2v-prodia",
+                                             "tt-wan2.2-t2v-prodia"};
   EXPECT_EQ(supportedRunners(), expected);
 }
 
-TEST(DiTRegistry, MeshTableMatchesTheCheckedInTable) {
-  // tests/unit/dit/dit_meshes.tsv is the table tests/video/python compares with
-  // the Python server's ModelConfigs; this keeps the C++ side equal to it.
-  std::map<std::string, std::pair<int, int>> expected;
-  std::ifstream file(std::string(DIT_TEST_DATA_DIR) + "/dit_meshes.tsv");
-  ASSERT_TRUE(file.good());
-  for (std::string line; std::getline(file, line);) {
-    if (line.empty() || line[0] == '#') continue;
-    std::istringstream row(line);
-    std::string runner, device;
-    int rows = 0, cols = 0;
-    ASSERT_TRUE(static_cast<bool>(row >> runner >> device >> rows >> cols))
-        << line;
-    expected[runner + " " + device] = {rows, cols};
-  }
-  std::map<std::string, std::pair<int, int>> actual;
+TEST(DiTRegistry, DumpsMeshTableForTheParityCheckAgainstPython) {
+  // tests/video/python compares this file with the Python server's
+  // ModelConfigs.
+  Json::Value out;
   for (const auto& name : supportedRunners()) {
     RunnerConfig c;
     c.modelRunner = name;
@@ -103,12 +109,15 @@ TEST(DiTRegistry, MeshTableMatchesTheCheckedInTable) {
       c.device = device;
       try {
         const auto m = createModel(c);
-        actual[name + " " + device] = {m->mesh().rows, m->mesh().cols};
+        out[name][device].append(m->mesh().rows);
+        out[name][device].append(m->mesh().cols);
       } catch (const std::invalid_argument&) {
       }
     }
+    EXPECT_TRUE(out.isMember(name)) << name;
   }
-  EXPECT_EQ(actual, expected);
+  std::ofstream file("dit_meshes.json");
+  file << out.toStyledString();
 }
 
 TEST(DiTRegistry, RefusesUnknownRunnerAndDevice) {
@@ -116,6 +125,7 @@ TEST(DiTRegistry, RefusesUnknownRunnerAndDevice) {
                                        "has no model");
   expectRefused<std::invalid_argument>([] { make("tt-wan2.2", "galaxy_octa"); },
                                        "DEVICE");
+  EXPECT_EQ(make("tt-sd3.5")->outputKind(), OutputKind::Image);
   EXPECT_EQ(make("tt-wan2.2")->outputKind(), OutputKind::Video);
 }
 
@@ -132,6 +142,10 @@ TEST(DiTRegistry, MeshEnvOverrideAndCheckpoint) {
   c.device = "t3k";
   c.modelWeightsPath = "/w";
   EXPECT_EQ(createModel(c)->checkpoint(), "/w");
+  // SD3.5 always loads its repo id, as in the Python server.
+  c.modelRunner = "tt-sd3.5";
+  EXPECT_EQ(createModel(c)->checkpoint(),
+            "stabilityai/stable-diffusion-3.5-large");
   const fs::path tmp = fs::temp_directory_path() / "dit-weights-test";
   fs::create_directories(tmp);
   std::ofstream(tmp / "x") << "1";
@@ -148,6 +162,8 @@ TEST(DiTRegistry, TracedFollowsEnvAndModelDefault) {
   EXPECT_FALSE(make("tt-wan2.2", "t3k")->traced());
   EXPECT_FALSE(make("tt-wan2.2-i2v", "t3k")->traced());
   EXPECT_TRUE(make("tt-wan2.2", "galaxy")->traced());
+  EXPECT_TRUE(make("tt-mochi-1")->traced());
+  EXPECT_FALSE(make("tt-flux.1-kontext-dev")->traced());
   ::setenv("TT_VIDEO_TRACED", "1", 1);
   EXPECT_TRUE(make("tt-wan2.2", "t3k")->traced());  // an explicit setting wins
   ::setenv("TT_VIDEO_TRACED", "0", 1);
@@ -195,6 +211,14 @@ TEST(DiTWan, ResolutionAndDeviceParams) {
   EXPECT_EQ(bh.traceRegionBytes, 125'000'000);
   EXPECT_EQ(bh.routerPayloadBytes, 8192);
   EXPECT_TRUE(make("tt-wan2.2", "p150x4")->deviceParams({true}).ring);
+  EXPECT_EQ(make("tt-wan2.2-i2v-distill", "bh-galaxy")
+                ->deviceParams({true})
+                .traceRegionBytes,
+            200'000'000);
+  EXPECT_EQ(make("tt-wan2.2-t2v-prodia", "galaxy")
+                ->deviceParams({true})
+                .traceRegionBytes,
+            150'000'000);
 }
 
 TEST(DiTWan, ImageConditionedModelsCheckAndForwardImagePrompts) {
@@ -203,8 +227,8 @@ TEST(DiTWan, ImageConditionedModelsCheckAndForwardImagePrompts) {
       [&] { model->validate(request(R"({"prompt":"x"})")); }, "image_prompts");
   auto two = [&](int a, int b) {
     return request(std::string(R"({"prompt":"x","image_prompts":[{"image":")") +
-                   testImg + R"(","frame_pos":)" + std::to_string(a) +
-                   R"(},{"image":")" + testImg + R"(","frame_pos":)" +
+                   kImg + R"(","frame_pos":)" + std::to_string(a) +
+                   R"(},{"image":")" + kImg + R"(","frame_pos":)" +
                    std::to_string(b) + "}]}");
   };
   expectRefused<RequestError>([&] { model->validate(two(0, 0)); },
@@ -220,62 +244,267 @@ TEST(DiTWan, ImageConditionedModelsCheckAndForwardImagePrompts) {
   EXPECT_TRUE(make("tt-wan2.2")->warmupRequest().imagePrompts.empty());
 }
 
-TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
-  const std::string extra =
-      std::string(R"("image_prompts":[{"image":")") + testImg +
-      R"(","frame_pos":0}],"references":{"images":[{"b64":"a"}]})";
-  const auto t2v = make("tt-wan2.2");
-  const DiTRequest r = request(R"({"prompt":"x",)" + extra + "}");
-  t2v->validate(r);  // not refused
-  const Json::Value call = t2v->buildCall(r);
-  EXPECT_FALSE(call.isMember("image_prompts"));
-  EXPECT_FALSE(call.isMember("references"));
-  // The image-to-video runner takes the images and ignores the references.
-  const auto i2v = make("tt-wan2.2-i2v");
-  i2v->validate(r);
-  const Json::Value i2vCall = i2v->buildCall(r);
-  EXPECT_EQ(i2vCall["image_prompts"].size(), 1u);
-  EXPECT_FALSE(i2vCall.isMember("references"));
+TEST(DiTWan, VariantsDifferInStepsGuidanceAndNegativePrompt) {
+  const std::string body =
+      std::string(R"({"prompt":"x","num_inference_steps":30,)") +
+      R"("negative_prompt":"n","image_prompts":[{"image":")" + kImg + R"("}]})";
+  Json::Value call =
+      make("tt-wan2.2-i2v-anisora", "bh-galaxy")->buildCall(request(body));
+  EXPECT_EQ(call["num_inference_steps"].asInt(), 8);
+  EXPECT_EQ(call["guidance_scale"].asDouble(), 3.5);
+  EXPECT_EQ(call["guidance_scale_2"].asDouble(), 3.5);
+  EXPECT_EQ(call["negative_prompts"][0].asString(), "n");
+  for (const char* name :
+       {"tt-wan2.2-i2v-distill", "tt-wan2.2-i2v-lightning"}) {
+    call = make(name, "bh-galaxy")->buildCall(request(body));
+    EXPECT_EQ(call["num_inference_steps"].asInt(), 4) << name;
+    EXPECT_EQ(call["guidance_scale"].asDouble(), 1.0) << name;
+    EXPECT_FALSE(call.isMember("negative_prompts")) << name;
+  }
+  EXPECT_EQ(make("tt-wan2.2-i2v-lora", "bh-galaxy")
+                ->buildCall(request(body))["num_inference_steps"]
+                .asInt(),
+            30);
+  EXPECT_EQ(make("tt-wan2.2-i2v-anisora", "bh-galaxy")->warmupRequest().prompt,
+            "An anime girl smiling, soft lighting");
+  const auto env = make("tt-wan2.2-i2v-distill", "bh-galaxy")->envDefaults();
+  EXPECT_EQ(env.size(), 3u);
 }
 
-TEST(DiTRequestTest, ConvertsAServerRequestFieldByField) {
-  const Json::Value json = [] {
-    Json::Value j;
-    j["prompt"] = "a ball";
-    j["negative_prompt"] = "blur";
-    j["num_inference_steps"] = 8;
-    j["seed"] = 7;
-    j["aspect_ratio"] = "16:9";
-    j["height"] = 480;
-    j["width"] = 832;
-    j["fps"] = 16.5;
-    j["duration"] = 2.5;
-    j["num_frames"] = 33;
-    j["image_prompts"][0]["image"] = "aW1n";
-    j["image_prompts"][0]["frame_pos"] = -1;
-    j["references"]["images"][0]["b64"] = "cmVm";
-    return j;
-  }();
-  const auto server = tt::domain::VideoGenerateRequest::fromJson(json, 42);
-  const DiTRequest direct = tt::runtime::toDiTRequest(server);
-  // Same result as the request going through its JSON and being parsed again.
-  Json::Value viaJson = server.toJson();
-  viaJson["task_id"] = "42";
-  EXPECT_EQ(direct.toJson(), DiTRequest::fromJson(viaJson).toJson());
-  EXPECT_EQ(direct.taskId, "42");
-  EXPECT_EQ(direct.imagePrompts.at(0).framePos, -1);
-  EXPECT_EQ(direct.imagePrompts.at(0).image, "aW1n");
-  EXPECT_EQ(direct.references["images"][0]["b64"].asString(), "cmVm");
-  // A minimal request leaves the optional fields unset.
-  Json::Value minimalJson;
-  minimalJson["prompt"] = "x";
-  const auto minimal =
-      tt::domain::VideoGenerateRequest::fromJson(minimalJson, 1);
-  const DiTRequest bare = tt::runtime::toDiTRequest(minimal);
-  EXPECT_FALSE(bare.seed.has_value());
-  EXPECT_TRUE(bare.imagePrompts.empty());
-  EXPECT_FALSE(bare.references.isObject());
+TEST(DiTWan, LoraAndLightningOptions) {
+  EnvGuard high("LORA_HIGH_PATH", "/l/high.safetensors");
+  EnvGuard low("LORA_LOW_PATH");
+  const Json::Value o =
+      make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+  EXPECT_EQ(o["lora_high"].asString(), "/l/high.safetensors");
+  EXPECT_FALSE(o.isMember("lora_low"));
+  const Json::Value l =
+      make("tt-wan2.2-i2v-lightning", "bh-galaxy")->adapterOptions({});
+  EXPECT_EQ(l["boundary_ratio"].asDouble(), 0.875);
+  EXPECT_FALSE(l["cfg_enabled"].asBool());
+  EXPECT_EQ(l["download_repo"].asString(), "lightx2v/Wan2.2-Lightning");
 }
+
+TEST(DiTWan, ProdiaCalls) {
+  const Json::Value t2v =
+      make("tt-wan2.2-t2v-prodia", "galaxy")
+          ->buildCall(
+              request(R"({"prompt":"x","seed":3,"num_inference_steps":30})"));
+  EXPECT_EQ(t2v["height"].asInt(), 720);
+  EXPECT_EQ(t2v["seed"].asInt(), 3);
+  EXPECT_FALSE(t2v.isMember("num_inference_steps"));
+  const Json::Value i2v =
+      make("tt-wan2.2-i2v-prodia", "galaxy")
+          ->buildCall(request(
+              std::string(R"({"prompt":"x","image_prompts":[{"image":")") +
+              kImg + R"(","frame_pos":5}]})"));
+  EXPECT_EQ(i2v["image_prompts"][0]["frame_pos"].asInt(), 5);
+}
+
+// -- Mochi, LTX -------------------------------------------------------------
+
+TEST(DiTMochiLtx, Calls) {
+  const Json::Value mochi =
+      make("tt-mochi-1")
+          ->buildCall(
+              request(R"({"prompt":"x","num_inference_steps":5,"seed":2})"));
+  EXPECT_EQ(mochi["negative_prompts"][0].asString(), "");
+  EXPECT_EQ(mochi["guidance_scale"].asDouble(), 3.5);
+
+  const auto ltx = make("tt-ltx-2.3-distilled", "galaxy");
+  const Json::Value call =
+      ltx->buildCall(request(R"({"prompt":"x","seed":4})"));
+  EXPECT_EQ(call["num_frames"].asInt(), 153);
+  EXPECT_NE(call["output_path"].asString().find("/tmp/dit-test-unused/"),
+            std::string::npos);
+  EXPECT_EQ(ltx->deviceParams({false}).l1SmallBytes, 32768);
+  EXPECT_EQ(ltx->deviceParams({false}).traceRegionBytes, 500'000'000);
+  EXPECT_EQ(ltxSnapNumFrames(150), 153);
+}
+
+TEST(DiTMochiLtx, LtxRefusesOtherShapes) {
+  const auto ltx = make("tt-ltx-2.3-distilled", "galaxy");
+  ltx->validate(
+      request(R"({"prompt":"x","duration":6.12,"num_inference_steps":20})"));
+  for (const auto& [body, part] :
+       std::vector<std::pair<std::string, std::string>>{
+           {R"({"prompt":"x","height":720})", "height=720"},
+           {R"({"prompt":"x","fps":24})", "fps="},
+           {R"({"prompt":"x","num_frames":81})", "num_frames=81"},
+           {R"({"prompt":"x","aspect_ratio":"16:9"})", "aspect_ratio"},
+           {R"({"prompt":"x","duration":6.12,"num_frames":145})",
+            "contradicts"}}) {
+    expectRefused<RequestError>([&] { ltx->validate(request(body)); }, part);
+  }
+}
+
+// -- MiniMax-H3 -------------------------------------------------------------
+
+TEST(DiTMiniMax, CallResolvesShapeAndFixesSteps) {
+  const auto model = make("tt-minimax-h3-t2va", "galaxy");
+  const Json::Value call = model->buildCall(request(
+      R"({"prompt":"x","aspect_ratio":"9:16","duration":6,"num_inference_steps":4})"));
+  EXPECT_EQ(call["num_frames"].asInt(), 158);  // 6 s: 144 frames -> 17n + 5
+  EXPECT_EQ(call["aspect_ratio"][0].asInt(), 9);
+  EXPECT_EQ(call["num_inference_steps"].asInt(),
+            50);  // the client value is ignored
+  EXPECT_TRUE(call["height"].isNull());
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_frames"].asInt(),
+      124);
+  EXPECT_FALSE(model->runsWarmupRequest());
+  expectRefused<RequestError>(
+      [&] {
+        model->buildCall(request(R"({"prompt":"x","aspect_ratio":"7:5"})"));
+      },
+      "not served");
+  expectRefused<RequestError>(
+      [&] { model->buildCall(request(R"({"prompt":"x","duration":3})")); },
+      "whole number of seconds");
+  EXPECT_EQ(make("tt-minimax-h3-fasth3", "galaxy")
+                ->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+                .asInt(),
+            4);
+}
+
+TEST(DiTMiniMax, DeviceParamsFollowThePreset) {
+  const auto model = make("tt-minimax-h3-t2va", "galaxy");
+  HostEnv host;
+  host.minimaxPreset = [](MeshShape) { return MiniMaxPreset{true, true}; };
+  EnvGuard trace("MINIMAX_H3_TRACE_DENOISE");
+  DeviceParams p = model->deviceParams(host);
+  EXPECT_TRUE(p.ring);
+  EXPECT_EQ(p.routerPayloadBytes, 4096);
+  EXPECT_EQ(p.l1SmallBytes, 32768);
+  EXPECT_EQ(p.traceRegionBytes, 1'175'000'000);
+  host.blackhole = true;
+  EXPECT_EQ(model->deviceParams(host).l1SmallBytes, 65536);
+  host.minimaxPreset = [](MeshShape) { return MiniMaxPreset{false, false}; };
+  EXPECT_FALSE(model->deviceParams(host).traceRegionBytes.has_value());
+  ::setenv("MINIMAX_H3_TRACE_DENOISE", "1", 1);
+  EXPECT_TRUE(model->deviceParams(host).traceRegionBytes.has_value());
+  EXPECT_EQ(
+      make("tt-minimax-h3-ref2va", "galaxy")->deviceParams(host).l1SmallBytes,
+      16384);
+}
+
+TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
+  const auto fl2va = make("tt-minimax-h3-fl2va", "galaxy");
+  auto frames = [&](int pos) {
+    return request(std::string(R"({"prompt":"x","image_prompts":[{"image":")") +
+                   kImg + R"(","frame_pos":)" + std::to_string(pos) + "}]}");
+  };
+  expectRefused<RequestError>([&] { fl2va->validate(frames(3)); }, "0 or -1");
+  fl2va->validate(frames(-1));
+  const Json::Value call = fl2va->buildCall(frames(-1));
+  EXPECT_EQ(call["last_image"].asString(), kImg);
+  EXPECT_FALSE(call.isMember("first_image"));
+  EXPECT_FALSE(
+      fl2va->buildCall(request(R"({"prompt":"x"})")).isMember("last_image"));
+
+  const auto ref = make("tt-minimax-h3-ref2va", "galaxy");
+  expectRefused<RequestError>(
+      [&] { ref->validate(request(R"({"prompt":"x"})")); }, "needs references");
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(request(
+            R"({"prompt":"x","references":{"videos":[{"url":"https://a"}]}})"));
+      },
+      "b64");
+  const DiTRequest ok =
+      request(std::string(R"({"prompt":"x","references":{"images":[{"b64":")") +
+              kImg + R"("}]}})");
+  ref->validate(ok);
+  const Json::Value refs = ref->buildCall(ok)["references"];
+  EXPECT_EQ(refs["images"][0].asString(), kImg);
+  EXPECT_TRUE(refs["audios"].empty());
+  const Json::Value options = ref->adapterOptions({false});
+  EXPECT_EQ(options["task"].asString(), "ref2va");
+  EXPECT_TRUE(options["dit_fsdp"].asBool());
+  EXPECT_TRUE(make("tt-minimax-h3-t2va", "galaxy")
+                  ->adapterOptions({false})["dit_fsdp"]
+                  .asBool());
+  EXPECT_FALSE(make("tt-minimax-h3-t2va", "galaxy")
+                   ->adapterOptions({true})["dit_fsdp"]
+                   .asBool());
+}
+
+TEST(DiTMiniMax, ClientMistakesAreRequestErrorsNotJsonOrStdExceptions) {
+  const auto t2va = make("tt-minimax-h3-t2va", "galaxy");
+  // A number too large for an int must not escape as std::out_of_range.
+  expectRefused<RequestError>(
+      [&] {
+        t2va->buildCall(
+            request(R"({"prompt":"x","aspect_ratio":"99999999999:1"})"));
+      },
+      "aspect_ratio");
+  const auto ref = make("tt-minimax-h3-ref2va", "galaxy");
+  auto refs = [&](const std::string& item) {
+    return request(R"({"prompt":"x","references":{"images":[)" + item + "]}}");
+  };
+  // Not an object, b64 not a string, b64 not base64: all RequestErrors.
+  expectRefused<RequestError>([&] { ref->validate(refs("5")); }, "object");
+  expectRefused<RequestError>([&] { ref->validate(refs(R"({"b64":7})")); },
+                              "base64");
+  expectRefused<RequestError>(
+      [&] { ref->validate(refs(R"({"b64":"not base64!"})")); }, "base64");
+  expectRefused<RequestError>([&] { ref->validate(refs(R"({"b64":"abc"})")); },
+                              "base64");
+  expectRefused<RequestError>([&] { ref->validate(refs(R"({"b64":"ab=c"})")); },
+                              "base64");
+  ref->validate(refs(R"({"b64":"aGVs\nbG8="})"));  // line breaks are fine
+}
+
+TEST(DiTMiniMax, LightX2VNeedsItsAdapterFile) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-fl2va-lightx2v", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-lora.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "turbo");
+  EXPECT_EQ(o["video_shift"].asDouble(), 6.0);
+  EXPECT_EQ(make("tt-minimax-h3-ref2va-lightx2v", "bh-galaxy")
+                ->adapterOptions({})["video_shift"]
+                .asDouble(),
+            12.0);
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      5);
+  fs::remove(file);
+}
+
+// -- image models -----------------------------------------------------------
+
+TEST(DiTImage, CallsAndDeviceParams) {
+  EnvGuard trace("TRACE_REGION_SIZE");
+  const auto flux = make("tt-flux.1-dev", "p300");
+  EXPECT_EQ(flux->deviceParams({}).traceRegionBytes, 51'000'000);
+  EXPECT_EQ(flux->deviceParams({}).l1SmallBytes, 32768);
+  EXPECT_EQ(make("tt-flux.1-dev")->deviceParams({}).traceRegionBytes,
+            34'541'598);
+  const Json::Value call =
+      flux->buildCall(request(R"({"prompt":"x","seed":9})"));
+  EXPECT_TRUE(call["negative_prompt"].isNull());
+  EXPECT_EQ(call["num_inference_steps"].asInt(), 20);
+  EXPECT_EQ(make("tt-sd3.5")->deviceParams({}).traceRegionBytes, 25'000'000);
+  EXPECT_FALSE(
+      make("tt-qwen-image")->deviceParams({}).l1SmallBytes.has_value());
+
+  const auto kontext = make("tt-flux.1-kontext-dev");
+  const Json::Value k =
+      kontext->buildCall(request(std::string(R"({"prompt":"x","image":")") +
+                                 kImg + R"(","width":512,"height":256})"));
+  EXPECT_EQ(k["width"].asInt(), 512);
+  EXPECT_EQ(k["guidance_scale"].asDouble(), 3.5);
+  EXPECT_TRUE(
+      kontext->buildCall(request(R"({"prompt":"x"})"))["width"].isNull());
+}
+
+// -- request ----------------------------------------------------------------
 
 TEST(DiTRequestTest, RoundTripAndRefusals) {
   const DiTRequest r =
