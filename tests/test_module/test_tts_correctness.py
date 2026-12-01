@@ -208,11 +208,11 @@ class TestCorrectnessTask:
                 "success": False,
                 "pass_rate": 75.0,
                 "load_failures": 1,
-                "failed_responses": ["t0_load_001"],
+                "failed_responses": ["load_001"],
             },  # fmt: skip
         )
         assert block.data["accuracy_check"] is ReportCheckTypes.FAIL
-        assert block.data["failed_responses"] == "t0_load_001"
+        assert block.data["failed_responses"] == "load_001"
 
     def test_missing_deps_is_na(self, monkeypatch):
         monkeypatch.setattr(tts_eval_tests, "_missing_deps", lambda deps: ["torch"])
@@ -276,7 +276,7 @@ def test_correctness_run_end_to_end(tmp_path):
         _run_against_fake_server(
             tmp_path,
             {
-                "texts": "Hi there.",  # one text may be given bare
+                "text": "Hi there.",
                 "refs": 1,
                 "requests": 4,
                 "concurrency": 2,
@@ -294,35 +294,31 @@ def test_correctness_run_end_to_end(tmp_path):
     saved = json.loads(Path(result["results_file"]).read_text())
     assert len(saved["records"]) == 5
     assert len(list((tmp_path / "wav").glob("*.wav"))) == 5
-    ref_wav = (tmp_path / "wav" / "t0_ref_000.wav").read_bytes()
+    ref_wav = (tmp_path / "wav" / "ref_000.wav").read_bytes()
     assert len(ref_wav) == STREAM_WAV_HEADER_BYTES + 9600
 
 
 def test_misread_number_fails_only_its_response(tmp_path):
     def transcribe(path):
         name = Path(path).stem
-        if name == "t0_load_001":
+        if name == "load_001":
             return "There are 118 workers."
-        if name == "t0_load_000":  # numbers in words are as good as digits
+        if name == "load_000":  # numbers in words are as good as digits
             return "there are one hundred twenty-eight workers"
-        return "There are 128 workers." if name.startswith("t0_") else "Hi there."
+        return "There are 128 workers."
 
-    texts = ["There are 128 workers.", "Hi there."]
-    result, payloads = asyncio.run(
+    result, _ = asyncio.run(
         _run_against_fake_server(
             tmp_path,
-            {"texts": texts, "refs": 1, "requests": 2},
+            {"text": "There are 128 workers.", "refs": 1, "requests": 3},
             transcribe,
             header_only=None,
         )
     )
-    assert [p["text"] for p in payloads] == [texts[0]] * 3 + [texts[1]] * 3
     assert result["success"] is False
-    assert result["failed_responses"] == ["t0_load_001"]
-    assert [s["load_failures"] for s in result["texts"]] == [1, 0]
-    assert (result["reference_requests"], result["load_requests"]) == (2, 4)
+    assert result["failed_responses"] == ["load_001"]
     saved = json.loads(Path(result["results_file"]).read_text())
-    bad = next(r for r in saved["records"] if r["id"] == "t0_load_001")
+    bad = next(r for r in saved["records"] if (r["tag"], r["i"]) == ("load", 1))
     assert "numbers not spoken: one hundred twenty eight" in bad["reasons"]
 
 
@@ -333,7 +329,7 @@ def test_asr_failure_fails_the_run(tmp_path):
     with pytest.raises(RuntimeError, match="asr broke"):
         asyncio.run(
             _run_against_fake_server(
-                tmp_path, {"texts": ["Hi."], "refs": 1, "requests": 2}, transcribe
+                tmp_path, {"text": "Hi.", "refs": 1, "requests": 2}, transcribe
             )
         )
 
@@ -364,7 +360,7 @@ def test_asr_load_failure_fails_the_run(tmp_path, monkeypatch):
         # The helper stubs _load_asr on the instance; undo that so the class
         # stub (a failing model load) is what runs.
         return await _run_against_fake_server(
-            tmp_path, {"texts": ["Hi."], "refs": 1, "requests": 2}, None
+            tmp_path, {"text": "Hi.", "refs": 1, "requests": 2}, None
         )
 
     with pytest.raises(RuntimeError, match="no model"):

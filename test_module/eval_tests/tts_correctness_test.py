@@ -4,9 +4,8 @@
 
 """Same-prompt correctness eval for the tt-tts server (``tts_api=tt_tts``).
 
-Each text in ``texts`` gets ``refs`` sequential reference requests, then
-``requests`` copies of the same request at ``concurrency``. Each response,
-reference or load, fails on any of:
+``refs`` sequential reference requests, then ``requests`` copies of the same
+request at ``concurrency``. Each response, reference or load, fails on any of:
   * no audio: HTTP error, transport error, or a header-only WAV;
   * transcript: Whisper WER against the input text above ``max_wer``.
     Substitutions point at garbled words, deletions at dropped or truncated
@@ -16,13 +15,12 @@ reference or load, fails on any of:
     and "one hundred and twenty-eight" match, and a single misread number
     fails the response even in a text long enough to keep it under
     ``max_wer``. Only plain cardinals are understood: keep years, ordinals and
-    numbers with more than one natural reading ("2,300") out of ``texts``.
-Any failure fails the eval; each text is also graded on its own. Duration
-against the text's reference median and whether the PCM matches one of its
-references are recorded for information only: the server samples, so slow but
-intelligible speech is not a failure. References run with nothing else in
-flight, so a failing reference means the server misbehaves without load too.
-WAVs and per-response results land in ``outdir``.
+    numbers with more than one natural reading ("2,300") out of ``text``.
+Any failure fails the eval. Duration against the reference median and whether
+the PCM matches a reference are recorded for information only: the server
+samples, so slow but intelligible speech is not a failure. References run with
+nothing else in flight, so a failing reference means the server misbehaves
+without load too. WAVs and per-response results land in ``outdir``.
 
 ASR is faster-whisper (CTranslate2, int8, greedy) on CPU. The model loads while
 the reference requests run, and each response is transcribed as soon as it
@@ -72,8 +70,6 @@ ASR_SAMPLE_RATE = 16000
 # Parallel ASR workers cap; each gets an equal share of the CPU budget.
 MAX_ASR_WORKERS = 4
 RESULTS_FILE = "correctness.json"
-# Per-text counts that add up to the eval's totals.
-_COUNTS = ("reference_requests", "reference_failures", "load_requests", "load_failures")
 
 _ONES = (
     "zero one two three four five six seven eight nine ten eleven twelve "
@@ -221,11 +217,6 @@ def grade(records: list, max_wer: float) -> dict:
     }
 
 
-def _pass_rate(records: list):
-    """Percent of graded ``records`` that pass; None when there are none."""
-    return 100.0 * sum(r["pass"] for r in records) / len(records) if records else None
-
-
 def cpu_budget() -> int:
     """CPUs this process may use: affinity, capped by a cgroup CPU quota.
 
@@ -266,7 +257,7 @@ def default_asr_workers(cpus: int) -> int:
 
 
 class TTSCorrectnessTest(BaseTest):
-    """Each text sent many times; every response transcribed and graded."""
+    """One prompt sent many times; every response transcribed and graded."""
 
     KIND = "tts_correctness_evals"
     TASK_TYPE = "audio"
@@ -274,8 +265,7 @@ class TTSCorrectnessTest(BaseTest):
     async def _run_specific_test_async(self):
         start = time.time()
         t = self.targets
-        texts = t.get("texts", DEFAULT_TEXT)
-        texts = [texts] if isinstance(texts, str) else list(texts)
+        text = t.get("text", DEFAULT_TEXT)
         refs = int(t.get("refs", DEFAULT_REFS))
         requests = int(t.get("requests", DEFAULT_REQUESTS))
         concurrency = int(t.get("concurrency", DEFAULT_CONCURRENCY))
@@ -286,6 +276,7 @@ class TTSCorrectnessTest(BaseTest):
         threads = asr_threads(cpus, workers)
         outdir = Path(t.get("outdir", "tts_correctness"))
         (outdir / "wav").mkdir(parents=True, exist_ok=True)
+        payload = tt_tts_payload(text, t.get("speech_ids"))
         url = f"{self.base_url}/v1/audio/speech"
 
         logger.info(
@@ -312,35 +303,27 @@ class TTSCorrectnessTest(BaseTest):
         def on_audio(wav: str) -> None:
             pending[wav] = asyncio.ensure_future(transcribe(wav))
 
-        batches = []  # one list of response records per text
         try:
             async with aiohttp.ClientSession(
                 headers=auth_headers(), connector=aiohttp.TCPConnector(limit=0)
             ) as session:
-                for k, text in enumerate(texts):
-                    payload = tt_tts_payload(text, t.get("speech_ids"))
-                    logger.info(f"[text {k} ref] {refs} sequential requests: {text!r}")
-                    batch = await self._send(
-                        session, url, payload, k, "ref", refs, 1, outdir, on_audio
-                    )
-                    if loader.done() and loader.exception() is not None:
-                        raise loader.exception()
-                    logger.info(
-                        f"[text {k} load] {requests} requests at concurrency "
-                        f"{concurrency}"
-                    )
-                    batch += await self._send(
-                        session,
-                        url,
-                        payload,
-                        k,
-                        "load",
-                        requests,
-                        concurrency,
-                        outdir,
-                        on_audio,
-                    )
-                    batches.append(batch)
+                logger.info(f"[ref] {refs} sequential requests")
+                records = await self._send(
+                    session, url, payload, "ref", refs, 1, outdir, on_audio
+                )
+                if loader.done() and loader.exception() is not None:
+                    raise loader.exception()
+                logger.info(f"[load] {requests} requests at concurrency {concurrency}")
+                records += await self._send(
+                    session,
+                    url,
+                    payload,
+                    "load",
+                    requests,
+                    concurrency,
+                    outdir,
+                    on_audio,
+                )
             logger.info(
                 f"Requests done after {time.time() - start:.0f}s; waiting on "
                 f"{len(pending) - done[0]} of {len(pending)} transcripts"
@@ -354,67 +337,52 @@ class TTSCorrectnessTest(BaseTest):
                 raise res
         transcripts = dict(zip(pending, results))
 
-        per_text = []
-        for text, batch in zip(texts, batches):
-            ref_words = normalize(text)
-            for r in batch:
-                if r["ok"]:
-                    r["transcript"] = transcripts[r["wav"]]
-                    hyp = normalize(r["transcript"])
-                    r.update(word_errors(ref_words, hyp))
-                    r.update(number_errors(ref_words, hyp))
-            summary = grade(batch, max_wer)
-            per_text.append({"text": text, "pass_rate": _pass_rate(batch), **summary})
+        ref_words = normalize(text)
+        for r in records:
+            if r["ok"]:
+                r["transcript"] = transcripts[r["wav"]]
+                hyp = normalize(r["transcript"])
+                r.update(word_errors(ref_words, hyp))
+                r.update(number_errors(ref_words, hyp))
+        summary = grade(records, max_wer)
 
-        records = [r for batch in batches for r in batch]
+        graded = records
         wers = [r["wer"] for r in records if r.get("wer") is not None]
-        failed = [r["id"] for r in records if not r["pass"]]
-        totals = {key: sum(s[key] for s in per_text) for key in _COUNTS}
+        failed = [f"{r['tag']}_{r['i']:03d}" for r in records if not r["pass"]]
         result = {
             "success": not failed,
-            "pass_rate": _pass_rate(records),
+            "pass_rate": 100.0 * (len(graded) - len(failed)) / len(graded)
+            if graded
+            else None,
             "mean_wer": sum(wers) / len(wers) if wers else None,
             "max_wer": max_wer,
             "concurrency": concurrency,
             "failed_responses": failed,
             "results_file": str(outdir / RESULTS_FILE),
-            **totals,
-            "texts": per_text,
+            **summary,
         }
         with open(outdir / RESULTS_FILE, "w") as f:
-            json.dump({"summary": result, "records": records}, f, indent=1)
+            json.dump(
+                {"text": text, "summary": result, "records": records}, f, indent=1
+            )
         for r in sorted(
             (r for r in records if not r["pass"]), key=lambda r: -(r.get("wer") or 0)
         )[:10]:
             logger.warning(
-                f"{r['id']}: {'; '.join(r['reasons'])}"
+                f"{r['tag']} #{r['i']:03d}: {'; '.join(r['reasons'])}"
                 + (f' "{r["transcript"][:160]}"' if r.get("transcript") else "")
             )
-        for k, s in enumerate(per_text):
-            logger.info(
-                f"[text {k}] reference failures={s['reference_failures']}"
-                f"/{s['reference_requests']}, load failures={s['load_failures']}"
-                f"/{s['load_requests']}, distinct load PCM={s['distinct_pcm']}"
-            )
         logger.info(
-            f"TTS correctness: {len(records) - len(failed)}/{len(records)} pass, "
-            f"reference failures={totals['reference_failures']}, "
-            f"load failures={totals['load_failures']}, "
+            f"TTS correctness: {len(graded) - len(failed)}/{len(graded)} pass, "
+            f"reference failures={summary['reference_failures']}, "
+            f"load failures={summary['load_failures']}, "
+            f"distinct load PCM={summary['distinct_pcm']}, "
             f"duration={time.time() - start:.0f}s"
         )
         return result
 
     async def _send(
-        self,
-        session,
-        url,
-        payload,
-        text_index,
-        tag,
-        count,
-        concurrency,
-        outdir,
-        on_audio,
+        self, session, url, payload, tag, count, concurrency, outdir, on_audio
     ):
         """``count`` copies of one request over ``concurrency`` slots; save WAVs
         and hand each one with audio to ``on_audio`` as soon as it lands."""
@@ -431,14 +399,11 @@ class TTSCorrectnessTest(BaseTest):
                     timeout_s=DEFAULT_TIMEOUT_SECONDS,
                     body=body,
                 )
-            name = f"t{text_index}_{tag}_{i:03d}"
-            wav = outdir / "wav" / f"{name}.wav"
+            wav = outdir / "wav" / f"{tag}_{i:03d}.wav"
             wav.write_bytes(body)
             if rec["ok"]:
                 on_audio(str(wav))
             return {
-                "id": name,
-                "text_index": text_index,
                 "tag": tag,
                 "i": i,
                 "ok": rec["ok"],
