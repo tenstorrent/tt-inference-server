@@ -131,6 +131,13 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
     "GLM-5.3-Flash": [
         (1047612, 160),
     ],
+    # MiMo-V2.6-Flash-MOPD (Blaze d-gen P/D on exabox, a 1,044,480-token window): the 512K point and one that fills the
+    # window (1,044,352 + 128), measured at 1 user and at every user the deployment serves. The standard sweep and
+    # SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS stop at 240K.
+    "MiMo-V2.6-Flash-MOPD": [
+        (524288 - 128, 128),  # 512K
+        (1044480 - 128, 128),  # the window
+    ],
     # 512K-context autoport: extend the sweep to its full window.
     "K2-Horizon-7B": [
         # Decode across a page-table capacity bucket (4096 -> 8192 at 32 users,
