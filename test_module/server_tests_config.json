@@ -38,7 +38,8 @@
     "VIDEO": [
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
-      "genmo/mochi-1-preview"
+      "genmo/mochi-1-preview",
+      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep"
     ],
     "LLM": [
       "openai/gpt-oss-120b",
@@ -322,7 +323,8 @@
     },
     "wan": {
       "weights": [
-        "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep"
       ],
       "category": "VIDEO",
       "compatible_devices": [
@@ -1482,6 +1484,20 @@
       ],
       "test_config": {
         "test_timeout": 3600,
+        "retry_attempts": 1,
+        "retry_delay": 60,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "CanaryMonitorTest": {
+      "module": "test_module.load_param_tests.canary_monitor_test",
+      "markers": [
+        "e2e",
+        "slow"
+      ],
+      "test_config": {
+        "test_timeout": 900,
         "retry_attempts": 1,
         "retry_delay": 60,
         "break_on_failure": false,
