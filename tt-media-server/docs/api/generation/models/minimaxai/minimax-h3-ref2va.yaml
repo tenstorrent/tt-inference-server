@@ -72,7 +72,7 @@ components:
       required: [prompt]
       description: |
         Shared by every MiniMax-H3 Ref2VA deployment, whatever its sampling
-        (e.g. `tenstorrent/minimax-h3-ref2va-lightx2v`).
+        (e.g. `lightx2v/minimax-h3-ref2va-lightx2v`).
 
         References: at most 12 in total, and at least one image or video (audio
         alone is rejected with 422). Video and audio clips are 2–15 s each and

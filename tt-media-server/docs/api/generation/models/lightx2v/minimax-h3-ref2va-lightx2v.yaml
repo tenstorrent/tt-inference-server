@@ -3,13 +3,13 @@ info:
   title: MiniMax-H3 Ref2VA LightX2V generation API (tt-media-server)
   version: 0.1.0
   description: |
-    What a `tenstorrent/minimax-h3-ref2va-lightx2v` deployment serves: its submit
+    What a `lightx2v/minimax-h3-ref2va-lightx2v` deployment serves: its submit
     endpoint and the common `/v1/jobs` API. Shared schemas, responses and auth
     live in `common.yaml`, which also describes the API as a whole.
 security:
   - Bearer: []
 paths:
-  /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v:
+  /v1/generations/lightx2v/minimax-h3-ref2va-lightx2v:
     post:
       operationId: submitMiniMaxH3Ref2VALightX2V
       tags: [MiniMax-H3 Ref2VA LightX2V]

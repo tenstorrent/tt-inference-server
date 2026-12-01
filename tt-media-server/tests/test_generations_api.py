@@ -1764,7 +1764,7 @@ async def test_h3_sees_a_keyframes_upright_size(generations_app):
 async def test_h3_keyframe_out_of_limits_is_422(generations_app):
     client, device = generations_app("tt-minimax-h3-fl2va-lightx2v")
     response = await client.post(
-        "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+        "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
         json={"prompt": "x", "last_frame": _data_uri(200, 300)},
     )
     assert response.status_code == 422

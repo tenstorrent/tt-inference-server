@@ -16,9 +16,9 @@ format or quantization suffixes. Models covered:
 | FLUX.3 Image klein | `POST /v1/generations/black-forest-labs/flux-3-image-klein` |
 | Ideogram 4 | `POST /v1/generations/ideogram-ai/ideogram-4` |
 | MiniMax-H3 FL2VA | `POST /v1/generations/minimaxai/minimax-h3-fl2va` |
-| MiniMax-H3 FL2VA, LightX2V | `POST /v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v` |
+| MiniMax-H3 FL2VA, LightX2V | `POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v` |
 | MiniMax-H3 Ref2VA | `POST /v1/generations/minimaxai/minimax-h3-ref2va` |
-| MiniMax-H3 Ref2VA, LightX2V | `POST /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v` |
+| MiniMax-H3 Ref2VA, LightX2V | `POST /v1/generations/lightx2v/minimax-h3-ref2va-lightx2v` |
 | LTX-2.3 22B distilled | `POST /v1/generations/lightricks/ltx-2.3-22b-distilled` |
 
 When one upstream repo holds several checkpoints, the checkpoint's name is

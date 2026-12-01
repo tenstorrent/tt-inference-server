@@ -1,31 +1,26 @@
 openapi: 3.1.0
 paths:
-  /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v:
+  /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v:
     post:
       tags:
       - Generations
-      - MiniMax-H3 Ref2VA LightX2V
-      summary: Submit a MiniMax-H3 Ref2VA LightX2V job
-      description: 'MiniMax-H3 Ref2VA with lightx2v''s Turbo distillation adapter: the same
-        request as `minimaxai/minimax-h3-ref2va`, generated in far fewer denoising steps,
-        so faster, with somewhat different output.'
-      operationId: submit_v1_generations_tenstorrent_minimax_h3_ref2va_lightx2v_post
+      - MiniMax-H3 FL2VA LightX2V
+      summary: Submit a MiniMax-H3 FL2VA LightX2V job
+      description: 'MiniMax-H3 FL2VA with lightx2v''s Turbo distillation adapter: the same
+        request as `minimaxai/minimax-h3-fl2va`, generated in far fewer denoising steps, so
+        faster, with somewhat different output.'
+      operationId: submit_v1_generations_lightx2v_minimax_h3_fl2va_lightx2v_post
       requestBody:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/MiniMaxH3Ref2VARequest'
+              $ref: '#/components/schemas/MiniMaxH3FL2VARequest'
             examples:
               example:
                 value:
-                  prompt: The plumeria from Picture 1 sways in the garden from Video 1 while
-                    the wren from Audio 2 sings nearby.
-                  images:
-                  - https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg
-                  videos:
-                  - https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4
-                  audios:
-                  - https://upload.wikimedia.org/wikipedia/commons/c/ce/Carolina_Wren_%28Thryothorus_ludovicianus%29_-_New_Jersey_2023-02-23.mp3
+                  prompt: The plumeria flower sways in a warm breeze as soft morning light
+                    moves across its petals.
+                  first_frame: https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg
                   duration: 5
         required: true
       responses:
@@ -335,13 +330,6 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
-    AudioMedia:
-      type: string
-      description: 'An audio clip: an `https://` URL or a data URI (`data:audio/wav;base64,…`),
-        fetched and checked as for `Media`.
-
-
-        WAV or MP3, mono or stereo; at most 15 MB. Each model states the durations it accepts.'
     AudioTrack:
       properties:
         codec:
@@ -579,36 +567,43 @@ components:
         are, including after a redirect. Submission fails with 400 if a URL is not allowed,
         413 if an image is too large, and 422 if a URL can''t be fetched (expired, network
         error, timeout) or doesn''t hold a supported image.'
-    MiniMaxH3Ref2VARequest:
+    MiniMaxH3FL2VARequest:
       properties:
         prompt:
           type: string
           minLength: 1
           title: Prompt
-          description: 'Refer to references by kind and position: `Picture i` is the i-th
-            of `images` and `Video k` the k-th of `videos`. `Audio j` numbers everything with
-            sound: first the soundtracks of `videos`, in order, then `audios`. So with one
-            video that has sound, the first of `audios` is `Audio 2`. The model sees each
-            reference under that label.'
         aspect_ratio:
-          type: string
-          enum:
-          - '21:9'
-          - '16:9'
-          - '4:3'
-          - '1:1'
-          - '3:4'
-          - '9:16'
+          anyOf:
+          - type: string
+            enum:
+            - adaptive
+            - '21:9'
+            - '16:9'
+            - '4:3'
+            - '1:1'
+            - '3:4'
+            - '9:16'
+          - type: 'null'
           title: Aspect Ratio
-          description: 'Output shape, as for text-to-video: the references don''t set it.
+          description: 'Output shape.
+
+
+            - With a frame: only `adaptive` (the default), meaning the output follows the
+            first frame''s shape, or the last frame''s when there is no first frame. Any other
+            value is rejected with 422.
+
+            - Without frames: one of the listed ratios, default `16:9`; `adaptive` is rejected
+            with 422.
+
+
             Each output reports its exact size.'
-          default: '16:9'
         size:
           type: string
           const: 768p
           title: Size
           description: 'Size tier: a short edge of 768, the area capped at 768×1344, sides
-            multiples of 32:
+            multiples of 32. For the listed ratios:
 
 
             | `aspect_ratio` | `768p`    |
@@ -628,7 +623,8 @@ components:
             | `9:16`         | 768×1344  |
 
 
-            Only `768p` for now; kept so other tiers can be added without a schema change.'
+            `adaptive` applies the same rule to the frame''s own shape. Only `768p` for now;
+            kept so other tiers can be added without a schema change.'
           default: 768p
         duration:
           type: integer
@@ -636,62 +632,34 @@ components:
           minimum: 4.0
           title: Duration
           description: 'Seconds. The video runs at 24 fps and its length is rounded up to
-            the frame counts the model generates (17k + 5): 5 s gives 124 frames (5.17 s).
-            Each output reports its exact `duration` and `num_frames`.'
+            the frame counts the model generates (17k + 5), so it is slightly longer: 5 s
+            gives 124 frames (5.17 s), 15 s gives 362 frames (15.08 s). Each output reports
+            its exact `duration` and `num_frames`.'
           default: 5
         seed:
           anyOf:
           - $ref: '#/components/schemas/Seed'
           - type: 'null'
-        images:
-          items:
-            $ref: '#/components/schemas/Media'
-          type: array
-          maxItems: 9
-          title: Images
-          description: Reference images, aspect ratio from 1:4 to 4:1.
-        videos:
-          items:
-            $ref: '#/components/schemas/VideoMedia'
-          type: array
-          maxItems: 3
-          title: Videos
-          description: Reference video clips, 2–15 s each, at most 15 s combined. A clip's
-            soundtrack, if it has one, is also audio conditioning and counts toward the audio
-            limits (see `audios`).
-        audios:
-          items:
-            $ref: '#/components/schemas/AudioMedia'
-          type: array
-          maxItems: 3
-          title: Audios
-          description: 'Reference audio clips, 2–15 s each. The audio limits cover these clips
-            plus the soundtrack of every reference video that has one: at most 3 audio references
-            and at most 15 s of audio combined, or 422.'
+        first_frame:
+          anyOf:
+          - $ref: '#/components/schemas/Media'
+          - type: 'null'
+          description: The frame the video starts on. 256–5760 pixels per side, aspect ratio
+            from 1:4 to 4:1.
+        last_frame:
+          anyOf:
+          - $ref: '#/components/schemas/Media'
+          - type: 'null'
+          description: The frame the video ends on. Allowed with or without `first_frame`.
+            Same limits as `first_frame`.
       additionalProperties: false
       type: object
       required:
       - prompt
-      title: MiniMaxH3Ref2VARequest
-      description: 'Shared by every MiniMax-H3 Ref2VA deployment, whatever its sampling
+      title: MiniMaxH3FL2VARequest
+      description: 'Shared by every MiniMax-H3 FL2VA deployment, whatever its sampling
 
-        (e.g. `tenstorrent/minimax-h3-ref2va-lightx2v`).
-
-
-        References: at most 12 in total, and at least one image or video (audio
-
-        alone is rejected with 422). Video and audio clips are 2–15 s each and
-
-        at most 15 s combined per kind.
-
-
-        A reference video''s soundtrack is audio conditioning: it counts toward
-
-        the audio limits (at most 3 audio references, at most 15 s of audio
-
-        combined) as well as the video ones. A video with sound counts once
-
-        toward the 12-reference total.'
+        (e.g. `lightx2v/minimax-h3-fl2va-lightx2v`).'
     Seed:
       type: integer
       maximum: 2147483647.0
@@ -723,14 +691,6 @@ components:
       - msg
       - type
       title: ValidationError
-    VideoMedia:
-      type: string
-      description: 'A video clip: an `https://` URL or a data URI (`data:video/mp4;base64,…`),
-        fetched and checked as for `Media`.
-
-
-        MP4 or MOV, H.264 or H.265 video, optionally with an AAC or MP3 audio track; at most
-        50 MB. Each model states the durations it accepts.'
     VideoOutput:
       properties:
         url:

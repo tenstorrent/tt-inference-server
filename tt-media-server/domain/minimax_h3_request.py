@@ -309,7 +309,7 @@ class _MiniMaxH3KeyframesRequest(_MiniMaxH3Request):
 
 class MiniMaxH3FL2VARequest(_MiniMaxH3KeyframesRequest):
     """Shared by every MiniMax-H3 FL2VA deployment, whatever its sampling
-    (e.g. `tenstorrent/minimax-h3-fl2va-lightx2v`)."""
+    (e.g. `lightx2v/minimax-h3-fl2va-lightx2v`)."""
 
 
 _FL2VA_EXAMPLE = {
@@ -333,7 +333,7 @@ MINIMAX_H3_FL2VA = GenerationModel(
     example=_FL2VA_EXAMPLE,
 )
 MINIMAX_H3_FL2VA_LIGHTX2V = GenerationModel(
-    id="tenstorrent/minimax-h3-fl2va-lightx2v",
+    id="lightx2v/minimax-h3-fl2va-lightx2v",
     request=MiniMaxH3FL2VARequest,
     title="MiniMax-H3 FL2VA LightX2V",
     summary="Submit a MiniMax-H3 FL2VA LightX2V job",
@@ -482,7 +482,7 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
 
 class MiniMaxH3Ref2VARequest(_MiniMaxH3ReferencesRequest):
     __doc__ = f"""Shared by every MiniMax-H3 Ref2VA deployment, whatever its sampling
-    (e.g. `tenstorrent/minimax-h3-ref2va-lightx2v`).
+    (e.g. `lightx2v/minimax-h3-ref2va-lightx2v`).
 
     References: at most {MINIMAX_H3_MAX_REFERENCES} in total, and at least one image or video (audio
     alone is rejected with 422). Video and audio clips are {_CLIP_RANGE} each and
@@ -516,7 +516,7 @@ MINIMAX_H3_REF2VA = GenerationModel(
     example=_REF2VA_EXAMPLE,
 )
 MINIMAX_H3_REF2VA_LIGHTX2V = GenerationModel(
-    id="tenstorrent/minimax-h3-ref2va-lightx2v",
+    id="lightx2v/minimax-h3-ref2va-lightx2v",
     request=MiniMaxH3Ref2VARequest,
     title="MiniMax-H3 Ref2VA LightX2V",
     summary="Submit a MiniMax-H3 Ref2VA LightX2V job",
