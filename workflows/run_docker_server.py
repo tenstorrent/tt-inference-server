@@ -122,6 +122,7 @@ _CPP_VIDEO_RUNNER_BY_MODEL_NAME = {
     # The same runner started as 2 multihost ranks on one galaxy (TT_VIDEO_MULTIHOST_RANKS
     # in the spec's env_vars, read by run_cpp.sh).
     "MiniMax-H3-Ref2VA-LightX2V-Multihost2": "tt-minimax-h3-ref2va-lightx2v",
+    "Wan2.2-T2V-A14B-Diffusers-Multihost2": "tt-wan2.2",
 }
 
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS: one group)

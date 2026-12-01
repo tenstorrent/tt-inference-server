@@ -98,3 +98,15 @@ def test_the_dev_catalog_variant_shares_the_base_weights_and_asks_for_two_ranks(
     for key in ("MODEL_RUNNER", "MINIMAX_H3_MODEL_PATH", "MINIMAX_H3_LORA_PATH"):
         assert variant["env_vars"][key] == base["env_vars"][key]
     assert variant["hf_weights_repo"] == base["hf_weights_repo"]
+
+
+def test_the_wan_t2v_variant_asks_for_two_ranks_and_shares_the_base_weights():
+    specs = {
+        entry["weights"][0]: entry
+        for entry in yaml.safe_load(DEV_VIDEO_CATALOG.read_text())["templates"]
+    }
+    variant = specs["Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost2"]
+
+    assert variant["env_vars"]["TT_VIDEO_MULTIHOST_RANKS"] == "2"
+    assert variant["hf_weights_repo"] == "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+    assert [d["device"] for d in variant["device_model_specs"]] == ["BLACKHOLE_GALAXY"]

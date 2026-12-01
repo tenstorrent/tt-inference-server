@@ -610,6 +610,7 @@ server, which is the baseline for every comparison.
 | Ref2VA, C++ server | `MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V` | `benchmarks` | the client posts to `/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v` (4 steps, fixed by the runner) |
 | Ref2VA, Python server | the same | `benchmarks` | ref `main` |
 | Multihost, 2 ranks on one galaxy | `MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V-Multihost2` | `benchmarks` | the same runner started by `run_cpp.sh` under `tt-run`; C++ only |
+| Multihost, 2 ranks on one galaxy, T2V | `Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost2` | `benchmarks` | the same launch for the Wan2.2 T2V runner (`tt-wan2.2`); the client posts to `/v1/videos/generations`; C++ only |
 | Synchronous mode | `Wan-AI/Wan2.2-I2V-A14B-Diffusers` or `...T2V...` | `spec_tests` | `VideoGenerationSyncTest` posts `?async=false` and expects the mp4 |
 
 `release` does not work for MiniMax-H3: it requires an eval configuration for the model (`validate_setup.py`), and

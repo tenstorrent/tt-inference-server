@@ -1643,6 +1643,20 @@ class TestMediaServerDockerEnvVars:
         # the weights of the base model, not a second copy
         assert env["MODEL_WEIGHTS_PATH"].endswith("/MiniMax-H3-Ref2VA-LightX2V")
 
+    def test_the_wan_t2v_multihost_variant_runs_the_t2v_runner_on_the_cpp_server(self):
+        spec = SimpleNamespace(
+            inference_engine="media",
+            model_name="Wan2.2-T2V-A14B-Diffusers-Multihost2",
+            device_type=SimpleNamespace(name="BLACKHOLE_GALAXY"),
+            env_vars={"TT_VIDEO_MULTIHOST_RANKS": "2"},
+        )
+
+        assert _is_cpp_media_spec(spec) is True
+        env = get_media_server_docker_env_vars(spec)
+        assert env["MODEL_RUNNER"] == "tt-wan2.2"
+        assert env["DEVICE"] == "bh-galaxy"
+        assert "MODEL_WEIGHTS_PATH" not in env
+
     def test_a_video_spec_without_a_checkpoint_folder_sets_no_weights_path(self):
         spec = SimpleNamespace(
             inference_engine="media",
