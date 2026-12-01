@@ -1602,6 +1602,37 @@ class TestMediaServerDockerEnvVars:
 
         assert _is_cpp_media_spec(spec) is False
 
+    def test_minimax_h3_ref2va_runs_on_the_cpp_server_on_a_bh_galaxy(self):
+        spec = SimpleNamespace(
+            inference_engine="media",
+            model_name="MiniMax-H3-Ref2VA-LightX2V",
+            device_type=SimpleNamespace(name="BLACKHOLE_GALAXY"),
+            env_vars={
+                "MODEL_RUNNER": "tt-minimax-h3-ref2va-lightx2v",
+                "MINIMAX_H3_MODEL_PATH": "/home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-LightX2V",
+            },
+        )
+
+        assert _is_cpp_media_spec(spec) is True
+        env = get_media_server_docker_env_vars(spec)
+        assert env["SERVER_MODE"] == "cpp"
+        assert env["MODEL_SERVICE"] == "video"
+        assert env["MODEL_RUNNER"] == "tt-minimax-h3-ref2va-lightx2v"
+        assert env["DEVICE"] == "bh-galaxy"
+        # one group with every chip
+        assert env["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        # the checkpoint folder the Python server reads as MINIMAX_H3_MODEL_PATH
+        assert env["MODEL_WEIGHTS_PATH"].endswith("/MiniMax-H3-Ref2VA-LightX2V")
+
+    def test_a_video_spec_without_a_checkpoint_folder_sets_no_weights_path(self):
+        spec = SimpleNamespace(
+            inference_engine="media",
+            model_name="Wan2.2-T2V-A14B-Diffusers",
+            device_type=SimpleNamespace(name="BLACKHOLE_GALAXY"),
+            env_vars={},
+        )
+        assert "MODEL_WEIGHTS_PATH" not in get_media_server_docker_env_vars(spec)
+
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root
         volume so weights survive container restarts."""

@@ -21,6 +21,7 @@
 #include "domain/video/video_deployment.hpp"
 #include "domain/video/video_media.hpp"
 #include "domain/video/video_mode.hpp"
+#include "domain/video/minimax_generations.hpp"
 #include "domain/video/wan_generations.hpp"
 #include "domain/video_generate_request.hpp"
 #include "services/service_container.hpp"
@@ -479,7 +480,7 @@ void VideoController::handle(
                           "invalid_request_error"));
       return;
     }
-    submit(req, std::move(callback), body, std::move(*request));
+    submit(req, std::move(callback), body, std::move(*request), shapeJob);
     return;
   }
   struct Pending {
@@ -488,7 +489,7 @@ void VideoController::handle(
   };
   auto pending = std::make_shared<Pending>(
       Pending{std::move(callback), std::move(*request)});
-  auto work = [this, req, body, pending, hasUrls]() {
+  auto work = [this, req, body, pending, hasUrls, shapeJob]() {
     try {
       std::optional<size_t> inlineChars;
       if (hasUrls) {
@@ -509,15 +510,16 @@ void VideoController::handle(
       return;
     }
     submit(req, std::move(pending->callback), body,
-           std::move(pending->request));
+           std::move(pending->request), shapeJob);
   };
   (hasUrls ? mediaDownloadQueue() : mediaCheckQueue())
       .runTaskInQueue(std::move(work));
 }
 
-void VideoController::submit(const drogon::HttpRequestPtr& req,
-                             Callback&& callback, const Json::Value& body,
-                             domain::VideoGenerateRequest request) {
+void VideoController::submit(
+    const drogon::HttpRequestPtr& req, Callback&& callback,
+    const Json::Value& body, domain::VideoGenerateRequest request,
+    std::function<Json::Value(const Json::Value&)> shapeJob) {
   const uint64_t reqNum = requestCounter.fetch_add(1);
   bool asyncMode = true;
   try {
@@ -684,8 +686,12 @@ void VideoController::deleteJob(const drogon::HttpRequestPtr& /*req*/,
   callback(jsonBody(body, drogon::k200OK));
 }
 
-bool VideoController::servesGenerations(const Callback& callback) const {
-  if (deployment_ == domain::video::VideoDeployment::ImageOnly && service) {
+bool VideoController::servesGenerations(
+    const Callback& callback,
+    std::optional<domain::video::VideoDeployment> required) const {
+  const bool serves = deployment_ == domain::video::VideoDeployment::ImageOnly ||
+                      deployment_ == domain::video::VideoDeployment::Ref2va;
+  if (serves && (!required || *required == deployment_) && service) {
     return true;
   }
   callback(videoError(drogon::k404NotFound,
@@ -694,9 +700,40 @@ bool VideoController::servesGenerations(const Callback& callback) const {
   return false;
 }
 
+Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
+  return deployment_ == domain::video::VideoDeployment::Ref2va
+             ? domain::video::miniMaxGenerationsJob(job)
+             : domain::video::wanGenerationsJob(job);
+}
+
+void VideoController::generateMiniMaxRef2va(const drogon::HttpRequestPtr& req,
+                                            Callback&& callback) {
+  if (!servesGenerations(callback, domain::video::VideoDeployment::Ref2va)) {
+    return;
+  }
+  auto json = req->getJsonObject();
+  if (!json) {
+    callback(refusal(422, "Invalid JSON body"));
+    return;
+  }
+  Json::Value translated;
+  try {
+    translated = domain::video::miniMaxRef2vaBody(*json);
+  } catch (const domain::video::MediaRequestError& e) {
+    callback(refusal(e.status(), e.what()));
+    return;
+  }
+  handle(req, std::move(callback), domain::video::VideoRoute::Ref2va,
+         &translated, [](const Json::Value& job) {
+           return domain::video::miniMaxGenerationsJob(job);
+         });
+}
+
 void VideoController::generateWanI2V(const drogon::HttpRequestPtr& req,
                                      Callback&& callback) {
-  if (!servesGenerations(callback)) return;
+  if (!servesGenerations(callback, domain::video::VideoDeployment::ImageOnly)) {
+    return;
+  }
   auto json = req->getJsonObject();
   if (!json) {
     callback(refusal(422, "Invalid JSON body"));
@@ -726,7 +763,7 @@ void VideoController::getGenerationsJob(const drogon::HttpRequestPtr& /*req*/,
                         "invalid_request_error"));
     return;
   }
-  callback(jsonBody(domain::video::wanGenerationsJob(*job), drogon::k200OK));
+  callback(jsonBody(shapeGenerationsJob(*job), drogon::k200OK));
 }
 
 void VideoController::generationsContent(const drogon::HttpRequestPtr& req,
@@ -755,7 +792,7 @@ void VideoController::cancelGenerationsJob(
                         "invalid_request_error"));
     return;
   }
-  callback(jsonBody(domain::video::wanGenerationsJob(*job), drogon::k200OK));
+  callback(jsonBody(shapeGenerationsJob(*job), drogon::k200OK));
 }
 
 void VideoController::deleteGenerationsJob(const drogon::HttpRequestPtr& req,

@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include "services/video_service.hpp"
 #include "domain/video/video_deployment.hpp"
@@ -52,6 +53,12 @@ class VideoController : public drogon::HttpController<VideoController> {
   // under /v1/jobs. Served only when the deployment is I2V (404 otherwise).
   ADD_METHOD_TO(VideoController::generateWanI2V,
                 "/v1/generations/wan-ai/wan2.2-i2v-a14b", drogon::Post);
+  // MiniMax-H3 Ref2VA, served only by a Ref2VA deployment (404 otherwise).
+  ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
+                "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v",
+                drogon::Post);
+  ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
+                "/v1/generations/minimaxai/minimax-h3-ref2va", drogon::Post);
   ADD_METHOD_TO(VideoController::getGenerationsJob, "/v1/jobs/{job_id}",
                 drogon::Get);
   ADD_METHOD_TO(VideoController::generationsContent,
@@ -93,6 +100,9 @@ class VideoController : public drogon::HttpController<VideoController> {
   void generateWanI2V(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxRef2va(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void getGenerationsJob(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback,
@@ -118,16 +128,23 @@ class VideoController : public drogon::HttpController<VideoController> {
               domain::video::VideoRoute route, const Json::Value* prepared,
               std::function<Json::Value(const Json::Value&)> shapeJob = {});
 
-  /** False (and the 404 sent) when this deployment is not the Wan2.2 I2V one
-   *  the generations routes belong to. */
+  /** False (and the 404 sent) when this deployment does not serve the
+   *  generations API: Wan2.2 I2V or MiniMax-H3 Ref2VA, or, with `required`,
+   *  that one deployment (the submit routes of one model). */
   bool servesGenerations(
-      const std::function<void(const drogon::HttpResponsePtr&)>& callback) const;
+      const std::function<void(const drogon::HttpResponsePtr&)>& callback,
+      std::optional<domain::video::VideoDeployment> required =
+          std::nullopt) const;
+
+  /** A video job record as the generations `Job` of the served model. */
+  Json::Value shapeGenerationsJob(const Json::Value& job) const;
 
   /** The rest of a generation request once it has passed the checks: sync or
    *  async submit and the answer. */
   void submit(const drogon::HttpRequestPtr& req,
               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
-              const Json::Value& body, domain::VideoGenerateRequest request);
+              const Json::Value& body, domain::VideoGenerateRequest request,
+              std::function<Json::Value(const Json::Value&)> shapeJob = {});
 
   std::shared_ptr<services::VideoService> service;
   domain::video::VideoDeployment deployment_ =

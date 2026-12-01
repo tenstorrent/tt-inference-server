@@ -116,6 +116,9 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 _CPP_VIDEO_RUNNER_BY_MODEL_NAME = {
     "Wan2.2-T2V-A14B-Diffusers": "tt-wan2.2",
     "Wan2.2-I2V-A14B-Diffusers": "tt-wan2.2-i2v",
+    # MiniMax-H3 Ref2VA with the lightx2v 4-step adapter (bh-galaxy only: the C++
+    # server refuses the other devices at start).
+    "MiniMax-H3-Ref2VA-LightX2V": "tt-minimax-h3-ref2va-lightx2v",
 }
 
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS: one group)
@@ -293,6 +296,14 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",
         "TT_DIT_CACHE_DIR": "/home/container_app_user/cache_root/tt_dit_cache",
     }
+    # The Python server reads the checkpoint folder of a MiniMax-H3 spec from
+    # MINIMAX_H3_MODEL_PATH; the C++ server from MODEL_WEIGHTS_PATH. The weights
+    # are the ones the setup step downloaded, so both servers use the same files.
+    weights_dir = (getattr(model_spec, "env_vars", None) or {}).get(
+        "MINIMAX_H3_MODEL_PATH"
+    )
+    if weights_dir:
+        env_vars["MODEL_WEIGHTS_PATH"] = str(weights_dir)
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "
         f"MODEL_RUNNER={runner}, DEVICE={cpp_device}, DEVICE_IDS={device_ids}"
