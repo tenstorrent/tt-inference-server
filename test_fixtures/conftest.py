@@ -63,6 +63,16 @@ def pytest_addoption(parser):
         default="unknown-task",
         help="Name of the test task, used to name the output report file",
     )
+    parser.addoption(
+        "--chat-template-kwargs",
+        action="store",
+        type=json.loads,
+        default=None,
+        help=(
+            "JSON object sent as chat_template_kwargs with every request that "
+            "does not set its own, e.g. '{\"enable_thinking\": false}'"
+        ),
+    )
 
 
 @pytest.fixture(scope="session")
@@ -121,6 +131,16 @@ def _get_bearer_token() -> str | None:
     return prompt_client._get_authorization()
 
 
+def _with_payload_defaults(json_payload: dict, defaults: dict) -> dict:
+    """Add the ``defaults`` that are set (not None) and ``json_payload`` lacks."""
+    missing = {
+        key: value
+        for key, value in defaults.items()
+        if value is not None and key not in json_payload
+    }
+    return {**json_payload, **missing}
+
+
 @pytest.fixture
 def api_client(endpoint_url, request):
     """A simple client to make requests."""
@@ -130,7 +150,16 @@ def api_client(endpoint_url, request):
     if authorization:
         headers["Authorization"] = f"Bearer {authorization}"
 
-    model_name = request.config.getoption("--model-name", default=None)
+    payload_defaults = {
+        # Lets multi-model endpoints (e.g. the Tenstorrent console) route the
+        # request correctly.
+        "model": request.config.getoption("--model-name", default=None),
+        # A model that thinks by default returns no message.content under the
+        # suites' small max_tokens, so its suite config turns thinking off.
+        "chat_template_kwargs": request.config.getoption(
+            "--chat-template-kwargs", default=None
+        ),
+    }
 
     def _make_request(
         json_payload=None, timeout=30, url_suffix=None, method=None, stream=False
@@ -140,11 +169,7 @@ def api_client(endpoint_url, request):
         try:
             kwargs = {"headers": headers, "timeout": timeout, "stream": stream}
             if json_payload is not None:
-                # Inject model name when missing so multi-model endpoints (e.g.
-                # the Tenstorrent console) can route the request correctly.
-                if model_name and "model" not in json_payload:
-                    json_payload = {**json_payload, "model": model_name}
-                kwargs["json"] = json_payload
+                kwargs["json"] = _with_payload_defaults(json_payload, payload_defaults)
             response = request_method(url, **kwargs)
             response.raise_for_status()  # Raise HTTPError for bad responses (4xx or 5xx)
             if stream:
