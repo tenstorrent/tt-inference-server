@@ -8,6 +8,8 @@
 //   3. otherwise 8x8x8 with subblock 2x2, the M and N blocks cut to the subblock when there are fewer tiles than a block.
 // The tables are generated from the Python module (gen_matmul_tables.py).
 
+#pragma once
+
 #include <cstdint>
 #include <cstdlib>
 

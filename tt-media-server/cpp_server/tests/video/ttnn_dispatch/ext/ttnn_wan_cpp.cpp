@@ -353,6 +353,7 @@ ttnn::Tensor dit_fused_distributed_layernorm(
 
 #include "matmul_config.hpp"
 #include "wan_blocks.hpp"
+#include "wan_galaxy_configs.hpp"
 #include "wan_denoise.hpp"
 #include "wan_device_io.hpp"
 #include "wan_host.hpp"
@@ -497,6 +498,25 @@ NB_MODULE(ttnn_wan_cpp, m) {
   m.def("get_matmul_config", &wanblocks::get_matmul_config, nb::arg("M"), nb::arg("K"), nb::arg("N"), nb::arg("grid_x"),
         nb::arg("grid_y"));
   m.attr("matmul_tables_source_sha256") = kMatmulTablesSourceSha256;
+  // the configuration functions of the Ring path, as plain tuples so a test can compare them with the Python ones
+  m.def("get_agmm_config", [](uint32_t M, uint32_t K, uint32_t N, uint32_t fx, uint32_t fy, uint32_t cluster, uint32_t links, bool swiglu,
+                              bool addcmul, bool force_transpose, bool bh) {
+    const auto c = wanblocks::get_agmm_config(M, K, N, fx, fy, cluster, links, swiglu, addcmul, force_transpose, bh);
+    return std::vector<uint32_t>{c.grid.a, c.grid.b, c.config.M_block_size, c.config.K_block_size, c.config.N_block_size, c.config.subblock_h,
+                                 c.config.subblock_w, c.workers};
+  });
+  m.def("get_fused_mmrs_params", [](uint32_t M, uint32_t K, uint32_t N, uint32_t dx, uint32_t dy, uint32_t links, bool bh) {
+    const auto p = wanblocks::get_fused_mmrs_params(M, K, N, dx, dy, links, bh);
+    const auto g = p.config.compute_with_storage_grid_size;
+    return std::vector<int64_t>{p.rs_offset_x, p.rs_offset_y, p.num_links, p.config.M_block_size, p.config.K_block_size, p.config.N_block_size,
+                                p.config.subblock_h, p.config.subblock_w, static_cast<int64_t>(g.x), static_cast<int64_t>(g.y), p.num_buffers,
+                                p.chunk_width, p.workers, p.window};
+  });
+  m.def("get_fabric_agmm_config", [](int64_t M, int64_t K, int64_t N, int64_t chunks, uint32_t dx, uint32_t dy) -> std::optional<std::vector<uint32_t>> {
+    const auto c = wanblocks::get_fabric_agmm_config(M, K, N, chunks, dx, dy);
+    if (!c) return std::nullopt;
+    return std::vector<uint32_t>{c->mm_x, c->mm_y, c->ag_off_x, c->ag_off_y, c->m, c->k, c->n, c->sh, c->sw, c->workers, c->buffers};
+  });
   m.def("load_tensors", &load_tensors, nb::arg("paths"), nb::arg("mesh_device"), nb::arg("threads") = 1);
   nb::class_<wanblocks::Unipc>(m, "Unipc")
       .def(nb::init<>())
