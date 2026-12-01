@@ -4,7 +4,7 @@
 
 import os
 from dataclasses import dataclass, replace
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from workflows.utils_report import BenchmarkTaskParams, BenchmarkTaskParamsCNN
 from workflows.workflow_types import (
@@ -176,6 +176,84 @@ STRUCTURED_OUTPUT_OSL = 128
 STRUCTURED_OUTPUT_MAX_CONCURRENCY = 4
 
 
+# A requested sweep matrix instead of the catalog's. Comma-separated env vars,
+# read each time a config is built (a run exports them; tt-shield passes them
+# through its ``env-variables`` input):
+#   BENCHMARK_ISLS=1k,2k,4k,8k,16k,32k,64k,128k,256k
+#       The input lengths. "Nk" is N * 1024 tokens, a bare number is tokens.
+#       Replaces the ISL/OSL pairs of the text sweep.
+#   BENCHMARK_CONCURRENCIES=1,2,4,8,16,32,64
+#       The concurrencies every pair runs at, instead of one user and the
+#       largest concurrency the model allows.
+#   BENCHMARK_OSL=128
+#       Output length of the requested ISLs (default 128). Read only with
+#       BENCHMARK_ISLS.
+# A requested point the model cannot serve (isl + osl above its context, a
+# concurrency above its limit) is left out, never replaced by another point.
+# A malformed value fails the run: falling back to the catalog sweep would
+# report a different matrix under the requested one's name.
+BENCHMARK_ISLS_ENV = "BENCHMARK_ISLS"
+BENCHMARK_CONCURRENCIES_ENV = "BENCHMARK_CONCURRENCIES"
+BENCHMARK_OSL_ENV = "BENCHMARK_OSL"
+BENCHMARK_REQUESTED_OSL_DEFAULT = 128
+
+
+def _positive_ints(
+    value: str, *, env_name: str, example: str, scale_k: bool
+) -> List[int]:
+    numbers = set()
+    for item in value.split(","):
+        text = item.strip().lower()
+        if not text:
+            continue
+        factor = 1
+        if scale_k and text.endswith("k"):
+            text, factor = text[:-1], 1024
+        if not text.isdigit() or int(text) < 1:
+            raise ValueError(
+                f"Invalid {env_name}={value!r}: {item.strip()!r} is not a positive "
+                f"integer. Expected a comma-separated list, e.g. {example!r}."
+            )
+        numbers.add(int(text) * factor)
+    if not numbers:
+        raise ValueError(
+            f"Invalid {env_name}={value!r}: no value given. Expected a "
+            f"comma-separated list, e.g. {example!r}."
+        )
+    return sorted(numbers)
+
+
+def parse_benchmark_isls(value: Optional[str]) -> Optional[List[int]]:
+    """``BENCHMARK_ISLS`` as token counts, ascending; ``None`` when unset."""
+    if value is None or value == "":
+        return None
+    return _positive_ints(
+        value, env_name=BENCHMARK_ISLS_ENV, example="1k,8k,128k", scale_k=True
+    )
+
+
+def parse_benchmark_concurrencies(value: Optional[str]) -> Optional[List[int]]:
+    """``BENCHMARK_CONCURRENCIES`` as ints, ascending; ``None`` when unset."""
+    if value is None or value == "":
+        return None
+    return _positive_ints(
+        value, env_name=BENCHMARK_CONCURRENCIES_ENV, example="1,8,64", scale_k=False
+    )
+
+
+def parse_benchmark_osl(value: Optional[str]) -> int:
+    """``BENCHMARK_OSL`` as a token count; the default when unset."""
+    if value is None or value == "":
+        return BENCHMARK_REQUESTED_OSL_DEFAULT
+    (osl,) = _positive_ints(
+        value.replace(",", " "),
+        env_name=BENCHMARK_OSL_ENV,
+        example="128",
+        scale_k=False,
+    )
+    return osl
+
+
 def _expand_text_sweep_params(
     isl: int,
     osl: int,
@@ -183,6 +261,7 @@ def _expand_text_sweep_params(
     max_tokens_all_users: int,
     model_max_concurrency: int,
     min_num_prompts: int = 0,
+    requested_concurrencies: Optional[List[int]] = None,
 ) -> List[BenchmarkTaskParams]:
     if isl + osl > max_context:
         return []
@@ -190,9 +269,14 @@ def _expand_text_sweep_params(
     allowed_max_concurrency = get_benchmark_max_concurrency(
         isl, osl, max_context, max_tokens_all_users, model_max_concurrency
     )
-    concurrencies = [1]
-    if allowed_max_concurrency > 1:
-        concurrencies.append(allowed_max_concurrency)
+    if requested_concurrencies is not None:
+        concurrencies = [
+            c for c in requested_concurrencies if c <= allowed_max_concurrency
+        ]
+    else:
+        concurrencies = [1]
+        if allowed_max_concurrency > 1:
+            concurrencies.append(allowed_max_concurrency)
 
     return [
         BenchmarkTaskParams(
@@ -622,6 +706,16 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
             SUPER_CLUSTER_MIN_NUM_PROMPTS_BATCH_MULTIPLE * model_max_concurrency
         )
 
+    # A requested matrix (see BENCHMARK_ISLS_ENV above) replaces the pairs
+    # and/or the concurrencies of the text sweep.
+    requested_isls = parse_benchmark_isls(os.getenv(BENCHMARK_ISLS_ENV))
+    requested_concurrencies = parse_benchmark_concurrencies(
+        os.getenv(BENCHMARK_CONCURRENCIES_ENV)
+    )
+    if requested_isls is not None:
+        requested_osl = parse_benchmark_osl(os.getenv(BENCHMARK_OSL_ENV))
+        text_isl_osl_pairs = [(isl, requested_osl) for isl in requested_isls]
+
     vllm_benchmark_venv = select_vllm_benchmark_venv(model_spec)
 
     # Apply capping to each perf reference entry (including vision tokens for VLM models)
@@ -697,6 +791,7 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
                             max_tokens_all_users=max_tokens_all_users,
                             model_max_concurrency=model_max_concurrency,
                             min_num_prompts=sweep_min_num_prompts,
+                            requested_concurrencies=requested_concurrencies,
                         )
                     ]
                     + (

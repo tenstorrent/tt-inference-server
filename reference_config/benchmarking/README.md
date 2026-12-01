@@ -36,6 +36,9 @@ python3 run.py --model Qwen/Qwen3-32B --tt-device t3k --workflow benchmarks
 | `--limit-samples-mode smoke-test` | One tiny point (ISL 16 / OSL 4) instead of the sweep; ignores `--concurrency-sweeps` |
 | `--concurrency-sweeps` | Adds every power-of-two concurrency up to the maximum to each ISL/OSL pair |
 | `ONLY_BENCHMARK_TARGETS=1` | Runs only the graded target points, not the sweep |
+| `BENCHMARK_ISLS=1k,8k,128k` | Replaces the sweep's ISL/OSL pairs with these input lengths (`Nk` = N × 1024 tokens, a bare number = tokens) at `BENCHMARK_OSL` output tokens (default 128) |
+| `BENCHMARK_CONCURRENCIES=1,8,64` | Runs every pair at exactly these concurrencies instead of 1 and the maximum |
+| `BENCHMARK_PROMPTS=speed_bench` | Sends nvidia/SPEED-Bench text cut to each point's exact ISL instead of random tokens (`vllm` client only) |
 | `OVERRIDE_BENCHMARK_TARGETS=<path>` | Replaces `benchmark_targets/model_performance_reference.json` with your own file (same format) |
 | `--goodput "<SLOs>"` | AIPerf goodput SLOs, e.g. `"time_to_first_token:2000 inter_token_latency:50"` (AIPerf only; see [Goodput](#goodput-and-requirements-documents)) |
 | `--server-url`, `--service-port` | Benchmark an already-running server on another host or port |
@@ -66,6 +69,8 @@ Defined in [`benchmark_config.py`](benchmark_config.py) and built per model from
 **ISL/OSL pairs** (`BENCHMARK_ISL_OSL_PAIRS`): 128/128, 128/1024, 1024/128, 2048/128, 4096/128, 8192/128, 8192/1024, 10000/1024, 16384/128, 32768/128, 65536/128, 131072/128. A pair is kept only if ISL + OSL ≤ the model's `max_context`. `SUPER_CLUSTER` endpoints add 196608/128 and 255872/128.
 
 **Concurrency.** Each pair runs at concurrency 1 and at the largest concurrency the KV budget allows, `min(max_concurrency, max_tokens_all_users // (ISL + OSL))`. `--concurrency-sweeps` adds every power of two in between.
+
+**A requested matrix.** `BENCHMARK_ISLS` and `BENCHMARK_CONCURRENCIES` (comma-separated environment variables, either one or both) replace the pairs and the concurrencies above, for a run that must cover a given grid: `BENCHMARK_ISLS=1k,2k,4k,8k,16k,32k,64k,128k,256k BENCHMARK_CONCURRENCIES=1,2,4,8,16,32,64` is 63 points on a model that serves all of them. A point the model cannot serve (ISL + OSL above `max_context`, a concurrency above the allowed maximum) is left out, not replaced. A malformed value fails the run. The graded target points still run; the request counts below still apply. `BENCHMARK_PROMPTS=speed_bench` changes what the points send: SPEED-Bench text built by [`speed_bench_prompts.py`](../../llm_module/speed_bench_prompts.py), the construction block-granular models always use. Lengths above 32K concatenate SPEED-Bench rows. Prompts are the same for every run of a point, so this relies on the server honouring the request's `cache_salt`; check the prefix-cache counters of the first run.
 
 **Requests per point** (`get_num_prompts`): 8× concurrency for 128-token sequences, 4× up to ISL 4096 or OSL 1024, 2× up to ISL 16384, and 1× beyond. These counts track regressions; they are too small for stable tail percentiles (see [acceptance runs](#recommended-procedure-for-acceptance-runs)).
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
@@ -15,6 +16,26 @@ from .config import LLMRunConfig, ServerConnection
 from .benchmark_protocol import fixed_workload_repetitions, uses_fixed_workload
 
 logger = logging.getLogger(__name__)
+
+# What the text sweep sends. ``random`` (the default) is ``vllm bench serve``'s
+# token salad. ``speed_bench`` sends nvidia/SPEED-Bench text cut to exactly each
+# point's ISL (``speed_bench_prompts``): the construction block-granular models
+# always use, here on request for any model. A speculative decoder accepts
+# drafts on language and rejects them on token salad, so the two measure
+# different things. An unknown value fails the run.
+BENCHMARK_PROMPTS_ENV = "BENCHMARK_PROMPTS"
+BENCHMARK_PROMPT_SOURCES = ("random", "speed_bench")
+
+
+def requested_prompt_source() -> str:
+    """``BENCHMARK_PROMPTS`` as one of ``BENCHMARK_PROMPT_SOURCES``."""
+    value = (os.environ.get(BENCHMARK_PROMPTS_ENV) or "random").strip().lower()
+    if value not in BENCHMARK_PROMPT_SOURCES:
+        raise ValueError(
+            f"Invalid {BENCHMARK_PROMPTS_ENV}={os.environ.get(BENCHMARK_PROMPTS_ENV)!r}. "
+            f"Expected one of {list(BENCHMARK_PROMPT_SOURCES)}."
+        )
+    return value
 
 
 def get_llm_configs(
@@ -92,6 +113,9 @@ def get_llm_configs(
     }
 
     output_block_size = int(metadata.get("output_block_size", 1) or 1)
+    speed_bench_text = (
+        output_block_size > 1 or requested_prompt_source() == "speed_bench"
+    )
     configs: List[LLMRunConfig] = []
     seen = set()
     for params in text_params:
@@ -118,7 +142,7 @@ def get_llm_configs(
                     Path(
                         f"speed_bench_prompts_isl-{params.isl}_n-{params.num_prompts}.jsonl"
                     )
-                    if output_block_size > 1
+                    if speed_bench_text
                     else None
                 ),
                 priority=priority_by_shape.get(shape),

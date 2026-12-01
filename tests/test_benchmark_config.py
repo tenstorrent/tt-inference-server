@@ -483,3 +483,176 @@ def test_gemma4_default_entries_gate_at_their_max_users():
         assert multi == {dms.max_concurrency}, (
             f"{spec.model_id}: multi-user rows at {multi}, max users {dms.max_concurrency}"
         )
+
+
+# --- A requested sweep matrix: BENCHMARK_ISLS / BENCHMARK_CONCURRENCIES / BENCHMARK_OSL ---
+
+REQUESTED_ISLS = "1k,2k,4k,8k,16k,32k,64k,128k,256k"
+REQUESTED_ISL_TOKENS = [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144]
+REQUESTED_CONCURRENCIES = "1,2,4,8,16,32,64"
+
+
+def _glm53_super_cluster_spec():
+    """GLM-5.3 on the remote SUPER_CLUSTER endpoint: 80 users, a 1 M context."""
+    spec = MODEL_SPECS[
+        _find_model_id(model_name="GLM-5.3", device=DeviceTypes.SUPER_CLUSTER)
+    ]
+    assert spec.device_model_spec.max_concurrency == 80
+    assert spec.device_model_spec.max_context == 1048576
+    return spec
+
+
+def _sweep_points(benchmark_config, spec):
+    """(isl, osl, concurrency) of the sweep task, without the perf-reference rows."""
+    config = benchmark_config.get_benchmark_config(spec)
+    return _extract_sweep_triplets(config.tasks[1].param_map[spec.device_type])
+
+
+def _clear_matrix_env(monkeypatch):
+    for name in ("BENCHMARK_ISLS", "BENCHMARK_CONCURRENCIES", "BENCHMARK_OSL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_requested_matrix_replaces_the_catalog_sweep(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISLS", REQUESTED_ISLS)
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", REQUESTED_CONCURRENCIES)
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    points = _sweep_points(benchmark_config, _glm53_super_cluster_spec())
+
+    assert points == sorted(
+        (isl, 128, concurrency)
+        for isl in REQUESTED_ISL_TOKENS
+        for concurrency in (1, 2, 4, 8, 16, 32, 64)
+    )
+    assert len(points) == 9 * 7
+
+
+def test_requested_concurrencies_apply_to_every_catalog_pair(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _glm53_super_cluster_spec()
+    catalog_pairs = {
+        (isl, osl) for isl, osl, _ in _sweep_points(benchmark_config, spec)
+    }
+
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", REQUESTED_CONCURRENCIES)
+    points = _sweep_points(benchmark_config, spec)
+
+    assert {(isl, osl) for isl, osl, _ in points} == catalog_pairs
+    for pair in catalog_pairs:
+        assert [c for isl, osl, c in points if (isl, osl) == pair] == [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+        ], pair
+
+
+def test_requested_isls_alone_keep_the_default_concurrencies(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISLS", "4k,64k")
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    points = _sweep_points(benchmark_config, _glm53_super_cluster_spec())
+
+    # One user and the largest concurrency the model allows, as the catalog sweep runs.
+    assert points == [
+        (4096, 128, 1),
+        (4096, 128, 80),
+        (65536, 128, 1),
+        (65536, 128, 80),
+    ]
+
+
+def test_requested_isls_accept_plain_token_counts_and_an_output_length(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISLS", "10000, 2K")
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "8")
+    monkeypatch.setenv("BENCHMARK_OSL", "1024")
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    points = _sweep_points(benchmark_config, _glm53_super_cluster_spec())
+
+    assert points == [(2048, 1024, 8), (10000, 1024, 8)]
+
+
+def test_a_requested_isl_beyond_the_context_is_left_out(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISLS", "128k,256k")
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "1,8")
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    # 262144 + 128 does not fit a 262144-token context.
+    _, kimi_like = _make_super_cluster_runtime_spec()
+    assert _sweep_points(benchmark_config, kimi_like) == [
+        (131072, 128, 1),
+        (131072, 128, 8),
+    ]
+
+
+def test_a_requested_concurrency_above_the_model_limit_is_left_out(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISLS", "1k")
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "1,64,128")
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    # 128 is above GLM-5.3's 80 users. It is dropped, not replaced by 80.
+    assert _sweep_points(benchmark_config, _glm53_super_cluster_spec()) == [
+        (1024, 128, 1),
+        (1024, 128, 64),
+    ]
+
+
+def test_requested_matrix_keeps_the_super_cluster_prompt_floor(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISLS", "256k")
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "1,2,64")
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _glm53_super_cluster_spec()
+
+    config = benchmark_config.get_benchmark_config(spec)
+    by_concurrency = {
+        p.max_concurrency: p.num_prompts
+        for p in config.tasks[1].param_map[DeviceTypes.SUPER_CLUSTER]
+    }
+
+    floor = benchmark_config.SUPER_CLUSTER_MIN_NUM_PROMPTS_BATCH_MULTIPLE * 80
+    assert by_concurrency[1] == benchmark_config.get_num_prompts(262144, 128, 1)
+    assert by_concurrency[2] >= floor and by_concurrency[64] >= floor
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("BENCHMARK_ISLS", "1k,banana"),
+        ("BENCHMARK_ISLS", "0"),
+        ("BENCHMARK_ISLS", ","),
+        ("BENCHMARK_CONCURRENCIES", "1,two"),
+        ("BENCHMARK_CONCURRENCIES", "0,8"),
+        ("BENCHMARK_OSL", "many"),
+    ],
+)
+def test_a_malformed_matrix_request_fails_the_run(monkeypatch, name, value):
+    """A typo must not fall back to the catalog sweep: the run would be reported as the requested matrix."""
+    _clear_matrix_env(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISLS", "1k")
+    monkeypatch.setenv(name, value)
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    with pytest.raises(ValueError, match=name):
+        benchmark_config.get_benchmark_config(_glm53_super_cluster_spec())
+
+
+def test_no_matrix_request_leaves_the_catalog_sweep_as_it_was(monkeypatch):
+    _clear_matrix_env(monkeypatch)
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    points = _sweep_points(benchmark_config, _glm53_super_cluster_spec())
+
+    assert (131072, 128, 1) in points and (131072, 128, 80) in points
+    assert {c for _, _, c in points} == {1, 80}

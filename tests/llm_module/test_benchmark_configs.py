@@ -163,11 +163,44 @@ def test_block_granular_spec_selects_custom_dataset_from_model_spec():
         )
 
 
-def test_token_granular_specs_keep_random_dataset():
+def test_token_granular_specs_keep_random_dataset(monkeypatch):
+    monkeypatch.delenv("BENCHMARK_PROMPTS", raising=False)
     spec, _ = _specs_with_text_targets()[0]
     for config in get_llm_configs(spec, spec.device_type):
         assert config.output_block_size == 1
         assert config.custom_dataset_path is None
+
+
+def test_speed_bench_text_can_be_requested_for_a_token_granular_spec(monkeypatch):
+    """BENCHMARK_PROMPTS=speed_bench: every sweep point sends exact-length SPEED-Bench text, not random tokens.
+    A speculative decoder accepts drafts on language and rejects them on token salad, so the two differ."""
+    monkeypatch.setenv("BENCHMARK_PROMPTS", "speed_bench")
+    spec, _ = _specs_with_text_targets()[0]
+    configs = get_llm_configs(spec, spec.device_type)
+
+    assert configs
+    for config in configs:
+        assert config.output_block_size == 1
+        assert config.custom_dataset_path == Path(
+            f"speed_bench_prompts_isl-{config.isl}_n-{config.num_prompts}.jsonl"
+        )
+
+
+def test_random_prompts_can_be_named_explicitly(monkeypatch):
+    monkeypatch.setenv("BENCHMARK_PROMPTS", "random")
+    spec, _ = _specs_with_text_targets()[0]
+    configs = get_llm_configs(spec, spec.device_type)
+
+    assert configs and all(c.custom_dataset_path is None for c in configs)
+
+
+def test_an_unknown_prompt_source_fails_the_run(monkeypatch):
+    """A typo must not run random tokens under the SPEED-Bench label."""
+    monkeypatch.setenv("BENCHMARK_PROMPTS", "speedbench")
+    spec, _ = _specs_with_text_targets()[0]
+
+    with pytest.raises(ValueError, match="BENCHMARK_PROMPTS"):
+        get_llm_configs(spec, spec.device_type)
 
 
 def _dataset_config(**overrides):
