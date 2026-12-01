@@ -577,7 +577,7 @@ def test_missing_bundle_packs_the_latest_successful_jobs_report(
     with zipfile.ZipFile(report, "w") as archive:
         archive.writestr("report_115957786197.json", "{}")
     monkeypatch.setattr(bra, "list_artifacts", lambda repo, run_id: [REPORT])
-    monkeypatch.setattr(bra, "list_jobs", lambda repo, run_id: [LATEST_JOB])
+    monkeypatch.setattr(bra, "list_jobs", lambda repo, run_id, attempts: [LATEST_JOB])
     monkeypatch.setattr(bra, "download_artifact", lambda *_args: report)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(
@@ -623,13 +623,19 @@ def test_present_bundle_is_packed_and_the_report_ignored(tmp_path, monkeypatch, 
 def test_no_bundle_and_no_report_of_a_successful_latest_job_fails_as_today(
     tmp_path,
 ):
+    failed_rerun = dict(LATEST_JOB, id=1, conclusion="failure")
     cases = {
-        "no report": ([], [LATEST_JOB]),
-        "job failed": ([REPORT], [dict(LATEST_JOB, conclusion="failure")]),
-        # The report's job id is not in the latest attempt (an earlier one's).
-        "earlier attempt": ([REPORT], [dict(LATEST_JOB, id=1)]),
+        "no report": ([], [LATEST_JOB], [LATEST_JOB]),
+        "job failed": ([REPORT], [dict(LATEST_JOB, conclusion="failure")], None),
+        # The report's job passed in an earlier attempt, but the leaf's job in
+        # the latest attempt failed: that is not what shipped.
+        "earlier attempt": (
+            [REPORT],
+            [failed_rerun],
+            [dict(LATEST_JOB, run_attempt=1), failed_rerun],
+        ),
     }
-    for artifacts, jobs in cases.values():
+    for artifacts, jobs, all_jobs in cases.values():
         with pytest.raises(SystemExit, match="no release workflow-logs artifact"):
             resolve_model(
                 "Qwen/Qwen3-32B",
@@ -641,4 +647,67 @@ def test_no_bundle_and_no_report_of_a_successful_latest_job_fails_as_today(
                 {},
                 {("Qwen/Qwen3-32B", "galaxy", None): IDENTITY},
                 impl=None,
+                all_jobs=all_jobs,
             )
+
+
+def test_carried_over_job_keeps_its_report(tmp_path, monkeypatch, capsys):
+    """v0.25.0, tt-shield run 38572819455 (re-run, attempt 2): the passing gemma
+    job was copied into attempt 2 under a new id; its report keeps the old one."""
+    model = "google/gemma-4-31B-it"
+    report = {
+        "id": 9,
+        "name": "report_release_google__gemma-4-31B-it_bh-qb-ge_115957786197",
+    }
+    first = {
+        "id": 115957786197,
+        "name": "_ / vLLM / run-release-google__gemma-4-31B-it-bh-qb-ge-p300x2",
+        "conclusion": "success",
+        "started_at": "2026-10-14T13:20:00Z",
+        "completed_at": "2026-10-14T16:20:00Z",
+        "run_attempt": 1,
+    }
+    carried = dict(first, id=116193610748, run_attempt=2)
+
+    chosen = resolve_model(
+        model,
+        ["p300x2"],
+        [report],
+        [carried],
+        "org/repo",
+        tmp_path,
+        {},
+        impl=None,
+        all_jobs=[first, carried],
+    )
+
+    assert chosen == {"p300x2": report}
+    out = capsys.readouterr().out
+    assert "WARNING" in out and report["name"] in out
+
+
+def test_bundle_without_runtime_spec_does_not_block_the_report(tmp_path, monkeypatch):
+    """A failed earlier attempt left a logs bundle with no runtime model spec;
+    it fails identity validation, and the valid report is packed instead."""
+    stale = {"id": 8, "name": "workflow_logs_release_Qwen__Qwen3-32B_6u_default"}
+    empty = tmp_path / "stale.zip"
+    with zipfile.ZipFile(empty, "w") as archive:
+        archive.writestr("run_logs/run.log", "attempt 1 failed")
+    monkeypatch.setattr(
+        "scripts.release.build_release_artifacts.download_artifact",
+        lambda repo, artifact, tmp, cache: empty,
+    )
+
+    chosen = resolve_model(
+        "Qwen/Qwen3-32B",
+        ["galaxy"],
+        [stale, REPORT],
+        [LATEST_JOB],
+        "org/repo",
+        tmp_path,
+        {},
+        {("Qwen/Qwen3-32B", "galaxy", None): IDENTITY},
+        impl=None,
+    )
+
+    assert chosen == {"galaxy": REPORT}

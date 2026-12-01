@@ -248,13 +248,15 @@ def list_artifacts(repo: str, run_id: str) -> list[dict]:
     )
 
 
-def list_jobs(repo: str, run_id: str) -> list[dict]:
+def list_jobs(repo: str, run_id: str, attempts: str = "latest") -> list[dict]:
     # filter=latest: only the run's most recent attempt. A job that attempt did
     # not re-execute (it passed earlier) is listed with its original window, so
     # every job here is the latest execution of its leaf -- which is what
-    # successful_uploader needs to tell re-run bundles apart.
+    # successful_uploader needs to tell re-run bundles apart. filter=all adds
+    # every earlier attempt's jobs: a carried-over job gets a new id in the new
+    # attempt, but its report artifact keeps the original one (report_fallback).
     return gh_json_lines(
-        f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+        f"repos/{repo}/actions/runs/{run_id}/jobs?filter={attempts}&per_page=100",
         ".jobs[] | {id, name, conclusion, started_at, completed_at, run_attempt}",
     )
 
@@ -410,14 +412,22 @@ def prefer_latest_successful(
     return kept
 
 
-def report_fallback(model, device, artifacts, jobs, kinds, impl) -> dict | None:
+def report_fallback(
+    model, device, artifacts, jobs, kinds, impl, all_jobs=None
+) -> dict | None:
     """The leaf's ``report_<kind>_<model>_<runner>_<job id>`` artifact, for when
-    the run has no logs bundle for it (the job passed but its logs upload
-    failed). Only a report whose job id is a successful job of the run's latest
-    attempt (``jobs``) for this (model, runner, impl) leaf on ``device`` counts.
+    the run has no usable logs bundle for it (the job passed but its logs upload
+    failed). The report's job id must be a successful job of any attempt
+    (``all_jobs``; a carried-over job keeps its first id in the report) of this
+    (model, runner, impl) leaf on ``device``, and the leaf's job in the latest
+    attempt (``jobs``) must have succeeded too.
     """
     impl = None if impl is ANY_IMPL else impl
-    successful = {j.get("id"): j for j in jobs if j.get("conclusion") == "success"}
+    successful = {
+        j.get("id"): j
+        for j in (jobs if all_jobs is None else all_jobs)
+        if j.get("conclusion") == "success"
+    }
     for artifact in artifacts:
         for kind in kinds:
             for token in model_name_variants(model):
@@ -426,9 +436,12 @@ def report_fallback(model, device, artifacts, jobs, kinds, impl) -> dict | None:
                     continue
                 runner, _, job_id = artifact["name"][len(head) :].rpartition("_")
                 job = successful.get(int(job_id)) if job_id.isdigit() else None
-                if job is None or job not in jobs_for_leaf(
-                    jobs, model, runner, kind, impl
-                ):
+                latest = [
+                    j
+                    for j in jobs_for_leaf(jobs, model, runner, kind, impl)
+                    if job is not None and j.get("name") == job.get("name")
+                ]
+                if not latest or any(j.get("conclusion") != "success" for j in latest):
                     continue
                 if (
                     device_from_jobs([job], model, runner, kind, impl) or ""
@@ -520,6 +533,7 @@ def resolve_model(
     expected_identities: dict[tuple, tuple] | None = None,
     kinds: list[str] | None = None,
     impl=ANY_IMPL,
+    all_jobs: list[dict] | None = None,
 ) -> dict[str, dict]:
     """Return {device: artifact} for the requested devices of one (model, impl).
 
@@ -544,7 +558,8 @@ def resolve_model(
                 break
     if not candidates:
         reports = {
-            d: report_fallback(model, d, artifacts, jobs, kinds, impl) for d in devices
+            d: report_fallback(model, d, artifacts, jobs, kinds, impl, all_jobs)
+            for d in devices
         }
         if all(reports.values()):
             return reports
@@ -595,7 +610,7 @@ def resolve_model(
     chosen: dict[str, dict] = {}
     for d in devices:
         if d not in by_device:
-            report = report_fallback(model, d, artifacts, jobs, kinds, impl)
+            report = report_fallback(model, d, artifacts, jobs, kinds, impl, all_jobs)
             if report is not None:
                 chosen[d] = report
                 continue
@@ -628,6 +643,12 @@ def resolve_model(
                 matching.append(artifact)
         if len(matching) > 1:
             matching = prefer_latest_successful(matching, jobs, model, kind_of)
+        if not matching:
+            # e.g. a failed earlier attempt's bundle with no runtime spec
+            report = report_fallback(model, d, artifacts, jobs, kinds, impl, all_jobs)
+            if report is not None:
+                chosen[d] = report
+                continue
         if len(matching) != 1:
             details = "; ".join(rejected) or "none"
             found = "".join(
@@ -799,7 +820,8 @@ def main() -> None:
 
     print("Fetching artifact and job listings ...")
     artifacts = list_artifacts(args.repo, args.run_id)
-    jobs = list_jobs(args.repo, args.run_id)
+    jobs = list_jobs(args.repo, args.run_id, "latest")
+    all_jobs = list_jobs(args.repo, args.run_id, "all")
     print(f"  {len(artifacts)} artifacts, {len(jobs)} jobs.\n")
 
     # A model/device shipping several impls names its explicit-impl bundles
@@ -827,6 +849,7 @@ def main() -> None:
                 expected_identities,
                 model_kinds.get(model),
                 impl=impl,
+                all_jobs=all_jobs,
             )
             config_impl = None if impl is ANY_IMPL else impl
             for device in devices:
