@@ -13,6 +13,10 @@ the vLLM benchmark sweep at the one user the deployment serves, and spec tests.
 
 import pytest
 
+from llm_module.agentic_traces.schema import TraceSource
+from reference_config.agentic_traces.agentic_traces_config import (
+    get_agentic_traces_config,
+)
 from reference_config.benchmarking.benchmark_config import build_benchmark_config
 from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
 from test_module.test_categorization_system import TestFilter
@@ -23,6 +27,10 @@ from workflows.workflow_types import BenchmarkTaskType, DeviceTypes
 MIMO_REPO = "XiaomiMiMo/MiMo-V2.6-Flash-RL"
 MOPD_REPO = "XiaomiMiMo/MiMo-V2.6-Flash-MOPD"
 REPOS = [MIMO_REPO, MOPD_REPO]
+# Users each entry serves at once. -RL is the 1P1D (one slot). On this branch -MOPD is the 1P3D on 110-D Quad5
+# (tt-shield pmopsd): three decodes with one slot each. tt-shield's Run tests does not pass the catalog leaf's limits,
+# so this spec is what the tests send; the 1P1D (vcankovic/mimo-pd) keeps one.
+USERS = {MIMO_REPO: 1, MOPD_REPO: 3}
 
 
 def _spec(repo):
@@ -47,7 +55,7 @@ def test_the_spec_matches_the_deployment(repo):
     assert spec.model_name == name  # what tt-shield passes as --model
     assert spec.model_id == f"id_blaze_{name}_super_cluster"
     assert spec.device_type == DeviceTypes.SUPER_CLUSTER
-    assert spec.device_model_spec.max_concurrency == 1
+    assert spec.device_model_spec.max_concurrency == USERS[repo]
     assert spec.device_model_spec.max_context == 1044480
     assert spec.metadata == {
         "remote_api_model": repo,  # the dgen-workers' --served-model-name
@@ -83,22 +91,51 @@ def test_mopd_gpqa_diamond_is_graded_against_its_gpu_reference():
     assert (gpqa.gen_kwargs["temperature"], gpqa.gen_kwargs["top_p"]) == (1.0, 0.95)
 
 
-@pytest.mark.parametrize("repo", REPOS)
-def test_the_benchmark_sweep_reaches_128k_inputs_at_the_one_user_it_serves(repo):
-    """The text sweep covers the 8K, 32K and 128K inputs asked for (and the standard points around them) at
-    concurrency 1."""
+def _sweep_points(repo):
     config = build_benchmark_config(_spec(repo))
-    points = [
+    return [
         point
         for task in config.tasks
         if task.task_type == BenchmarkTaskType.HTTP_CLIENT_VLLM_API
         for point in task.param_map.get(DeviceTypes.SUPER_CLUSTER, [])
     ]
-    assert points and all(point.max_concurrency == 1 for point in points)
+
+
+@pytest.mark.parametrize("repo", REPOS)
+def test_the_benchmark_sweep_reaches_128k_inputs_at_one_and_at_all_its_users(repo):
+    """The text sweep covers the 8K, 32K and 128K inputs asked for (and the standard points around them) at
+    concurrency 1 and, where the entry serves more than one user, at all of them."""
+    points = _sweep_points(repo)
+    assert {point.max_concurrency for point in points} == {1, USERS[repo]}
     assert {(8192, 128), (32768, 128), (131072, 128)} <= {
         (point.isl, point.osl) for point in points
     }
     assert max(point.isl + point.osl for point in points) <= 1044480
+
+
+def test_mopd_sweep_reaches_512k_and_the_full_window_at_one_and_three_users():
+    """The 512K point asked for and one that fills the 1,044,480-token window, each at 1 user and at all 3 (3 x the
+    window is the budget a 3-decode deployment holds). -RL, the one-slot 1P1D, keeps the standard sweep."""
+    by_point = {}
+    for point in _sweep_points(MOPD_REPO):
+        by_point.setdefault((point.isl, point.osl), set()).add(point.max_concurrency)
+    assert by_point[(524160, 128)] == {1, 3}
+    assert by_point[(1044352, 128)] == {1, 3}  # 1,044,352 + 128 = the window
+    assert (524160, 128) not in {(p.isl, p.osl) for p in _sweep_points(MIMO_REPO)}
+    assert max(p.isl + p.osl for p in _sweep_points(MIMO_REPO)) < 524288
+
+
+def test_mopd_agentx_replays_the_full_one_million_traces_one_lane_per_user(monkeypatch):
+    """AgentX (inferencex_agentx) replays recorded Claude Code sessions: the full dataset, which reaches the
+    window, with one lane per slot of the 1P3D. -RL has no AgentX entry."""
+    monkeypatch.delenv("AGENTX_CONCURRENCY", raising=False)
+    config = get_agentic_traces_config(_spec(MOPD_REPO))
+    assert config is not None
+    (run,) = [r for r in config.runs if r.trace_source == TraceSource.INFERENCEX_AGENTX]
+    assert run.public_dataset == "semianalysis_cc_traces_weka_062126"
+    assert run.concurrency == USERS[MOPD_REPO]
+    assert run.max_context_length is None  # derived from the spec: 1,044,480
+    assert get_agentic_traces_config(_spec(MIMO_REPO)) is None
 
 
 @pytest.mark.parametrize("repo", REPOS)

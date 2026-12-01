@@ -3954,14 +3954,17 @@ templates:
 # MiMo-V2.6-Flash-MOPD on the Blaze d-gen P/D deployment on exabox: the -RL setup above with the MOPD checkpoint, the
 # same model implementation (tt-orchestration values.mimo-v2.6-flash-mopd.yaml, at agentic-models main 166a553a:
 # Mooncake store, tt-d-gen 50af33e3). Remote-served like the -RL entry; its GPU eval config above grades the runs
-# against the GPU references. Same slot, context, parsers and spec-test waivers as -RL.
+# against the GPU references. Same context, parsers and spec-test waivers as -RL; on this branch three users (the
+# 1P3D) where -RL has one.
 - weights:
     - XiaomiMiMo/MiMo-V2.6-Flash-MOPD
   impl: blaze
   inference_engine: MEDIA
   device_model_specs:
     - device: SUPER_CLUSTER
-      max_concurrency: 1
+      # Three users: the 1P3D on 110-D Quad5 (tt-shield pmopsd), one slot on each of three decodes. On this branch
+      # only; the 1P1D (vcankovic/mimo-pd) keeps one. The sweep, the evals and AgentX read this limit.
+      max_concurrency: 3
       max_context: 1044480  # 1020 * 1024
       default_impl: true
       # The checks the tt-d-gen worker refuses by design (measured on -RL, tt-shield run 46395184335).
