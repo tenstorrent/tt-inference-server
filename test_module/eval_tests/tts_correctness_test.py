@@ -125,7 +125,8 @@ def normalize(text: str) -> list:
     ("It's a hundred and 5." -> ["its", "one", "hundred", "five"])."""
     text = _DIGITS.sub(
         lambda m: f" {spell_number(int(m.group().replace(',', '')))} ",
-        text.lower().replace("'", ""),
+        # Apostrophes go first, so "12'480" stays one number.
+        text.lower().replace("'", "").replace("\u2019", ""),
     )
     text = re.sub(r"[^a-z0-9 ]+", " ", text)
     text = _A_MULTIPLIER.sub(r"one \1", text)

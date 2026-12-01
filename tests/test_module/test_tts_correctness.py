@@ -63,6 +63,12 @@ class TestNumbers:
             "seats twelve thousand four hundred eighty or sixteen".split()
         )
 
+    @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+    def test_apostrophe_separator_keeps_one_number(self, apostrophe):
+        assert correctness.normalize(f"Seats 12{apostrophe}480.") == (
+            correctness.normalize("Seats 12480.")
+        )
+
     @pytest.mark.parametrize(
         "spoken",
         [
