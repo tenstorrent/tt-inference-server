@@ -11161,9 +11161,9 @@ _eval_config_list = [
         hf_model_repo="propritery/tts-2",
         tasks=[
             EvalTask(
-                # Each test text sent many times, every response transcribed by
-                # Whisper (test_module/eval_tests/tts_correctness_test.py). Score is
-                # the % of responses that pass; any failure is a FAIL.
+                # Same prompt sent many times, every response transcribed by Whisper
+                # (test_module/eval_tests/tts_correctness_test.py). Score is the % of
+                # responses that pass; any failure is a FAIL.
                 task_name="tts_correctness",
                 workflow_venv_type=WorkflowVenvType.EVALS_META,
                 include_path="work_dir",
