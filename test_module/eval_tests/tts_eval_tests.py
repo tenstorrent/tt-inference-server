@@ -36,8 +36,8 @@ TTS_QUALITY_DEPS = ("numpy", "torch", "transformers", "librosa", "datasets")
 TTS_SECS_DEPS = TTS_QUALITY_DEPS + ("soundfile",)
 # Naturalness scores clips with a torch.hub MOS predictor (needs torchaudio).
 TTS_NATURALNESS_DEPS = TTS_QUALITY_DEPS + ("soundfile", "torchaudio")
-# Correctness and cross-talk transcribe with faster-whisper (CTranslate2, int8) on CPU.
-TTS_WHISPER_DEPS = ("numpy", "scipy", "faster_whisper")
+# Correctness transcribes with faster-whisper (CTranslate2, int8) on CPU.
+TTS_CORRECTNESS_DEPS = ("numpy", "scipy", "faster_whisper")
 
 # WER speaks only the Python media server's contract; SECS/naturalness use tts_client.
 TASK_WER = "tts_generation"
@@ -46,10 +46,6 @@ TASK_NATURALNESS = "tts_naturalness"
 # tt-tts: one prompt sent many times, every response transcribed (any failure fails).
 TASK_CORRECTNESS = "tts_correctness"
 CORRECTNESS_DIR = "tts_correctness"
-# tt-tts: different sentences sent at the same moment; a word of one in another's
-# transcript fails.
-TASK_CROSSTALK = "tts_crosstalk"
-CROSSTALK_DIR = "tts_crosstalk"
 # ``--workflow-args`` overrides, prefixed so ``--workflow release`` can pass the
 # benchmark's own ``concurrency=`` in the same string.
 _CORRECTNESS_ARG_PREFIX = "eval_"
@@ -461,11 +457,17 @@ def _correctness_overrides(ctx: MediaContext) -> dict:
     return overrides
 
 
-def _run_live_test(ctx: MediaContext, test_cls, targets: dict) -> dict:
-    """Run ``test_cls`` against the live server and return its result data."""
+def _run_tts_correctness_eval(ctx: MediaContext, task) -> dict:
+    """Run ``TTSCorrectnessTest`` against the live server (lazy imports)."""
     from .._test_common import TestConfig
+    from .tts_correctness_test import TTSCorrectnessTest
 
-    test = test_cls(
+    targets = {
+        **_task_targets(task),
+        **_correctness_overrides(ctx),
+        "outdir": str(Path(ctx.output_path) / CORRECTNESS_DIR),
+    }
+    test = TTSCorrectnessTest(
         TestConfig(
             {
                 "timeout": 3600,
@@ -478,44 +480,16 @@ def _run_live_test(ctx: MediaContext, test_cls, targets: dict) -> dict:
         ctx=ctx,
     )
     logger.info(
-        "Running %s: base_url=%s targets=%s", test_cls.__name__, ctx.base_url, targets
+        "Running TTSCorrectnessTest: base_url=%s targets=%s", ctx.base_url, targets
     )
     return dict(test.run_tests().data)
 
 
-def _run_tts_correctness_eval(ctx: MediaContext, task) -> dict:
-    """Run ``TTSCorrectnessTest`` against the live server (lazy imports)."""
-    from .tts_correctness_test import TTSCorrectnessTest
-
-    targets = {
-        **_task_targets(task),
-        **_correctness_overrides(ctx),
-        "outdir": str(Path(ctx.output_path) / CORRECTNESS_DIR),
-    }
-    return _run_live_test(ctx, TTSCorrectnessTest, targets)
-
-
-def _run_tts_crosstalk_eval(ctx: MediaContext, task) -> dict:
-    """Run ``TTSCrossTalkTest`` against the live server (lazy imports)."""
-    from ..tts_tests.tts_crosstalk_test import TTSCrossTalkTest
-
-    targets = {
-        **_task_targets(task),
-        "outdir": str(Path(ctx.output_path) / CROSSTALK_DIR),
-    }
-    return _run_live_test(ctx, TTSCrossTalkTest, targets)
-
-
-def _whisper_graded_block(ctx: MediaContext, task, name: str, run, metrics) -> Block:
-    """Run a Whisper-graded task -> one Block.
-
-    ``run(ctx, task)`` returns the test's result: the score is the % of
-    responses that pass, and any failed response is a FAIL. ``metrics(result)``
-    picks the task's own report fields.
-    """
-    missing = _missing_deps(TTS_WHISPER_DEPS)
+def _run_correctness_task(ctx: MediaContext, task) -> Block:
+    """Same-prompt correctness eval (task_name=tts_correctness) -> one Block."""
+    missing = _missing_deps(TTS_CORRECTNESS_DEPS)
     if missing:
-        reason = f"{name} deps unavailable: {', '.join(missing)}"
+        reason = f"TTS correctness eval deps unavailable: {', '.join(missing)}"
         logger.error(reason)
         return _tts_eval_block(
             ctx,
@@ -523,13 +497,13 @@ def _whisper_graded_block(ctx: MediaContext, task, name: str, run, metrics) -> B
             score=None,
             accuracy_check=ReportCheckTypes.NA,
             error=reason,
-            metrics=metrics({}),
+            metrics={"wer": None},
         )
 
     try:
-        result = run(ctx, task)
+        result = _run_tts_correctness_eval(ctx, task)
     except Exception as e:
-        reason = f"{name} failed to run: {type(e).__name__}: {e}"
+        reason = f"TTS correctness eval failed to run: {type(e).__name__}: {e}"
         logger.exception(reason)
         return _tts_eval_block(
             ctx,
@@ -537,7 +511,7 @@ def _whisper_graded_block(ctx: MediaContext, task, name: str, run, metrics) -> B
             score=None,
             accuracy_check=ReportCheckTypes.NA,
             error=reason,
-            metrics=metrics({}),
+            metrics={"wer": None},
         )
 
     score = result.get("pass_rate")
@@ -547,28 +521,18 @@ def _whisper_graded_block(ctx: MediaContext, task, name: str, run, metrics) -> B
         accuracy_check = (
             ReportCheckTypes.PASS if result.get("success") else ReportCheckTypes.FAIL
         )
-    logger.info("%s: pass_rate=%s -> check=%s", name, score, accuracy_check.name)
+    logger.info(
+        "TTS correctness eval: pass_rate=%s mean_wer=%s -> check=%s",
+        score,
+        result.get("mean_wer"),
+        accuracy_check.name,
+    )
     return _tts_eval_block(
         ctx,
         task,
         score=round(score, 2) if score is not None else None,
         accuracy_check=accuracy_check,
         metrics={
-            **metrics(result),
-            "failed_responses": ", ".join(result.get("failed_responses") or []) or None,
-            "results_file": result.get("results_file"),
-        },
-    )
-
-
-def _run_correctness_task(ctx: MediaContext, task) -> Block:
-    """Same-prompt correctness eval (task_name=tts_correctness) -> one Block."""
-    return _whisper_graded_block(
-        ctx,
-        task,
-        "TTS correctness eval",
-        _run_tts_correctness_eval,
-        lambda result: {
             "wer": result.get("mean_wer"),
             "max_wer": result.get("max_wer"),
             "concurrency": result.get("concurrency"),
@@ -576,23 +540,8 @@ def _run_correctness_task(ctx: MediaContext, task) -> Block:
             "load_failures": result.get("load_failures"),
             "reference_requests": result.get("reference_requests"),
             "reference_failures": result.get("reference_failures"),
-        },
-    )
-
-
-def _run_crosstalk_task(ctx: MediaContext, task) -> Block:
-    """Cross-talk eval (task_name=tts_crosstalk) -> one Block."""
-    return _whisper_graded_block(
-        ctx,
-        task,
-        "TTS cross-talk eval",
-        _run_tts_crosstalk_eval,
-        lambda result: {
-            "leaks": result.get("leaks"),
-            "control_requests": result.get("control_requests"),
-            "control_failures": result.get("control_failures"),
-            "round_requests": result.get("round_requests"),
-            "round_failures": result.get("round_failures"),
+            "failed_responses": ", ".join(result.get("failed_responses") or []) or None,
+            "results_file": result.get("results_file"),
         },
     )
 
@@ -602,7 +551,6 @@ _TASK_RUNNERS = {
     TASK_SECS: _run_secs_task,
     TASK_NATURALNESS: _run_naturalness_task,
     TASK_CORRECTNESS: _run_correctness_task,
-    TASK_CROSSTALK: _run_crosstalk_task,
 }
 
 

@@ -11394,23 +11394,6 @@ _eval_config_list = [
                     score_func=lambda results: 0.0,
                 ),
             ),
-            EvalTask(
-                # Different sentences sent at the same moment; a response with a
-                # word of another sentence fails
-                # (test_module/tts_tests/tts_crosstalk_test.py). Score is the % of
-                # responses that pass; any failure is a FAIL.
-                task_name="tts_crosstalk",
-                workflow_venv_type=WorkflowVenvType.EVALS_META,
-                include_path="work_dir",
-                max_concurrent=None,
-                apply_chat_template=False,
-                model_kwargs={"rounds": 5, "max_wer": 0.2},
-                score=EvalTaskScore(
-                    published_score=100.0,
-                    published_score_ref="",
-                    score_func=lambda results: 0.0,
-                ),
-            ),
         ],
     ),
     EvalConfig(

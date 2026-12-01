@@ -2,8 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""tt-tts cross-talk test: leak grading, a run against a fake streaming server
-(ASR stubbed), the command line and the eval task."""
+"""Standalone tt-tts cross-talk test: leak grading, and a run against a fake
+streaming server (ASR stubbed)."""
 
 from __future__ import annotations
 
@@ -15,10 +15,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 
-from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
-from test_module._test_common import ReportCheckTypes
 from test_module._test_common import TestConfig as _TestConfig
-from test_module.eval_tests import tts_eval_tests
 from test_module.tts_tests import tts_crosstalk_test as crosstalk
 
 TEXTS = crosstalk.TEXTS
@@ -147,72 +144,3 @@ def test_main_exits_1_on_failure(monkeypatch):
 def test_main_rejects_zero_rounds():
     with pytest.raises(SystemExit):
         crosstalk.main(["--server-url", "tts-host", "--rounds", "0"])
-
-
-def _crosstalk_task():
-    (task,) = [
-        t
-        for cfg in ALL_EVAL_CONFIGS.values()
-        for t in cfg.tasks
-        if t.task_name == tts_eval_tests.TASK_CROSSTALK
-    ]
-    return task
-
-
-class TestEvalTask:
-    def test_registered_with_the_correctness_eval(self):
-        (cfg,) = [
-            cfg
-            for cfg in ALL_EVAL_CONFIGS.values()
-            if any(t.task_name == tts_eval_tests.TASK_CROSSTALK for t in cfg.tasks)
-        ]
-        assert [t.task_name for t in cfg.tasks] == [
-            tts_eval_tests.TASK_CORRECTNESS,
-            tts_eval_tests.TASK_CROSSTALK,
-        ]
-        runner = tts_eval_tests._TASK_RUNNERS[tts_eval_tests.TASK_CROSSTALK]
-        assert runner is tts_eval_tests._run_crosstalk_task
-
-    def test_runs_the_test_with_the_task_settings(self, monkeypatch, tmp_path):
-        seen = {}
-
-        def fake_live_test(ctx, test_cls, targets):
-            seen.update(cls=test_cls, targets=targets)
-            return {}
-
-        monkeypatch.setattr(tts_eval_tests, "_run_live_test", fake_live_test)
-        ctx = SimpleNamespace(output_path=str(tmp_path))
-        tts_eval_tests._run_tts_crosstalk_eval(ctx, _crosstalk_task())
-        assert seen["cls"] is crosstalk.TTSCrossTalkTest
-        assert seen["targets"] == {
-            "rounds": 5,
-            "max_wer": 0.2,
-            "outdir": str(tmp_path / tts_eval_tests.CROSSTALK_DIR),
-        }
-
-    def test_a_leak_fails_the_eval(self, monkeypatch):
-        result = {
-            "success": False,
-            "pass_rate": 97.92,
-            "leaks": 1,
-            "round_failures": 1,
-            "failed_responses": ["r01_t2"],
-        }
-        monkeypatch.setattr(tts_eval_tests, "_missing_deps", lambda deps: [])
-        monkeypatch.setattr(
-            tts_eval_tests, "_run_tts_crosstalk_eval", lambda ctx, task: result
-        )
-        monkeypatch.setattr(tts_eval_tests, "block_id", lambda ctx: None)
-        block = tts_eval_tests._run_crosstalk_task(SimpleNamespace(), _crosstalk_task())
-        assert block.data["accuracy_check"] is ReportCheckTypes.FAIL
-        assert block.data["score"] == 97.92
-        assert (block.data["leaks"], block.data["round_failures"]) == (1, 1)
-        assert block.data["failed_responses"] == "r01_t2"
-
-    def test_missing_whisper_is_na(self, monkeypatch):
-        monkeypatch.setattr(tts_eval_tests, "_missing_deps", lambda deps: deps)
-        monkeypatch.setattr(tts_eval_tests, "block_id", lambda ctx: None)
-        block = tts_eval_tests._run_crosstalk_task(SimpleNamespace(), _crosstalk_task())
-        assert block.data["accuracy_check"] is ReportCheckTypes.NA
-        assert "faster_whisper" in block.data["error"]
-        assert block.data["leaks"] is None
