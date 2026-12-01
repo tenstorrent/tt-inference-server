@@ -35,30 +35,55 @@ def _run(tmp_path, **env):
     return result
 
 
-def test_two_ranks_each_get_half_of_the_galaxy(tmp_path):
-    result = _run(tmp_path, TT_VIDEO_MULTIHOST_RANKS="2")
+ROWS = [
+    [0, 1, 2, 3, 11, 10, 9, 8],
+    [4, 5, 6, 7, 15, 14, 13, 12],
+    [28, 29, 30, 31, 23, 22, 21, 20],
+    [24, 25, 26, 27, 19, 18, 17, 16],
+]
 
-    assert result.returncode == 0, result.stderr
+
+def _chips(tmp_path):
     bindings = yaml.safe_load((tmp_path / "rank_bindings.yaml").read_text())
     ranks = bindings["rank_bindings"]
-    assert [r["rank"] for r in ranks] == [0, 1]
+    assert [r["rank"] for r in ranks] == list(range(len(ranks)))
     assert all(r["mesh_id"] == 0 for r in ranks)
     chips = [
         [int(c) for c in r["env_overrides"]["TT_VISIBLE_DEVICES"].split(",")]
         for r in ranks
     ]
-    assert chips[0] == list(range(16))
-    assert chips[1] == list(range(16, 32))
+    return bindings, chips
+
+
+def test_two_ranks_each_get_two_rows_of_the_galaxy(tmp_path):
+    result = _run(tmp_path, TT_VIDEO_MULTIHOST_RANKS="2")
+
+    assert result.returncode == 0, result.stderr
+    bindings, chips = _chips(tmp_path)
+    assert chips == [ROWS[0] + ROWS[1], ROWS[2] + ROWS[3]]
     assert bindings["mesh_graph_desc_path"] == str(
         tmp_path / "mesh_graph_descriptor.textproto"
     )
     descriptor = (tmp_path / "mesh_graph_descriptor.textproto").read_text()
     assert "arch: BLACKHOLE" in descriptor
-    assert "device_topology { dims: [ 8, 4 ]" in descriptor
+    assert "device_topology { dims: [ 4, 8 ]" in descriptor
     assert "host_topology   { dims: [ 2, 1 ] }" in descriptor
     # rank 0's DEVICE_IDS are its chips, so the server keeps tt-run's binding
-    assert "DEVICE_IDS=(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15)" in result.stdout
+    assert "DEVICE_IDS=(0,1,2,3,11,10,9,8,4,5,6,7,15,14,13,12)" in result.stdout
     assert "tt-run --rank-binding" in result.stderr
+
+
+def test_four_ranks_each_get_one_row_of_the_galaxy(tmp_path):
+    result = _run(tmp_path, TT_VIDEO_MULTIHOST_RANKS="4")
+
+    assert result.returncode == 0, result.stderr
+    _, chips = _chips(tmp_path)
+    assert chips == ROWS
+    assert sorted(c for rank in chips for c in rank) == list(range(32))
+    descriptor = (tmp_path / "mesh_graph_descriptor.textproto").read_text()
+    assert "device_topology { dims: [ 4, 8 ]" in descriptor
+    assert "host_topology   { dims: [ 4, 1 ] }" in descriptor
+    assert "DEVICE_IDS=(0,1,2,3,11,10,9,8)" in result.stdout
 
 
 def test_the_split_can_be_overridden(tmp_path):
@@ -78,10 +103,10 @@ def test_the_split_can_be_overridden(tmp_path):
     assert "DEVICE_IDS=(0,1,2,3)" in result.stdout
 
 
-def test_only_two_ranks_are_supported(tmp_path):
+def test_only_two_or_four_ranks_are_supported(tmp_path):
     result = _run(tmp_path, TT_VIDEO_MULTIHOST_RANKS="3")
 
-    assert "must be 2" in result.stderr
+    assert "must be 2 or 4" in result.stderr
     assert not (tmp_path / "rank_bindings.yaml").exists()
 
 
@@ -110,3 +135,14 @@ def test_the_wan_t2v_variant_asks_for_two_ranks_and_shares_the_base_weights():
     assert variant["env_vars"]["TT_VIDEO_MULTIHOST_RANKS"] == "2"
     assert variant["hf_weights_repo"] == "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
     assert [d["device"] for d in variant["device_model_specs"]] == ["BLACKHOLE_GALAXY"]
+
+
+def test_the_wan_t2v_four_rank_variant_asks_for_four_ranks():
+    specs = {
+        entry["weights"][0]: entry
+        for entry in yaml.safe_load(DEV_VIDEO_CATALOG.read_text())["templates"]
+    }
+    variant = specs["Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4"]
+
+    assert variant["env_vars"]["TT_VIDEO_MULTIHOST_RANKS"] == "4"
+    assert variant["hf_weights_repo"] == "Wan-AI/Wan2.2-T2V-A14B-Diffusers"

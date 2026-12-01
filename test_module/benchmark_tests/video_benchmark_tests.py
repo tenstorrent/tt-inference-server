@@ -50,6 +50,7 @@ VIDEO_INFERENCE_STEPS = {
     "Wan-AI/Wan2.2-I2V-A14B-Diffusers": 40,
     # The multihost variant of the T2V model (2 ranks on one galaxy).
     "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost2": 40,
+    "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4": 40,
     # Fixed by the runner; labels the rows only.
     "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": 4,
     "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V": 4,

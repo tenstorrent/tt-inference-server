@@ -14,30 +14,47 @@
 # copy of the .so, so the preload override that distinguished build-tree from
 # install-tree copies is no longer needed.
 #
-# Multihost on ONE machine (video service). TT_VIDEO_MULTIHOST_RANKS=2 starts the
-# server under `tt-run` as 2 MPI ranks that each see only their own chips, as if
-# the mesh spanned 2 hosts: rank 0 serves HTTP and runs the model in lockstep with
-# the follower rank (see cpp_server/docs/VIDEO_SERVICE.md, "Multihost"). It tests
+# Multihost on ONE machine (video service). TT_VIDEO_MULTIHOST_RANKS=2 or 4 starts the
+# server under `tt-run` as that many MPI ranks that each see only their own chips, as if
+# the mesh spanned that many hosts: rank 0 serves HTTP and runs the model in lockstep
+# with the follower ranks (see cpp_server/docs/VIDEO_SERVICE.md, "Multihost"). It tests
 # the multihost code path on one Blackhole Galaxy; it is not a faster launch.
-#   TT_VIDEO_MULTIHOST_RANKS            2 (halves of the galaxy)
-#   TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY  mesh of the whole galaxy, default "8, 4"
-#   TT_VIDEO_MULTIHOST_HOST_TOPOLOGY    hosts of that mesh, default "2, 1"
-#   TT_VIDEO_MULTIHOST_CARDS_0 / _1     PCIe ids of rank 0 / rank 1, default 0..15 / 16..31
+# The galaxy is the (4, 8) mesh the C++ server opens. Its four rows of 8 chips are the
+# groups of tt-metal's one-galaxy example (tt-train .../1galaxy_pp4/rank_bindings.yaml);
+# 4 ranks take one row each (host topology 4x1), 2 ranks two rows each (2x1).
+#   TT_VIDEO_MULTIHOST_RANKS            2 or 4
+#   TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY  mesh of the whole galaxy, default "4, 8"
+#   TT_VIDEO_MULTIHOST_HOST_TOPOLOGY    hosts of that mesh, default "2, 1" (2 ranks), "4, 1" (4)
+#   TT_VIDEO_MULTIHOST_CARDS_0 .. _3    PCIe ids of each rank, in the order tt-metal's example gives
 #   TT_VIDEO_MULTIHOST_DRY_RUN=1        write the descriptor and bindings, print the
 #                                       command, start nothing
 # DEVICE_IDS is rewritten to the chips of rank 0: a rank's chips come from tt-run, and
 # the server would otherwise override its binding.
 
 if [ "${TT_VIDEO_MULTIHOST_RANKS:-1}" != "1" ] && [ -n "${TT_VIDEO_MULTIHOST_RANKS:-}" ]; then
-  if [ "${TT_VIDEO_MULTIHOST_RANKS}" != "2" ]; then
-    echo "TT_VIDEO_MULTIHOST_RANKS must be 2 (halves of one Blackhole Galaxy), got ${TT_VIDEO_MULTIHOST_RANKS}" >&2
+  MH_RANKS="${TT_VIDEO_MULTIHOST_RANKS}"
+  if [ "$MH_RANKS" != "2" ] && [ "$MH_RANKS" != "4" ]; then
+    echo "TT_VIDEO_MULTIHOST_RANKS must be 2 or 4 (rows of one Blackhole Galaxy), got $MH_RANKS" >&2
     return 2 2>/dev/null || exit 2
   fi
   MH_DIR="${TT_VIDEO_MULTIHOST_DIR:-$(mktemp -d /tmp/tt-multihost-XXXXXX)}"
-  MH_DEVICE_TOPOLOGY="${TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY:-8, 4}"
-  MH_HOST_TOPOLOGY="${TT_VIDEO_MULTIHOST_HOST_TOPOLOGY:-2, 1}"
-  MH_CARDS_0="${TT_VIDEO_MULTIHOST_CARDS_0:-$(seq -s, 0 15)}"
-  MH_CARDS_1="${TT_VIDEO_MULTIHOST_CARDS_1:-$(seq -s, 16 31)}"
+  MH_DEVICE_TOPOLOGY="${TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY:-4, 8}"
+  # the four rows of the galaxy, one per rank of a 4-rank launch
+  MH_ROW_0="0,1,2,3,11,10,9,8"
+  MH_ROW_1="4,5,6,7,15,14,13,12"
+  MH_ROW_2="28,29,30,31,23,22,21,20"
+  MH_ROW_3="24,25,26,27,19,18,17,16"
+  if [ "$MH_RANKS" = "4" ]; then
+    MH_HOST_TOPOLOGY="${TT_VIDEO_MULTIHOST_HOST_TOPOLOGY:-4, 1}"
+    MH_CARDS_0="${TT_VIDEO_MULTIHOST_CARDS_0:-$MH_ROW_0}"
+    MH_CARDS_1="${TT_VIDEO_MULTIHOST_CARDS_1:-$MH_ROW_1}"
+    MH_CARDS_2="${TT_VIDEO_MULTIHOST_CARDS_2:-$MH_ROW_2}"
+    MH_CARDS_3="${TT_VIDEO_MULTIHOST_CARDS_3:-$MH_ROW_3}"
+  else
+    MH_HOST_TOPOLOGY="${TT_VIDEO_MULTIHOST_HOST_TOPOLOGY:-2, 1}"
+    MH_CARDS_0="${TT_VIDEO_MULTIHOST_CARDS_0:-$MH_ROW_0,$MH_ROW_1}"
+    MH_CARDS_1="${TT_VIDEO_MULTIHOST_CARDS_1:-$MH_ROW_2,$MH_ROW_3}"
+  fi
 
   cat > "$MH_DIR/mesh_graph_descriptor.textproto" <<MGDEOF
 mesh_descriptors {
@@ -51,23 +68,22 @@ mesh_descriptors {
 top_level_instance { mesh { mesh_descriptor: "M0" mesh_id: 0 } }
 MGDEOF
 
-  cat > "$MH_DIR/rank_bindings.yaml" <<BINDEOF
-rank_bindings:
-  - rank: 0
-    mesh_id: 0
-    env_overrides:
-      TT_VISIBLE_DEVICES: "$MH_CARDS_0"
-  - rank: 1
-    mesh_id: 0
-    env_overrides:
-      TT_VISIBLE_DEVICES: "$MH_CARDS_1"
-mesh_graph_desc_path: "$MH_DIR/mesh_graph_descriptor.textproto"
-BINDEOF
+  {
+    echo "rank_bindings:"
+    for i in $(seq 0 $((MH_RANKS - 1))); do
+      eval "cards=\$MH_CARDS_$i"
+      echo "  - rank: $i"
+      echo "    mesh_id: 0"
+      echo "    env_overrides:"
+      echo "      TT_VISIBLE_DEVICES: \"$cards\""
+    done
+    echo "mesh_graph_desc_path: \"$MH_DIR/mesh_graph_descriptor.textproto\""
+  } > "$MH_DIR/rank_bindings.yaml"
 
   export DEVICE_IDS="($MH_CARDS_0)"
   MH_CMD="cd '$PWD/cpp_server' && exec ./build/tt_media_server_cpp -p 8000"
-  echo "multihost: 2 ranks, descriptor and bindings in $MH_DIR" >&2
-  echo "multihost: rank 0 chips $MH_CARDS_0, rank 1 chips $MH_CARDS_1" >&2
+  echo "multihost: $MH_RANKS ranks, descriptor and bindings in $MH_DIR" >&2
+  echo "multihost: rank 0 chips $MH_CARDS_0" >&2
   if [ "${TT_VIDEO_MULTIHOST_DRY_RUN:-0}" = "1" ]; then
     echo "multihost (dry run): tt-run --rank-binding $MH_DIR/rank_bindings.yaml --mpi-args \"--tag-output\" bash -c \"$MH_CMD\"" >&2
     return 0 2>/dev/null || exit 0

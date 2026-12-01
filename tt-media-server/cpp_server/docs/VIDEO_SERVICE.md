@@ -610,15 +610,19 @@ server, which is the baseline for every comparison.
 | Ref2VA, C++ server | `MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V` | `benchmarks` | the client posts to `/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v` (4 steps, fixed by the runner) |
 | Ref2VA, Python server | the same | `benchmarks` | ref `main` |
 | Multihost, 2 ranks on one galaxy | `MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V-Multihost2` | `benchmarks` | the same runner started by `run_cpp.sh` under `tt-run`; C++ only |
-| Multihost, 2 ranks on one galaxy, T2V | `Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost2` | `benchmarks` | the same launch for the Wan2.2 T2V runner (`tt-wan2.2`); the client posts to `/v1/videos/generations`; C++ only |
+| Multihost, 2 or 4 ranks on one galaxy, T2V | `Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost2` or `-Multihost4` | `benchmarks` | the same launch for the Wan2.2 T2V runner (`tt-wan2.2`); the client posts to `/v1/videos/generations`; C++ only |
 | Synchronous mode | `Wan-AI/Wan2.2-I2V-A14B-Diffusers` or `...T2V...` | `spec_tests` | `VideoGenerationSyncTest` posts `?async=false` and expects the mp4 |
 
 `release` does not work for MiniMax-H3: it requires an eval configuration for the model (`validate_setup.py`), and
 there is none. Use `benchmarks`.
 
-Multihost on one galaxy (`TT_VIDEO_MULTIHOST_RANKS=2`, see `tt-media-server/run_cpp.sh`): rank 0 sees PCIe ids 0 to
-15 and rank 1 ids 16 to 31, joined by a mesh graph descriptor (`device_topology [8, 4]`, `host_topology [2, 1]`)
-written at start. The split follows the row grouping of tt-metal's `1galaxy_pp4` rank bindings. Not run on a
-galaxy: tt-metal may refuse the split (`Inconsistent host ranks`). `TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY`,
-`TT_VIDEO_MULTIHOST_HOST_TOPOLOGY` and `TT_VIDEO_MULTIHOST_CARDS_0/_1` change it; `TT_VIDEO_MULTIHOST_DRY_RUN=1`
-prints the command without starting anything. Whether the image has `tt-run` and MPI is not checked.
+Multihost on one galaxy (`TT_VIDEO_MULTIHOST_RANKS=2` or `4`, see `tt-media-server/run_cpp.sh`): the server starts
+under `tt-run` as that many ranks that each see part of the galaxy, joined by a mesh graph descriptor written at
+start (`device_topology [4, 8]`, the mesh the C++ server opens; `host_topology [2, 1]` or `[4, 1]`). The four rows
+of 8 chips are the groups of tt-metal's one-galaxy example (`tt-train/.../1galaxy_pp4/rank_bindings.yaml`): 4 ranks
+take one row each, 2 ranks two rows each. Not run on a galaxy: tt-metal may refuse the split (`Inconsistent host
+ranks`), and that example uses its rows as separate meshes, not as the hosts of one mesh.
+`TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY`, `TT_VIDEO_MULTIHOST_HOST_TOPOLOGY` and `TT_VIDEO_MULTIHOST_CARDS_0` to `_3`
+change it; `TT_VIDEO_MULTIHOST_DRY_RUN=1` prints the command without starting anything. Whether the image has
+`tt-run` and MPI is not checked. Model names: `...-Multihost2` and `...-Multihost4` (Wan2.2 T2V), `...-Multihost2`
+(MiniMax-H3 Ref2VA LightX2V).
