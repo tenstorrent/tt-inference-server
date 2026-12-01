@@ -481,7 +481,8 @@ life and clears the misses.
   `tt_media_server_video_denoise_duration_seconds` and
   `tt_media_server_video_vae_decode_duration_seconds`. In worker mode the worker puts
   the two numbers in the response json of the task (`stages`) and the server reads
-  them when the result arrives; they are not part of the API. A failed job, a stage
+  them when the result arrives; in process mode the service asks the runner for them
+  right after `run()`. They are not part of the API. A failed job, a stage
   that never closed (a decode that died) and a model that does not time its stages
   give no sample. On a T3K the two stages add up to 99.5 % of
   `tt_video_generation_seconds` (the rest is the mp4 export); the denoising span

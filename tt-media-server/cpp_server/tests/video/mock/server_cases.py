@@ -7,7 +7,8 @@
 Run against a server started with MODEL_RUNNER_TYPE=video_mock.
 tests/video/mock/run_server_tests.sh starts the server once per --phase:
 
-  main        TT_VIDEO_MOCK_DELAY_MS=3000, TT_VIDEO_MOCK_WRITE_FILE=1,
+  main        (one device group: the runner runs in the server process)
+              TT_VIDEO_MOCK_DELAY_MS=3000, TT_VIDEO_MOCK_WRITE_FILE=1,
               MAX_QUEUE_SIZE=3 (--max-queue 3): 401, 409, cancel queued /
               running, sync mode returns an mp4, stage metrics, async download,
               429.
@@ -17,7 +18,9 @@ tests/video/mock/run_server_tests.sh starts the server once per --phase:
   cancel-race TT_MEDIA_TEST_PRECLAIM_DELAY_MS=1500 + TT_VIDEO_MOCK_DELAY_MS=3000:
               a cancel that lands after the worker popped the task but before
               CLAIMED must still stop it (the shell script then checks the
-              server log: "(after claim)" and no MockVideoRunner run).
+              server log: "(after claim)" and no MockVideoRunner run). It has two
+              device groups, so it is the worker process phase; the stage metrics
+              are checked there too.
 """
 
 import argparse
@@ -885,6 +888,9 @@ def main():
             check_job_limit(base, token)
         elif args.phase == "cancel-race":
             check_cancel_race(base, token)
+            # two device groups: the worker process mode, so the stage times
+            # travel from the worker to the server
+            check_stage_metrics(base, token)
         elif args.phase == "i2v":
             check_i2v(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
