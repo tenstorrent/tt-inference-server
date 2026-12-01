@@ -279,7 +279,14 @@ DiTResult DiTRunner::exportResult(
     out.path = result["path"].cast<std::string>();
   } else if (kind == "frames") {
     py::array frames = contiguous(result["frames"]);
-    out.path = exportMp4(viewOf(frames), model_->fps(request), dir);
+    const ArrayView view = viewOf(frames);
+    // (frames, height, width, channels), or with a leading batch axis.
+    if (view.shape.size() == 4 || view.shape.size() == 5) {
+      const size_t first = view.shape.size() - 3;
+      out.height = static_cast<int>(view.shape[first]);
+      out.width = static_cast<int>(view.shape[first + 1]);
+    }
+    out.path = exportMp4(view, model_->fps(request), dir);
   } else if (kind == "av") {
     py::array frames = contiguous(result["frames"]);
     py::array audio = contiguous(result["audio"]);

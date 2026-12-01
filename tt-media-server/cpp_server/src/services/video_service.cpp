@@ -64,6 +64,10 @@ domain::video::VideoResponse responseFromJson(uint32_t taskId,
   if (json.isMember("generation_time") && json["generation_time"].isNumeric()) {
     response.generationTimeSeconds = json["generation_time"].asDouble();
   }
+  if (json.isMember("stages")) {
+    response.stages =
+        domain::video::VideoStageTimings::fromJson(json["stages"]);
+  }
   if (json.isMember("error") && json["error"].isString()) {
     response.error = json["error"].asString();
   }
@@ -327,8 +331,13 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
           // Counted by what the job ended as: a cancelled or
           // stale job's discarded result is not an "ok" task.
           if (const auto ok = jobs.complete(taskId, r.videoPath, r.error)) {
-            tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-                *ok, r.generationTimeSeconds, r.e2eSeconds);
+            auto& metrics = tt::metrics::ServerMetrics::instance();
+            metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
+            if (*ok && r.stages) {
+              metrics.onVideoStages(r.stages->device, r.stages->resolution,
+                                    r.stages->denoiseSeconds,
+                                    r.stages->vaeSeconds);
+            }
           }
         });
   } catch (...) {
@@ -554,8 +563,14 @@ domain::video::VideoResponse VideoService::buildResponse(
     belongsToJob = jobTasks_.count(taskId) > 0;
   }
   if (!belongsToJob) {
-    tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-        response.error.empty(), result.generation_time_seconds, e2eSeconds);
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(response.error.empty(),
+                            result.generation_time_seconds, e2eSeconds);
+    if (response.error.empty() && response.stages) {
+      metrics.onVideoStages(
+          response.stages->device, response.stages->resolution,
+          response.stages->denoiseSeconds, response.stages->vaeSeconds);
+    }
   }
   return response;
 }

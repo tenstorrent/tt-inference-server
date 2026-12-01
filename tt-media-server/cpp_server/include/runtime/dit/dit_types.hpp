@@ -113,6 +113,9 @@ struct DiTResult {
   std::vector<std::string> images;
   std::optional<double> denoiseSeconds;
   std::optional<double> vaeSeconds;
+  /** Size of the frames of a video, 0 when the result is not a frame array. */
+  int width = 0;
+  int height = 0;
 };
 
 /** Wan2.2 I2V rules: at least one image, frame_pos in [-1, numFrames), each
