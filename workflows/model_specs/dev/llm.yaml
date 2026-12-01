@@ -7651,6 +7651,10 @@ templates:
 # moves the steps it shares to the host sampler, without MTP.
 # Reproducible seeds (glm53_flash, glm53_flash_128k, glm53_flash_128k_mm; the plugin rejects it with speculation):
 # seeded_sampling_policy: host in override_tt_config.
+# Tool calls: tool-strict-level auto. The glm47 parser's default level (function) gives every request with tools
+# a grammar, which the speculative profiles refuse and the plain ones sample on the host. Under auto a request
+# still carries one when any of its tools is strict: true, tool_choice is required or a named function, or
+# parallel_tool_calls is false; the speculative profiles still refuse those.
 - weights:
     - zai-org/GLM-5.3-Flash
   min_disk_gb: 900
@@ -7694,6 +7698,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -7752,6 +7757,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -7815,6 +7821,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -7904,6 +7911,7 @@ templates:
         renderer-num-workers: 8
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -7959,6 +7967,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -8016,6 +8025,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
         limit-mm-per-prompt: '{"image": 4, "video": 0}'

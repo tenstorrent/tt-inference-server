@@ -73,7 +73,7 @@ def test_every_glm53_profile_is_listed_once_with_one_default():
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)
-def test_admission_is_resident_and_the_pool_is_one_context_per_user(impl_id):
+def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
     dms = _spec(impl_id).device_model_spec
     max_num_seqs = int(dms.vllm_args["max_num_seqs"])
     # every admitted user is resident: the clients' concurrency is the engine's admission
@@ -85,6 +85,10 @@ def test_admission_is_resident_and_the_pool_is_one_context_per_user(impl_id):
     # the bounded top-k default that keeps requests omitting top_k on the stack's device sampler (max_device_top_k 10):
     # without it the plugin samples every such request's steps on the host
     assert json.loads(dms.vllm_args["override_generation_config"])["top_k"] == 10
+    # tool calls: the glm47 parser's default strict level (function) gives every request with tools a grammar, which
+    # the speculative profiles refuse and the plain ones sample on the host; auto leaves tool_choice "auto" requests
+    # with non-strict tools and parallel_tool_calls left true without one
+    assert dms.vllm_args["tool-strict-level"] == "auto"
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)
