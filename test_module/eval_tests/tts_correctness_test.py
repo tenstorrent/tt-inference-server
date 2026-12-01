@@ -59,6 +59,10 @@ DEFAULT_TEXTS = (
     "Hello, and thank you for calling. Your order has shipped and should arrive "
     "within three business days. If you have any questions about your delivery, "
     "please reply to this message and a member of our team will be happy to help.",
+    # Numbers written as digits, which the model has to read as numbers. A
+    # regression once misread "128" in this sentence in most responses.
+    "There are 128 workers and 640 concurrent requests.",
+    "Room 42 seats 16 people, and the arena seats 12,480.",
 )
 DEFAULT_REFS = 5
 DEFAULT_REQUESTS = 100
