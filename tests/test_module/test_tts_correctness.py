@@ -54,6 +54,10 @@ class TestNumbers:
     def test_spell_number(self, n, words):
         assert correctness.spell_number(n) == words
 
+    def test_spell_number_rejects_negatives(self):
+        with pytest.raises(ValueError):
+            correctness.spell_number(-1)
+
     def test_normalize_spells_out_digits(self):
         assert correctness.normalize("Seats 12,480 (or 16).") == (
             "seats twelve thousand four hundred eighty or sixteen".split()

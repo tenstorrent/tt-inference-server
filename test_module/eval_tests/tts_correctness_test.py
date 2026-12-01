@@ -99,10 +99,12 @@ _MULTIPLIER_AND = re.compile(rf"\b({'|'.join(_MULTIPLIERS)})\s+and\b")
 
 
 def spell_number(n: int) -> str:
-    """Cardinal words for ``n`` (128 -> "one hundred twenty eight").
+    """Cardinal words for a non-negative ``n`` (128 -> "one hundred twenty eight").
 
     Numbers beyond the scale table stay as digits.
     """
+    if n < 0:
+        raise ValueError(f"spell_number takes a non-negative integer, got {n}")
     if n >= 1000 ** len(_SCALES):
         return str(n)
     if n == 0:
