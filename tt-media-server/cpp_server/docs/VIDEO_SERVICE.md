@@ -482,6 +482,7 @@ Errors have the FastAPI-style `detail` and an OpenAI-style `error` object:
 | `TT_VIDEO_PURGE_ON_START` | on | `0` keeps the results of a previous run at start (see below) |
 | `SERVED_MODEL_NAME` | `MODEL_WEIGHTS_PATH`, else the runner name (e.g. `tt-wan2.2`) | Value of `model` in the job |
 | `USE_ASYNC_VIDEO` | async | Default mode when the request does not choose |
+| `TT_VIDEO_WORKER_MODE` | off | `1` runs the runner in a worker process even with one `DEVICE_IDS` group (the default for one group is a thread of the server). CI sets it in the `-WorkerMode` catalog variants |
 
 Test-only hooks (never set in production): `TT_VIDEO_MOCK_DELAY_MS`,
 `TT_VIDEO_MOCK_WRITE_FILE`, `TT_VIDEO_MOCK_WARMUP_MS`,

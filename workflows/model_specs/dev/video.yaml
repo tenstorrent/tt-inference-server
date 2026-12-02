@@ -541,3 +541,41 @@ templates:
       max_context: 65536  # 64 * 1024
       default_impl: true
   status: EXPERIMENTAL
+
+# Wan2.2 T2V with the runner in a worker process (TT_VIDEO_WORKER_MODE=1) instead of a thread of the server, on the one mesh of the galaxy. The same model and weights as Wan-AI/Wan2.2-T2V-A14B-Diffusers. C++ server only.
+- weights:
+    - Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode
+  impl: tt_transformers
+  min_disk_gb: 60
+  min_ram_gb: 32
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: Wan-AI/Wan2.2-T2V-A14B-Diffusers
+  env_vars:
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    TT_VIDEO_WORKER_MODE: "1"
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
+# Wan2.2 I2V with the runner in a worker process (TT_VIDEO_WORKER_MODE=1). The same model and weights as Wan-AI/Wan2.2-I2V-A14B-Diffusers. C++ server only.
+- weights:
+    - Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode
+  impl: tt_transformers
+  min_disk_gb: 60
+  min_ram_gb: 32
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: Wan-AI/Wan2.2-I2V-A14B-Diffusers
+  env_vars:
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    TT_VIDEO_WORKER_MODE: "1"
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
