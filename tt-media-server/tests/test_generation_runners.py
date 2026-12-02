@@ -1095,7 +1095,10 @@ class _FakeGroups:
     """Flux3KleinProcessGroups as the runner uses it: every request answered
     at once by one stub pipeline, or by ``answer``."""
 
+    made = []
+
     def __init__(self, processes, *, group_shape, warmup, **kwargs):
+        _FakeGroups.made.append(self)
         self.processes, self.group_shape, self.warmup = processes, group_shape, warmup
         self.kwargs = kwargs
         self.alive_groups = sum(
@@ -1103,7 +1106,7 @@ class _FakeGroups:
         )
         self.pipeline = _Flux3Pipeline()
         self.answer = self.pipeline.generate
-        self.killed = self.closed = False
+        self.closed = False
 
     def submit(self, request):
         from concurrent.futures import Future
@@ -1114,9 +1117,6 @@ class _FakeGroups:
         except Exception as e:
             future.set_exception(e)
         return future
-
-    def kill(self):
-        self.killed = True
 
     def close(self):
         self.closed = True
@@ -1136,8 +1136,10 @@ def dp_runner(flux3_runner, monkeypatch, tmp_path):
         (4, 2): {"depth": 8, "text_batch": 4, "decode_batch": 4},
         (2, 2): {"depth": 8, "text_batch": 2, "decode_batch": 2},
     }
-    dp.WEIGHTS_LOCK_ENV = "FLUX3_DP_WEIGHTS_LOCK"
     dp.Flux3KleinProcessGroups = _FakeGroups
+    _FakeGroups.made = []
+    # kill() ends the worker's children: never the test process's own
+    monkeypatch.setattr(runners.multiprocessing, "active_children", lambda: [])
     monkeypatch.setitem(
         sys.modules, "models.tt_dit.pipelines.flux3_klein.dp_processes", dp
     )
@@ -1152,10 +1154,8 @@ def dp_runner(flux3_runner, monkeypatch, tmp_path):
         "TT_MESH_GRAPH_DESC_PATH",
         "TT_METAL_CACHE",
         "TT_METAL_EXECUTOR_THREADS",
-        "FLUX3_DP_WEIGHTS_LOCK",
         "FLUX3_DP_DEPTH",
-        "FLUX3_SDPA_QFAST",
-        "FLUX3_SDPA_K256",
+        "TT_DIT_CACHE_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
     flux3_runner.device_id = GALAXY
@@ -1186,7 +1186,6 @@ def test_flux3_dp_worker_owns_a_galaxy_of_group_processes(
     )
     environ = runners.os.environ
     assert environ["TT_METAL_CACHE"].endswith("cache/tt-metal-cache")
-    assert environ["FLUX3_DP_WEIGHTS_LOCK"].endswith("cache/weights.lock")
     # the group processes set their own chips, descriptor and thread count
     assert "TT_MESH_GRAPH_DESC_PATH" not in environ
     assert "TT_METAL_EXECUTOR_THREADS" not in environ
@@ -1227,11 +1226,43 @@ def test_flux3_dp_depth_override_keeps_the_shapes_batches(dp_runner, monkeypatch
     assert dp_runner.group_kwargs == {"depth": 2, "text_batch": 4, "decode_batch": 4}
 
 
-def test_flux3_dp_warns_when_the_attention_table_env_is_set(dp_runner, monkeypatch):
-    monkeypatch.setenv("FLUX3_SDPA_QFAST", "0")
+@pytest.mark.parametrize(
+    "served, shape",
+    [("1K", (2, 2)), ("1K,2K", (4, 2)), ("2K", (4, 2)), ("1K,2K,4K", (4, 2))],
+)
+def test_flux3_dp_auto_takes_the_measured_pick_for_the_served_sizes(
+    monkeypatch, served, shape
+):
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    monkeypatch.setenv("FLUX3_SERVED_SIZES", served)
+    monkeypatch.setattr(
+        runners,
+        "get_settings",
+        lambda: SimpleNamespace(flux3_dp_group_shape="auto"),
+    )
+    assert runners._flux3_dp_group_shape() == shape
+
+
+def test_flux3_dp_fills_a_cold_weight_cache_in_one_process_first(
+    dp_runner, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TT_DIT_CACHE_DIR", str(tmp_path / "dit"))
+    (tmp_path / "dit").mkdir()
     dp_runner._set_group_env()
-    (call,) = dp_runner.logger.warning.call_args_list
-    assert call.args[0].startswith("FLUX3_SDPA_QFAST=0 overrides")
+    dp_runner.create_pipeline()
+    fill, serving = _FakeGroups.made
+    assert fill.processes == dp_runner.processes[:1] and fill.warmup is False
+    assert fill.closed and not serving.closed
+    assert (tmp_path / "dit" / "flux3_klein_dp_4x2.ready").exists()
+    # a filled cache starts the groups at once
+    dp_runner.create_pipeline()
+    assert len(_FakeGroups.made) == 3
+
+
+def test_flux3_dp_without_a_weight_cache_starts_the_groups_at_once(dp_runner):
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+    assert len(_FakeGroups.made) == 1
 
 
 def test_flux3_dp_worker_warms_its_groups_then_each_reference_shape_once_per_group(
@@ -1350,12 +1381,14 @@ def test_flux3_dp_health_checks_the_groups_without_rendering(dp_runner):
     assert dp_runner.groups.pipeline.calls == []
 
 
-def test_flux3_dp_kill_and_close_end_the_group_processes(dp_runner):
+def test_flux3_dp_kill_and_close_end_the_group_processes(dp_runner, monkeypatch):
+    children = [Mock(), Mock()]
+    monkeypatch.setattr(runners.multiprocessing, "active_children", lambda: children)
     dp_runner._set_group_env()
     groups = dp_runner.create_pipeline()
     dp_runner.ttnn_device = None
     dp_runner.kill()
-    assert groups.killed
+    assert all(child.kill.called for child in children)
     dp_runner.close_device()
     assert groups.closed and dp_runner.groups is None
     dp_runner.kill()  # nothing left to kill

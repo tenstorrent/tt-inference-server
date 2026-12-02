@@ -16,6 +16,7 @@ models' reference defaults.
 """
 
 import importlib
+import multiprocessing
 import os
 import re
 import shutil
@@ -469,8 +470,10 @@ FLUX3_DP_UNSERVED_SIZES = {(2, 2): ("4K",)}
 # A Galaxy's group processes per group shape: two of two (4, 2) groups (DP4),
 # four of two (2, 2) groups (DP8). Names in dp_processes.
 FLUX3_DP_PROCESSES = {(4, 2): "HALF_PCIE_IDS", (2, 2): "QUARTER_PCIE_IDS"}
-# The group processes take the q-table env from dp_processes unless it is set.
-FLUX3_DP_TABLE_ENV = ("FLUX3_SDPA_QFAST", "FLUX3_SDPA_K256")
+# The measured throughput pick per served size (tt-metal dp_processes, max
+# img/s per Galaxy): DP8 at 1K, DP4 at 2K (DP8 only with 10 references) and
+# 4K. FLUX3_DP_GROUP_SHAPE=auto takes DP8 only when every served size picks it.
+FLUX3_DP_PICKS = {"1K": (2, 2), "2K": (4, 2), "4K": (4, 2)}
 _FLUX3_GROUP_ERROR = re.compile(r"group process .+?: (\w+): (.*)", re.S)
 _FLUX3_GROUP_DIED = re.compile(r"group process .+ died( \(\w+\))?")
 
@@ -484,11 +487,14 @@ def _flux3_dp_group_shape() -> tuple[int, int] | None:
     raw = get_settings().flux3_dp_group_shape
     if not raw:
         return None
+    if raw == "auto":
+        picks = {FLUX3_DP_PICKS[size] for size in Flux3ImageKleinRequest.served_sizes()}
+        return (2, 2) if picks == {(2, 2)} else (4, 2)
     try:
         rows, cols = (int(v) for v in raw.split(","))
     except ValueError:
         raise ValueError(
-            f"FLUX3_DP_GROUP_SHAPE={raw!r} must be rows,cols (4,2 or 2,2)"
+            f"FLUX3_DP_GROUP_SHAPE={raw!r} must be auto or rows,cols (4,2 or 2,2)"
         ) from None
     return rows, cols
 
@@ -583,12 +589,6 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         else:
             self.depth = defaults.get("depth", 1)
             self.group_kwargs = {}
-        for name in FLUX3_DP_TABLE_ENV:
-            if name in os.environ:
-                self.logger.warning(
-                    f"{name}={os.environ[name]} overrides the group processes' "
-                    "adopted attention table"
-                )
         root = os.environ.get(FLUX3_DP_CACHE_ROOT)
         if not root:
             raise ValueError(
@@ -597,10 +597,6 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
             )
         self.cache_root = Path(root)
         os.environ["TT_METAL_CACHE"] = str(self.cache_root / "tt-metal-cache")
-        # one group process at a time writes a cold weight cache
-        os.environ[dp_processes.WEIGHTS_LOCK_ENV] = str(
-            self.cache_root / "weights.lock"
-        )
         self.worker_index = 0
 
     def set_device(self):
@@ -610,12 +606,33 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         self.max_batch_size = self.settings.max_batch_size
         return None
 
+    def _fill_weight_cache(self, groups_class, snapshot: Path):
+        """A cold TT_DIT_CACHE_DIR is written by one process first (its groups
+        build one after another): group processes writing it at once race."""
+        cache = os.environ.get("TT_DIT_CACHE_DIR")
+        if not cache:
+            return
+        rows, cols = self.group_shape
+        ready = Path(cache) / f"flux3_klein_dp_{rows}x{cols}.ready"
+        if ready.exists():
+            return
+        self.logger.info(f"FLUX3_DP filling the weight cache {cache} in one process")
+        groups_class(
+            self.processes[:1],
+            group_shape=self.group_shape,
+            warmup=False,
+            snapshots={"distilled": snapshot},
+            upsample=False,
+        ).close()
+        ready.touch()
+
     def _create_groups(self, snapshot: Path):
         from models.tt_dit.pipelines.flux3_klein.dp_processes import (
             Flux3KleinProcessGroups,
         )
 
         self.cache_root.mkdir(parents=True, exist_ok=True)
+        self._fill_weight_cache(Flux3KleinProcessGroups, snapshot)
         shapes = Flux3ImageKleinRequest.warmup_sizes()
         assert all(w == h for w, h in shapes), "warmup(sizes) takes square sides"
         # every group warms the served sides; with more than one, a size switch
@@ -743,7 +760,9 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         """Ends the group processes at once, for a worker about to os._exit."""
         self._killed = True
         if self.groups is not None:
-            self.groups.kill()
+            # the worker's children are its group processes
+            for child in multiprocessing.active_children():
+                child.kill()
 
     def close_device(self):
         if self.groups is not None:
