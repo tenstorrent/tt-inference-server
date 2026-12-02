@@ -722,7 +722,6 @@ def _kimi_k31_tau3_task(
         task_name=task_name,
         workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
         score=EvalTaskScore(
-            # Not yet measured for K3.1.
             published_score=None,
             published_score_ref=None,
             gpu_reference_score=None,
@@ -2750,7 +2749,6 @@ _eval_config_list = [
                 task_name="terminal_bench_2_1",
                 workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
                 score=EvalTaskScore(
-                    # Not yet measured for K3.1.
                     published_score=None,
                     published_score_ref=None,
                     gpu_reference_score=None,
@@ -2815,9 +2813,7 @@ _eval_config_list = [
                 "sierra-research/tau3-bench__tau3-airline-*",
                 n_tasks=50,
             ),
-            # Short-prompt generation evals. Only mmlu_pro (5-shot) has prompts
-            # above the workers' default min_disagg_tokens (1024); the others
-            # migrate from prefill only when the deployment lowers that threshold.
+            # Short-prompt generation evals.
             EvalTask(
                 # aime25 from lm_eval_tasks/kimi_k31: the fork's task with a grader that
                 # also accepts a boxed equation ("\\boxed{21+49=70}" for 70).
@@ -2968,8 +2964,7 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
-            # Long-context evals: every prompt is above min_disagg_tokens (1024),
-            # so all of them migrate from prefill.
+            # Long-context evals.
             EvalTask(
                 task_name="ruler",
                 workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
@@ -3168,7 +3163,6 @@ _eval_config_list = [
                 min_context_required=1048576,
                 use_chat_api=True,
                 score=EvalTaskScore(
-                    # Not yet measured for K3.1.
                     published_score=None,
                     published_score_ref=None,
                     gpu_reference_score=None,
@@ -3211,7 +3205,7 @@ _eval_config_list = [
                 propagate_seed_to_gen_kwargs=False,
                 score=EvalTaskScore(
                     published_score=None,
-                    published_score_ref="https://matharena.ai (K3 96.97, not K3.1)",
+                    published_score_ref=None,
                     gpu_reference_score=None,
                     gpu_reference_score_ref=None,
                     score_func=score_task_single_key,
