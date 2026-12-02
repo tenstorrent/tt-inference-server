@@ -157,6 +157,14 @@
                         "num_inference_steps": 4,
                         "request_timeout": 600
                     }
+                },
+                {
+                    "template": "CanaryMonitorTest",
+                    "enabled": true,
+                    "description": "Canary monitor answers its probes (C++ server only)",
+                    "targets": {
+                        "probe_wait_seconds": 180
+                    }
                 }
             ]
         }

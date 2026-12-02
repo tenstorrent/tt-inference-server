@@ -27,6 +27,7 @@ constexpr int kCpuThreads = 2;
 constexpr int kTorchThreads = 1;
 constexpr uint64_t kMessageTag = 0x7E57;
 constexpr int kRootRank = 0;
+constexpr uint64_t kReplyTag = 0x7E58;  // follower -> rank 0 (canary replies)
 
 double secondsSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t)
@@ -175,6 +176,43 @@ class MpiComm : public Comm {
   void barrier() override {
     py::module_::import("ttnn").attr("distributed_context_barrier")();
   }
+
+  void reply(const std::string& message) override {
+    py::module_ ttnn = py::module_::import("ttnn");
+    send(ttnn, message, kRootRank, kReplyTag);
+  }
+
+  std::vector<std::string> collectReplies() override {
+    py::module_ ttnn = py::module_::import("ttnn");
+    const int size = ttnn.attr("distributed_context_get_size")().cast<int>();
+    std::vector<std::string> replies;
+    for (int source = kRootRank + 1; source < size; ++source) {
+      replies.push_back(recv(ttnn, source, kReplyTag));
+    }
+    return replies;
+  }
+
+ private:
+  // A message is a big-endian 8-byte length, then the payload.
+  static void send(py::module_& ttnn, const std::string& message, int dest,
+                   uint64_t tag) {
+    std::string header(8, '\0');
+    for (int i = 0; i < 8; ++i) {
+      header[7 - i] = static_cast<char>((message.size() >> (8 * i)) & 0xFF);
+    }
+    ttnn.attr("distributed_context_send_bytes")(py::bytes(header), dest, tag);
+    ttnn.attr("distributed_context_send_bytes")(py::bytes(message), dest, tag);
+  }
+
+  static std::string recv(py::module_& ttnn, int source, uint64_t tag) {
+    const std::string header =
+        ttnn.attr("distributed_context_recv_bytes")(8, source, tag)
+            .cast<std::string>();
+    uint64_t length = 0;
+    for (unsigned char c : header) length = (length << 8) | c;
+    return ttnn.attr("distributed_context_recv_bytes")(length, source, tag)
+        .cast<std::string>();
+  }
 };
 
 }  // namespace
@@ -316,6 +354,17 @@ py::dict DiTRunner::callAdapter(const DiTRequest& request) {
   TT_LOG_INFO("[DiT] {} task {} inference done in {:.1f} s",
               model_->spec().logName, request.taskId, secondsSince(started));
   return result;
+}
+
+void DiTRunner::checkDevice(int seed) {
+  if (!python_->mesh) throw std::runtime_error("the mesh is not open");
+  try {
+    py::module_::import("cpp_dit_adapters.device_check")
+        .attr("check_mesh_compute")(python_->mesh, seed);
+  } catch (const py::error_already_set& e) {
+    // A plain std::exception, so a multihost follower can report it.
+    throw std::runtime_error(e.what());
+  }
 }
 
 void DiTRunner::close() {

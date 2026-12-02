@@ -57,6 +57,7 @@ from .video_generation_load_test import (
     VideoGenerationLoadTest,
     run_video_generation_load,
 )
+from .canary_monitor_test import CanaryMonitorTest, run_canary_monitor
 from .video_generation_sync_test import (
     VideoGenerationSyncTest,
     run_video_generation_sync,
@@ -92,6 +93,8 @@ __all__ = [
     "VideoGenerationI2VTest",
     "VideoGenerationLoadTest",
     "VideoGenerationParamTest",
+    "CanaryMonitorTest",
+    "run_canary_monitor",
     "VideoGenerationSyncTest",
     "run_audio_transcription_load",
     "run_audio_transcription_load_dp2_chunk30",

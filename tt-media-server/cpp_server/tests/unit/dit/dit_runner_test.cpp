@@ -730,6 +730,10 @@ struct FakeComm : Comm {
     return m;
   }
   void barrier() override { ++barriers; }
+  std::vector<std::string> replies;      // what followers send rank 0
+  std::vector<std::string> sentReplies;  // what this (follower) rank replied
+  void reply(const std::string& m) override { sentReplies.push_back(m); }
+  std::vector<std::string> collectReplies() override { return replies; }
 };
 
 struct StubRunner : IDiTRunner {
@@ -761,6 +765,11 @@ struct StubRunner : IDiTRunner {
   void close() override {
     events->push_back("close");
     if (closeFails) throw std::runtime_error("close failed");
+  }
+  std::string deviceFailure;  // checkDevice throws this when not empty
+  void checkDevice(int seed) override {
+    events->push_back("check " + std::to_string(seed));
+    if (!deviceFailure.empty()) throw std::runtime_error(deviceFailure);
   }
 };
 
@@ -879,4 +888,90 @@ TEST(DiTMultihost, FollowerStillReportsTheFatalErrorWhenCloseFails) {
   Follower follower(1, std::move(runner), comm);
   EXPECT_EQ(follower.run(), 1);
   EXPECT_EQ(events.back(), "close");
+}
+
+TEST(DiTMultihost, CanaryMessagesRoundTrip) {
+  const CanaryProbe deep = decodeCanary(encodeCanary(CanaryProbe{true, 42}));
+  EXPECT_TRUE(deep.deep);
+  EXPECT_EQ(deep.seed, 42);
+  EXPECT_FALSE(decodeCanary(encodeCanary(CanaryProbe{false, 0})).deep);
+  EXPECT_TRUE(isCanary(encodeCanary(CanaryProbe{})));
+  EXPECT_FALSE(isCanary(encodeShutdown()));
+  EXPECT_THROW(decodeCanary("CX1"), std::invalid_argument);
+}
+
+TEST(DiTMultihost, ShallowProbeNeedsEveryFollowerToAnswer) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->replies = {kCanaryOk, kCanaryOk};
+  LockstepRunner lockstep(std::make_unique<StubRunner>(&events), comm);
+  EXPECT_NO_THROW(lockstep.checkAlive());
+  ASSERT_EQ(comm->sent.size(), 1u);
+  EXPECT_FALSE(decodeCanary(comm->sent[0]).deep);
+  EXPECT_TRUE(events.empty());  // rank 0's device is not touched
+
+  comm->replies = {kCanaryOk, "busy elsewhere"};
+  try {
+    lockstep.checkAlive();
+    FAIL() << "a follower that did not answer ok must fail the probe";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("rank 2: busy elsewhere"),
+              std::string::npos);
+  }
+}
+
+TEST(DiTMultihost, DeepProbeRunsOnEveryRankWithOneSeed) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->replies = {kCanaryOk};
+  auto stub = std::make_unique<StubRunner>(&events);
+  StubRunner* rank0 = stub.get();
+  LockstepRunner lockstep(std::move(stub), comm);
+  EXPECT_NO_THROW(lockstep.checkDevice(7));
+  EXPECT_EQ(decodeCanary(comm->sent.back()).seed, 7);
+  EXPECT_EQ(events.back(), "check 7");
+
+  // Rank 0 fails and a follower fails: both are reported, and the replies are
+  // still collected (the followers stay in step).
+  rank0->deviceFailure = "wrong result on chip(s) [1] of 8";
+  comm->replies = {"wrong result on chip(s) [5] of 8"};
+  try {
+    lockstep.checkDevice(8);
+    FAIL() << "a wrong chip must fail the probe";
+  } catch (const std::runtime_error& e) {
+    const std::string what = e.what();
+    EXPECT_NE(what.find("rank 0: wrong result on chip(s) [1]"),
+              std::string::npos);
+    EXPECT_NE(what.find("rank 1: wrong result on chip(s) [5]"),
+              std::string::npos);
+  }
+}
+
+TEST(DiTMultihost, FollowerAnswersCanaryProbes) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->inbox = {encodeCanary(CanaryProbe{false, 0}),
+                 encodeCanary(CanaryProbe{true, 3}), encodeRun(prompt("a")),
+                 encodeCanary(CanaryProbe{true, 4}), encodeShutdown()};
+  auto stub = std::make_unique<StubRunner>(&events);
+  stub->deviceFailure = "";
+  Follower follower(1, std::move(stub), comm);
+  EXPECT_EQ(follower.run(), 0);
+  const std::vector<std::string> expected = {"open",    "warmup",  "check 3",
+                                             "infer a", "check 4", "close"};
+  EXPECT_EQ(events, expected);
+  const std::vector<std::string> replies = {kCanaryOk, kCanaryOk, kCanaryOk};
+  EXPECT_EQ(comm->sentReplies, replies);
+}
+
+TEST(DiTMultihost, FollowerReportsAFailedDeviceCheck) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->inbox = {encodeCanary(CanaryProbe{true, 1}), encodeShutdown()};
+  auto stub = std::make_unique<StubRunner>(&events);
+  stub->deviceFailure = "wrong result on chip(s) [2] of 8";
+  Follower follower(1, std::move(stub), comm);
+  EXPECT_EQ(follower.run(), 0);  // a failed check does not end the job
+  ASSERT_EQ(comm->sentReplies.size(), 1u);
+  EXPECT_EQ(comm->sentReplies[0], "wrong result on chip(s) [2] of 8");
 }
