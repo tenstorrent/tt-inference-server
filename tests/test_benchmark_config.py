@@ -17,7 +17,7 @@ from workflows.model_spec import (
     load_templates_from_yaml,
 )
 from workflows.utils_report import BenchmarkTaskParams, BenchmarkTaskParamsCNN
-from workflows.workflow_types import DeviceTypes
+from workflows.workflow_types import DeviceTypes, ModelType
 
 # Benchmark configs are generated for models *under test*, and tt-inference's
 # run.py always runs with --dev-mode in CI (MODEL_SPECS_ENV=dev), so nightly /
@@ -535,3 +535,34 @@ def test_concurrency_sweeps_add_powers_of_two_under_the_cap(monkeypatch):
         by_shape.setdefault((p.isl, p.osl), set()).add(p.max_concurrency)
     assert by_shape[(128, 128)] == {1, 2, 4, 8}
     assert all(max(c) <= 8 for c in by_shape.values())
+
+
+def test_max_concurrency_env_leaves_out_reference_rows_above_it(monkeypatch):
+    """A reference row keeps the concurrency its targets were measured at."""
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    def reference_rows(spec):
+        rows = benchmark_config.get_benchmark_config(spec).tasks[0].param_map
+        return rows[spec.device_type]
+
+    spec = next(
+        s
+        for s in MODEL_SPECS.values()
+        if s.model_type == ModelType.LLM
+        and {1} < {p.max_concurrency for p in reference_rows(s)}
+    )
+    uncapped = reference_rows(spec)
+
+    monkeypatch.setenv("BENCHMARK_MAX_CONCURRENCY", "1")
+    capped = reference_rows(spec)
+    assert capped == [p for p in uncapped if p.max_concurrency == 1]
+
+
+def test_sweep_stops_at_a_model_s_input_ceiling(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = replace(_super_cluster_spec(1048576), model_name="Kimi-K3.1-Pro")
+
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+    ceiling = benchmark_config.MODEL_MAX_ISL["Kimi-K3.1-Pro"]
+    assert ceiling < 1024000 - 128
+    assert max(p.isl for p in sweep) == ceiling - 4096

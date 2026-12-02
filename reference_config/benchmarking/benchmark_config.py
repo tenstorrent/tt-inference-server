@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
+import logging
 import os
 from dataclasses import dataclass, replace
 from typing import Dict, Iterable, List, Tuple
@@ -14,6 +15,8 @@ from workflows.workflow_types import (
     ModelType,
     WorkflowVenvType,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # Forge models need a newer vllm client that can load their tokenizers; other
@@ -144,11 +147,24 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
         (393216, 128),  # 384K
         (524288 - 128, 128),  # 512K
     ],
+    # The longest point under the MODEL_MAX_ISL ceiling below, with 4096 tokens
+    # left for the chat template.
+    "Kimi-K3.1-Pro": [
+        (1018880 - 4096, 128),  # 1M
+    ],
+}
+# Longest input a model's endpoint accepts when that is below its max_context,
+# keyed by model_name. A sweep point with a longer input is left out.
+MODEL_MAX_ISL = {
+    # Disaggregated prefill -> decode: the prefill workers take 1,018,880 tokens,
+    # and the spec's 1,048,576 max_context is the decode window.
+    "Kimi-K3.1-Pro": 1018880,
 }
 SMOKE_TEST_BENCHMARK_PAIR = (16, 4)
 # Caps the sweep's concurrency below the spec's max_concurrency, e.g. 1 for an
 # endpoint that serves one user at a time. Unset keeps the spec's value; a value
-# above it is ignored.
+# above it is ignored. Perf reference rows keep their own concurrency, and the
+# ones above the cap are left out.
 BENCHMARK_MAX_CONCURRENCY_ENV = "BENCHMARK_MAX_CONCURRENCY"
 
 
@@ -626,10 +642,10 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
 
     # Since each ModelConfig now represents a single device, use that device and its max_concurrency
     device = model_spec.device_type
-    model_max_concurrency = benchmark_max_concurrency(
-        model_spec.device_model_spec.max_concurrency
-    )
+    spec_max_concurrency = model_spec.device_model_spec.max_concurrency
+    model_max_concurrency = benchmark_max_concurrency(spec_max_concurrency)
     max_context = model_spec.device_model_spec.max_context
+    max_isl = MODEL_MAX_ISL.get(model_spec.model_name, max_context)
     max_tokens_all_users = model_spec.device_model_spec.max_tokens_all_users
     perf_reference = model_spec.device_model_spec.perf_reference
 
@@ -647,17 +663,32 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
 
     vllm_benchmark_venv = select_vllm_benchmark_venv(model_spec)
 
-    # Apply capping to each perf reference entry (including vision tokens for VLM models)
+    # Apply capping to each perf reference entry (including vision tokens for VLM models).
+    # A row's targets were measured at its own concurrency, so BENCHMARK_MAX_CONCURRENCY
+    # never lowers it: a row above the cap is left out instead.
     capped_perf_reference = [
         cap_benchmark_params(
             params,
             max_context,
             max_tokens_all_users,
-            model_max_concurrency,
+            spec_max_concurrency,
             model_spec.model_name,
         )
         for params in perf_reference
     ]
+    runnable_perf_reference = [
+        params
+        for params in capped_perf_reference
+        if (params.max_concurrency or 1) <= model_max_concurrency
+    ]
+    if len(runnable_perf_reference) < len(capped_perf_reference):
+        logger.info(
+            "%s=%d: leaving out %d perf reference row(s) above it.",
+            BENCHMARK_MAX_CONCURRENCY_ENV,
+            model_max_concurrency,
+            len(capped_perf_reference) - len(runnable_perf_reference),
+        )
+    capped_perf_reference = runnable_perf_reference
 
     # Create performance reference task with capped values
     if model_spec.model_type == ModelType.CNN:
@@ -712,7 +743,7 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
                     device: [
                         expanded_params
                         for isl, osl in text_isl_osl_pairs
-                        if isl + osl <= max_context
+                        if isl + osl <= max_context and isl <= max_isl
                         for expanded_params in _expand_text_sweep_params(
                             isl=isl,
                             osl=osl,
