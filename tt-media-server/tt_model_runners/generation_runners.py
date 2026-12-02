@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -608,23 +609,51 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
 
     def _fill_weight_cache(self, groups_class, snapshot: Path):
         """A cold TT_DIT_CACHE_DIR is written by one process first (its groups
-        build one after another): group processes writing it at once race."""
+        build one after another): group processes writing it at once race. A
+        lock file keeps a second worker on the same cache waiting for the
+        marker instead of filling it too."""
         cache = os.environ.get("TT_DIT_CACHE_DIR")
         if not cache:
             return
         rows, cols = self.group_shape
         ready = Path(cache) / f"flux3_klein_dp_{rows}x{cols}.ready"
-        if ready.exists():
-            return
-        self.logger.info(f"FLUX3_DP filling the weight cache {cache} in one process")
-        groups_class(
-            self.processes[:1],
-            group_shape=self.group_shape,
-            warmup=False,
-            snapshots={"distilled": snapshot},
-            upsample=False,
-        ).close()
-        ready.touch()
+        lock = ready.with_suffix(".lock")
+        deadline = time.monotonic() + self.settings.weights_distribution_timeout_seconds
+        while not ready.exists():
+            try:
+                os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            except FileExistsError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        f"{lock} held and no {ready.name} after "
+                        f"{self.settings.weights_distribution_timeout_seconds} s"
+                    ) from None
+                time.sleep(5)
+                continue
+            try:
+                if ready.exists():
+                    return
+                self.logger.info(
+                    f"FLUX3_DP filling the weight cache {cache} in one process"
+                )
+                start = time.monotonic()
+                groups_class(
+                    self.processes[:1],
+                    group_shape=self.group_shape,
+                    warmup=False,
+                    snapshots={"distilled": snapshot},
+                    upsample=False,
+                ).close()
+                ready.touch()
+                size = sum(
+                    f.stat().st_size for f in Path(cache).rglob("*") if f.is_file()
+                )
+                self.logger.info(
+                    f"FLUX3_DP weight cache filled: {ready} in "
+                    f"{time.monotonic() - start:.0f} s, {size / 2**30:.1f} GiB"
+                )
+            finally:
+                lock.unlink(missing_ok=True)
 
     def _create_groups(self, snapshot: Path):
         from models.tt_dit.pipelines.flux3_klein.dp_processes import (

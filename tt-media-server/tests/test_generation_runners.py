@@ -1161,7 +1161,9 @@ def dp_runner(flux3_runner, monkeypatch, tmp_path):
     flux3_runner.device_id = GALAXY
     flux3_runner.group_shape = (4, 2)
     flux3_runner.settings = SimpleNamespace(
-        device_ids=f"({GALAXY})", model_weights_path="not-a-dir"
+        device_ids=f"({GALAXY})",
+        model_weights_path="not-a-dir",
+        weights_distribution_timeout_seconds=30,
     )
     flux3_runner.dp = dp
     return flux3_runner
@@ -1254,9 +1256,50 @@ def test_flux3_dp_fills_a_cold_weight_cache_in_one_process_first(
     assert fill.processes == dp_runner.processes[:1] and fill.warmup is False
     assert fill.closed and not serving.closed
     assert (tmp_path / "dit" / "flux3_klein_dp_4x2.ready").exists()
+    assert not (tmp_path / "dit" / "flux3_klein_dp_4x2.lock").exists()
+    (filled,) = [
+        c.args[0]
+        for c in dp_runner.logger.info.call_args_list
+        if "weight cache filled" in c.args[0]
+    ]
+    assert filled.endswith("GiB")
     # a filled cache starts the groups at once
     dp_runner.create_pipeline()
     assert len(_FakeGroups.made) == 3
+
+
+def test_flux3_dp_waits_for_another_worker_filling_the_weight_cache(
+    dp_runner, monkeypatch, tmp_path
+):
+    dit = tmp_path / "dit"
+    dit.mkdir()
+    monkeypatch.setenv("TT_DIT_CACHE_DIR", str(dit))
+    (dit / "flux3_klein_dp_4x2.lock").touch()  # the other worker's
+    waits = []
+
+    def sleep(seconds):  # the other worker finishes while this one waits
+        waits.append(seconds)
+        (dit / "flux3_klein_dp_4x2.ready").touch()
+
+    monkeypatch.setattr(runners.time, "sleep", sleep)
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+    assert waits == [5] and len(_FakeGroups.made) == 1  # only the serving groups
+
+
+def test_flux3_dp_gives_up_on_a_weight_cache_lock_that_is_never_released(
+    dp_runner, monkeypatch, tmp_path
+):
+    dit = tmp_path / "dit"
+    dit.mkdir()
+    monkeypatch.setenv("TT_DIT_CACHE_DIR", str(dit))
+    (dit / "flux3_klein_dp_4x2.lock").touch()
+    dp_runner.settings.weights_distribution_timeout_seconds = 0
+    monkeypatch.setattr(runners.time, "sleep", lambda seconds: None)
+    dp_runner._set_group_env()
+    with pytest.raises(TimeoutError, match="held and no flux3_klein_dp_4x2.ready"):
+        dp_runner._fill_weight_cache(_FakeGroups, Path("/weights"))
+    assert _FakeGroups.made == []
 
 
 def test_flux3_dp_without_a_weight_cache_starts_the_groups_at_once(dp_runner):
