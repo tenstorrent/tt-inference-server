@@ -20,6 +20,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import socket
 import tempfile
 import time
 from io import BytesIO
@@ -481,6 +482,26 @@ _FLUX3_GROUP_ERROR = re.compile(r"group process .+?: (\w+): (.*)", re.S)
 _FLUX3_GROUP_DIED = re.compile(r"group process .+ died( \(\w+\))?")
 
 
+def _stale_fill_lock(lock: Path, timeout: float) -> str | None:
+    """The owner ("host:pid") of a weight-cache lock whose filler is gone (its
+    pid exited on this host, or the lock is older than ``timeout``), else
+    None."""
+    try:
+        owner = lock.read_text().strip()
+        age = time.time() - lock.stat().st_mtime
+    except FileNotFoundError:
+        return None
+    host, _, pid = owner.rpartition(":")
+    if host == socket.gethostname() and pid.isdigit():
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return owner
+        except PermissionError:
+            pass
+    return owner if age > timeout else None
+
+
 class Flux3GroupLost(ValueError):
     """A group process died with the job on it: the job fails, the other
     groups keep serving (a ValueError, so the slots worker does not exit)."""
@@ -620,11 +641,20 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         rows, cols = self.group_shape
         ready = Path(cache) / f"flux3_klein_dp_{rows}x{cols}.ready"
         lock = ready.with_suffix(".lock")
-        deadline = time.monotonic() + self.settings.weights_distribution_timeout_seconds
+        timeout = self.settings.weights_distribution_timeout_seconds
+        deadline = time.monotonic() + timeout
         while not ready.exists():
             try:
-                os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
+                owner = _stale_fill_lock(lock, timeout)
+                if owner is not None:
+                    self.logger.warning(
+                        f"FLUX3_DP taking over {lock} from {owner or 'no owner'}: "
+                        "its filler is gone"
+                    )
+                    lock.unlink(missing_ok=True)
+                    continue
                 if time.monotonic() > deadline:
                     raise TimeoutError(
                         f"{lock} held and no {ready.name} after "
@@ -632,6 +662,8 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                     ) from None
                 time.sleep(5)
                 continue
+            os.write(fd, f"{socket.gethostname()}:{os.getpid()}".encode())
+            os.close(fd)
             try:
                 if ready.exists():
                     return

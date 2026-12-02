@@ -7,7 +7,10 @@ warmup requests they build. The pipelines are stubs; the runner module is
 loaded against fake tt-metal modules, as in test_video_stage_metrics_wiring."""
 
 import importlib.util
+import os
 import pathlib
+import socket
+import subprocess
 import sys
 import time
 from io import BytesIO
@@ -1269,13 +1272,20 @@ def test_flux3_dp_fills_a_cold_weight_cache_in_one_process_first(
     assert len(_FakeGroups.made) == 3
 
 
+def _fill_lock(dit, owner, age=0.0):
+    lock = dit / "flux3_klein_dp_4x2.lock"
+    lock.write_text(owner)
+    os.utime(lock, (time.time() - age, time.time() - age))
+    return lock
+
+
 def test_flux3_dp_waits_for_another_worker_filling_the_weight_cache(
     dp_runner, monkeypatch, tmp_path
 ):
     dit = tmp_path / "dit"
     dit.mkdir()
     monkeypatch.setenv("TT_DIT_CACHE_DIR", str(dit))
-    (dit / "flux3_klein_dp_4x2.lock").touch()  # the other worker's
+    _fill_lock(dit, f"other-host:{os.getpid()}")  # alive, and younger than the wait
     waits = []
 
     def sleep(seconds):  # the other worker finishes while this one waits
@@ -1283,28 +1293,65 @@ def test_flux3_dp_waits_for_another_worker_filling_the_weight_cache(
         (dit / "flux3_klein_dp_4x2.ready").touch()
 
     monkeypatch.setattr(
-        runners, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
+        runners,
+        "time",
+        SimpleNamespace(monotonic=time.monotonic, time=time.time, sleep=sleep),
     )
     dp_runner._set_group_env()
     dp_runner.create_pipeline()
     assert waits == [5] and len(_FakeGroups.made) == 1  # only the serving groups
 
 
-def test_flux3_dp_gives_up_on_a_weight_cache_lock_that_is_never_released(
+@pytest.mark.parametrize(
+    "owner, age",
+    [
+        ("dead", 0.0),  # its pid exited on this host
+        ("other-host:1", 60.0),  # older than the 30 s wait
+    ],
+)
+def test_flux3_dp_takes_over_a_weight_cache_lock_whose_filler_is_gone(
+    dp_runner, monkeypatch, tmp_path, owner, age
+):
+    if owner == "dead":
+        child = subprocess.Popen(["true"])
+        child.wait()
+        owner = f"{socket.gethostname()}:{child.pid}"
+    dit = tmp_path / "dit"
+    dit.mkdir()
+    monkeypatch.setenv("TT_DIT_CACHE_DIR", str(dit))
+    lock = _fill_lock(dit, owner, age)
+    dp_runner._set_group_env()
+    dp_runner.create_pipeline()
+    fill, _ = _FakeGroups.made
+    assert fill.warmup is False and (dit / "flux3_klein_dp_4x2.ready").exists()
+    assert not lock.exists()
+    (warning,) = [
+        c.args[0]
+        for c in dp_runner.logger.warning.call_args_list
+        if "taking over" in c.args[0]
+    ]
+    assert owner in warning
+
+
+def test_flux3_dp_gives_up_on_a_live_weight_cache_lock_past_the_wait(
     dp_runner, monkeypatch, tmp_path
 ):
     dit = tmp_path / "dit"
     dit.mkdir()
     monkeypatch.setenv("TT_DIT_CACHE_DIR", str(dit))
-    (dit / "flux3_klein_dp_4x2.lock").touch()
-    dp_runner.settings.weights_distribution_timeout_seconds = 0
+    lock = _fill_lock(dit, "other-host:7")
+    clock = iter(range(0, 1000, 10))  # this worker's wait runs out ...
+
+    def sleep(seconds):  # ... while the other filler keeps its lock fresh
+        os.utime(lock)
+
     monkeypatch.setattr(
         runners,
         "time",
-        SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None),
+        SimpleNamespace(monotonic=lambda: next(clock), time=time.time, sleep=sleep),
     )
     dp_runner._set_group_env()
-    with pytest.raises(TimeoutError, match="held and no flux3_klein_dp_4x2.ready"):
+    with pytest.raises(TimeoutError, match="flux3_klein_dp_4x2.lock held"):
         dp_runner._fill_weight_cache(_FakeGroups, Path("/weights"))
     assert _FakeGroups.made == []
 
