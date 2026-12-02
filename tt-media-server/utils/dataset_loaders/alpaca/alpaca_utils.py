@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 # The prompt adapters trained by ttml on Alpaca or custom datasets saw, byte for byte
-# (tt-train/sources/ttml/ttml/experimental/datasets/utils/sft/templates/alpaca.py).
+# (alpaca_prompt in tt-train/sources/ttml/ttml/jobs/sft_data.py).
 PROMPT_INTRO = (
     "Below is an instruction that describes a task, paired with an input that provides "
     "further context. Write a response that appropriately completes the request."

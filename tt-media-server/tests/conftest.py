@@ -369,82 +369,136 @@ for submodule, mock in submodules.items():
 def _install_ttml_stubs():
     """Import shims for ttml, which only ships in images built with tt-train.
 
-    Job callbacks subclass Callback at import time, so it cannot be a MagicMock.
-    SFTTrainer is a real class so tests can exercise setup/cleanup; like ttml's,
-    it saves its own checkpoints and reports its learning rate. Config stubs
-    just record kwargs.
+    They keep the contract of ttml.jobs (tt-metal's tt-train/sources/ttml/ttml/jobs/job.py)
+    without a device. A TrainingJob runs one config after another: ``setup`` binds
+    its JobCallbacks to itself and builds the run, ``train`` runs it once, and
+    ``cleanup`` forgets it but keeps the callbacks. A failure in ``setup`` or
+    ``train`` goes to every JobCallback's ``on_setup_error`` / ``on_train_error``
+    and is re-raised. ``_build`` opens nothing: it gives the job its
+    ``total_steps`` and a trainer whose ``train`` does nothing, which tests
+    replace to fire the hooks as ttml's SFTTrainer does.
+
+    Callbacks subclass JobCallback at import time, so it is a real class.
     """
 
-    class StubConfig:
-        def __init__(self, **kwargs):
-            self.__dict__.update(kwargs)
+    class StubTrainerCallback:
+        """ttml.trainers.TrainerCallback: the SFTTrainer's hooks, all no-ops."""
 
-    class StubCallback:
-        pass
+        def on_train_begin(self, trainer):
+            pass
 
-    class StubCallbackHandler:
-        def __init__(self, trainer, callbacks):
-            self.trainer = trainer
+        def on_after_forward(self, trainer, batch, loss):
+            pass
+
+        def on_after_backward(self, trainer, batch):
+            pass
+
+        def on_before_optimizer_step(self, trainer):
+            pass
+
+        def on_step_end(self, trainer, step, *args, **kwargs):
+            pass
+
+        def on_eval_end(self, trainer, step, eval_loss):
+            pass
+
+        def on_save(self, trainer, step, path):
+            pass
+
+        def on_train_end(self, trainer):
+            pass
+
+    class StubJobCallback(StubTrainerCallback):
+        job = None
+
+        def bind_job(self, job):
+            self.job = job
+
+        def on_setup_error(self, job, exception):
+            pass
+
+        def on_train_error(self, trainer, exception):
+            pass
+
+    class StubTrainer:
+        """What the callbacks read of ttml's SFTTrainer."""
+
+        def __init__(self):
+            self.step = 0
+            self.train_dataloader = None
+
+        def train(self):
+            pass
+
+    class StubTrainingJob:
+        STEPS_PER_EPOCH = 10
+
+        def __init__(self, callbacks=(), dataset=None):
             self.callbacks = list(callbacks)
-            self.state = {}
+            self._dataset = dataset
+            self._reset()
 
-        def __call__(self, method_name, *args, **kwargs):
-            for callback in self.callbacks:
-                if hasattr(callback, method_name):
-                    getattr(callback, method_name)(self.trainer, *args, **kwargs)
-
-    class StubSFTTrainer:
-        def __init__(self, callbacks=None):
-            self.callback_handler = StubCallbackHandler(self, callbacks or [])
+        def _reset(self):
             self.config = None
-            self.global_step = 0
-            self.epoch = 0
+            self.trainer = None
+            self.total_steps = None
+            self.steps_per_epoch = None
+            self._trained = False
+
+        @property
+        def epoch(self):
+            if self.trainer is None or not self.steps_per_epoch:
+                return 0
+            last = max(0, self.total_steps - 1)
+            return min(self.trainer.step, last) // self.steps_per_epoch
+
+        def _fire(self, hook, *args):
+            for callback in self.callbacks:
+                if isinstance(callback, StubJobCallback):
+                    try:
+                        getattr(callback, hook)(*args)
+                    except Exception:
+                        pass
 
         def setup(self, config):
             try:
                 if self.config is not None:
                     self.cleanup()
-                self.config = config
-                self.train_dataloader, self.val_dataloader = self._load_dataloaders()
-                self.model = self._load_model()
-                self.optimizer = self._load_optimizer()
-            except Exception as exception:
-                self.callback_handler("on_setup_error", exception)
+                self.config = dict(config)
+                for callback in self.callbacks:
+                    if isinstance(callback, StubJobCallback):
+                        callback.bind_job(self)
+                self._build(self.config)
+            except BaseException as exception:
+                self._fire("on_setup_error", self, exception)
                 raise
 
-        def _load_dataloaders(self):
-            return MagicMock(), MagicMock()
-
-        def _load_model(self):
-            return MagicMock()
-
-        def _load_optimizer(self):
-            return MagicMock()
+        def _build(self, config):
+            run = config["run"]
+            self.steps_per_epoch = self.STEPS_PER_EPOCH
+            self.total_steps = (
+                run.get("max_steps") or run["epochs"] * self.steps_per_epoch
+            )
+            self.trainer = StubTrainer()
 
         def train(self):
-            if self.config is None:
+            if self.trainer is None:
                 raise RuntimeError(
-                    "Trainer.setup(config) must be called before train()"
+                    "TrainingJob.setup(config) must succeed before train()"
                 )
-
-        def loss_to_float(self, loss):
-            return float(loss)
-
-        def current_learning_rate(self):
-            return [optimizer["lr"] for optimizer in self.config.optimizer]
-
-        def save_checkpoint(self, path, metadata=None):
-            pass
+            if self._trained:
+                raise RuntimeError(
+                    "train() runs once per setup(); call setup(config) again"
+                )
+            self._trained = True
+            try:
+                self.trainer.train()
+            except BaseException as exception:
+                self._fire("on_train_error", self.trainer, exception)
+                raise
 
         def cleanup(self):
-            preserved = {"callback_handler"}
-            for attr in list(self.__dict__):
-                if attr not in preserved:
-                    delattr(self, attr)
-            self.callback_handler.state.clear()
-            self.config = None
-            self.global_step = 0
-            self.epoch = 0
+            self._reset()
 
     def module(name, **attrs):
         stub = types.ModuleType(name)
@@ -452,37 +506,18 @@ def _install_ttml_stubs():
         for key, value in attrs.items():
             setattr(stub, key, value)
         sys.modules[name] = stub
+        # As an import does, the parent package gets its submodule.
+        parent, _, child = name.rpartition(".")
+        if parent:
+            setattr(sys.modules[parent], child, stub)
 
     module("ttml")
-    module("ttml.experimental")
-    module(
-        "ttml.experimental.trainer",
-        Callback=StubCallback,
-        SFTTrainer=StubSFTTrainer,
-        # Like ttml's, a save strategy's type defaults to its own.
-        StepSave=type("StepSave", (StubConfig,), {"type": "step"}),
-        NoSave=type("NoSave", (StubConfig,), {"type": "none"}),
-        **{
-            name: type(name, (StubConfig,), {})
-            for name in (
-                "CheckpointConfig",
-                "CustomDatasetConfig",
-                "DatasetConfig",
-                "LoggingConfig",
-                "LoraConfig",
-                "MetricsConfig",
-                "ModelConfig",
-                "SFTTrainerConfig",
-                "StoppingCriteria",
-                "TrainMetricsConfig",
-                "ValidationMetricsConfig",
-            )
-        },
-    )
+    module("ttml.trainers", TrainerCallback=StubTrainerCallback)
+    module("ttml.jobs", JobCallback=StubJobCallback, TrainingJob=StubTrainingJob)
 
 
 try:
-    import ttml.experimental.trainer  # noqa: F401
+    import ttml.jobs  # noqa: F401
 except ImportError:
     _install_ttml_stubs()
 

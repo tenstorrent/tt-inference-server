@@ -12,11 +12,10 @@ from config.settings import settings
 from domain.base_request import BaseRequest
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-# The request mirrors ttml's SFTTrainerConfig (tt-metal's
-# ttml.experimental.trainer.configs), minus what the server sets: model.name, the
-# device and the checkpoint directory. Unknown fields are rejected, as ttml
-# rejects them, so a misspelled or renamed field fails instead of training
-# with its default.
+# The ttml runner maps the request onto a ttml.jobs SFTJobConfig (tt-metal's
+# tt-train), adding what the server sets: model.name, the device and the
+# checkpoint directory. Unknown fields are rejected, so a misspelled or renamed
+# field fails instead of training with its default.
 
 
 class _Options(BaseModel):
@@ -50,7 +49,7 @@ class CustomDatasetOptions(_Options):
 
 
 class DatasetOptions(_Options):
-    # "sst2", "alpaca" or "custom", matched case-insensitively as ttml matches them.
+    # "sst2", "alpaca" or "custom", matched case-insensitively.
     id: str = Field(default="sst2", min_length=1)
     custom_options: Optional[CustomDatasetOptions] = None
 
@@ -143,8 +142,8 @@ class TrainingRequest(BaseRequest):
 
     @model_validator(mode="after")
     def _check_validation_data(self) -> "TrainingRequest":
-        # ttml's setup rejects a validation frequency without a validation split,
-        # and a custom dataset has one only with val_dataset_path.
+        # A custom dataset has a validation split only with val_dataset_path, and
+        # a run without one records no validation loss.
         if (
             self.dataset.id.lower() == "custom"
             and self.dataset.custom_options.val_dataset_path is None
@@ -164,8 +163,8 @@ class TrainingRequest(BaseRequest):
             return self
         metrics = self.metrics
         fields = [("metrics.train.frequency", metrics.train.frequency)]
-        # ttml's setup rejects a validation frequency without validation data,
-        # so a run validates exactly when the frequency is set.
+        # A run validates exactly when the frequency is set (see
+        # _check_validation_data).
         if metrics.validation.frequency > 0:
             fields.append(
                 ("metrics.validation.frequency", metrics.validation.frequency)
