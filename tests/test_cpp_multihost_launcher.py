@@ -86,6 +86,30 @@ def test_four_ranks_each_get_one_row_of_the_galaxy(tmp_path):
     assert "DEVICE_IDS=(0,1,2,3,11,10,9,8)" in result.stdout
 
 
+def test_the_mesh_is_a_torus_because_the_fabric_is_a_ring(tmp_path):
+    """The Wan2.2 and MiniMax runners open a galaxy mesh with FABRIC_1D_RING; with LINE
+    axes tt-metal throws "requests topology TORUS_XY which requires more connectivity
+    than MGD provides MESH" on every rank (CI run of 1 Dec)."""
+    for ranks in ("2", "4"):
+        result = _run(tmp_path, TT_VIDEO_MULTIHOST_RANKS=ranks)
+        assert result.returncode == 0, result.stderr
+        descriptor = (tmp_path / "mesh_graph_descriptor.textproto").read_text()
+        assert "dim_types: [ RING, RING ]" in descriptor
+        assert "LINE" not in descriptor
+
+
+def test_the_axis_types_can_be_overridden(tmp_path):
+    result = _run(
+        tmp_path,
+        TT_VIDEO_MULTIHOST_RANKS="4",
+        TT_VIDEO_MULTIHOST_DIM_TYPES="LINE, LINE",
+    )
+
+    assert result.returncode == 0, result.stderr
+    descriptor = (tmp_path / "mesh_graph_descriptor.textproto").read_text()
+    assert "dim_types: [ LINE, LINE ]" in descriptor
+
+
 def test_the_split_can_be_overridden(tmp_path):
     result = _run(
         tmp_path,

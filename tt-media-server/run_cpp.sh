@@ -24,6 +24,7 @@
 # 4 ranks take one row each (host topology 4x1), 2 ranks two rows each (2x1).
 #   TT_VIDEO_MULTIHOST_RANKS            2 or 4
 #   TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY  mesh of the whole galaxy, default "4, 8"
+#   TT_VIDEO_MULTIHOST_DIM_TYPES        RING or LINE per axis of that mesh, default "RING, RING"
 #   TT_VIDEO_MULTIHOST_HOST_TOPOLOGY    hosts of that mesh, default "2, 1" (2 ranks), "4, 1" (4)
 #   TT_VIDEO_MULTIHOST_CARDS_0 .. _3    PCIe ids of each rank, in the order tt-metal's example gives
 #   TT_VIDEO_MULTIHOST_DRY_RUN=1        write the descriptor and bindings, print the
@@ -39,6 +40,11 @@ if [ "${TT_VIDEO_MULTIHOST_RANKS:-1}" != "1" ] && [ -n "${TT_VIDEO_MULTIHOST_RAN
   fi
   MH_DIR="${TT_VIDEO_MULTIHOST_DIR:-$(mktemp -d /tmp/tt-multihost-XXXXXX)}"
   MH_DEVICE_TOPOLOGY="${TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY:-4, 8}"
+  # A galaxy mesh is opened with FABRIC_1D_RING (see DeviceParams), which asks for a
+  # torus, so the mesh graph descriptor must say RING on both axes; with LINE tt-metal
+  # refuses the fabric ("FabricConfig FABRIC_1D_RING requests topology TORUS_XY which
+  # requires more connectivity than MGD provides MESH") and every rank exits.
+  MH_DIM_TYPES="${TT_VIDEO_MULTIHOST_DIM_TYPES:-RING, RING}"
   # the four rows of the galaxy, one per rank of a 4-rank launch
   MH_ROW_0="0,1,2,3,11,10,9,8"
   MH_ROW_1="4,5,6,7,15,14,13,12"
@@ -60,7 +66,7 @@ if [ "${TT_VIDEO_MULTIHOST_RANKS:-1}" != "1" ] && [ -n "${TT_VIDEO_MULTIHOST_RAN
 mesh_descriptors {
   name: "M0"
   arch: BLACKHOLE
-  device_topology { dims: [ $MH_DEVICE_TOPOLOGY ] dim_types: [ LINE, LINE ] }
+  device_topology { dims: [ $MH_DEVICE_TOPOLOGY ] dim_types: [ $MH_DIM_TYPES ] }
   host_topology   { dims: [ $MH_HOST_TOPOLOGY ] }
   channels { count: 2 policy: RELAXED }
 }
