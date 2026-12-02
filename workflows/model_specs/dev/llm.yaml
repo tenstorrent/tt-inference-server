@@ -382,6 +382,14 @@ templates:
         tool_call_parser: qwen3_coder
         reasoning_parser: qwen3
         default_chat_template_kwargs: '{"enable_thinking": true, "preserve_thinking": true, "reasoning_effort": "xhigh"}'
+        # Speculative decoding with the model's own MTP drafts (vllm-tt-plugin's
+        # model-owned proposer; qwen38_vllm.py verifies them in one traced step
+        # of width k). On by default: it is the decode speedup of the plan, and
+        # the model class declares supports_model_owned_spec_decode. k = 3 is
+        # the width measured on the 48-layer bench. A JSON string, as vLLM's
+        # --speculative-config takes it. The model's QWEN38_SPEC_* switches
+        # (Gumbel-coupled sampling, accept on device) are on by default.
+        speculative_config: '{"model": "vllm_tt_plugin.spec_decode.ModelOwnedDrafts", "num_speculative_tokens": 3}'
   # Milestone-0: FUNCTIONAL, not EXPERIMENTAL. required_target_tiers is EMPTY at
   # EXPERIMENTAL, and evals_enforced reuses the same signal, so an EXPERIMENTAL
   # model can fail every performance target AND every accuracy eval and still be
