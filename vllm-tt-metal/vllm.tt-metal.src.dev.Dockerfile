@@ -99,14 +99,20 @@ ENV UV_HTTP_RETRIES=10
 # tt-transformers declares a released ttnn, and a resolving install would replace the ttnn
 # built here. Two models pinning different commits fail the build instead of leaving one of
 # them on the other's version.
+# Python 3.12: vllm-tt-plugin is on vLLM >= 0.32, which needs Python >= 3.11, while create_venv.sh
+# defaults to 3.10 on Ubuntu 22.04. The venv is created first and ttnn is built with it active,
+# because build_metal.sh compiles the bindings for the python3 on PATH (otherwise the base image's
+# 3.10 /opt/venv). --bundle-python copies the uv-managed interpreter into the venv (_python/), so the
+# runtime stage, which does not copy uv's interpreter store, still has it. --force lets a retry replace
+# a venv that a failed attempt left behind.
 RUN /bin/bash -c "git clone --depth 1 https://github.com/tenstorrent-metal/tt-metal.git ${TT_METAL_HOME} \
     && cd ${TT_METAL_HOME} \
     && git fetch --depth 1 origin ${TT_METAL_COMMIT_SHA_OR_TAG} \
     && git checkout ${TT_METAL_COMMIT_SHA_OR_TAG} \
     && git submodule update --init --recursive \
-    && bash ./build_metal.sh \
-    && ( for i in 1 2 3 4 5; do CXX=clang++-17 CC=clang-17 bash ./create_venv.sh && exit 0; echo 'create_venv.sh failed, retrying in 30s'; sleep 30; done; exit 1 ) \
+    && ( for i in 1 2 3 4 5; do CXX=clang++-17 CC=clang-17 bash ./create_venv.sh --python-version 3.12 --bundle-python --force && exit 0; echo 'create_venv.sh failed, retrying in 30s'; sleep 30; done; exit 1 ) \
     && source ${PYTHON_ENV_DIR}/bin/activate \
+    && bash ./build_metal.sh \
     && if [ -f 'models/demos/qwen25_vl/requirements.txt' ]; then uv pip install -r models/demos/qwen25_vl/requirements.txt; fi \
     && grep -rhE --include=requirements.txt '^tt[-_]transformers[[:space:]]*[@=<>~!]' models | sort -u > /tmp/tt-transformers-requirements.txt \
     && if [ -s /tmp/tt-transformers-requirements.txt ]; then uv pip install --no-deps -r /tmp/tt-transformers-requirements.txt; fi \
@@ -258,12 +264,9 @@ COPY --chown=${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} \
 COPY --chown=${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} \
     "VERSION" "${APP_DIR}/VERSION"
 
-# Fix venv symlinks after copy and install additional app requirements
-RUN cd ${PYTHON_ENV_DIR}/bin \
-    && rm -f python python3 \
-    && ln -s /usr/bin/python3 python3 \
-    && ln -s python3 python \
-    && /bin/bash -c "source ${PYTHON_ENV_DIR}/bin/activate \
+# Install additional app requirements. Do not re-link the venv's bin/python*: they point to the bundled
+# Python 3.12 interpreter (_python/) that ttnn was built against.
+RUN /bin/bash -c "source ${PYTHON_ENV_DIR}/bin/activate \
     && uv pip install --no-cache-dir -r ${APP_DIR}/requirements.txt \
     && uv cache clean" \
     && chown -R ${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} ${PYTHON_ENV_DIR}
