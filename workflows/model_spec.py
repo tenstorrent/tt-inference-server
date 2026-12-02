@@ -51,12 +51,11 @@ def generate_docker_tag(
         return f"{version}-{tt_metal_commit[:max_tag_len]}"
 
 
-def generate_code_link(
-    repo_url: str, tt_metal_commit: Optional[str], code_path: str
-) -> str:
-    if tt_metal_commit is None:
-        raise ValueError("Cannot generate code link: tt_metal_commit is None")
-    return f"{repo_url}/tree/{tt_metal_commit}/{code_path}"
+def generate_code_link(repo_url: str, revision: Optional[str], code_path: str) -> str:
+    """``code_path`` at ``revision`` of ``repo_url`` (see ``ImplSpec.source_revision``)."""
+    if revision is None:
+        raise ValueError("Cannot generate code link: revision is None")
+    return f"{repo_url}/tree/{revision}/{code_path}"
 
 
 def generate_default_docker_link(
@@ -265,6 +264,13 @@ class ImplSpec:
     impl_name: str
     repo_url: str
     code_path: str
+    # The revision of repo_url that holds code_path. None: the spec's tt_metal_commit,
+    # right for an implementation in tt-metal; one in another repository sets its own.
+    code_revision: Optional[str] = None
+
+    def source_revision(self, tt_metal_commit: Optional[str]) -> Optional[str]:
+        """The revision source links use: ``code_revision``, else ``tt_metal_commit``."""
+        return self.code_revision or tt_metal_commit
 
 
 tt_transformers_impl = ImplSpec(
@@ -455,6 +461,20 @@ kolibri_1_qb2_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/autoports/aleph_alpha_kolibri_1_bf16",
 )
+# tenstorrent/agentic-models main at the merge of tenstorrent/agentic-models#300, the first
+# commit that holds all seven QB2 packages these impls serve (source links use it, not the
+# spec's tt_metal_commit, which names a tt-metal commit).
+AGENTIC_MODELS_QB2_REVISION = "3d7200253f6f5415849d02f926513517ba8febb2"
+# google/gemma-4-12B-it TP4 on QB2 served from the tenstorrent/agentic-models package
+# gemma_4_12b_it (architecture TTGemma4_12BQB2ForCausalLM, registered from the package's
+# vllm_metadata.json through EXTRA_MODELS_DIR), produced by the tt-model-bringup pipeline.
+gemma4_12b_qb2_impl = ImplSpec(
+    impl_id="gemma4_12b_qb2",
+    impl_name="gemma4-12b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/gemma_4_12b_it/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
 # C++ Blaze media server. Remote SUPER_CLUSTER catalog entries use this.
 blaze_impl = ImplSpec(
     impl_id="blaze",
@@ -472,6 +492,61 @@ k2_horizon_7b_qb2_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/k2_horizon_7b_qb2",
 )
+# IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 on QB2 served from the tenstorrent/agentic-models package
+# k2_horizon_mova_36b_a4b (architecture TTK2HorizonMoVAQB2ForCausalLM, registered from the
+# package's vllm_metadata.json through EXTRA_MODELS_DIR), produced by the tt-model-bringup pipeline.
+k2_horizon_mova_qb2_impl = ImplSpec(
+    impl_id="k2_horizon_mova_qb2",
+    impl_name="k2-horizon-mova-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/k2_horizon_mova_36b_a4b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+
+# Five QB2 (P300X2, 1x4 mesh) tt-model-bringup ports served from tenstorrent/agentic-models
+# packages (src/agentic_models/models/<package>/vllm). Each registers through
+# TT_MODEL_CLASS_OVERRIDES on the checkpoint's own TT-prefixed architecture (dev/llm.yaml),
+# not EXTRA_MODELS_DIR.
+# Qwen/Qwen3.6-35B-A3B TP4/EP4
+qwen36_35b_a3b_qb2_impl = ImplSpec(
+    impl_id="qwen36_35b_a3b_qb2",
+    impl_name="qwen36-35b-a3b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen3_6_35b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# ornith-ai/Ornith-1.5-9B TP4
+ornith15_9b_qb2_impl = ImplSpec(
+    impl_id="ornith15_9b_qb2",
+    impl_name="ornith15-9b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/ornith_1_5_9b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# Qwen/Qwen3.6-27B TP4 (a separate code path from qwen36_blackhole)
+qwen36_27b_qb2_impl = ImplSpec(
+    impl_id="qwen36_27b_qb2",
+    impl_name="qwen36-27b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen3_6_27b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# ornith-ai/Ornith-1.5-35B-A3B TP4/EP4
+ornith15_35b_a3b_qb2_impl = ImplSpec(
+    impl_id="ornith15_35b_a3b_qb2",
+    impl_name="ornith15-35b-a3b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/ornith_1_5_35b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 TP4
+nemotron35_lightning_qb2_impl = ImplSpec(
+    impl_id="nemotron35_lightning_qb2",
+    impl_name="nemotron35-lightning-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nemotron_3_5_lightning_30b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
@@ -487,11 +562,18 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "tt_transformers": tt_transformers_impl,
     "gemma4_dflash_contract": gemma4_dflash_contract_impl,
     "gemma4_31b_qb2": gemma4_31b_qb2_impl,
+    "gemma4_12b_qb2": gemma4_12b_qb2_impl,
     "gemma4_26b_a4b_qb2": gemma4_26b_a4b_qb2_impl,
     "granite42_30b_qb2": granite42_30b_qb2_impl,
     "qwen38_27b_qb2": qwen38_27b_qb2_impl,
     "kolibri_1_qb2": kolibri_1_qb2_impl,
     "k2_horizon_7b_qb2": k2_horizon_7b_qb2_impl,
+    "k2_horizon_mova_qb2": k2_horizon_mova_qb2_impl,
+    "qwen36_35b_a3b_qb2": qwen36_35b_a3b_qb2_impl,
+    "ornith15_9b_qb2": ornith15_9b_qb2_impl,
+    "qwen36_27b_qb2": qwen36_27b_qb2_impl,
+    "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
+    "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "llama3_70b_galaxy": llama3_70b_galaxy_impl,
     "llama31_8b_qb2": llama31_8b_qb2_impl,
@@ -806,13 +888,15 @@ class ModelSpec:
             )
             object.__setattr__(self, "docker_image", _default_docker_link)
 
-        # Generate code link. Needs tt_metal_commit; skip when absent (dev specs).
-        if not self.code_link and self.tt_metal_commit is not None:
+        # Generate code link at the implementation's source revision (its own
+        # code_revision, else tt_metal_commit); skip when neither is set (dev specs).
+        code_revision = self.impl.source_revision(self.tt_metal_commit)
+        if not self.code_link and code_revision is not None:
             object.__setattr__(
                 self,
                 "code_link",
                 generate_code_link(
-                    self.impl.repo_url, self.tt_metal_commit, self.impl.code_path
+                    self.impl.repo_url, code_revision, self.impl.code_path
                 ),
             )
 

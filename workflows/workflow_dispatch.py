@@ -108,11 +108,11 @@ def _eval_config_for(model_spec):
     document's accuracy evals, everything else gets the catalog's.
     """
     try:
-        from workflow_module.target_pack import get_target_pack
+        from workflow_module.target_pack import eval_config_for_spec
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("Could not import the target pack (%s); skipping evals.", e)
         return None
-    return get_target_pack().eval_config(model_spec.hf_model_repo)
+    return eval_config_for_spec(model_spec)
 
 
 def _llm_release_includes_agentic(model_spec) -> bool:
