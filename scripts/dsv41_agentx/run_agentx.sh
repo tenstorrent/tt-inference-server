@@ -1,7 +1,7 @@
 #!/bin/bash
 # AgentX (InferenceX agentic trace replay, aiperf) against a running DeepSeek-V4.1-Flash server, from inside the release image.
 #
-#   run_agentx.sh <8|16> [--duration SECONDS=3600] [--server-url URL=http://localhost:8000] [--mode full|ci=full]
+#   run_agentx.sh <4|8|16> [--duration SECONDS=3600] [--server-url URL=http://localhost:8000] [--mode full|ci=full]
 #                        [--concurrency N=batch size] [--cache-salt STR]
 #
 # Concurrency (= trace sessions) defaults to the batch size. Output goes to $OUT_DIR (default /agentx_out; bind-mount a host dir there).
@@ -9,7 +9,7 @@
 # Network: only the first run, to download the public trace dataset from huggingface.co (apache-2.0, no token needed) into $HF_HOME.
 # Everything else (tokenizer, InferenceX + aiperf 0.12.0 venv, aggregation) is baked into the image.
 set -u
-B=${1:-}; [ "$B" = 8 ] || [ "$B" = 16 ] || { sed -n 2,9p "$0"; echo "first argument must be 8 or 16"; exit 2; }; shift
+B=${1:-}; [ "$B" = 4 ] || [ "$B" = 8 ] || [ "$B" = 16 ] || { sed -n 2,9p "$0"; echo "first argument must be 4, 8 or 16"; exit 2; }; shift
 DUR=3600; URL=http://localhost:8000; MODE=full; CONC=""; SALT=""
 while [ $# -gt 0 ]; do case $1 in
   --duration) DUR=$2; shift 2;; --server-url) URL=$2; shift 2;; --mode) MODE=$2; shift 2;;

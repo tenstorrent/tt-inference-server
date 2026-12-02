@@ -18,6 +18,7 @@ GTAG=${GTAG:-ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-fl
 ( cd "$TT_METAL_DIR" && git diff -z --name-only $REL6_TM HEAD -- $M | tar --null -T - -cf - ) | tar -xf - -C "$CTX/files"
 ( cd "$CTX/files" && find . -type f | sort ) > "$CTX/CHANGED_FILES"
 cp "$TTIS_DIR/release/dsv41_flash_rel7/model_spec.json" "$CTX/model_spec.json"
+cp "$TTIS_DIR/scripts/dsv41_agentx/run_agentx.sh" "$CTX/run_agentx.sh"   # rel7: accepts B=4 (b4_1m entry, concurrency 4)
 git -C "$TTIS_DIR" rev-parse HEAD > "$CTX/GIT_SHA"
 cat > "$CTX/BUILD_INFO_rel7" <<E
 DeepSeek-V4.1-Flash rel7, a thin layer over $BASE (rel6 0.25.0)
@@ -33,6 +34,7 @@ COPY --chown=container_app_user:container_app_user model_spec.json /home/contain
 COPY --chown=container_app_user:container_app_user GIT_SHA /home/container_app_user/tt-inference-server/GIT_SHA
 COPY --chown=container_app_user:container_app_user BUILD_INFO_rel7 /home/container_app_user/BUILD_INFO
 COPY --chown=container_app_user:container_app_user CHANGED_FILES /home/container_app_user/REL7_CHANGED_FILES
+COPY --chown=container_app_user:container_app_user run_agentx.sh /home/container_app_user/tt-inference-server/scripts/dsv41_agentx/run_agentx.sh
 D
 docker build --network host -t "$TAG" "$CTX"
 docker tag "$TAG" "$GTAG"
