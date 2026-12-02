@@ -390,6 +390,12 @@ templates:
         # --speculative-config takes it. The model's QWEN38_SPEC_* switches
         # (Gumbel-coupled sampling, accept on device) are on by default.
         speculative_config: '{"model": "vllm_tt_plugin.spec_decode.ModelOwnedDrafts", "num_speculative_tokens": 3}'
+        # The API server counts the generation requests it holds for the
+        # scheduler (vllm-tt-plugin frontend_load.py). A burst of long prompts
+        # reaches the engine one request at a time, seconds apart (the API
+        # server tokenizes them in turn); with the count a prefill waits for
+        # the rest of the burst instead of taking the first arrival alone.
+        middleware: vllm_tt_plugin.frontend_load.InFlightMiddleware
   # Milestone-0: FUNCTIONAL, not EXPERIMENTAL. required_target_tiers is EMPTY at
   # EXPERIMENTAL, and evals_enforced reuses the same signal, so an EXPERIMENTAL
   # model can fail every performance target AND every accuracy eval and still be
