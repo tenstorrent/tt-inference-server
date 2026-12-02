@@ -679,6 +679,11 @@ _K2_HORIZON_LM_EVAL_TASKS = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "lm_eval_tasks", "k2_horizon"
 )
 
+# AA-Omniscience v1.1 task; its grade.py scores the run with the card's LLM grader.
+_AA_OMNISCIENCE_LM_EVAL_TASKS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "lm_eval_tasks", "aa_omniscience"
+)
+
 # Per-request client timeout for QwQ-32B r1_* tasks (lm-eval local-completions
 # `timeout`, an aiohttp ClientTimeout total per request; harness default 1800 s).
 # The r1 task YAMLs generate up to max_gen_toks=32768 and the GPU reference
@@ -14312,6 +14317,35 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.05,
                     EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="Amazon-FMR/Ergo-bf16",
+        tasks=[
+            EvalTask(
+                task_name="aa_omniscience",
+                include_path=_AA_OMNISCIENCE_LM_EVAL_TASKS,
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=3,
+                # The d-gen Dynamo frontend serves /v1/chat/completions.
+                use_chat_api=True,
+                thinking=True,
+                # Keep <ctrl2> so grade.py can drop the reasoning.
+                request_body={"skip_special_tokens": False},
+                model_kwargs={
+                    "max_length": 418816,
+                    "timeout": 7200,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 131072,
+                    # Ergo's end-of-turn token (tokenizer_config eos_token).
+                    "until": ["<ctrl100>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.99,
+                    "stream": "true",
                 },
             ),
         ],

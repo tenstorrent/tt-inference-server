@@ -1,0 +1,26 @@
+# AA-Omniscience v1.1 public set: 300 questions in 6 domains that measure factual recall and
+# whether the model abstains when it does not know. The card's metrics need its LLM grader,
+# so this task only records the responses; grade.py in this directory scores the samples file.
+task: aa_omniscience
+dataset_path: ArtificialAnalysis/AA-Omniscience-Public-v1.1
+dataset_name: default
+dataset_kwargs:
+  revision: 1f9cbcec472000b28f9782205f1ef9498b45bd21
+test_split: test
+process_docs: !function utils.process_docs
+output_type: generate_until
+description: system_prompt
+doc_to_text: question
+doc_to_target: answer
+process_results: !function utils.process_results
+num_fewshot: 0
+generation_kwargs:
+  until: []
+  do_sample: true
+  temperature: 1.0
+metric_list:
+  - metric: responded
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 1.0
