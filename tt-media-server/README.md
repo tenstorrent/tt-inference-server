@@ -211,13 +211,13 @@ The setup for other supported DiT models is very similar to [Standard SD-3.5 Set
 | qwen-image-2512 | galaxy, t3k |
 | mochi-1-preview | galaxy, t3k |
 | Wan2.2-T2V-A14B-Diffusers | galaxy, t3k, qbge, galaxy_quad |
-| Wan2.2-I2V-A14B-Diffusers | galaxy, t3k, p150x4, p150x8, p300x2, galaxy_quad |
-| MiniMax-H3 | galaxy, galaxy_quad |
+| Wan2.2-I2V-A14B-Diffusers | galaxy, t3k, p150x4, p150x8, p300x2 |
 | MiniMax-H3-FL2VA | galaxy, galaxy_quad |
 | MiniMax-H3-Ref2VA | galaxy, galaxy_quad |
-| MiniMax-H3-FastH3 | galaxy, galaxy_quad |
 | MiniMax-H3-FL2VA-LightX2V | galaxy, galaxy_quad |
 | MiniMax-H3-Ref2VA-LightX2V | galaxy, galaxy_quad |
+
+A server can start from compiled kernels and converted weights that CI produced; see [Image with prebuilt kernels and weights](#image-with-prebuilt-kernels-and-weights).
 
 ## Basic Single Host Deployment
 
@@ -660,10 +660,6 @@ The video API supports both **async** (job-based) and **sync** modes, controlled
 - `USE_ASYNC_VIDEO=True` (default): the server creates a job and returns metadata with a `job_id`. Use the `GET /v1/videos/generations/{job_id}` and `/download` endpoints to track progress and retrieve the video.
 - `USE_ASYNC_VIDEO=False`: the server processes synchronously and streams the MP4 back directly in the same request.
 
-## Input and Output Requirements
-
-- [MiniMax H3](docs/minimax-h3-specs.md)
-
 ## Submit text-to-video generation job
 
 ```bash
@@ -1070,9 +1066,16 @@ These settings configure VLLM-based model runners and are grouped under `setting
 | Environment Variable | Default Value | Description |
 |---------------------|---------------|-------------|
 | `USE_ASYNC_VIDEO` | `True` | When `True`, video generation creates a job and returns metadata; when `False`, the request blocks and the MP4 is streamed back directly |
-| `VIDEO_ASYNC_ENCODE` | `False` | When `True`, the device worker encodes MP4s on a background thread so the device starts the next request while ffmpeg runs. Runners that export inside `run()` (MiniMax-H3, Wan Prodia) hand back raw frames instead |
+| `VIDEO_ASYNC_ENCODE` | `False` | When `True`, the device worker encodes MP4s on a background thread so the device starts the next request while ffmpeg runs. Runners that export inside `run()` (Wan Prodia) hand back raw frames instead. Applies to video-service runners only: generation deployments (Wan2.2 I2V A14B, LTX-2.3, MiniMax-H3) encode in the runner and ignore it |
 | `TT_VIDEO_EXPORT_CRF` | `"23"` | x264 CRF used when exporting MP4 (lower = higher quality) |
 | `TT_VIDEO_EXPORT_PRESET` | `"ultrafast"` | x264 preset used when exporting MP4 (e.g. `ultrafast`, `fast`, `medium`) |
+
+## Image Generation Settings
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `FLUX3_PROMPT_UPSAMPLER_FROZEN` | `false` | FLUX.3 Image klein: `true` when prompts are upsampled before they reach the server; the pipeline is built without its upsampler and also serves `4K`. With the default (upsampler in the deployment), a `4K` request is refused with 422. `1`/`true` or `0`/`false` |
+| `FLUX3_WARMUP_REFERENCE_SHAPES` | _unset_ | FLUX.3 Image klein: extra reference image shapes to warm up, `WxH` separated by commas (e.g. `4032x3024,3024x4032`). A reference of an unwarmed shape compiles the VAE encoder the first time it is seen. |
 
 ## Operational TT Settings
 
@@ -1102,6 +1105,19 @@ These environment variables are typically set automatically by the worker bootst
 |---------------------|---------------|-------------|
 | `API_KEY` | `"your-secret-key"` | Secret key used for API authentication. All requests must include `Authorization: Bearer <API_KEY>` header |
 | `ORG_ID_HEADER` | `"X-TT-Organization"` | Name of the HTTP header that fine-tuning endpoints read to scope jobs to a tenant. Requests to `/v1/fine_tuning/*` must include this header |
+
+## Prompt Enhancer (Ideogram 4)
+
+Off by default: an Ideogram 4 deployment serves `structured_prompt` only, and a request with a plain `prompt` is a 422. With `IDEOGRAM_PROMPT_ENHANCER=ideogram-api`, a plain `prompt` is expanded into a structured caption by Ideogram's hosted magic-prompt API while the job is queued, before it reaches the device. A request with `structured_prompt` skips it. If the enhancer fails, the job fails with `prompt_enhancement_error`.
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `IDEOGRAM_PROMPT_ENHANCER` | `"none"` | `none` to serve `structured_prompt` only (a `prompt` request is then a 422), or `ideogram-api` to expand a `prompt` with Ideogram's hosted API |
+| `IDEOGRAM_API_KEY` | _required with `ideogram-api`_ | Ideogram API key. An Ideogram 4 deployment with the enhancer on and no key fails at startup. Never logged |
+| `IDEOGRAM_MAGIC_PROMPT_URL` | `"https://api.ideogram.ai/v1/ideogram-v4/magic-prompt"` | The magic-prompt endpoint |
+| `PROMPT_ENHANCER_TIMEOUT_SECONDS` | `30.0` | Timeout of one call |
+| `PROMPT_ENHANCER_MAX_IN_FLIGHT` | `8` | Calls in flight per server process; keep it under the key's in-flight limit |
+| `PROMPT_ENHANCER_MAX_RETRIES` | `2` | Retries of a timeout, 429 or 5xx, after `Retry-After` (at most 30 s) or 1 s |
 
 ## Hugging Face Configuration
 
@@ -1378,6 +1394,25 @@ sudo docker run -d -it \
 ```
 
 **Note:** Sample above will run Whisper model on devices 24 to 26 - 3 devices.
+
+## Image with prebuilt kernels and weights
+
+CI can bake the tt-metal kernel cache of a server start into the server image, publish the converted weights to a private Hugging Face repo and write a release file that names both. The baked image is pushed under the same tag and replaces the image the run started from, so a deployment pins the digest from the release file. It is pushed even when the tests of the run fail; the release file records their result in `tests_outcome` (`success` or `failure`), and the converted weights are published only when the tests pass. Only content that is not published yet is uploaded: when the repo already holds the same converted weights, under any tag, nothing is sent and the release file names that version. The option exists for the models whose spec in `workflows/model_specs/` has `prebuilt_artifacts` metadata: it names the variables of the model that change the compiled kernels and the files of the original checkpoint that a start with converted weights still reads. `python3 scripts/prebuilt_artifacts.py model-info --model <model> --device <device> --out <file>` (with `--dev-mode` for the dev catalog) fails for a model without it and else writes what CI takes from the spec: the variant name, the name of the weights repo and the container folders of the converted weights and the original checkpoint. A server started from the image and the weights loads the kernels and the weights instead of compiling and converting them:
+
+- Deploy the image by the digest in the release file (`image.digest`).
+- Leave `TT_METAL_CACHE` as baked and mount nothing over it: tt-metal reuses a kernel cache only at the path it was written at. Keep it writable; tt-metal writes into it on every start.
+- Do not override the variables listed under `kernel_cache.env` in the release file. Another value makes tt-metal compile again.
+- Fetch the weights inside a container of the image, with `HF_TOKEN` set. The release file gives the repo, the variant and the tag and commit under `tt_weights`:
+
+  ```bash
+  source "${PYTHON_ENV_DIR}/bin/activate" && python /home/container_app_user/tt_weights_download.py \
+    --repo <org>/<name> --revision <tag or commit from the release file> --variant <variant> \
+    --dest-cache <TT_DIT_CACHE_DIR> --dest-original <checkpoint folder>
+  ```
+
+  `<checkpoint folder>` is the folder the server reads the original checkpoint from. This fetches the converted weights and the part of the original checkpoint the server still reads; the script prints the size of the converted weights first, which can exceed 100 GB. Extra files such as a LoRA land where `hf_extra_files` of the spec puts them, `<checkpoint folder>/<local_subdir>/<filename>`; a server variable that names such a file must point there. A plain Hub download is not enough: the script marks each cache folder complete after verifying it, and the server loads only marked folders. A run on a folder that the same revision already completed re-checks it locally against the manifest saved in it (converted files by name and size plus the completeness marker, original files by sha256) and needs neither the Hub nor the token. Host setup in `run.py` still downloads the full checkpoint, so this download is for deployments that start the container themselves.
+- To tell that nothing was compiled, look at the server log: a start that used the cache has no `compiled <kernel>/<hash>/ in <N> ms` lines. The count is only meaningful when `TT_METAL_LOG_KERNEL_COMPILE` is not `0`. `python3 scripts/prebuilt_artifacts.py kernel-cache check-log --server-log <log>` counts the lines.
+- The kernels also depend on the host, so another host may compile again; that start is slow and still works. A start that compiles nothing has been shown on the host that built the cache only.
 
 # Profiling
 

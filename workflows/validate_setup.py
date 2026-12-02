@@ -45,16 +45,17 @@ def _uses_external_runtime_model_spec(runtime_config) -> bool:
     )
 
 
-def _has_eval_config(hf_model_repo: str) -> bool:
-    """Whether the active target pack defines evals for ``hf_model_repo``.
+def _has_eval_config(model_spec) -> bool:
+    """Whether the active target pack defines evals for this serving profile.
 
     Goes through the pack rather than EVAL_CONFIGS directly so a
     requirements-driven run is gated on the document's accuracy evals, which
-    is where its eval content comes from.
+    is where its eval content comes from, and a catalog profile on its own
+    eval config variant is gated on that variant.
     """
-    from workflow_module.target_pack import get_target_pack
+    from workflow_module.target_pack import eval_config_for_spec
 
-    return get_target_pack().eval_config(hf_model_repo) is not None
+    return eval_config_for_spec(model_spec) is not None
 
 
 def _swarmone_license_available() -> bool:
@@ -142,7 +143,7 @@ def validate_runtime_args(model_spec, runtime_config):
     resolve_quetzal_package_mount(model_spec, runtime_config)
 
     if workflow_type == WorkflowType.EVALS:
-        assert _has_eval_config(model_spec.hf_model_repo), (
+        assert _has_eval_config(model_spec), (
             f"Model:={model_spec.hf_model_repo} not found in EVAL_CONFIGS"
         )
     if (
@@ -231,7 +232,7 @@ def validate_runtime_args(model_spec, runtime_config):
     if workflow_type == WorkflowType.RELEASE:
         # NOTE: fail fast for models without both defined evals and generated
         # benchmark tasks. A run_*.log file will be made for failed combinations.
-        assert _has_eval_config(model_spec.hf_model_repo), (
+        assert _has_eval_config(model_spec), (
             f"Model:={model_spec.hf_model_repo} not found in EVAL_CONFIGS"
         )
         if not can_dispatch_to_engine(model_spec, runtime_config):
@@ -246,6 +247,14 @@ def validate_runtime_args(model_spec, runtime_config):
     if args.local_server and not args.tt_metal_home:
         raise ValueError(
             "--local-server requires --tt-metal-home or TT_METAL_HOME to be set"
+        )
+
+    if (
+        getattr(args, "kernel_cache_dir", None)
+        and DeviceTypes.from_string(args.device).is_multihost()
+    ):
+        raise ValueError(
+            "--kernel-cache-dir is not supported for multi-host deployments"
         )
 
     # Validate mutual exclusivity of weight source options
@@ -485,11 +494,20 @@ def _try_fix_path_permissions_for_uid(path, uid, need_write=False):
         return False
 
 
+def _read_write_mount_check(flag, host_path):
+    """Permission check entry for a read-write bind mount; the directory is created if missing."""
+    path = Path(host_path)
+    if not path.exists():
+        logger.info(f"Creating {flag} directory: {path}")
+        path.mkdir(parents=True, exist_ok=True)
+    return (flag, host_path, True, True)
+
+
 def validate_bind_mount_permissions(args, quetzal_package_mount=None):
     """Validate that --image-user UID can access bind-mounted host paths.
 
     Checks read permission for --host-hf-cache and --host-weights-dir (readonly mounts),
-    and read+write permission for --host-volume (read-write mount).
+    and read+write permission for --host-volume and --kernel-cache-dir (read-write mounts).
 
     If a check fails, attempts to fix permissions via chmod (no sudo).
     Raises ValueError with actionable guidance if the fix is not possible.
@@ -498,11 +516,7 @@ def validate_bind_mount_permissions(args, quetzal_package_mount=None):
     checks = []
 
     if args.host_volume:
-        host_volume_path = Path(args.host_volume)
-        if not host_volume_path.exists():
-            logger.info(f"Creating host volume directory: {host_volume_path}")
-            host_volume_path.mkdir(parents=True, exist_ok=True)
-        checks.append(("--host-volume", args.host_volume, True, True))
+        checks.append(_read_write_mount_check("--host-volume", args.host_volume))
     if args.host_hf_cache:
         checks.append(("--host-hf-cache", args.host_hf_cache, False, True))
     if getattr(args, "host_weights_dir", None):
@@ -511,6 +525,9 @@ def validate_bind_mount_permissions(args, quetzal_package_mount=None):
         checks.append(
             ("--quetzal-package-root", args.quetzal_package_root, False, True)
         )
+    kernel_cache_dir = getattr(args, "kernel_cache_dir", None)
+    if kernel_cache_dir:
+        checks.append(_read_write_mount_check("--kernel-cache-dir", kernel_cache_dir))
     if quetzal_package_mount:
         for auxiliary in quetzal_package_mount.auxiliary:
             checks.append(
