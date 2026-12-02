@@ -23,6 +23,7 @@ class SupportedModels(Enum):
     IDEOGRAM_4 = "ideogram-ai/ideogram-4-fp8"
     QWEN_IMAGE = "Qwen/Qwen-Image"
     QWEN_IMAGE_2512 = "Qwen/Qwen-Image-2512"
+    MINIMAX_H3_IMAGE = "MiniMaxAI/MiniMax-H3-Image"
     QWEN_IMAGE_EDIT_2511 = "Qwen/Qwen-Image-Edit-2511"
     MOCHI_1 = "genmo/mochi-1-preview"
     WAN_2_2 = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
@@ -82,6 +83,7 @@ class ModelNames(Enum):
     IDEOGRAM_4 = "ideogram-4"
     QWEN_IMAGE = "Qwen-Image"
     QWEN_IMAGE_2512 = "Qwen-Image-2512"
+    MINIMAX_H3_IMAGE = "MiniMax-H3-Image"
     QWEN_IMAGE_EDIT_2511 = "Qwen-Image-Edit-2511"
     MOCHI_1 = "mochi-1-preview"
     WAN_2_2 = "Wan2.2-T2V-A14B-Diffusers"
@@ -143,6 +145,7 @@ class ModelRunners(Enum):
     TT_IDEOGRAM_4 = "tt-ideogram-4"
     TT_QWEN_IMAGE = "tt-qwen-image"
     TT_QWEN_IMAGE_2512 = "tt-qwen-image-2512"
+    TT_MINIMAX_H3_IMAGE = "tt-minimax-h3-image"
     TT_QWEN_IMAGE_EDIT_2511 = "tt-qwen-image-edit-2511"
     TT_MOCHI_1 = "tt-mochi-1"
     TT_WAN_2_2 = "tt-wan2.2"
@@ -215,6 +218,7 @@ MODEL_SERVICE_RUNNER_MAP = {
         ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V,
         ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V,
         ModelRunners.TT_IDEOGRAM_4,
+        ModelRunners.TT_MINIMAX_H3_IMAGE,
     },
     ModelServices.IMAGE: {
         ModelRunners.TT_SDXL_EDIT,
@@ -366,6 +370,7 @@ INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP = {
     ModelRunners.TT_IDEOGRAM_4: {ModelNames.IDEOGRAM_4},
     ModelRunners.TT_QWEN_IMAGE: {ModelNames.QWEN_IMAGE},
     ModelRunners.TT_QWEN_IMAGE_2512: {ModelNames.QWEN_IMAGE_2512},
+    ModelRunners.TT_MINIMAX_H3_IMAGE: {ModelNames.MINIMAX_H3_IMAGE},
     ModelRunners.TT_QWEN_IMAGE_EDIT_2511: {ModelNames.QWEN_IMAGE_EDIT_2511},
     ModelRunners.TT_MOCHI_1: {ModelNames.MOCHI_1},
     ModelRunners.TT_WAN_2_2: {ModelNames.WAN_2_2},
@@ -1189,6 +1194,16 @@ ModelConfigs = {
         "max_batch_size": 1,
         "download_weights_from_service": False,
         "request_processing_timeout_seconds": 5000,
+    },
+    # MiniMax-H3-Image: one pipeline on the whole 4x8 Blackhole Galaxy (TP=4 x
+    # SP=8, ring), one request at a time.
+    (ModelRunners.TT_MINIMAX_H3_IMAGE, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 600,
     },
     (ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V, DeviceTypes.GALAXY): {
         "device_mesh_shape": (4, 8),

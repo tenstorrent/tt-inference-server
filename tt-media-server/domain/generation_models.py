@@ -76,5 +76,9 @@ GENERATION_MODELS: Mapping[str, GenerationModel] = _GenerationModels(
             "domain.ideogram4_request",
             "IDEOGRAM_4",
         ),
+        ModelRunners.TT_MINIMAX_H3_IMAGE.value: (
+            "domain.minimax_h3_image_request",
+            "MINIMAX_H3_IMAGE",
+        ),
     }
 )
