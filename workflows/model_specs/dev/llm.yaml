@@ -7652,9 +7652,11 @@ templates:
 # Reproducible seeds (glm53_flash, glm53_flash_128k, glm53_flash_128k_mm; the plugin rejects it with speculation):
 # seeded_sampling_policy: host in override_tt_config.
 # Tool calls: tool-strict-level auto. The glm47 parser's default level (function) gives every request with tools
-# a grammar, which the speculative profiles refuse and the plain ones sample on the host. Under auto a request
-# still carries one when any of its tools is strict: true, tool_choice is required or a named function, or
-# parallel_tool_calls is false; the speculative profiles still refuse those.
+# a grammar; under auto a request carries one only when any of its tools is strict: true, tool_choice is required or
+# a named function, or parallel_tool_calls is false.
+# Structured output (response_format, those tool calls): glm53_flash_1m speculates it, its verifies drawing under
+# vLLM's token mask on the device (GLM53_DEVICE_GRAMMAR, GLM53_SPEC_DEVICE_MASK); glm53_flash_mtp and
+# glm53_flash_mtp_mu refuse it; the plain profiles sample it on the host.
 - weights:
     - zai-org/GLM-5.3-Flash
   min_disk_gb: 900
@@ -7887,6 +7889,8 @@ templates:
         GLM53_DSA_SHARD_PREFILTER: "1"
         GLM53_SPEC_STEPS_PER_CALL: "4"
         GLM53_SPEC_W8_VERIFY: "1"  # users all on one half (2 on 0/4, K 3; up to 4 on 0/2/4/6, K 1): 8-row verify
+        GLM53_DEVICE_GRAMMAR: "1"  # the decode head applies vLLM's grammar bitmask on the device
+        GLM53_SPEC_DEVICE_MASK: "1"  # structured output speculates: one argmax_ids verify under the token mask
       override_tt_config:
         fabric_config: FABRIC_1D
         fabric_reliability_mode: RELAXED_INIT

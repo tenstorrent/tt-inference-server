@@ -85,10 +85,21 @@ def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
     # the bounded top-k default that keeps requests omitting top_k on the stack's device sampler (max_device_top_k 10):
     # without it the plugin samples every such request's steps on the host
     assert json.loads(dms.vllm_args["override_generation_config"])["top_k"] == 10
-    # tool calls: the glm47 parser's default strict level (function) gives every request with tools a grammar, which
-    # the speculative profiles refuse and the plain ones sample on the host; auto leaves tool_choice "auto" requests
-    # with non-strict tools and parallel_tool_calls left true without one
+    # tool calls: the glm47 parser's default strict level (function) gives every request with tools a grammar; auto
+    # leaves tool_choice "auto" requests with non-strict tools and parallel_tool_calls left true without one
     assert dms.vllm_args["tool-strict-level"] == "auto"
+    # structured output (and the tool calls that keep a grammar) speculates on glm53_flash_1m: tt-metal declares
+    # supports_spec_device_mask only with GLM53_SPEC_SAMPLED and GLM53_DEVICE_GRAMMAR (generator_vllm_stack
+    # spec_device_mask_enabled), and the plugin admits such requests on a plan with narrow decode and a
+    # sample_on_device_mode (spec_masks_offered); glm53_flash_mtp / _mtp_mu refuse them, the plain profiles sample
+    # them on the host
+    env = dms.env_vars
+    masked = env.get("GLM53_SPEC_DEVICE_MASK") == "1"
+    assert masked == (impl_id == "glm53_flash_1m")
+    if masked:
+        assert env["GLM53_SPEC_SAMPLED"] == env["GLM53_DEVICE_GRAMMAR"] == "1"
+        assert "GLM53_STACK_NARROW_WIDTHS" in env
+        assert dms.override_tt_config["sample_on_device_mode"]
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)
