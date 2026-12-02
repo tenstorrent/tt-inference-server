@@ -1655,3 +1655,162 @@ def test_quetzal_metadata_without_vendored_registry_is_unchanged(
 
     assert [name for name, _ in calls] == ["AutoConfig", "AutoTokenizer"]
     assert all(kwargs["trust_remote_code"] is False for _, kwargs in calls)
+
+
+def _hy4_preview_spec():
+    template = next(
+        t
+        for t in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        if t.impl.impl_id == "hy4_preview"
+    )
+    (spec,) = template.expand_to_specs()
+    return spec
+
+
+def test_hy4_preview_launch_is_the_measured_vllm_serve_command(
+    monkeypatch, run_vllm_api_server_module
+):
+    """The Blackhole Galaxy entry of tencent/Hy4-preview launches what tt-metal's
+    serve_vllm.sh launches for the plugin's serving loop (HY4_VLLM_CLASS=sched)."""
+    module = run_vllm_api_server_module
+    spec = _hy4_preview_spec()
+    assert spec.device_type.name == "BLACKHOLE_GALAXY"
+    assert spec.device_model_spec.max_concurrency == 8
+    assert spec.device_model_spec.max_context == 786432
+    # The loop's store, 348 frames of 8,192 positions, not max_context * max_num_seqs.
+    assert spec.device_model_spec.max_tokens_all_users == 348 * 8192
+
+    vllm_args = dict(spec.device_model_spec.vllm_args)
+    module.absorb_plugin_config_into_additional_config(vllm_args)
+    monkeypatch.setattr(sys, "argv", ["run_vllm_api_server.py"])
+    module.set_vllm_sys_argv(argparse.Namespace(service_port=8000), [], vllm_args)
+    argv = [t.replace("_", "-") if t.startswith("--") else t for t in sys.argv[1:]]
+
+    def value(flag):
+        return argv[argv.index(flag) + 1]
+
+    assert value("--model") == "tencent/Hy4-preview"
+    assert value("--data-parallel-size") == "1"
+    assert value("--max-num-seqs") == "64"
+    assert value("--max-model-len") == "786432"
+    assert value("--tokenizer-mode") == "hy4_incremental"
+    assert value("--renderer-num-workers") == "4"
+    assert value("--reasoning-parser") == value("--tool-call-parser") == "hy_v4"
+    for flag in (
+        "--no-async-scheduling",
+        "--enable-prompt-tokens-details",
+        "--enable-auto-tool-choice",
+    ):
+        assert flag in argv
+    # The loop owns the KV store and the passes: vLLM is given neither.
+    for flag in ("--block-size", "--max-num-batched-tokens"):
+        assert flag not in argv
+    assert json.loads(value("--override-generation-config")) == {
+        "temperature": 0.0,
+        "max_new_tokens": None,
+    }
+    assert json.loads(value("--additional-config")) == {
+        "tt": {
+            "trace_mode": "decode_only",
+            "trace_region_size": 144 << 20,
+            "l1_small_size": 32768,
+            "dispatch_core_axis": "col",
+            "enable_model_warmup": False,
+        }
+    }
+
+
+def test_hy4_preview_environment_selects_the_engine_and_the_loop(
+    monkeypatch, run_vllm_api_server_module
+):
+    spec = _hy4_preview_spec()
+    env_vars = spec.env_vars
+    assert env_vars["MESH_DEVICE"] == "(8,4)"
+    assert env_vars["TT_MODEL_CLASS_OVERRIDES"] == (
+        "TTHYV4ForCausalLM="
+        "models.experimental.hy4_preview.fused.serve.generator_vllm_board:HYV4BoardEngine"
+    )
+    model_args = json.loads(env_vars["HY4_VLLM_MODEL_ARGS"])
+    assert model_args["layers"] == 78
+    assert model_args["shared_layers"] == list(range(1, 46))
+    assert model_args["draft_steps"] == 2
+    serve = json.loads(env_vars["HY4_VLLM_SERVE"])
+    assert (serve["policy"], serve["queue"], serve["prefill_cap"]) == (
+        "guard",
+        "sjf",
+        8,
+    )
+    # A policy without a cap on consecutive prefill passes is never served.
+    assert serve["policy"] != "prefill_first"
+    # Every value reaches the process environment as a string.
+    for name in env_vars:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    run_vllm_api_server_module.set_runtime_env_vars({"env_vars": env_vars})
+    assert os.environ["HY4_PREFILL_SHORT"] == "1024"
+    assert os.environ["HY4_SHARED_TRIMS"] == "out,skip,xg,unit"
+    assert os.environ["HY4_SITE_PAD_P2"] == "23616"
+    assert os.environ["TOKENIZERS_PARALLELISM"] == "false"
+    assert spec.has_builtin_warmup is True
+
+
+def test_hy4_preview_weight_files_are_looked_up_under_the_tt_cache(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    spec = _hy4_preview_spec()
+    weights_dir = tmp_path / "weights"
+    weights_dir.mkdir()
+    tt_cache = tmp_path / "tt-cache"
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
+    monkeypatch.setenv("MODEL_WEIGHTS_DIR", str(weights_dir))
+    monkeypatch.setenv("TT_CACHE_PATH", str(tt_cache))
+    names = list(spec.metadata["tt_cache_path_envs"]) + [
+        "HY4_HF_MODEL",
+        "HF_MODEL",
+        "VLLM_LOGGING_CONFIG_PATH",
+    ]
+    for name in names:
+        monkeypatch.setenv(name, "/stale")
+    module.set_vllm_logging_config.return_value = ("logging.json", "server.log")
+    module.create_model_symlink.return_value = str(weights_dir)
+    module.model_setup(
+        {"hf_model_repo": spec.hf_model_repo, "metadata": dict(spec.metadata)}
+    )
+    assert os.environ["HY4_HF_MODEL"] == str(weights_dir)
+    assert os.environ["HY4_DECODE_WEIGHT_CACHE"] == str(
+        tt_cache / "decode-cache" / "weights"
+    )
+    assert os.environ["PREFILL_TTNN_CACHE"] == str(
+        tt_cache / "prefill-cache" / "weights"
+    )
+    assert os.environ["HY4_MTP_SHARED_STREAMS"] == str(
+        tt_cache / "weights" / "moe_mtp_shared"
+    )
+    assert os.environ["HY4_MLP2_PRE_TABLE"] == str(
+        tt_cache / "weights" / "mlp2" / "popular.pt"
+    )
+
+
+@pytest.mark.parametrize(
+    "tt_cache_path_envs",
+    [
+        ["HY4_MOE_STREAMS"],
+        {"lower_case": "weights/moe"},
+        {"HY4_MOE_STREAMS": ""},
+        {"HY4_MOE_STREAMS": "/absolute/moe"},
+        {"HY4_MOE_STREAMS": "weights/../../moe"},
+        {"HY4_MOE_STREAMS": 3},
+    ],
+)
+def test_tt_cache_path_envs_must_be_names_and_paths_inside_the_cache(
+    tt_cache_path_envs, tmp_path, run_vllm_api_server_module
+):
+    with pytest.raises(ValueError, match="tt_cache_path_envs"):
+        run_vllm_api_server_module._tt_cache_path_env_vars(tt_cache_path_envs, tmp_path)
+
+
+def test_tt_cache_path_envs_absent_sets_nothing(tmp_path, run_vllm_api_server_module):
+    module = run_vllm_api_server_module
+    assert module._tt_cache_path_env_vars(None, tmp_path) == {}
+    assert module._tt_cache_path_env_vars({}, tmp_path) == {}

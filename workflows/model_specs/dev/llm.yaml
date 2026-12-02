@@ -3387,6 +3387,147 @@ templates:
       reasoning_parser_name: gemma4
       tool_call_parser_name: gemma4
 
+# tencent/Hy4-preview on one Blackhole Galaxy (tt-metal models/experimental/hy4_preview, served
+# through tenstorrent/vllm-tt-plugin-hy4, which holds the model's serving loop: vllm_tt_plugin.hy4).
+# Dev specs omit tt_metal_commit/vllm_commit: pass an image built from tt-metal
+# hy4-preview/fused-serving (tenstorrent/tt-metal#67786; hy4-preview/dev once it is merged) and
+# vllm-tt-plugin-hy4 hy4-preview/dev via --override-docker-image, or start the server from those
+# two checkouts and point a workflow at it with --server-url.
+# The settings are the launch of tt-metal's fused/serve/serve_vllm.sh with HY4_VLLM_CLASS=sched
+# in the serving form "r28" (78 layers, both prefill stacks, MTP drafts under exact verify).
+# Measured in that form through `vllm serve` (one AgentX run, 8 users, without the two parsers):
+# 79.6 tokens/s per user, 55.4 E2E, first token 0.80 s (p50); a decode pass 25.3 ms.
+- weights:
+    - tencent/Hy4-preview
+  impl: hy4_preview
+  inference_engine: VLLM
+  device_model_specs:
+    # One engine on the whole machine: every layer spans the 32 chips (TP=32).
+    - device: BLACKHOLE_GALAXY
+      # A decode pass has 8 rows, and 8 users is the measured point. The loop holds more
+      # requests than rows (max_num_seqs below): the others wait in its prefill queue.
+      max_concurrency: 8
+      # The prefill workbench has 96 frames of 8,192 positions.
+      max_context: 786432  # 768 * 1024
+      # The KV pool is the loop's own store, not max_context * max_num_seqs: 348 frames of
+      # 8,192 positions with the 144 MB trace region below (13.6 MB a frame a chip).
+      max_tokens_all_users_override: 2850816
+      default_impl: true
+      env_vars:
+        MESH_DEVICE: "(8,4)"
+        VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+        # The engine builds for about 16 minutes before /health answers, and closes the mesh
+        # itself on SIGTERM: vLLM must wait for both.
+        VLLM_ENGINE_READY_TIMEOUT_S: 3600
+        VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS: 900
+        # The measured launch's value (the launcher's default is 5 s; a prefill pass at a deep
+        # context runs for about a second).
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: 120
+        OMP_NUM_THREADS: 8
+        TOKENIZERS_PARALLELISM: "false"
+        # The plugin registers TTHYV4ForCausalLM as the engine adapter of tt-metal #67786. This
+        # class is the device engine alone (it declares device_step_engine), and the plugin
+        # wraps it in its serving loop.
+        TT_MODEL_CLASS_OVERRIDES: "TTHYV4ForCausalLM=models.experimental.hy4_preview.fused.serve.generator_vllm_board:HYV4BoardEngine"
+        # The engine's arguments (read in tt-metal): layers 1 .. 45 read their experts in the
+        # shared order, drafts of up to 2 steps, the prefill restarts on a grid of 512 positions.
+        HY4_VLLM_MODEL_ARGS: '{"layers": 78, "shared_layers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45], "check_every": 512, "draft_steps": 2, "shard_tables": true, "pass_clock": true, "sync_before_read": false, "spin_wait": true, "prefill_grid": 512}'
+        # The loop's settings (read in the plugin): no prefill pass while an answer of at most
+        # 256 tokens decodes or for 7 s, shortest prompt first, at most 8 prefill passes in a
+        # row, verify blocks of up to 4 rows, 5 rows kept for short answers for up to 2 s.
+        HY4_VLLM_SERVE: '{"policy": "guard", "policy_k": 256, "max_wait_s": 7, "queue": "sjf", "prefill_cap": 8, "block_max": 4, "block_rule": "short", "park_rows": 5, "park_short": 256, "park_max_s": 2.0}'
+        # The loop's /stats, /health and /admin/* (policy, block width, park rule, store).
+        HY4_VLLM_ADMIN_PORT: 8001
+        HY4_ROPE_PAIRING: interleaved  # the checkpoint's pairing
+        # The prefill side: the long stack (4,096 rows a pass) and a short one (1,024 rows) that
+        # shares its scratch, both with the fused programs.
+        HY4_PREFILL_SHORT: 1024
+        HY4_SHORT_SCRATCH: shared
+        HY4_SHORT_WORK_MB: 350
+        HY4_PF_FUSE: "ihc,coef"
+        HY4_PROMPT_ENTRIES: 1
+        # The decode side: the model-build switches of the form. They are one set: the site pads
+        # are tuned for exactly these switches on the default kernel-config ring, and a tt-metal
+        # tree older than the form does not read the last ones.
+        HY4_DM_PACK: 1
+        HY4_DM_WALK: 1
+        HY4_DM_TAIL_SPLIT: 1
+        HY4_ATTN_LIVE: 1
+        HY4_LINK2: 4
+        HY4_MLP_LINK2: 2
+        HY4_SHARED_TRIMS: "out,skip,xg,unit"
+        HY4_P1_XA1: 1
+        HY4_P1_QA2: 1
+        HY4_MLP2_PRE: 6
+        HY4_MLP2_ROOT_PRE: 0
+        HY4_MLP2_XSTREAM: 1
+        HY4_MLP_RELAY_PAUSE: 1
+        HY4_TOPK_HUB2: 2
+        HY4_TAIL_HEADS: 1
+        HY4_TAIL_GATHER: 1
+        HY4_TAIL_P1: 1
+        HY4_SM_CONVERTERS: 2
+        HY4_SM_K_RELAY: 1
+        HY4_SEL_ONE: 1
+        HY4_DRAFT_HEAD_BFP8: 1
+        HY4_SITE_SPLIT: 1
+        HY4_SITE_SPLIT_OS: np
+        HY4_SITE_PAD_P1: 3376
+        HY4_SITE_PAD_P2: 23616
+        HY4_SITE_PAD_P1U: 3072
+        HY4_SITE_PAD_MLP: 32
+        HY4_SITE_PAD_MLPH: 2960
+        HY4_SITE_PAD_HEAD: 3072
+        HY4_SITE_PAD_HEADR: 2928
+      override_tt_config:
+        trace_mode: decode_only
+        # 64 MB a prefill stack + 16 MB for the fused programs. What the region does not take
+        # is the pool's: 320 MB here would cost 13 of the 348 frames.
+        trace_region_size: 150994944  # 144 MB
+        l1_small_size: 32768
+        dispatch_core_axis: col
+        enable_model_warmup: false  # the engine captures its own traces while it builds
+      vllm_args:
+        data_parallel_size: 1
+        # The requests the loop holds at once, not the rows of a pass.
+        max_num_seqs: 64
+        # The loop owns the KV store, the prefix reuse and the passes: vLLM gets no block size
+        # and no batch limit, as in the measured launch.
+        block_size: null
+        max_num_batched_tokens: null
+        no-async-scheduling: true
+        # Registered by the plugin: a chat is tokenised from the stored prompt of the same
+        # conversation, so only the new turns are tokenised.
+        tokenizer-mode: hy4_incremental
+        renderer-num-workers: 4
+        enable_prompt_tokens_details: true  # usage.prompt_tokens_details.cached_tokens: what the loop's store reused
+        reasoning-parser: hy_v4
+        enable-auto-tool-choice: true
+        tool-call-parser: hy_v4
+        # Every request is answered with the model's greedy tokens; a request's temperature
+        # is not applied. generation_config.json's max_new_tokens would otherwise be the
+        # default max_tokens of a request that sends none.
+        override_generation_config: '{"temperature": 0.0, "max_new_tokens": null}'
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  metadata:
+    tencent/Hy4-preview:
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+      # The engine reads the checkpoint from HY4_HF_MODEL. Its weight files are not made at
+      # the first start: they are prepared on the host with tt-metal's tools and looked up
+      # under the TT cache at these paths.
+      model_path_env: HY4_HF_MODEL
+      tt_cache_path_envs:
+        HY4_DECODE_WEIGHT_CACHE: decode-cache/weights
+        PREFILL_TTNN_CACHE: prefill-cache/weights
+        HY4_MOE_STREAMS: weights/moe
+        HY4_SHARED_STREAMS: weights/moe_shared
+        HY4_MTP_STREAMS: weights/moe_mtp
+        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared
+        HY4_MTP_TABLE_DIR: weights/mtp
+        HY4_MLP2_PRE_TABLE: weights/mlp2/popular.pt
+
 # GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md).
 # No TT device entry yet.
 - weights:

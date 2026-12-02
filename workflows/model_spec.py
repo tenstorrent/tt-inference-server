@@ -482,6 +482,16 @@ muse_glimmer_30b_qb2_impl = ImplSpec(
     code_path="models/demos/muse_glimmer_30b_qb2",
 )
 
+# tencent/Hy4-preview on one Blackhole Galaxy under models/experimental/hy4_preview:
+# the fused decode model with its MTP drafter and the prefill stacks. The serving
+# loop that drives it is tenstorrent/vllm-tt-plugin-hy4's (vllm_tt_plugin.hy4).
+hy4_preview_impl = ImplSpec(
+    impl_id="hy4_preview",
+    impl_name="hy4-preview",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/experimental/hy4_preview",
+)
+
 _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "quetzal": quetzal_impl,
     "tt_transformers": tt_transformers_impl,
@@ -493,6 +503,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "kolibri_1_qb2": kolibri_1_qb2_impl,
     "k2_horizon_7b_qb2": k2_horizon_7b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
+    "hy4_preview": hy4_preview_impl,
     "llama3_70b_galaxy": llama3_70b_galaxy_impl,
     "llama31_8b_qb2": llama31_8b_qb2_impl,
     "qwen3_32b_galaxy": qwen3_32b_galaxy_impl,

@@ -821,6 +821,35 @@ def register_tt_models(impl_id=None):
     )
 
 
+def _tt_cache_path_env_vars(tt_cache_path_envs, tt_cache_path: Path) -> dict:
+    """Environment variables that point a model at its files under the TT cache.
+
+    ``metadata.tt_cache_path_envs`` maps a variable name to a path relative to
+    ``TT_CACHE_PATH``. A model whose weight files are prepared ahead of the
+    first start, and read from several directories named by its own variables,
+    declares them here instead of carrying host paths in ``env_vars``.
+    """
+    if not tt_cache_path_envs:
+        return {}
+    if not isinstance(tt_cache_path_envs, dict):
+        raise ValueError("tt_cache_path_envs must map variable names to paths")
+    env_vars = {}
+    for name, relative_path in tt_cache_path_envs.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name):
+            raise ValueError(
+                "tt_cache_path_envs keys must be environment variable names"
+            )
+        if not isinstance(relative_path, str) or not relative_path:
+            raise ValueError(f"tt_cache_path_envs[{name}] must be a relative path")
+        path = Path(relative_path)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(
+                f"tt_cache_path_envs[{name}] must stay inside the TT cache: {relative_path}"
+            )
+        env_vars[name] = str(tt_cache_path / path)
+    return env_vars
+
+
 def model_setup(model_spec_json):
     # step 1: validate env vars passed in
     cache_root = Path(os.getenv("CACHE_ROOT"))
@@ -858,6 +887,12 @@ def model_setup(model_spec_json):
         ):
             raise ValueError("model_path_env must be an environment variable name")
         dynamic_env_vars[model_path_env] = str(weights_dir)
+    dynamic_env_vars.update(
+        _tt_cache_path_env_vars(
+            model_spec_json.get("metadata", {}).get("tt_cache_path_envs"),
+            Path(os.environ["TT_CACHE_PATH"]),
+        )
+    )
 
     # Set dynamic environment variables
     logger.info("setting dynamic runtime environment variables:")
