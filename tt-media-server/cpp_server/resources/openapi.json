@@ -532,6 +532,330 @@
         }
       }
     },
+    "/v1/videos/generations/i2v": {
+      "post": {
+        "tags": [
+          "Video"
+        ],
+        "summary": "Create an image-to-video job",
+        "description": "Queues an image-to-video generation and answers 202 with the job; poll GET /v1/videos/generations/{job_id} and fetch the mp4 from `/download`. Same `async` rules as the text-to-video route. Only registered when MODEL_SERVICE=video. Media must be inline base64: a URL is refused with 400.",
+        "operationId": "createVideoI2VGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "description": "false = sync mode: wait and return the mp4. One of true/false/1/0/yes/no/on/off.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoI2VGenerateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sync mode: the finished mp4",
+            "headers": {
+              "X-Generation-Time": {
+                "description": "Generation time in seconds",
+                "schema": {
+                  "type": "string",
+                  "example": "123.45"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment; filename=video_<task_id>.mp4",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Job accepted (async mode)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An image URL (downloads are not enabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over 64,000,000 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, invalid field value or invalid `async`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE) or the queue is full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Sync mode: generation failed or the file is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up (poll /tt-liveness for model_ready) or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/videos/generations/i2v/upload": {
+      "post": {
+        "tags": [
+          "Video"
+        ],
+        "summary": "Create an image-to-video job from an uploaded image",
+        "description": "Queues an image-to-video generation and answers 202 with the job; poll GET /v1/videos/generations/{job_id} and fetch the mp4 from `/download`. Same `async` rules as the text-to-video route. Only registered when MODEL_SERVICE=video. The image is sent as a multipart file.",
+        "operationId": "createVideoI2VUpload",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "description": "false = sync mode: wait and return the mp4. One of true/false/1/0/yes/no/on/off.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoI2VUploadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sync mode: the finished mp4",
+            "headers": {
+              "X-Generation-Time": {
+                "description": "Generation time in seconds",
+                "schema": {
+                  "type": "string",
+                  "example": "123.45"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment; filename=video_<task_id>.mp4",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Job accepted (async mode)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Image over the 30,000,000-byte upload cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not a PNG, JPEG or WebP image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, invalid field value or invalid `async`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE) or the queue is full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Sync mode: generation failed or the file is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up (poll /tt-liveness for model_ready) or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/videos/generations/{job_id}": {
       "get": {
         "tags": [
@@ -1635,6 +1959,125 @@
               "integer",
               "null"
             ]
+          }
+        }
+      },
+      "VideoImagePrompt": {
+        "type": "object",
+        "required": [
+          "image"
+        ],
+        "description": "One conditioning image.",
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Base64 image (PNG, JPEG or WebP). A URL is refused with 400: downloads are not enabled."
+          },
+          "frame_pos": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 80,
+            "default": 0,
+            "description": "Frame the image conditions, in [-1, 81); -1 is the last frame. Each frame position may be used once."
+          }
+        }
+      },
+      "VideoI2VGenerateRequest": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "image_prompts"
+        ],
+        "description": "Image-to-video request: the text-to-video fields plus `image_prompts`. Limits that depend on the served model are checked by the runner.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt. Must not be empty or only spaces"
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "What to avoid"
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 50,
+            "default": 20,
+            "description": "Number of denoising steps"
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Random seed. The same seed gives the same video"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "For example `16:9`. Must not be empty"
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "fps": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "duration": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Length in seconds"
+          },
+          "num_frames": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "async": {
+            "type": "boolean",
+            "description": "false = sync mode (see the `async` query parameter)"
+          },
+          "image_prompts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/VideoImagePrompt"
+            },
+            "description": "Conditioning images with the frame each one sets"
+          }
+        }
+      },
+      "VideoI2VUploadRequest": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "image"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "format": "binary",
+            "description": "PNG, JPEG or WebP, at most 30,000,000 bytes"
+          },
+          "frame_pos": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 80,
+            "default": 0
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "default": 12
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "negative_prompt": {
+            "type": "string"
           }
         }
       },

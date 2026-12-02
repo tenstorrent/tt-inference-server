@@ -5,6 +5,7 @@
 
 #include <json/json.h>
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -23,8 +24,8 @@ class RequestError : public std::invalid_argument {
 };
 
 /** The result could not be written out (ffmpeg missing or failed, disk full)
- *  after the pipeline ran. Not the client's mistake and not a failure of the
- *  runner: the pipeline itself finished. */
+ *  after the pipeline ran. Not the client's mistake, but it only concerns the
+ *  rank that exports: in a multihost mesh the ranks are still in step. */
 class ExportError : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
@@ -47,7 +48,8 @@ struct RunnerConfig {
   std::string outputDir = "/tmp/videos";
   int workerId = 0;
 
-  /** MODEL_RUNNER, DEVICE, MODEL_WEIGHTS_PATH, TT_VIDEO_OUTPUT_DIR. */
+  /** MODEL_RUNNER, DEVICE, MODEL_WEIGHTS_PATH, TT_VIDEO_OUTPUT_DIR: what a
+   *  multihost follower rank has (it gets no VideoConfig). */
   static RunnerConfig fromEnv();
 };
 
@@ -84,7 +86,7 @@ struct DiTRequest {
   std::string prompt;
   std::optional<std::string> negativePrompt;
   std::optional<int> numInferenceSteps;
-  std::optional<int> seed;
+  std::optional<int64_t> seed;
   std::optional<double> fps;
   std::optional<int> height;
   std::optional<int> width;
