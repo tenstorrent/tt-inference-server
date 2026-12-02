@@ -539,8 +539,8 @@ codes, error cases and the `Range` behaviour are the same):
   same way: on a T3K only the first frames can be conditioned.
 - No media URL download (a URL is refused with `400`): images are sent as base64 in the
   JSON body or as a multipart upload on `/i2v/upload`.
-- The multihost lockstep is tested with a fake transport, not on several hosts, and I2V
-  with the canary has not run on a device yet.
+- The multihost lockstep and the canary are tested with a fake transport and on one T3K
+  split into 2 ranks (Wan2.2 T2V and I2V), not on several hosts.
 
 ## Tests
 
