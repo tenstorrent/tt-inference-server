@@ -2087,9 +2087,13 @@ templates:
         TT_MODEL_CLASS_OVERRIDES: "TTLlamaForCausalLM=agentic_models.models.inkling_2_mini.vllm.tt.generator_vllm:Inkling2LoopForConditionalGeneration"
         VLLM_RPC_TIMEOUT: "900000"
         QB2_KV_POOL_TOKENS: "2000000"
+        # traced prefill for fresh prompts <= 1024 tokens and a traced decode-slot load (the FUNCTIONAL TTFT)
+        QB2_PF_TRACE: "1"
+        QB2_SLOT_TRACE: "1"
+        QB2_PF_TRACE_KEYS: "256:0,512:0,1024:0"
       override_tt_config:
         sample_on_device_mode: decode_only
-        trace_region_size: 268435456
+        trace_region_size: 536870912
         l1_small_size: 32768
         prefill_rows_per_step: 1
         decode_interleave_prefill_steps: 1
@@ -2106,10 +2110,10 @@ templates:
         reasoning_parser: inkling
         enable_auto_tool_choice: true
         tool_call_parser: inkling
-  # EXPERIMENTAL: 128/128 c1 TTFT 557-578 ms is above the FUNCTIONAL bar (10x the 45 ms
-  # bf16 streaming roofline = 450 ms); decode 26.9 t/s/u clears it (>= 22.8). Served manually at
-  # the agentic-models pins (tt-metal 37178622 + patches, vllm-tt-plugin f6fe76b, vLLM 0.32.0).
-  status: EXPERIMENTAL
+  # FUNCTIONAL: with traced prefill (agentic-models f4ae794d) 128/128 c1 TTFT is 302.8 ms, under the
+  # FUNCTIONAL bar (10x the 45 ms bf16 streaming roofline = 450 ms), and decode clears it (>= 22.8 t/s/u).
+  # Release run of the package spec: tenstorrent/agentic-models Actions run 46635494561 (acceptance PASS).
+  status: FUNCTIONAL
   has_builtin_warmup: true
   metadata:
     thinkingmachines/Inkling-2-Mini:

@@ -7748,7 +7748,7 @@
                     "TTFT is MoE-aware (the K2-Horizon-MoVA convention): a 127-token prompt makes 1016 picks over 128 experts per application (~100% hit), so prefill streams every weight of every application, 50.78B params = 101.6 GB bf16, 25.4 GB per chip = ~45 ms; prefill emits the first token, so no extra step.",
                     "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates acceptance (tolerance 0.3, the runner-spread cap of the Kolibri-1 and Muse-Glimmer entries).",
                     "Measured, the worse of two runs at 128/128 c1 n=4: bring-up verification 3 (2026-11-30, tt-metal 9ed292b7, plugin daed924, vLLM 0.33.0, m8): TTFT 578 ms, TPOT 36.8 ms (27.2 t/s/u), 24.4 tok/s; agentic-models pins (2026-11-30, tt-metal 37178622 + patches, plugin f6fe76b + patches, vLLM 0.32.0, m8): TTFT 557 ms, TPOT 37.1 ms (26.9 t/s/u), 24.3 tok/s.",
-                    "Tier: decode 26.9 t/s/u >= 22.8 functional (< 114 complete); TTFT 578 ms > 450 ms functional (10x theoretical), so below FUNCTIONAL on TTFT: status EXPERIMENTAL. FUNCTIONAL needs TTFT <= 450 ms at 128/128 c1."
+                    "Tier: decode 26.9 t/s/u >= 22.8 functional (< 114 complete). TTFT was 557-578 ms (> 450 ms) before traced prefill; with it (agentic-models f4ae794d) the package release run (agentic-models Actions run 46635494561) measured TTFT 302.8 ms, so the entry is FUNCTIONAL. The measured block keeps the slower pre-trace numbers as a loose regression bound; the functional tier is the binding gate."
                 ],
                 "isl": 128,
                 "osl": 128,
