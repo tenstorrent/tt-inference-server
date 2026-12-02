@@ -27,10 +27,11 @@ from workflows.workflow_types import BenchmarkTaskType, DeviceTypes
 MIMO_REPO = "XiaomiMiMo/MiMo-V2.6-Flash-RL"
 MOPD_REPO = "XiaomiMiMo/MiMo-V2.6-Flash-MOPD"
 REPOS = [MIMO_REPO, MOPD_REPO]
-# Users each entry serves at once. -RL is the 1P1D (one slot). On this branch -MOPD is the 1P3D on 110-D Quad5
-# (tt-shield pmopsd): three decodes with one slot each. tt-shield's Run tests does not pass the catalog leaf's limits,
-# so this spec is what the tests send; the 1P1D (vcankovic/mimo-pd) keeps one.
-USERS = {MIMO_REPO: 1, MOPD_REPO: 3}
+# Users each entry serves at once. -RL is the 1P1D (one slot). On this branch -MOPD is the nine-user 1P3D (tt-shield
+# pmopsd / pmopse): three decodes with three slots each (tt-orchestration vcankovic/mimo-1p3d-9users). tt-shield's Run
+# tests does not pass the catalog leaf's limits, so this spec is what the tests send; vcankovic/mimo-1p3d keeps three
+# users (one per decode) and the 1P1D (vcankovic/mimo-pd) one.
+USERS = {MIMO_REPO: 1, MOPD_REPO: 9}
 
 
 def _spec(repo):
@@ -113,14 +114,16 @@ def test_the_benchmark_sweep_reaches_128k_inputs_at_one_and_at_all_its_users(rep
     assert max(point.isl + point.osl for point in points) <= 1044480
 
 
-def test_mopd_sweep_reaches_512k_and_the_full_window_at_one_and_three_users():
-    """The 512K point asked for and one that fills the 1,044,480-token window, each at 1 user and at all 3 (3 x the
-    window is the budget a 3-decode deployment holds). -RL, the one-slot 1P1D, keeps the standard sweep."""
+def test_mopd_sweep_reaches_512k_and_the_full_window_at_one_and_all_its_users():
+    """The 512K point asked for and one that fills the 1,044,480-token window, each at 1 user and at all 9 (9 x the
+    window is the budget nine slots hold: three users of the whole window on each decode, the limit the 9users preset
+    serves). -RL, the one-slot 1P1D, keeps the standard sweep."""
     by_point = {}
     for point in _sweep_points(MOPD_REPO):
         by_point.setdefault((point.isl, point.osl), set()).add(point.max_concurrency)
-    assert by_point[(524160, 128)] == {1, 3}
-    assert by_point[(1044352, 128)] == {1, 3}  # 1,044,352 + 128 = the window
+    assert by_point[(524160, 128)] == {1, USERS[MOPD_REPO]}
+    # 1,044,352 + 128 = the window
+    assert by_point[(1044352, 128)] == {1, USERS[MOPD_REPO]}
     assert (524160, 128) not in {(p.isl, p.osl) for p in _sweep_points(MIMO_REPO)}
     assert max(p.isl + p.osl for p in _sweep_points(MIMO_REPO)) < 524288
 
