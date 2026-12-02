@@ -466,7 +466,7 @@ NB_MODULE(ttnn_wan_cpp, m) {
           [](wangen::Generator& g, const std::string& prompt, const std::string& negative, uint32_t steps, double guidance,
              double guidance_2, double flow_shift, uint64_t seed) {
             auto r = g.generate(prompt, negative, steps, guidance, guidance_2, flow_shift, seed);
-            return std::make_pair(nb::bytes(reinterpret_cast<const char*>(r.first.data()), r.first.size()), r.second);
+            return std::make_tuple(nb::bytes(reinterpret_cast<const char*>(r.first.data()), r.first.size()), r.second, g.last_denoise_s, g.last_vae_s);
           },
           nb::arg("prompt"), nb::arg("negative_prompt"), nb::arg("steps"), nb::arg("guidance"), nb::arg("guidance_2"),
           nb::arg("flow_shift"), nb::arg("seed"));

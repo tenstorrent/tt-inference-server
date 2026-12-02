@@ -35,6 +35,7 @@ struct Generator {
   nb::callable prepare_transformer, prepare_text_encoder, reload_vae, build_blocks, transient_enter, transient_exit;
   TextEmbedder text[2];
   std::map<int, std::shared_ptr<wanblocks::WanBlocks>> blocks;
+  double last_denoise_s = 0, last_vae_s = 0;  // seconds of the sampling loop (up to the latents on the host) and of the VAE decode of the last generation
 
   using Tensor = ttnn::Tensor;
 
@@ -127,6 +128,7 @@ struct Generator {
     nb::object n_obj = nb::cast(seq_len);
 
     // ---- denoising
+    const auto t_denoise0 = std::chrono::steady_clock::now();
     const double boundary = boundary_ratio * num_train_timesteps;
     bool prepared[2] = {false, false};
     Tensor prompt_buf[2], neg_buf[2];
@@ -155,6 +157,8 @@ struct Generator {
     Tensor gathered = scope.all_gather_ex(latent, 2, sp_axis, true, false);
     scope.flush();
     auto [lat_bytes, lat_shape] = wandevio::download_first_f32(gathered);
+    const auto t_vae0 = std::chrono::steady_clock::now();
+    last_denoise_s = std::chrono::duration<double>(t_vae0 - t_denoise0).count();
     // [1, B, Npad, I] -> [B, C, F, H, W]
     auto latents_host = wanhost::unpatchify(lat_bytes.data(), B, lat_shape[2], out_channels, F, H, W, pF, pH, pW);
 
@@ -169,6 +173,7 @@ struct Generator {
     Tensor u8 = to_uint8(video);
     auto [bytes, shape] = wandevio::download_concat<uint8_t>(u8, *mesh, dims_for({{h_axis, 3}, {w_axis, 4}}));
     transient_exit();
+    last_vae_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_vae0).count();
     // [B, C, T, Hpad, Wpad] -> [B, T, H, W, C] trimmed to the logical size
     const uint32_t C = shape[1], T = shape[2], Hp = shape[3], Wp = shape[4];
     std::vector<uint8_t> out(static_cast<size_t>(B) * T * new_h * new_w * C);

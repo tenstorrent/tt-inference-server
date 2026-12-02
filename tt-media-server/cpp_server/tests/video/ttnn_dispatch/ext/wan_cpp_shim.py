@@ -1497,9 +1497,10 @@ def install_generate() -> bool:
         shift = kwargs.get("flow_shift")
         shift = float(self._solver._default_shift if shift is None else shift)
         GENERATE_STATS["cpp"] += 1
-        data, shape = entry[1].generate(prompts[0], negative, int(kwargs["num_inference_steps"]), g1, g2, shift, int(kwargs.get("seed", 0)))
+        data, shape, t_denoise, t_vae = entry[1].generate(prompts[0], negative, int(kwargs["num_inference_steps"]), g1, g2, shift, int(kwargs.get("seed", 0)))
         import numpy as np
 
+        self._ttnn_stage_seconds = {"denoising": t_denoise, "vae": t_vae}  # read by the media server adapter (its StageTimer)
         return torch.from_numpy(np.frombuffer(data, dtype=np.uint8).reshape(shape).copy())
 
     WanPipeline.__call__ = __call__
