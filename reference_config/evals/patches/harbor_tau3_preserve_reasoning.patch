@@ -6,7 +6,7 @@ index 9fd05748..3de4aeab 100644
      }
      if tool_calls:
          assistant_message["tool_calls"] = tool_calls
-+    # Preserved thinking: models such as Kimi K3 expect an assistant turn's reasoning to be sent back with the
++    # Preserved thinking: some models expect an assistant turn's reasoning to be sent back with the
 +    # history. Off by default so other models' histories are unchanged; TAU3_AGENT_PRESERVE_REASONING=1 turns it on.
 +    if os.getenv("TAU3_AGENT_PRESERVE_REASONING", "").lower() in ("1", "true", "yes"):
 +        reasoning_content = _read_value(message, "reasoning_content")
