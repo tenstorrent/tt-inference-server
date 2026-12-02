@@ -320,8 +320,8 @@ class TestVideoMatrixExpansion:
                 "CanaryMonitorTest",
             ], suite_id
             assert self._case_targets(suite_id, "VideoGenerationSyncTest") == {
-                "num_inference_steps": 4,
-                "request_timeout": 600,
+                "num_inference_steps": 40,
+                "request_timeout": 1800,
             }
 
     def test_all_video_suites_single_device(self):

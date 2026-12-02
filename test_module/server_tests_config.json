@@ -41,7 +41,9 @@
       "genmo/mochi-1-preview",
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep",
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode",
-      "Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode"
+      "Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode",
+      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-PythonSync",
+      "Wan-AI/Wan2.2-I2V-A14B-Diffusers-PythonSync"
     ],
     "LLM": [
       "openai/gpt-oss-120b",
@@ -327,7 +329,8 @@
       "weights": [
         "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
         "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep",
-        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode"
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode",
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-PythonSync"
       ],
       "category": "VIDEO",
       "compatible_devices": [
@@ -343,7 +346,8 @@
       "id_name": "wan-i2v",
       "weights": [
         "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
-        "Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode"
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode",
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers-PythonSync"
       ],
       "category": "VIDEO",
       "compatible_devices": [

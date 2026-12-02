@@ -9,9 +9,15 @@ image-to-video model) keeps the request open until the video is made and answers
 with the mp4 itself: no job to poll. Every other video test submits a job and
 polls it, so this is the only one that covers the synchronous path.
 
-Only the C++ server has it. The Python media server has no per-request ``async``
-and answers 202 with a job, so on any server without the ``tt_video_*`` metrics
-(the C++ server's) the test reports NA instead of a failure.
+The C++ server has it per request. The Python media server answers synchronously
+only when it was started with ``USE_ASYNC_VIDEO=False`` (server-wide, and it ignores
+``?async=false``): the ``-PythonSync`` catalog variants set it in their ``env_vars``.
+On a Python server started the usual way, and on any server that is neither, the test
+reports NA instead of a failure.
+
+The report has ``server`` (``cpp`` or ``python``), ``num_inference_steps`` and
+``elapsed_seconds``, so the 40 step runs can be put next to the async benchmark of the
+same model (``ttft``) and to each other.
 """
 
 import logging
@@ -43,6 +49,7 @@ I2V_PATH = "/v1/videos/generations/i2v"
 DEFAULT_NUM_INFERENCE_STEPS = 4
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 1200
 CPP_SERVER_METRICS_PREFIX = "tt_video_"
+FALSE_VALUES = ("0", "false", "no", "off")
 
 HTTP_OK = 200
 
@@ -92,11 +99,22 @@ class VideoGenerationSyncTest(BaseTest):
             for line in response.text.splitlines()
         )
 
+    def _python_sync(self) -> bool:
+        """The served model's spec starts the Python server with USE_ASYNC_VIDEO off."""
+        spec = getattr(self.ctx, "model_spec", None)
+        env_vars = getattr(spec, "env_vars", None) or {}
+        return str(env_vars.get("USE_ASYNC_VIDEO", "")).lower() in FALSE_VALUES
+
     async def _run_specific_test_async(self):
-        if not self._is_cpp_server():
+        if self._is_cpp_server():
+            server = "cpp"
+        elif self._python_sync():
+            server = "python"
+        else:
             raise NotApplicable(
-                "synchronous generation (?async=false) is a C++ server feature; "
-                "this server has no tt_video_* metrics"
+                "synchronous generation is a C++ server feature (?async=false), or a "
+                "Python server started with USE_ASYNC_VIDEO=False; this server is "
+                "neither (no tt_video_* metrics, USE_ASYNC_VIDEO not off in the spec)"
             )
 
         timeout = self.targets.get("request_timeout", DEFAULT_REQUEST_TIMEOUT_SECONDS)
@@ -104,7 +122,7 @@ class VideoGenerationSyncTest(BaseTest):
         model_name = self.ctx.model_spec.model_name if self.ctx is not None else ""
         path, payload = sync_request(model_name, steps)
         url = f"{self.base_url}{path}?async=false"
-        logger.info(f"Synchronous request to {url} ({steps} steps)")
+        logger.info(f"Synchronous request to {url} ({steps} steps, {server} server)")
 
         started = time.perf_counter()
         async with aiohttp.ClientSession(
@@ -118,7 +136,12 @@ class VideoGenerationSyncTest(BaseTest):
 
         if status != HTTP_OK:
             logger.error(f"sync request failed: status={status} body={body[:300]!r}")
-            return {"success": False, "reason": "status", "status": status}
+            return {
+                "success": False,
+                "reason": "status",
+                "status": status,
+                "server": server,
+            }
         if not is_mp4(body):
             logger.error(f"sync reply is not an mp4: {content_type} {body[:80]!r}")
             return {
@@ -126,6 +149,7 @@ class VideoGenerationSyncTest(BaseTest):
                 "reason": "not_mp4",
                 "content_type": content_type,
                 "size_bytes": len(body),
+                "server": server,
             }
 
         out_dir = Path("/tmp/videos")
@@ -140,6 +164,8 @@ class VideoGenerationSyncTest(BaseTest):
             "content_type": content_type,
             "elapsed_seconds": elapsed,
             "num_inference_steps": steps,
+            "server": server,
+            "steps_per_second": steps / elapsed if elapsed > 0 else None,
         }
 
 
