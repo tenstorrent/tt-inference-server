@@ -472,8 +472,10 @@ FLUX3_DP_UNSERVED_SIZES = {(2, 2): ("4K",)}
 # four of two (2, 2) groups (DP8). Names in dp_processes.
 FLUX3_DP_PROCESSES = {(4, 2): "HALF_PCIE_IDS", (2, 2): "QUARTER_PCIE_IDS"}
 # The measured throughput pick per served size (tt-metal dp_processes, max
-# img/s per Galaxy): DP8 at 1K, DP4 at 2K (DP8 only with 10 references) and
-# 4K. FLUX3_DP_GROUP_SHAPE=auto takes DP8 only when every served size picks it.
+# img/s per Galaxy): DP8 at 1K; DP4 at 2K (DP8 with 5, 7 or 10 references)
+# and at 4K (no group pick with 3, 5 or 7 references: one SP8 x TP4 pipeline,
+# FLUX3_DP_GROUP_SHAPE unset). auto takes DP8 only when every served size
+# picks it.
 FLUX3_DP_PICKS = {"1K": (2, 2), "2K": (4, 2), "4K": (4, 2)}
 _FLUX3_GROUP_ERROR = re.compile(r"group process .+?: (\w+): (.*)", re.S)
 _FLUX3_GROUP_DIED = re.compile(r"group process .+ died( \(\w+\))?")
