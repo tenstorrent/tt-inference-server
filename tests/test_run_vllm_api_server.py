@@ -344,3 +344,68 @@ def test_ensure_weights_available_raises_when_unreachable_and_no_weights(
 
     with pytest.raises(RuntimeError):
         run_vllm_api_server_module.ensure_weights_available(_weights_spec())
+
+
+MESH_GRAPH_SPEC_PATH = (
+    "../../tt-metal/tt_metal/fabric/mesh_graph_descriptors/"
+    "single_bh_galaxy_torus_xy_graph_descriptor.textproto"
+)
+
+
+def test_set_runtime_env_vars_resolves_tt_metal_path_through_tt_metal_home(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    """A local server runs from vllm-tt-metal/src with tt-metal elsewhere, so a
+    ../../tt-metal/ spec path must point into TT_METAL_HOME."""
+    monkeypatch.setenv("TT_METAL_HOME", str(tmp_path / "tt-metal"))
+    monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
+    monkeypatch.delenv("MESH_DEVICE", raising=False)
+
+    run_vllm_api_server_module.set_runtime_env_vars(
+        {
+            "env_vars": {
+                "TT_MESH_GRAPH_DESC_PATH": MESH_GRAPH_SPEC_PATH,
+                "MESH_DEVICE": "BH-Galaxy",
+            }
+        }
+    )
+
+    assert os.environ["TT_MESH_GRAPH_DESC_PATH"] == str(
+        tmp_path
+        / "tt-metal"
+        / "tt_metal/fabric/mesh_graph_descriptors"
+        / "single_bh_galaxy_torus_xy_graph_descriptor.textproto"
+    )
+    assert os.environ["MESH_DEVICE"] == "BH-Galaxy"
+
+
+def test_set_runtime_env_vars_container_layout_resolves_to_same_file(
+    monkeypatch, run_vllm_api_server_module
+):
+    """In the container (cwd ${APP_DIR}/src, TT_METAL_HOME=${HOME_DIR}/tt-metal)
+    the resolved path is the file the relative path already named."""
+    home_dir = "/home/container_app_user"
+    monkeypatch.setenv("TT_METAL_HOME", f"{home_dir}/tt-metal")
+    monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
+
+    run_vllm_api_server_module.set_runtime_env_vars(
+        {"env_vars": {"TT_MESH_GRAPH_DESC_PATH": MESH_GRAPH_SPEC_PATH}}
+    )
+
+    container_cwd = Path(home_dir) / "app" / "src"
+    assert os.environ["TT_MESH_GRAPH_DESC_PATH"] == os.path.normpath(
+        container_cwd / MESH_GRAPH_SPEC_PATH
+    )
+
+
+def test_set_runtime_env_vars_keeps_path_without_tt_metal_home(
+    monkeypatch, run_vllm_api_server_module
+):
+    monkeypatch.delenv("TT_METAL_HOME", raising=False)
+    monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
+
+    run_vllm_api_server_module.set_runtime_env_vars(
+        {"env_vars": {"TT_MESH_GRAPH_DESC_PATH": MESH_GRAPH_SPEC_PATH}}
+    )
+
+    assert os.environ["TT_MESH_GRAPH_DESC_PATH"] == MESH_GRAPH_SPEC_PATH

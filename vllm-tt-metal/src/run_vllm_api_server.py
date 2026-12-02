@@ -528,6 +528,26 @@ def set_metal_timeout_env_vars():
     logger.info(f"Set TT_METAL_DISPATCH_TIMEOUT_COMMAND_TO_EXECUTE={timeout_cmd}")
 
 
+TT_METAL_RELATIVE_PREFIX = "../../tt-metal/"
+
+
+def resolve_tt_metal_relative_path(value):
+    """Resolve a model-spec path of the form ../../tt-metal/<path> through TT_METAL_HOME.
+
+    Model specs name tt-metal files (e.g. TT_MESH_GRAPH_DESC_PATH) relative to the
+    container working directory ${APP_DIR}/src, from where ../../tt-metal is
+    ${HOME_DIR}/tt-metal, i.e. TT_METAL_HOME. A local server (run.py --local-server)
+    runs from vllm-tt-metal/src of the repo checkout, and tt-metal is wherever
+    TT_METAL_HOME points, so the working-directory-relative path does not exist there.
+    Resolving through TT_METAL_HOME gives the same file in the container and the
+    right one on the host.
+    """
+    tt_metal_home = os.getenv("TT_METAL_HOME")
+    if not tt_metal_home or not value.startswith(TT_METAL_RELATIVE_PREFIX):
+        return value
+    return str(Path(tt_metal_home) / value[len(TT_METAL_RELATIVE_PREFIX) :])
+
+
 def set_runtime_env_vars(model_spec_json):
     """Set runtime environment variables from model spec.
 
@@ -566,6 +586,7 @@ def set_runtime_env_vars(model_spec_json):
                 f"env var value:={value} is not a string, converting to string: {value}"
             )
             value = str(value)
+        value = resolve_tt_metal_relative_path(value)
 
         original_value = os.getenv(key)
         if original_value is not None:
