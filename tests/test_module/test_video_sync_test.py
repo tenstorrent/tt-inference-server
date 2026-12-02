@@ -44,11 +44,16 @@ def test_i2v_request_goes_to_the_i2v_route_with_the_fixture_at_frame_zero():
     assert image_prompt["image"] and not image_prompt["image"].startswith("data:")
 
 
-def _test(base_url: str, model_name: str, targets: dict | None = None):
+def _test(
+    base_url: str,
+    model_name: str,
+    targets: dict | None = None,
+    env_vars: dict | None = None,
+):
     ctx = SimpleNamespace(
         service_port=8000,
         base_url=base_url,
-        model_spec=SimpleNamespace(model_name=model_name),
+        model_spec=SimpleNamespace(model_name=model_name, env_vars=env_vars or {}),
     )
     return VideoGenerationSyncTest(
         TestConfig({"timeout": 60}), targets or {"num_inference_steps": 2}, ctx=ctx
@@ -62,7 +67,7 @@ def test_a_server_without_the_cpp_metrics_is_not_applicable(monkeypatch):
         asyncio.run(test._run_specific_test_async())
 
 
-def _server(sync_reply):
+def _server(sync_reply, metrics_text="tt_video_generation_seconds_count 0\n"):
     seen = {}
 
     async def generate(request):
@@ -72,7 +77,7 @@ def _server(sync_reply):
         return sync_reply()
 
     async def metrics(_request):
-        return web.Response(text="tt_video_generation_seconds_count 0\n")
+        return web.Response(text=metrics_text)
 
     app = web.Application()
     app.router.add_post(T2V_PATH, generate)
@@ -125,3 +130,51 @@ def test_a_200_that_is_not_an_mp4_fails():
     result = _run(server, "Wan2.2-T2V-A14B-Diffusers")
     assert result["success"] is False
     assert result["reason"] == "not_mp4"
+
+
+def _run_python(server, model_name, env_vars):
+    """A Python server has no tt_video_* metrics: the spec's env_vars decide."""
+
+    async def go():
+        await server.start_server()
+        try:
+            test = _test(
+                str(server.make_url("")).rstrip("/"), model_name, env_vars=env_vars
+            )
+            loop = asyncio.get_running_loop()
+            assert not await loop.run_in_executor(None, test._is_cpp_server)
+            return await test._run_specific_test_async()
+        finally:
+            await server.close()
+
+    return asyncio.run(go())
+
+
+def test_a_python_server_started_in_sync_mode_is_tested():
+    server, seen = _server(
+        lambda: web.Response(body=FAKE_MP4, content_type="video/mp4"),
+        metrics_text="http_requests_total 0\n",
+    )
+    result = _run_python(
+        server, "Wan2.2-T2V-A14B-Diffusers-PythonSync", {"USE_ASYNC_VIDEO": "False"}
+    )
+    assert result["success"] is True
+    assert result["server"] == "python"
+    assert result["steps_per_second"] > 0
+    assert seen["path"] == T2V_PATH
+
+
+def test_a_python_server_in_the_default_async_mode_is_not_applicable():
+    server, _ = _server(
+        lambda: web.json_response({"id": "j"}, status=202),
+        metrics_text="http_requests_total 0\n",
+    )
+    with pytest.raises(NotApplicable):
+        _run_python(server, "Wan2.2-T2V-A14B-Diffusers", {})
+
+
+def test_the_report_names_the_server_and_the_step_rate():
+    server, _ = _server(lambda: web.Response(body=FAKE_MP4, content_type="video/mp4"))
+    result = _run(server, "Wan2.2-T2V-A14B-Diffusers")
+    assert result["server"] == "cpp"
+    assert result["num_inference_steps"] == 2

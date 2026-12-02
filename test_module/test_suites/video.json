@@ -152,10 +152,10 @@
                 {
                     "template": "VideoGenerationSyncTest",
                     "enabled": true,
-                    "description": "Synchronous video generation (?async=false), C++ server only",
+                    "description": "Synchronous video generation, 40 steps: C++ (?async=false) or Python (USE_ASYNC_VIDEO=False)",
                     "targets": {
-                        "num_inference_steps": 4,
-                        "request_timeout": 600
+                        "num_inference_steps": 40,
+                        "request_timeout": 1800
                     }
                 }
             ]

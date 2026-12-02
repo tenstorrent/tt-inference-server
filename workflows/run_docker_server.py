@@ -126,6 +126,13 @@ _CPP_VIDEO_RUNNER_BY_MODEL_NAME = {
     "Wan2.2-T2V-A14B-Diffusers-Multihost4": "tt-wan2.2",
 }
 
+# Catalog variants of a model the Python media server serves under another name: the
+# server takes the model it knows (MODEL), the variant only changes env_vars.
+_PYTHON_MEDIA_MODEL_OF_VARIANT = {
+    "Wan2.2-T2V-A14B-Diffusers-PythonSync": "Wan2.2-T2V-A14B-Diffusers",
+    "Wan2.2-I2V-A14B-Diffusers-PythonSync": "Wan2.2-I2V-A14B-Diffusers",
+}
+
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS: one group)
 _CPP_VIDEO_DEVICE_DEFAULTS = {
     "t3k": ("t3k", "(0,1,2,3)"),
@@ -355,12 +362,14 @@ def get_media_server_docker_env_vars(model_spec):
     env_vars = {
         "CACHE_ROOT": "/home/container_app_user/cache_root",  # TODO: remove this
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",  # Keep HF weight cache on the persistent cache_root volume
-        "MODEL": model_spec.model_name,
+        "MODEL": _PYTHON_MEDIA_MODEL_OF_VARIANT.get(
+            model_spec.model_name, model_spec.model_name
+        ),
         "DEVICE": model_spec.device_type.name.lower(),
     }
 
     logger.info(
-        f"Media server environment variables: MODEL={model_spec.model_name}, DEVICE={model_spec.device_type.name.lower()}"
+        f"Media server environment variables: MODEL={env_vars['MODEL']}, DEVICE={model_spec.device_type.name.lower()}"
     )
     return env_vars
 
