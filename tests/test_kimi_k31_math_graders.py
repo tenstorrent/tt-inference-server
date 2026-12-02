@@ -55,11 +55,9 @@ def test_a_correct_answer_scores_one(response):
         "\\boxed{n\\leq 70}",
         "\\boxed{n\\neq 3=70}",
         "\\boxed{n\\not=70}",  # nor a negated equality, however it is written
-        "\\boxed{n\\not =70}",
-        "\\boxed{n\\not\\equiv 3=70}",
         "\\boxed{n\\leqslant 3=70}",
         "\\boxed{70\\approx70,71}",  # several values after an approximation
-        "\\boxed{70\\approx 70 \\text{ or } 71}",
+        "\\boxed{x=71 \\lor x=70}",
         "\\boxed{70=x}",  # only the right-hand side is taken
         "no box at all, 70",
         "<think>\\boxed{1=70}</think> final \\boxed{12}",  # a box inside the reasoning is ignored

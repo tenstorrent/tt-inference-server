@@ -563,9 +563,15 @@ def test_sweep_stops_at_a_model_s_input_ceiling(monkeypatch):
     spec = replace(_super_cluster_spec(1048576), model_name="Kimi-K3.1-Pro")
 
     sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
-    ceiling = benchmark_config.MODEL_MAX_ISL["Kimi-K3.1-Pro"]
-    assert ceiling < 1024000 - 128
-    assert max(p.isl for p in sweep) == ceiling - 4096
+    assert max(p.isl for p in sweep) == 1014784  # not the shared 1,023,872 point
+
+
+def test_reference_rows_are_all_kept_without_the_cap(monkeypatch):
+    """Rows without isl/osl can sit above the spec's max_concurrency."""
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    for spec in MODEL_SPECS.values():
+        rows = benchmark_config.get_benchmark_config(spec).tasks[0].param_map
+        assert len(rows[spec.device_type]) == len(spec.device_model_spec.perf_reference)
 
 
 def test_gemma4_default_entries_gate_at_their_max_users():

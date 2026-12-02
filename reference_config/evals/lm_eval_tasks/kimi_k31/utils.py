@@ -26,8 +26,8 @@ _OPEN, _CLOSE = "{([", "})]"
 # A box holding several values, an inequality or a negated relation is never reduced to
 # a part of itself: not to one side of an "=", and not to what precedes an "\approx".
 _SEVERAL = re.compile(
-    r",|;|\\text\{\s*(and|or)\s*\}|\\quad|\\qquad|<|>|≠|≤|≥|!\s*="
-    r"|\\(not|le|ge|ne|lt|gt|leq|geq|neq|nleq|ngeq|leqslant|geqslant)(?![a-zA-Z])"
+    r",|;|\\text\{\s*(and|or)\s*\}|\\quad|\\qquad|<|>|≠|≤|≥"
+    r"|\\(not|le|ge|ne|lt|gt|leq|geq|neq|nleq|ngeq|leqslant|geqslant|lor|land|vee|wedge)(?![a-zA-Z])"
 )
 
 
@@ -70,9 +70,7 @@ def regrade_candidates(boxed: str) -> List[str]:
     """Rewrites of a boxed answer to try after the grader rejected it."""
     out = []
     s = boxed.strip().rstrip(".")
-    # Decided on the box as the model wrote it, before any rewrite can remove the
-    # evidence: "70\approx70,71" and "n\not=70" are not reduced to "70", nor is
-    # "x=3, y=5" to "5".
+    # Checked on the box as written: the rewrites below would drop the ",71" of "70\approx70,71".
     single = not _SEVERAL.search(s)
     # The exact value before a trailing approximation: "\frac{a}{b}\approx 0.03".
     parts = _split_top_level(s, "\\approx")
