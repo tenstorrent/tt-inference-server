@@ -611,6 +611,18 @@
                 }
             }
         },
+        "Nanbeige/Nanbeige4.3-33B": {
+            "inference_engine": "vLLM",
+            "impl": "nanbeige43-33b-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
         "google/gemma-4-31b-it": {
             "inference_engine": "FORGE",
             "ci": {
