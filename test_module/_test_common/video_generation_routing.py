@@ -27,6 +27,8 @@ GENERATIONS_API_JOBS_ENDPOINT = "v1/jobs"
 # full repo ID match.
 GENERATIONS_API_SUBMIT_ENDPOINTS = {
     "Wan2.2-I2V-A14B-Diffusers": "v1/generations/wan-ai/wan2.2-i2v-a14b",
+    # The same model with the runner in a worker process (C++ server).
+    "Wan2.2-I2V-A14B-Diffusers-WorkerMode": "v1/generations/wan-ai/wan2.2-i2v-a14b",
     "MiniMax-H3-FL2VA": "v1/generations/minimaxai/minimax-h3-fl2va",
     "MiniMax-H3-Ref2VA": "v1/generations/minimaxai/minimax-h3-ref2va",
     "MiniMax-H3-FL2VA-LightX2V": "v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",

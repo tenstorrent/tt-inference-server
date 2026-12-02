@@ -115,6 +115,8 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 # name of the C++ mesh table, so "blackhole_galaxy" becomes "bh-galaxy".
 _CPP_VIDEO_RUNNER_BY_MODEL_NAME = {
     "Wan2.2-T2V-A14B-Diffusers-CanaryDeep": "tt-wan2.2",
+    "Wan2.2-I2V-A14B-Diffusers-WorkerMode": "tt-wan2.2-i2v",
+    "Wan2.2-T2V-A14B-Diffusers-WorkerMode": "tt-wan2.2",
     "Wan2.2-T2V-A14B-Diffusers": "tt-wan2.2",
     "Wan2.2-I2V-A14B-Diffusers": "tt-wan2.2-i2v",
     # MiniMax-H3 Ref2VA with the lightx2v 4-step adapter (bh-galaxy only: the C++

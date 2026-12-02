@@ -9,8 +9,9 @@ queue is a deque in memory: no worker process, no shared memory, no request/resp
 files. Every case starts its own tt_media_server_cpp (private ports, shm names and
 output folder). Cases:
 
-  selection  only the DEVICE_IDS groups decide: one group (also one with several chips)
-             -> in process; two groups -> two worker processes; a refused
+  selection  the DEVICE_IDS groups decide: one group (also one with several chips)
+             -> in process; two groups -> two worker processes; one group with
+             TT_VIDEO_WORKER_MODE=1 -> one worker process; a refused
              configuration ends with exit code 1 and no metrics segment left
   shape      no child process, no shm queue, no ipc folder, liveness shows the
              server pid as the worker
@@ -135,6 +136,28 @@ def case_selection(wd):
             "two worker processes",
             str(sorted(pids)),
         )
+    finally:
+        w.stop(proc)
+
+    # TT_VIDEO_WORKER_MODE=1 keeps the worker process for a single group (how CI runs the
+    # one mesh of a Galaxy in worker mode)
+    port = 18190
+    proc, log, _ = server(port, "s5", wd, DEVICE_IDS="(0,1,2,3)", TT_VIDEO_WORKER_MODE="1")
+    try:
+        note(ready(port), "TT_VIDEO_WORKER_MODE=1 with one group: ready")
+        info = w.liveness(port).get("worker_info") or {}
+        pids = {v.get("pid") for v in info.values()}
+        note(
+            len(info) == 1 and proc.pid not in pids,
+            "one worker process, not the server process",
+            str(sorted(pids)),
+        )
+        note(
+            "worker-backed video service" in log.read_text(errors="replace"),
+            "the log says worker-backed",
+        )
+        job = create(port)
+        note(job[0] in (200, 202), "a job is accepted", str(job[0]))
     finally:
         w.stop(proc)
 

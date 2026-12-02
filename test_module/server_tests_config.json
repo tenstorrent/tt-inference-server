@@ -39,7 +39,9 @@
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
       "genmo/mochi-1-preview",
-      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep"
+      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep",
+      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode",
+      "Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode"
     ],
     "LLM": [
       "openai/gpt-oss-120b",
@@ -324,7 +326,8 @@
     "wan": {
       "weights": [
         "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
-        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep"
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep",
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode"
       ],
       "category": "VIDEO",
       "compatible_devices": [
@@ -339,7 +342,8 @@
     "wan_i2v": {
       "id_name": "wan-i2v",
       "weights": [
-        "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode"
       ],
       "category": "VIDEO",
       "compatible_devices": [

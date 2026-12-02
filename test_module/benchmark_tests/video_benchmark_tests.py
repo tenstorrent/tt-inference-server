@@ -46,6 +46,8 @@ DEFAULT_VIDEO_TIMEOUT_SECONDS = 1200
 # Keyed by full HF repo id.
 VIDEO_INFERENCE_STEPS = {
     "Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep": 40,
+    "Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode": 40,
+    "Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode": 40,
     "genmo/mochi-1-preview": 50,
     "Wan-AI/Wan2.2-T2V-A14B-Diffusers": 40,
     "Wan-AI/Wan2.2-I2V-A14B-Diffusers": 40,

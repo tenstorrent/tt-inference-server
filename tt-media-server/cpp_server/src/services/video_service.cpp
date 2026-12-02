@@ -195,10 +195,13 @@ void VideoService::prepareOutputDir() {
               outDir.string(), removed);
 }
 
-// Only the number of DEVICE_IDS groups decides: one group means one device
-// (or one mesh), so one runner and no second process; several groups need one
-// worker process each.
-bool VideoService::useInProcess() { return config::numWorkers() == 1; }
+// The number of DEVICE_IDS groups decides: one group means one device (or one
+// mesh), so one runner and no second process; several groups need one worker
+// process each. TT_VIDEO_WORKER_MODE=1 keeps the worker process for one group
+// too, which is how a one-mesh deployment (a Galaxy) is tested in worker mode.
+bool VideoService::useInProcess() {
+  return config::numWorkers() == 1 && envInt64("TT_VIDEO_WORKER_MODE", 0) == 0;
+}
 
 VideoService::VideoService(
     config::VideoConfig config,
