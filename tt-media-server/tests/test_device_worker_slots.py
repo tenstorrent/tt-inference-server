@@ -16,6 +16,9 @@ import pytest
 from config.constants import SHUTDOWN_SIGNAL, CanaryProbeRequest
 
 WAIT = 5.0
+# (thread, runner, task queue) of each worker loop a test starts; the exits
+# fixture stops them
+_STARTED = []
 
 
 class _TaskQueue:
@@ -70,6 +73,7 @@ class _Runner:
         self.errors = {}
         self.probes = []
         self.closed = False
+        self.stopped = threading.Event()
 
     def run(self, requests, slot):
         (request,) = requests
@@ -78,7 +82,10 @@ class _Runner:
             self.running.add(slot)
             self.most_running = max(self.most_running, len(self.running))
         try:
-            self.release.setdefault(task, threading.Event()).wait(WAIT)
+            release = self.release.setdefault(task, threading.Event())
+            if self.stopped.is_set():
+                release.set()
+            release.wait(WAIT)
             if task in self.errors:
                 raise self.errors[task]
             return [f"image {task} on {slot}"]
@@ -95,6 +102,12 @@ class _Runner:
 
     def done(self, task):
         self.release.setdefault(task, threading.Event()).set()
+
+    def stop(self):
+        """Every request returns at once, held or still to come."""
+        self.stopped.set()
+        for release in list(self.release.values()):
+            release.set()
 
 
 def _request(task):
@@ -117,7 +130,16 @@ def exits(monkeypatch):
     monkeypatch.setattr(
         worker, "settings", SimpleNamespace(flux3_dp_slot_deadline_seconds=WAIT * 2)
     )
-    return calls
+    yield calls
+    # Stop every worker the test started while os._exit is still the stub: a
+    # loop or deadline timer left running would reach the real one later.
+    started = list(_STARTED)
+    _STARTED.clear()
+    for thread, runner, tasks in started:
+        runner.stop()
+        tasks.put(SHUTDOWN_SIGNAL)
+    for thread, _, _ in started:
+        thread.join(WAIT)
 
 
 def _start(runner, tasks, worker_id="0"):
@@ -139,6 +161,7 @@ def _start(runner, tasks, worker_id="0"):
         daemon=True,
     )
     thread.start()
+    _STARTED.append((thread, runner, tasks))
     return thread, results, errors
 
 
@@ -239,8 +262,11 @@ def test_a_hung_group_fails_every_held_job_and_exits(exits, monkeypatch):
 def test_a_deep_probe_asks_the_runner_without_taking_the_groups(exits):
     runner = _Runner()
     probe = CanaryProbeRequest(deep=True)
-    tasks = _TaskQueue([_request("a"), probe, _request("b")])
+    tasks = _TaskQueue([_request("a")])
     _, results, _ = _start(runner, tasks)
+    _until(lambda: runner.running == {0})
+    tasks.put(probe)
+    tasks.put(_request("b"))
     _until(lambda: results.items and len(runner.running) == 2)
     # answered while "a" renders, and "b" did not wait for it
     assert [(task, value) for _, task, value in results.items] == [
@@ -302,7 +328,8 @@ def test_an_exiting_worker_reports_a_request_once(exits):
     runner.done("bad")
     _until(lambda: exits)
     runner.done("sibling")
-    time.sleep(0.2)
+    _until(lambda: len(errors.items) >= 2)
+    time.sleep(0.2)  # a second report of either would land by now
     assert sorted(task for _, task, _ in errors.items) == ["bad", "sibling"]
 
 
@@ -337,7 +364,8 @@ def test_a_request_failing_while_the_exit_kills_is_reported_once(exits):
     _until(lambda: len(runner.running) == 2)
     runner.done("bad")
     _until(lambda: exits)
-    time.sleep(0.2)
+    _until(lambda: len(errors.items) >= 2)
+    time.sleep(0.2)  # a second report of either would land by now
     assert sorted(task for _, task, _ in errors.items) == ["bad", "sibling"]
 
 

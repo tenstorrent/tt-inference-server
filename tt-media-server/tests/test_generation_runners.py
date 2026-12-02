@@ -9,6 +9,7 @@ loaded against fake tt-metal modules, as in test_video_stage_metrics_wiring."""
 import importlib.util
 import pathlib
 import sys
+import time
 from io import BytesIO
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -1281,7 +1282,9 @@ def test_flux3_dp_waits_for_another_worker_filling_the_weight_cache(
         waits.append(seconds)
         (dit / "flux3_klein_dp_4x2.ready").touch()
 
-    monkeypatch.setattr(runners.time, "sleep", sleep)
+    monkeypatch.setattr(
+        runners, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
+    )
     dp_runner._set_group_env()
     dp_runner.create_pipeline()
     assert waits == [5] and len(_FakeGroups.made) == 1  # only the serving groups
@@ -1295,7 +1298,11 @@ def test_flux3_dp_gives_up_on_a_weight_cache_lock_that_is_never_released(
     monkeypatch.setenv("TT_DIT_CACHE_DIR", str(dit))
     (dit / "flux3_klein_dp_4x2.lock").touch()
     dp_runner.settings.weights_distribution_timeout_seconds = 0
-    monkeypatch.setattr(runners.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        runners,
+        "time",
+        SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None),
+    )
     dp_runner._set_group_env()
     with pytest.raises(TimeoutError, match="held and no flux3_klein_dp_4x2.ready"):
         dp_runner._fill_weight_cache(_FakeGroups, Path("/weights"))
