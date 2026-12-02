@@ -95,7 +95,7 @@ def cpp_adapter_names():
 
 def test_every_adapter_the_cpp_models_name_exists():
     wanted = cpp_adapter_names()
-    assert wanted == {"wan_t2v", "wan_i2v"}
+    assert wanted == {"wan_t2v", "wan_i2v", "minimax"}
     assert wanted <= set(adapters.adapter_names()), wanted - set(
         adapters.adapter_names()
     )
@@ -144,9 +144,16 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         if e != "SP_RUNNER"  # drives an external process, not a tt_dit pipeline
     }
     cpp = _checked_in_mesh_table()
-    # The C++ server runs the Wan2.2 runners only (the rest of the Python
-    # runners are not ported here); each of them must be a Python runner.
-    assert set(cpp) == {"tt-wan2.2", "tt-wan2.2-i2v"}
+    # The C++ server runs the Wan2.2 and MiniMax-H3 runners (the rest of the
+    # Python runners are not ported here); each of them must be a Python runner.
+    assert set(cpp) == {
+        "tt-wan2.2",
+        "tt-wan2.2-i2v",
+        "tt-minimax-h3-fl2va",
+        "tt-minimax-h3-ref2va",
+        "tt-minimax-h3-fl2va-lightx2v",
+        "tt-minimax-h3-ref2va-lightx2v",
+    }
     assert set(cpp) <= python_runners
     expected = {}
     for (runner, device), cfg in ModelConfigs.items():
@@ -241,7 +248,7 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
 
 
 # --------------------------------------------------------------------------
-# Mochi, LTX, MiniMax, images
+# MiniMax-H3
 # --------------------------------------------------------------------------
 
 
@@ -256,3 +263,83 @@ def test_i2v_dbcache_switch(monkeypatch):
     assert wan.i2v_cache_kwargs() == {}
     monkeypatch.setenv("WAN22_I2V_DBCACHE", "0")
     assert wan.i2v_cache_kwargs() == {"config_overrides": {"cache_config": None}}
+
+
+def minimax_output(video_format="rgb_float"):
+    import torch
+
+    video = (
+        torch.zeros(1, 3, 2, 4, 6)
+        if video_format == "rgb_float"
+        else np.zeros((2, 6, 4), np.uint8)
+    )
+    return types.SimpleNamespace(
+        video=video, audio=torch.zeros(1, 2, 100), sampling_rate=16000,
+        fps=24.0, video_format=video_format,
+    )  # fmt: skip
+
+
+def test_minimax_maps_the_cpp_call_to_the_pipeline(monkeypatch):
+    P = pipeline_class(minimax_output())
+    fake_module(
+        monkeypatch,
+        "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3",
+        MiniMaxH3Pipeline=P,
+    )
+    refs = {}
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.packing_ref2va",
+        MiniMaxH3Reference=lambda **kw: refs.setdefault("made", []).append(kw) or kw,
+        decode_reference_audio=lambda p: ("wave", 16000),
+        reference_from_video_file=lambda p: "video-ref",
+    )  # fmt: skip
+    options = {
+        "pipeline": "h3", "task": "ref2va", "weights_dir": None, "dit_fsdp": True,
+        "trace_denoise": None, "bucket_denoise": None,
+    }  # fmt: skip
+    adapter = adapters.create("minimax", "MESH", options)
+    assert P.created[0][1]["task"] == "ref2va" and "lora_path" not in P.created[0][1]
+    result = adapter.call(
+        {
+            "prompt": "x", "num_frames": 124, "aspect_ratio": [16, 9], "height": None,
+            "width": None, "num_inference_steps": 50, "seed": 3,
+            "first_image": png_b64(), "references": {"images": [png_b64()]},
+        }
+    )  # fmt: skip
+    args, kwargs = P.created[0][2].calls[0]
+    assert args == ("x",) and kwargs["aspect_ratio"] == (16, 9)
+    assert kwargs["image"].size == (8, 6) and kwargs["last_image"] is None
+    assert kwargs["references"][0]["image"].size == (8, 6)
+    assert result["kind"] == "av" and result["frames"].shape == (2, 4, 6, 3)
+    assert result["frames"].dtype == np.float32 and result["audio"].shape == (2, 100)
+    assert result["sampling_rate"] == 16000 and result["pixel_format"] == "rgb24"
+
+
+def test_minimax_variants_and_planar_video(monkeypatch):
+    P = pipeline_class(minimax_output("yuv420"))
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo",
+        MiniMaxH3TurboPipeline=P,
+    )  # fmt: skip
+    options = {
+        "pipeline": "turbo", "task": "fl2va", "weights_dir": "/w", "dit_fsdp": False,
+        "trace_denoise": False, "bucket_denoise": None, "lora_path": "/l",
+        "video_shift": 6.0, "audio_shift": 3.0,
+    }  # fmt: skip
+    adapter = adapters.create("minimax", "MESH", options)
+    assert (
+        P.created[0][1]["video_shift"] == 6.0 and P.created[0][1]["lora_path"] == "/l"
+    )
+    result = adapter.call({"prompt": "x", "aspect_ratio": [16, 9]})
+    assert result["pixel_format"] == "yuv420p" and result["frames"].dtype == np.uint8
+
+
+def test_minimax_preset(monkeypatch):
+    fake_module(monkeypatch, "ttnn", Topology=types.SimpleNamespace(Ring="Ring"))
+    seen = []
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3",
+        resolve_mesh_preset=lambda shape: seen.append(shape) or {"topology": "Ring", "trace_denoise": True},
+    )  # fmt: skip
+    assert adapters.minimax_preset(4, 32) == {"ring": True, "trace_denoise": True}
+    assert seen == [(4, 32)]

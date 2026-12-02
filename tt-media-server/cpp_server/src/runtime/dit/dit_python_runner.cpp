@@ -202,6 +202,12 @@ void DiTRunner::openDevice() {
   setCpuThreadLimits();
   py::module_ ttnn = py::module_::import("ttnn");
   python_->host.blackhole = isBlackhole(ttnn);
+  python_->host.minimaxPreset = [](MeshShape mesh) {
+    py::dict preset = py::module_::import("cpp_dit_adapters")
+                          .attr("minimax_preset")(mesh.rows, mesh.cols);
+    return MiniMaxPreset{preset["ring"].cast<bool>(),
+                         preset["trace_denoise"].cast<bool>()};
+  };
   std::error_code ec;
   std::filesystem::create_directories(model_->config().outputDir, ec);
   python_->mesh = openMesh(model_->mesh(), model_->deviceParams(python_->host));

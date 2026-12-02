@@ -45,4 +45,92 @@ class WanI2VModel : public WanModel {
   bool requiresImageConditioning() const override { return true; }
 };
 
+// -- MiniMax-H3 -------------------------------------------------------------
+
+constexpr int kMiniMaxSteps = 50;
+constexpr int kMiniMaxLightX2VSteps = 5;
+
+/** MiniMax-H3 text to video with sound (task t2va). Subclasses change the
+ *  task, the step count, the pipeline class and the extra inputs. */
+class MiniMaxModel : public DiTModel {
+ public:
+  MiniMaxModel(RunnerConfig config, ModelSpec spec);
+  std::string adapterName() const override { return "minimax"; }
+  Json::Value adapterOptions(const HostEnv& host) const override;
+  Json::Value buildCall(const DiTRequest& request) const override;
+  DeviceParams deviceParams(const HostEnv& host) const override;
+  bool runsWarmupRequest() const override { return false; }
+
+ protected:
+  virtual std::string task() const { return "t2va"; }
+  /** nullopt: FSDP on Wormhole, off on Blackhole. */
+  virtual std::optional<bool> ditFsdp() const { return std::nullopt; }
+  /** nullopt: 65536 on Blackhole, 32768 on Wormhole. */
+  virtual std::optional<int> l1SmallBytes() const { return std::nullopt; }
+  virtual int numInferenceSteps() const { return kMiniMaxSteps; }
+  /** Adds the model-specific create() options. */
+  virtual void addPipelineOptions(Json::Value&) const {}
+  /** Adds the model-specific call arguments (keyframes, references). */
+  virtual void addCallInputs(Json::Value&, const DiTRequest&) const {}
+  int stepsFor(const DiTRequest&) const override { return numInferenceSteps(); }
+};
+
+/** Optional first (frame_pos 0) and last (frame_pos -1) keyframes; a text-only
+ *  request runs as t2va. */
+class MiniMaxFL2VAModel : public MiniMaxModel {
+ public:
+  using MiniMaxModel::MiniMaxModel;
+  void validate(const DiTRequest& request) const override;
+
+ protected:
+  std::string task() const override { return "fl2va"; }
+  void addCallInputs(Json::Value& call, const DiTRequest& r) const override;
+};
+
+/** references.images / .videos / .audios (base64). Loads transformer_ref/,
+ *  which needs FSDP to fit. */
+class MiniMaxRef2VAModel : public MiniMaxModel {
+ public:
+  using MiniMaxModel::MiniMaxModel;
+  void validate(const DiTRequest& request) const override;
+
+ protected:
+  std::string task() const override { return "ref2va"; }
+  std::optional<bool> ditFsdp() const override { return true; }
+  // The video VAE's taps=3 encoder clashes with a 65536 pool.
+  std::optional<int> l1SmallBytes() const override { return 16384; }
+  void addCallInputs(Json::Value& call, const DiTRequest& r) const override;
+};
+
+/** Binds a lightx2v 4-step Turbo adapter (MINIMAX_H3_LORA_PATH). Each adapter
+ *  was distilled at its own (video, audio) shift; a wrong shift still runs,
+ *  over the wrong sigma grid, so it is pinned per model. */
+template <class Base>
+class LightX2VModel : public Base {
+ public:
+  LightX2VModel(RunnerConfig config, ModelSpec spec, double videoShift,
+                double audioShift)
+      : Base(std::move(config), std::move(spec)),
+        videoShift_(videoShift),
+        audioShift_(audioShift) {}
+
+ protected:
+  int numInferenceSteps() const override { return kMiniMaxLightX2VSteps; }
+  void addPipelineOptions(Json::Value& options) const override;
+
+ private:
+  double videoShift_;
+  double audioShift_;
+};
+
+/** The shared part of LightX2VModel::addPipelineOptions. */
+void addLightX2VOptions(Json::Value& options, const std::string& modelName,
+                        double videoShift, double audioShift);
+
+template <class Base>
+void LightX2VModel<Base>::addPipelineOptions(Json::Value& options) const {
+  options["pipeline"] = "turbo";
+  addLightX2VOptions(options, this->spec().logName, videoShift_, audioShift_);
+}
+
 }  // namespace tt::dit
