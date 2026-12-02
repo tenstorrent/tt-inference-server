@@ -13,6 +13,7 @@ import importlib
 import importlib.util
 import json
 import pathlib
+import tempfile
 import threading
 import time
 import wave
@@ -1632,7 +1633,7 @@ def test_h3_reference_clip_limits(probes, errors):
     ("use_audio", "errors"),
     [
         (
-            [],
+            None,
             [
                 ("references", None, "4 audio references"),
                 ("videos", 0, "mono or stereo"),
@@ -1656,7 +1657,7 @@ def test_h3_use_audio_decides_which_soundtracks_count(use_audio, errors):
         images=["https://x/a.png"],
         videos=["https://x/a.mp4"] * 3,
         audios=["https://x/a.wav"],
-        use_audio=use_audio,
+        **({} if use_audio is None else {"use_audio": use_audio}),
     )
     request._image_sizes = {"images": [(64, 64)]}
     request._probes = {
@@ -1669,7 +1670,7 @@ def test_h3_use_audio_decides_which_soundtracks_count(use_audio, errors):
         assert expected in message
 
 
-@pytest.mark.parametrize("use_audio", [[True], [True, False, True]])
+@pytest.mark.parametrize("use_audio", [[], [True], [True, False, True]])
 @requires_tt_metal_policy
 def test_h3_use_audio_needs_one_entry_per_video(use_audio):
     with pytest.raises(ValidationError, match="one per entry of videos"):
@@ -1781,27 +1782,75 @@ _MP4 = "mov,mp4,m4a,3gp,3g2,mj2"
 
 
 @pytest.mark.parametrize(
-    ("kind", "probe", "error"),
+    ("kind", "soundtrack", "probe", "error"),
     [
-        ("video", (_MP4, "h264", "aac"), None),
-        ("video", (_MP4, "hevc", "mp3"), None),
-        ("video", (_MP4, "h264", None), None),
-        ("video", ("matroska,webm", "vp9", "opus"), "must be MP4 or MOV"),
-        ("video", (_MP4, "mpeg4", None), "must be H.264 or H.265"),
-        ("video", (_MP4, "h264", "opus"), "must be AAC or MP3"),
-        ("audio", ("wav", None, "pcm_s16le"), None),
-        ("audio", ("mp3", None, "mp3"), None),
-        ("audio", ("ogg", None, "vorbis"), "must be WAV or MP3"),
-        ("audio", (_MP4, None, "aac"), "must be WAV or MP3"),
+        ("video", True, (_MP4, "h264", "aac"), None),
+        ("video", True, (_MP4, "hevc", "mp3"), None),
+        ("video", True, (_MP4, "h264", None), None),
+        ("video", True, ("matroska,webm", "vp9", "opus"), "must be MP4 or MOV"),
+        ("video", True, (_MP4, "mpeg4", None), "must be H.264 or H.265"),
+        ("video", True, (_MP4, "h264", "opus"), "must be AAC or MP3"),
+        ("video", False, (_MP4, "h264", "opus"), None),
+        ("video", False, ("matroska,webm", "vp9", "opus"), "must be MP4 or MOV"),
+        ("audio", True, ("wav", None, "pcm_s16le"), None),
+        ("audio", True, ("mp3", None, "mp3"), None),
+        ("audio", True, ("ogg", None, "vorbis"), "must be WAV or MP3"),
+        ("audio", True, (_MP4, None, "aac"), "must be WAV or MP3"),
     ],
 )
-def test_clip_formats(kind, probe, error):
+def test_clip_formats(kind, soundtrack, probe, error):
     container, video_codec, audio_codec = probe
     message = media_format_error(
         kind,
         ReferenceMediaProbe(5.0, None, None, None, container, video_codec, audio_codec),
+        soundtrack=soundtrack,
     )
     assert message is None if error is None else error in message
+
+
+def _opus_clip_data_uri(seconds: float) -> str:
+    """A data URI of an MP4 whose soundtrack is Opus."""
+    with tempfile.TemporaryDirectory() as directory:
+        source, target = (
+            pathlib.Path(directory, "a.mp4"),
+            pathlib.Path(directory, "b.mp4"),
+        )
+        source.write_bytes(base64.b64decode(_clip_data_uri(seconds).split(",", 1)[1]))
+        VideoManager._run_ffmpeg(
+            [
+                "ffmpeg",
+                "-i",
+                str(source),
+                "-c:v",
+                "copy",
+                "-c:a",
+                "libopus",
+                str(target),
+            ]
+        )
+        data = target.read_bytes()
+    return "data:video/mp4;base64," + base64.b64encode(data).decode("ascii")
+
+
+@pytest.mark.parametrize(("use_audio", "status"), [([False], 202), ([True], 422)])
+@requires_tt_metal_policy
+async def test_h3_an_unused_soundtrack_may_be_any_codec(
+    generations_app, use_audio, status
+):
+    client, _ = generations_app("tt-minimax-h3-ref2va")
+    response = await client.post(
+        "/v1/generations/minimaxai/minimax-h3-ref2va",
+        json={
+            "prompt": "x",
+            "videos": [_opus_clip_data_uri(3)],
+            "use_audio": use_audio,
+        },
+    )
+    assert response.status_code == status, response.text
+    if status == 422:
+        (error,) = response.json()["detail"]
+        assert error["loc"] == ["body", "videos", 0]
+        assert "must be AAC or MP3" in error["msg"]
 
 
 async def test_a_clip_in_another_format_is_422(generations_app):

@@ -434,7 +434,9 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
             + ["video"] * len(self.videos)
             + ["audio"] * len(self.audios)
         )
-        if self.use_audio and len(self.use_audio) != len(self.videos):
+        if "use_audio" in self.model_fields_set and len(self.use_audio) != len(
+            self.videos
+        ):
             raise ValueError(
                 f"use_audio has {len(self.use_audio)} entries; it needs one per "
                 f"entry of videos ({len(self.videos)})"
@@ -444,6 +446,9 @@ class _MiniMaxH3ReferencesRequest(_MiniMaxH3Request):
     def soundtrack_enabled(self, index: int) -> bool:
         """Whether the ``index``-th video's soundtrack is a reference."""
         return self.use_audio[index] if self.use_audio else True
+
+    def uses_soundtrack(self, name: str, index: int) -> bool:
+        return name != "videos" or self.soundtrack_enabled(index)
 
     def media_errors(self) -> list[tuple[str, int | None, str]]:
         references = []
