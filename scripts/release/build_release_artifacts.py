@@ -412,6 +412,16 @@ def prefer_latest_successful(
     return kept
 
 
+def same_execution(a: dict, b: dict) -> bool:
+    """True if two job records are one execution: the same id, or a job carried
+    over into a later attempt (new id, the original's start and completion)."""
+    if a.get("id") == b.get("id"):
+        return True
+    return bool(a.get("started_at")) and all(
+        a.get(key) == b.get(key) for key in ("started_at", "completed_at")
+    )
+
+
 def report_fallback(
     model, device, artifacts, jobs, kinds, impl, all_jobs=None
 ) -> dict | None:
@@ -420,7 +430,10 @@ def report_fallback(
     failed). The report's job id must be a successful job of any attempt
     (``all_jobs``; a carried-over job keeps its first id in the report) of this
     (model, runner, impl) leaf on ``device``, and the leaf's job in the latest
-    attempt (``jobs``) must have succeeded too.
+    attempt (``jobs``) must be that same execution and have succeeded: the same
+    id, or a carried-over copy, which keeps the start and completion times. A
+    job that ran again in a later attempt has new times, so an earlier
+    execution's report is never packed for it.
     """
     impl = None if impl is ANY_IMPL else impl
     successful = {
@@ -441,7 +454,10 @@ def report_fallback(
                     for j in jobs_for_leaf(jobs, model, runner, kind, impl)
                     if job is not None and j.get("name") == job.get("name")
                 ]
-                if not latest or any(j.get("conclusion") != "success" for j in latest):
+                if not latest or not all(
+                    j.get("conclusion") == "success" and same_execution(j, job)
+                    for j in latest
+                ):
                     continue
                 if (
                     device_from_jobs([job], model, runner, kind, impl) or ""
