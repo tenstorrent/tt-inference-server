@@ -1778,9 +1778,10 @@ def test_hy4_preview_weight_files_are_looked_up_under_the_tt_cache(
         {"hf_model_repo": spec.hf_model_repo, "metadata": dict(spec.metadata)}
     )
     assert os.environ["HY4_HF_MODEL"] == str(weights_dir)
-    assert os.environ["HY4_DECODE_WEIGHT_CACHE"] == str(
-        tt_cache / "decode-cache" / "weights"
-    )
+    assert os.environ["HY4_SHARED_STREAMS"] == str(tt_cache / "weights" / "moe_shared")
+    # Variables the serving form does not read are not declared.
+    assert "HY4_DECODE_WEIGHT_CACHE" not in spec.metadata["tt_cache_path_envs"]
+    assert "HY4_MTP_STREAMS" not in spec.metadata["tt_cache_path_envs"]
     assert os.environ["PREFILL_TTNN_CACHE"] == str(
         tt_cache / "prefill-cache" / "weights"
     )

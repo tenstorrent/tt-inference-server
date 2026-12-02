@@ -3519,19 +3519,21 @@ templates:
     tencent/Hy4-preview:
       reasoning_parser_name: hy_v4
       tool_call_parser_name: hy_v4
-      # The engine reads the checkpoint from HY4_HF_MODEL. Its weight files are not made at
-      # the first start: they are prepared on the host with tt-metal's tools and looked up
-      # under the TT cache at these paths.
+      # The engine reads the checkpoint from HY4_HF_MODEL and converts the decode side's
+      # attention, router and head weights from it at every start. The expert streams are
+      # not made at a start: they are prepared on the host with tt-metal's tools and looked
+      # up under the TT cache at these paths. These are the path variables the serving form
+      # reads (tt-metal fused/serve/agentx/README.md says what makes each):
       model_path_env: HY4_HF_MODEL
       tt_cache_path_envs:
-        HY4_DECODE_WEIGHT_CACHE: decode-cache/weights
+        # The prefill stack's converted weights. The stack keeps its MTP level's weights in
+        # a directory beside this one and writes there at a start: the place must be writable.
         PREFILL_TTNN_CACHE: prefill-cache/weights
-        HY4_MOE_STREAMS: weights/moe
-        HY4_SHARED_STREAMS: weights/moe_shared
-        HY4_MTP_STREAMS: weights/moe_mtp
-        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared
-        HY4_MTP_TABLE_DIR: weights/mtp
-        HY4_MLP2_PRE_TABLE: weights/mlp2/popular.pt
+        HY4_MOE_STREAMS: weights/moe  # layer 0's experts
+        HY4_SHARED_STREAMS: weights/moe_shared  # MoE layers 1 .. 77, one copy for prefill and decode
+        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared  # the draft layer's experts
+        HY4_MTP_TABLE_DIR: weights/mtp  # the draft layer's token table, made at the first start
+        HY4_MLP2_PRE_TABLE: weights/mlp2/popular.pt  # the pre-fetch table (a file)
 
 # GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md).
 # No TT device entry yet.
