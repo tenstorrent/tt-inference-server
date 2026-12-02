@@ -351,6 +351,23 @@ void registerVideo() {
                        "Cancel a video job");
   routes.registerRoute(video, "DELETE", "/v1/videos/generations/{job_id}",
                        "Delete a finished video job and its mp4");
+  // The generations API (Wan2.2 I2V deployments; 404 elsewhere).
+  routes.registerRoute(video, "POST", "/v1/generations/wan-ai/wan2.2-i2v-a14b",
+                       "Submit a Wan2.2 image-to-video job");
+  routes.registerRoute(video, "POST",
+                       "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v",
+                       "Submit a MiniMax-H3 Ref2VA LightX2V job");
+  routes.registerRoute(video, "POST",
+                       "/v1/generations/minimaxai/minimax-h3-ref2va",
+                       "Submit a MiniMax-H3 Ref2VA job");
+  routes.registerRoute(video, "GET", "/v1/jobs/{job_id}",
+                       "Get a generations job (outputs when completed)");
+  routes.registerRoute(video, "GET", "/v1/jobs/{job_id}/content/{index}",
+                       "Download a generations job's mp4");
+  routes.registerRoute(video, "POST", "/v1/jobs/{job_id}/cancel",
+                       "Cancel a generations job");
+  routes.registerRoute(video, "DELETE", "/v1/jobs/{job_id}",
+                       "Delete a generations job and its mp4");
   // Browser console (VideoUiController). Only the static page is exempt from
   // the bearer check; the API calls the page makes still send the key.
   routes.registerAlwaysExempt("/");

@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+#include "domain/video/minimax_generations.hpp"
+
+#include <gtest/gtest.h>
+#include <json/json.h>
+
+#include <cstdlib>
+#include <string>
+
+#include "domain/video/video_job.hpp"
+#include "domain/video_generate_request.hpp"
+
+using tt::domain::VideoGenerateRequest;
+using tt::domain::video::MediaRequestError;
+using tt::domain::video::miniMaxGenerationsJob;
+using tt::domain::video::miniMaxRef2vaBody;
+using tt::domain::video::miniMaxRef2vaModelId;
+
+namespace {
+
+// What the Python benchmark sends for MiniMax-H3 Ref2VA
+// (test_module/_test_common/video_generation_routing.py).
+Json::Value clientBody() {
+  Json::Value b;
+  b["prompt"] = "a red fox running through snow";
+  b["duration"] = 5;
+  b["seed"] = 0;
+  b["aspect_ratio"] = "16:9";
+  b["images"].append("data:image/jpeg;base64,QUJD");
+  return b;
+}
+
+void expectRefused(const Json::Value& body, int status,
+                   const std::string& message) {
+  try {
+    miniMaxRef2vaBody(body);
+    FAIL() << "expected a refusal: " << message;
+  } catch (const MediaRequestError& e) {
+    EXPECT_EQ(e.status(), status);
+    EXPECT_NE(std::string(e.what()).find(message), std::string::npos)
+        << e.what();
+  }
+}
+
+}  // namespace
+
+TEST(MiniMaxGenerations, ClientBodyBecomesARef2vaBody) {
+  const Json::Value out = miniMaxRef2vaBody(clientBody());
+  EXPECT_EQ(out["prompt"].asString(), "a red fox running through snow");
+  EXPECT_EQ(out["duration"].asInt(), 5);
+  EXPECT_EQ(out["seed"].asInt(), 0);
+  EXPECT_EQ(out["aspect_ratio"].asString(), "16:9");
+  EXPECT_TRUE(out["async"].asBool());
+  ASSERT_EQ(out["references"]["images"].size(), 1u);
+  // The data URI's prefix is gone: the Ref2VA route takes bare base64.
+  EXPECT_EQ(out["references"]["images"][0]["b64"].asString(), "QUJD");
+  EXPECT_FALSE(out["references"]["images"][0].isMember("url"));
+  // The Ref2VA route accepts what the generations route sends.
+  EXPECT_NO_THROW(VideoGenerateRequest::fromJson(out, 1));
+}
+
+TEST(MiniMaxGenerations, AUrlStaysAUrlForTheFetchPolicy) {
+  Json::Value b = clientBody();
+  b["images"][0] = "https://example.com/a.jpg";
+  const Json::Value out = miniMaxRef2vaBody(b);
+  EXPECT_EQ(out["references"]["images"][0]["url"].asString(),
+            "https://example.com/a.jpg");
+  EXPECT_FALSE(out["references"]["images"][0].isMember("b64"));
+}
+
+TEST(MiniMaxGenerations, VideosAndAudiosAreCarried) {
+  Json::Value b = clientBody();
+  b["videos"].append("data:video/mp4;base64,VklE");
+  b["audios"].append("data:audio/wav;base64,QVVE");
+  const Json::Value out = miniMaxRef2vaBody(b);
+  EXPECT_EQ(out["references"]["videos"][0]["b64"].asString(), "VklE");
+  EXPECT_EQ(out["references"]["audios"][0]["b64"].asString(), "QVVE");
+}
+
+TEST(MiniMaxGenerations, RefusesWhatPythonRefuses) {
+  Json::Value extra = clientBody();
+  extra["first_frame"] = "data:image/jpeg;base64,QUJD";
+  expectRefused(extra, 422, "Extra inputs are not permitted: first_frame");
+
+  Json::Value noPrompt = clientBody();
+  noPrompt.removeMember("prompt");
+  expectRefused(noPrompt, 422, "prompt");
+
+  Json::Value badMedia = clientBody();
+  badMedia["images"][0] = "not-a-data-uri";
+  expectRefused(badMedia, 422, "URL or a data URI");
+
+  Json::Value notList = clientBody();
+  notList["images"] = "data:image/jpeg;base64,QUJD";
+  expectRefused(notList, 422, "images must be a list");
+
+  Json::Value badDuration = clientBody();
+  badDuration["duration"] = "five";
+  expectRefused(badDuration, 422, "duration");
+
+  expectRefused(Json::Value("x"), 422, "Invalid JSON body");
+}
+
+TEST(MiniMaxGenerations, NoReferencesIsLeftToTheRef2vaCheck) {
+  Json::Value b = clientBody();
+  b.removeMember("images");
+  const Json::Value out = miniMaxRef2vaBody(b);
+  EXPECT_TRUE(out["references"].empty());
+  // The Ref2VA route's own rule: at least one reference.
+  EXPECT_THROW(VideoGenerateRequest::fromJson(out, 1), std::invalid_argument);
+}
+
+TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
+  setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-lightx2v", 1);
+  EXPECT_EQ(miniMaxRef2vaModelId(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va", 1);
+  EXPECT_EQ(miniMaxRef2vaModelId(), "minimaxai/minimax-h3-ref2va");
+  unsetenv("MODEL_RUNNER");
+}
+
+TEST(MiniMaxGenerations, JobShape) {
+  setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-lightx2v", 1);
+  tt::domain::video::VideoJob job;
+  job.taskId = 7;
+  job.uuid = "abc";
+  job.model = "whatever";
+  job.status = tt::domain::video::JobStatus::QUEUED;
+  job.createdAt = 100;
+  job.requestParameters["prompt"] = "p";
+  job.requestParameters["seed"] = 0;
+  job.requestParameters["duration"] = 5;
+
+  Json::Value out = miniMaxGenerationsJob(job.toPublicJson());
+  EXPECT_EQ(out["id"].asString(), "abc");
+  EXPECT_EQ(out["model"].asString(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(out["status"].asString(), "queued");
+  EXPECT_FALSE(out.isMember("outputs"));
+
+  job.status = tt::domain::video::JobStatus::COMPLETED;
+  job.completedAt = 160;
+  out = miniMaxGenerationsJob(job.toPublicJson());
+  ASSERT_EQ(out["outputs"].size(), 1u);
+  const Json::Value& o = out["outputs"][0];
+  EXPECT_EQ(o["url"].asString(), "v1/jobs/abc/content/0");
+  EXPECT_EQ(o["content_type"].asString(), "video/mp4");
+  EXPECT_EQ(o["type"].asString(), "video");
+  EXPECT_EQ(o["seed"].asInt(), 0);
+  EXPECT_EQ(o["duration"].asInt(), 5);
+  unsetenv("MODEL_RUNNER");
+}

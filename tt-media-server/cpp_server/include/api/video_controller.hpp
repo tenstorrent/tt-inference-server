@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include "domain/video/video_deployment.hpp"
 #include "services/video_service.hpp"
@@ -45,6 +46,24 @@ class VideoController : public drogon::HttpController<VideoController> {
                 "/v1/videos/generations/{job_id}/cancel", drogon::Post);
   ADD_METHOD_TO(VideoController::deleteJob, "/v1/videos/generations/{job_id}",
                 drogon::Delete);
+  // The generations API of the Python server, for Wan2.2 I2V: the same jobs
+  // under /v1/jobs. Served only when the deployment is I2V (404 otherwise).
+  ADD_METHOD_TO(VideoController::generateWanI2V,
+                "/v1/generations/wan-ai/wan2.2-i2v-a14b", drogon::Post);
+  // MiniMax-H3 Ref2VA, served only by a Ref2VA deployment (404 otherwise).
+  ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
+                "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v",
+                drogon::Post);
+  ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
+                "/v1/generations/minimaxai/minimax-h3-ref2va", drogon::Post);
+  ADD_METHOD_TO(VideoController::getGenerationsJob, "/v1/jobs/{job_id}",
+                drogon::Get);
+  ADD_METHOD_TO(VideoController::generationsContent,
+                "/v1/jobs/{job_id}/content/{index}", drogon::Get);
+  ADD_METHOD_TO(VideoController::cancelGenerationsJob,
+                "/v1/jobs/{job_id}/cancel", drogon::Post);
+  ADD_METHOD_TO(VideoController::deleteGenerationsJob, "/v1/jobs/{job_id}",
+                drogon::Delete);
   METHOD_LIST_END
 
   VideoController();
@@ -72,13 +91,54 @@ class VideoController : public drogon::HttpController<VideoController> {
   void deleteJob(const drogon::HttpRequestPtr& req,
                  std::function<void(const drogon::HttpResponsePtr&)>&& callback,
                  std::string jobId);
+  void generateWanI2V(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxRef2va(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void getGenerationsJob(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId);
+  void generationsContent(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId, std::string index);
+  void cancelGenerationsJob(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId);
+  void deleteGenerationsJob(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      std::string jobId);
 
  private:
   /** The shared submit path of the four generation routes. `prepared` is a
    *  body built by the caller (the upload route); null = the JSON body. */
   void handle(const drogon::HttpRequestPtr& req,
               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
-              domain::video::VideoRoute route, const Json::Value* prepared);
+              domain::video::VideoRoute route, const Json::Value* prepared,
+              std::function<Json::Value(const Json::Value&)> shapeJob = {});
+
+  /** False (and the 404 sent) when this deployment does not serve the
+   *  generations API: Wan2.2 I2V or MiniMax-H3 Ref2VA, or, with `required`,
+   *  that one deployment (the submit routes of one model). */
+  bool servesGenerations(
+      const std::function<void(const drogon::HttpResponsePtr&)>& callback,
+      std::optional<domain::video::VideoDeployment> required =
+          std::nullopt) const;
+
+  /** A video job record as the generations `Job` of the served model. */
+  Json::Value shapeGenerationsJob(const Json::Value& job) const;
+
+  /** The rest of a generation request once it has passed the checks: sync or
+   *  async submit and the answer. */
+  void submit(const drogon::HttpRequestPtr& req,
+              std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+              const Json::Value& body, domain::VideoGenerateRequest request,
+              std::function<Json::Value(const Json::Value&)> shapeJob = {});
 
   std::shared_ptr<services::VideoService> service;
   domain::video::VideoDeployment deployment_ =
