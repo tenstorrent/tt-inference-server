@@ -23,9 +23,11 @@ from lm_eval.tasks.r1_evals import utils as r1
 from lm_eval.tasks.r1_evals.utils import doc_to_target  # noqa: F401  (r1_math500.yaml)
 
 _OPEN, _CLOSE = "{([", "})]"
-# A box holding several values or an inequality is never reduced to one side of an "=".
+# A box holding several values, an inequality or a negated relation is never reduced to
+# a part of itself: not to one side of an "=", and not to what precedes an "\approx".
 _SEVERAL = re.compile(
-    r",|;|\\text\{\s*(and|or)\s*\}|\\quad|\\qquad|<|>|\\(le|ge|ne|lt|gt|leq|geq|neq)(?![a-zA-Z])"
+    r",|;|\\text\{\s*(and|or)\s*\}|\\quad|\\qquad|<|>|≠|≤|≥|!\s*="
+    r"|\\(not|le|ge|ne|lt|gt|leq|geq|neq|nleq|ngeq|leqslant|geqslant)(?![a-zA-Z])"
 )
 
 
@@ -68,9 +70,13 @@ def regrade_candidates(boxed: str) -> List[str]:
     """Rewrites of a boxed answer to try after the grader rejected it."""
     out = []
     s = boxed.strip().rstrip(".")
+    # Decided on the box as the model wrote it, before any rewrite can remove the
+    # evidence: "70\approx70,71" and "n\not=70" are not reduced to "70", nor is
+    # "x=3, y=5" to "5".
+    single = not _SEVERAL.search(s)
     # The exact value before a trailing approximation: "\frac{a}{b}\approx 0.03".
     parts = _split_top_level(s, "\\approx")
-    if len(parts) > 1 and parts[0].strip():
+    if single and len(parts) > 1 and parts[0].strip():
         s = parts[0].strip()
         out.append(s)
     # Matrix row spacing: a row break written "\\[2pt]" is a plain "\\".
@@ -78,10 +84,9 @@ def regrade_candidates(boxed: str) -> List[str]:
     if unspaced != s:
         s = unspaced
         out.append(s)
-    # The right-hand side of the last "=" of a single equation or chain. Never for a box
-    # with several values or an inequality, so "x=3, y=5" is not reduced to "5".
+    # The right-hand side of the last "=" of a single equation or chain.
     sides = _split_top_level(s, "=")
-    if len(sides) > 1 and not _SEVERAL.search(s) and all(p.strip() for p in sides):
+    if single and len(sides) > 1 and all(p.strip() for p in sides):
         out.append(sides[-1].strip())
     return out
 
