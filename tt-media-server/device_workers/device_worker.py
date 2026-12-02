@@ -116,6 +116,9 @@ def _serve_slots(
     # Held while the loop dequeues and registers a request, so an exit sees it.
     dequeue_lock = threading.Lock()
     exiting = threading.Event()
+    # Set before an exit waits for dequeue_lock: the loop stops taking it, so a
+    # loop polling an empty queue cannot keep the exit waiting (Lock is unfair).
+    exit_requested = threading.Event()
     exit_lock = threading.Lock()
 
     def flush(q: Any) -> None:
@@ -125,6 +128,7 @@ def _serve_slots(
             q.join_thread()
 
     def exit_worker(reason: str) -> None:
+        exit_requested.set()
         exit_lock.acquire()  # the first caller exits; any other waits for it
         # The flush is best effort: a stalled reader must not keep a dead
         # worker alive, since only a dead process gets restarted.
@@ -208,6 +212,8 @@ def _serve_slots(
             logger.error(f"Worker {worker_id} degraded: draining before a restart")
             _take_all_slots(free, slots)
             exit_worker("degraded: drained, restarting with every device group")
+        if exit_requested.is_set():
+            exit_lock.acquire()  # dequeue no more: the exit ends the process
         with dequeue_lock:
             stopping = exiting.is_set()
             requests = (
