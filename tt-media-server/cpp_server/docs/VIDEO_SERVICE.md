@@ -612,7 +612,10 @@ server, which is the baseline for every comparison.
 | Ref2VA, Python server | the same | `benchmarks` | ref `main` |
 | Multihost, 2 ranks on one galaxy | `MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V-Multihost2` | `benchmarks` | the same runner started by `run_cpp.sh` under `tt-run`; C++ only |
 | Multihost, 2 or 4 ranks on one galaxy, T2V | `Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost2` or `-Multihost4` | `benchmarks` | the same launch for the Wan2.2 T2V runner (`tt-wan2.2`); the client posts to `/v1/videos/generations`; C++ only |
-| Synchronous mode | `Wan-AI/Wan2.2-I2V-A14B-Diffusers` or `...T2V...` | `spec_tests` | `VideoGenerationSyncTest` posts `?async=false` and expects the mp4 |
+| Synchronous mode, C++ | `Wan-AI/Wan2.2-T2V-A14B-Diffusers` or `Wan-AI/Wan2.2-I2V-A14B-Diffusers` | `spec_tests` | `VideoGenerationSyncTest` posts `?async=false` with 40 steps and expects the mp4; the report has `elapsed_seconds` and `steps_per_second` |
+| Synchronous mode, Python | `Wan-AI/Wan2.2-T2V-A14B-Diffusers-PythonSync` or `Wan-AI/Wan2.2-I2V-A14B-Diffusers-PythonSync` | `spec_tests` | the Python media server started with `USE_ASYNC_VIDEO=False` (the variants' `env_vars`); the same test, the same 40 steps. `benchmarks` cannot run on these: its client polls jobs |
+| Worker mode | `Wan-AI/Wan2.2-T2V-A14B-Diffusers-WorkerMode` or `Wan-AI/Wan2.2-I2V-A14B-Diffusers-WorkerMode` | `benchmarks` and `spec_tests` | `TT_VIDEO_WORKER_MODE=1`: the runner in a worker process with the one `DEVICE_IDS` group of the galaxy, instead of a thread of the server; `benchmarks` is the async run, `spec_tests` the sync test and the canary in worker mode |
+| Canary | any of the C++ runs above, or `Wan-AI/Wan2.2-T2V-A14B-Diffusers-CanaryDeep` | `spec_tests` | `CanaryMonitorTest` waits for the first probe and checks `/health` and `tt_canary_*`; `-CanaryDeep` turns the deep probe on (`CANARY_DEEP_PROBE_ENABLED`, every 2nd probe) and requires one |
 
 `release` does not work for MiniMax-H3: it requires an eval configuration for the model (`validate_setup.py`), and
 there is none. Use `benchmarks`.
