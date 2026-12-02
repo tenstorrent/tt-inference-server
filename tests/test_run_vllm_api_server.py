@@ -1676,9 +1676,9 @@ def test_hy4_preview_launch_is_the_measured_vllm_serve_command(
     spec = _hy4_preview_spec()
     assert spec.device_type.name == "BLACKHOLE_GALAXY"
     assert spec.device_model_spec.max_concurrency == 8
-    assert spec.device_model_spec.max_context == 786432
-    # The loop's store, 348 frames of 8,192 positions, not max_context * max_num_seqs.
-    assert spec.device_model_spec.max_tokens_all_users == 348 * 8192
+    assert spec.device_model_spec.max_context == 1048576
+    # The loop's store, 314 frames of 8,192 positions, not max_context * max_num_seqs.
+    assert spec.device_model_spec.max_tokens_all_users == 314 * 8192
 
     vllm_args = dict(spec.device_model_spec.vllm_args)
     module.absorb_plugin_config_into_additional_config(vllm_args)
@@ -1692,7 +1692,7 @@ def test_hy4_preview_launch_is_the_measured_vllm_serve_command(
     assert value("--model") == "tencent/Hy4-preview"
     assert value("--data-parallel-size") == "1"
     assert value("--max-num-seqs") == "64"
-    assert value("--max-model-len") == "786432"
+    assert value("--max-model-len") == "1048576"
     assert value("--tokenizer-mode") == "hy4_incremental"
     assert value("--renderer-num-workers") == "4"
     assert value("--reasoning-parser") == value("--tool-call-parser") == "hy_v4"

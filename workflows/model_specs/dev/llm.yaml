@@ -3394,9 +3394,11 @@ templates:
 # vllm-tt-plugin-hy4 hy4-preview/dev via --override-docker-image, or start the server from those
 # two checkouts and point a workflow at it with --server-url.
 # The settings are the launch of tt-metal's fused/serve/serve_vllm.sh with HY4_VLLM_CLASS=sched
-# in the serving form "r28" (78 layers, both prefill stacks, MTP drafts under exact verify).
-# Measured in that form through `vllm serve` (one AgentX run, 8 users, without the two parsers):
-# 79.6 tokens/s per user, 55.4 E2E, first token 0.80 s (p50); a decode pass 25.3 ms.
+# in the serving form of 2026-12-02 (78 layers, both prefill stacks, MTP drafts under exact verify,
+# one conversation of up to 1,048,576 positions). Measured in that form with AgentX, 8 users,
+# without the two parsers, through the standalone server: 79.7 / 56.4 and 78.3 / 54.7 tokens/s
+# (per user / E2E), first token 0.77 and 0.79 s (p50), a decode pass 25.5 ms. Through `vllm serve`
+# the form was measured at 786,432 positions only: 79.6 / 55.4 (one run).
 - weights:
     - tencent/Hy4-preview
   impl: hy4_preview
@@ -3407,11 +3409,14 @@ templates:
       # A decode pass has 8 rows, and 8 users is the measured point. The loop holds more
       # requests than rows (max_num_seqs below): the others wait in its prefill queue.
       max_concurrency: 8
-      # The prefill workbench has 96 frames of 8,192 positions.
-      max_context: 786432  # 768 * 1024
-      # The KV pool is the loop's own store, not max_context * max_num_seqs: 348 frames of
-      # 8,192 positions with the 144 MB trace region below (13.6 MB a frame a chip).
-      max_tokens_all_users_override: 2850816
+      # The longest ONE conversation: the prefill workbench has 128 frames of 8,192 positions,
+      # and a decode row's frame table has 128 entries.
+      max_context: 1048576  # 1024 * 1024
+      # The KV pool is the loop's own store, not max_context * max_num_seqs: 314 frames of
+      # 8,192 positions with the 144 MB trace region below (13.6 MB a frame a chip). The pool's
+      # key store is sized by the pool (the model's key_slots, "auto" by default); at 786,432
+      # positions the pool was 348 frames.
+      max_tokens_all_users_override: 2572288
       default_impl: true
       env_vars:
         MESH_DEVICE: "(8,4)"
@@ -3482,7 +3487,7 @@ templates:
       override_tt_config:
         trace_mode: decode_only
         # 64 MB a prefill stack + 16 MB for the fused programs. What the region does not take
-        # is the pool's: 320 MB here would cost 13 of the 348 frames.
+        # is the pool's: 320 MB here would cost 13 frames.
         trace_region_size: 150994944  # 144 MB
         l1_small_size: 32768
         dispatch_core_axis: col
