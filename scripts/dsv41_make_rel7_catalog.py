@@ -15,6 +15,18 @@ B=4 entries (deepseek_v41_flash_b4_1m and its -bfp4 alias; never booted in rel6)
 TT_MOE_MUX_L1_FIT_Q=32768, PREFILL_UP=1, APC_PAGED_UP=1, l1_small_size 20480) + the rel7 flags above. Their own B=4 values stay
 (DSV41_VLLM_MAX_PARTIAL=4, FUSE_TAIL_SMALL, ATTN_FRONT_SMALL, HOME_ROW_HOLD_S, the t16 overlay); the B=8/B=16-tuned prefix-cache sizes
 (KEYBLOCKS, HALO_A/B, XROW_MAX, XROW_D2D, ROW_MATCH_*, CONT_FIRST, SLIVER_EXTEND, PROTECT_PARTIAL) are NOT added. _nobfp4 is unchanged.
+B=4 prefix-cache set (B4_PREFIX, user decision 12-02: the B=4 path carries every rel7 optimisation of the B=8 entry), values derived from B=8:
+  DSV41_APC_PAGED_KEYBLOCKS=4096  key-store slots PER MESH ROW (one slot = one 512-token chunk of index keys, 40 KiB/chip). B=8 sizes it to 2 users x 1M per row;
+                                  B=4 has 1 user per row and keeps the same per-row store (2M tokens of cached prefixes per row) - fits because B=4 frees half the
+                                  per-row decode KV; MEMREPORT checked after the build.
+  DSV41_APC_PAGED_HALO_A=192, DSV41_APC_PAGED_HALO_B=64  halo slots PER MESH ROW (part A layers 0-20 / part B 21-39 of a chunk-end window halo): B=8 per-row values
+                                  kept (the per-row store size is what bounds the number of cached prefix tips, not the user count).
+  DSV41_APC_PAGED_XROW_MAX=1048576, DSV41_XROW_D2D=1  cross-row prefix copy up to 1M tokens, device-to-device: as B=8 (per request, independent of users per row).
+  DSV41_ROW_MATCH_K=8, _WAIT_S=60, _DELTA_S=0.3  row-matching admission over the first 8 waiting requests: as B=8 (at B=4 each row has one user, so matching
+                                  decides which row's single free user a waiting conversation gets).
+  DSV41_CONT_FIRST=1, DSV41_SLIVER_EXTEND=1, DSV41_PROTECT_PARTIAL=1  prefill-wave policies: as B=8 (no size parameter).
+  Kept from the B=4 entry: DSV41_HOME_ROW_HOLD_S=120 (bounded home-row hold; the B=8 entry has no hold, both are scheduler admission rules and compose).
+  Not added: DSV41_APC_PAGED_HALO_BUDGET / _HALO_TIP (B=16-only, not in the B=8 entry).
 """
 import json, sys
 
@@ -27,6 +39,9 @@ STACK = {"DSV41_SAMP_EXACT": "1", "DSV41_IDX_CS_PUSH": "1", "DSV41_IDX_SEL3": "1
          "DSV41_APC_PAGED_XROW_UP": "1", "DSV41_SPLIT_TAIL": "1", "DSV41_LAZY_DRAFT": "1", "TT_MOE_MUX_L1_FIT_Q": "32768",
          "DSV41_PREFILL_UP": "1", "DSV41_APC_PAGED_UP": "1"}  # = dsv41_make_rel6_catalog.py STACK
 L1_SMALL = 20480
+B4_PREFIX = {"DSV41_APC_PAGED_KEYBLOCKS": "4096", "DSV41_APC_PAGED_HALO_A": "192", "DSV41_APC_PAGED_HALO_B": "64",
+             "DSV41_APC_PAGED_XROW_MAX": "1048576", "DSV41_XROW_D2D": "1", "DSV41_ROW_MATCH_K": "8", "DSV41_ROW_MATCH_WAIT_S": "60",
+             "DSV41_ROW_MATCH_DELTA_S": "0.3", "DSV41_CONT_FIRST": "1", "DSV41_SLIVER_EXTEND": "1", "DSV41_PROTECT_PARTIAL": "1"}
 
 
 def set_l1_small(spec):
@@ -46,6 +61,7 @@ def main(src, dst):
         for blk in (spec["env_vars"], spec["device_model_spec"]["env_vars"]):
             if name in B4:
                 blk.update(STACK)
+                blk.update(B4_PREFIX)
             blk.update(REL7)
         if name in B4:
             set_l1_small(spec)
