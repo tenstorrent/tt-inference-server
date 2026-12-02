@@ -1461,7 +1461,7 @@ def install_generate() -> bool:
 
     original = WanPipeline.__call__
     _originals.setdefault("gen:__call__", original)
-    allowed = {"prompts", "negative_prompts", "num_inference_steps", "guidance_scale", "guidance_scale_2", "flow_shift", "seed", "output_type", "traced", "cache_config", "boundary_ratio", "num_videos_per_prompt"}
+    allowed = {"prompts", "negative_prompts", "num_inference_steps", "guidance_scale", "guidance_scale_2", "flow_shift", "seed", "output_type", "traced", "cache_config", "boundary_ratio", "num_videos_per_prompt", "on_event"}  # on_event (stage timing callback): not emitted by the C++ path
 
     def __call__(self, **kwargs):
         prompts = kwargs.get("prompts")
