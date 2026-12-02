@@ -15,6 +15,7 @@ The parameters the API leaves out (steps, guidance, sampler shift) are the
 models' reference defaults.
 """
 
+import contextlib
 import importlib
 import multiprocessing
 import os
@@ -22,6 +23,7 @@ import re
 import shutil
 import socket
 import tempfile
+import threading
 import time
 from io import BytesIO
 from pathlib import Path
@@ -482,10 +484,37 @@ _FLUX3_GROUP_ERROR = re.compile(r"group process .+?: (\w+): (.*)", re.S)
 _FLUX3_GROUP_DIED = re.compile(r"group process .+ died( \(\w+\))?")
 
 
-def _stale_fill_lock(lock: Path, timeout: float) -> str | None:
+# A filler refreshes its weight-cache lock this often; a lock not refreshed for
+# FLUX3_DP_FILL_STALE_BEATS of them has lost its filler, on any host.
+FLUX3_DP_FILL_HEARTBEAT_SECONDS = 60.0
+FLUX3_DP_FILL_STALE_BEATS = 5
+
+
+@contextlib.contextmanager
+def _fill_lock_heartbeat(lock: Path):
+    """Refreshes the lock's mtime while the fill runs."""
+    done = threading.Event()
+
+    def beat():
+        while not done.wait(FLUX3_DP_FILL_HEARTBEAT_SECONDS):
+            try:
+                os.utime(lock)
+            except FileNotFoundError:
+                return
+
+    thread = threading.Thread(target=beat, name="flux3-dp-fill-heartbeat", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def _stale_fill_lock(lock: Path) -> str | None:
     """The owner ("host:pid") of a weight-cache lock whose filler is gone (its
-    pid exited on this host, or the lock is older than ``timeout``), else
-    None."""
+    pid exited on this host, or it missed FLUX3_DP_FILL_STALE_BEATS
+    heartbeats), else None."""
     try:
         owner = lock.read_text().strip()
         age = time.time() - lock.stat().st_mtime
@@ -499,7 +528,8 @@ def _stale_fill_lock(lock: Path, timeout: float) -> str | None:
             return owner
         except PermissionError:
             pass
-    return owner if age > timeout else None
+    stale = FLUX3_DP_FILL_HEARTBEAT_SECONDS * FLUX3_DP_FILL_STALE_BEATS
+    return owner if age > stale else None
 
 
 class Flux3GroupLost(ValueError):
@@ -647,8 +677,10 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
             try:
                 fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
-                owner = _stale_fill_lock(lock, timeout)
-                if owner is not None:
+                owner = _stale_fill_lock(lock)
+                # read again right before the unlink: a new filler may have
+                # taken the lock in between
+                if owner is not None and _stale_fill_lock(lock) == owner:
                     self.logger.warning(
                         f"FLUX3_DP taking over {lock} from {owner or 'no owner'}: "
                         "its filler is gone"
@@ -671,13 +703,14 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                     f"FLUX3_DP filling the weight cache {cache} in one process"
                 )
                 start = time.monotonic()
-                groups_class(
-                    self.processes[:1],
-                    group_shape=self.group_shape,
-                    warmup=False,
-                    snapshots={"distilled": snapshot},
-                    upsample=False,
-                ).close()
+                with _fill_lock_heartbeat(lock):
+                    groups_class(
+                        self.processes[:1],
+                        group_shape=self.group_shape,
+                        warmup=False,
+                        snapshots={"distilled": snapshot},
+                        upsample=False,
+                    ).close()
                 ready.touch()
                 size = sum(
                     f.stat().st_size for f in Path(cache).rglob("*") if f.is_file()

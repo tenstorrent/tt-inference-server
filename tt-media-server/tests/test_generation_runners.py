@@ -12,6 +12,7 @@ import pathlib
 import socket
 import subprocess
 import sys
+import threading
 import time
 from io import BytesIO
 from pathlib import Path
@@ -1306,7 +1307,7 @@ def test_flux3_dp_waits_for_another_worker_filling_the_weight_cache(
     "owner, age",
     [
         ("dead", 0.0),  # its pid exited on this host
-        ("other-host:1", 60.0),  # older than the 30 s wait
+        ("other-host:1", 600.0),  # missed 5 heartbeats of 60 s
     ],
 )
 def test_flux3_dp_takes_over_a_weight_cache_lock_whose_filler_is_gone(
@@ -1331,6 +1332,19 @@ def test_flux3_dp_takes_over_a_weight_cache_lock_whose_filler_is_gone(
         if "taking over" in c.args[0]
     ]
     assert owner in warning
+
+
+def test_flux3_dp_fill_heartbeat_keeps_its_lock_fresh(monkeypatch, tmp_path):
+    lock = _fill_lock(tmp_path, "this-host:1", age=1000.0)
+    monkeypatch.setattr(runners, "FLUX3_DP_FILL_HEARTBEAT_SECONDS", 0.01)
+    with runners._fill_lock_heartbeat(lock):
+        deadline = time.monotonic() + 5
+        while time.time() - lock.stat().st_mtime > 100:
+            assert time.monotonic() < deadline, "no heartbeat"
+            time.sleep(0.01)
+        assert runners._stale_fill_lock(lock) is None
+    beating = [t for t in threading.enumerate() if t.name == "flux3-dp-fill-heartbeat"]
+    assert not beating
 
 
 def test_flux3_dp_gives_up_on_a_live_weight_cache_lock_past_the_wait(
