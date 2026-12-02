@@ -563,7 +563,7 @@ def test_minimax_h3_lightx2v_dev_spec_serves_the_lightx2v_runner(
     assert env["MINIMAX_H3_LORA_PATH"] == (
         f"{weights_dir}/{adapter['local_subdir']}/{adapter['filename']}"
     )
-    # The runner pins steps and shifts to the adapter; an env override would desync them.
+    # The pipeline defaults steps and shifts to the adapter; an env override would desync them.
     for pinned in (
         "MINIMAX_H3_NUM_INFERENCE_STEPS",
         "MINIMAX_H3_VIDEO_SHIFT",

@@ -29,9 +29,6 @@ from config.constants import (
     LTX_HEIGHT,
     LTX_NUM_FRAMES,
     LTX_WIDTH,
-    MINIMAX_H3_FASTH3_NUM_INFERENCE_STEPS,
-    MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS,
-    MINIMAX_H3_NUM_INFERENCE_STEPS,
     WAN22_I2V_A14B_NUM_STEPS,
     WAN22_NUM_FRAMES,
     Resolution,
@@ -683,8 +680,6 @@ class _MiniMaxH3Runner(_GenerationRunner):
 
     pipeline_task = "t2va"
     dit_fsdp = not is_blackhole()
-    # The base model's steps; the distilled adapters fix their own.
-    num_inference_steps = MINIMAX_H3_NUM_INFERENCE_STEPS
     # Off on the other ranks of a multi-host mesh, whose output is discarded.
     export_in_runner = True
 
@@ -764,7 +759,6 @@ class _MiniMaxH3Runner(_GenerationRunner):
                 if request.aspect_ratio == "adaptive"
                 else {"aspect_ratio": tuple(map(int, request.aspect_ratio.split(":")))}
             ),
-            num_inference_steps=self.num_inference_steps,
             seed=request._seed,
             **inputs,
         )
@@ -874,17 +868,9 @@ class _MiniMaxH3TurboMixin:
     The FL2VA and Ref2VA adapters are separate files (Ref2VA's targets ``transformer_ref/``), so one
     deployment serves one task with the adapter for that task in ``MINIMAX_H3_LORA_PATH``. The
     adapter's own ``alpha / rank`` is applied by the loader; ``MINIMAX_H3_LORA_STRENGTH`` multiplies
-    it and defaults to 1.0.
-
-    Each adapter was distilled at its own (video, audio) shift. A wrong shift still completes, over
-    the wrong sigma grid, so a runner whose adapter differs from tt-metal's defaults (12 / 3) pins
-    its shift; an unpinned one leaves it to the pipeline, which applies ``MINIMAX_H3_VIDEO_SHIFT`` /
-    ``MINIMAX_H3_AUDIO_SHIFT`` or its defaults.
+    it and defaults to 1.0. The pipeline defaults the shifts, the step count and VSA to what its
+    adapter was distilled at.
     """
-
-    num_inference_steps = MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS
-    video_shift: float | None = None
-    audio_shift: float | None = None
 
     def _pipeline_factory(self):
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
@@ -900,54 +886,23 @@ class _MiniMaxH3TurboMixin:
                 f"{type(self).__name__} needs MINIMAX_H3_LORA_PATH set to its adapter's "
                 f".safetensors file; got {lora_path!r}"
             )
-        kwargs = {"lora_path": lora_path}
-        for name, pinned in (
-            ("video_shift", self.video_shift),
-            ("audio_shift", self.audio_shift),
-        ):
-            if pinned is not None:
-                env = f"MINIMAX_H3_{name.upper()}"
-                kwargs[name] = float(os.environ.get(env, pinned))
-        return kwargs
+        return {"lora_path": lora_path}
 
 
 class _MiniMaxH3HyperFlowMixin(_MiniMaxH3TurboMixin):
-    """A HyperFlow adapter in ``MINIMAX_H3_LORA_PATH``. Its header fixes the sigma grid, so the
-    pipeline is called with ``num_inference_steps=None`` and takes the adapter's own. No shift pin:
-    tt-metal's defaults (12 / 3) are the adapter's, and the header asserts them."""
+    """A HyperFlow adapter in ``MINIMAX_H3_LORA_PATH``; its header fixes the sigma grid. The
+    pipeline refuses a file without that header before it loads the weights."""
 
-    num_inference_steps = None
+    def _pipeline_factory(self):
+        from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
+            MiniMaxH3HyperFlowPipeline,
+        )
 
-    def create_pipeline(self):
-        pipeline = super().create_pipeline()
-        if pipeline.hyperflow is None:
-            raise ValueError(
-                f"{os.environ.get('MINIMAX_H3_LORA_PATH')!r} is not a HyperFlow adapter "
-                "(no `hyperflow` header); use the LightX2V runner for a plain Turbo adapter"
-            )
-        return pipeline
-
-
-def _minimax_h3_vsa_config(default_sparsity: float | None):
-    """``MINIMAX_H3_VSA_SPARSITY`` overrides the runner's default; 0 runs dense (no vsa_config)."""
-    raw = os.environ.get("MINIMAX_H3_VSA_SPARSITY")
-    sparsity = default_sparsity if raw is None else float(raw)
-    if not sparsity:
-        return None
-    from models.tt_dit.models.transformers.minimax_h3.vsa_prepass import (
-        MiniMaxH3VSAConfig,
-    )
-
-    return MiniMaxH3VSAConfig(sparsity=sparsity)
+        return MiniMaxH3HyperFlowPipeline
 
 
 class _MiniMaxH3FastMixin(_MiniMaxH3TurboMixin):
-    """FastVideo's FastH3 vsa-datafree adapter in ``MINIMAX_H3_LORA_PATH``, run under VSA at
-    tt-metal's default shifts (12 / 3), as tt-metal's FastH3 test runs it."""
-
-    num_inference_steps = MINIMAX_H3_FASTH3_NUM_INFERENCE_STEPS
-    # The adapter's trained sparsity.
-    vsa_sparsity = 0.9
+    """FastVideo's FastH3 vsa-datafree adapter in ``MINIMAX_H3_LORA_PATH``."""
 
     def _pipeline_factory(self):
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_fast import (
@@ -956,12 +911,6 @@ class _MiniMaxH3FastMixin(_MiniMaxH3TurboMixin):
 
         return MiniMaxH3FastPipeline
 
-    def _create_pipeline_kwargs(self) -> dict:
-        return {
-            **super()._create_pipeline_kwargs(),
-            "vsa_config": _minimax_h3_vsa_config(self.vsa_sparsity),
-        }
-
 
 class TTMiniMaxH3Runner(_MiniMaxH3KeyframesRunner):
     """MiniMax-H3, from text or keyframes (FL2VA)."""
@@ -969,9 +918,6 @@ class TTMiniMaxH3Runner(_MiniMaxH3KeyframesRunner):
 
 class TTMiniMaxH3TurboRunner(_MiniMaxH3TurboMixin, TTMiniMaxH3Runner):
     """MiniMax-H3 FL2VA with the lightx2v FL2VA Turbo 4-step v1.x 768p adapter."""
-
-    video_shift = 6.0
-    audio_shift = 3.0
 
 
 class TTMiniMaxH3HyperFlowRunner(_MiniMaxH3HyperFlowMixin, TTMiniMaxH3Runner):
@@ -987,8 +933,7 @@ class TTMiniMaxH3Ref2VARunner(_MiniMaxH3ReferencesRunner):
 
 
 class TTMiniMaxH3TurboRef2VARunner(_MiniMaxH3TurboMixin, TTMiniMaxH3Ref2VARunner):
-    """MiniMax-H3 Ref2VA with the lightx2v Ref2VA Turbo 4-step v1.0 768p adapter, distilled at
-    tt-metal's default shifts."""
+    """MiniMax-H3 Ref2VA with the lightx2v Ref2VA Turbo 4-step v1.0 768p adapter."""
 
 
 class TTMiniMaxH3HyperFlowRef2VARunner(
@@ -1000,8 +945,6 @@ class TTMiniMaxH3HyperFlowRef2VARunner(
 class TTMiniMaxH3FastOmniRef2VARunner(TTMiniMaxH3Ref2VARunner):
     """MiniMax-H3 Ref2VA with FastVideo's FastH3 OmniRef PDD export in ``MINIMAX_H3_PDD_EXPORT``.
     The export fixes the shifts and the forward count; VSA defaults to its trained sparsity."""
-
-    num_inference_steps = None
 
     def _pipeline_factory(self):
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_pdd import (
@@ -1017,11 +960,7 @@ class TTMiniMaxH3FastOmniRef2VARunner(TTMiniMaxH3Ref2VARunner):
                 f"{type(self).__name__} needs MINIMAX_H3_PDD_EXPORT set to the PDD export "
                 f"directory; got {export!r}"
             )
-        trained = self._pipeline_factory().export_vsa_config(export).sparsity
-        return {
-            "pdd_export_dir": export,
-            "vsa_config": _minimax_h3_vsa_config(trained),
-        }
+        return {"pdd_export_dir": export}
 
 
 class TTIdeogram4Runner(_GenerationRunner):

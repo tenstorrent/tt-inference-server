@@ -769,7 +769,6 @@ def test_h3_passes_the_shape_and_writes_the_video_into_the_job(h3_exports, tmp_p
         "prompt": "waves",
         "num_frames": 158,
         "aspect_ratio": (9, 16),
-        "num_inference_steps": 50,
         "seed": 5,
     }
     assert path == str(tmp_path / "generations" / request._task_id / "h3.mp4")
@@ -918,99 +917,94 @@ def test_h3_deep_canary_is_the_shortest_video(class_name, inputs):
     } == inputs
 
 
-# The adapter runners, with the base runner each extends, its pipeline task,
-# the (video, audio) shift it pins (None: tt-metal's defaults) and the grid
-# points it asks for (None: the adapter's own).
+# The adapter runners, with the base runner each extends, its pipeline task and
+# the tt-metal pipeline it builds.
 H3_TURBO_RUNNERS = [
-    ("TTMiniMaxH3TurboRunner", "TTMiniMaxH3Runner", "t2va", (6.0, 3.0), 5),
-    ("TTMiniMaxH3TurboRef2VARunner", "TTMiniMaxH3Ref2VARunner", "ref2va", None, 5),
-    ("TTMiniMaxH3HyperFlowRunner", "TTMiniMaxH3Runner", "t2va", None, None),
+    ("TTMiniMaxH3TurboRunner", "TTMiniMaxH3Runner", "t2va", "MiniMaxH3TurboPipeline"),
+    (
+        "TTMiniMaxH3TurboRef2VARunner",
+        "TTMiniMaxH3Ref2VARunner",
+        "ref2va",
+        "MiniMaxH3TurboPipeline",
+    ),
+    (
+        "TTMiniMaxH3HyperFlowRunner",
+        "TTMiniMaxH3Runner",
+        "t2va",
+        "MiniMaxH3HyperFlowPipeline",
+    ),
     (
         "TTMiniMaxH3HyperFlowRef2VARunner",
         "TTMiniMaxH3Ref2VARunner",
         "ref2va",
-        None,
-        None,
+        "MiniMaxH3HyperFlowPipeline",
     ),
-    ("TTMiniMaxH3FastRunner", "_MiniMaxH3Runner", "t2va", None, 5),
+    ("TTMiniMaxH3FastRunner", "_MiniMaxH3Runner", "t2va", "MiniMaxH3FastPipeline"),
 ]
 
 
 @pytest.fixture
-def vsa_prepass(monkeypatch):
-    """Stands in for tt-metal's VSA config module, which the runners import lazily."""
-    module = ModuleType("vsa_prepass")
-    module.MiniMaxH3VSAConfig = lambda sparsity: SimpleNamespace(sparsity=sparsity)
-    monkeypatch.setitem(
-        sys.modules,
-        "models.tt_dit.models.transformers.minimax_h3.vsa_prepass",
-        module,
-    )
-    monkeypatch.delenv("MINIMAX_H3_VSA_SPARSITY", raising=False)
-    return module
-
-
-@pytest.fixture
-def adapter(tmp_path, monkeypatch, vsa_prepass):
+def adapter(tmp_path, monkeypatch):
     path = tmp_path / "turbo.safetensors"
     path.write_bytes(b"")
     monkeypatch.setenv("MINIMAX_H3_LORA_PATH", str(path))
-    monkeypatch.delenv("MINIMAX_H3_VIDEO_SHIFT", raising=False)
-    monkeypatch.delenv("MINIMAX_H3_AUDIO_SHIFT", raising=False)
     return str(path)
 
 
 @pytest.fixture
 def adapter_pipeline(monkeypatch):
     pipeline = Mock()
-    for mixin in (runners._MiniMaxH3TurboMixin, runners._MiniMaxH3FastMixin):
+    for mixin in (
+        runners._MiniMaxH3TurboMixin,
+        runners._MiniMaxH3HyperFlowMixin,
+        runners._MiniMaxH3FastMixin,
+    ):
         monkeypatch.setattr(mixin, "_pipeline_factory", lambda self: pipeline)
     return pipeline
 
 
-@pytest.mark.parametrize("name, base, task, shifts, steps", H3_TURBO_RUNNERS)
-def test_h3_turbo_keeps_the_base_task_and_its_step_count(
-    name, base, task, shifts, steps
-):
+@pytest.mark.parametrize("name, base, task, pipeline", H3_TURBO_RUNNERS)
+def test_h3_turbo_keeps_the_base_task(name, base, task, pipeline):
     cls, base_cls = getattr(runners, name), getattr(runners, base)
     assert issubclass(cls, base_cls)
     assert cls.pipeline_task == task
     assert cls.dit_fsdp == base_cls.dit_fsdp
-    assert cls.num_inference_steps == steps
 
 
-@pytest.mark.parametrize("name, base, task, shifts, steps", H3_TURBO_RUNNERS)
-def test_h3_turbo_pipeline_gets_the_adapter_and_its_shift(
-    name, base, task, shifts, steps, adapter, adapter_pipeline
+@pytest.mark.parametrize("name, base, task, pipeline", H3_TURBO_RUNNERS)
+def test_h3_turbo_builds_its_adapters_pipeline(name, base, task, pipeline, monkeypatch):
+    package = "models.tt_dit.pipelines.minimax_h3"
+    modules = {
+        "pipeline_minimax_h3_turbo": (
+            "MiniMaxH3TurboPipeline",
+            "MiniMaxH3HyperFlowPipeline",
+        ),
+        "pipeline_minimax_h3_fast": ("MiniMaxH3FastPipeline",),
+    }
+    for module_name, classes in modules.items():
+        module = ModuleType(module_name)
+        for class_name in classes:
+            setattr(module, class_name, class_name)
+        monkeypatch.setitem(sys.modules, f"{package}.{module_name}", module)
+    assert _h3_runner(name)._pipeline_factory() == pipeline
+
+
+@pytest.mark.parametrize("name, base, task, pipeline", H3_TURBO_RUNNERS)
+def test_h3_turbo_pipeline_gets_only_the_adapter(
+    name, base, task, pipeline, adapter, adapter_pipeline
 ):
+    # The pipeline defaults the shifts, the step count and VSA to its adapter's.
     _h3_runner(name).create_pipeline()
     kwargs = adapter_pipeline.create_pipeline.call_args.kwargs
     assert kwargs["task"] == task
     assert kwargs["lora_path"] == adapter
-    if shifts is None:
-        assert "video_shift" not in kwargs and "audio_shift" not in kwargs
-    else:
-        assert (kwargs["video_shift"], kwargs["audio_shift"]) == shifts
+    assert not {"video_shift", "audio_shift", "vsa_config"} & set(kwargs)
 
 
-@pytest.mark.parametrize("name, base, task, shifts, steps", H3_TURBO_RUNNERS)
-def test_h3_turbo_shift_env_overrides_only_a_pinned_shift(
-    name, base, task, shifts, steps, adapter, monkeypatch
-):
-    # An unpinned runner leaves the env to the pipeline's own resolution.
-    monkeypatch.setenv("MINIMAX_H3_VIDEO_SHIFT", "12")
-    monkeypatch.setenv("MINIMAX_H3_AUDIO_SHIFT", "2.5")
-    kwargs = _h3_runner(name)._create_pipeline_kwargs()
-    if shifts is None:
-        assert "video_shift" not in kwargs and "audio_shift" not in kwargs
-    else:
-        assert (kwargs["video_shift"], kwargs["audio_shift"]) == (12.0, 2.5)
-
-
-@pytest.mark.parametrize("name, base, task, shifts, steps", H3_TURBO_RUNNERS)
+@pytest.mark.parametrize("name, base, task, pipeline", H3_TURBO_RUNNERS)
 @pytest.mark.parametrize("lora_path", [None, "/nonexistent/turbo.safetensors"])
 def test_h3_turbo_refuses_to_start_without_an_adapter_file(
-    name, base, task, shifts, steps, lora_path, monkeypatch
+    name, base, task, pipeline, lora_path, monkeypatch
 ):
     if lora_path is None:
         monkeypatch.delenv("MINIMAX_H3_LORA_PATH", raising=False)
@@ -1020,36 +1014,13 @@ def test_h3_turbo_refuses_to_start_without_an_adapter_file(
         _h3_runner(name)._create_pipeline_kwargs()
 
 
-@pytest.mark.parametrize(
-    "name", ["TTMiniMaxH3HyperFlowRunner", "TTMiniMaxH3HyperFlowRef2VARunner"]
-)
-def test_h3_hyperflow_refuses_an_adapter_without_its_header(
-    name, adapter, adapter_pipeline
-):
-    adapter_pipeline.create_pipeline.return_value.hyperflow = None
-    with pytest.raises(ValueError, match="not a HyperFlow adapter"):
-        _h3_runner(name).create_pipeline()
-
-
-@pytest.mark.parametrize("env, sparsity", [(None, 0.9), ("0.8", 0.8), ("0", None)])
-def test_h3_fasth3_runs_under_vsa(
-    env, sparsity, adapter, adapter_pipeline, monkeypatch
-):
-    if env is not None:
-        monkeypatch.setenv("MINIMAX_H3_VSA_SPARSITY", env)
-    _h3_runner("TTMiniMaxH3FastRunner").create_pipeline()
-    vsa_config = adapter_pipeline.create_pipeline.call_args.kwargs["vsa_config"]
-    assert (vsa_config and vsa_config.sparsity) == sparsity
-
-
 @pytest.fixture
-def pdd_export(tmp_path, monkeypatch, vsa_prepass):
-    """An export whose trained sparsity is 0.85; the PDD pipeline is a Mock."""
+def pdd_export(tmp_path, monkeypatch):
+    """An export directory; the PDD pipeline is a Mock."""
     export = tmp_path / "pdd"
     export.mkdir()
     monkeypatch.setenv("MINIMAX_H3_PDD_EXPORT", str(export))
     pipeline = Mock()
-    pipeline.export_vsa_config.return_value = SimpleNamespace(sparsity=0.85)
     monkeypatch.setattr(
         runners.TTMiniMaxH3FastOmniRef2VARunner,
         "_pipeline_factory",
@@ -1058,26 +1029,19 @@ def pdd_export(tmp_path, monkeypatch, vsa_prepass):
     return str(export), pipeline
 
 
-def test_h3_fasth3_omni_keeps_ref2va_and_takes_the_exports_steps():
+def test_h3_fasth3_omni_keeps_ref2va():
     cls = runners.TTMiniMaxH3FastOmniRef2VARunner
     assert issubclass(cls, runners.TTMiniMaxH3Ref2VARunner)
     assert (cls.pipeline_task, cls.dit_fsdp) == ("ref2va", True)
-    assert cls.num_inference_steps is None
 
 
-@pytest.mark.parametrize("env, sparsity", [(None, 0.85), ("0.9", 0.9), ("0", None)])
-def test_h3_fasth3_omni_gets_the_export_and_its_sparsity(
-    env, sparsity, pdd_export, monkeypatch
-):
+def test_h3_fasth3_omni_gets_only_the_export(pdd_export):
+    # The export fixes the shifts and the step count, and VSA defaults to its own.
     export, pipeline = pdd_export
-    if env is not None:
-        monkeypatch.setenv("MINIMAX_H3_VSA_SPARSITY", env)
     _h3_runner("TTMiniMaxH3FastOmniRef2VARunner").create_pipeline()
     kwargs = pipeline.create_pipeline.call_args.kwargs
     assert (kwargs["task"], kwargs["pdd_export_dir"]) == ("ref2va", export)
-    assert (kwargs["vsa_config"] and kwargs["vsa_config"].sparsity) == sparsity
-    assert "video_shift" not in kwargs and "audio_shift" not in kwargs
-    pipeline.export_vsa_config.assert_called_once_with(export)
+    assert not {"video_shift", "audio_shift", "vsa_config"} & set(kwargs)
 
 
 @pytest.mark.parametrize("export", [None, "/nonexistent/pdd", "file"])
