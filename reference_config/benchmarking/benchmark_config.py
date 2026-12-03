@@ -144,8 +144,6 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
         (393216, 128),  # 384K
         (524288 - 128, 128),  # 512K
     ],
-    # 4096 tokens under the MODEL_MAX_ISL ceiling, an untested allowance for the
-    # chat template.
     "Kimi-K3.1-Pro": [
         (1018880 - 4096, 128),  # 1M
     ],
@@ -153,8 +151,8 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
 # Longest input a model's endpoint accepts when that is below its max_context,
 # keyed by model_name. A sweep point with a longer input is left out.
 MODEL_MAX_ISL = {
-    # Disaggregated prefill -> decode: the prefill workers take 1,018,880 tokens,
-    # and the spec's 1,048,576 max_context is the decode window.
+    # Disaggregated prefill -> decode: a soft limit on the prefill side. The spec's
+    # 1,048,576 max_context is the decode window.
     "Kimi-K3.1-Pro": 1018880,
 }
 SMOKE_TEST_BENCHMARK_PAIR = (16, 4)
