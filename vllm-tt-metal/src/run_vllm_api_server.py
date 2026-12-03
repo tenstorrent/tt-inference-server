@@ -1947,14 +1947,19 @@ def holds_stop_until_ready(model_spec: dict) -> bool:
     )
 
 
-def launcher_service_port(args, remaining_sys_argv: List[str]) -> int:
+def launcher_service_port(
+    args, remaining_sys_argv: List[str], default_vllm_args: Optional[dict] = None
+) -> int:
     """The port the server will listen on, by set_vllm_sys_argv's rule: a direct --port, else --service-port, else
-    vLLM's default."""
+    the spec's vllm_args port, else vLLM's default."""
     port_value = _extract_cli_arg_value(list(remaining_sys_argv), "--port")
     if port_value is not None:
         return int(port_value)
     if args.service_port is not None:
         return int(args.service_port)
+    for name, value in (default_vllm_args or {}).items():
+        if _normalize_vllm_arg_name(name) == "port" and value is not None:
+            return int(value)
     return int(DEFAULT_VLLM_SERVER_PORT)
 
 
@@ -2086,7 +2091,12 @@ def main():
         # The server is a child that does the whole start-up; this process only holds and passes on its stop.
         sys.exit(
             run_server_with_held_stop(
-                launcher_argv, launcher_service_port(args, remaining_sys_argv)
+                launcher_argv,
+                launcher_service_port(
+                    args,
+                    remaining_sys_argv,
+                    model_spec.get("device_model_spec", {}).get("vllm_args"),
+                ),
             )
         )
 

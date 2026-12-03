@@ -2291,17 +2291,15 @@ def test_hy4_preview_entry_holds_its_stop(monkeypatch, run_vllm_api_server_modul
     assert module.holds_stop_until_ready({}) is False
     assert module.holds_stop_until_ready({"device_model_spec": {}}) is False
 
-    # The port the launcher probes is the one set_vllm_sys_argv gives vLLM.
+    # The port the launcher probes is the one set_vllm_sys_argv gives vLLM: a direct --port, the
+    # wrapper's --service-port, the spec's own (run.py writes its --service-port there), 8000.
+    port_of = module.launcher_service_port
+    spec_args = {"model": "m", "port": "9100"}
+    assert port_of(argparse.Namespace(service_port=None), []) == 8000
+    assert port_of(argparse.Namespace(service_port=None), [], spec_args) == 9100
+    assert port_of(argparse.Namespace(service_port=7000), [], spec_args) == 7000
     assert (
-        module.launcher_service_port(argparse.Namespace(service_port=None), []) == 8000
-    )
-    assert (
-        module.launcher_service_port(argparse.Namespace(service_port=7000), []) == 7000
-    )
-    assert (
-        module.launcher_service_port(
-            argparse.Namespace(service_port=7000), ["--port", "9000"]
-        )
+        port_of(argparse.Namespace(service_port=7000), ["--port", "9000"], spec_args)
         == 9000
     )
 
@@ -2314,7 +2312,13 @@ def test_main_serves_in_a_child_only_for_an_entry_that_holds_its_stop(
     monkeypatch.setattr(
         sys, "argv", ["run_vllm_api_server.py", *argv, "--service-port", "7000"]
     )
-    held = {"device_model_spec": {"hold_stop_until_ready": True}, "model_id": "m"}
+    held = {
+        "device_model_spec": {
+            "hold_stop_until_ready": True,
+            "vllm_args": {"port": "9100"},
+        },
+        "model_id": "m",
+    }
     monkeypatch.setattr(module, "load_model_spec", lambda **kwargs: held)
     calls = []
     monkeypatch.setattr(
