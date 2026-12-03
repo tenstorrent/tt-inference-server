@@ -8812,6 +8812,113 @@
             }
         ]
     },
+    "Amazon-FMR/Ergo-bf16": {
+        "super_cluster": [
+            {
+                "_comment": [
+                    "SUPER_CLUSTER (remote tt-d-gen P/D endpoint, 3 KV slots x 418,816). Serving points",
+                    "at ISL 1K / 8K / 32K / 100K, OSL 128 (the default sweep OSL), at concurrency 1 and 3.",
+                    "num_prompts as get_num_prompts gives them, with the SUPER_CLUSTER floor of 2 x 3 at",
+                    "concurrency 3. No targets yet: the rows are informational. Run with",
+                    "ONLY_BENCHMARK_TARGETS=1 to skip the default ISL/OSL sweep and run only these."
+                ],
+                "isl": 1024,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 1024,
+                "osl": 128,
+                "max_concurrency": 3,
+                "num_prompts": 12,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 8192,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 2,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 8192,
+                "osl": 128,
+                "max_concurrency": 3,
+                "num_prompts": 6,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 32768,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 32768,
+                "osl": 128,
+                "max_concurrency": 3,
+                "num_prompts": 6,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 102400,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 102400,
+                "osl": 128,
+                "max_concurrency": 3,
+                "num_prompts": 6,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            }
+        ]
+    },
     "ibm-granite/granite-4.2-30b": {
         "p300x2": [
             {
