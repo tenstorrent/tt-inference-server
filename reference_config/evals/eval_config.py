@@ -671,6 +671,10 @@ LIVECODEBENCH_V6_DOC_IDS = [
 TERMINAL_BENCH_2_DATASET_REF = (
     "sha256:c6fc2e2382c1dbae99b2d5ecd2f4f4a60c3c01e0d84642d69b4afd92e99d078b"
 )
+# Terminal-Bench 4.0 (terminal-bench/terminal-bench tag 4.0.0, 66 tasks).
+TERMINAL_BENCH_4_DATASET_REF = (
+    "sha256:39d9f44b40420cde8fdcc087579c0d72a7e14fa3656d603c3f0d22fb35e27732"
+)
 
 # Custom lm-eval task definitions for IFM/K2-Horizon-7B model-card evals that the
 # pinned lm-eval fork does not ship. Absolute, so it resolves independently of the
@@ -14384,11 +14388,11 @@ _eval_config_list = [
                 },
             ),
             EvalTask(
-                task_name="terminal_bench_2_1",
+                task_name="terminal_bench_4_0",
                 workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
                 score=EvalTaskScore(
-                    published_score=None,
-                    published_score_ref=None,
+                    published_score=46.2,
+                    published_score_ref="https://www.aboutamazon.com/amazon-ergo",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -14396,12 +14400,12 @@ _eval_config_list = [
                     },
                 ),
                 agentic_eval_config=TerminalBenchEvalConfig(
-                    dataset="terminal-bench/terminal-bench-2-1",
+                    dataset="terminal-bench/terminal-bench",
+                    dataset_ref=TERMINAL_BENCH_4_DATASET_REF,
                     agent="terminus-2",
                     n_concurrent_trials=3,
                     n_attempts=1,
-                    n_tasks=89,
-                    agent_timeout_sec=2 * 60 * 60,
+                    n_tasks=66,
                     agent_kwargs={
                         "parser_name": "json",
                         "temperature": 1.0,
@@ -14415,15 +14419,6 @@ _eval_config_list = [
                             "max_tokens": 64 * 1024,
                             "timeout": 60 * 60,
                         },
-                    },
-                    task_names_map={
-                        EvalLimitMode.CI_NIGHTLY: [
-                            "terminal-bench/break-filter-js-from-html",
-                            "terminal-bench/cobol-modernization",
-                            "terminal-bench/compile-compcert",
-                            "terminal-bench/feal-differential-cryptanalysis",
-                            "terminal-bench/qemu-startup",
-                        ],
                     },
                 ),
                 limit_samples_map={
