@@ -2156,3 +2156,207 @@ def test_vllm_router_starts_once_every_engine_is_healthy_and_stops_with_them(
         )
     )
     assert code == 5
+
+
+# --- a stop held until the server is ready (device_model_spec.hold_stop_until_ready) ---------------------------------
+
+# A stand-in for the server: it writes "term" to its marker when it gets a SIGTERM and exits 0 after
+# `linger` seconds; with `orphan`, a second process of its session outlives it by a second and then
+# writes "gone".
+_HELD_STOP_SERVER = """
+import os, signal, subprocess, sys, time
+marker, linger, orphan = sys.argv[1], float(sys.argv[2]), sys.argv[3] == "orphan"
+if orphan:
+    subprocess.Popen([sys.executable, "-c",
+        "import os, sys, time\\n"
+        "while os.getppid() == int(sys.argv[2]): time.sleep(0.05)\\n"
+        "time.sleep(1.0)\\n"
+        "open(sys.argv[1] + '.gone', 'w').write('gone')\\n", marker, str(os.getpid())])
+def stop(*_):
+    open(marker, "w").write("term")
+    time.sleep(linger)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+open(marker + ".up", "w").write("up")
+time.sleep(60)
+"""
+
+
+def _held_stop_run(module, tmp_path, healthy, stop_after_s=0.2, linger=0.0, orphan=""):
+    """run_server_with_held_stop over the stand-in, with a SIGTERM to this process after stop_after_s."""
+    import signal
+    import threading
+
+    marker = tmp_path / "marker"
+    command = [
+        sys.executable,
+        "-c",
+        _HELD_STOP_SERVER,
+        str(marker),
+        str(linger),
+        orphan,
+    ]
+    timer = threading.Timer(stop_after_s, os.kill, (os.getpid(), signal.SIGTERM))
+    before = signal.getsignal(signal.SIGTERM)
+    timer.start()
+    try:
+        code = module.run_server_with_held_stop(
+            [], 8000, poll_s=0.05, healthy=healthy, command=command
+        )
+    finally:
+        timer.cancel()
+    assert signal.getsignal(signal.SIGTERM) is before
+    return code, marker
+
+
+def test_held_stop_reaches_the_server_only_once_it_is_ready(
+    tmp_path, run_vllm_api_server_module
+):
+    import time
+
+    module = run_vllm_api_server_module
+    marker = tmp_path / "marker"
+    started = time.monotonic()
+    probes = []
+
+    def healthy(backend):
+        assert backend == "http://127.0.0.1:8000"
+        # Probed only once a stop has arrived, and the server has not been signalled before it is ready.
+        assert time.monotonic() - started >= 0.2
+        ready = time.monotonic() - started >= 1.0
+        if not ready:
+            assert not marker.exists()
+        probes.append(ready)
+        return ready
+
+    code, marker = _held_stop_run(module, tmp_path, healthy)
+    assert code == 0
+    assert marker.read_text() == "term"
+    assert probes.count(False) >= 3 and probes[-1] is True
+    # One SIGTERM, then no more probing.
+    assert probes.count(True) == 1
+
+
+def test_stop_of_a_ready_server_is_passed_on_at_once(
+    tmp_path, run_vllm_api_server_module
+):
+    import time
+
+    started = time.monotonic()
+    code, marker = _held_stop_run(
+        run_vllm_api_server_module, tmp_path, lambda backend: True, stop_after_s=0.5
+    )
+    assert code == 0
+    assert marker.read_text() == "term"
+    assert time.monotonic() - started < 5
+
+
+def test_held_stop_ends_with_a_server_that_ends_by_itself(
+    tmp_path, run_vllm_api_server_module
+):
+    """A build that fails while a stop is held: the launcher returns the server's exit code and does not hang."""
+    import signal
+    import threading
+
+    module = run_vllm_api_server_module
+    command = [sys.executable, "-c", "import sys, time; time.sleep(1.0); sys.exit(3)"]
+    timer = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM))
+    timer.start()
+    try:
+        code = module.run_server_with_held_stop(
+            [], 8000, poll_s=0.05, healthy=lambda backend: False, command=command
+        )
+    finally:
+        timer.cancel()
+    assert code == 3
+    # Without a stop at all the launcher is the server's exit code too, and a signal death reads as 128 + n.
+    command = [
+        sys.executable,
+        "-c",
+        "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+    ]
+    assert (
+        module.run_server_with_held_stop([], 8000, poll_s=0.05, command=command)
+        == 128 + signal.SIGKILL
+    )
+
+
+def test_held_stop_returns_only_when_the_servers_session_is_gone(
+    tmp_path, run_vllm_api_server_module
+):
+    """vLLM's engine process outlives its front while it closes the device: the launcher waits for it."""
+    code, marker = _held_stop_run(
+        run_vllm_api_server_module,
+        tmp_path,
+        lambda backend: (tmp_path / "marker.up").exists(),
+        orphan="orphan",
+    )
+    assert code == 0
+    assert Path(str(marker) + ".gone").read_text() == "gone"
+
+
+def test_hy4_preview_entry_holds_its_stop(monkeypatch, run_vllm_api_server_module):
+    module = run_vllm_api_server_module
+    spec = _hy4_preview_spec()
+    assert spec.device_model_spec.hold_stop_until_ready is True
+    assert module.holds_stop_until_ready(spec.get_serialized_dict()) is True
+    assert module.holds_stop_until_ready({}) is False
+    assert module.holds_stop_until_ready({"device_model_spec": {}}) is False
+
+    # The port the launcher probes is the one set_vllm_sys_argv gives vLLM.
+    assert (
+        module.launcher_service_port(argparse.Namespace(service_port=None), []) == 8000
+    )
+    assert (
+        module.launcher_service_port(argparse.Namespace(service_port=7000), []) == 7000
+    )
+    assert (
+        module.launcher_service_port(
+            argparse.Namespace(service_port=7000), ["--port", "9000"]
+        )
+        == 9000
+    )
+
+
+def test_main_serves_in_a_child_only_for_an_entry_that_holds_its_stop(
+    monkeypatch, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    argv = ["--model", "tencent/Hy4-preview", "--tt-device", "blackhole_galaxy"]
+    monkeypatch.setattr(
+        sys, "argv", ["run_vllm_api_server.py", *argv, "--service-port", "7000"]
+    )
+    held = {"device_model_spec": {"hold_stop_until_ready": True}, "model_id": "m"}
+    monkeypatch.setattr(module, "load_model_spec", lambda **kwargs: held)
+    calls = []
+    monkeypatch.setattr(
+        module,
+        "run_server_with_held_stop",
+        lambda launcher_argv, port: calls.append((launcher_argv, port)) or 7,
+    )
+    monkeypatch.delenv(module.HELD_STOP_SERVER_ENV, raising=False)
+    with pytest.raises(SystemExit) as exit_info:
+        module.main()
+    assert exit_info.value.code == 7
+    assert calls == [([*argv, "--service-port", "7000"], 7000)]
+
+    # In the child (the marker is set) and for an entry that does not opt in, main goes on to the start-up itself.
+    class Reached(Exception):
+        pass
+
+    def reached(model_spec):
+        raise Reached
+
+    monkeypatch.setattr(module, "admit_quetzal_bundle", reached)
+    monkeypatch.setenv(module.HELD_STOP_SERVER_ENV, "1")
+    with pytest.raises(Reached):
+        module.main()
+    monkeypatch.delenv(module.HELD_STOP_SERVER_ENV)
+    monkeypatch.setattr(
+        module,
+        "load_model_spec",
+        lambda **kwargs: {"device_model_spec": {}, "model_id": "m"},
+    )
+    with pytest.raises(Reached):
+        module.main()
+    assert len(calls) == 1

@@ -104,13 +104,18 @@ def test_teardown_gives_hy4_preview_its_stop_timeout(monkeypatch, tmp_path):
     10 s, nor before vLLM's own wait for its engine process is over."""
     spec = _hy4_preview_spec()
     stop_timeout = spec.device_model_spec.docker_stop_timeout
-    assert stop_timeout == 960
-    assert stop_timeout > int(spec.env_vars["VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS"])
+    # The stop is held until the server is ready, so the timeout covers the rest of a
+    # build (vLLM's own limit on it) and then vLLM's wait for its engine process.
+    assert spec.device_model_spec.hold_stop_until_ready is True
+    assert stop_timeout == 8160
+    assert stop_timeout > int(spec.env_vars["VLLM_ENGINE_READY_TIMEOUT_S"]) + int(
+        spec.env_vars["VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS"]
+    )
     assert _teardown_stop_command(monkeypatch, tmp_path, spec) == [
         "docker",
         "stop",
         "-t",
-        "960",
+        "8160",
         "container-name",
     ]
 
@@ -133,7 +138,7 @@ def _docker_run_command(model_spec, device):
 def test_docker_run_carries_the_stop_timeout_only_for_an_entry_that_sets_one():
     spec = _hy4_preview_spec()
     command = _docker_run_command(spec, "blackhole_galaxy")
-    assert command[command.index("--stop-timeout") + 1] == "960"
+    assert command[command.index("--stop-timeout") + 1] == "8160"
 
     other = next(
         other_spec
@@ -145,6 +150,7 @@ def test_docker_run_carries_the_stop_timeout_only_for_an_entry_that_sets_one():
         if other_spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
     )
     assert other.device_model_spec.docker_stop_timeout is None
+    assert other.device_model_spec.hold_stop_until_ready is False
     assert "--stop-timeout" not in _docker_run_command(other, "blackhole_galaxy")
 
 
@@ -157,3 +163,79 @@ def test_docker_stop_timeout_must_be_a_positive_number_of_seconds(stop_timeout):
             max_context=1024,
             docker_stop_timeout=stop_timeout,
         )
+
+
+def test_a_held_stop_needs_a_stop_timeout():
+    """A held stop lasts for the rest of the build: docker's 10 s would end it in a SIGKILL."""
+    with pytest.raises(
+        ValueError, match="hold_stop_until_ready needs docker_stop_timeout"
+    ):
+        DeviceModelSpec(
+            device=DeviceTypes.BLACKHOLE_GALAXY,
+            max_concurrency=1,
+            max_context=1024,
+            hold_stop_until_ready=True,
+        )
+    with pytest.raises(ValueError, match="hold_stop_until_ready must be true or false"):
+        DeviceModelSpec(
+            device=DeviceTypes.BLACKHOLE_GALAXY,
+            max_concurrency=1,
+            max_context=1024,
+            hold_stop_until_ready="yes",
+            docker_stop_timeout=60,
+        )
+    spec = DeviceModelSpec(
+        device=DeviceTypes.BLACKHOLE_GALAXY,
+        max_concurrency=1,
+        max_context=1024,
+        hold_stop_until_ready=True,
+        docker_stop_timeout=60,
+    )
+    assert spec.hold_stop_until_ready is True
+
+
+def test_local_server_teardown_waits_for_the_entrys_stop_timeout():
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    from workflows import run_local_server
+
+    assert run_local_server.local_server_stop_timeout(None) == 10
+    assert (
+        run_local_server.local_server_stop_timeout(
+            SimpleNamespace(device_model_spec=SimpleNamespace(docker_stop_timeout=None))
+        )
+        == 10
+    )
+    assert run_local_server.local_server_stop_timeout(_hy4_preview_spec()) == 8160
+
+    # A server that needs 1.5 s to stop: the default kill would come at 10 s, a 0.3 s
+    # timeout kills it, and a timeout above its need lets it end by itself.
+    code = (
+        "import signal, sys, time\n"
+        "def stop(*_):\n"
+        "    time.sleep(1.5)\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "print('up', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+
+    def stopped_with(timeout_seconds):
+        process = subprocess.Popen(
+            [sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE
+        )
+        assert process.stdout.readline().strip() == b"up"
+        started = time.monotonic()
+        run_local_server._terminate_process_group(process, "server", timeout_seconds)
+        process.wait(timeout=10)
+        process.stdout.close()
+        return process.returncode, time.monotonic() - started
+
+    code_short, _ = stopped_with(0.3)
+    assert code_short == -signal.SIGKILL
+    code_long, elapsed = stopped_with(30)
+    assert code_long == 0
+    assert elapsed < 10

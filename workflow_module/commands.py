@@ -402,12 +402,17 @@ def _teardown_server(spec: ServerLaunchSpec, payload: Any) -> None:
             if pid:
                 import os
 
+                # As for a container below: the entry's own stop timeout between the
+                # two signals, 5 s without one.
+                wait_seconds = _docker_stop_timeout(spec.model_spec) or 5
                 for sig in (signal.SIGTERM, signal.SIGKILL):
                     try:
                         os.killpg(pid, sig)
                     except (ProcessLookupError, PermissionError, OSError):
                         break
-                    time.sleep(5)
+                    deadline = time.monotonic() + wait_seconds
+                    while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
+                        time.sleep(min(5, max(0.0, deadline - time.monotonic())))
                     if not Path(f"/proc/{pid}").exists():
                         break
         else:

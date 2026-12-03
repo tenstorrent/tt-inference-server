@@ -742,9 +742,17 @@ class DeviceModelSpec:
     docker_shm_size: Optional[str] = None
     # When set, the docker server gives this entry's container that many seconds between SIGTERM
     # and SIGKILL (docker run --stop-timeout, and docker stop -t at teardown) instead of docker's
-    # 10 s. Use it where the server has to release the device itself on SIGTERM and a kill in the
-    # middle of that leaves the board needing a reset.
+    # 10 s, and a local server (--local-server) gets the same between the two signals of its
+    # teardown. Use it where the server has to release the device itself on SIGTERM and a kill in
+    # the middle of that leaves the board needing a reset.
     docker_stop_timeout: Optional[int] = None
+    # When set, the vLLM launcher (vllm-tt-metal/src/run_vllm_api_server.py) runs the server as a
+    # child and holds a SIGTERM that arrives before /health answers until it does, then passes it
+    # on and waits for every process of the server to be gone. Use it where a stop must never
+    # reach the engine while it is being built: vLLM loses a SIGTERM during the build, and the
+    # SIGKILL that follows finds the device open. docker_stop_timeout must then cover the rest of
+    # a build as well as the stop itself, so the two are set together.
+    hold_stop_until_ready: bool = False
     system_requirements: Optional[SystemRequirements] = None
     known_issues: List[KnownIssue] = field(default_factory=list)
     # When set, run_evals appends max_retries=<N> to lm-eval --model_args.
@@ -772,6 +780,15 @@ class DeviceModelSpec:
         ):
             raise ValueError(
                 f"docker_stop_timeout must be a positive number of seconds, got {stop_timeout!r}"
+            )
+        if not isinstance(self.hold_stop_until_ready, bool):
+            raise ValueError(
+                f"hold_stop_until_ready must be true or false, got {self.hold_stop_until_ready!r}"
+            )
+        if self.hold_stop_until_ready and stop_timeout is None:
+            raise ValueError(
+                "hold_stop_until_ready needs docker_stop_timeout: a held stop lasts for the rest of the build, "
+                "and docker's default would SIGKILL the container 10 s after the SIGTERM"
             )
         # vllm_args.data_parallel_external_lb (vLLM's one server per DP rank behind an external load balancer): the
         # launcher (vllm-tt-metal/src/run_vllm_api_server.py) runs data_parallel_size independent engines, one per

@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import re
 import runpy
+import select
 import shlex
 import signal
 import subprocess
@@ -1920,6 +1921,147 @@ def run_submesh_engines(
         stop_submesh_engines(procs)
 
 
+# --- a stop held until the server is ready (device_model_spec.hold_stop_until_ready) ----------------------------------
+#
+# vLLM loses a SIGTERM that arrives while its front process waits for the engine process to start: the start-up
+# handler raises KeyboardInterrupt, the wait runs inside a context manager that catches it, and the front goes on
+# waiting. The server then comes up and serves, or front and engine wait for each other until the engine-ready
+# time-out. Either way the stop is gone, and what follows it (docker's SIGKILL after the stop timeout) reaches a
+# process that has the device open. An entry whose engine must close the device itself opts in with
+# hold_stop_until_ready: this launcher then runs the server as a child (a copy of itself, marked with
+# HELD_STOP_SERVER_ENV) in a session of its own and
+#   - holds a SIGTERM / SIGINT that arrives before /health answers, and passes ONE SIGTERM to the server's front
+#     process once it does (vLLM's serving handler is installed by then); the build is never interrupted;
+#   - ends with the server when the server ends by itself (a failed build), held stop or not;
+#   - returns only when every process of the server's session is gone: vLLM's engine process outlives its front
+#     while it releases the model and closes the device.
+# Entries that do not opt in keep the single process below (runpy in main()).
+HELD_STOP_SERVER_ENV = "TT_HELD_STOP_SERVER"
+HELD_STOP_POLL_S = 2.0
+
+
+def holds_stop_until_ready(model_spec: dict) -> bool:
+    """Whether the spec asks for its stop to be held until the server is ready (hold_stop_until_ready)."""
+    return bool(
+        model_spec.get("device_model_spec", {}).get("hold_stop_until_ready", False)
+    )
+
+
+def launcher_service_port(args, remaining_sys_argv: List[str]) -> int:
+    """The port the server will listen on, by set_vllm_sys_argv's rule: a direct --port, else --service-port, else
+    vLLM's default."""
+    port_value = _extract_cli_arg_value(list(remaining_sys_argv), "--port")
+    if port_value is not None:
+        return int(port_value)
+    if args.service_port is not None:
+        return int(args.service_port)
+    return int(DEFAULT_VLLM_SERVER_PORT)
+
+
+def _session_alive(session_id: int) -> bool:
+    """Whether a process of the session's process group is left. Zombies count, so the caller reaps first."""
+    try:
+        os.killpg(session_id, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _reap_adopted_children() -> None:
+    """Reap children that are not this launcher's own: as PID 1 of a container it adopts the server's orphans (vLLM's
+    engine process once its front is gone), and an unreaped one keeps its process group alive for killpg."""
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+
+
+def run_server_with_held_stop(
+    launcher_argv: List[str],
+    service_port: int,
+    poll_s: float = HELD_STOP_POLL_S,
+    healthy=None,
+    command: Optional[List[str]] = None,
+) -> int:
+    """Run this launcher as a child that serves, hold a stop until its /health answers, and return its exit code once
+    every process of its session is gone. ``healthy`` and ``command`` are the tests' (the /health probe and the
+    child's command line)."""
+    healthy = healthy or engine_healthy
+    backend = f"http://127.0.0.1:{service_port}"
+    stop_signals: List[int] = []
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)
+
+    def on_stop(signum, _frame) -> None:
+        stop_signals.append(signum)
+        try:
+            os.write(wake_w, b"s")  # ends the wait below at once
+        except OSError:
+            pass
+
+    previous = {
+        sig: signal.signal(sig, on_stop) for sig in (signal.SIGTERM, signal.SIGINT)
+    }
+    command = command or [sys.executable, os.path.abspath(__file__), *launcher_argv]
+    logger.info(
+        f"hold_stop_until_ready: the server runs as a child of this launcher (pid {os.getpid()}); a stop that "
+        f"arrives before {backend}/health answers is held until it does"
+    )
+    server = subprocess.Popen(
+        command,
+        env=dict(os.environ, **{HELD_STOP_SERVER_ENV: "1"}),
+        start_new_session=True,  # its own process group: what must be gone before this launcher returns
+        preexec_fn=_engine_preexec(os.getpid()),
+    )
+    held = passed_on = False
+    try:
+        while server.poll() is None:
+            if stop_signals and not passed_on:
+                if healthy(backend):
+                    logger.info(
+                        f"Stop ({signal.Signals(stop_signals[0]).name}): the server is ready, SIGTERM to its front "
+                        f"process {server.pid}"
+                    )
+                    try:
+                        os.kill(server.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    passed_on = True
+                elif not held:
+                    held = True
+                    logger.info(
+                        f"Stop ({signal.Signals(stop_signals[0]).name}) received before the server is ready: held "
+                        f"until /health answers or the server {server.pid} is gone (the build is not interrupted)"
+                    )
+            if select.select([wake_r], [], [], poll_s)[0]:
+                os.read(wake_r, 4096)
+        code = server.returncode
+        # The engine process may outlive the front while it closes the device.
+        waited = False
+        while True:
+            _reap_adopted_children()
+            if not _session_alive(server.pid):
+                break
+            if not waited:
+                waited = True
+                logger.info(
+                    f"The server's front process ended ({code}); waiting for the rest of its session"
+                )
+            time.sleep(min(poll_s, 1.0))
+        logger.info(f"Every process of the server is gone (exit code {code})")
+        return code if code >= 0 else 128 - code
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        os.close(wake_r)
+        os.close(wake_w)
+
+
 def main():
     launcher_argv = list(sys.argv[1:])
     # Step 1: Parse --model argument (if provided)
@@ -1939,6 +2081,14 @@ def main():
         device_type = normalize_device_type(device_type)
     elif args.device:
         device_type = normalize_device_type(args.device)
+
+    if holds_stop_until_ready(model_spec) and not os.environ.get(HELD_STOP_SERVER_ENV):
+        # The server is a child that does the whole start-up; this process only holds and passes on its stop.
+        sys.exit(
+            run_server_with_held_stop(
+                launcher_argv, launcher_service_port(args, remaining_sys_argv)
+            )
+        )
 
     admit_quetzal_bundle(model_spec)
 
