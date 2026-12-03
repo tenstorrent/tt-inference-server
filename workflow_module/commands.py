@@ -377,6 +377,19 @@ def _wait_until_ready(spec: ServerLaunchSpec, payload: Any) -> Optional[str]:
     return f"{_TIMED_OUT} after {timeout:.0f}s waiting for {url}"
 
 
+# How long `docker stop` itself may take beyond the container's stop timeout.
+_DOCKER_STOP_OVERHEAD_SECONDS = 120
+
+
+def _docker_stop_timeout(model_spec: Any) -> Optional[int]:
+    """The entry's own ``docker stop -t`` (DeviceModelSpec.docker_stop_timeout), if it has one."""
+    device_model_spec = getattr(model_spec, "device_model_spec", None)
+    stop_timeout = getattr(device_model_spec, "docker_stop_timeout", None)
+    if isinstance(stop_timeout, bool) or not isinstance(stop_timeout, int):
+        return None
+    return stop_timeout if stop_timeout > 0 else None
+
+
 def _teardown_server(spec: ServerLaunchSpec, payload: Any) -> None:
     """Stop a half-started server so the next attempt gets the devices back."""
     import signal
@@ -389,12 +402,17 @@ def _teardown_server(spec: ServerLaunchSpec, payload: Any) -> None:
             if pid:
                 import os
 
+                # As for a container below: the entry's own stop timeout between the
+                # two signals, 5 s without one.
+                wait_seconds = _docker_stop_timeout(spec.model_spec) or 5
                 for sig in (signal.SIGTERM, signal.SIGKILL):
                     try:
                         os.killpg(pid, sig)
                     except (ProcessLookupError, PermissionError, OSError):
                         break
-                    time.sleep(5)
+                    deadline = time.monotonic() + wait_seconds
+                    while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
+                        time.sleep(min(5, max(0.0, deadline - time.monotonic())))
                     if not Path(f"/proc/{pid}").exists():
                         break
         else:
@@ -402,8 +420,14 @@ def _teardown_server(spec: ServerLaunchSpec, payload: Any) -> None:
                 payload, "container_id"
             )
             if container:
+                # An entry whose server releases the device itself on SIGTERM names its
+                # own stop timeout; docker's 10 s would SIGKILL it in the middle.
+                stop_timeout = _docker_stop_timeout(spec.model_spec)
+                timeout_args = ["-t", str(stop_timeout)] if stop_timeout else []
                 subprocess.run(
-                    ["docker", "stop", container], capture_output=True, timeout=120
+                    ["docker", "stop", *timeout_args, container],
+                    capture_output=True,
+                    timeout=(stop_timeout or 0) + _DOCKER_STOP_OVERHEAD_SECONDS,
                 )
     except Exception:  # teardown is best-effort; never mask the original failure
         logger.exception("Server teardown failed (continuing)")

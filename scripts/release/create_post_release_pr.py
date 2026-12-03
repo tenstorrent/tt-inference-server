@@ -100,7 +100,7 @@ DEFAULT_PROD_DIR = REPO_ROOT / "workflows" / "model_specs" / "prod"
 DEFAULT_VERSION_FILE = REPO_ROOT / "VERSION"
 DEFAULT_REPO = "tenstorrent/tt-inference-server"
 DEFAULT_TT_SHIELD_REPO = "tenstorrent/tt-shield"
-TOKEN_ENV_VARS = ("TMP_VCANKOVIC_SHIELD_CRANE_PAT", "GH_PAT", "GITHUB_TOKEN")
+TOKEN_ENV_VARS = ("TT_SHIELD_TOKEN", "GH_PAT", "GITHUB_TOKEN")
 
 # Strips ANSI colour codes from fetched job logs before parsing.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -608,6 +608,41 @@ def current_branch() -> str:
     ).stdout.strip()
 
 
+def _find_open_pr(repo, base, head) -> dict | None:
+    """The open PR from `head` into `base`, or None. Exits when gh cannot say."""
+    proc = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--base",
+            base,
+            "--head",
+            head,
+            "--state",
+            "open",
+            "--json",
+            "number,url",
+            "--limit",
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        sys.exit(f"ERROR: `gh pr list` failed:\n{proc.stderr}")
+    try:
+        prs = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        sys.exit(f"ERROR: `gh pr list` did not return JSON:\n{proc.stdout[:200]}")
+    if len(prs) > 1:
+        urls = [pr.get("url") for pr in prs]
+        sys.exit(f"ERROR: more than one open PR from '{head}' into '{base}': {urls}")
+    return prs[0] if prs else None
+
+
 def create_pr(repo, base, head, title, body) -> None:
     # Validate the values that flow into the gh command. The call is list-form
     # (not shell-interpreted), but validate anyway as defence-in-depth.
@@ -621,6 +656,28 @@ def create_pr(repo, base, head, title, body) -> None:
         fh.write(body)
         body_path = fh.name
     try:
+        existing = _find_open_pr(repo, base, head)
+        if existing is not None:
+            # A re-run after a later step failed: the branch was force-pushed again,
+            # so the open PR already has the new head. Reuse it, refresh its body.
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "pr",
+                    "edit",
+                    str(existing["number"]),
+                    "--repo",
+                    repo,
+                    "--body-file",
+                    body_path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                sys.exit(f"ERROR: `gh pr edit` failed:\n{proc.stderr}")
+            print(existing["url"])
+            return
         proc = subprocess.run(
             [
                 "gh",
@@ -689,7 +746,7 @@ def main() -> None:
     ap.add_argument(
         "--token",
         default=None,
-        help="Token for tt-shield reads (default: env TMP_VCANKOVIC_SHIELD_CRANE_PAT/GH_PAT/GITHUB_TOKEN)",
+        help="Token for tt-shield reads (default: env TT_SHIELD_TOKEN/GH_PAT/GITHUB_TOKEN)",
     )
     ap.add_argument(
         "--dry-run", action="store_true", help="Print the body; do not open a PR"
@@ -730,7 +787,7 @@ def main() -> None:
                 )
         else:
             print(
-                "WARNING: no token (TMP_VCANKOVIC_SHIELD_CRANE_PAT/GH_PAT/GITHUB_TOKEN); "
+                "WARNING: no token (TT_SHIELD_TOKEN/GH_PAT/GITHUB_TOKEN); "
                 "CI Job Link cells will be UNKNOWN.",
                 file=sys.stderr,
             )

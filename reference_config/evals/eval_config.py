@@ -693,6 +693,217 @@ _K2_HORIZON_LM_EVAL_TASKS = os.path.join(
 # requests exhausted retries as __INFERENCE_ERROR__.
 QWQ_R1_REQUEST_TIMEOUT_S = 3 * 60 * 60
 
+# QB2 agentic-models agentic evals (tt-model-bringup ports served from tenstorrent/agentic-models).
+# A five-task Terminal-Bench 2.1 and a five-instance SWE-bench Verified subset, each gated at
+# 1 of 5 in CI. The constructors below hold everything these tasks share; each model's call
+# states only what is its own (sampling, token budgets, task subset). Used by the QB2-only
+# repos' shared configs below and by the per-profile EVAL_CONFIG_VARIANTS at the end of
+# this file.
+_QB2_TERMINAL_BENCH_2_1_SUBSET = (
+    "terminal-bench/openssl-selfsigned-cert",
+    "terminal-bench/sqlite-db-truncate",
+    "terminal-bench/fix-git",
+    "terminal-bench/nginx-request-logging",
+    "terminal-bench/overfull-hbox",
+)
+# Nemotron-3.5-Lightning's own five Terminal-Bench 2.1 tasks: the set its bring-up ran
+# locally (2/5 in both rounds, fix-git and crack-7z-hash solved each time).
+_QB2_NEMOTRON_TERMINAL_BENCH_2_1_SUBSET = (
+    "terminal-bench/fix-git",
+    "terminal-bench/crack-7z-hash",
+    "terminal-bench/overfull-hbox",
+    "terminal-bench/db-wal-recovery",
+    "terminal-bench/regex-log",
+)
+# The K2-Horizon-7B CI subset (tasks it usually finishes in about an hour).
+_K2_HORIZON_TERMINAL_BENCH_2_1_CI_SUBSET = (
+    "terminal-bench/fix-git",
+    "terminal-bench/break-filter-js-from-html",
+    "terminal-bench/crack-7z-hash",
+    "terminal-bench/nginx-request-logging",
+    "terminal-bench/overfull-hbox",
+)
+_QB2_SWE_BENCH_VERIFIED_SUBSET = (
+    "django__django-11099",
+    "astropy__astropy-14995",
+    "pytest-dev__pytest-7432",
+    "scikit-learn__scikit-learn-14141",
+    "pydata__xarray-4629",
+)
+_TERMINAL_BENCH_2_1_N_TASKS = 89
+_THINKING_ON = {"enable_thinking": True}
+
+
+@dataclass(frozen=True)
+class _QB2Sampling:
+    """Request sampling of a QB2 agentic task; None leaves a field out of the request."""
+
+    temperature: float
+    top_p: float
+    top_k: Optional[int] = None
+    presence_penalty: Optional[float] = None
+    chat_template_kwargs: Optional[Dict[str, Any]] = None
+
+    def openai_kwargs(self) -> Dict[str, Any]:
+        """top_p / presence_penalty, and top_k / chat_template_kwargs as extra_body."""
+        kwargs: Dict[str, Any] = {"top_p": self.top_p}
+        if self.presence_penalty is not None:
+            kwargs["presence_penalty"] = self.presence_penalty
+        extra_body: Dict[str, Any] = {}
+        if self.top_k is not None:
+            extra_body["top_k"] = self.top_k
+        if self.chat_template_kwargs is not None:
+            extra_body["chat_template_kwargs"] = dict(self.chat_template_kwargs)
+        if extra_body:
+            kwargs["extra_body"] = extra_body
+        return kwargs
+
+
+# Qwen3.6 model-card sampling (temperature 1.0, top_p 0.95, top_k 20), thinking on per request.
+_QWEN36_CARD_SAMPLING = _QB2Sampling(
+    temperature=1.0, top_p=0.95, top_k=20, chat_template_kwargs=_THINKING_ON
+)
+# Ornith model-card coding sampling (temperature 0.6, top_p 0.95, top_k 20, presence 0),
+# thinking on per request (the servers default it off).
+_ORNITH_CODING_SAMPLING = _QB2Sampling(
+    temperature=0.6,
+    top_p=0.95,
+    top_k=20,
+    presence_penalty=0.0,
+    chat_template_kwargs=_THINKING_ON,
+)
+
+
+def _qb2_one_of_five_score() -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+    return EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        # CI gate on the 5-task subset: at least one solved, floor(5 * 20%) = 1;
+        # min_correct keeps it at 1 when an errored trial shrinks n.
+        mode_reference_scores={
+            EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                score=20.0,
+                ref="CI gate: at least 1 of 5 tasks solved",
+                tolerance=0.0,
+                min_correct=1,
+            ),
+        },
+        score_func=score_task_single_key,
+        score_func_kwargs={"result_keys": ["accuracy"], "unit": "percent"},
+    )
+
+
+def _qb2_terminal_bench_2_1_task(
+    *,
+    sampling: _QB2Sampling,
+    max_input_tokens: int,
+    max_output_tokens: int,
+    task_subset=_QB2_TERMINAL_BENCH_2_1_SUBSET,
+    subset_in_every_mode: bool = True,
+    interleaved_thinking: bool = False,
+    agent_timeout_sec: int = 2 * 60 * 60,
+    llm_timeout_sec: int = 60 * 60,
+    n_concurrent_trials: int = 5,
+    smoke_test_limit: int = 2,
+) -> EvalTask:
+    """Terminal-Bench 2.1 with terminus-2 (JSON-in-text actions), one attempt per task.
+
+    ``task_subset`` runs in ci-nightly. With ``subset_in_every_mode`` it is also the whole
+    run in every other mode; otherwise a run without a limit mode takes all 89 tasks.
+    The default 2 h per task is the IFM/K2-Horizon-7B setting: five tasks at five
+    concurrent trials run as one wave, so the slowest task sets the wall time.
+    ``max_output_tokens`` is both the agent's output budget and the request max_tokens.
+    """
+    agent_kwargs: Dict[str, Any] = {
+        "parser_name": "json",
+        "temperature": sampling.temperature,
+    }
+    if interleaved_thinking:
+        agent_kwargs["interleaved_thinking"] = True
+    agent_kwargs["model_info"] = {
+        "max_input_tokens": max_input_tokens,
+        "max_output_tokens": max_output_tokens,
+    }
+    agent_kwargs["llm_kwargs"] = {
+        **sampling.openai_kwargs(),
+        "max_tokens": max_output_tokens,
+        "timeout": llm_timeout_sec,
+    }
+    subset = list(task_subset)
+    limit_samples_map: Dict[EvalLimitMode, Union[float, int]] = {
+        EvalLimitMode.SMOKE_TEST: smoke_test_limit
+    }
+    if subset_in_every_mode:
+        limit_samples_map[EvalLimitMode.CI_NIGHTLY] = len(subset)
+    return EvalTask(
+        task_name="terminal_bench_2_1",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_one_of_five_score(),
+        agentic_eval_config=TerminalBenchEvalConfig(
+            dataset="terminal-bench/terminal-bench-2-1",
+            agent="terminus-2",
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset)
+            if subset_in_every_mode
+            else _TERMINAL_BENCH_2_1_N_TASKS,
+            task_names=list(subset) if subset_in_every_mode else [],
+            agent_timeout_sec=agent_timeout_sec,
+            agent_kwargs=agent_kwargs,
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+        ),
+        limit_samples_map=limit_samples_map,
+    )
+
+
+def _qb2_swe_bench_verified_task(
+    *,
+    sampling: _QB2Sampling,
+    max_tokens: int = 32 * 1024,
+    task_subset=_QB2_SWE_BENCH_VERIFIED_SUBSET,
+    agent_version: str = MINI_SWE_AGENT_VERSION,
+    agent_timeout_sec: int = 3 * 60 * 60,
+    llm_timeout_sec: int = 60 * 60,
+    n_concurrent_trials: int = 5,
+    smoke_test_limit: int = 2,
+) -> EvalTask:
+    """SWE-bench Verified with mini-swe-agent, one attempt per instance, the subset in every mode."""
+    subset = list(task_subset)
+    return EvalTask(
+        task_name="swe_bench_verified",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_one_of_five_score(),
+        agentic_eval_config=HarborEvalConfig(
+            dataset="swebench-verified",
+            agent="mini-swe-agent",
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            agent_timeout_sec=agent_timeout_sec,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": {
+                    "model": {
+                        "model_kwargs": {
+                            "temperature": sampling.temperature,
+                            **sampling.openai_kwargs(),
+                        }
+                    }
+                },
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
+    )
+
+
 _eval_config_list = [
     # Fixed Granite release cohorts; published scores are context, not GPU controls.
     EvalConfig(
@@ -11158,6 +11369,34 @@ _eval_config_list = [
         ],
     ),
     EvalConfig(
+        hf_model_repo="propritery/tts-2",
+        tasks=[
+            EvalTask(
+                # Same prompt sent many times, every response transcribed by Whisper
+                # (test_module/eval_tests/tts_correctness_test.py). Score is the % of
+                # responses that pass; any failure is a FAIL.
+                task_name="tts_correctness",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                # tts_api also routes the benchmark to the chunk-aware load sweep.
+                model_kwargs={
+                    "tts_api": "tt_tts",
+                    "refs": 5,
+                    "requests": 100,
+                    "concurrency": 100,
+                    "max_wer": 0.05,
+                },
+                score=EvalTaskScore(
+                    published_score=100.0,
+                    published_score_ref="",
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
         hf_model_repo="microsoft/speecht5_tts",
         tasks=[
             EvalTask(
@@ -12499,6 +12738,292 @@ _eval_config_list = [
             ),
         ],
     ),
+    # ornith-ai/Ornith-1.5-9B (ornith15-9b-qb2): GPQA Diamond plus the five-task Terminal-Bench
+    # 2.1 and SWE-bench Verified subsets of the QB2 agentic-models configs, each gated at 1 of 5
+    # in CI. The server defaults enable_thinking=false, so every task turns it on.
+    EvalConfig(
+        hf_model_repo="ornith-ai/Ornith-1.5-9B",
+        tasks=[
+            # Model-card general sampling (T 1.0, top_p 0.95, top_k 20, presence 1.5), thinking
+            # on, 131072-token generation cap (bring-up 87.5 mean; a 32K cap scores ~81).
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=86.4,
+                    published_score_ref="https://huggingface.co/ornith-ai/Ornith-1.5-9B (GPQA Diamond, avg of 5 runs)",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 keeps P(fail) under 5% for a binomial at the local rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=87.5,
+                            ref="local QB2 GPQA on the first 40 questions: 105/120 over 3 runs; needs 31/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=32,
+                use_chat_api=True,
+                thinking=True,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 131072,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                    "presence_penalty": 1.5,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            _qb2_terminal_bench_2_1_task(
+                sampling=_ORNITH_CODING_SAMPLING,
+                max_input_tokens=224 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_ORNITH_CODING_SAMPLING),
+        ],
+    ),
+    # ornith-ai/Ornith-1.5-35B-A3B (ornith15-35b-a3b-qb2): GPQA Diamond plus the five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets of the QB2 agentic-models configs, each
+    # gated at 1 of 5 in CI.
+    EvalConfig(
+        hf_model_repo="ornith-ai/Ornith-1.5-35B-A3B",
+        tasks=[
+            # The bring-up's GPQA Diamond setting (186/198 = 93.9, thinking on, card sampling,
+            # 0 truncations; a 32K cap would truncate 26/198). Long answers (max 248,568 tokens)
+            # at ~12 tok/s/user: the full set takes ~8 h. max_gen_toks is the full 262144
+            # context minus ~2K for the GPQA prompt and chat template (the server 400s when
+            # prompt + output exceed max_model_len).
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=89.2,
+                    published_score_ref="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 keeps P(fail) under 5% for a binomial at the local rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=95.0,
+                            ref="local QB2 GPQA on the first 40 questions: 38/40, 1 run; needs 34/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                thinking=True,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 28800,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 254 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            _qb2_terminal_bench_2_1_task(
+                sampling=_ORNITH_CODING_SAMPLING,
+                max_input_tokens=224 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_ORNITH_CODING_SAMPLING),
+        ],
+    ),
+    # nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 (nemotron35-lightning-qb2): GPQA
+    # Diamond plus the five-task Terminal-Bench 2.1 and SWE-bench Verified subsets of the QB2
+    # agentic-models configs, each gated at 1 of 5 in CI.
+    EvalConfig(
+        hf_model_repo="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+        tasks=[
+            # The bring-up's GPQA Diamond setting (76.09 mean of 3 runs, thinking on, card
+            # sampling T 1.0 / top_p 0.95 with top_k unset, 0 truncations, max answer 74.2K
+            # tokens). The server defaults enable_thinking=false; thinking=True turns it on.
+            # max_gen_toks is the full 262144 context minus ~2K for the GPQA prompt and chat
+            # template (the server 400s when prompt + output exceed max_model_len).
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=75.44,
+                    published_score_ref="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 keeps P(fail) under 5% for a binomial at the local rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=81.7,
+                            ref="local QB2 GPQA on the first 80 questions: 196/240 over 3 runs; needs 58/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                thinking=True,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 28800,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 254 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            _qb2_terminal_bench_2_1_task(
+                # Model-card sampling as in the local runs (temperature 1.0, top_p 0.95, top_k
+                # unset), thinking on (the server defaults it off) and force_nonempty_content so
+                # a turn never ends with only reasoning and no JSON for terminus-2 to parse.
+                sampling=_QB2Sampling(
+                    temperature=1.0,
+                    top_p=0.95,
+                    chat_template_kwargs={
+                        "enable_thinking": True,
+                        "force_nonempty_content": True,
+                    },
+                ),
+                max_input_tokens=192 * 1024,
+                max_output_tokens=64 * 1024,
+                # Nemotron runs its own five tasks, the set its bring-up ran locally: 2/5 in
+                # both rounds (fix-git and crack-7z-hash solved each time, 0 timeouts, about
+                # 2 h for all five run one at a time). On the shared subset with Ornith
+                # sampling it solved 0/5 (run 45834526097: three near misses, two 2 h timeouts).
+                task_subset=_QB2_NEMOTRON_TERMINAL_BENCH_2_1_SUBSET,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_ORNITH_CODING_SAMPLING),
+        ],
+    ),
+    # IFM/K2-Horizon-MoVA-36B-A4B (TP4/EP4, P300X2): GPQA Diamond (evals workflow) and a
+    # 5-task Terminal-Bench 2.1 subset (agentic workflow, --ci-mode). Model-card settings:
+    # reasoning_effort=high (the chat template default), temperature 1.0, top_p 0.95; 32768
+    # output tokens as in the card's HF example.
+    EvalConfig(
+        hf_model_repo="IFM/K2-Horizon-MoVA-36B-A4B",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=80.8,
+                    published_score_ref="https://huggingface.co/IFM/K2-Horizon-MoVA-36B-A4B#benchmark-results",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against this model's QB2 CI accuracy on exactly those questions;
+                    # tolerance 0.10 keeps P(fail) under 5% for a binomial at that rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=80.0,
+                            ref="QB2 CI GPQA on the first 40 questions: 32/40 (tt-shield run 45616714055, 160/198 on the full set); needs 28/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 524288,
+                    # A 32768-token answer at 32 users (~20 tok/s/user) takes ~30 min;
+                    # the margin covers queueing when the KV pool is full.
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 32768,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                },
+                # ci-nightly: the first 40 questions; all 198 with run-full-evals (no --ci-mode).
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # Set up as the K2-Horizon-7B row: dispatch the agentic workflow with --ci-mode
+            # for its 5-task subset only (no limit mode runs all 89 tasks).
+            _qb2_terminal_bench_2_1_task(
+                # Model-card sampling (temperature 1.0, top_p 0.95), host-sampled; 128K input
+                # plus 32K output; prefix caching serves the repeated history.
+                sampling=_QB2Sampling(temperature=1.0, top_p=0.95),
+                max_input_tokens=128 * 1024,
+                max_output_tokens=32 * 1024,
+                task_subset=_K2_HORIZON_TERMINAL_BENCH_2_1_CI_SUBSET,
+                subset_in_every_mode=False,
+                # The MoVA chat template rejects assistant history turns without a thinking
+                # field, so feed reasoning_content back into the history.
+                interleaved_thinking=True,
+                smoke_test_limit=5,
+            ),
+        ],
+    ),
     EvalConfig(
         hf_model_repo="google/gemma-4-26B-A4B-it",
         tasks=[
@@ -13588,6 +14113,209 @@ _eval_config_list = [
             ),
         ],
     ),
+    # =========================================================================
+    # GLM-5.3-Flash on the Blackhole Galaxy (the persistent stack of tt-metal
+    # models/demos/glm53_flash): GPQA Diamond, Terminal-Bench 2 and LiveCodeBench
+    # on the chat endpoint with GLM's sampling (model card: temperature 1.0 /
+    # top_p 0.95, no top_k). No MMMU entry: the release profile is text only
+    # (glm53_flash_128k_mm alone takes images). Sampled requests draw on the
+    # device (sample_on_device_mode: all: the head's top-10 sampler applies
+    # temperature / top_p to the 10 most likely tokens). The chat
+    # template thinks by default ("Reasoning Effort: Max" + <think>), so no
+    # enable_thinking kwarg is needed; --reasoning-parser glm45 (catalog) puts
+    # the thought channel into reasoning_content. Concurrency 8: the default
+    # profile glm53_flash_1m (a release run's) and glm53_flash admit 8 users,
+    # all resident.
+    # The client is clamped to a profile's max_concurrency
+    # (llm_module/eval_command.py), so glm53_flash_mtp runs 4 and the 16-user
+    # profiles run 8. max_length = the 128 K context (every profile serves it).
+    # Published
+    # scores are the model card's (.eval_results/GLM-5.3-Flash.yaml):
+    # Terminal-Bench 2.1 84.3 (Claude Code harness, not terminus-2), DeepSWE
+    # 63.4 (not SWE-bench Verified), no GPQA / LiveCodeBench number; GPU
+    # references are not measured yet. No swe_bench_verified entry: the card
+    # reports DeepSWE, so the run would have no reference to grade against.
+    # =========================================================================
+    EvalConfig(
+        hf_model_repo="zai-org/GLM-5.3-Flash",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://huggingface.co/zai-org/GLM-5.3-Flash",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 10 questions (0.05 of 198). No GPU control fits this model on hand; the
+                    # reference is the TT stack's own full-set score (served glm53_flash_1m, all 198 questions, thinking,
+                    # T 1.0 / top-p 0.95: 86.87, tt-metal 8bf49e5cddb), so the gate needs 8 / 10 at tolerance 0.05.
+                    # The 2026-11-19 release run (tt-metal aa822f5df1e) scored 9 / 10 on this subset.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=86.87,
+                            ref="TT full-set GPQA Diamond (198 questions), served glm53_flash_1m, tt-metal 8bf49e5cddb; not a GPU control",
+                            tolerance=0.05,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                # Chat endpoint: the server applies the chat template (thinking on
+                # by default) and the reasoning parser.
+                use_chat_api=True,
+                max_concurrent=8,  # = the default 1 M profile's admission (8 resident users)
+                model_kwargs={
+                    "max_length": 131072,
+                    # Long thinking generations exceed lm-eval's 1800 s default.
+                    "timeout": 7200,
+                },
+                # stream=false is REQUIRED: lm-eval's local-chat-completions
+                # streaming parser raises KeyError 'message' on every response.
+                # top_k 10: lm-eval's GPQA task default is 40, above the stack's device sampler bound, so its requests would
+                # move every step they share to the plugin's host sampler; 10 = max_device_top_k (8x4), the top-k the
+                # release references were measured with.
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 64 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 10,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.05,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
+                task_name="terminal_bench_2",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Model card: Terminal-Bench 2.1 in Claude Code 2.1.207 (temp
+                    # 1.0, top_p 1, 64 K new tokens, 6 h) -- a different harness
+                    # than this terminus-2 TB2 run; kept as the published number.
+                    published_score=84.3,
+                    published_score_ref="https://huggingface.co/zai-org/GLM-5.3-Flash",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the five tasks of task_names_map. No GPU control fits this model on hand and the
+                    # card's 84.3 is another harness, so the subset's reference is the TT stack's own score there: 3 / 5
+                    # (60) in the 2026-11-19 release run (terminus-2, tt-metal 5cc6ac5624b); the gate needs 2 / 5 at
+                    # tolerance 0.05.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=60.0,
+                            ref="TT-measured on the five ci-nightly tasks (terminus-2), release run 2026-11-19, tt-metal 5cc6ac5624b; the card's 84.3 is Terminal-Bench 2.1 in Claude Code",
+                            tolerance=0.05,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench-2",
+                    agent="terminus-2",
+                    # eight trials in flight = the default 1 M profile's 8 resident users, on the task budgets
+                    # (TB2 tasks ask for 1-4 CPUs and 2-8 GB; the model card states no resource setting, so none
+                    # is overridden)
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=None,  # full dataset
+                    agent_timeout_sec=3 * 60 * 60,
+                    agent_kwargs={
+                        "parser_name": "json",
+                        "temperature": 1.0,
+                        "model_info": {
+                            # The eval profile's context is 128 K; the agent sends
+                            # about max_input + max_output per request.
+                            "max_input_tokens": 96 * 1024,
+                            "max_output_tokens": 32 * 1024,
+                        },
+                        "llm_kwargs": {
+                            "top_p": 0.95,
+                            "max_tokens": 32 * 1024,
+                            "timeout": 60 * 60,
+                        },
+                    },
+                    task_names_map={
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "terminal-bench/break-filter-js-from-html",
+                            "terminal-bench/cobol-modernization",
+                            "terminal-bench/compile-compcert",
+                            "terminal-bench/feal-differential-cryptanalysis",
+                            "terminal-bench/qemu-startup",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+            ),
+            EvalTask(
+                # LiveCodeBench (coding) on the chat endpoint with server-side thinking, GLM's sampling
+                # (temperature 1.0 / top_p 0.95; top_k 10, below) and the 128 K eval context; scored on the "v6" window
+                # via doc_ids (LIVECODEBENCH_V6_DOC_IDS) as the Gemma 4 entries are. The model card publishes no
+                # LiveCodeBench number (.eval_results/GLM-5.3-Flash.yaml holds Terminal-Bench 2.1, DeepSWE and
+                # HLE only); GPU references are not measured yet.
+                task_name="livecodebench",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://huggingface.co/zai-org/GLM-5.3-Flash",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs 6 problems (0.05 of the v6 window). No published or GPU LiveCodeBench number: the
+                    # reference is this subset's score in the 2026-11-19 release run (2 / 6, tt-metal aa822f5df1e), so the
+                    # gate needs 1 / 6 at tolerance 0.05.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=33.33,
+                            ref="TT-measured on this 6-problem ci-nightly subset, release run 2026-11-19, tt-metal aa822f5df1e; not a GPU control",
+                            tolerance=0.05,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["acc,none"],
+                        "unit": "percent",
+                    },
+                ),
+                use_chat_api=True,
+                max_concurrent=8,  # = the default 1 M profile's admission
+                allow_code_execution=True,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 7200,
+                },
+                # top_k 10: the task sets none; pinned so the eval does not depend on the server's override_generation_config
+                # (10 = max_device_top_k on the 8x4, the top-k the release references were measured with).
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 64 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 10,
+                },
+                doc_ids=LIVECODEBENCH_V6_DOC_IDS,
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.05,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
 ]
 
 
@@ -13607,3 +14335,201 @@ EVAL_CONFIGS = {
 # RequirementsTargetPack._find_task_template) read this instead, so dropping a
 # task from one model's run set cannot make it unreachable catalog-wide.
 ALL_EVAL_CONFIGS = _eval_config_map
+
+
+# Per-profile eval configs. A model spec selects one with the catalog metadata key
+# ``eval_config_variant: <name>``; for that profile it replaces the HF repo's shared
+# EvalConfig, so other implementations of the same checkpoint keep the shared one.
+# Resolve through resolve_eval_config (engine: workflow_module.target_pack.eval_config_for_spec),
+# never EVAL_CONFIGS directly, so every run path sees the profile's variant.
+EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
+    # gemma4_12b_qb2: the shared gemma-4-12B-it lm-eval tasks (their GPQA / LiveCodeBench
+    # gates for this profile come from its catalog eval_task_score_overrides), with the QB2
+    # five-task agentic subsets in place of the shared 24-task Terminal-Bench 2 wave.
+    # Sampling of the shared Terminal-Bench 2 task (T 1.0, top_p 0.95, top_k 20, thinking on
+    # per request, 96K input / 32K output). On that task's full 89-task CI run (tt-shield
+    # 45719501496) this profile solved 4 of the 5 Terminal-Bench subset tasks (TB 2.0
+    # versions): openssl-selfsigned-cert, fix-git, nginx-request-logging and overfull-hbox;
+    # sqlite-db-truncate failed.
+    "gemma4-12b-qb2": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            t
+            for t in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if t.workflow_venv_type != WorkflowVenvType.EVALS_AGENTIC
+        ]
+        + [
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # qwen36_27b_qb2 (agentic-models qwen3_6_27b): GPQA Diamond plus the QB2 five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets. The qwen36_blackhole and quetzal
+    # profiles keep the shared Qwen/Qwen3.6-27B config.
+    "qwen36-27b-qb2": EvalConfig(
+        hf_model_repo="Qwen/Qwen3.6-27B",
+        tasks=[
+            # The bring-up's GPQA Diamond setting (170/198 = 85.9, thinking on, card sampling,
+            # presence 0). The 131072-token budget is required: at 81,920 the misses are
+            # truncations (~80).
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=87.8,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen3.6-27B",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 keeps P(fail) under 5% for a binomial at the local rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=88.1,
+                            ref="local QB2 GPQA on the first 80 questions: 141/160 over 2 runs; needs 63/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                thinking=True,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 131072,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # The Qwen3.6 model-card Terminal-Bench harness (80K output, 256K context);
+            # thinking on explicitly, since the qwen36-27b-qb2 server defaults it off.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=256 * 1024,
+                max_output_tokens=80 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # qwen36_35b_a3b_qb2 (agentic-models qwen3_6_35b_a3b): GPQA Diamond plus the QB2 five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets. Quetzal runs of this checkpoint keep
+    # the shared Qwen/Qwen3.6-35B-A3B config.
+    "qwen36-35b-a3b-qb2": EvalConfig(
+        hf_model_repo="Qwen/Qwen3.6-35B-A3B",
+        tasks=[
+            # The bring-up's GPQA Diamond setting (168/198 = 84.8, thinking on, card sampling
+            # incl. presence_penalty 1.5). max_gen_toks is the full 262144 context minus ~2K
+            # for the GPQA prompt and chat template (the server 400s when prompt + output
+            # exceed max_model_len).
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=86.0,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen3.6-35B-A3B",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 keeps P(fail) under 5% for a binomial at the local rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=88.8,
+                            ref="local QB2 GPQA on the first 40 questions: 71/80 over 2 runs; needs 31/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                thinking=True,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 28800,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 254 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                    "presence_penalty": 1.5,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # The same model-card Terminal-Bench harness as qwen36-27b-qb2.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=256 * 1024,
+                max_output_tokens=80 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+}
+
+
+def resolve_eval_config(
+    hf_model_repo: str, model_spec: Any = None, shared_configs: Any = None
+):
+    """The EvalConfig a run of ``model_spec`` uses: its variant if it names one, else the repo's.
+
+    ``shared_configs`` is where the repo's own config is looked up: None means
+    EVAL_CONFIGS (what a run dispatches from); tools that also handle repos
+    without a catalog spec pass ALL_EVAL_CONFIGS.
+    """
+    metadata = getattr(model_spec, "metadata", None) or {}
+    variant = (
+        metadata.get("eval_config_variant") if isinstance(metadata, dict) else None
+    )
+    if variant:
+        cfg = EVAL_CONFIG_VARIANTS.get(variant)
+        if cfg is None:
+            raise ValueError(
+                f"eval_config_variant {variant!r} of "
+                f"{getattr(model_spec, 'model_name', hf_model_repo)} is not in EVAL_CONFIG_VARIANTS"
+            )
+        if cfg.hf_model_repo != hf_model_repo:
+            raise ValueError(
+                f"eval_config_variant {variant!r} is for {cfg.hf_model_repo}, not {hf_model_repo}"
+            )
+        return cfg
+    return (EVAL_CONFIGS if shared_configs is None else shared_configs).get(
+        hf_model_repo
+    )

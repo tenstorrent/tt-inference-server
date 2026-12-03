@@ -76,6 +76,7 @@ TT_METAL_COMMIT_SHA_OR_TAG=v0.56.0-rc6
 TT_VLLM_COMMIT_SHA_OR_TAG=b9564bf364e95a3850619fc7b2ed968cc71e30b7
 TT_QUETZAL_COMMIT_SHA=""
 TT_QUETZAL_SOURCE_DIR=""
+TT_VLLM_PLUGIN_SOURCE_DIR=""
 TAG_SUFFIX=""
 IMAGE_REPO="ghcr.io/tenstorrent/tt-inference-server"
 # ------------------------------------------------------------------------------
@@ -129,6 +130,17 @@ while [ $# -gt 0 ]; do
                 exit 1
             fi
             TT_QUETZAL_SOURCE_DIR="$2"
+            shift
+            ;;
+        --vllm-plugin-source-dir)
+            # A Git checkout that has --vllm-commit, for a plugin repository the image build
+            # cannot clone (an internal one): the commit's tree is passed to the build as a
+            # named context instead of being cloned inside it.
+            if [ $# -lt 2 ]; then
+                echo "⛔ Error: --vllm-plugin-source-dir requires a value."
+                exit 1
+            fi
+            TT_VLLM_PLUGIN_SOURCE_DIR="$2"
             shift
             ;;
         --ubuntu-version)
@@ -222,6 +234,33 @@ if [[ -n "$TT_QUETZAL_COMMIT_SHA" || -n "$TT_QUETZAL_SOURCE_DIR" ]]; then
         exit 1
     fi
     export DOCKER_BUILDKIT=1
+fi
+VLLM_PLUGIN_SOURCE_CONTEXT=""
+cleanup_source_contexts() {
+    cleanup_quetzal_source_context
+    if [[ -n "$VLLM_PLUGIN_SOURCE_CONTEXT" && -d "$VLLM_PLUGIN_SOURCE_CONTEXT" ]]; then
+        rm -rf -- "$VLLM_PLUGIN_SOURCE_CONTEXT"
+    fi
+}
+trap cleanup_source_contexts EXIT
+if [[ -n "$TT_VLLM_PLUGIN_SOURCE_DIR" ]]; then
+    if ! VLLM_PLUGIN_SOURCE_COMMIT=$(git -C "$TT_VLLM_PLUGIN_SOURCE_DIR" rev-parse --verify --quiet "${TT_VLLM_COMMIT_SHA_OR_TAG}^{commit}" 2>/dev/null); then
+        echo "⛔ Error: --vllm-plugin-source-dir must be a Git checkout that has --vllm-commit (${TT_VLLM_COMMIT_SHA_OR_TAG})."
+        exit 1
+    fi
+    VLLM_PLUGIN_SOURCE_CONTEXT=$(mktemp -d "${TMPDIR:-/tmp}/ttis-vllm-plugin-source.XXXXXX")
+    git -C "$TT_VLLM_PLUGIN_SOURCE_DIR" archive --format=tar "$VLLM_PLUGIN_SOURCE_COMMIT" \
+        | tar -xf - -C "$VLLM_PLUGIN_SOURCE_CONTEXT"
+    if [[ ! -s "$VLLM_PLUGIN_SOURCE_CONTEXT/docs/install-vllm-tt.sh" ]]; then
+        echo "⛔ Error: ${TT_VLLM_COMMIT_SHA_OR_TAG} in --vllm-plugin-source-dir has no docs/install-vllm-tt.sh: not a plugin tree."
+        exit 1
+    fi
+    if ! DOCKER_BUILDKIT=1 docker build --help 2>&1 | grep -q -- '--build-context'; then
+        echo "⛔ Error: --vllm-plugin-source-dir requires Docker BuildKit support for --build-context."
+        exit 1
+    fi
+    export DOCKER_BUILDKIT=1
+    echo "vllm plugin source: ${TT_VLLM_PLUGIN_SOURCE_DIR} at ${VLLM_PLUGIN_SOURCE_COMMIT}"
 fi
 cd "$repo_root"
 
@@ -341,12 +380,20 @@ generate_model_specs_json()
             )
         fi
 
+        VLLM_PLUGIN_BUILD_ARGS=()
+        if [[ -n "$VLLM_PLUGIN_SOURCE_CONTEXT" ]]; then
+            VLLM_PLUGIN_BUILD_ARGS+=(
+                --build-context "vllm_plugin_source=${VLLM_PLUGIN_SOURCE_CONTEXT}"
+            )
+        fi
+
         docker build \
         -t ${dev_image_tag} \
         --build-arg TT_METAL_DOCKERFILE_URL="${TT_METAL_DOCKERFILE_URL}" \
         --build-arg TT_METAL_COMMIT_SHA_OR_TAG="${TT_METAL_COMMIT_SHA_OR_TAG}" \
         --build-arg TT_VLLM_COMMIT_SHA_OR_TAG="${TT_VLLM_COMMIT_SHA_OR_TAG}" \
         "${QUETZAL_BUILD_ARGS[@]}" \
+        "${VLLM_PLUGIN_BUILD_ARGS[@]}" \
         --build-arg CONTAINER_APP_UID="${CONTAINER_APP_UID}" \
         . -f vllm-tt-metal/vllm.tt-metal.src.dev.Dockerfile
 

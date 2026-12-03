@@ -19,7 +19,7 @@ permissions requirement:
         - Write access to tt-inference-server packages
     - crane CLI (https://github.com/google/go-containerregistry/tree/main/cmd/crane)
 
-> With the automation these are the **pipeline's** requirements, not yours to run locally: the workflow installs `crane` and publishes the images itself, using the PAT stored as the `TMP_VCANKOVIC_SHIELD_CRANE_PAT` repo secret. You only need a local PAT / crane for the **manual fallback** in `README_MANUAL.md`.
+> With the automation these are the **pipeline's** requirements, not yours to run locally: the workflow installs `crane` and publishes the images itself. It reads the tt-shield run with a short-lived token from the OSPO Vault (Actions read on tt-shield only, runs from `stable` only) and copies the images with `github.token` (`packages: write`). No stored PAT is used. You only need a local PAT / crane for the **manual fallback** in `README_MANUAL.md`.
 
 ## Git Workflow Diagram
 
@@ -52,7 +52,7 @@ When `stable` branch is selected we need to provide input values for the followi
 
 `vLLM commit SHA`: 7 chars commit sha (we intentionally want to compare the metall commith sha as an input with the SHA that will be retrieved through the runId).
 
-Other two fields are optional and mainly used for testing purposes.
+Other two fields are optional and mainly used for testing purposes. A test run needs a new tag suffix each time, because a pushed `v*` tag cannot be moved or deleted.
 
 Once we have all 4 mandatory fields populated we run the pipeline.
 
@@ -74,6 +74,8 @@ Reads the `VERSION` file as the source of truth and validates the inputs against
 
 A mismatch (e.g. input `0.20.0` but `VERSION` says `0.21.0`) fails the run here.
 
+A guard then stops a real run if the tag `v<version><suffix>` already exists: a pushed `v*` tag cannot be moved or deleted. A dry run only warns.
+
 ### 4.4 Validate commits against the tt-shield run
 Reads the images the given tt-shield run actually built and confirms the `tt-metal` / `vLLM` commit inputs match them (the 7-char input must be a prefix of the built 40-char SHA). Guards against a typo'd commit that would pin the wrong build. Runs before any change is made.
 
@@ -89,50 +91,51 @@ Runs `export_model_spec.py` to rebuild `docs/model_support/**` and `release_mode
 ### 4.8 Regenerate the Helm chart
 Regenerates `charts/tt-inference-server/values.yaml` (helm generator) and the chart docs (`helm-docs`).
 
-### 4.9 Commit + push the generated files to `stable`
-Commits all generated changes (prod specs, docs, `release_model_spec.json`, Helm files) as `v<version>` and pushes them to `stable` (e.g. commit message `v0.21.0`).
+### 4.9 Commit the generated files (local)
+Commits all generated changes (prod specs, docs, `release_model_spec.json`, Helm files) as `v<version>` (e.g. commit message `v0.21.0`). The commit is **not pushed to `stable`**: `stable` takes changes only by pull request. The `v<version>` branch (4.16) and the tag (4.20) keep it, and its content reaches `main` through the post-release PR (4.15).
 
-### 4.10 Tag the release
-Creates and pushes the release tag on `stable` (e.g. `v0.21.0`). This is the tag the draft Release (4.18) references.
-
-### 4.11 Create the `v<version>` branch from stable
-Cuts a `v<version>` branch from the release HEAD (the same commit the tag points to), so the released state is preserved as a branch as well as a tag. Uses `git branch` without switching, so later steps are unaffected; `stable` is left intact.
-
-### 4.12 Build the release-artifacts zip
-Downloads the per-model/device workflow artifacts from the tt-shield run and packs them into `v<version>-release_artifacts.zip` (kept on the runner). This same zip is attached to the Release automatically in 4.19 (it is also uploaded as a workflow artifact for the Actions UI).
+### 4.10 Build the release-artifacts zip
+Downloads the per-model/device workflow artifacts from the tt-shield run and packs them into `v<version>-release_artifacts.zip` (kept on the runner). This same zip is attached to the Release automatically in 4.18 (it is also uploaded as a workflow artifact for the Actions UI).
 One bundle per released model/device: `workflow_logs_release_<model>_<device>.zip`. A model/device released with more than one impl keeps that name for its default impl and adds `_<impl>` for each explicit one (e.g. `..._p300x2_llama31-8b-qb2.zip`).
+If a leaf's job passed but its logs upload failed, the run has no bundle for it: the build then packs that job's own `report_release_<model>_<runner>_<job id>` artifact as `report_release_<model>_<device>.zip` and prints a `WARNING`. It never takes a bundle from another run.
 
-### 4.13 Resolve source images and map to release images
+### 4.11 Resolve source images and map to release images
 Finds the `vllm` / `media` / `forge` dev images the tt-shield run built, and computes the destination release image tags. Example:
 - source: `ghcr.io/tenstorrent/tt-shield/vllm-tt-metal-src-dev-ubuntu-22.04-amd64:0.21.0-de59f8a…-6b4a3a7-<jobid>`
 - target: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.21.0-de59f8a-6b4a3a7`
 
-### 4.14 Publish the images (crane)
+### 4.12 Publish the images (crane)
 Logs in to `ghcr.io` and copies each release-scoped image from the tt-shield registry to the tt-inference-server release registry (only the engine families this release actually ships).
 
-### 4.15 Re-bake the catalogue into the vLLM image
+### 4.13 Re-bake the catalogue into the vLLM image
 `crane copy` only re-labels; the source image was built before this release promoted its specs, so its embedded `model_spec.json` is the previous catalogue. This step appends the freshly-promoted catalogue as a new top layer so the published vLLM image serves **this** release's specs (avoids "No model spec found"). vLLM only — media/forge bake no catalogue.
 
-### 4.16 Verify the published image
+### 4.14 Verify the published image
 Pulls the baked catalogue back out of the published vLLM image and confirms every spec pinned to that image resolves. Fails the release if anything is missing.
 
-### 4.17 Create the post-release branch and draft PR
-Branches `post-release-v<version>` from `main`, carries this release's `VERSION` + `models-ci-config.json` onto it, regenerates the specs/docs/Helm there, commits and pushes the branch, then opens a **draft PR** into `main`. The PR body is pre-filled with the model-spec update table and the list of promoted images — this is the body a reviewer edits and which, once merged, becomes the Release notes (Steps 5–7).
+### 4.15 Create the post-release branch and draft PR
+Branches `post-release-v<version>` from `main`, carries this release's `VERSION` + `models-ci-config.json` onto it, regenerates the specs/docs/Helm there, commits and pushes the branch, then opens a **draft PR** into `main`. The PR body is pre-filled with the model-spec update table and the list of promoted images — this is the body a reviewer edits and which, once merged, becomes the Release notes (Steps 5–7). If a PR from that branch is already open (a re-run), it is reused and its body refreshed instead of opening a second one.
 
-### 4.18 Create the draft GitHub Release
-Creates a **draft** GitHub Release named `v<version>`, referencing the tag from 4.10, with an **empty body**. (This automates the former manual "Create Release Object" step.) Skips if a Release for the tag already exists.
+### 4.16 Push the `v<version>` branch
+Cuts a `v<version>` branch at the release commit (4.9) and pushes it, so the released state is preserved as a branch (the tag, 4.20, keeps it too) and the draft Release (4.17) can point at the commit. Uses `git branch` without switching; `stable` is left intact.
 
-### 4.19 Upload the release-artifacts zip as a Release asset
-Attaches `v<version>-release_artifacts.zip` (from 4.12) to the draft Release as an asset, uploaded **directly** so it is a single zip — not the double-zipped workflow artifact. (This automates the former manual download-and-upload step.)
+### 4.17 Create the draft GitHub Release
+Creates a **draft** GitHub Release named `v<version>` for the release commit (`--target`), with an **empty body**. The tag does not exist yet: a draft does not create it, and it is pushed last (4.20). (This automates the former manual "Create Release Object" step.) Skips if a Release for the tag already exists, so a re-run reuses the draft.
 
-### 4.20 Build and upload the release manifest
+### 4.18 Upload the release-artifacts zip as a Release asset
+Attaches `v<version>-release_artifacts.zip` (from 4.10) to the draft Release as an asset, uploaded **directly** so it is a single zip — not the double-zipped workflow artifact. (This automates the former manual download-and-upload step.)
+
+### 4.19 Build and upload the release manifest
 Builds `v<version>-release-manifest.json` from the exact release scope, promoted
 prod catalog, prior prod state, and tt-shield run. Each changed runtime leaf
 includes its exact identity and pins, the before-values used by the post-release
 PR, and its CI job link when available. The manifest is attached directly to
 the draft Release.
 
-> **After the pipeline:** the automation has already pushed the generated files + tag + `v<version>` branch on `stable`, published the images, opened a **draft PR** into `main`, and created a **draft Release `v<version>`** with the release-artifacts ZIP and release-manifest JSON attached and an empty body. What remains is a human **review + merge** (Steps 5–6); **publishing (Step 7) is then automated** by a second workflow.
+### 4.20 Tag the release
+Creates the release tag (e.g. `v0.21.0`) at the release commit and pushes it, **without force**: a pushed `v*` tag cannot be moved or deleted. It is the last step that can fail, so a run that fails earlier leaves no tag and can be re-run with the same version: the open post-release PR, the draft Release and its assets are reused. (The guard in 4.3 only stops a version whose tag already exists.)
+
+> **After the pipeline:** the automation has already published the images, opened a **draft PR** into `main`, pushed the `v<version>` branch, created a **draft Release `v<version>`** with the release-artifacts ZIP and release-manifest JSON attached and an empty body, and pushed the tag as its last step (the branch and the tag hold the generated files; `stable` is not changed). What remains is a human **review + merge** (Steps 5–6); **publishing (Step 7) is then automated** by a second workflow.
 
 ## Step 5: Review the auto-created PR and draft Release  *(manual)*
 
@@ -154,7 +157,7 @@ nothing else is attached — no manual publishing needed.
 
 Notes / caveats:
 - The trigger is filtered on the **`VERSION`** file, so it fires only when the merged PR changed `VERSION` (every real forward release does). It will **not** fire on a same-version re-release.
-- It publishes with the `TMP_VCANKOVIC_SHIELD_CRANE_PAT` PAT (needs `contents: write`), so the `release: published` event **cascades** — enabling a future auto "Update Release Zoo".
+- It publishes with `github.token` (`contents: write`). A Release published with `github.token` does **not** start `on: release: [published]` workflows, so a future auto "Update Release Zoo" needs another trigger.
 - If the draft Release is missing (e.g. the pipeline's create-Release step failed), it **fails loudly** rather than creating one.
 
 ## Step 8: Update Release Zoo  *(manual for now)*
@@ -163,4 +166,4 @@ From the `tt-shield` Actions tab, run the `"Update Release Zoo"` action so the p
 
 https://github.com/tenstorrent/tt-shield/actions/workflows/update-release-zoo.yml
 
-> Because Step 7 publishes with a PAT, the `release: published` event cascades — so this step could later be triggered automatically by a `on: release: [published]` workflow. It is manual for now.
+> Step 7 publishes with `github.token`, so the `release: published` event does not start other workflows. To automate this step later, use another trigger. It is manual for now.

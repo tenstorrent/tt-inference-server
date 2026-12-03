@@ -33,6 +33,7 @@ paths:
                 - https://storage.internal/inputs/man.png
               videos:
                 - https://storage.internal/inputs/market.mp4
+              use_audio: [false]
               audios:
                 - https://storage.internal/inputs/voice.wav
               duration: 5
@@ -72,25 +73,27 @@ components:
       required: [prompt]
       description: |
         Shared by every MiniMax-H3 Ref2VA deployment, whatever its sampling
-        (e.g. `tenstorrent/minimax-h3-ref2va-lightx2v`).
+        (e.g. `lightx2v/minimax-h3-ref2va-lightx2v`).
 
         References: at most 12 in total, and at least one image or video (audio
         alone is rejected with 422). Video and audio clips are 2–15 s each and
         at most 15 s combined per kind.
 
-        A reference video's soundtrack is audio conditioning: it counts toward
-        the audio limits (at most 3 audio references, at most 15 s of audio
-        combined) as well as the video ones. A video with sound counts once
-        toward the 12-reference total.
+        The soundtrack of every video whose `use_audio` entry is on (the default)
+        is audio conditioning: it counts toward the audio limits (at most 3 audio
+        references, at most 15 s of audio combined) as well as the video ones. A
+        video with sound counts once toward the 12-reference total.
       properties:
         prompt:
           type: string
           minLength: 1
           description: |
-            Refer to references by kind and position, numbered per kind in the
-            order given: `Picture 1` (the first of `images`), `Video 1`, `Audio
-            1`. The model sees each reference under that label. A video's own
-            sound track counts as an audio reference too.
+            Refer to references by kind and position: `Picture i` is the i-th of
+            `images` and `Video k` the k-th of `videos`. `Audio j` numbers
+            everything with sound: first the enabled soundtracks of `videos` (see
+            `use_audio`), in order, then `audios`. So with one video whose
+            soundtrack is enabled, the first of `audios` is `Audio 2`. The model
+            sees each reference under that label.
         images:
           type: array
           maxItems: 9
@@ -107,10 +110,20 @@ components:
             $ref: "../../common.yaml#/components/schemas/VideoMedia"
           description: |
             Reference video clips, 2–15 s each, at most 15 s combined. A clip's
-            soundtrack, if it has one, is also audio conditioning and counts
-            toward the audio limits (see `audios`).
+            soundtrack, if it has one and its `use_audio` entry is on, is also
+            audio conditioning and counts toward the audio limits (see `audios`).
 
             **tt-media-server today:** `references.videos`.
+        use_audio:
+          type: array
+          items:
+            type: boolean
+          description: |
+            Per entry of `videos`, whether its soundtrack is a reference too: one
+            per entry of `videos`; omitted means all on. `false` sends the clip
+            for motion only; its sound is ignored. An enabled soundtrack is
+            `Audio j`, numbered before `audios`, and counts toward the audio
+            limits.
         audios:
           type: array
           maxItems: 3
@@ -118,7 +131,7 @@ components:
             $ref: "../../common.yaml#/components/schemas/AudioMedia"
           description: |
             Reference audio clips, 2–15 s each. The audio limits cover these
-            clips plus the soundtrack of every reference video that has one: at
+            clips plus the enabled soundtracks of `videos` (see `use_audio`): at
             most 3 audio references and at most 15 s of audio combined, or 422.
 
             **tt-media-server today:** `references.audios`.

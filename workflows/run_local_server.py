@@ -265,7 +265,25 @@ def install_local_server_requirements(runtime_config, repo_root=None):
     # workflows.validate_setup probes that both are present before the server starts.
 
 
-def _terminate_process_group(process: subprocess.Popen, process_name: str):
+# Seconds between SIGTERM and SIGKILL at teardown, unless the entry names its own.
+LOCAL_SERVER_STOP_TIMEOUT_SECONDS = 10
+
+
+def local_server_stop_timeout(model_spec) -> int:
+    """Seconds the entry's server gets between SIGTERM and SIGKILL: its docker_stop_timeout (see
+    DeviceModelSpec; a local server has to release the device just as a container's does), else 10."""
+    device_spec = getattr(model_spec, "device_model_spec", None)
+    stop_timeout = getattr(device_spec, "docker_stop_timeout", None)
+    if isinstance(stop_timeout, bool) or not isinstance(stop_timeout, int):
+        return LOCAL_SERVER_STOP_TIMEOUT_SECONDS
+    return stop_timeout if stop_timeout > 0 else LOCAL_SERVER_STOP_TIMEOUT_SECONDS
+
+
+def _terminate_process_group(
+    process: subprocess.Popen,
+    process_name: str,
+    timeout_seconds: float = LOCAL_SERVER_STOP_TIMEOUT_SECONDS,
+):
     if process.poll() is not None:
         return
 
@@ -275,7 +293,6 @@ def _terminate_process_group(process: subprocess.Popen, process_name: str):
     except ProcessLookupError:
         return
 
-    timeout_seconds = 10
     start_time = time.time()
     while time.time() - start_time < timeout_seconds:
         if process.poll() is not None:
@@ -327,7 +344,9 @@ def run_local_command(
     if WorkflowType.from_string(runtime_config.workflow) not in skip_workflows:
 
         def teardown_local_server():
-            _terminate_process_group(process, process_name)
+            _terminate_process_group(
+                process, process_name, local_server_stop_timeout(model_spec)
+            )
             clean_log_file(local_log_file_path)
             logger.info("run_local cleanup finished.")
 

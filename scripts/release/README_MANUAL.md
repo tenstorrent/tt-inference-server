@@ -440,6 +440,8 @@ already deflate zips, so recompressing them buys under 1%.
 
 This layout has been identical since v0.13.0. Do not change it without checking
 who consumes it.
+A `report_release_<model>_<device>.zip` in place of a bundle means that job's logs
+upload failed; it holds the job's report and model spec only (see the build's `WARNING`).
 
 > **Opening the package on macOS.** Off the Release page it is two archives deep and
 > double-clicking works. `release-automation.yml` also publishes it as the
