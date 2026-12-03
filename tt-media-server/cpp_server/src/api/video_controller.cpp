@@ -432,8 +432,8 @@ void VideoController::handle(
   if (route != dv::VideoRoute::I2V) shaped.removeMember("image_prompts");
   if (route != dv::VideoRoute::Ref2va) shaped.removeMember("references");
   // A FL2VA deployment runs with no keyframe too (text only).
-  const bool needsFrames = route == dv::VideoRoute::I2V &&
-                           deployment_ != dv::VideoDeployment::Fl2va;
+  const bool needsFrames =
+      route == dv::VideoRoute::I2V && deployment_ != dv::VideoDeployment::Fl2va;
   const char* required = needsFrames                       ? "image_prompts"
                          : route == dv::VideoRoute::Ref2va ? "references"
                                                            : nullptr;

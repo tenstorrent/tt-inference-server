@@ -256,3 +256,11 @@ TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {
   EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-fl2va-lightx2v");
   unsetenv("MODEL_RUNNER");
 }
+
+TEST(MiniMaxFl2va, OnlyTheServedSizeTierIsAccepted) {
+  Json::Value b = fl2vaBody();
+  b["size"] = "768p";
+  EXPECT_NO_THROW(miniMaxFl2vaBody(b));
+  b["size"] = "1080p";
+  expectFl2vaRefused(b, "size must be '768p'");
+}
