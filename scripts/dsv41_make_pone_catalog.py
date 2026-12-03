@@ -117,6 +117,11 @@ def pone_env(block, dms_block, envf, composed):
     return new
 
 
+# (coordinator / DECISIONS 12-03 ~21:30Z: audit-base's PLACEMENT rule for B=16 only: a new request's user on the mesh row with the least live context;
+#  B=8 keeps count (rel7's claim_balanced). Needs tt-metal 6dac1546795 (pone_driver.placement); an older tree ignores the variable)
+PONE_BY_B = {16: {"DSV41_PONE_PLACEMENT": "ctx"}}
+
+
 def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
     e = copy.deepcopy(base)
     dms = e["device_model_spec"]
@@ -134,6 +139,8 @@ def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
                     blk.pop(k, None)
                 else:
                     blk[k] = envf[k]
+    for blk in (e["env_vars"], dms["env_vars"]):
+        blk.update(PONE_BY_B.get(B, {}))
     sfx = "_pone" if phase == "a" else "_pone_pb"
     e["impl"]["impl_id"] += sfx
     e["impl"]["impl_name"] += sfx.replace("_", "-")
@@ -207,6 +214,9 @@ def check(entries, envs, comp, comp_pb=None):
             assert blk["DSV41_PONE"] == "1" and blk["PONE_TAIL_STAIR"] == "split", name
             assert blk.get("DSV41_VISION") == "1" and blk["DSV41_PONE_IMAGES"] == "1" and blk["P_VIS"] == "1", name  # (images on P: check_env's rule)
         assert pb["impl"]["impl_id"] == name + "_pone_pb" and not pb["device_model_spec"]["default_impl"], name
+        for ent in (e, pb):  # (placement: ctx at B=16, count (unset) at B=8)
+            for blk in (ent["env_vars"], ent["device_model_spec"]["env_vars"]):
+                assert blk.get("DSV41_PONE_PLACEMENT") == PONE_BY_B.get(B, {}).get("DSV41_PONE_PLACEMENT"), (name, blk.get("DSV41_PONE_PLACEMENT"))
         assert base["device_model_spec"]["env_vars"].get("DSV41_PONE") is None, name  # (the rel7 entries are untouched)
     return True
 
