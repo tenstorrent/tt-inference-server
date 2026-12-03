@@ -244,6 +244,8 @@ def _reference_cases(
         ),
         # The references don't set the shape, so there is nothing to adapt to.
         field("adaptive_aspect_ratio", "aspect_ratio", "adaptive"),
+        # One use_audio entry per entry of videos; the request has none.
+        case("use_audio_without_a_video", {**valid, "use_audio": [True]}),
         field("first_frame_is_not_a_field", "first_frame", image),
         # Inline media must be data URIs; bare base64 is refused.
         field("bare_base64_image", "images", [TINY_PNG_BASE64]),

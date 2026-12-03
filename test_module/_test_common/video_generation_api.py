@@ -126,7 +126,8 @@ class VideoModel:
 
     @property
     def is_h3(self) -> bool:
-        return self.kind in ("keyframes", "references")
+        # MiniMax-H3 from text alone (FastH3) is a "text" model too.
+        return self.model_id.split("/")[-1].startswith("minimax-h3")
 
     def num_frames(self, duration: int | None = None) -> int:
         duration = self.default_duration if duration is None else duration
@@ -136,7 +137,7 @@ class VideoModel:
 _LTX_FIELDS = frozenset({"prompt", "aspect_ratio", "size", "duration", "fps", "seed"})
 _H3_FIELDS = frozenset({"prompt", "aspect_ratio", "size", "duration", "seed"})
 _FL2VA_FIELDS = _H3_FIELDS | {"first_frame", "last_frame"}
-_REF2VA_FIELDS = _H3_FIELDS | {"images", "videos", "audios"}
+_REF2VA_FIELDS = _H3_FIELDS | {"images", "videos", "use_audio", "audios"}
 
 
 def _h3(
@@ -148,7 +149,11 @@ def _h3(
         hf_repos=hf_repos,
         unserved_model_id=unserved,
         kind=kind,
-        request_fields=_REF2VA_FIELDS if references else _FL2VA_FIELDS,
+        request_fields={
+            "text": _H3_FIELDS,
+            "keyframes": _FL2VA_FIELDS,
+            "references": _REF2VA_FIELDS,
+        }[kind],
         fps=H3_FPS,
         aspect_ratios=H3_RATIOS,
         default_aspect_ratio="16:9",
@@ -187,7 +192,7 @@ MODELS = {
             "minimaxai/minimax-h3-ref2va",
         ),
         _h3(
-            "tenstorrent/minimax-h3-fl2va-lightx2v",
+            "lightx2v/minimax-h3-fl2va-lightx2v",
             ("MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",),
             "keyframes",
             "minimaxai/minimax-h3-fl2va",
@@ -199,8 +204,32 @@ MODELS = {
             "minimaxai/minimax-h3-fl2va",
         ),
         _h3(
-            "tenstorrent/minimax-h3-ref2va-lightx2v",
+            "lightx2v/minimax-h3-ref2va-lightx2v",
             ("MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",),
+            "references",
+            "minimaxai/minimax-h3-ref2va",
+        ),
+        _h3(
+            "videorebirthai/minimax-h3-fl2va-hyperflow",
+            ("MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",),
+            "keyframes",
+            "minimaxai/minimax-h3-fl2va",
+        ),
+        _h3(
+            "videorebirthai/minimax-h3-ref2va-hyperflow",
+            ("MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",),
+            "references",
+            "minimaxai/minimax-h3-ref2va",
+        ),
+        _h3(
+            "fastvideo/minimax-h3-t2va-fasth3",
+            ("MiniMaxAI/MiniMax-H3-T2VA-FastH3",),
+            "text",
+            "minimaxai/minimax-h3-fl2va",
+        ),
+        _h3(
+            "fastvideo/minimax-h3-ref2va-fasth3-omni",
+            ("MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni",),
             "references",
             "minimaxai/minimax-h3-ref2va",
         ),
