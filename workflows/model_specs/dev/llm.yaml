@@ -2072,6 +2072,11 @@ templates:
 - weights:
     - thinkingmachines/Inkling-2-Mini
   impl: inkling2_mini_qb2
+  # The repo name has no parameter count to infer these from (setup_host checks both with --host-volume):
+  # checkpoint 19.5 GB + bf16 export ~88 GB + TT weights ~80 GB on disk; the one-time bf16 export holds the
+  # whole model (~88 GB) in host RAM.
+  min_disk_gb: 220
+  min_ram_gb: 110
   inference_engine: VLLM
   model_type: LLM
   supported_modalities:
