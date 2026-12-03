@@ -16,15 +16,17 @@ the test request included, carries ``<base salt>-<uuid>``; the salt the
 driver passes in ``--extra-body`` is the base. Self-contained on purpose:
 the driver launches it by path from the benchmark venv's interpreter.
 
-It also makes the streamed-response parser survive SSE keep-alive comments.
-vLLM before 0.33 strips every transport chunk before buffering it, which
-removes the blank line that ends an SSE event. A Dynamo frontend sends a ``:``
-comment every ``DYN_HTTP_SSE_KEEP_ALIVE_INTERVAL_MS`` (30 s in tt-d-gen's
-frontend image) while a long prefill runs; the comment then glues onto the
-next event and the parser skips the glued text as a comment, so the answer's
-tokens are lost (vLLM #51172, fixed upstream in 0.33). Seen on
-MiMo-V2.6-Flash-MOPD: every 512K and full-window point recorded 0 tokens while
-the frontend logged 128 for each request.
+It also keeps the blank line that ends each SSE event. vLLM before 0.33 strips every
+chunk it reads from the network (``chunk_bytes.strip()``) before buffering it, which
+removes that blank line. A Dynamo frontend sends a ``:`` comment every
+``DYN_HTTP_SSE_KEEP_ALIVE_INTERVAL_MS`` (30 s in tt-d-gen's frontend image) while a long
+prefill runs; read on its own, the comment loses its blank line, glues onto the next
+event and the parser skips the glued text as a comment, so the answer's tokens are lost
+(vLLM #51172, fixed upstream in 0.33). Seen on MiMo-V2.6-Flash-MOPD: every 512K and
+full-window point recorded 0 tokens while the frontend logged 128 for each request.
+The reads that aiohttp's ``StreamReader.iter_any()`` hands out therefore ignore
+``strip()`` here: vLLM's own parser then sees the real separators, cuts events and
+comments at line boundaries wherever the network cut the stream, and skips the comments.
 """
 
 from __future__ import annotations
@@ -56,54 +58,38 @@ def patch_request_funcs(registry: dict) -> None:
             registry[name] = _with_unique_salt(func)
 
 
-def _is_whole_comment(data) -> bool:
-    """An SSE comment is one line that starts with ``:``; with no newline left it is complete."""
-    text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
-    text = text.strip()
-    return text.startswith(":") and "\n" not in text
+class _SeparatorKeepingRead(bytes):
+    """A read from the network that ``strip()`` leaves as it is."""
+
+    def strip(self, *args, **kwargs):
+        return self
 
 
-def keepalive_safe_handler(handler_cls):
-    """Subclass vLLM's ``StreamedResponseHandler`` so SSE comments never reach the buffer.
+def patch_chunk_iterator(stream_reader_cls) -> None:
+    """Make the reads ``stream_reader_cls.iter_any()`` yields ignore ``strip()``.
 
-    A chunk that is only a comment is dropped, and so is a comment left at the end of
-    the buffer after the complete events were taken out. Everything else goes through
-    the original handler unchanged, so this is a no-op on a stream without comments
-    and on vLLM versions whose callers keep the SSE separators.
+    vLLM's request functions read a streamed response with ``iter_any()``. Before 0.33 they
+    strip every read, which removes the blank line that ends an SSE event; a read patched
+    here keeps it. The bytes are the same, so a caller that does not strip sees no change.
     """
-    if getattr(handler_cls, "_keepalive_safe", False):
-        return handler_cls
+    iter_any = getattr(stream_reader_cls, "iter_any", None)
+    if iter_any is None or getattr(iter_any, "__wrapped__", None):
+        return
 
-    class KeepAliveSafeStreamedResponseHandler(handler_cls):
-        _keepalive_safe = True
+    async def iter_any_keeping_separators(self):
+        async for read in iter_any(self):
+            yield _SeparatorKeepingRead(read)
 
-        def add_chunk(self, chunk_bytes):
-            if _is_whole_comment(chunk_bytes):
-                return []
-            messages = super().add_chunk(chunk_bytes)
-            if _is_whole_comment(self.buffer):
-                self.buffer = ""
-            return messages
-
-    return KeepAliveSafeStreamedResponseHandler
-
-
-def patch_stream_handler(module) -> None:
-    """Swap ``module.StreamedResponseHandler`` for the keep-alive-safe subclass, if it has one.
-
-    The request functions look the class up in their module's globals on every request,
-    so replacing the module attribute covers all of them.
-    """
-    handler_cls = getattr(module, "StreamedResponseHandler", None)
-    if handler_cls is not None:
-        module.StreamedResponseHandler = keepalive_safe_handler(handler_cls)
+    iter_any_keeping_separators.__wrapped__ = iter_any
+    stream_reader_cls.iter_any = iter_any_keeping_separators
 
 
 def main() -> None:
+    from aiohttp.streams import StreamReader
     from vllm.benchmarks.lib import endpoint_request_func
 
     patch_request_funcs(endpoint_request_func.ASYNC_REQUEST_FUNCS)
-    patch_stream_handler(endpoint_request_func)
+    patch_chunk_iterator(StreamReader)
     # serve.py imported the registry object by reference; patching in place covers it.
     from vllm.entrypoints.cli.main import main as vllm_main
 
