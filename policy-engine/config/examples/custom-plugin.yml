@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Config for `examples/custom_plugin.rs`: three plugins of your own, selected
+# by name. Run it against the bundled mock backend:
+#
+#   cargo run --example mock_backend &
+#   cargo run --example custom_plugin -- run -c config/examples/custom-plugin.yml
+
+version: 1
+
+server:
+  listen: ${POLICY_ENGINE_LISTEN:-127.0.0.1:8080}
+  admin_listen: ${POLICY_ENGINE_ADMIN_LISTEN:-127.0.0.1:9901}
+
+upstreams:
+  media: { url: "${MEDIA_SERVER_URL:-http://127.0.0.1:18000}" }
+default_upstream: media
+
+policies:
+  # A security check on every generation request.
+  - name: content-guard
+    priority: 10
+    match:
+      method: POST
+      path: ["/v1/videos/**", "/v1/images/**"]
+      content_type: json
+    request:
+      - stage: blocklist          # <- your pre-processor
+        with:
+          terms: [bomb, "credit card number"]
+
+  # Your own filter class decides who gets this policy.
+  - name: acme-only
+    priority: 20
+    match:
+      filter:
+        type: tenant              # <- your filter
+        with: { tenants: [acme, globex] }
+    response:
+      - stage: response_headers
+        with: { set: { x-tenant-tier: gold } }
+
+  # Your own API.
+  - name: whoami
+    match: { method: GET, path: /v1/whoami }
+    route:
+      handler: whoami             # <- your handler
