@@ -2352,3 +2352,14 @@ def test_main_serves_in_a_child_only_for_an_entry_that_holds_its_stop(
     with pytest.raises(Reached):
         module.main()
     assert len(calls) == 1
+
+
+def test_hy4_preview_entry_states_the_hosts_minimums():
+    """The model's name has no parameter count to derive them from, and the host setup of a
+    workflow that starts the server compares both with what the host has."""
+    spec = _hy4_preview_spec()
+    assert spec.param_count is None
+    # The checkpoint (1.56 TB) and the files beside it (885 GB).
+    assert spec.min_disk_gb == 2500
+    # The container's own memory with the server ready was 95 GiB.
+    assert spec.min_ram_gb == 128

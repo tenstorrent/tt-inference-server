@@ -3801,31 +3801,50 @@ templates:
 
 # tencent/Hy4-preview on one Blackhole Galaxy (tt-metal models/experimental/hy4_preview, served
 # through tenstorrent/vllm-tt-plugin-hy4, which holds the model's serving loop: vllm_tt_plugin.hy4).
-# WHAT WORKS TODAY: a server started from the two checkouts with tt-metal's
-# fused/serve/serve_vllm.sh (tt-metal hy4-preview/fused-serving, tenstorrent/tt-metal#67786,
-# hy4-preview/dev once it is merged; vllm-tt-plugin-hy4 hy4-preview/dev), and a workflow pointed
-# at it with --server-url. On that route nothing of this entry's env_vars, vllm_args or metadata
-# is applied: serve_vllm.sh sets its own, and the entry records that launch. What the workflows
-# take from the entry there is the model id, the 8 users, the context and the pool.
-# NOT DONE YET: a server the workflows start themselves from an image. The images the build
-# scripts make clone the upstream vllm-tt-plugin, which has no vllm_tt_plugin.hy4, so such an
-# image cannot serve this entry. vllm.tt-metal.src.dev.Dockerfile takes the plugin's repository
-# as a build argument for that (TT_VLLM_PLUGIN_REPO_URL, with TT_VLLM_COMMIT_SHA_OR_TAG as the
-# ref in it: https://github.com/tenstorrent/vllm-tt-plugin-hy4.git and hy4-preview/dev), but the
-# build scripts do not pass it, that repository is not public (the clone inside the build needs
-# access to it), and no image has been built for this model. Once one exists it is passed with
-# --override-docker-image (dev specs omit tt_metal_commit / vllm_commit).
+# THE IMAGE. The serving loop is not in the upstream plugin, and its repository is internal, so
+# the image takes the plugin from a checkout (dev specs carry no commit pins):
+#   scripts/build_single_docker.sh --build --ubuntu-version 22.04 \
+#     --tt-metal-commit <hy4-preview/fused-serving, tenstorrent/tt-metal#67786; hy4-preview/dev once merged> \
+#     --vllm-commit <a commit of vllm-tt-plugin-hy4 hy4-preview/dev> \
+#     --vllm-plugin-source-dir <a checkout of vllm-tt-plugin-hy4 that has that commit>
+# THE START, with the checkpoint on the host (vLLM is given the mounted directory as its model
+# and serves it as tencent/Hy4-preview; nothing is read from the Hub):
+#   run.py --model Hy4-preview --tt-device blackhole_galaxy --workflow server --docker-server \
+#     --override-docker-image <the image> --custom-weights tencent/Hy4-preview \
+#     --host-weights-dir <the checkpoint>
+# The cache root is then the docker volume volume_id_hy4_preview-Hy4-preview, and the prepared
+# files (metadata below) are expected in it under tt_metal_cache/cache_Hy4-preview/BH-Galaxy/.
+# Without the two weight options vLLM is given the repository's name and reads the config and
+# the tokenizer from the Hub, and the launcher downloads the checkpoint (1.56 TB) into the
+# volume: that route has not been run.
+# Run this way on 2026-12-03 (tt-metal a259c12fabe, plugin 01209bc, 78 layers, on the board):
+# from the container's start to /health 10 min 27 s with an empty kernel cache (12 GB written)
+# and 6 min 19 s after it; a stop sent during the build held and passed on, a stop of the
+# ready server 16 s; AgentX, 8 users, both parsers on: 77.6 / 52.0 and 78.5 / 53.2 tokens/s
+# (per user / E2E), first token 0.92 and 0.86 s (p50), no failed request.
+# A server started from the two checkouts with tt-metal's fused/serve/serve_vllm.sh and a
+# workflow pointed at it with --server-url works as before; on that route nothing of this
+# entry's env_vars, vllm_args or metadata is applied (serve_vllm.sh sets its own), and the
+# workflows take the model id, the 8 users, the context and the pool from the entry.
 # The settings are the launch of tt-metal's fused/serve/serve_vllm.sh with HY4_VLLM_CLASS=sched
 # in the serving form of 2026-12-03 (78 layers, both prefill stacks, MTP drafts under exact verify,
 # one conversation of up to 1,048,576 positions; tt-metal's launch of record is
 # fused/serve/agentx/). Measured in that form with AgentX, 8 users, without the two parsers,
 # through the standalone server with the plugin's loop: 78.3 / 52.8 and 79.3 / 55.6 tokens/s
-# (per user / E2E), first token 0.81 and 0.79 s (p50), a decode pass 25.6 and 25.7 ms. Through
-# `vllm serve` the form was measured at 786,432 positions only: 79.6 / 55.4 (one run).
+# (per user / E2E), first token 0.81 and 0.79 s (p50), a decode pass 25.6 and 25.7 ms. The
+# figures through `vllm serve` are the container's above.
 - weights:
     - tencent/Hy4-preview
   impl: hy4_preview
   inference_engine: VLLM
+  # The model's name carries no parameter count, so neither minimum is derived from it (and
+  # the host setup of a workflow that starts the server needs both). Disk: the checkpoint
+  # (1.56 TB) and the files beside it (885 GB: the prepared experts, the prefill stack's
+  # converted weights, the draft layer's table). RAM: the container held 95 GiB of its own
+  # (anonymous) memory when the server was ready and 96 GiB after two AgentX runs; the 412 GiB
+  # of page cache behind the weight files it had read are not counted.
+  min_disk_gb: 2500
+  min_ram_gb: 128
   device_model_specs:
     # One engine on the whole machine: every layer spans the 32 chips (TP=32).
     - device: BLACKHOLE_GALAXY
@@ -4004,7 +4023,8 @@ templates:
       tt_cache_dir_envs:
         # tt-metal's cache of compiled kernels. Without the variable tt-metal keeps it under
         # the home directory of the container, which is not on the cache volume and goes
-        # with the container: every start would compile every kernel again.
+        # with the container: every start would compile every kernel again. The serving form
+        # writes 12 GB here at its first start.
         TT_METAL_CACHE: kernel-cache
         # The prefill stack's converted weights: 446 GB once it is full. The stack converts
         # what it does not find there from the checkpoint, so the first start fills it: the
