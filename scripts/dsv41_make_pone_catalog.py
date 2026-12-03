@@ -51,6 +51,26 @@ PONE_P = {
     "DS41_L1_SMALL": "20480",
     "DS41_ENGRAM_TABLE": "resident",
 }
+# Phase B (coordinator 12-03 ~14:00Z: "resume_ok on, switch halos, rr with MAX_PARTIAL > 1 once store's g1_switch passes"): separate DRAFT entries
+# <base>_pone_pb (impl -pone-pb). P reads the store's views, resumes at APC hits and switches between requests on its one P slot (D1: fifo -> rr with a quantum
+# of 16 units, PONE_STORE_SWITCH_HALO's exact switches). Preconditions (metadata.pone): store g1_switch passes; wire's Phase B backend (PoneBackend.resume_ok ->
+# store.resume_ok, the views / ring loader / switch halos attached before rel7's capture, the seed_history / put_carry / carry_restored forwards, the user switch at
+# a chunk end, tail's zone_flag with the request's start); tail's row-6 G2 (PONE_TAIL_RESUME_B); the plugin with prefill_step_quantum.
+PONE_PB = {
+    "DSV41_PONE_MAX_PARTIAL": "0",  # (0 = no cap: any number of partial prompts, their state is in the store; P switches between them)
+    "TT_PREFILL_STEP_PICK": "rr",
+    "TT_PREFILL_STEP_QUANTUM": "16",  # (D1: a switch at most every 16 P chunks)
+    "DS41_HISTORY_SRC": "view",  # (store ST-2: P's history from the store's replicated fp8 view)
+    "DS41_INDEX_K_SOURCE": "store",  # (store ST2-P3: P's index keys = the store's block-cyclic key cache)
+    "PONE_STORE_IDS_DATA": "1",
+    "PONE_STORE_RESUME": "1",  # (store.resume_ok(): bind at h rebuilds the views)
+    "PONE_STORE_SWITCH_HALO": "1",  # (store b5d3d9b8abc: exact user switches, 2.63 / 5.25 MiB a bank at B=8 / 16)
+    "PONE_TAIL_RESUME_B": "1",  # (tail a7867e16280: a zone may start at the resume point when part B was restored)
+}
+# (Phase A's DSV41_APC_PAGED_XROW=0 stays: cross-row hits need apc's d2d path composed by wire (PoneXrow; rel7's XrowD2D on PoneApc's stores is unverified,
+# wire F-W5). Phase B v0 = same-row hits only; PB_DROP lists the Phase A overrides wire's Phase B composition lifts: TODO(wire))
+PB_DROP = ()
+
 REL7_PREFILL_OFF = ("DSV41_PROTECT_PARTIAL", "DSV41_PIECE_LAG", "DSV41_SLIVER_EXTEND", "DSV41_PREFILL_ROW_AWARE", "TT_PREFILL_ROW_AWARE", "DSV41_CONT_FIRST")
 NCQ = 2
 
@@ -86,16 +106,27 @@ def pone_env(block, dms_block, envf, composed):
     return new
 
 
-def make_entry(base, B, envf, comp):
+def make_entry(base, B, envf, comp, phase="a"):
     e = copy.deepcopy(base)
     dms = e["device_model_spec"]
     rel7_dms_env = dict(dms["env_vars"])
     composed = composed_for(comp, B, envf)
+    if phase == "b":
+        composed = {k: v for k, v in composed.items() if k not in PB_DROP}
     e["env_vars"] = pone_env(e["env_vars"], rel7_dms_env, envf, composed)
     dms["env_vars"] = pone_env(dms["env_vars"], rel7_dms_env, envf, composed)
-    e["impl"]["impl_id"] += "_pone"
-    e["impl"]["impl_name"] += "-pone"
-    e["model_id"] = e["model_id"].replace(f"b{B}-1m_", f"b{B}-1m-pone_")
+    if phase == "b":
+        for blk in (e["env_vars"], dms["env_vars"]):
+            blk.update(PONE_PB)
+            for k in PB_DROP:
+                if k not in envf:
+                    blk.pop(k, None)
+                else:
+                    blk[k] = envf[k]
+    sfx = "_pone" if phase == "a" else "_pone_pb"
+    e["impl"]["impl_id"] += sfx
+    e["impl"]["impl_name"] += sfx.replace("_", "-")
+    e["model_id"] = e["model_id"].replace(f"b{B}-1m_", f"b{B}-1m{sfx.replace('_', '-')}_")
     dms["default_impl"] = False
     va = dms["vllm_args"]
     va["max_num_batched_tokens"] = str(CHUNK)
@@ -108,9 +139,13 @@ def make_entry(base, B, envf, comp):
     e["status"] = "EXPERIMENTAL"
     e["metadata"] = dict(
         e.get("metadata") or {},
-        pone="DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend "
+        pone=("DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend "
         f"({comp['source']}) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted "
-        "at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)",
+        "at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)") if phase == "a" else
+        ("DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; "
+         "rr, no partial cap). Preconditions: store g1_switch PASS; wire's Phase B backend (resume_ok -> store.resume_ok, views + ring loader + switch halos "
+         "attached before rel7's capture, seed_history / put_carry / carry_restored forwards, user switch at a chunk end, tail's zone_flag with the request's start); "
+         "tail row-6 G2 PASS; the plugin with prefill_step_quantum (ssinghal/pone-sched-plugin, after b5be303). Composition base: " + comp["source"]),
     )
     return e
 
@@ -144,6 +179,16 @@ def check(entries, envs, comp):
         assert json.loads(va["additional_config"])["tt"]["num_command_queues"] == NCQ and dms["override_tt_config"]["num_command_queues"] == NCQ
         assert e["impl"]["impl_id"] == name + "_pone" and not dms["default_impl"], name
         assert va["max_num_seqs"] == base["device_model_spec"]["vllm_args"]["max_num_seqs"] == str(B), name
+        pb = entries[name + "_pone_pb"]
+        for blk in (pb["env_vars"], pb["device_model_spec"]["env_vars"]):
+            for k, v in PONE_PB.items():
+                assert blk[k] == v, (name, "pb", k, blk.get(k))
+            for k in PB_DROP:
+                assert blk.get(k) == envs[B].get(k), (name, "pb", k, blk.get(k))
+            for k, v in comp["required"].items():
+                assert blk[k] == v, (name, "pb", k)
+            assert blk["DSV41_PONE"] == "1" and blk["PONE_TAIL_STAIR"] == "split", name
+        assert pb["impl"]["impl_id"] == name + "_pone_pb" and not pb["device_model_spec"]["default_impl"], name
         assert base["device_model_spec"]["env_vars"].get("DSV41_PONE") is None, name  # (the rel7 entries are untouched)
     return True
 
@@ -155,12 +200,13 @@ def main(src, env_dir, dst, composed, do_check=False):
     comp = json.load(open(composed))
     for B, name in BASES.items():
         entries[name + "_pone"] = make_entry(entries[name], B, envs[B], comp)
+        entries[name + "_pone_pb"] = make_entry(entries[name], B, envs[B], comp, phase="b")
     if do_check:
         check(entries, envs, comp)
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     with open(dst, "w") as f:
         json.dump(d, f, indent=1)
-    print(f"wrote {dst}: {', '.join(n + '_pone' for n in BASES.values())}" + (" (checked)" if do_check else ""))
+    print(f"wrote {dst}: {', '.join(n + sfx for n in BASES.values() for sfx in ('_pone', '_pone_pb'))}" + (" (checked)" if do_check else ""))
 
 
 if __name__ == "__main__":
