@@ -2,7 +2,8 @@
 """Draft the DeepSeek-V4.1-Flash pone catalog (P-only prefill, relpf/pone/PLAN.md) from the rel7 catalog and the pone env files. NOT ACTIVE YET: the entries need the
 P device backend (store / apc / tail tracks); with DSV41_PONE=1 and no backend the server fails at the first prefill (tt/pone_driver.NoBackend), it never falls back.
 
-usage: dsv41_make_pone_catalog.py <rel7 model_spec.json> <env dir with pone_b8_1m.env, pone_b16_1m.env> <out model_spec.json> [--check]
+usage: dsv41_make_pone_catalog.py <rel7 model_spec.json> <env dir with pone_b8_1m.env, pone_b16_1m.env> <out model_spec.json> --composed <composed.json> [--check]
+  composed.json: wire's DSV41_PONE=1 composition per env file (relpf/pone/audit_sched/drivers/dump_composed.py on the tt-metal tree the image carries)
 
 Adds two entries next to the rel7 ones (everything else copied unchanged, same JSON formatting):
   deepseek_v41_flash_b8_1m_pone   from deepseek_v41_flash_b8_1m
@@ -10,9 +11,12 @@ Adds two entries next to the rel7 ones (everything else copied unchanged, same J
 Per entry, both env blocks (entry level and device_model_spec level):
   1. the pone env file (audit-base's source of truth: the rel7 entry's own env + the pone deltas: optimized decode, MOE_COMPUTE_KERNEL=ring, B=16 t16 overlay dropped); keys of the rel7
      device_model_spec block that the env file dropped are dropped; keys only in the entry-level block (VLLM_* launcher keys) are kept;
-  2. PONE (below): every prefill on P, the scheduler's step unit (one P chunk per prefill step, coordinator-approved defaults 12-03: rr, 1 request per step, 2 chunks in flight),
-     the single-process D + P mesh (router payload 5184, UNI copy off);
-  3. REL7_PREFILL_OFF: rel7-prefill switches set 0 (DSV41_PROTECT_PARTIAL changes the APC reservations of P mode; the others are inert there, set 0 so the env says what runs).
+  2. COMPOSED: wire's DSV41_PONE=1 composition (tt/pone_wire.composed_flags, the values compose_env sets with setdefault; keys the env file sets keep the
+     env file's value) and its Phase A overrides (PHASE_A_FORCE), written out so the env says what runs; the source commit goes into metadata.pone;
+  3. PONE (below): every prefill on P, the scheduler's step unit (one P chunk per prefill step, 1 request per step, 2 chunks in flight), Phase A's one P slot
+     (wire C-2: DSV41_PONE_MAX_PARTIAL=1 + TT_PREFILL_STEP_PICK=fifo, partials first), the single-process D + P mesh (router payload 5184, UNI copy off);
+     PONE_P: P's own runtime env as wire's G3 demo runs it (relpf/pone/wire/drivers/wire_run.sh: spec, fabric, L1 small, Engram table);
+  4. REL7_PREFILL_OFF: rel7-prefill switches set 0 (DSV41_PROTECT_PARTIAL changes the APC reservations of P mode; the others are inert there, set 0 so the env says what runs).
 vllm_args: max_num_batched_tokens = long_prefill_token_threshold = 5120 (one P chunk: vLLM 0.31 applies the threshold only when several requests are eligible, so a lower threshold would
 alternate 4096 / 5120 pieces). override_tt_config and additional_config.tt: num_command_queues 2. impl ids / names / model_id get the _pone / -pone suffix; default_impl false.
 """
@@ -29,10 +33,23 @@ PONE = {
     "DSV41_PONE_CHUNK": str(CHUNK),
     "DSV41_PONE_STEP_USERS": "1",
     "DSV41_PONE_INFLIGHT": "2",
-    "TT_PREFILL_STEP_PICK": "rr",
+    # Phase A (wire C-2 / F-W6): ONE P slot, one request in prefill at a time; fifo = partials first (rr would hand the step to a new request
+    # while one is part-way: "no free P slot"). Back to rr / 0 once P reads the store (Phase B, D1's quantum pick)
+    "DSV41_PONE_MAX_PARTIAL": "1",
+    "TT_PREFILL_STEP_PICK": "fifo",
     "BRINGUP_FABRIC_PAYLOAD": "5184",
     "TT_NUM_COMMAND_QUEUES": "2",
     "DSV41_UNI_COPY_LAYERS": "",
+}
+# P's own runtime env, as wire's G3 demo (relpf/pone/wire/drivers/wire_run.sh); BRINGUP_SPEC = the spec in the image's tt-metal tree. P's art dir (the spec's
+# paths.art = /home/ttuser/ssinghal/tt-metal-cache/p7demo/art: P weight / routed-expert caches) is a MOUNT of the launch, not env
+TREE = "/home/container_app_user/tt-metal"
+PONE_P = {
+    "BRINGUP_SPEC": f"{TREE}/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml",
+    "BRINGUP_FABRIC": "FABRIC_1D_RING",
+    "DS41_FABRIC_PAYLOAD": "5184",
+    "DS41_L1_SMALL": "20480",
+    "DS41_ENGRAM_TABLE": "resident",
 }
 REL7_PREFILL_OFF = ("DSV41_PROTECT_PARTIAL", "DSV41_PIECE_LAG", "DSV41_SLIVER_EXTEND", "DSV41_PREFILL_ROW_AWARE", "TT_PREFILL_ROW_AWARE", "DSV41_CONT_FIRST")
 NCQ = 2
@@ -51,21 +68,31 @@ def read_env(path):
     return out
 
 
-def pone_env(block, dms_block, envf):
+def composed_for(comp, B, envf):
+    """wire's composition for this entry: the composed flags the env file does not set (compose_env's setdefault), then the Phase A overrides"""
+    out = {k: v for k, v in comp["flags"][str(B)].items() if k not in envf}
+    out.update(comp["force"])
+    return out
+
+
+def pone_env(block, dms_block, envf, composed):
     new = {k: v for k, v in block.items() if k in envf or k not in dms_block}
     new.update(envf)
+    new.update(composed)
     new.update(PONE)
+    new.update(PONE_P)
     for k in REL7_PREFILL_OFF:
         new[k] = "0"
     return new
 
 
-def make_entry(base, B, envf):
+def make_entry(base, B, envf, comp):
     e = copy.deepcopy(base)
     dms = e["device_model_spec"]
     rel7_dms_env = dict(dms["env_vars"])
-    e["env_vars"] = pone_env(e["env_vars"], rel7_dms_env, envf)
-    dms["env_vars"] = pone_env(dms["env_vars"], rel7_dms_env, envf)
+    composed = composed_for(comp, B, envf)
+    e["env_vars"] = pone_env(e["env_vars"], rel7_dms_env, envf, composed)
+    dms["env_vars"] = pone_env(dms["env_vars"], rel7_dms_env, envf, composed)
     e["impl"]["impl_id"] += "_pone"
     e["impl"]["impl_name"] += "-pone"
     e["model_id"] = e["model_id"].replace(f"b{B}-1m_", f"b{B}-1m-pone_")
@@ -81,24 +108,32 @@ def make_entry(base, B, envf):
     e["status"] = "EXPERIMENTAL"
     e["metadata"] = dict(
         e.get("metadata") or {},
-        pone="DRAFT, not active: P-only prefill (DSV41_PONE=1) needs the P device backend (relpf/pone store / apc / tail tracks) and the plugin with prefill_step_tokens "
-        "(ssinghal/pone-sched-plugin); images refused until the vision track merges",
+        pone="DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend "
+        f"({comp['source']}) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted "
+        "at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)",
     )
     return e
 
 
-def check(entries, envs):
+def check(entries, envs, comp):
     """the invariants of the drafted entries (also the CPU dry run of the launcher)"""
     for B, name in BASES.items():
         e = entries[name + "_pone"]
         base = entries[name]
         dms = e["device_model_spec"]
+        composed = composed_for(comp, B, envs[B])
         for blk in (e["env_vars"], dms["env_vars"]):
             for k, v in envs[B].items():
-                if k not in PONE and k not in REL7_PREFILL_OFF:
+                if k not in PONE and k not in PONE_P and k not in REL7_PREFILL_OFF and k not in composed:
                     assert blk[k] == v, (name, k, blk.get(k), v)
-            for k, v in PONE.items():
-                assert blk[k] == v, (name, k)
+            for k, v in list(composed.items()) + list(PONE.items()) + list(PONE_P.items()):
+                assert blk[k] == v, (name, k, blk.get(k), v)
+            for k, v in comp["required"].items():  # (pone_wire.check_env refuses any other value)
+                assert blk[k] == v, (name, k, blk.get(k), v)
+            assert blk.get("DSV41_APC_PAGED") != "1" or blk["DSV41_PONE_APC"] == "1", name  # (check_env: rel7's PagedApc cannot run next to P)
+            assert blk.get("DS41_ROPE_SRC") != "rel7" or blk.get("DSV41_ROPE_SHARD") == "0", name
+            assert blk.get("PONE_STORE_CARRY_SRC") != "ring", name
+            assert "DSV41_PONE_IMAGES" not in blk and "P_VIS" not in blk, name  # (Phase A: images refused)
             for k in REL7_PREFILL_OFF:
                 assert blk[k] == "0", (name, k)
         assert set(e["env_vars"]) - set(dms["env_vars"]) == set(base["env_vars"]) - set(base["device_model_spec"]["env_vars"]), name
@@ -112,14 +147,15 @@ def check(entries, envs):
     return True
 
 
-def main(src, env_dir, dst, do_check=False):
+def main(src, env_dir, dst, composed, do_check=False):
     d = json.load(open(src))
     entries = d["model_specs"][MODEL]["BLACKHOLE_GALAXY"]["vLLM"]
     envs = {B: read_env(os.path.join(env_dir, f"pone_b{B}_1m.env")) for B in BASES}
+    comp = json.load(open(composed))
     for B, name in BASES.items():
-        entries[name + "_pone"] = make_entry(entries[name], B, envs[B])
+        entries[name + "_pone"] = make_entry(entries[name], B, envs[B], comp)
     if do_check:
-        check(entries, envs)
+        check(entries, envs, comp)
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     with open(dst, "w") as f:
         json.dump(d, f, indent=1)
@@ -127,5 +163,11 @@ def main(src, env_dir, dst, do_check=False):
 
 
 if __name__ == "__main__":
-    a = [x for x in sys.argv[1:] if not x.startswith("--")]
-    main(*a[:3], do_check="--check" in sys.argv)
+    argv = sys.argv[1:]
+    if "--composed" not in argv:
+        sys.exit("--composed <composed.json> is required (relpf/pone/audit_sched/drivers/dump_composed.py)")
+    i = argv.index("--composed")
+    comp_path = argv[i + 1]
+    del argv[i : i + 2]
+    a = [x for x in argv if not x.startswith("--")]
+    main(*a[:3], comp_path, do_check="--check" in argv)
