@@ -54,8 +54,8 @@ struct CanaryProbe {
 std::string encodeCanary(const CanaryProbe& probe);
 bool isCanary(const std::string& message);
 CanaryProbe decodeCanary(const std::string& message);
-/** A follower's reply to a probe: kCanaryOk, or what went wrong. */
-inline constexpr const char* kCanaryOk = "ok";
+/** A follower's reply to a probe: K_CANARY_OK, or what went wrong. */
+inline constexpr const char* K_CANARY_OK = "ok";
 /** Throws std::invalid_argument for anything but a run message. */
 DiTRequest decodeRun(const std::string& message);
 

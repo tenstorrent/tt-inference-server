@@ -97,7 +97,9 @@ CanaryConfig CanaryConfig::fromEnv() {
   config.probeTimeoutSeconds =
       envDouble("CANARY_PROBE_TIMEOUT_SECONDS", config.probeTimeoutSeconds);
   config.tickSeconds = envDouble("CANARY_TICK_SECONDS", config.tickSeconds);
-  config.deadMisses = envInt("CANARY_DEAD_MISSES", config.deadMisses);
+  // At least 1: with 0, severityState() would call every healthy tick DEAD.
+  config.deadMisses =
+      std::max(1, envInt("CANARY_DEAD_MISSES", config.deadMisses));
   config.startupGraceSeconds =
       envDouble("CANARY_STARTUP_GRACE_SECONDS", config.startupGraceSeconds);
   config.deepProbeEnabled =
@@ -198,10 +200,12 @@ void CanaryMonitor::tick() {
   if (inStartupGrace(now)) {
     return;
   }
-  // Busy = alive: a real request in flight resets the timer and clears a
-  // pending suspicion, so the monitor never probes (or stays suspicious) under
-  // load.
-  if (hooks.inFlightCount() > 0) {
+  // Busy = alive: a real request in flight resets the timer, so a healthy
+  // service is never probed under load. It does not clear SUSPECT or DEAD: the
+  // count includes requests that were only submitted and wait behind a wedged
+  // runner, so a client sending requests would otherwise bring a dead service
+  // back to HEALTHY. Only a probe answer (or an idle service) recovers it.
+  if (hooks.inFlightCount() > 0 && !isSuspicious()) {
     onRealActivity();
     return;
   }
@@ -211,6 +215,11 @@ void CanaryMonitor::tick() {
     return;
   }
   probeOnce();
+}
+
+bool CanaryMonitor::isSuspicious() const {
+  const CanaryState current = state();
+  return current == CanaryState::Suspect || current == CanaryState::Dead;
 }
 
 void CanaryMonitor::onRealActivity() {
@@ -238,6 +247,7 @@ void CanaryMonitor::probeOnce() {
                                     ? canaryConfig.deepProbeTimeoutSeconds
                                     : canaryConfig.probeTimeoutSeconds;
   const CanaryState before = state();
+  const bool wasSuspicious = isSuspicious();
   // PROBING only replaces STARTING/HEALTHY. Python shows PROBING in every
   // state, and since its is_alive() is "state != DEAD", a DEAD model reads as
   // alive (and /health flips back to 200) for the length of every probe.
@@ -247,9 +257,10 @@ void CanaryMonitor::probeOnce() {
   }
   const CanaryProbeResult result = hooks.probe(tier == Deep, timeoutSeconds);
 
-  // A real request that arrived during the probe is proof of liveness: do
-  // not count the probe either way.
-  if (hooks.inFlightCount() > 0) {
+  // A real request that arrived during the probe of a healthy service is
+  // proof of liveness: do not count the probe either way. After SUSPECT or
+  // DEAD it proves nothing (see tick()), so the probe result counts.
+  if (hooks.inFlightCount() > 0 && !wasSuspicious) {
     onRealActivity();
     return;
   }

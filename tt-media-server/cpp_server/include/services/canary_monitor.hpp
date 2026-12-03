@@ -61,8 +61,9 @@ struct CanaryStatus {
  * While no real request is in flight, it sends a synthetic probe through the
  * same task queue the requests use, and the worker answers it with the
  * runner's health check instead of running the model. Consecutive misses
- * (timeout, error, false) move the state HEALTHY -> SUSPECT -> DEAD. Any real
- * request in flight counts as proof of life and resets everything.
+ * (timeout, error, false) move the state HEALTHY -> SUSPECT -> DEAD. A real
+ * request in flight keeps a healthy service from being probed; it does not
+ * clear SUSPECT or DEAD (a request can be waiting behind a wedged runner).
  *
  * Two tiers: a shallow probe proves the worker loop is alive; a deep probe
  * (every Nth probe, off by default) asks the runner to prove the device can
@@ -109,6 +110,7 @@ class CanaryMonitor {
   using Clock = std::chrono::steady_clock;
 
   bool inStartupGrace(Clock::time_point now);
+  bool isSuspicious() const;
   void onRealActivity();
   bool shouldDeepProbe() const;
   void probeOnce();

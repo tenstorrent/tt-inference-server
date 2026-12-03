@@ -287,6 +287,7 @@ CanaryProbeResult VideoService::sendCanaryProbe(bool deep,
     canaryProbe = OutstandingProbe{};
     canaryProbe.taskId = taskId;
     canaryProbe.deep = deep;
+    canaryProbe.timeoutSeconds = timeoutSeconds;
     canaryProbe.sentAt = Clock::now();
     bool pushed = false;
     if (inProcess_) {
@@ -315,8 +316,13 @@ CanaryProbeResult VideoService::sendCanaryProbe(bool deep,
       return {CanaryProbeOutcome::Skipped, 0.0};
     }
     if (inProcess_) inCv_.notify_one();
+  } else if (deep && !canaryProbe.deep) {
+    // An earlier shallow probe was never answered. A deep probe must not wait
+    // on it (for the long deep timeout) and count its miss as a deep one: skip
+    // it, and the next shallow probe waits for the stuck one again.
+    return {CanaryProbeOutcome::Skipped, 0.0};
   }
-  // else: an earlier probe was never answered. Wait for that one again; a
+  // Otherwise an earlier probe was never answered. Wait for that one again; a
   // second probe on the queue would only pile up behind a stuck worker.
 
   canaryProbe.waiting = true;
@@ -335,6 +341,19 @@ CanaryProbeResult VideoService::sendCanaryProbe(bool deep,
   }
   const OutstandingProbe done = canaryProbe;
   canaryProbe = OutstandingProbe{};
+  const double latencySeconds =
+      std::chrono::duration<double>(done.answeredAt - done.sentAt).count();
+  if (latencySeconds > done.timeoutSeconds) {
+    // The answer to a probe that already timed out on an earlier tick, found
+    // while this tick waited for it again. Drop it like deliverCanaryAnswer()
+    // drops one that arrives between ticks: the miss is counted, and the next
+    // probe proves the recovery.
+    TT_LOG_INFO(
+        "[VideoService] Late canary result for task {} ({:.1f}s, limit "
+        "{:.1f}s)",
+        done.taskId, latencySeconds, done.timeoutSeconds);
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
   if (deep && !done.deep) {
     // A late answer to a shallow probe says nothing about the device; count
     // neither way and let the next deep probe ask again.
@@ -344,8 +363,7 @@ CanaryProbeResult VideoService::sendCanaryProbe(bool deep,
     TT_LOG_WARN("[VideoService] Canary probe returned error: {}", done.error);
     return {CanaryProbeOutcome::Miss, 0.0};
   }
-  return {CanaryProbeOutcome::Success,
-          std::chrono::duration<double>(done.answeredAt - done.sentAt).count()};
+  return {CanaryProbeOutcome::Success, latencySeconds};
 }
 
 bool VideoService::interceptResult(size_t workerIdx, const IpcResult& result) {
@@ -736,6 +754,12 @@ void VideoService::start() {
   {
     std::lock_guard<std::mutex> lock(canaryMutex);
     canaryStopping = false;
+    // A probe left over from before stop() would make the first probe of this
+    // run wait for an answer that never comes. Lock order: canaryMutex, then
+    // inMutex_.
+    canaryProbe = OutstandingProbe{};
+    std::lock_guard<std::mutex> inLock(inMutex_);
+    inProcessProbe.reset();
   }
   startInMode();
   // The monitor only probes once isModelReady() is true (after the warmup).

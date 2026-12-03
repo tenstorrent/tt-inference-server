@@ -138,9 +138,18 @@ void LockstepRunner::probeAllRanks(const CanaryProbe& probe,
   } catch (const std::exception& e) {
     failures = std::string("rank 0: ") + e.what();
   }
-  const std::vector<std::string> replies = comm_->collectReplies();
+  std::vector<std::string> replies;
+  try {
+    replies = comm_->collectReplies();
+  } catch (const std::exception& e) {
+    // Replies of the higher ranks may still be unread on the reply tag, so the
+    // ranks are out of step: the same as a failed broadcast.
+    onFatal_(std::string("collecting the replies of the other ranks failed: ") +
+             e.what());
+    throw;
+  }
   for (size_t i = 0; i < replies.size(); ++i) {
-    if (replies[i] == kCanaryOk) continue;
+    if (replies[i] == K_CANARY_OK) continue;
     if (!failures.empty()) failures += "; ";
     failures += "rank " + std::to_string(i + 1) + ": " + replies[i];
   }
@@ -165,13 +174,13 @@ void LockstepRunner::close() {
 }
 
 void Follower::answerCanary(const CanaryProbe& probe) {
-  std::string answer = kCanaryOk;
+  std::string answer = K_CANARY_OK;
   if (probe.deep) {
     try {
       runner_->checkDevice(probe.seed);
     } catch (const std::exception& e) {
       answer = e.what();
-      if (answer.empty() || answer == kCanaryOk) answer = "device check failed";
+      if (answer.empty() || answer == K_CANARY_OK) answer = "device check failed";
       TT_LOG_ERROR("[DiTMultihost] Rank {}: device check failed: {}", rank_,
                    answer);
     }

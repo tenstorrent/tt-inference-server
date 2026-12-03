@@ -219,6 +219,7 @@ class VideoService
   struct OutstandingProbe {
     uint32_t taskId = 0;
     bool deep = false;
+    double timeoutSeconds = 0.0;  // of the tick that sent it
     bool waiting = false;
     bool answered = false;
     std::string error;

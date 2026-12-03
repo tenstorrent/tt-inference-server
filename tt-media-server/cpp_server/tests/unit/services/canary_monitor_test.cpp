@@ -98,6 +98,21 @@ TEST(CanaryMonitorTest, ConfigReadsPythonEnvironmentVariables) {
   EXPECT_EQ(config.deepEveryN, 3);  // invalid value keeps the default
 }
 
+TEST(CanaryMonitorTest, DeadMissesIsAtLeastOne) {
+  ::setenv("CANARY_DEAD_MISSES", "0", 1);
+  const CanaryConfig config = CanaryConfig::fromEnv();
+  ::unsetenv("CANARY_DEAD_MISSES");
+  EXPECT_EQ(config.deadMisses, 1);
+
+  FakeService service;
+  service.outcome = CanaryProbeOutcome::Success;
+  CanaryConfig fast = fastConfig();
+  fast.deadMisses = config.deadMisses;
+  CanaryMonitor monitor(fast, "test", service.hooks());
+  monitor.tick();
+  EXPECT_EQ(monitor.state(), CanaryState::Healthy);
+}
+
 TEST(CanaryMonitorTest, IdleMissesGoSuspectThenDead) {
   FakeService service;
   CanaryMonitor monitor(fastConfig(), "test", service.hooks());
@@ -131,15 +146,33 @@ TEST(CanaryMonitorTest, RecoversFromDeadOnSuccess) {
   EXPECT_EQ(monitor.state(), CanaryState::Healthy);
 }
 
-TEST(CanaryMonitorTest, BusyMeansAliveAndNoProbe) {
+TEST(CanaryMonitorTest, BusyHealthyServiceIsNotProbed) {
+  FakeService service;
+  CanaryMonitor monitor(fastConfig(), "test", service.hooks());
+  service.inFlight = 1;
+  monitor.tick();
+  EXPECT_EQ(monitor.state(), CanaryState::Healthy);
+  EXPECT_TRUE(service.calls.empty());
+}
+
+TEST(CanaryMonitorTest, QueuedRequestsDoNotReviveAWedgedService) {
   FakeService service;
   CanaryMonitor monitor(fastConfig(), "test", service.hooks());
   monitor.tick();
   ASSERT_EQ(monitor.state(), CanaryState::Suspect);
-  service.inFlight = 1;
+  // Clients keep submitting while the runner is wedged: the requests count as
+  // in flight, but only a probe answer may clear the suspicion.
+  service.inFlight = 3;
+  monitor.tick();
+  EXPECT_EQ(monitor.state(), CanaryState::Suspect);
+  monitor.tick();
+  EXPECT_EQ(monitor.state(), CanaryState::Dead);
+  monitor.tick();
+  EXPECT_EQ(monitor.state(), CanaryState::Dead);
+  EXPECT_EQ(service.calls.size(), 4U);
+  service.outcome = CanaryProbeOutcome::Success;
   monitor.tick();
   EXPECT_EQ(monitor.state(), CanaryState::Healthy);
-  EXPECT_EQ(service.calls.size(), 1U);
 }
 
 TEST(CanaryMonitorTest, ActivityResetsIdleTimer) {
