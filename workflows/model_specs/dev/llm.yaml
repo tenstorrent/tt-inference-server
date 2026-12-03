@@ -2055,6 +2055,78 @@ templates:
       reasoning_parser_name: nemotron_v3
       tool_call_parser_name: qwen3_coder
 
+# thinkingmachines/Inkling-2-Mini TP4/EP4 (agentic-models inkling_2_mini, vllm phase; bring-up
+# tt-metal 9ed292b7 on v0.83.0-dev20261123, vllm-tt-plugin daed924, vLLM 0.33.0). Text path only.
+# 16 slots at the full 131072 context: KV pool 2,000,512 tokens (bf16; vLLM counts 1.45M tokens of
+# per-request capacity, 11 full-context slots; forced preemption resumed cleanly, B13). Card sampling (temperature 1.0, no top_k/top_p) runs on device inside the decode
+# trace (plugin capability device_sampler_full_vocab); bounding top_k/top_p sample on the host.
+# One request per prefill step (prefill_rows_per_step 1) and a decode step after every prefill
+# step (decode_interleave_prefill_steps 1), as on the bring-up's production server.
+# The server runs on the package's llama-typed served directory (architectures LlamaForCausalLM,
+# num_hidden_layers 48; vLLM 0.32's transformers has no inkling2_loop config), built at start by
+# the package's serve/prestart.py through metadata.served_model_dir_builder. On the first start
+# per cache volume prestart.py also writes the weight export the adapter reads
+# ($TT_CACHE_PATH/hf_export, ~88 GB, a few minutes; needs uv and network for the exporter's own
+# transformers 5.24 environment), and the adapter converts its device tensors into
+# $TT_CACHE_PATH/tt_weights (~80 GB).
+- weights:
+    - thinkingmachines/Inkling-2-Mini
+  impl: inkling2_mini_qb2
+  # The repo name has no parameter count to infer these from (setup_host checks both with --host-volume):
+  # checkpoint 19.5 GB + bf16 export ~88 GB + TT weights ~80 GB on disk; the one-time bf16 export holds the
+  # whole model (~88 GB) in host RAM.
+  min_disk_gb: 220
+  min_ram_gb: 110
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 131072
+      max_tokens_all_users_override: 2000512
+      default_impl: true
+      env_vars:
+        MESH_DEVICE: P300x2
+        TT_MODEL_CLASS_OVERRIDES: "TTLlamaForCausalLM=agentic_models.models.inkling_2_mini.vllm.tt.generator_vllm:Inkling2LoopForConditionalGeneration"
+        VLLM_RPC_TIMEOUT: "900000"
+        QB2_KV_POOL_TOKENS: "2000000"
+        # traced prefill for fresh prompts <= 1024 tokens and a traced decode-slot load (the FUNCTIONAL TTFT)
+        QB2_PF_TRACE: "1"
+        QB2_SLOT_TRACE: "1"
+        QB2_PF_TRACE_KEYS: "256:0,512:0,1024:0"
+      override_tt_config:
+        sample_on_device_mode: decode_only
+        trace_region_size: 536870912
+        l1_small_size: 32768
+        prefill_rows_per_step: 1
+        decode_interleave_prefill_steps: 1
+      vllm_args:
+        revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+        tokenizer_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "131072"
+        max_num_batched_tokens: "4096"
+        async_scheduling: true
+        enable-prefix-caching: true
+        chat-template-content-format: string
+        reasoning_parser: inkling
+        enable_auto_tool_choice: true
+        tool_call_parser: inkling
+  # FUNCTIONAL: with traced prefill (agentic-models f4ae794d) 128/128 c1 TTFT is 302.8 ms, under the
+  # FUNCTIONAL bar (10x the 45 ms bf16 streaming roofline = 450 ms), and decode clears it (>= 22.8 t/s/u).
+  # Release run of the package spec: tenstorrent/agentic-models Actions run 46635494561 (acceptance PASS).
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    thinkingmachines/Inkling-2-Mini:
+      reasoning_parser_name: inkling
+      tool_call_parser_name: inkling
+      # run_vllm_api_server.py runs this module before vLLM starts (served directory + weight export).
+      served_model_dir_builder: agentic_models.models.inkling_2_mini.vllm.serve.prestart
+
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
 # 4x p300c QB2). EXTRA_MODELS_DIR assumes the same image layout as gemma-4-12B-it above. The TT plugin registers

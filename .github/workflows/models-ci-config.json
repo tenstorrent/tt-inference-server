@@ -675,6 +675,17 @@
                 }
             }
         },
+        "thinkingmachines/Inkling-2-Mini": {
+            "inference_engine": "vLLM",
+            "impl": "inkling2-mini-qb2",
+            "ci": {
+                "nightly": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
         "google/gemma-4-31b-it": {
             "inference_engine": "FORGE",
             "ci": {

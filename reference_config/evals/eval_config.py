@@ -12953,6 +12953,78 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(sampling=_ORNITH_CODING_SAMPLING),
         ],
     ),
+    # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2, the repo's only profile): GPQA Diamond
+    # plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each).
+    EvalConfig(
+        hf_model_repo="thinkingmachines/Inkling-2-Mini",
+        tasks=[
+            # The bring-up's GPQA Diamond setting: one run of all 198 at 16 concurrent requests,
+            # 85.86% (170/198), card sampling (temperature 1.0, no top_k/top_p), output budget
+            # context minus prompt, 0 truncated / blank / looping answers, median answer 8.1K
+            # tokens, longest 103K. max_gen_toks is the 131072 context minus ~2K for the prompt
+            # and chat template (the server 400s when prompt + output exceed max_model_len).
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # No published GPQA Diamond score for Inkling-2-Mini (model card
+                    # c9d02830 lists none; the larger Inkling models' scores do not apply).
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions (one run);
+                    # tolerance 0.10 needs 64/80, P(fail) 0.7% for a binomial at 71/80 (the
+                    # first 40 alone, 34/40, would need 31/40 at P(fail) 6.7%). The bring-up's
+                    # 80 answers took 23.8 h of request time at 16 concurrent, about 2.5 h wall.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=88.75,
+                            ref="local QB2 GPQA (bring-up, one run of 198 = 85.86%) on the first 80 questions in dataset order: 71/80; needs 64/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                max_concurrent=16,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 28800,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 126 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # Card sampling (temperature 1.0 only; top_p 1 keeps the device sampler); thinking is
+            # the chat template's default (reasoning_effort 0.9). gemma4_12b_qb2's budgets (96K
+            # input / 32K output; SWE 32K per turn) fit the 131072 context. The bring-up's own
+            # 10-task runs (Harbor terminus-2 and mini-swe-agent, 80K per turn): Terminal-Bench 2.0
+            # 9/10, SWE-bench Verified 5/10.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QB2Sampling(temperature=1.0, top_p=1.0)),
+        ],
+    ),
     # IFM/K2-Horizon-MoVA-36B-A4B (TP4/EP4, P300X2): GPQA Diamond (evals workflow) and a
     # 5-task Terminal-Bench 2.1 subset (agentic workflow, --ci-mode). Model-card settings:
     # reasoning_effort=high (the chat template default), temperature 1.0, top_p 0.95; 32768

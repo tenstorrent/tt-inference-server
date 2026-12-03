@@ -1386,6 +1386,50 @@ def _additional_config_tt(default_vllm_args):
     return additional, tt_cfg
 
 
+def prepare_served_model_dir(model_spec: dict, default_vllm_args: dict) -> Optional[Path]:
+    """Serve from a directory the implementation writes, when metadata names a builder.
+
+    metadata.served_model_dir_builder is a python module, run as
+    ``python -m <module> <out>`` with MODEL_SNAPSHOT set to MODEL_WEIGHTS_DIR (the pinned
+    snapshot). It is for implementations whose checkpoint config the image's transformers
+    cannot parse (Inkling-2-Mini: inkling2_loop needs transformers >= 5.24, vLLM 0.32 pins
+    < 5.20): the builder writes a config.json vLLM can read plus links to the snapshot's
+    tokenizer, chat template and generation config. vLLM then gets --model and --tokenizer
+    <out> (a local directory, so no hub revision), and --served-model-name stays the HF repo.
+    """
+    builder = model_spec.get("metadata", {}).get("served_model_dir_builder")
+    if not builder:
+        return None
+    if not isinstance(builder, str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*", builder
+    ):
+        raise ValueError("served_model_dir_builder must be a python module path")
+    weights_dir = os.getenv("MODEL_WEIGHTS_DIR")
+    if not weights_dir or not Path(weights_dir).is_dir():
+        raise RuntimeError(
+            "served_model_dir_builder needs MODEL_WEIGHTS_DIR (the pinned snapshot)"
+        )
+    root = Path(os.getenv("CACHE_ROOT") or Path(weights_dir).parent)
+    out = root / "served_model_dir" / model_spec["hf_model_repo"].split("/")[-1]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    logger.info(f"building served model dir {out} with {builder}")
+    subprocess.run(
+        [sys.executable, "-m", builder, str(out)],
+        check=True,
+        env={**os.environ, "MODEL_SNAPSHOT": weights_dir},
+    )
+    if not (out / "config.json").is_file():
+        raise RuntimeError(f"{builder} wrote no config.json in {out}")
+    present = {_normalize_vllm_arg_name(k): k for k in default_vllm_args}
+    for name in ("revision", "tokenizer_revision"):
+        default_vllm_args.pop(present.get(name, name), None)
+    default_vllm_args[present.get("model", "model")] = str(out)
+    default_vllm_args[present.get("tokenizer", "tokenizer")] = str(out)
+    if "served_model_name" not in present:
+        default_vllm_args["served_model_name"] = model_spec["hf_model_repo"]
+    return out
+
+
 def inject_tt_data_parallel(default_vllm_args):
     """Route ``TT_DATA_PARALLEL`` into ``additional_config['tt']['tt_data_parallel']``.
 
@@ -1899,6 +1943,7 @@ def main():
     if submesh_engines and in_submesh_engine:
         configure_submesh_engine(submesh_engines, default_vllm_args)
     absorb_plugin_config_into_additional_config(default_vllm_args)
+    prepare_served_model_dir(model_spec, default_vllm_args)
     inject_tt_data_parallel(default_vllm_args)
     inject_tt_weight_bridge_dir(default_vllm_args)
     inject_tt_colocated_fabric_config(default_vllm_args)
