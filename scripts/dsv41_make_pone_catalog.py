@@ -59,9 +59,12 @@ PONE_P = {
 # store.resume_ok, the views / ring loader / switch halos attached before rel7's capture, the seed_history / put_carry / carry_restored forwards, the user switch at
 # a chunk end, tail's zone_flag with the request's start); tail's row-6 G2 (PONE_TAIL_RESUME_B); the plugin with prefill_step_quantum.
 PONE_PB = {
-    "DSV41_PONE_MAX_PARTIAL": "0",  # (0 = no cap: any number of partial prompts, their state is in the store; P switches between them)
-    "TT_PREFILL_STEP_PICK": "rr",
-    "TT_PREFILL_STEP_QUANTUM": "16",  # (D1: a switch at most every 16 P chunks)
+    # coordinator 12-03 ~17:20Z: the FIRST Phase B server keeps Phase A's one-request-in-prefill scheduling (fifo + MAX_PARTIAL 1): PoneBackend has no
+    # park / unpark of a partial request yet, so rr / no partial cap raises "no free P slot" at the first P-slot switch. rr + MAX_PARTIAL 0 come back
+    # once wire's park / unpark passes (the quantum below is inert with fifo and one partial; it is the switch bound for then)
+    "DSV41_PONE_MAX_PARTIAL": "1",
+    "TT_PREFILL_STEP_PICK": "fifo",
+    "TT_PREFILL_STEP_QUANTUM": "16",  # (D1: a switch at most every 16 P chunks, once rr is back)
     # Phase B switch of wire's composition (PONE_WIRE_RESUME=1 composes DS41_HISTORY_SRC=view, DS41_INDEX_K_SOURCE=store, PONE_STORE_RESUME=1,
     # PONE_STORE_SWITCH_HALO=1, PONE_TAIL_RESUME_B=1: they come from --composed-pb; the always-on CARRY_BATCH / LOAD_BATCH / IDS_DATA / KEY_IDS too)
     "PONE_WIRE_RESUME": "1",
@@ -150,8 +153,8 @@ def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
         pone=("DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend "
         f"({comp['source']}) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted "
         "at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)") if phase == "a" else
-        ("DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; "
-         "rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH "
+        ("DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one "
+         "request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH "
          "follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin "
          "da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: " + ((comp_pb or comp)["source"])),
     )

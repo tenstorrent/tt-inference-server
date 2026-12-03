@@ -36,6 +36,7 @@
    "PONE_STORE_IDS_DATA": "1",
    "PONE_STORE_KEY_IDS": "refresh",
    "PONE_STORE_LOAD_BATCH": "1",
+   "PONE_STORE_REBUILD_BATCH": "1",
    "PONE_STORE_RESUME": "1",
    "PONE_STORE_SNAP_AT": "n",
    "PONE_STORE_SWITCH_HALO": "1",
@@ -78,6 +79,7 @@
    "PONE_STORE_IDS_DATA": "1",
    "PONE_STORE_KEY_IDS": "refresh",
    "PONE_STORE_LOAD_BATCH": "1",
+   "PONE_STORE_REBUILD_BATCH": "1",
    "PONE_STORE_RESUME": "1",
    "PONE_STORE_SNAP_AT": "n",
    "PONE_STORE_SWITCH_HALO": "1",
@@ -100,7 +102,7 @@
   "DS41_TRACE_SAFE": "on",
   "P7_P_LAYERS": "40"
  },
- "source": "tt-metal 90ad02712a0 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}",
+ "source": "tt-metal 7f41bac3804 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}",
  "why": {
   "BRINGUP_CHUNK": "P's chunk",
   "BRINGUP_HF": "P reads the same checkpoint",
@@ -133,6 +135,7 @@
   "PONE_STORE_IDS_DATA": "every per-chunk value of the store's ops is device data; with it the k_head write is issued every chunk (23aa6ff85be)",
   "PONE_STORE_KEY_IDS": "the store's key ids written per chunk into persistent tables (read by address in a replay)",
   "PONE_STORE_LOAD_BATCH": "a resume's ring / switch carry loads in sets of PONE_WIRE_LOAD_NL layers (store 29223d90bac: 7.91 -> 2.46 ms / 5 layers)",
+  "PONE_STORE_REBUILD_BATCH": "Phase B: the views' rebuild at a bind at h packed into shared pieces (store 626c0ca78fa / eecd176d709, g1_rbatch1: KV 12.91 -> 2.62 ms host at h 6144)",
   "PONE_STORE_RESUME": "Phase B: the store answers resume_ok (both views attached, gathers set)",
   "PONE_STORE_SNAP_AT": "the carry for any n from the snapshot + the owner's rows [cap, n), per-layer scratch batches (g3e r4 vs r5 bit-exact)",
   "PONE_STORE_SWITCH_HALO": "Phase B: exact user switches, per-user bf16 switch halos (store g1_switch4)",

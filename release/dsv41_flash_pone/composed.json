@@ -85,7 +85,7 @@
   "DS41_TRACE_SAFE": "on",
   "P7_P_LAYERS": "40"
  },
- "source": "tt-metal 90ad02712a0 tt/pone_wire.composed_flags / PHASE_A_FORCE",
+ "source": "tt-metal 7f41bac3804 tt/pone_wire.composed_flags / PHASE_A_FORCE",
  "why": {
   "BRINGUP_CHUNK": "P's chunk",
   "BRINGUP_HF": "P reads the same checkpoint",
