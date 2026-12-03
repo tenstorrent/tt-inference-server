@@ -585,6 +585,11 @@ class DeviceModelSpec:
     # TODO: address https://github.com/tenstorrent/tt-inference-server/issues/5388 (map this field into the
     # auto-generated Helm chart values)
     docker_shm_size: Optional[str] = None
+    # When set, the docker server gives this entry's container that many seconds between SIGTERM
+    # and SIGKILL (docker run --stop-timeout, and docker stop -t at teardown) instead of docker's
+    # 10 s. Use it where the server has to release the device itself on SIGTERM and a kill in the
+    # middle of that leaves the board needing a reset.
+    docker_stop_timeout: Optional[int] = None
     system_requirements: Optional[SystemRequirements] = None
     known_issues: List[KnownIssue] = field(default_factory=list)
     # When set, run_evals appends max_retries=<N> to lm-eval --model_args.
@@ -604,7 +609,15 @@ class DeviceModelSpec:
 
     def validate_data(self):
         """Validate that required specification is present."""
-        pass
+        stop_timeout = self.docker_stop_timeout
+        if stop_timeout is not None and (
+            isinstance(stop_timeout, bool)
+            or not isinstance(stop_timeout, int)
+            or stop_timeout <= 0
+        ):
+            raise ValueError(
+                f"docker_stop_timeout must be a positive number of seconds, got {stop_timeout!r}"
+            )
 
     def _infer_data(self):
         """Infer missing data fields from other specification values."""

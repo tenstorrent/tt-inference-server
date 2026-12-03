@@ -3429,6 +3429,20 @@ templates:
       # the slowest of these: the workflows wait tensor_cache_timeout + 1800 s for /health,
       # and vLLM's front waits VLLM_ENGINE_READY_TIMEOUT_S for its engine process.
       tensor_cache_timeout: 7200.0
+      # On SIGTERM the engine ends its requests, releases its traces and closes the mesh; a
+      # SIGKILL before that is done leaves the Galaxy needing a reset, and docker's default
+      # gives 10 s. The container is given vLLM's own wait (below) and a minute for vLLM's
+      # front to exit behind it: the docker server passes this to `docker run --stop-timeout`
+      # and to `docker stop -t` at teardown. Through `vllm serve` a stop took 14 to 16 s in
+      # the five lives that ended clean; in the two whose device had faulted the close hung,
+      # vLLM killed its engine process after its 900 s, and the last process was gone 910 and
+      # 911 s after the SIGTERM.
+      # NOT covered: a SIGTERM that arrives while the engine is still being built. vLLM 0.33
+      # loses it there (tt-metal's serve_vllm.sh holds it until /health answers; this
+      # launcher runs vLLM in its own process and has nothing that could hold it), so a stop
+      # during the build ends in the SIGKILL after this timeout. Do not stop a container of
+      # this entry before /health has answered.
+      docker_stop_timeout: 960
       env_vars:
         MESH_DEVICE: "(8,4)"
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
