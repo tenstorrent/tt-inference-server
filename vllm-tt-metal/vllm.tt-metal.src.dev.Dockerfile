@@ -10,6 +10,12 @@ ARG TT_METAL_DOCKERFILE_URL
 # with a sanitized, exact-commit named context supplied by the build script.
 FROM scratch AS quetzal_source
 
+# Native builds resolve this name to an empty stage too, and the plugin is cloned from its
+# public repository. A model whose serving code lives in a repository the build cannot clone
+# (an internal one that carries the plugin) overrides it with a named context: that
+# repository's tree at exactly TT_VLLM_COMMIT_SHA_OR_TAG, supplied by the build script.
+FROM scratch AS vllm_plugin_source
+
 # ==============================================================================
 # BUILDER STAGE - Contains all build dependencies and artifacts
 # ==============================================================================
@@ -18,10 +24,6 @@ FROM ${TT_METAL_DOCKERFILE_URL} AS builder
 # Build arguments
 ARG TT_METAL_COMMIT_SHA_OR_TAG
 ARG TT_VLLM_COMMIT_SHA_OR_TAG
-# The repository TT_VLLM_COMMIT_SHA_OR_TAG is checked out of: the plugin, unless a model's
-# serving code lives in a repository of its own that carries the plugin (it must have the
-# same docs/install-vllm-tt.sh, and the build must be able to clone it).
-ARG TT_VLLM_PLUGIN_REPO_URL=https://github.com/tenstorrent/vllm-tt-plugin.git
 ARG TT_QUETZAL_COMMIT_SHA=""
 ARG TT_SMI_COMMIT_SHA_OR_TAG=v3.1.1
 ARG CONTAINER_APP_UID=1000
@@ -126,9 +128,19 @@ RUN /bin/bash -c "git clone --depth 1 https://github.com/tenstorrent-metal/tt-me
 # Build vllm-tt-plugin - clone with minimal history and clean.
 # The plugin owns the vLLM version pin and its dependency overrides, so the
 # install is delegated to its own docs/install-vllm-tt.sh rather than restated here
-RUN /bin/bash -c "git clone ${TT_VLLM_PLUGIN_REPO_URL} ${vllm_tt_plugin_dir} \
+# A supplied source context (see vllm_plugin_source above) takes the place of the clone. Its
+# read-only mount is not committed to a layer and no credential enters the build.
+RUN --mount=type=bind,from=vllm_plugin_source,source=.,target=/tmp/vllm-plugin-source-ro,ro \
+    /bin/bash -c "if [ -e /tmp/vllm-plugin-source-ro/docs/install-vllm-tt.sh ]; then \
+        echo 'Installing the plugin from the supplied source context' \
+        && mkdir -p ${vllm_tt_plugin_dir} \
+        && cp -a /tmp/vllm-plugin-source-ro/. ${vllm_tt_plugin_dir}/; \
+    else \
+        git clone https://github.com/tenstorrent/vllm-tt-plugin.git ${vllm_tt_plugin_dir} \
+        && cd ${vllm_tt_plugin_dir} \
+        && git checkout ${TT_VLLM_COMMIT_SHA_OR_TAG}; \
+    fi \
     && cd ${vllm_tt_plugin_dir} \
-    && git checkout ${TT_VLLM_COMMIT_SHA_OR_TAG} \
     && source ${PYTHON_ENV_DIR}/bin/activate \
     && uv pip install --upgrade pip \
     && source docs/install-vllm-tt.sh \

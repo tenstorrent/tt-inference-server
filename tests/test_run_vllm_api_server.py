@@ -930,19 +930,7 @@ def test_diffusiongemma_launch_uses_standalone_plugin_vllm_024_contract(
 def test_vllm_dockerfile_checks_out_supplied_standalone_plugin_ref():
     dockerfile = VLLM_DOCKERFILE_PATH.read_text()
 
-    # The upstream plugin unless the build names another repository that carries it.
-    assert (
-        "ARG TT_VLLM_PLUGIN_REPO_URL=https://github.com/tenstorrent/vllm-tt-plugin.git"
-        in dockerfile
-    )
-    assert "git clone ${TT_VLLM_PLUGIN_REPO_URL} ${vllm_tt_plugin_dir}" in dockerfile
-    assert dockerfile.count("git clone ${TT_VLLM_PLUGIN_REPO_URL}") == 1
-    assert dockerfile.index("ARG TT_VLLM_PLUGIN_REPO_URL=") < dockerfile.index(
-        "git clone ${TT_VLLM_PLUGIN_REPO_URL}"
-    )
-    assert dockerfile.index("AS builder") < dockerfile.index(
-        "ARG TT_VLLM_PLUGIN_REPO_URL="
-    )
+    assert "git clone https://github.com/tenstorrent/vllm-tt-plugin.git" in dockerfile
     assert "git checkout ${TT_VLLM_COMMIT_SHA_OR_TAG}" in dockerfile
     # The plugin block is a plain checkout; the ref-resolution fallback is gone.
     # (tt-metal's own block still legitimately uses git fetch.)
