@@ -3394,11 +3394,12 @@ templates:
 # vllm-tt-plugin-hy4 hy4-preview/dev via --override-docker-image, or start the server from those
 # two checkouts and point a workflow at it with --server-url.
 # The settings are the launch of tt-metal's fused/serve/serve_vllm.sh with HY4_VLLM_CLASS=sched
-# in the serving form of 2026-12-02 (78 layers, both prefill stacks, MTP drafts under exact verify,
-# one conversation of up to 1,048,576 positions). Measured in that form with AgentX, 8 users,
-# without the two parsers, through the standalone server: 79.7 / 56.4 and 78.3 / 54.7 tokens/s
-# (per user / E2E), first token 0.77 and 0.79 s (p50), a decode pass 25.5 ms. Through `vllm serve`
-# the form was measured at 786,432 positions only: 79.6 / 55.4 (one run).
+# in the serving form of 2026-12-03 (78 layers, both prefill stacks, MTP drafts under exact verify,
+# one conversation of up to 1,048,576 positions; tt-metal's launch of record is
+# fused/serve/agentx/). Measured in that form with AgentX, 8 users, without the two parsers,
+# through the standalone server with the plugin's loop: 78.3 / 52.8 and 79.3 / 55.6 tokens/s
+# (per user / E2E), first token 0.81 and 0.79 s (p50), a decode pass 25.6 and 25.7 ms. Through
+# `vllm serve` the form was measured at 786,432 positions only: 79.6 / 55.4 (one run).
 - weights:
     - tencent/Hy4-preview
   impl: hy4_preview
@@ -3430,13 +3431,14 @@ templates:
         TT_METAL_OPERATION_TIMEOUT_SECONDS: 120
         OMP_NUM_THREADS: 8
         TOKENIZERS_PARALLELISM: "false"
-        # The plugin registers TTHYV4ForCausalLM as the engine adapter of tt-metal #67786. This
-        # class is the device engine alone (it declares device_step_engine), and the plugin
-        # wraps it in its serving loop.
+        # The device engine alone (it declares device_step_engine); the plugin wraps it in its
+        # serving loop. The plugin registers this class for TTHYV4ForCausalLM itself; the
+        # override keeps the entry explicit.
         TT_MODEL_CLASS_OVERRIDES: "TTHYV4ForCausalLM=models.experimental.hy4_preview.fused.serve.generator_vllm_board:HYV4BoardEngine"
         # The engine's arguments (read in tt-metal): layers 1 .. 45 read their experts in the
-        # shared order, drafts of up to 2 steps, the prefill restarts on a grid of 512 positions.
-        HY4_VLLM_MODEL_ARGS: '{"layers": 78, "shared_layers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45], "check_every": 512, "draft_steps": 2, "shard_tables": true, "pass_clock": true, "sync_before_read": false, "spin_wait": true, "prefill_grid": 512}'
+        # shared order, drafts of up to 2 steps, the prefill restarts on a grid of 512 positions,
+        # the device's status is read behind every 4,096th decode pass.
+        HY4_VLLM_MODEL_ARGS: '{"layers": 78, "shared_layers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45], "check_every": 4096, "draft_steps": 2, "shard_tables": true, "pass_clock": true, "sync_before_read": false, "spin_wait": true, "prefill_grid": 512}'
         # The loop's settings (read in the plugin): no prefill pass while an answer of at most
         # 256 tokens decodes or for 7 s, shortest prompt first, at most 8 prefill passes in a
         # row, verify blocks of up to 4 rows, 5 rows kept for short answers for up to 2 s.
