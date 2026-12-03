@@ -586,9 +586,9 @@ components:
           title: Prompt
           description: 'Refer to references by kind and position: `Picture i` is the i-th
             of `images` and `Video k` the k-th of `videos`. `Audio j` numbers everything with
-            sound: first the soundtracks of `videos`, in order, then `audios`. So with one
-            video that has sound, the first of `audios` is `Audio 2`. The model sees each
-            reference under that label.'
+            sound: first the enabled soundtracks of `videos` (see `use_audio`), in order,
+            then `audios`. So with one video whose soundtrack is enabled, the first of `audios`
+            is `Audio 2`. The model sees each reference under that label.'
         aspect_ratio:
           type: string
           enum:
@@ -656,8 +656,17 @@ components:
           maxItems: 3
           title: Videos
           description: Reference video clips, 2–15 s each, at most 15 s combined. A clip's
-            soundtrack, if it has one, is also audio conditioning and counts toward the audio
-            limits (see `audios`).
+            soundtrack, if it has one and its `use_audio` entry is on, is also audio conditioning
+            and counts toward the audio limits (see `audios`).
+        use_audio:
+          items:
+            type: boolean
+          type: array
+          title: Use Audio
+          description: Per entry of `videos`, whether its soundtrack is a reference too. On
+            by default. `false` sends the clip for motion only; its sound is ignored. An enabled
+            soundtrack is `Audio j`, numbered before `audios`, and counts toward the audio
+            limits. One entry per entry of `videos`; omitted means all on.
         audios:
           items:
             $ref: '#/components/schemas/AudioMedia'
@@ -665,7 +674,7 @@ components:
           maxItems: 3
           title: Audios
           description: 'Reference audio clips, 2–15 s each. The audio limits cover these clips
-            plus the soundtrack of every reference video that has one: at most 3 audio references
+            plus the enabled soundtracks of `videos` (see `use_audio`): at most 3 audio references
             and at most 15 s of audio combined, or 422.'
       additionalProperties: false
       type: object
@@ -674,7 +683,7 @@ components:
       title: MiniMaxH3Ref2VARequest
       description: 'Shared by every MiniMax-H3 Ref2VA deployment, whatever its sampling
 
-        (e.g. `tenstorrent/minimax-h3-ref2va-lightx2v`).
+        (e.g. `lightx2v/minimax-h3-ref2va-lightx2v`).
 
 
         References: at most 12 in total, and at least one image or video (audio
@@ -684,13 +693,15 @@ components:
         at most 15 s combined per kind.
 
 
-        A reference video''s soundtrack is audio conditioning: it counts toward
+        The soundtrack of every video whose `use_audio` entry is on (the default)
 
-        the audio limits (at most 3 audio references, at most 15 s of audio
+        is audio conditioning: it counts toward the audio limits (at most 3 audio
 
-        combined) as well as the video ones. A video with sound counts once
+        references, at most 15 s of audio combined) as well as
 
-        toward the 12-reference total.'
+        the video ones. A video with sound counts once toward the 12-reference
+
+        total.'
     Seed:
       type: integer
       maximum: 2147483647.0

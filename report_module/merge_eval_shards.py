@@ -115,15 +115,68 @@ def _samples_rows(attempt: Path, leaf: str) -> List[dict]:
         return [json.loads(line) for line in handle if line.strip()]
 
 
-def eval_task(model: str, task_name: str):
-    """The EvalConfig task the shards are merged and graded as."""
-    from reference_config.evals.eval_config import _eval_config_map
+def eval_task(model: str, task_name: str, eval_config_variant: Optional[str] = None):
+    """The EvalConfig task the shards are merged and graded as.
 
-    config = _eval_config_map.get(model)
+    ``eval_config_variant`` is the shards' catalog ``eval_config_variant`` (see
+    :func:`shard_eval_config_variant`): the task then comes from that profile's
+    variant, resolved as the run resolved it (``resolve_eval_config``). Without
+    one it comes from the HF repo's config, looked up in every config so a repo
+    without a catalog spec (a runtime-spec run) merges too.
+    """
+    from reference_config.evals.eval_config import (
+        ALL_EVAL_CONFIGS,
+        resolve_eval_config,
+    )
+
+    spec = SimpleNamespace(
+        hf_model_repo=model,
+        model_name=model.split("/")[-1],
+        metadata={"eval_config_variant": eval_config_variant}
+        if eval_config_variant
+        else {},
+    )
+    try:
+        config = resolve_eval_config(model, spec, shared_configs=ALL_EVAL_CONFIGS)
+    except ValueError as exc:
+        raise ShardError(str(exc)) from exc
+    source = (
+        f"{model} (eval_config_variant {eval_config_variant})"
+        if eval_config_variant
+        else model
+    )
     tasks = {t.task_name: t for t in (config.tasks if config else [])}
     if task_name not in tasks:
-        raise ShardError(f"{model} has no EvalConfig task {task_name}")
+        raise ShardError(f"{source} has no EvalConfig task {task_name}")
     return tasks[task_name]
+
+
+def shard_eval_config_variant(dirs: Sequence[Path]) -> Optional[str]:
+    """The ``eval_config_variant`` the shards' runtime model specs name, or None.
+
+    Read before the merge, which needs the task's doc set; the specs' binding
+    to the merged shards is checked afterwards by
+    :func:`find_shard_runtime_model_spec`, which also refuses specs that differ.
+    None when the shard dirs hold no spec or the profile names no variant.
+    """
+    variants = set()
+    for root in dirs:
+        for path in sorted(Path(root).rglob(RUNTIME_MODEL_SPEC_GLOB)):
+            data = json.loads(path.read_text())
+            spec = data.get("runtime_model_spec") if isinstance(data, dict) else None
+            if isinstance(spec, dict):
+                metadata = spec.get("metadata")
+                variants.add(
+                    metadata.get("eval_config_variant")
+                    if isinstance(metadata, dict)
+                    else None
+                )
+    if len(variants) > 1:
+        raise ShardError(
+            f"the shards' runtime model specs name different eval config variants: "
+            f"{sorted(map(str, variants))}"
+        )
+    return next(iter(variants), None)
 
 
 def merge(
@@ -227,7 +280,13 @@ def merge(
     return doc
 
 
-def _graded(model: str, task_name: str, doc: Mapping[str, Any], results_path: Path):
+def _graded(
+    model: str,
+    task_name: str,
+    doc: Mapping[str, Any],
+    results_path: Path,
+    eval_config_variant: Optional[str] = None,
+):
     """Grade the merged results exactly as a full run would be graded.
 
     Returns ``(report, workflow, schema)``: the merge report, and the evals
@@ -249,7 +308,7 @@ def _graded(model: str, task_name: str, doc: Mapping[str, Any], results_path: Pa
     from workflow_module.blocks_sink import BlockAccumulator
     from workflow_module.workflows import EvalsWorkflow
 
-    task = eval_task(model, task_name)
+    task = eval_task(model, task_name, eval_config_variant)
     provenance = doc["eval_shard_merge"]["provenance"]
     if provenance.get("hf_model_repo") not in (None, model):
         raise ShardError(
@@ -315,10 +374,14 @@ def _graded(model: str, task_name: str, doc: Mapping[str, Any], results_path: Pa
 
 
 def grade(
-    model: str, task_name: str, doc: Mapping[str, Any], results_path: Path
+    model: str,
+    task_name: str,
+    doc: Mapping[str, Any],
+    results_path: Path,
+    eval_config_variant: Optional[str] = None,
 ) -> dict:
     """Grade the merged results exactly as a full run would be graded."""
-    return _graded(model, task_name, doc, results_path)[0]
+    return _graded(model, task_name, doc, results_path, eval_config_variant)[0]
 
 
 # Run config that legitimately differs between the shards of one merge. run.py
@@ -523,7 +586,8 @@ def main(argv=None) -> int:
     parser.add_argument("shard_dirs", nargs="+", type=Path)
     args = parser.parse_args(argv)
     try:
-        task = eval_task(args.model, args.task)
+        variant = shard_eval_config_variant(args.shard_dirs)
+        task = eval_task(args.model, args.task, variant)
         doc = merge(args.shard_dirs, args.task, task.doc_ids)
         shard_spec = find_shard_runtime_model_spec(
             args.shard_dirs, args.model, doc["eval_shard_merge"]
@@ -535,7 +599,9 @@ def main(argv=None) -> int:
     results_path = args.out / MERGED_RESULTS_NAME
     results_path.write_text(json.dumps(doc, indent=2, default=str))
     try:
-        report, workflow, schema = _graded(args.model, args.task, doc, results_path)
+        report, workflow, schema = _graded(
+            args.model, args.task, doc, results_path, variant
+        )
     except ShardError as exc:
         print(f"merge refused: {exc}", file=sys.stderr)
         return 2

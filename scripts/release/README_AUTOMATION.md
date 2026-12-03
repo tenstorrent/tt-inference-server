@@ -97,6 +97,7 @@ Commits all generated changes (prod specs, docs, `release_model_spec.json`, Helm
 ### 4.10 Build the release-artifacts zip
 Downloads the per-model/device workflow artifacts from the tt-shield run and packs them into `v<version>-release_artifacts.zip` (kept on the runner). This same zip is attached to the Release automatically in 4.18 (it is also uploaded as a workflow artifact for the Actions UI).
 One bundle per released model/device: `workflow_logs_release_<model>_<device>.zip`. A model/device released with more than one impl keeps that name for its default impl and adds `_<impl>` for each explicit one (e.g. `..._p300x2_llama31-8b-qb2.zip`).
+If a leaf's job passed but its logs upload failed, the run has no bundle for it: the build then packs that job's own `report_release_<model>_<runner>_<job id>` artifact as `report_release_<model>_<device>.zip` and prints a `WARNING`. It never takes a bundle from another run.
 
 ### 4.11 Resolve source images and map to release images
 Finds the `vllm` / `media` / `forge` dev images the tt-shield run built, and computes the destination release image tags. Example:

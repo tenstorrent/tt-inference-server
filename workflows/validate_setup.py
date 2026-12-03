@@ -45,16 +45,17 @@ def _uses_external_runtime_model_spec(runtime_config) -> bool:
     )
 
 
-def _has_eval_config(hf_model_repo: str) -> bool:
-    """Whether the active target pack defines evals for ``hf_model_repo``.
+def _has_eval_config(model_spec) -> bool:
+    """Whether the active target pack defines evals for this serving profile.
 
     Goes through the pack rather than EVAL_CONFIGS directly so a
     requirements-driven run is gated on the document's accuracy evals, which
-    is where its eval content comes from.
+    is where its eval content comes from, and a catalog profile on its own
+    eval config variant is gated on that variant.
     """
-    from workflow_module.target_pack import get_target_pack
+    from workflow_module.target_pack import eval_config_for_spec
 
-    return get_target_pack().eval_config(hf_model_repo) is not None
+    return eval_config_for_spec(model_spec) is not None
 
 
 def _swarmone_license_available() -> bool:
@@ -142,7 +143,7 @@ def validate_runtime_args(model_spec, runtime_config):
     resolve_quetzal_package_mount(model_spec, runtime_config)
 
     if workflow_type == WorkflowType.EVALS:
-        assert _has_eval_config(model_spec.hf_model_repo), (
+        assert _has_eval_config(model_spec), (
             f"Model:={model_spec.hf_model_repo} not found in EVAL_CONFIGS"
         )
     if (
@@ -231,7 +232,7 @@ def validate_runtime_args(model_spec, runtime_config):
     if workflow_type == WorkflowType.RELEASE:
         # NOTE: fail fast for models without both defined evals and generated
         # benchmark tasks. A run_*.log file will be made for failed combinations.
-        assert _has_eval_config(model_spec.hf_model_repo), (
+        assert _has_eval_config(model_spec), (
             f"Model:={model_spec.hf_model_repo} not found in EVAL_CONFIGS"
         )
         if not can_dispatch_to_engine(model_spec, runtime_config):

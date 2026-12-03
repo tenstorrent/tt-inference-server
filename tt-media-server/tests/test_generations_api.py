@@ -13,6 +13,7 @@ import importlib
 import importlib.util
 import json
 import pathlib
+import tempfile
 import threading
 import time
 import wave
@@ -32,7 +33,11 @@ from domain.generation_request import MEDIA_MAX_BYTES
 from domain.ideogram4_request import Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.generation_models import GENERATION_MODELS
-from domain.minimax_h3_request import MiniMaxH3FL2VARequest, MiniMaxH3Ref2VARequest
+from domain.minimax_h3_request import (
+    MiniMaxH3FL2VARequest,
+    MiniMaxH3Ref2VARequest,
+    MiniMaxH3T2VARequest,
+)
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import WAN_NEGATIVE_PROMPT, Wan22i2vA14bRequest
 from fastapi import FastAPI
@@ -90,6 +95,7 @@ def _spec_param(runner, model):
             Wan22i2vA14bRequest,
             MiniMaxH3FL2VARequest,
             MiniMaxH3Ref2VARequest,
+            MiniMaxH3T2VARequest,
             Ideogram4Request,
         ),
     )
@@ -1137,6 +1143,10 @@ async def test_cancelled_jobs_report_their_status(
         ("tt-minimax-h3-ref2va", 49),
         ("tt-minimax-h3-fl2va-lightx2v", 4),
         ("tt-minimax-h3-ref2va-lightx2v", 4),
+        ("tt-minimax-h3-fl2va-hyperflow", 8),
+        ("tt-minimax-h3-ref2va-hyperflow", 8),
+        ("tt-minimax-h3-t2va-fasth3", 4),
+        ("tt-minimax-h3-ref2va-fasth3-omni", 8),
     ],
 )
 def test_video_metrics_count_the_forwards_each_runner_runs(runner, forwards):
@@ -1449,7 +1459,8 @@ def test_h3_output_size(fields, images, expected):
         ({"aspect_ratio": "adaptive"}, "needs a first_frame or last_frame"),
         (
             {"first_frame": "https://x/a.png", "aspect_ratio": "16:9"},
-            "must be adaptive",
+            "aspect_ratio must not be set with a keyframe; "
+            "the output follows the keyframe's shape",
         ),
         ({"size": "720p"}, "'768p'"),
         ({"width": 832, "height": 480}, "extra"),
@@ -1471,6 +1482,24 @@ def test_h3_aspect_ratio_defaults_to_adaptive_with_a_frame():
     assert MiniMaxH3FL2VARequest(prompt="x").aspect_ratio == "16:9"
     with_frame = MiniMaxH3FL2VARequest(prompt="x", last_frame="https://x/a.png")
     assert with_frame.aspect_ratio == "adaptive"
+
+
+@requires_tt_metal_policy
+def test_h3_t2va_aspect_ratio_defaults_to_16_9():
+    assert MiniMaxH3T2VARequest(prompt="x").aspect_ratio == "16:9"
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"aspect_ratio": "adaptive"}, "Input should be"),
+        ({"first_frame": "https://x/a.png"}, "extra"),
+    ],
+)
+@requires_tt_metal_policy
+def test_h3_t2va_rejects_keyframe_inputs(fields, message):
+    with pytest.raises(ValidationError, match=message):
+        MiniMaxH3T2VARequest(prompt="x", **fields)
 
 
 @pytest.mark.parametrize("ratio", ["16x9", "16/9", " 16 : 9 ", "016:9"])
@@ -1516,7 +1545,8 @@ def test_h3_prompt_must_not_be_blank(prompt):
 )
 @requires_tt_metal_policy
 def test_h3_keyframe_limits(images, errors):
-    request = _with_image_sizes(MiniMaxH3FL2VARequest(prompt="x"), **images)
+    frames = {name: f"https://x/{name}.png" for name in images}
+    request = _with_image_sizes(MiniMaxH3FL2VARequest(prompt="x", **frames), **images)
     got = request.media_errors()
     assert [(name, index) for name, index, _ in got] == [(n, 0) for n, _ in errors]
     for (_, _, message), (_, expected) in zip(got, errors):
@@ -1563,18 +1593,24 @@ def test_h3_ref2va_rejects(fields, message):
         ({"videos": [_probe(1.5)]}, [("videos", 0, "2 to 15 s")]),
         (
             {"audios": [_probe(16.0, None, None)]},
-            [("audios", 0, "2 to 15 s"), ("audios", None, "16 s of audio together")],
+            [
+                ("references", None, "16 s of audio together"),
+                ("audios", 0, "2 to 15 s"),
+            ],
         ),
         # A video's soundtrack counts toward the audio limits.
         (
             {"videos": [_probe(5.0)], "audios": [_probe(11.0, None, None)]},
-            [("audios", None, "16 s of audio together")],
+            [("references", None, "16 s of audio together")],
         ),
         (
             {"videos": [_probe(3.0)] * 3, "audios": [_probe(3.0, None, None)]},
-            [("audios", None, "4 audio references")],
+            [("references", None, "4 audio references")],
         ),
-        ({"videos": [_probe(8.0), _probe(8.0)]}, [("videos", None, "16 s together")]),
+        (
+            {"videos": [_probe(8.0), _probe(8.0)]},
+            [("references", None, "16 s together")],
+        ),
         ({"videos": [_probe(size=None)]}, [("videos", 0, "no video stream")]),
         ({"videos": [_probe(size=(64, 300))]}, [("videos", 0, "within 1:4 and 4:1")]),
         ({"videos": [_probe(fps=None)]}, [("videos", 0, "no frame rate")]),
@@ -1591,6 +1627,59 @@ def test_h3_reference_clip_limits(probes, errors):
     assert [(name, index) for name, index, _ in got] == [(n, i) for n, i, _ in errors]
     for (_, _, message), (_, _, expected) in zip(got, errors):
         assert expected in message
+
+
+@pytest.mark.parametrize(
+    ("use_audio", "errors"),
+    [
+        (
+            None,
+            [
+                ("references", None, "4 audio references"),
+                ("videos", 0, "mono or stereo"),
+            ],
+        ),
+        (
+            [True, True, True],
+            [
+                ("references", None, "4 audio references"),
+                ("videos", 0, "mono or stereo"),
+            ],
+        ),
+        # A disabled soundtrack is neither counted nor checked.
+        ([False, True, True], []),
+    ],
+)
+@requires_tt_metal_policy
+def test_h3_use_audio_decides_which_soundtracks_count(use_audio, errors):
+    request = MiniMaxH3Ref2VARequest(
+        prompt="x",
+        images=["https://x/a.png"],
+        videos=["https://x/a.mp4"] * 3,
+        audios=["https://x/a.wav"],
+        **({} if use_audio is None else {"use_audio": use_audio}),
+    )
+    request._image_sizes = {"images": [(64, 64)]}
+    request._probes = {
+        "videos": [_probe(3.0, audio_channels=6), _probe(3.0), _probe(3.0)],
+        "audios": [_probe(3.0, None, None)],
+    }
+    got = request.media_errors()
+    assert [(name, index) for name, index, _ in got] == [(n, i) for n, i, _ in errors]
+    for (_, _, message), (_, _, expected) in zip(got, errors):
+        assert expected in message
+
+
+@pytest.mark.parametrize("use_audio", [[], [True], [True, False, True]])
+@requires_tt_metal_policy
+def test_h3_use_audio_needs_one_entry_per_video(use_audio):
+    with pytest.raises(ValidationError, match="one per entry of videos"):
+        MiniMaxH3Ref2VARequest(
+            prompt="x",
+            images=["https://x/a.png"],
+            videos=["https://x/a.mp4"] * 2,
+            use_audio=use_audio,
+        )
 
 
 def _admission_failing_with(monkeypatch, errors):
@@ -1647,13 +1736,13 @@ async def test_h3_ref2va_reports_every_bad_input_in_one_422(generations_app):
     assert response.status_code == 422
     errors = response.json()["detail"]
     assert [error["loc"] for error in errors] == [
+        ["body", "references"],
         ["body", "images", 0],
         ["body", "images", 2],
-        ["body", "videos"],
     ]
-    assert errors[0]["msg"] == "images[0] must be within 1:4 and 4:1, got 64x300"
-    assert errors[1]["msg"] == "images[2] must be within 1:4 and 4:1, got 300x64"
-    assert "the clips are 16 s together" in errors[2]["msg"]
+    assert errors[0]["msg"] == "the clips are 16 s together; at most 15 s"
+    assert errors[1]["msg"] == "images[0] must be within 1:4 and 4:1, got 64x300"
+    assert errors[2]["msg"] == "images[2] must be within 1:4 and 4:1, got 300x64"
     assert device.requests == []
 
 
@@ -1673,31 +1762,95 @@ async def test_h3_keyframe_ratio_is_checked_by_tt_metal(generations_app):
     assert device.requests == []
 
 
+@requires_tt_metal_policy
+async def test_h3_keyframe_sides_are_checked_by_tt_metal(generations_app):
+    client, device = generations_app("tt-minimax-h3-fl2va")
+    response = await client.post(
+        "/v1/generations/minimaxai/minimax-h3-fl2va",
+        json={"prompt": "x", "first_frame": _data_uri(200, 200)},
+    )
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "first_frame"]
+    assert error["msg"] == (
+        "first_frame is 200×200; each side must be from 256 to 5760 px"
+    )
+    assert device.requests == []
+
+
 _MP4 = "mov,mp4,m4a,3gp,3g2,mj2"
 
 
 @pytest.mark.parametrize(
-    ("kind", "probe", "error"),
+    ("kind", "soundtrack", "probe", "error"),
     [
-        ("video", (_MP4, "h264", "aac"), None),
-        ("video", (_MP4, "hevc", "mp3"), None),
-        ("video", (_MP4, "h264", None), None),
-        ("video", ("matroska,webm", "vp9", "opus"), "must be MP4 or MOV"),
-        ("video", (_MP4, "mpeg4", None), "must be H.264 or H.265"),
-        ("video", (_MP4, "h264", "opus"), "must be AAC or MP3"),
-        ("audio", ("wav", None, "pcm_s16le"), None),
-        ("audio", ("mp3", None, "mp3"), None),
-        ("audio", ("ogg", None, "vorbis"), "must be WAV or MP3"),
-        ("audio", (_MP4, None, "aac"), "must be WAV or MP3"),
+        ("video", True, (_MP4, "h264", "aac"), None),
+        ("video", True, (_MP4, "hevc", "mp3"), None),
+        ("video", True, (_MP4, "h264", None), None),
+        ("video", True, ("matroska,webm", "vp9", "opus"), "must be MP4 or MOV"),
+        ("video", True, (_MP4, "mpeg4", None), "must be H.264 or H.265"),
+        ("video", True, (_MP4, "h264", "opus"), "must be AAC or MP3"),
+        ("video", False, (_MP4, "h264", "opus"), None),
+        ("video", False, ("matroska,webm", "vp9", "opus"), "must be MP4 or MOV"),
+        ("audio", True, ("wav", None, "pcm_s16le"), None),
+        ("audio", True, ("mp3", None, "mp3"), None),
+        ("audio", True, ("ogg", None, "vorbis"), "must be WAV or MP3"),
+        ("audio", True, (_MP4, None, "aac"), "must be WAV or MP3"),
     ],
 )
-def test_clip_formats(kind, probe, error):
+def test_clip_formats(kind, soundtrack, probe, error):
     container, video_codec, audio_codec = probe
     message = media_format_error(
         kind,
         ReferenceMediaProbe(5.0, None, None, None, container, video_codec, audio_codec),
+        soundtrack=soundtrack,
     )
     assert message is None if error is None else error in message
+
+
+def _opus_clip_data_uri(seconds: float) -> str:
+    """A data URI of an MP4 whose soundtrack is Opus."""
+    with tempfile.TemporaryDirectory() as directory:
+        source, target = (
+            pathlib.Path(directory, "a.mp4"),
+            pathlib.Path(directory, "b.mp4"),
+        )
+        source.write_bytes(base64.b64decode(_clip_data_uri(seconds).split(",", 1)[1]))
+        VideoManager._run_ffmpeg(
+            [
+                "ffmpeg",
+                "-i",
+                str(source),
+                "-c:v",
+                "copy",
+                "-c:a",
+                "libopus",
+                str(target),
+            ]
+        )
+        data = target.read_bytes()
+    return "data:video/mp4;base64," + base64.b64encode(data).decode("ascii")
+
+
+@pytest.mark.parametrize(("use_audio", "status"), [([False], 202), ([True], 422)])
+@requires_tt_metal_policy
+async def test_h3_an_unused_soundtrack_may_be_any_codec(
+    generations_app, use_audio, status
+):
+    client, _ = generations_app("tt-minimax-h3-ref2va")
+    response = await client.post(
+        "/v1/generations/minimaxai/minimax-h3-ref2va",
+        json={
+            "prompt": "x",
+            "videos": [_opus_clip_data_uri(3)],
+            "use_audio": use_audio,
+        },
+    )
+    assert response.status_code == status, response.text
+    if status == 422:
+        (error,) = response.json()["detail"]
+        assert error["loc"] == ["body", "videos", 0]
+        assert "must be AAC or MP3" in error["msg"]
 
 
 async def test_a_clip_in_another_format_is_422(generations_app):
@@ -1764,7 +1917,7 @@ async def test_h3_sees_a_keyframes_upright_size(generations_app):
 async def test_h3_keyframe_out_of_limits_is_422(generations_app):
     client, device = generations_app("tt-minimax-h3-fl2va-lightx2v")
     response = await client.post(
-        "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+        "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
         json={"prompt": "x", "last_frame": _data_uri(200, 300)},
     )
     assert response.status_code == 422
