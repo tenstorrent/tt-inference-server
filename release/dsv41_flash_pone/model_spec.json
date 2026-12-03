@@ -25511,7 +25511,6 @@
         "DS41_ENGRAM_TABLE": "resident",
         "TT_PREFILL_STEP_QUANTUM": "16",
         "PONE_WIRE_RESUME": "1",
-        "PONE_STORE_REBUILD_BATCH": "1",
         "DSV41_PONE_IMAGES": "1",
         "P_VIS_WAVE_SLOTS": "4"
        },
@@ -25758,7 +25757,6 @@
        "DS41_ENGRAM_TABLE": "resident",
        "TT_PREFILL_STEP_QUANTUM": "16",
        "PONE_WIRE_RESUME": "1",
-       "PONE_STORE_REBUILD_BATCH": "1",
        "DSV41_PONE_IMAGES": "1",
        "P_VIS_WAVE_SLOTS": "4"
       },
@@ -25789,7 +25787,7 @@
       "uses_tensor_model_cache": true,
       "has_builtin_warmup": true,
       "metadata": {
-       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo (pb3); wire composes PONE_STORE_REBUILD_BATCH with kvcache.warm_rebuild_all() + kblock.warm_rebuild_all() at boot (store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 90ad02712a0 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
+       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 90ad02712a0 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
       },
       "cli_args": {}
      },
@@ -26655,7 +26653,6 @@
         "DS41_ENGRAM_TABLE": "resident",
         "TT_PREFILL_STEP_QUANTUM": "16",
         "PONE_WIRE_RESUME": "1",
-        "PONE_STORE_REBUILD_BATCH": "1",
         "DSV41_PONE_IMAGES": "1",
         "P_VIS_WAVE_SLOTS": "4"
        },
@@ -26914,7 +26911,6 @@
        "DS41_ENGRAM_TABLE": "resident",
        "TT_PREFILL_STEP_QUANTUM": "16",
        "PONE_WIRE_RESUME": "1",
-       "PONE_STORE_REBUILD_BATCH": "1",
        "DSV41_PONE_IMAGES": "1",
        "P_VIS_WAVE_SLOTS": "4"
       },
@@ -26945,7 +26941,7 @@
       "uses_tensor_model_cache": true,
       "has_builtin_warmup": true,
       "metadata": {
-       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo (pb3); wire composes PONE_STORE_REBUILD_BATCH with kvcache.warm_rebuild_all() + kblock.warm_rebuild_all() at boot (store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 90ad02712a0 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
+       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 90ad02712a0 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
       },
       "cli_args": {}
      }

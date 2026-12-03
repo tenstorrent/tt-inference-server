@@ -65,10 +65,9 @@ PONE_PB = {
     # Phase B switch of wire's composition (PONE_WIRE_RESUME=1 composes DS41_HISTORY_SRC=view, DS41_INDEX_K_SOURCE=store, PONE_STORE_RESUME=1,
     # PONE_STORE_SWITCH_HALO=1, PONE_TAIL_RESUME_B=1: they come from --composed-pb; the always-on CARRY_BATCH / LOAD_BATCH / IDS_DATA / KEY_IDS too)
     "PONE_WIRE_RESUME": "1",
-    # coordinator 16:00Z (DECISIONS): ON in the PONE composition; NOT yet composed by wire at c0b02300f6f and its boot warm-ups are missing there:
-    # kvcache.warm_rebuild_all() (after set_broadcast + warm_rebuild) and kblock.warm_rebuild_all() (after set_gathers + warm_rebuild), store eecd176d709,
-    # both before rel7's capture. Without them the batched rebuild programs are built at the first resume, after the capture (F-S10): wire's merge first
-    "PONE_STORE_REBUILD_BATCH": "1",
+    # PONE_STORE_REBUILD_BATCH (coordinator 16:00Z: ON in the PONE composition) is NOT set here: it follows wire's composition (--composed-pb), which
+    # adds it together with its boot warm-ups (kvcache.warm_rebuild_all() + kblock.warm_rebuild_all(), store eecd176d709) before rel7's capture. Not composed
+    # at 90ad02712a0 (wire's pb4 runs without it): setting it here without the warm-ups would build the batched rebuild programs after the capture (F-S10)
     # images on P (tail, coordinator 12-03 ~16:00Z: the G4 vision gates run on this entry). DSV41_PONE_IMAGES=1 makes pone_wire compose P_VIS=1 inside the
     # process; P_VIS is ALSO written here because the launcher's VIS=auto reads the container env (docker exec env), which does not see the composition.
     # DSV41_VISION=1 and the image keys policy (TT_MM_PREFIX_KEYS / DSV41_APC_IMG_KEYS / DSV41_APC_IMAGES = 1, rel7 parity) come from the env file.
@@ -152,8 +151,8 @@ def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
         f"({comp['source']}) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted "
         "at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)") if phase == "a" else
         ("DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; "
-         "rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo (pb3); wire composes PONE_STORE_REBUILD_BATCH "
-         "with kvcache.warm_rebuild_all() + kblock.warm_rebuild_all() at boot (store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin "
+         "rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH "
+         "follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin "
          "da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: " + ((comp_pb or comp)["source"])),
     )
     return e
