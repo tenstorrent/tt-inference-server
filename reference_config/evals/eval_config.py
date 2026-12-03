@@ -716,70 +716,6 @@ _GEMMA4_SAMPLING_GEN_KWARGS = {
 }
 
 
-def _gemma4_31b_tau2_task(domain: str, n_tasks: int, ci_tasks: List[str]) -> EvalTask:
-    """One tau2-bench domain of the Gemma 4 card's "Tau2 (average over 3)" row,
-    run through Harbor's tau3-bench adapter (airline, retail and telecom are the
-    tau2 domains, with tau3's task fixes). The served model is also the simulated
-    user and the natural-language assertion judge. The card publishes only the
-    three-domain average (76.9), so each domain row is ungated (NA) and the
-    average is read off the three rows."""
-    ci_names = [f"sierra-research/tau3-bench__tau3-{domain}-{t}" for t in ci_tasks]
-    return EvalTask(
-        task_name=f"tau2_{domain}",
-        priority="should",
-        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
-        score=EvalTaskScore(
-            published_score=None,
-            published_score_ref="https://ai.google.dev/gemma/docs/core/model_card_4",
-            gpu_reference_score=None,
-            gpu_reference_score_ref=None,
-            score_func=score_task_single_key,
-            score_func_kwargs={
-                "result_keys": ["accuracy"],
-                "unit": "percent",
-            },
-        ),
-        agentic_eval_config=TerminalBenchEvalConfig(
-            dataset="sierra-research/tau3-bench",
-            agent="tau3_llm_agent",
-            agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
-            task_names=[f"sierra-research/tau3-bench__tau3-{domain}-*"],
-            # One trial at a time: the agent and the simulated user share one
-            # server, and gemma4_31b_qb2 serves a single request at a time.
-            n_concurrent_trials=1,
-            n_attempts=1,
-            n_tasks=n_tasks,
-            override_cpus=4,
-            override_memory_mb=8 * 1024,
-            agent_timeout_sec=3600,
-            agent_kwargs={
-                "tau2_trial_index": 0,
-                "temperature": 1.0,
-                "max_steps": 200,
-                "tool_timeout_sec": 900,
-                "read_timeout_sec": 120,
-                # build_llm_args() sets only temperature; top_p rides here (top_k 20
-                # is the gemma4_31b_qb2 server default). Must stay a JSON *string*.
-                "llm_args_json": '{"top_p": 0.95}',
-            },
-            # Literal model names: the Harbor container does not expand templates.
-            environment_env={
-                "TAU2_USER_MODEL": "openai/google/gemma-4-31B-it",
-            },
-            verifier_env={
-                "TAU2_NL_ASSERTIONS_MODEL": "openai/google/gemma-4-31B-it",
-            },
-            # Seeded (random.Random(42)) sample of 5 tasks from the domain's
-            # tau2 "base" split; ci-long runs the same tasks.
-            task_names_map={
-                EvalLimitMode.CI_NIGHTLY: ci_names,
-                EvalLimitMode.CI_LONG: ci_names,
-            },
-        ),
-        limit_samples_map={EvalLimitMode.SMOKE_TEST: 1},
-    )
-
-
 def _gemma4_31b_lmms_task(
     task_name: str,
     published_score: float,
@@ -12590,23 +12526,6 @@ _eval_config_list = [
                     EvalLimitMode.CI_LONG: 40,
                     EvalLimitMode.SMOKE_TEST: 2,
                 },
-            ),
-            _gemma4_31b_tau2_task(
-                "airline", n_tasks=50, ci_tasks=["1", "10", "28", "26", "44"]
-            ),
-            _gemma4_31b_tau2_task(
-                "retail", n_tasks=114, ci_tasks=["3", "19", "52", "32", "60"]
-            ),
-            _gemma4_31b_tau2_task(
-                "telecom",
-                n_tasks=114,
-                ci_tasks=[
-                    "mms-issue-airplane-mode-on-bad-network-preference-bad-wifi-calling-break-apn-mms-setting-break-app-storage-permission-data-mode-off-data-usage-exceeded-unseat-sim-card-persona-easy",
-                    "mms-issue-airplane-mode-on-bad-network-preference-data-usage-exceeded-persona-none",
-                    "mobile-data-issue-airplane-mode-on-bad-network-preference-bad-vpn-data-mode-off-data-saver-mode-on-data-usage-exceeded-user-abroad-roaming-disabled-on-persona-none",
-                    "mms-issue-airplane-mode-on-break-app-both-permissions-persona-hard",
-                    "mobile-data-issue-bad-network-preference-bad-vpn-data-mode-off-data-saver-mode-on-data-usage-exceeded-user-abroad-roaming-enabled-off-persona-easy",
-                ],
             ),
             # ---- Model-card evals with image input (lmms-eval). The
             # gemma4_31b_qb2 profile is text only, so get_llm_eval_tasks skips
