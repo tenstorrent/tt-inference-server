@@ -25494,7 +25494,10 @@
         "PONE_STORE_IDS_DATA": "1",
         "PONE_STORE_RESUME": "1",
         "PONE_STORE_SWITCH_HALO": "1",
-        "PONE_TAIL_RESUME_B": "1"
+        "PONE_TAIL_RESUME_B": "1",
+        "DSV41_PONE_IMAGES": "1",
+        "P_VIS": "1",
+        "P_VIS_WAVE_SLOTS": "4"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -25732,7 +25735,10 @@
        "PONE_STORE_IDS_DATA": "1",
        "PONE_STORE_RESUME": "1",
        "PONE_STORE_SWITCH_HALO": "1",
-       "PONE_TAIL_RESUME_B": "1"
+       "PONE_TAIL_RESUME_B": "1",
+       "DSV41_PONE_IMAGES": "1",
+       "P_VIS": "1",
+       "P_VIS_WAVE_SLOTS": "4"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
@@ -26610,7 +26616,10 @@
         "PONE_STORE_IDS_DATA": "1",
         "PONE_STORE_RESUME": "1",
         "PONE_STORE_SWITCH_HALO": "1",
-        "PONE_TAIL_RESUME_B": "1"
+        "PONE_TAIL_RESUME_B": "1",
+        "DSV41_PONE_IMAGES": "1",
+        "P_VIS": "1",
+        "P_VIS_WAVE_SLOTS": "4"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -26860,7 +26869,10 @@
        "PONE_STORE_IDS_DATA": "1",
        "PONE_STORE_RESUME": "1",
        "PONE_STORE_SWITCH_HALO": "1",
-       "PONE_TAIL_RESUME_B": "1"
+       "PONE_TAIL_RESUME_B": "1",
+       "DSV41_PONE_IMAGES": "1",
+       "P_VIS": "1",
+       "P_VIS_WAVE_SLOTS": "4"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,

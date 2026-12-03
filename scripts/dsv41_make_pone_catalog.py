@@ -66,6 +66,12 @@ PONE_PB = {
     "PONE_STORE_RESUME": "1",  # (store.resume_ok(): bind at h rebuilds the views)
     "PONE_STORE_SWITCH_HALO": "1",  # (store b5d3d9b8abc: exact user switches, 2.63 / 5.25 MiB a bank at B=8 / 16)
     "PONE_TAIL_RESUME_B": "1",  # (tail a7867e16280: a zone may start at the resume point when part B was restored)
+    # images on P (tail, coordinator 12-03 ~16:00Z: the G4 vision gates run on this entry). DSV41_PONE_IMAGES=1 makes pone_wire compose P_VIS=1 inside the
+    # process; P_VIS is ALSO written here because the launcher's VIS=auto reads the container env (docker exec env), which does not see the composition.
+    # DSV41_VISION=1 and the image keys policy (TT_MM_PREFIX_KEYS / DSV41_APC_IMG_KEYS / DSV41_APC_IMAGES = 1, rel7 parity) come from the env file.
+    "DSV41_PONE_IMAGES": "1",  # (pone_wire.check_env: refuses it without DSV41_VISION=1 or with P_VIS != 1; tail 7db3176eeaa + 999573efb05)
+    "P_VIS": "1",
+    "P_VIS_WAVE_SLOTS": "4",  # (coordinator 12-03 ~15:44Z: 4 (the default); B or more is the reserve: 0.625 MiB/bank a slot, audit_mem_b16.md)
 }
 # (Phase A's DSV41_APC_PAGED_XROW=0 stays: cross-row hits need apc's d2d path composed by wire (PoneXrow; rel7's XrowD2D on PoneApc's stores is unverified,
 # wire F-W5). Phase B v0 = same-row hits only; PB_DROP lists the Phase A overrides wire's Phase B composition lifts: TODO(wire))
@@ -188,6 +194,7 @@ def check(entries, envs, comp):
             for k, v in comp["required"].items():
                 assert blk[k] == v, (name, "pb", k)
             assert blk["DSV41_PONE"] == "1" and blk["PONE_TAIL_STAIR"] == "split", name
+            assert blk.get("DSV41_VISION") == "1" and blk["DSV41_PONE_IMAGES"] == "1" and blk["P_VIS"] == "1", name  # (images on P: check_env's rule)
         assert pb["impl"]["impl_id"] == name + "_pone_pb" and not pb["device_model_spec"]["default_impl"], name
         assert base["device_model_spec"]["env_vars"].get("DSV41_PONE") is None, name  # (the rel7 entries are untouched)
     return True
