@@ -12427,8 +12427,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=89.2,
                     published_score_ref="https://ai.google.dev/gemma/docs/core/model_card_4",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=90.0,
+                    gpu_reference_score_ref="run.py --workflow evals aime_2026 full (27/30), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-03",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["exact_match,none"],
