@@ -3419,12 +3419,21 @@ templates:
       # positions the pool was 348 frames.
       max_tokens_all_users_override: 2572288
       default_impl: true
+      # /health answers only once the engine is built. On the Galaxy the form was developed
+      # on, where the kernel cache and the prefill stack's weights stay on disk between
+      # starts, the 78-layer starts took 10.6 to 17.5 minutes through `vllm serve` (7 starts,
+      # 2026-11-26 to 12-02) and 5.2 to 33.9 minutes through the standalone server (31
+      # starts, 2026-11-26 to 12-03; 5.2 to 6.3 in the 7 since 12-01). First starts on a
+      # second Galaxy took 38 minutes through `vllm serve` and 61 and 82 minutes through the
+      # standalone server, the 82 with a one-off conversion of a cache. Both limits are above
+      # the slowest of these: the workflows wait tensor_cache_timeout + 1800 s for /health,
+      # and vLLM's front waits VLLM_ENGINE_READY_TIMEOUT_S for its engine process.
+      tensor_cache_timeout: 7200.0
       env_vars:
         MESH_DEVICE: "(8,4)"
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
-        # The engine builds for about 16 minutes before /health answers, and closes the mesh
-        # itself on SIGTERM: vLLM must wait for both.
-        VLLM_ENGINE_READY_TIMEOUT_S: 3600
+        VLLM_ENGINE_READY_TIMEOUT_S: 7200
+        # The engine closes the mesh itself on SIGTERM: vLLM must wait for it.
         VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS: 900
         # The measured launch's value (the launcher's default is 5 s; a prefill pass at a deep
         # context runs for about a second).
@@ -3552,6 +3561,10 @@ templates:
       # Written by the start itself: the launcher creates a missing directory, and each has
       # to be writable.
       tt_cache_dir_envs:
+        # tt-metal's cache of compiled kernels. Without the variable tt-metal keeps it under
+        # the home directory of the container, which is not on the cache volume and goes
+        # with the container: every start would compile every kernel again.
+        TT_METAL_CACHE: kernel-cache
         # The prefill stack's converted weights (5.8 GB). The stack converts what it does not
         # find there from the checkpoint; a start on an empty directory has not been timed
         # here. It keeps its MTP level's weights (0.15 GB) in a directory beside this one.

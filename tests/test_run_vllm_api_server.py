@@ -1754,6 +1754,20 @@ def test_hy4_preview_environment_selects_the_engine_and_the_loop(
     assert spec.has_builtin_warmup is True
 
 
+def test_hy4_preview_start_limits_are_above_the_slowest_start_seen(monkeypatch):
+    """The slowest start reported for this stack took 82 minutes to /health."""
+    from workflow_module.commands import _readiness_timeout
+
+    spec = _hy4_preview_spec()
+    slowest_start_s = 82 * 60
+    assert spec.device_model_spec.tensor_cache_timeout == 7200.0
+    # What vLLM's front waits for its engine process.
+    assert int(spec.env_vars["VLLM_ENGINE_READY_TIMEOUT_S"]) == 7200 > slowest_start_s
+    # What a workflow waits for /health before it calls the start failed.
+    monkeypatch.delenv("TT_SERVER_READY_TIMEOUT_SECONDS", raising=False)
+    assert _readiness_timeout(spec) == 9000.0 > slowest_start_s
+
+
 def _hy4_preview_model_setup_env(monkeypatch, tmp_path, module, spec):
     """model_setup's environment for the Hy4 entry, with an empty TT cache."""
     weights_dir = tmp_path / "weights"
@@ -1827,6 +1841,9 @@ def test_hy4_preview_weight_files_are_looked_up_under_the_tt_cache(
     assert os.environ["PREFILL_TTNN_CACHE"] == str(prefill_cache)
     assert os.environ["HY4_MTP_TABLE_DIR"] == str(token_table_dir)
     assert prefill_cache.is_dir() and token_table_dir.is_dir()
+    # The kernel cache is on the cache volume, not in the container's home.
+    assert os.environ["TT_METAL_CACHE"] == str(tt_cache / "kernel-cache")
+    assert (tt_cache / "kernel-cache").is_dir()
 
 
 def test_hy4_preview_start_is_refused_when_prepared_files_are_missing(
