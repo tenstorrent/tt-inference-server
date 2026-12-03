@@ -21,8 +21,9 @@ namespace tt::api {
  * and a job id. The client polls GET /generations/{id}, then downloads the mp4.
  * Sync (`USE_ASYNC_VIDEO=false` or `?async=false`): POST stays open and the
  * body is the mp4 file, same as Python `FileResponse`. The file also stays on
- * disk. Image-to-video comes in on its own routes (`/generations/i2v`,
- * `/generations/i2v/upload`), as in Python: `/generations` is text-only.
+ * disk. Image-to-video and Ref2VA come in on their own routes
+ * (`/generations/i2v`, `/generations/i2v/upload`, `/generations/ref2va`), as in
+ * Python: `/generations` is text-only.
  * SyncAdvice 404s these routes unless MODEL_SERVICE is video. */
 class VideoController : public drogon::HttpController<VideoController> {
  public:
@@ -37,6 +38,8 @@ class VideoController : public drogon::HttpController<VideoController> {
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateI2VUpload,
                 "/v1/videos/generations/i2v/upload", drogon::Post);
+  ADD_METHOD_TO(VideoController::generateRef2va,
+                "/v1/videos/generations/ref2va", drogon::Post);
   ADD_METHOD_TO(VideoController::getJob, "/v1/videos/generations/{job_id}",
                 drogon::Get);
   ADD_METHOD_TO(VideoController::listJobs, "/v1/videos/jobs", drogon::Get);
@@ -75,6 +78,9 @@ class VideoController : public drogon::HttpController<VideoController> {
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void generateI2VUpload(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateRef2va(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void getJob(const drogon::HttpRequestPtr& req,

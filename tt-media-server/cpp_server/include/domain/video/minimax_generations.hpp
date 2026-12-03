@@ -73,6 +73,15 @@ inline Json::Value referenceSource(const Json::Value& value,
   return source;
 }
 
+/** `size` is the tier of Python's `H3Size`: only "768p" is served (the shape
+ *  comes from `aspect_ratio`). */
+inline void checkSize(const Json::Value& body) {
+  if (!body.isMember("size") || body["size"].isNull()) return;
+  if (!body["size"].isString() || body["size"].asString() != "768p") {
+    throw MediaRequestError(422, "size must be '768p'");
+  }
+}
+
 }  // namespace detail
 
 /** A Ref2VA generations submit body as the body of
@@ -102,12 +111,7 @@ inline Json::Value miniMaxRef2vaBody(const Json::Value& body) {
     }
     out["aspect_ratio"] = body["aspect_ratio"];
   }
-  if (body.isMember("size") && !body["size"].isNull()) {
-    // The served tier (768p) is the only one; the shape comes from
-    // aspect_ratio, as in Python.
-    if (!body["size"].isString())
-      throw MediaRequestError(422, "size must be a string");
-  }
+  detail::checkSize(body);
   if (body.isMember("duration") && !body["duration"].isNull()) {
     if (!body["duration"].isIntegral()) {
       throw MediaRequestError(422, "duration must be an integer (seconds)");

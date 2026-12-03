@@ -342,6 +342,8 @@ void registerVideo() {
                        "Create an image-to-video job (image_prompts)");
   routes.registerRoute(video, "POST", "/v1/videos/generations/i2v/upload",
                        "Create an image-to-video job from an uploaded image");
+  routes.registerRoute(video, "POST", "/v1/videos/generations/ref2va",
+                       "Create a reference-to-video job (references)");
   routes.registerRoute(video, "GET", "/v1/videos/generations/{job_id}",
                        "Poll video job status");
   routes.registerRoute(video, "GET", "/v1/videos/jobs", "List video jobs");

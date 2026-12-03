@@ -149,6 +149,11 @@ void VideoController::generateI2V(const drogon::HttpRequestPtr& req,
   handle(req, std::move(callback), domain::video::VideoRoute::I2V, nullptr);
 }
 
+void VideoController::generateRef2va(const drogon::HttpRequestPtr& req,
+                                     Callback&& callback) {
+  handle(req, std::move(callback), domain::video::VideoRoute::Ref2va, nullptr);
+}
+
 namespace {
 
 /** "png", "jpeg" or "webp" from the magic bytes; empty for anything else. */
@@ -425,10 +430,13 @@ void VideoController::handle(
   // image_prompts and ignores references, `/ref2va` the other way round.
   Json::Value shaped = body;
   if (route != dv::VideoRoute::I2V) shaped.removeMember("image_prompts");
-  shaped.removeMember("references");
-  if (route == dv::VideoRoute::I2V &&
-      (!shaped.isMember("image_prompts") || shaped["image_prompts"].isNull())) {
-    callback(refusal(422, "Missing required field: image_prompts"));
+  if (route != dv::VideoRoute::Ref2va) shaped.removeMember("references");
+  const char* required = route == dv::VideoRoute::I2V      ? "image_prompts"
+                         : route == dv::VideoRoute::Ref2va ? "references"
+                                                           : nullptr;
+  if (required != nullptr &&
+      (!shaped.isMember(required) || shaped[required].isNull())) {
+    callback(refusal(422, std::string("Missing required field: ") + required));
     return;
   }
 

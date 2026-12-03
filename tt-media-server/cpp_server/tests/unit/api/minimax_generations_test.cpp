@@ -150,3 +150,13 @@ TEST(MiniMaxGenerations, JobShape) {
   EXPECT_EQ(o["duration"].asInt(), 5);
   unsetenv("MODEL_RUNNER");
 }
+
+TEST(MiniMaxGenerations, OnlyTheServedSizeTierIsAccepted) {
+  Json::Value b = clientBody();
+  b["size"] = "768p";
+  EXPECT_NO_THROW(miniMaxRef2vaBody(b));
+  b["size"] = "480p";
+  expectRefused(b, 422, "size must be '768p'");
+  b["size"] = 768;
+  expectRefused(b, 422, "size must be '768p'");
+}
