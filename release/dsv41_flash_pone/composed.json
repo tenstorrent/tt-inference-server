@@ -1,4 +1,5 @@
 {
+ "extra": {},
  "flags": {
   "16": {
    "BRINGUP_CHUNK": "5120",
@@ -25,10 +26,15 @@
    "PONE_P_TRACE": "1",
    "PONE_P_TRACE_HIST": "full",
    "PONE_P_TRACE_RUN": "1",
+   "PONE_STORE_CARRY_BATCH": "1",
    "PONE_STORE_CARRY_SRC": "auto",
+   "PONE_STORE_IDS_DATA": "1",
    "PONE_STORE_KEY_IDS": "refresh",
+   "PONE_STORE_LOAD_BATCH": "1",
+   "PONE_STORE_SNAP_AT": "n",
    "PONE_TAIL": "1",
    "PONE_TAIL_STAIR": "split",
+   "PONE_WIRE_RING_LOADER": "1",
    "PONE_WIRE_SNAP_FINAL": "1"
   },
   "8": {
@@ -56,10 +62,15 @@
    "PONE_P_TRACE": "1",
    "PONE_P_TRACE_HIST": "full",
    "PONE_P_TRACE_RUN": "1",
+   "PONE_STORE_CARRY_BATCH": "1",
    "PONE_STORE_CARRY_SRC": "auto",
+   "PONE_STORE_IDS_DATA": "1",
    "PONE_STORE_KEY_IDS": "refresh",
+   "PONE_STORE_LOAD_BATCH": "1",
+   "PONE_STORE_SNAP_AT": "n",
    "PONE_TAIL": "1",
    "PONE_TAIL_STAIR": "split",
+   "PONE_WIRE_RING_LOADER": "1",
    "PONE_WIRE_SNAP_FINAL": "1"
   }
  },
@@ -74,7 +85,7 @@
   "DS41_TRACE_SAFE": "on",
   "P7_P_LAYERS": "40"
  },
- "source": "tt-metal 341a1b624a9 tt/pone_wire.composed_flags / PHASE_A_FORCE",
+ "source": "tt-metal c0b02300f6f tt/pone_wire.composed_flags / PHASE_A_FORCE",
  "why": {
   "BRINGUP_CHUNK": "P's chunk",
   "BRINGUP_HF": "P reads the same checkpoint",
@@ -100,10 +111,15 @@
   "PONE_P_TRACE": "the traced chunk's inputs: chunk scalars, the Engram share (perf-trace)",
   "PONE_P_TRACE_HIST": "a traced chunk's history: bring-up history (+4 % device) until store's D1 views land",
   "PONE_P_TRACE_RUN": "P's non-zone 5120 chunks replay traces (perf-trace; captured after rel7's last capture)",
+  "PONE_STORE_CARRY_BATCH": "the final carries of every layer as ONE put_carries (store 29223d90bac, g1_batch1: 10.12 -> 3.39 ms host / 5 layers)",
   "PONE_STORE_CARRY_SRC": "final carries from the store: snapshot page copy at n % 64 == 0, else the mesh select",
+  "PONE_STORE_IDS_DATA": "every per-chunk value of the store's ops is device data; with it the k_head write is issued every chunk (23aa6ff85be)",
   "PONE_STORE_KEY_IDS": "the store's key ids written per chunk into persistent tables (read by address in a replay)",
+  "PONE_STORE_LOAD_BATCH": "a resume's ring / switch carry loads in sets of PONE_WIRE_LOAD_NL layers (store 29223d90bac: 7.91 -> 2.46 ms / 5 layers)",
+  "PONE_STORE_SNAP_AT": "the carry for any n from the snapshot + the owner's rows [cap, n), per-layer scratch batches (g3e r4 vs r5 bit-exact)",
   "PONE_TAIL": "the APC's part B = the decoder layers (p_apc.part_layers)",
   "PONE_TAIL_STAIR": "tail T-stair step 0: a zone spanning two chunks becomes one (cut at floor512(n - R))",
+  "PONE_WIRE_RING_LOADER": "store ST-3: the resume carry loader built at boot (used only on a resume / switch)",
   "PONE_WIRE_SNAP_FINAL": "P writes the served snapshots on the request's final chunk only (not a zone chunk before)"
  },
  "zone_cut": {

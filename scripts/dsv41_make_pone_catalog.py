@@ -2,7 +2,9 @@
 """Draft the DeepSeek-V4.1-Flash pone catalog (P-only prefill, relpf/pone/PLAN.md) from the rel7 catalog and the pone env files. NOT ACTIVE YET: the entries need the
 P device backend (store / apc / tail tracks); with DSV41_PONE=1 and no backend the server fails at the first prefill (tt/pone_driver.NoBackend), it never falls back.
 
-usage: dsv41_make_pone_catalog.py <rel7 model_spec.json> <env dir with pone_b8_1m.env, pone_b16_1m.env> <out model_spec.json> --composed <composed.json> [--check]
+usage: dsv41_make_pone_catalog.py <rel7 model_spec.json> <env dir with pone_b8_1m.env, pone_b16_1m.env> <out model_spec.json> --composed <composed.json>
+       [--composed-pb <composed_pb.json>] [--check]
+  --composed-pb: wire's Phase B composition (dump_composed.py with PONE_WIRE_RESUME=1 DSV41_PONE_IMAGES=1); the _pone_pb entries layer it instead of --composed
   composed.json: wire's DSV41_PONE=1 composition per env file (relpf/pone/audit_sched/drivers/dump_composed.py on the tt-metal tree the image carries)
 
 Adds two entries next to the rel7 ones (everything else copied unchanged, same JSON formatting):
@@ -60,12 +62,13 @@ PONE_PB = {
     "DSV41_PONE_MAX_PARTIAL": "0",  # (0 = no cap: any number of partial prompts, their state is in the store; P switches between them)
     "TT_PREFILL_STEP_PICK": "rr",
     "TT_PREFILL_STEP_QUANTUM": "16",  # (D1: a switch at most every 16 P chunks)
-    "DS41_HISTORY_SRC": "view",  # (store ST-2: P's history from the store's replicated fp8 view)
-    "DS41_INDEX_K_SOURCE": "store",  # (store ST2-P3: P's index keys = the store's block-cyclic key cache)
-    "PONE_STORE_IDS_DATA": "1",
-    "PONE_STORE_RESUME": "1",  # (store.resume_ok(): bind at h rebuilds the views)
-    "PONE_STORE_SWITCH_HALO": "1",  # (store b5d3d9b8abc: exact user switches, 2.63 / 5.25 MiB a bank at B=8 / 16)
-    "PONE_TAIL_RESUME_B": "1",  # (tail a7867e16280: a zone may start at the resume point when part B was restored)
+    # Phase B switch of wire's composition (PONE_WIRE_RESUME=1 composes DS41_HISTORY_SRC=view, DS41_INDEX_K_SOURCE=store, PONE_STORE_RESUME=1,
+    # PONE_STORE_SWITCH_HALO=1, PONE_TAIL_RESUME_B=1: they come from --composed-pb; the always-on CARRY_BATCH / LOAD_BATCH / IDS_DATA / KEY_IDS too)
+    "PONE_WIRE_RESUME": "1",
+    # coordinator 16:00Z (DECISIONS): ON in the PONE composition; NOT yet composed by wire at c0b02300f6f and its boot warm-ups are missing there:
+    # kvcache.warm_rebuild_all() (after set_broadcast + warm_rebuild) and kblock.warm_rebuild_all() (after set_gathers + warm_rebuild), store eecd176d709,
+    # both before rel7's capture. Without them the batched rebuild programs are built at the first resume, after the capture (F-S10): wire's merge first
+    "PONE_STORE_REBUILD_BATCH": "1",
     # images on P (tail, coordinator 12-03 ~16:00Z: the G4 vision gates run on this entry). DSV41_PONE_IMAGES=1 makes pone_wire compose P_VIS=1 inside the
     # process; P_VIS is ALSO written here because the launcher's VIS=auto reads the container env (docker exec env), which does not see the composition.
     # DSV41_VISION=1 and the image keys policy (TT_MM_PREFIX_KEYS / DSV41_APC_IMG_KEYS / DSV41_APC_IMAGES = 1, rel7 parity) come from the env file.
@@ -112,11 +115,11 @@ def pone_env(block, dms_block, envf, composed):
     return new
 
 
-def make_entry(base, B, envf, comp, phase="a"):
+def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
     e = copy.deepcopy(base)
     dms = e["device_model_spec"]
     rel7_dms_env = dict(dms["env_vars"])
-    composed = composed_for(comp, B, envf)
+    composed = composed_for(comp_pb if (phase == "b" and comp_pb) else comp, B, envf)
     if phase == "b":
         composed = {k: v for k, v in composed.items() if k not in PB_DROP}
     e["env_vars"] = pone_env(e["env_vars"], rel7_dms_env, envf, composed)
@@ -149,14 +152,14 @@ def make_entry(base, B, envf, comp, phase="a"):
         f"({comp['source']}) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted "
         "at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)") if phase == "a" else
         ("DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits, switches requests on its one P slot every <= 16 chunks; "
-         "rr, no partial cap). Preconditions: store g1_switch PASS; wire's Phase B backend (resume_ok -> store.resume_ok, views + ring loader + switch halos "
-         "attached before rel7's capture, seed_history / put_carry / carry_restored forwards, user switch at a chunk end, tail's zone_flag with the request's start); "
-         "tail row-6 G2 PASS; the plugin with prefill_step_quantum (ssinghal/pone-sched-plugin, after b5be303). Composition base: " + comp["source"]),
+         "rr, no partial cap; images on P). Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo (pb3); wire composes PONE_STORE_REBUILD_BATCH "
+         "with kvcache.warm_rebuild_all() + kblock.warm_rebuild_all() at boot (store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin "
+         "da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: " + ((comp_pb or comp)["source"])),
     )
     return e
 
 
-def check(entries, envs, comp):
+def check(entries, envs, comp, comp_pb=None):
     """the invariants of the drafted entries (also the CPU dry run of the launcher)"""
     for B, name in BASES.items():
         e = entries[name + "_pone"]
@@ -186,9 +189,15 @@ def check(entries, envs, comp):
         assert e["impl"]["impl_id"] == name + "_pone" and not dms["default_impl"], name
         assert va["max_num_seqs"] == base["device_model_spec"]["vllm_args"]["max_num_seqs"] == str(B), name
         pb = entries[name + "_pone_pb"]
+        composed_pb = composed_for(comp_pb or comp, B, envs[B])
         for blk in (pb["env_vars"], pb["device_model_spec"]["env_vars"]):
-            for k, v in PONE_PB.items():
+            for k, v in list(composed_pb.items()) + list(PONE_PB.items()):
                 assert blk[k] == v, (name, "pb", k, blk.get(k))
+            if comp_pb:  # (the Phase B switches wire composes under PONE_WIRE_RESUME=1, and the always-on store flags)
+                for k, v in (("DS41_HISTORY_SRC", "view"), ("DS41_INDEX_K_SOURCE", "store"), ("PONE_STORE_RESUME", "1"), ("PONE_STORE_SWITCH_HALO", "1"),
+                             ("PONE_TAIL_RESUME_B", "1"), ("PONE_STORE_IDS_DATA", "1"), ("PONE_STORE_KEY_IDS", "refresh"),
+                             ("PONE_STORE_CARRY_BATCH", "1"), ("PONE_STORE_LOAD_BATCH", "1"), ("DSV41_PONE_APC", "1")):
+                    assert blk.get(k) == v, (name, "pb", k, blk.get(k))
             for k in PB_DROP:
                 assert blk.get(k) == envs[B].get(k), (name, "pb", k, blk.get(k))
             for k, v in comp["required"].items():
@@ -200,16 +209,17 @@ def check(entries, envs, comp):
     return True
 
 
-def main(src, env_dir, dst, composed, do_check=False):
+def main(src, env_dir, dst, composed, do_check=False, composed_pb=None):
     d = json.load(open(src))
     entries = d["model_specs"][MODEL]["BLACKHOLE_GALAXY"]["vLLM"]
     envs = {B: read_env(os.path.join(env_dir, f"pone_b{B}_1m.env")) for B in BASES}
     comp = json.load(open(composed))
+    comp_pb = json.load(open(composed_pb)) if composed_pb else None
     for B, name in BASES.items():
         entries[name + "_pone"] = make_entry(entries[name], B, envs[B], comp)
-        entries[name + "_pone_pb"] = make_entry(entries[name], B, envs[B], comp, phase="b")
+        entries[name + "_pone_pb"] = make_entry(entries[name], B, envs[B], comp, phase="b", comp_pb=comp_pb)
     if do_check:
-        check(entries, envs, comp)
+        check(entries, envs, comp, comp_pb)
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     with open(dst, "w") as f:
         json.dump(d, f, indent=1)
@@ -223,5 +233,10 @@ if __name__ == "__main__":
     i = argv.index("--composed")
     comp_path = argv[i + 1]
     del argv[i : i + 2]
+    pb_path = None
+    if "--composed-pb" in argv:
+        j = argv.index("--composed-pb")
+        pb_path = argv[j + 1]
+        del argv[j : j + 2]
     a = [x for x in argv if not x.startswith("--")]
-    main(*a[:3], comp_path, do_check="--check" in argv)
+    main(*a[:3], comp_path, do_check="--check" in argv, composed_pb=pb_path)
