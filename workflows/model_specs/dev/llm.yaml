@@ -3389,10 +3389,20 @@ templates:
 
 # tencent/Hy4-preview on one Blackhole Galaxy (tt-metal models/experimental/hy4_preview, served
 # through tenstorrent/vllm-tt-plugin-hy4, which holds the model's serving loop: vllm_tt_plugin.hy4).
-# Dev specs omit tt_metal_commit/vllm_commit: pass an image built from tt-metal
-# hy4-preview/fused-serving (tenstorrent/tt-metal#67786; hy4-preview/dev once it is merged) and
-# vllm-tt-plugin-hy4 hy4-preview/dev via --override-docker-image, or start the server from those
-# two checkouts and point a workflow at it with --server-url.
+# WHAT WORKS TODAY: a server started from the two checkouts with tt-metal's
+# fused/serve/serve_vllm.sh (tt-metal hy4-preview/fused-serving, tenstorrent/tt-metal#67786,
+# hy4-preview/dev once it is merged; vllm-tt-plugin-hy4 hy4-preview/dev), and a workflow pointed
+# at it with --server-url. On that route nothing of this entry's env_vars, vllm_args or metadata
+# is applied: serve_vllm.sh sets its own, and the entry records that launch. What the workflows
+# take from the entry there is the model id, the 8 users, the context and the pool.
+# NOT DONE YET: a server the workflows start themselves from an image. The images the build
+# scripts make clone the upstream vllm-tt-plugin, which has no vllm_tt_plugin.hy4, so such an
+# image cannot serve this entry. vllm.tt-metal.src.dev.Dockerfile takes the plugin's repository
+# as a build argument for that (TT_VLLM_PLUGIN_REPO_URL, with TT_VLLM_COMMIT_SHA_OR_TAG as the
+# ref in it: https://github.com/tenstorrent/vllm-tt-plugin-hy4.git and hy4-preview/dev), but the
+# build scripts do not pass it, that repository is not public (the clone inside the build needs
+# access to it), and no image has been built for this model. Once one exists it is passed with
+# --override-docker-image (dev specs omit tt_metal_commit / vllm_commit).
 # The settings are the launch of tt-metal's fused/serve/serve_vllm.sh with HY4_VLLM_CLASS=sched
 # in the serving form of 2026-12-03 (78 layers, both prefill stacks, MTP drafts under exact verify,
 # one conversation of up to 1,048,576 positions; tt-metal's launch of record is
