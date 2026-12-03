@@ -400,6 +400,7 @@ templates:
         l1_small_size: 24576
         sample_on_device_mode: decode_only  # host sampling (logprobs etc.) is correct but slower
       vllm_args:
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B and 26B Galaxy and 31B QB2 entries) beside the prompt ends and shared-prefix junctions the default (0) keeps, so a follow-up turn that diverges inside an earlier prompt still finds its prefix up to the last checkpoint before the divergence. AgentX full c32, same tree, unset (2026-12-02) -> 16384 (2026-12-03): total 50,324 -> 51,823 tok/s, prefix hit 93.6 -> 93.8 % (theoretical 95.9), TTFT p90 8.9 -> 7.7 s, p99 79.3 -> 66.6 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 4
@@ -1289,7 +1290,7 @@ templates:
         sample_on_device_mode: decode_only
       vllm_args:
         max_num_seqs: 32  # scheduler cap above max users (8): AgentX sessions fan out to 10-13 requests in flight, and the plugin sizes the KV pool as GEMMA4_MAX_TOKENS_ALL_USERS + max_num_seqs x (block + 8 x sliding window), the pool the max-users runs measured
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks; at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy and 31B QB2 entries): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so the engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c8, same tree, 4096 (2026-11-30) -> 16384 (2026-12-03): total 15,759 -> 16,588 tok/s, prefix hit 94.0 -> 95.3 % (theoretical 96.1), TTFT p99 18.5 -> 8.6 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
@@ -1375,7 +1376,7 @@ templates:
         # reachable (host sampling only sees device 0's vocab shard).
         sample_on_device_mode: decode_only
       vllm_args:
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) the mask is dense and every cached prefix keeps all its sliding-window blocks (40 of 48 layers); at 4096 a quarter of them, ~2-2.6x the prefixes a 4-chip engine holds (MiMo-V2.6-Flash measured 1.26M -> 2.7M tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 31B QB2 entry): a cached prefix keeps 1/16 of its sliding-window blocks (40 of 48 layers) instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 -> 16384 (both 2026-12-02): total 109,592 -> 131,185 tok/s, prefix hit 85.4 -> 91.4 % (theoretical 95.1), TTFT p90 16.3 -> 6.8 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 8
@@ -3605,7 +3606,7 @@ templates:
         data_parallel_size: 8  # the eight engines
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy), each with the 26B P300X2 entry's 4-chip settings: every engine prefills and decodes on its own (the fracture entry ran one 32-chip instance, one prefill at a time)
         max_num_seqs: 32  # per engine; max_concurrency above is whole-box
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks (25 of 30 layers); at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy entry): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 (2026-12-02) -> 16384 (2026-12-03): total 104,313 -> 106,928 tok/s, prefix hit 91.1 -> 92.2 % (theoretical 94.9), TTFT p99 64.6 -> 49.8 s. The P300X2 entry keeps 4096: at its 8 users, AgentX c8 4096 (2026-11-30) -> 16384 (2026-12-03) moved total 17,213 -> 17,125 tok/s, prefix hit 94.96 -> 94.92 %, TTFT p99 9.9 -> 12.5 s
         # 128-token blocks: prefix-cache hits land on the SDPA chunk alignment, so a continuation never
         # re-prefills a shared cached block or reaches past the sliding window the allocator keeps.
         block_size: 128
