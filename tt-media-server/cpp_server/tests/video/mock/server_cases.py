@@ -1300,6 +1300,13 @@ def check_generations_job(base, token, label, submit_path, body, models, downloa
             f"{label}: the content of the output is the mp4",
             f"status={code} bytes={len(data)}",
         )
+    code, _, listed = raw(base, "GET", "/v1/jobs", token=token)
+    mine = [j for j in listed if j.get("id") == jid] if isinstance(listed, list) else []
+    note(
+        code == 200 and len(mine) == 1 and mine[0].get("status") == "completed",
+        f"{label}: GET /v1/jobs lists the job like /v1/jobs/{{id}}",
+        f"status={code} listed={len(mine)}",
+    )
     code, _, _ = raw(base, "GET", f"/v1/jobs/{jid}/content/1", token=token)
     note(code == 404, f"{label}: there is no second output", f"status={code}")
     code, _, _ = raw(

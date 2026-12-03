@@ -772,6 +772,16 @@ void VideoController::generateWanI2V(const drogon::HttpRequestPtr& req,
          });
 }
 
+void VideoController::listGenerationsJobs(const drogon::HttpRequestPtr& /*req*/,
+                                          Callback&& callback) {
+  if (!servesGenerations(callback)) return;
+  Json::Value shaped(Json::arrayValue);
+  for (const auto& job : service->listJobs()) {
+    shaped.append(shapeGenerationsJob(job));
+  }
+  callback(jsonBody(shaped, drogon::k200OK));
+}
+
 void VideoController::getGenerationsJob(const drogon::HttpRequestPtr& /*req*/,
                                         Callback&& callback,
                                         std::string jobId) {
