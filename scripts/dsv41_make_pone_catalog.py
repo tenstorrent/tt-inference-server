@@ -15,7 +15,8 @@ Per entry, both env blocks (entry level and device_model_spec level):
      env file's value) and its Phase A overrides (PHASE_A_FORCE), written out so the env says what runs; the source commit goes into metadata.pone;
   3. PONE (below): every prefill on P, the scheduler's step unit (one P chunk per prefill step, 1 request per step, 2 chunks in flight), Phase A's one P slot
      (wire C-2: DSV41_PONE_MAX_PARTIAL=1 + TT_PREFILL_STEP_PICK=fifo, partials first), the single-process D + P mesh (router payload 5184, UNI copy off);
-     PONE_P: P's own runtime env as wire's G3 demo runs it (relpf/pone/wire/drivers/wire_run.sh: spec, fabric, L1 small, Engram table);
+     PONE_P: P's own runtime env as wire's G3 demo runs it (relpf/pone/wire/drivers/wire_run.sh: fabric, L1 small, Engram table; the spec path and P's
+     art dir belong to the launch: the catalog's env overrides the container's, run_vllm_api_server.set_runtime_env_vars);
   4. REL7_PREFILL_OFF: rel7-prefill switches set 0 (DSV41_PROTECT_PARTIAL changes the APC reservations of P mode; the others are inert there, set 0 so the env says what runs).
 vllm_args: max_num_batched_tokens = long_prefill_token_threshold = 5120 (one P chunk: vLLM 0.31 applies the threshold only when several requests are eligible, so a lower threshold would
 alternate 4096 / 5120 pieces). override_tt_config and additional_config.tt: num_command_queues 2. impl ids / names / model_id get the _pone / -pone suffix; default_impl false.
@@ -41,11 +42,10 @@ PONE = {
     "TT_NUM_COMMAND_QUEUES": "2",
     "DSV41_UNI_COPY_LAYERS": "",
 }
-# P's own runtime env, as wire's G3 demo (relpf/pone/wire/drivers/wire_run.sh); BRINGUP_SPEC = the spec in the image's tt-metal tree. P's art dir (the spec's
-# paths.art = /home/ttuser/ssinghal/tt-metal-cache/p7demo/art: P weight / routed-expert caches) is a MOUNT of the launch, not env
-TREE = "/home/container_app_user/tt-metal"
+# P's own runtime env, as wire's G3 demo (relpf/pone/wire/drivers/wire_run.sh). NOT here: BRINGUP_SPEC (a path in whichever tree the server runs: the image's or a
+# mounted pone tree; run_vllm_api_server.py lets the catalog override the container env, so the launcher sets it: audit_sched/launcher/pone_launch.sh) and P's art
+# dir (the spec's paths.art = /home/ttuser/ssinghal/tt-metal-cache/p7demo/art: a MOUNT of the launch)
 PONE_P = {
-    "BRINGUP_SPEC": f"{TREE}/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml",
     "BRINGUP_FABRIC": "FABRIC_1D_RING",
     "DS41_FABRIC_PAYLOAD": "5184",
     "DS41_L1_SMALL": "20480",
@@ -134,6 +134,7 @@ def check(entries, envs, comp):
             assert blk.get("DS41_ROPE_SRC") != "rel7" or blk.get("DSV41_ROPE_SHARD") == "0", name
             assert blk.get("PONE_STORE_CARRY_SRC") != "ring", name
             assert "DSV41_PONE_IMAGES" not in blk and "P_VIS" not in blk, name  # (Phase A: images refused)
+            assert "BRINGUP_SPEC" not in blk and "TT_METAL_HOME" not in blk, name  # (tree paths: the launch sets them; the catalog would override the container env)
             for k in REL7_PREFILL_OFF:
                 assert blk[k] == "0", (name, k)
         assert set(e["env_vars"]) - set(dms["env_vars"]) == set(base["env_vars"]) - set(base["device_model_spec"]["env_vars"]), name
