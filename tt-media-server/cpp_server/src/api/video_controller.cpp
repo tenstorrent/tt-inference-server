@@ -431,7 +431,10 @@ void VideoController::handle(
   Json::Value shaped = body;
   if (route != dv::VideoRoute::I2V) shaped.removeMember("image_prompts");
   if (route != dv::VideoRoute::Ref2va) shaped.removeMember("references");
-  const char* required = route == dv::VideoRoute::I2V      ? "image_prompts"
+  // A FL2VA deployment runs with no keyframe too (text only).
+  const bool needsFrames = route == dv::VideoRoute::I2V &&
+                           deployment_ != dv::VideoDeployment::Fl2va;
+  const char* required = needsFrames                       ? "image_prompts"
                          : route == dv::VideoRoute::Ref2va ? "references"
                                                            : nullptr;
   if (required != nullptr &&
@@ -710,7 +713,8 @@ bool VideoController::servesGenerations(
     std::optional<domain::video::VideoDeployment> required) const {
   const bool serves =
       deployment_ == domain::video::VideoDeployment::ImageOnly ||
-      deployment_ == domain::video::VideoDeployment::Ref2va;
+      deployment_ == domain::video::VideoDeployment::Ref2va ||
+      deployment_ == domain::video::VideoDeployment::Fl2va;
   if (serves && (!required || *required == deployment_) && service) {
     return true;
   }
@@ -721,7 +725,8 @@ bool VideoController::servesGenerations(
 }
 
 Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
-  return deployment_ == domain::video::VideoDeployment::Ref2va
+  return deployment_ == domain::video::VideoDeployment::Ref2va ||
+                 deployment_ == domain::video::VideoDeployment::Fl2va
              ? domain::video::miniMaxGenerationsJob(job)
              : domain::video::wanGenerationsJob(job);
 }
@@ -745,6 +750,30 @@ void VideoController::generateMiniMaxRef2va(const drogon::HttpRequestPtr& req,
   }
   handle(req, std::move(callback), domain::video::VideoRoute::Ref2va,
          &translated, [](const Json::Value& job) {
+           return domain::video::miniMaxGenerationsJob(job);
+         });
+}
+
+void VideoController::generateMiniMaxFl2va(const drogon::HttpRequestPtr& req,
+                                           Callback&& callback) {
+  if (!servesGenerations(callback, domain::video::VideoDeployment::Fl2va)) {
+    return;
+  }
+  auto json = req->getJsonObject();
+  if (!json) {
+    callback(refusal(422, "Invalid JSON body"));
+    return;
+  }
+  Json::Value translated;
+  try {
+    translated = domain::video::miniMaxFl2vaBody(*json);
+  } catch (const domain::video::MediaRequestError& e) {
+    callback(refusal(e.status(), e.what()));
+    return;
+  }
+  // FL2VA takes its keyframes as image_prompts, like `/generations/i2v`.
+  handle(req, std::move(callback), domain::video::VideoRoute::I2V, &translated,
+         [](const Json::Value& job) {
            return domain::video::miniMaxGenerationsJob(job);
          });
 }

@@ -363,6 +363,12 @@ void registerVideo() {
                        "/v1/generations/minimaxai/minimax-h3-ref2va",
                        "Submit a MiniMax-H3 Ref2VA job");
   routes.registerRoute(video, "GET", "/v1/jobs", "List generations jobs");
+  routes.registerRoute(video, "POST",
+                       "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+                       "Submit a MiniMax-H3 FL2VA LightX2V job");
+  routes.registerRoute(video, "POST",
+                       "/v1/generations/minimaxai/minimax-h3-fl2va",
+                       "Submit a MiniMax-H3 FL2VA job");
   routes.registerRoute(video, "GET", "/v1/jobs/{job_id}",
                        "Get a generations job (outputs when completed)");
   routes.registerRoute(video, "GET", "/v1/jobs/{job_id}/content/{index}",

@@ -60,6 +60,12 @@ class VideoController : public drogon::HttpController<VideoController> {
   ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
                 "/v1/generations/minimaxai/minimax-h3-ref2va", drogon::Post);
   ADD_METHOD_TO(VideoController::listGenerationsJobs, "/v1/jobs", drogon::Get);
+  // MiniMax-H3 FL2VA, served only by a FL2VA deployment (404 otherwise).
+  ADD_METHOD_TO(VideoController::generateMiniMaxFl2va,
+                "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+                drogon::Post);
+  ADD_METHOD_TO(VideoController::generateMiniMaxFl2va,
+                "/v1/generations/minimaxai/minimax-h3-fl2va", drogon::Post);
   ADD_METHOD_TO(VideoController::getGenerationsJob, "/v1/jobs/{job_id}",
                 drogon::Get);
   ADD_METHOD_TO(VideoController::generationsContent,
@@ -105,6 +111,9 @@ class VideoController : public drogon::HttpController<VideoController> {
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void listGenerationsJobs(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxFl2va(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void getGenerationsJob(
