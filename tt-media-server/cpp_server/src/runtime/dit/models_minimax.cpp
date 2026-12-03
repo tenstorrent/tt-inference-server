@@ -18,16 +18,16 @@ namespace {
 // domain/video/h3_admission.hpp, shared with the submit-time check of the
 // server; the model's own policy module in tt-metal owns it
 // (models/tt_dit/pipelines/minimax_h3/policy.py).
-constexpr int kDefaultDurationS = 5;
-constexpr int kFps = 24;
-constexpr int kFramesPerChunk = 17;
-constexpr int kLatentsPerChunk = 5;
+constexpr int DEFAULT_DURATION_S = 5;
+constexpr int FPS = 24;
+constexpr int FRAMES_PER_CHUNK = 17;
+constexpr int LATENTS_PER_CHUNK = 5;
 
-constexpr long kTraceRegionBytes = 1'175'000'000;
-constexpr int kL1SmallBytesBh = 65536;
-constexpr int kL1SmallBytesWh = 32768;
-constexpr int kMaxPayloadBytesBh = 8192;
-constexpr int kMaxPayloadBytesWh = 4096;
+constexpr long TRACE_REGION_BYTES = 1'175'000'000;
+constexpr int L1_SMALL_BYTES_BH = 65536;
+constexpr int L1_SMALL_BYTES_WH = 32768;
+constexpr int MAX_PAYLOAD_BYTES_BH = 8192;
+constexpr int MAX_PAYLOAD_BYTES_WH = 4096;
 
 /** "16:9" (or "16x9", "16/9") -> {16, 9}, restricted to the served set. */
 std::pair<int, int> parseAspectRatio(const std::string& value) {
@@ -41,8 +41,8 @@ std::pair<int, int> parseAspectRatio(const std::string& value) {
 /** Frames for `seconds` at 24 fps, snapped up to the next 17n + 5 the video
  *  VAE can encode. */
 int numFramesFor(int seconds) {
-  int frames = seconds * kFps;
-  while (frames % kFramesPerChunk != kLatentsPerChunk) ++frames;
+  int frames = seconds * FPS;
+  while (frames % FRAMES_PER_CHUNK != LATENTS_PER_CHUNK) ++frames;
   return frames;
 }
 
@@ -95,12 +95,12 @@ DeviceParams MiniMaxModel::deviceParams(const HostEnv& host) const {
   DeviceParams p;
   p.ring = preset.ring;
   p.routerPayloadBytes =
-      host.blackhole ? kMaxPayloadBytesBh : kMaxPayloadBytesWh;
-  p.l1SmallBytes = l1SmallBytes().value_or(host.blackhole ? kL1SmallBytesBh
-                                                          : kL1SmallBytesWh);
+      host.blackhole ? MAX_PAYLOAD_BYTES_BH : MAX_PAYLOAD_BYTES_WH;
+  p.l1SmallBytes = l1SmallBytes().value_or(host.blackhole ? L1_SMALL_BYTES_BH
+                                                          : L1_SMALL_BYTES_WH);
   const auto envTrace = envBoolOrNull("MINIMAX_H3_TRACE_DENOISE");
   if (envTrace.value_or(preset.traceDenoise)) {
-    p.traceRegionBytes = kTraceRegionBytes;
+    p.traceRegionBytes = TRACE_REGION_BYTES;
   }
   return p;
 }
@@ -127,7 +127,7 @@ Json::Value MiniMaxModel::adapterOptions(const HostEnv& host) const {
 Json::Value MiniMaxModel::buildCall(const DiTRequest& r) const {
   const auto [ratioW, ratioH] = r.aspectRatio ? parseAspectRatio(*r.aspectRatio)
                                               : std::pair<int, int>{16, 9};
-  int seconds = kDefaultDurationS;
+  int seconds = DEFAULT_DURATION_S;
   if (r.duration) {
     try {
       tt::domain::video::h3::validateDuration(*r.duration);
