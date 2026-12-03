@@ -214,9 +214,7 @@ def test_minimax_h3_fl2va_generation_sends_only_fields_h3_accepts(monkeypatch):
 
     assert ok is True
     assert job_id == "job-h3"
-    assert captured["url"].endswith(
-        "v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v"
-    )
+    assert captured["url"].endswith("v1/generations/lightx2v/minimax-h3-fl2va-lightx2v")
     assert captured["payload"] == {
         "prompt": "a volcano erupting",
         "duration": 5,
@@ -282,7 +280,7 @@ def test_minimax_h3_ref2va_generation_sends_one_reference_image(monkeypatch):
     assert ok is True
     assert job_id == "job-ref"
     assert captured["url"].endswith(
-        "v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
+        "v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
     )
     assert captured["payload"] == {
         "prompt": "a volcano erupting",
