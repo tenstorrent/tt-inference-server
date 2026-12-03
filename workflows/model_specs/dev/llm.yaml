@@ -3580,7 +3580,8 @@ templates:
         HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared
         # The pre-fetch table (a file, 81 KB) that HY4_MLP2_PRE=6 reads: a copy of tt-metal's
         # fused/serve/agentx/pre_table.pt (pre_table.py beside it says how it was made).
-        # Without the file the model build ends in torch.load's FileNotFoundError.
+        # (Before the launcher's check a start without the file ended inside the model build,
+        # in torch.load's FileNotFoundError.)
         HY4_MLP2_PRE_TABLE: weights/mlp2/popular.pt
       # Written by the start itself: the launcher creates a missing directory, and each has
       # to be writable.
@@ -3589,9 +3590,11 @@ templates:
         # the home directory of the container, which is not on the cache volume and goes
         # with the container: every start would compile every kernel again.
         TT_METAL_CACHE: kernel-cache
-        # The prefill stack's converted weights (5.8 GB). The stack converts what it does not
-        # find there from the checkpoint; a start on an empty directory has not been timed
-        # here. It keeps its MTP level's weights (0.15 GB) in a directory beside this one.
+        # The prefill stack's converted weights: 446 GB once it is full. The stack converts
+        # what it does not find there from the checkpoint, so the first start fills it: the
+        # stack's build took 1,877 s in a start that converted layers 5 .. 77, and a start on
+        # an empty directory has not been timed. It keeps its MTP level's weights (0.15 GB) in
+        # a directory beside this one.
         PREFILL_TTNN_CACHE: prefill-cache/weights
         # The draft layer's token table (1.5 GB): made from the checkpoint when the file is
         # missing or carries another checkpoint's stamp (33 s in the one log that shows it).
