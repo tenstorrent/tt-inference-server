@@ -475,6 +475,24 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # Hy4-preview on BLACKHOLE_GALAXY (dev catalog; impl hy4-preview, tt-metal
+    # models/experimental/hy4_preview). InferenceX agentx replay only, at the
+    # entry's 8 users. Full (1M) dataset: the spec serves one conversation of
+    # up to 1048576 positions, and the runs the entry's figures come from
+    # replayed this corpus with --max-context-length 1048576 in the CI shape
+    # (900 s, 3 warmup requests a lane, 32 traces). Same InferenceX pin as the
+    # entries above.
+    AgenticTracesConfig(
+        model_id="id_hy4-preview_Hy4-preview_blackhole_galaxy",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=_agentx_concurrency(8),
+            ),
+        ),
+    ),
 ]
 
 AGENTIC_TRACES_CONFIGS: Dict[str, AgenticTracesConfig] = map_configs_by_attr(
