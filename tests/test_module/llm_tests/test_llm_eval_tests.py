@@ -177,6 +177,27 @@ def test_client_concurrency_override_replaces_num_concurrent_and_clamp(monkeypat
     assert num_concurrent() == "256"
 
 
+def test_batch_size_clamp_skips_lmms_eval_openai_compatible():
+    """lm-eval batch size is clamped to the device concurrency; lmms-eval's
+    openai_compatible batch size is only a waiting point (its own thread pool
+    bounds concurrency), so it passes through unclamped."""
+
+    def batch_size(task):
+        command = [str(p) for p in _build_eval_test_command(task)]
+        return command[command.index("--batch_size") + 1]
+
+    assert batch_size(EvalTask(task_name="mmlu_pro", batch_size=64)) == "1"
+    vision = EvalTask(
+        task_name="chartqapro",
+        eval_class="openai_compatible",
+        workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+        apply_chat_template=False,
+        use_chat_api=True,
+        batch_size=2048,
+    )
+    assert batch_size(vision) == "2048"
+
+
 def test_mistral_7b_mmlu_pro_runs_single_turn():
     """Mistral's template rejects consecutive user turns, which mmlu_pro's
     multiturn few-shot layout produces (its examples carry the answer in the

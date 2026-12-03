@@ -2370,6 +2370,35 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# Qwen3.8-27B GPU reference, handwritten (the gpu-ref sweep leaves alone any
+# model with a GPU spec outside its generated block). It differs from the
+# derived row in one way: it serves images, so the lmms-eval vision eval
+# (chartqapro) gets a GPU reference. The TT rows above serve the text
+# decoder only, so they skip that task (llm_module/eval_configs.py). Text
+# prompts are served exactly as before.
+- weights:
+    - Qwen/Qwen3.8-27B
+  impl: quetzal
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 262144  # quetzal P300X2 row max_context 262144, native 262144
+      default_impl: true
+      vllm_args:
+        revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
+        tokenizer_revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
+        # ChartQA Pro sends one chart per question; no video evals.
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+        reasoning_parser: qwen3
+  status: EXPERIMENTAL
+
 - weights:
     - Qwen/Qwen3-32B
   impl: qwen3_32b_galaxy
@@ -6880,24 +6909,6 @@ templates:
     vllm_args:
       revision: 6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
       tokenizer_revision: 6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
-      # text only, as the TT row serves the text decoder
-      limit_mm_per_prompt: {"image": 0, "video": 0}
-      enable_auto_tool_choice: true
-      tool_call_parser: qwen3_coder
-      reasoning_parser: qwen3
-  status: EXPERIMENTAL
-- weights:
-  - Qwen/Qwen3.8-27B
-  impl: quetzal
-  inference_engine: VLLM
-  device_model_specs:
-  - device: GPU
-    max_concurrency: 32
-    max_context: 262144  # quetzal P300X2 row max_context 262144, native 262144
-    default_impl: true
-    vllm_args:
-      revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
-      tokenizer_revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
       # text only, as the TT row serves the text decoder
       limit_mm_per_prompt: {"image": 0, "video": 0}
       enable_auto_tool_choice: true

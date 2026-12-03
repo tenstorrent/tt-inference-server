@@ -534,7 +534,16 @@ def build_eval_command(
             )
 
     effective_batch_size = task.batch_size
-    if effective_batch_size and device_max_concurrency:
+    # lmms-eval's openai_compatible client does not send a batch at once: it
+    # keeps at most 32 requests in flight (a fixed thread pool) and waits for
+    # the whole batch before starting the next. Its batch size is only that
+    # waiting point, so clamping it to the device concurrency would not bound
+    # load; it would just make long-reasoning stragglers stall the server.
+    clamp_batch = not (
+        task.workflow_venv_type == WorkflowVenvType.EVALS_VISION
+        and task.eval_class == "openai_compatible"
+    )
+    if effective_batch_size and device_max_concurrency and clamp_batch:
         effective_batch_size = min(effective_batch_size, device_max_concurrency)
         if effective_batch_size != task.batch_size:
             logger.info(

@@ -139,3 +139,44 @@ class TestPrepareLocalDataset:
         assert (first / "tau3-banking_knowledge-task-001").is_dir()
         assert len(calls) == n_calls
         assert not list(first.parent.parent.glob("*.tmp-*"))
+
+
+class TestCweBench:
+    def test_has_a_downloader(self):
+        from llm_module.agentic.cwe_bench import CWE_BENCH_DATASET
+
+        assert CWE_BENCH_DATASET in local_datasets._GENERATORS
+
+    def test_downloads_the_pinned_revision_once_then_reuses_it(self, tmp_path):
+        from llm_module.agentic import cwe_bench
+
+        python = tmp_path / "venv" / "bin" / "python"
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            assert cmd[3:5] == [cwe_bench.CWE_BENCH_DATASET, cwe_bench.CWE_BENCH_REVISION]
+            out = Path(cmd[5])
+            (out / "tasks" / "c-cwe290-e0ad1617").mkdir(parents=True)
+            (out / ".cache").mkdir()
+
+        with patch.object(cwe_bench.subprocess, "run", side_effect=fake_run):
+            first = prepare_local_dataset(cwe_bench.CWE_BENCH_DATASET, python)
+            second = prepare_local_dataset(cwe_bench.CWE_BENCH_DATASET, python)
+
+        assert first == second
+        assert first.name == "tasks"
+        assert first.parent.parent == tmp_path / "venv" / "harbor-datasets"
+        assert (first / "c-cwe290-e0ad1617").is_dir()
+        assert not (first.parent / ".cache").exists()
+        assert len(calls) == 1
+
+    def test_a_failed_download_explains_the_gate(self, tmp_path):
+        from llm_module.agentic import cwe_bench
+
+        def fail(cmd, **kwargs):
+            raise cwe_bench.subprocess.CalledProcessError(1, cmd)
+
+        with patch.object(cwe_bench.subprocess, "run", side_effect=fail):
+            with pytest.raises(RuntimeError, match="hf auth login"):
+                cwe_bench.download_cwe_bench(tmp_path / "venv" / "bin" / "python")

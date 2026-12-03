@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+from pathlib import Path
+
 from llm_module.benchmark_configs import get_llm_configs
 from reference_config.benchmarking.benchmark_config import get_benchmark_config
 from reference_config.evals.eval_config import _eval_config_map
@@ -54,10 +56,14 @@ def test_qwen38_release_has_one_result_per_requested_eval_suite():
         "r1_gpqa_diamond",
         "terminal_bench_2_1",
         "swe_bench_verified",
+        "chartqapro",
+        "cwe_bench",
     ]
     assert [task.workflow_venv_type for task in tasks] == [
         WorkflowVenvType.EVALS_COMMON,
         WorkflowVenvType.EVALS_AGENTIC,
+        WorkflowVenvType.EVALS_AGENTIC,
+        WorkflowVenvType.EVALS_VISION,
         WorkflowVenvType.EVALS_AGENTIC,
     ]
     assert tasks[0].limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 10
@@ -70,3 +76,52 @@ def test_qwen38_release_has_one_result_per_requested_eval_suite():
     assert swe.n_concurrent_trials == 5
     assert terminal.agent_timeout_sec == swe.agent_timeout_sec == 6 * 60 * 60
     assert swe.llm_timeout_sec == 60 * 60
+
+
+def test_qwen38_chartqapro_uses_the_vendored_task_and_lifts_the_output_cap():
+    task = _eval_config_map["Qwen/Qwen3.8-27B"].tasks[3]
+
+    assert task.eval_class == "openai_compatible"
+    assert (Path(task.include_path) / "chartqapro.yaml").is_file()
+    # Thinking stays on; lmms-eval caps max_new_tokens at 4096 and the request
+    # body overrides it.
+    assert task.thinking is None
+    assert task.request_body["max_tokens"] == 32 * 1024
+    assert task.score.score_func_kwargs["result_keys"] == ["relaxed_overall,none"]
+
+
+def test_qwen38_cwe_bench_runs_the_public_set():
+    cfg = _eval_config_map["Qwen/Qwen3.8-27B"].tasks[4].agentic_eval_config
+
+    assert cfg.dataset == "collinear-ai/cwe-bench"
+    assert cfg.agent == "opencode"
+    # Tasks run the agent offline; opencode calls the model from inside.
+    assert cfg.allow_agent_endpoint is True
+    assert cfg.model_provider == "vllm"
+    provider = cfg.agent_kwargs["opencode_config"]["provider"]["vllm"]
+    assert provider["npm"] == "@ai-sdk/openai-compatible"
+    assert "Qwen/Qwen3.8-27B" in provider["models"]
+    assert cfg.agent_timeout_sec == 60 * 60
+    assert len(cfg.task_names_map[EvalLimitMode.CI_NIGHTLY]) == 5
+
+
+def test_qwen38_serves_images_on_gpu_only():
+    templates = load_templates_from_yaml(
+        get_repo_root_path() / "workflows" / "model_specs" / "dev" / "llm.yaml"
+    )
+    specs = [
+        spec
+        for t in templates
+        if t.weights == ["Qwen/Qwen3.8-27B"]
+        for spec in t.expand_to_specs()
+    ]
+    by_device = {}
+    for spec in specs:
+        by_device.setdefault(spec.device_type.name, []).append(spec)
+
+    gpu = by_device["GPU"]
+    assert len(gpu) == 1
+    assert "image" in gpu[0].supported_modalities
+    assert gpu[0].device_model_spec.vllm_args["limit_mm_per_prompt"]["image"] == 1
+    for spec in by_device["P300X2"]:
+        assert "image" not in spec.supported_modalities

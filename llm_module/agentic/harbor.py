@@ -56,6 +56,9 @@ _DEFAULT_BRIDGE_GATEWAY = "172.17.0.1"
 # bring its generated model config to parity with the standalone SWE-bench
 # harness (see ``_apply_mini_swe_agent_defaults``).
 _MINI_SWE_AGENT = "mini-swe-agent"
+# Harbor's built-in agents that it installs and runs inside the task container
+# (terminus-2 runs on the host), so their endpoint must be reachable from there.
+_IN_CONTAINER_AGENTS = (_MINI_SWE_AGENT, "opencode")
 # Custom agents that run inside the task container, as mini-swe-agent does
 # (terminus-2 and other agents run on the host): the tau3 adapter's LLM agent
 # runs run_tau3_llm_agent.py in the container.
@@ -202,7 +205,7 @@ def _get_agent_endpoint(config: HarborRunConfig) -> str:
 
 def _agent_in_task_container(config: HarborRunConfig) -> bool:
     if config.agent_import_path is None:
-        return config.agent == _MINI_SWE_AGENT
+        return config.agent in _IN_CONTAINER_AGENTS
     return config.agent_import_path in _IN_CONTAINER_AGENT_IMPORTS
 
 

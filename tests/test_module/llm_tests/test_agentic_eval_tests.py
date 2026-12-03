@@ -1068,6 +1068,33 @@ class TestMiniSweAgentParity:
         assert "extra_docker_compose" not in harbor_config["environment"]
 
     @patch.object(harbor, "_docker_host_address", return_value="172.17.0.1")
+    def test_opencode_runs_in_the_container_under_its_own_provider(
+        self, _host_address, tmp_path
+    ):
+        """opencode runs inside the task container, so it gets the host address;
+        model_provider names its provider (opencode sends "openai" to the
+        Responses API)."""
+        task = _swebench_task()
+        object.__setattr__(task.agentic_eval_config, "agent", "opencode")
+        object.__setattr__(task.agentic_eval_config, "model_provider", "vllm")
+        object.__setattr__(task.agentic_eval_config, "allow_agent_endpoint", True)
+        cfg = build_harbor_config(
+            task,
+            _server(),
+            DriverContext(output_dir=tmp_path, device="N150"),
+            n_tasks=1,
+        )
+        assert cfg.model_name.startswith("vllm/")
+
+        with patch.object(harbor, "run_with_progress", return_value=17):
+            harbor.run(cfg)
+
+        config_path = cfg.jobs_dir / f"{cfg.task_name}_harbor_config.json"
+        agent = json.loads(config_path.read_text())["agents"][0]
+        assert agent["env"]["OPENAI_BASE_URL"] == "http://172.17.0.1:8000/v1"
+        assert agent["extra_allowed_hosts"] == ["172.17.0.1"]
+
+    @patch.object(harbor, "_docker_host_address", return_value="172.17.0.1")
     def test_allow_agent_endpoint_allowlists_the_task_side_host(
         self, _host_address, tmp_path
     ):
