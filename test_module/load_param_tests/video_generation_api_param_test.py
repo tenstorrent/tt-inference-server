@@ -150,7 +150,7 @@ def variants(
             "aspect_ratio": model.default_aspect_ratio,
             "size": model.size,
             "duration": model.default_duration,
-            "fps": model.fps,
+            **({"fps": model.fps} if model.fps_is_a_field else {}),
         }
         text_base = default
     elif model.kind == "keyframes":
