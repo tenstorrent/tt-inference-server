@@ -558,7 +558,7 @@ nemotron35_lightning_qb2_impl = ImplSpec(
 # shim, selected with TT_MODEL_CLASS_OVERRIDES). Its own revision: the package is not in
 # AGENTIC_MODELS_QB2_REVISION. Head of agentic-models#335 (vkovacevic/inkling-2-mini-qb2); replace with the
 # agentic-models merge commit before this merges (agentic-models#335 merges first).
-AGENTIC_MODELS_INKLING_REVISION = "f4ae794d"
+AGENTIC_MODELS_INKLING_REVISION = "6fc7e1cf"
 inkling2_mini_qb2_impl = ImplSpec(
     impl_id="inkling2_mini_qb2",
     impl_name="inkling2-mini-qb2",
