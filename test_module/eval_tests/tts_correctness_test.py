@@ -256,6 +256,49 @@ def default_asr_workers(cpus: int) -> int:
     return max(1, min(MAX_ASR_WORKERS, cpus // 4))
 
 
+def load_asr(model_name: str, workers: int, threads: int):
+    """Load faster-whisper once; return a thread-safe ``wav path -> text``.
+
+    ``num_workers`` lets ``workers`` threads transcribe in parallel, each
+    with ``threads`` CTranslate2 threads. Greedy, no timestamps and
+    no carry-over between 30 s windows; no VAD, so a runaway response's
+    extra speech still shows up as insertions.
+    """
+    import numpy as np
+    from faster_whisper import WhisperModel
+    from scipy.signal import resample_poly
+
+    model = WhisperModel(
+        model_name,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=threads,
+        num_workers=workers,
+    )
+
+    def transcribe(path: str) -> str:
+        audio = decode_streamed_wav(Path(path).read_bytes())
+        samples = audio.samples
+        if audio.sample_rate != ASR_SAMPLE_RATE:
+            g = gcd(audio.sample_rate, ASR_SAMPLE_RATE)
+            samples = resample_poly(
+                samples, ASR_SAMPLE_RATE // g, audio.sample_rate // g
+            )
+        segments, _ = model.transcribe(
+            np.asarray(samples, dtype=np.float32),
+            language="en",
+            task="transcribe",
+            beam_size=1,
+            temperature=0.0,
+            without_timestamps=True,
+            condition_on_previous_text=False,
+            vad_filter=False,
+        )
+        return " ".join(s.text.strip() for s in segments).strip()
+
+    return transcribe
+
+
 class TTSCorrectnessTest(BaseTest):
     """One prompt sent many times; every response transcribed and graded."""
 
@@ -417,54 +460,14 @@ class TTSCorrectnessTest(BaseTest):
 
         return list(await asyncio.gather(*(one(i) for i in range(count))))
 
-    @staticmethod
-    def _load_asr(model_name: str, workers: int, threads: int):
-        """Load faster-whisper once; return a thread-safe ``wav path -> text``.
-
-        ``num_workers`` lets ``workers`` threads transcribe in parallel, each
-        with ``threads`` CTranslate2 threads. Greedy, no timestamps and
-        no carry-over between 30 s windows; no VAD, so a runaway response's
-        extra speech still shows up as insertions.
-        """
-        import numpy as np
-        from faster_whisper import WhisperModel
-        from scipy.signal import resample_poly
-
-        model = WhisperModel(
-            model_name,
-            device="cpu",
-            compute_type="int8",
-            cpu_threads=threads,
-            num_workers=workers,
-        )
-
-        def transcribe(path: str) -> str:
-            audio = decode_streamed_wav(Path(path).read_bytes())
-            samples = audio.samples
-            if audio.sample_rate != ASR_SAMPLE_RATE:
-                g = gcd(audio.sample_rate, ASR_SAMPLE_RATE)
-                samples = resample_poly(
-                    samples, ASR_SAMPLE_RATE // g, audio.sample_rate // g
-                )
-            segments, _ = model.transcribe(
-                np.asarray(samples, dtype=np.float32),
-                language="en",
-                task="transcribe",
-                beam_size=1,
-                temperature=0.0,
-                without_timestamps=True,
-                condition_on_previous_text=False,
-                vad_filter=False,
-            )
-            return " ".join(s.text.strip() for s in segments).strip()
-
-        return transcribe
+    _load_asr = staticmethod(load_asr)
 
 
 __all__ = [
     "TTSCorrectnessTest",
     "cpu_budget",
     "grade",
+    "load_asr",
     "normalize",
     "number_errors",
     "spell_number",
