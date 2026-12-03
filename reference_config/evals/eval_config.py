@@ -14325,6 +14325,41 @@ _eval_config_list = [
         hf_model_repo="Amazon-FMR/Ergo-bf16",
         tasks=[
             EvalTask(
+                task_name="gpqa_diamond_cot_zeroshot",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=3,
+                # The d-gen Dynamo frontend serves /v1/chat/completions.
+                use_chat_api=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,flexible-extract",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 418816,
+                    "timeout": 7200,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 400 * 1024,
+                    # Ergo's end-of-turn token (tokenizer_config eos_token).
+                    "until": ["<ctrl100>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "stream": "true",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.999,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
                 task_name="aa_omniscience",
                 include_path=_AA_OMNISCIENCE_LM_EVAL_TASKS,
                 workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
