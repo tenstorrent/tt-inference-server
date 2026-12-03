@@ -3522,20 +3522,43 @@ templates:
       reasoning_parser_name: hy_v4
       tool_call_parser_name: hy_v4
       # The engine reads the checkpoint from HY4_HF_MODEL and converts the decode side's
-      # attention, router and head weights from it at every start. The expert streams are
-      # not made at a start: they are prepared on the host with tt-metal's tools and looked
-      # up under the TT cache at these paths. These are the path variables the serving form
-      # reads (tt-metal fused/serve/agentx/README.md says what makes each):
+      # attention, router and head weights from it at every start. The expert files are not
+      # made at a start: they are prepared once, on the host alone (tt-metal's tools run on
+      # the simulated mesh, TT_METAL_MOCK_CLUSTER_DESC_PATH set, and open no board), and
+      # looked up under TT_CACHE_PATH. tt-metal fused/serve/agentx/README.md ("Files the
+      # build reads") is the reference for what makes each. The sizes below are those of the
+      # files the measured runs loaded; the times are from the logs of the preparation runs.
       model_path_env: HY4_HF_MODEL
+      # Prepared ahead. The launcher refuses to start, before vLLM is launched and the device
+      # is opened, when one of these paths does not exist; its message names every missing
+      # variable and path.
       tt_cache_path_envs:
-        # The prefill stack's converted weights. The stack keeps its MTP level's weights in
-        # a directory beside this one and writes there at a start: the place must be writable.
+        # Layer 0's dense FFN, <path>/layer0/tp32: tt-metal fused/moe/prepare.py
+        # --layers 0 --split tp32 --out <path>. 0.38 GB, 5 s.
+        HY4_MOE_STREAMS: weights/moe
+        # The experts of MoE layers 1 .. 77 in the shared order, one copy for prefill and
+        # decode, <path>/layer<N>/tp8g4: fused/moe/prepare.py --layers 1 2 .. 77 --split tp8g4
+        # --order shared --kinds gate_up down --out <path>. 432 GB (5.6 GB a layer); 36 to
+        # 101 s a layer, 86 minutes of layer time in all (three workers side by side took
+        # about 29 minutes each).
+        HY4_SHARED_STREAMS: weights/moe_shared
+        # The draft (MTP) layer's experts in the shared order: tt-metal
+        # fused/serve/agentx/prepare_mtp_shared.py <path>. 5.6 GB, 22 s.
+        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared
+        # The pre-fetch table (a file, 81 KB) that HY4_MLP2_PRE=6 reads: a copy of tt-metal's
+        # fused/serve/agentx/pre_table.pt (pre_table.py beside it says how it was made).
+        # Without the file the model build ends in torch.load's FileNotFoundError.
+        HY4_MLP2_PRE_TABLE: weights/mlp2/popular.pt
+      # Written by the start itself: the launcher creates a missing directory, and each has
+      # to be writable.
+      tt_cache_dir_envs:
+        # The prefill stack's converted weights (5.8 GB). The stack converts what it does not
+        # find there from the checkpoint; a start on an empty directory has not been timed
+        # here. It keeps its MTP level's weights (0.15 GB) in a directory beside this one.
         PREFILL_TTNN_CACHE: prefill-cache/weights
-        HY4_MOE_STREAMS: weights/moe  # layer 0's experts
-        HY4_SHARED_STREAMS: weights/moe_shared  # MoE layers 1 .. 77, one copy for prefill and decode
-        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared  # the draft layer's experts
-        HY4_MTP_TABLE_DIR: weights/mtp  # the draft layer's token table, made at the first start
-        HY4_MLP2_PRE_TABLE: weights/mlp2/popular.pt  # the pre-fetch table (a file)
+        # The draft layer's token table (1.5 GB): made from the checkpoint when the file is
+        # missing or carries another checkpoint's stamp (33 s in the one log that shows it).
+        HY4_MTP_TABLE_DIR: weights/mtp
 
 # GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md).
 # No TT device entry yet.

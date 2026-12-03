@@ -1754,43 +1754,133 @@ def test_hy4_preview_environment_selects_the_engine_and_the_loop(
     assert spec.has_builtin_warmup is True
 
 
+def _hy4_preview_model_setup_env(monkeypatch, tmp_path, module, spec):
+    """model_setup's environment for the Hy4 entry, with an empty TT cache."""
+    weights_dir = tmp_path / "weights"
+    weights_dir.mkdir()
+    tt_cache = tmp_path / "tt-cache"
+    tt_cache.mkdir()
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
+    monkeypatch.setenv("MODEL_WEIGHTS_DIR", str(weights_dir))
+    monkeypatch.setenv("TT_CACHE_PATH", str(tt_cache))
+    names = (
+        list(spec.metadata["tt_cache_path_envs"])
+        + list(spec.metadata["tt_cache_dir_envs"])
+        + ["HY4_HF_MODEL", "HF_MODEL", "VLLM_LOGGING_CONFIG_PATH"]
+    )
+    for name in names:
+        monkeypatch.setenv(name, "/stale")
+    module.set_vllm_logging_config.return_value = ("logging.json", "server.log")
+    module.create_model_symlink.return_value = str(weights_dir)
+    return weights_dir, tt_cache
+
+
+def _prepare_hy4_preview_files(spec, tt_cache, leave_out=()):
+    for name, relative_path in spec.metadata["tt_cache_path_envs"].items():
+        if name in leave_out:
+            continue
+        path = tt_cache / relative_path
+        if path.suffix:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"")
+        else:
+            path.mkdir(parents=True)
+
+
 def test_hy4_preview_weight_files_are_looked_up_under_the_tt_cache(
     monkeypatch, tmp_path, run_vllm_api_server_module
 ):
     module = run_vllm_api_server_module
     spec = _hy4_preview_spec()
-    weights_dir = tmp_path / "weights"
-    weights_dir.mkdir()
-    tt_cache = tmp_path / "tt-cache"
-    monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
-    monkeypatch.setenv("MODEL_WEIGHTS_DIR", str(weights_dir))
-    monkeypatch.setenv("TT_CACHE_PATH", str(tt_cache))
-    names = list(spec.metadata["tt_cache_path_envs"]) + [
-        "HY4_HF_MODEL",
-        "HF_MODEL",
-        "VLLM_LOGGING_CONFIG_PATH",
-    ]
-    for name in names:
-        monkeypatch.setenv(name, "/stale")
-    module.set_vllm_logging_config.return_value = ("logging.json", "server.log")
-    module.create_model_symlink.return_value = str(weights_dir)
+    weights_dir, tt_cache = _hy4_preview_model_setup_env(
+        monkeypatch, tmp_path, module, spec
+    )
+    _prepare_hy4_preview_files(spec, tt_cache)
     module.model_setup(
         {"hf_model_repo": spec.hf_model_repo, "metadata": dict(spec.metadata)}
     )
     assert os.environ["HY4_HF_MODEL"] == str(weights_dir)
+    # Prepared ahead of the first start: the four the serving form reads.
+    assert set(spec.metadata["tt_cache_path_envs"]) == {
+        "HY4_MOE_STREAMS",
+        "HY4_SHARED_STREAMS",
+        "HY4_MTP_SHARED_STREAMS",
+        "HY4_MLP2_PRE_TABLE",
+    }
+    assert os.environ["HY4_MOE_STREAMS"] == str(tt_cache / "weights" / "moe")
     assert os.environ["HY4_SHARED_STREAMS"] == str(tt_cache / "weights" / "moe_shared")
-    # Variables the serving form does not read are not declared.
-    assert "HY4_DECODE_WEIGHT_CACHE" not in spec.metadata["tt_cache_path_envs"]
-    assert "HY4_MTP_STREAMS" not in spec.metadata["tt_cache_path_envs"]
-    assert os.environ["PREFILL_TTNN_CACHE"] == str(
-        tt_cache / "prefill-cache" / "weights"
-    )
     assert os.environ["HY4_MTP_SHARED_STREAMS"] == str(
         tt_cache / "weights" / "moe_mtp_shared"
     )
     assert os.environ["HY4_MLP2_PRE_TABLE"] == str(
         tt_cache / "weights" / "mlp2" / "popular.pt"
     )
+    # Variables the serving form does not read are not declared.
+    declared = set(spec.metadata["tt_cache_path_envs"]) | set(
+        spec.metadata["tt_cache_dir_envs"]
+    )
+    assert "HY4_DECODE_WEIGHT_CACHE" not in declared
+    assert "HY4_MTP_STREAMS" not in declared
+    # Written by the start itself: created by the launcher when missing.
+    prefill_cache = tt_cache / "prefill-cache" / "weights"
+    token_table_dir = tt_cache / "weights" / "mtp"
+    assert os.environ["PREFILL_TTNN_CACHE"] == str(prefill_cache)
+    assert os.environ["HY4_MTP_TABLE_DIR"] == str(token_table_dir)
+    assert prefill_cache.is_dir() and token_table_dir.is_dir()
+
+
+def test_hy4_preview_start_is_refused_when_prepared_files_are_missing(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    """Nothing in a start makes the expert files or the pre-fetch table: a start
+    without them is refused before vLLM is launched, with every missing path named."""
+    module = run_vllm_api_server_module
+    spec = _hy4_preview_spec()
+    _, tt_cache = _hy4_preview_model_setup_env(monkeypatch, tmp_path, module, spec)
+    missing = ("HY4_MTP_SHARED_STREAMS", "HY4_MLP2_PRE_TABLE")
+    _prepare_hy4_preview_files(spec, tt_cache, leave_out=missing)
+    with pytest.raises(FileNotFoundError) as refused:
+        module.model_setup(
+            {"hf_model_repo": spec.hf_model_repo, "metadata": dict(spec.metadata)}
+        )
+    message = str(refused.value)
+    assert f"TT_CACHE_PATH={tt_cache}" in message
+    assert (
+        f"HY4_MTP_SHARED_STREAMS={tt_cache / 'weights' / 'moe_mtp_shared'}" in message
+    )
+    assert (
+        f"HY4_MLP2_PRE_TABLE={tt_cache / 'weights' / 'mlp2' / 'popular.pt'}" in message
+    )
+    # The paths that exist are not listed, no variable is set, and nothing is created.
+    assert "HY4_MOE_STREAMS" not in message
+    assert "HY4_SHARED_STREAMS=" not in message
+    assert os.environ["HY4_MOE_STREAMS"] == "/stale"
+    assert os.environ["PREFILL_TTNN_CACHE"] == "/stale"
+    assert not (tt_cache / "prefill-cache").exists()
+
+
+def test_tt_cache_envs_refuse_one_variable_in_both_mappings(
+    tmp_path, run_vllm_api_server_module
+):
+    (tmp_path / "a").mkdir()
+    with pytest.raises(ValueError, match="both set: SOME_DIR"):
+        run_vllm_api_server_module._tt_cache_env_vars(
+            {
+                "tt_cache_path_envs": {"SOME_DIR": "a"},
+                "tt_cache_dir_envs": {"SOME_DIR": "b"},
+            },
+            tmp_path,
+        )
+    assert not (tmp_path / "b").exists()
+
+
+def test_tt_cache_dir_envs_are_checked_like_the_prepared_paths(
+    tmp_path, run_vllm_api_server_module
+):
+    with pytest.raises(ValueError, match="tt_cache_dir_envs"):
+        run_vllm_api_server_module._tt_cache_env_vars(
+            {"tt_cache_dir_envs": {"SOME_DIR": "../outside"}}, tmp_path
+        )
 
 
 @pytest.mark.parametrize(
@@ -1815,3 +1905,5 @@ def test_tt_cache_path_envs_absent_sets_nothing(tmp_path, run_vllm_api_server_mo
     module = run_vllm_api_server_module
     assert module._tt_cache_path_env_vars(None, tmp_path) == {}
     assert module._tt_cache_path_env_vars({}, tmp_path) == {}
+    assert module._tt_cache_env_vars({}, tmp_path) == {}
+    assert list(tmp_path.iterdir()) == []

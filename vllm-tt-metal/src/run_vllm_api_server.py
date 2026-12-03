@@ -821,33 +821,69 @@ def register_tt_models(impl_id=None):
     )
 
 
-def _tt_cache_path_env_vars(tt_cache_path_envs, tt_cache_path: Path) -> dict:
+def _tt_cache_path_env_vars(
+    tt_cache_path_envs, tt_cache_path: Path, key: str = "tt_cache_path_envs"
+) -> dict:
     """Environment variables that point a model at its files under the TT cache.
 
-    ``metadata.tt_cache_path_envs`` maps a variable name to a path relative to
-    ``TT_CACHE_PATH``. A model whose weight files are prepared ahead of the
-    first start, and read from several directories named by its own variables,
-    declares them here instead of carrying host paths in ``env_vars``.
+    ``metadata.tt_cache_path_envs`` and ``metadata.tt_cache_dir_envs`` map a
+    variable name to a path relative to ``TT_CACHE_PATH``. A model that reads
+    its files from several places named by its own variables declares them
+    there instead of carrying host paths in ``env_vars``.
     """
     if not tt_cache_path_envs:
         return {}
     if not isinstance(tt_cache_path_envs, dict):
-        raise ValueError("tt_cache_path_envs must map variable names to paths")
+        raise ValueError(f"{key} must map variable names to paths")
     env_vars = {}
     for name, relative_path in tt_cache_path_envs.items():
         if not isinstance(name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name):
-            raise ValueError(
-                "tt_cache_path_envs keys must be environment variable names"
-            )
+            raise ValueError(f"{key} keys must be environment variable names")
         if not isinstance(relative_path, str) or not relative_path:
-            raise ValueError(f"tt_cache_path_envs[{name}] must be a relative path")
+            raise ValueError(f"{key}[{name}] must be a relative path")
         path = Path(relative_path)
         if path.is_absolute() or ".." in path.parts:
             raise ValueError(
-                f"tt_cache_path_envs[{name}] must stay inside the TT cache: {relative_path}"
+                f"{key}[{name}] must stay inside the TT cache: {relative_path}"
             )
         env_vars[name] = str(tt_cache_path / path)
     return env_vars
+
+
+def _tt_cache_env_vars(metadata: dict, tt_cache_path: Path) -> dict:
+    """The model's path variables under the TT cache, checked before the server starts.
+
+    ``tt_cache_path_envs`` names files and directories that are prepared ahead
+    of the first start: nothing in a start makes them, so a missing one is
+    refused here, in one message that lists every missing variable and path,
+    instead of failing inside the model build with the device open.
+    ``tt_cache_dir_envs`` names directories the start itself writes (caches it
+    fills when they are empty): they are created when missing.
+    """
+    prepared = _tt_cache_path_env_vars(
+        metadata.get("tt_cache_path_envs"), tt_cache_path
+    )
+    missing = [
+        f"{name}={path}" for name, path in prepared.items() if not Path(path).exists()
+    ]
+    if missing:
+        raise FileNotFoundError(
+            "prepared model files are missing under the TT cache "
+            f"(TT_CACHE_PATH={tt_cache_path}): {', '.join(missing)}. "
+            "They are not made at a start: prepare them first (the model's "
+            "entry in the model specs says what makes each)."
+        )
+    written = _tt_cache_path_env_vars(
+        metadata.get("tt_cache_dir_envs"), tt_cache_path, key="tt_cache_dir_envs"
+    )
+    both = sorted(set(prepared) & set(written))
+    if both:
+        raise ValueError(
+            f"tt_cache_path_envs and tt_cache_dir_envs both set: {', '.join(both)}"
+        )
+    for path in written.values():
+        Path(path).mkdir(parents=True, exist_ok=True)
+    return {**prepared, **written}
 
 
 def model_setup(model_spec_json):
@@ -888,9 +924,8 @@ def model_setup(model_spec_json):
             raise ValueError("model_path_env must be an environment variable name")
         dynamic_env_vars[model_path_env] = str(weights_dir)
     dynamic_env_vars.update(
-        _tt_cache_path_env_vars(
-            model_spec_json.get("metadata", {}).get("tt_cache_path_envs"),
-            Path(os.environ["TT_CACHE_PATH"]),
+        _tt_cache_env_vars(
+            model_spec_json.get("metadata") or {}, Path(os.environ["TT_CACHE_PATH"])
         )
     )
 
