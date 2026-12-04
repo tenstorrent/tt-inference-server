@@ -17,6 +17,9 @@ Measurement definitions:
   * Throughput counts the successful requests SENT in the window (the arrival
     cohort) and follows them through the drain; capped responses get no
     character credit.
+  * Margin is each request's least buffered audio at a chunk arrival, with
+    playback starting at the first chunk (``tts_client.playback_margin_s``).
+    Rows report its p50, p5 and min: the low tail is what a listener hears.
   * The sweep JSON keeps the first ``MAX_TC_GAPS`` gaps per request.
 """
 
@@ -390,6 +393,10 @@ def aggregate(doc: dict) -> tuple[list[dict], int]:
             for p in (50, 95):
                 row[f"{key}_p{p}"] = pct(samples, p)
             row[f"{key}_max"] = max(samples) if samples else float("nan")
+        margins = [r["margin_s"] * 1000.0 for r in ok if r.get("margin_s") is not None]
+        row["margin_p50"] = pct(margins, 50)
+        row["margin_p5"] = pct(margins, 5)
+        row["margin_min"] = min(margins) if margins else float("nan")
         rows.append(row)
     return rows, chars
 
