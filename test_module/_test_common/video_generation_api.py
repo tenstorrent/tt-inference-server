@@ -369,10 +369,11 @@ def clip_problems(
     """Why a downloaded clip is not the video its output describes.
 
     The clip decodes, is not black, flat or frozen, has ``num_frames`` frames
-    at ``shape``, and is an H.264 High, yuv420p, faststart MP4 with an audio
-    track when the model makes sound.
+    at ``shape``, encoded at the model's fps and as long as they play, and is
+    an H.264 High, yuv420p, faststart MP4 with an audio track when the model
+    makes sound.
     """
-    from .video_output_check import check_mp4_container
+    from .video_output_check import check_mp4_container, timing_problems
     from .video_quality_metrics import (
         MissingVideoQualityDependency,
         probe_video,
@@ -404,6 +405,7 @@ def clip_problems(
             path,
             expected_duration=num_frames / model.fps,
             expected_ratio=f"{width}:{height}",
+            expected_fps=model.fps,
         )
     except (ValueError, MissingVideoQualityDependency) as e:
         problems.append(f"clip: could not be probed: {e}")
@@ -412,6 +414,10 @@ def clip_problems(
             problems.append(
                 f"clip: {probe['width']}x{probe['height']}, expected {width}x{height}"
             )
+        problems += [
+            f"clip: {p}"
+            for p in timing_problems(probe, fps=model.fps, num_frames=num_frames)
+        ]
     container = check_mp4_container(path, audio=model.audio)
     if container:
         problems.append(f"container: {container}")
