@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Derive the DeepSeek-V4.1-Flash rel8 catalog (P-only prefill inside rel7, "pone") from the pone share-composed catalog.
 
-usage: dsv41_make_rel8_catalog.py <in model_spec_share.json> <in model_spec.json (Engram share off)> <out model_spec.json> [--check]
+usage: dsv41_make_rel8_catalog.py <in catalog (share-composed)> <in catalog with Engram share off, or - (no fallback entry)> <out model_spec.json> [--check]
 
 Release entries (the two production configs, 1M context per user):
   deepseek_v41_flash_b8_1m_pone_pb   (--impl deepseek-v41-flash-b8-1m-pone-pb)   Engram sharing ON (from the share catalog)
@@ -12,7 +12,8 @@ Changes on those two entries, both env blocks (entry level and device_model_spec
   BRINGUP_SPEC=<image tree>/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml
                         P's spec inside the image (the served runs pointed it at the mounted tree; the tree is baked now)
   metadata.rel8         one-line note
-Fallback entry (coordinator 12-04: if a B=8 gate fails because of Engram sharing, boot the measured share-off B=8 entry instead):
+A key the input entry already sets to the rel8 value (e.g. PONE_RESUME_ALIGN=1 in sched's c9 catalogs) is left as it is.
+Fallback entry (optional, second argument not '-'; coordinator 12-04: if a B=8 gate fails because of Engram sharing, boot the share-off B=8 entry):
   deepseek_v41_flash_b8_1m_pone_pb_noshare (--impl deepseek-v41-flash-b8-1m-pone-pb-noshare) = the B=8 _pone_pb entry of the share-off catalog,
   which differs from the share entry ONLY in DS41_ENGRAM_TABLE (resident) and DSV41_PONE_ENGRAM_SHARE (0) (asserted), + the rel8 env above.
   Needs ~430-440 GB host RAM (no container memory cap below that).
@@ -51,10 +52,12 @@ def add_rel8(e, note):
 
 def build(share_path, noshare_path):
     d = json.load(open(share_path))
-    ns = json.load(open(noshare_path))
-    v, vn = vllm(d), vllm(ns)
+    v = vllm(d)
     for name in ENTRIES:
         add_rel8(v[name], NOTE)
+    if noshare_path == "-":
+        return d
+    vn = vllm(json.load(open(noshare_path)))
     # fallback: the share-off B=8 entry, checked to differ from the share entry only by the two Engram keys (both env blocks)
     src, fb = vllm(json.load(open(share_path)))[FB_SRC], copy.deepcopy(vn[FB_SRC])
     for blk in ("env_vars",):
@@ -86,7 +89,8 @@ def check(share_path, noshare_path, out, d):
             assert extra == set(REL8) - {k for k in REL8 if base.get(k) == REL8[k]}, f"{name}: unexpected env change {sorted(extra)}"
     others = {k for k in set(vllm(o)) | set(s) if k not in ENTRIES and k != FB and vllm(o).get(k) != s.get(k)}
     assert not others, f"entries changed that rel8 does not touch: {sorted(others)}"
-    print(f"CHECK OK: {', '.join(ENTRIES)} + {FB}; rel8 env {REL8}")
+    assert (FB in vllm(o)) == (noshare_path != "-"), "fallback entry presence does not match the arguments"
+    print(f"CHECK OK: {', '.join(ENTRIES)}{' + ' + FB if FB in vllm(o) else ' (no fallback entry)'}; rel8 env {REL8}")
 
 
 def main():
