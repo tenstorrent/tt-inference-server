@@ -12,7 +12,10 @@ from types import SimpleNamespace
 import pytest
 
 from report_module.renderers import get_renderer
+from test_module._test_common import vbench_gate
 from test_module.eval_tests import video_eval_tests as mod
+
+GATED = vbench_gate.load_config()["gated_dimensions"]
 
 RESULT = {
     "device": "cpu",
@@ -37,22 +40,27 @@ RESULT = {
 CLIP = "00_vbi2v_9999_832x480.mp4"
 
 
+def _dimension(tt: float, gpu: float) -> dict:
+    return {
+        "tt": tt,
+        "gpu": gpu,
+        "delta": round(tt - gpu, 4),
+        "clips": 1,
+        "tt_lower": int(tt < gpu),
+        "tt_higher": int(tt > gpu),
+        "per_clip": {CLIP: round(tt - gpu, 4)},
+    }
+
+
 def _comparison(run: str, tt: float = 0.98, gpu: float = 0.98) -> dict:
+    """Every gated dimension scored, i2v_subject at ``tt`` and the rest level."""
+    dimensions = {name: _dimension(0.9, 0.9) for name in GATED}
+    dimensions["i2v_subject"] = _dimension(tt, gpu)
     return {
         "reference": f"Tenstorrent/wan2.2-i2v-vbench-refs-internal/{run}",
         "gpu": "H100",
         "clips": 1,
-        "dimensions": {
-            "i2v_subject": {
-                "tt": tt,
-                "gpu": gpu,
-                "delta": round(tt - gpu, 4),
-                "clips": 1,
-                "tt_lower": int(tt < gpu),
-                "tt_higher": int(tt > gpu),
-                "per_clip": {CLIP: round(tt - gpu, 4)},
-            }
-        },
+        "dimensions": dimensions,
         "psnr": {
             CLIP: {
                 "frame0": 30.0,
@@ -216,10 +224,32 @@ def test_the_gate_grades_the_i2v_eval(monkeypatch, ctx, tt, verdict):
     assert f"{-3.06 if verdict == 'FAIL' else 0.0:+.2f} %" in row
     assert "≥ -1 %" in row
     assert verdict in row
-    background = next(r for r in table if r.startswith("| i2v_background "))
-    assert "NA" in background and "not scored" in background
+    motion = next(r for r in table if r.startswith("| dynamic_degree "))
+    assert "NA" in motion and "not scored" in motion  # reported, not required
     result = _check_evals(ReportSchema(metadata={}, sections=[block]))
     assert result.status == verdict
+
+
+def test_a_gated_dimension_left_unscored_fails_the_eval(monkeypatch, ctx):
+    from report_module.acceptance_criteria import _check_evals
+    from report_module.schema import ReportSchema
+
+    reference = _comparison("refs/r1")
+    del reference["dimensions"]["i2v_background"]
+    section, block = eval_block(
+        monkeypatch, ctx, result={**RESULT, "gpu_references": [reference]}
+    )
+    assert block.data["accuracy_check"] == mod.ReportCheckTypes.FAIL
+    assert block.data["num_failed"] == 0
+    assert block.data["missing"] == "refs/r1 i2v_background: not scored"
+    background = next(
+        r
+        for r in render(section).split("#### Gate checks")[1].splitlines()
+        if r.startswith("| i2v_background ")
+    )
+    assert "NA" in background and "not scored" in background
+    result = _check_evals(ReportSchema(metadata={}, sections=[block]))
+    assert result.status == "FAIL"
 
 
 def test_videos_the_eval_could_not_make_fail_it_whatever_the_gate_says(
@@ -265,5 +295,6 @@ def test_a_scorer_that_scored_nothing_is_reported_not_raised(monkeypatch, ctx):
     assert block.data["error"] == "VBench exited with code 1"
     assert "scores" not in block.data
     assert "VBench exited with code 1" in render(block)
-    # Nothing to grade is not a pass.
-    assert gate["accuracy_check"] == mod.ReportCheckTypes.NA
+    # Nothing to grade is not a pass: the comparison it needed is missing.
+    assert gate["accuracy_check"] == mod.ReportCheckTypes.FAIL
+    assert [c["check"] for c in gate["missing"]] == ["comparison"]
