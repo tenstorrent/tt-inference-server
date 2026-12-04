@@ -799,7 +799,12 @@ def generate_docker_run_command(
     if runtime_config.kernel_cache_dir:
         docker_env_vars[KERNEL_CACHE_ENV] = KERNEL_CACHE_CONTAINER_DIR
 
-    if runtime_config.dev_mode:
+    if runtime_config.dev_mode and runtime_config.no_source_mounts:
+        logger.info(
+            "Dev mode without source mounts: the container runs the server code "
+            "of its image."
+        )
+    elif runtime_config.dev_mode:
         # fmt: off
         docker_command += [
             "--mount", f"type=bind,src={repo_root_path}/reference_config,dst={user_home_path}/app/reference_config",
