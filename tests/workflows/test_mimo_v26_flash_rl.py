@@ -32,6 +32,8 @@ REPOS = [MIMO_REPO, MOPD_REPO]
 # tests does not pass the catalog leaf's limits, so this spec is what the tests send; vcankovic/mimo-1p3d keeps three
 # users (one per decode) and the 1P1D (vcankovic/mimo-pd) one.
 USERS = {MIMO_REPO: 1, MOPD_REPO: 9}
+# Tokens the full-window sweep point leaves for MiMo's chat template, which adds 7 to a single user message.
+CHAT_TEMPLATE_RESERVE = 128
 
 
 def _spec(repo):
@@ -115,18 +117,21 @@ def test_the_benchmark_sweep_reaches_128k_inputs_at_one_and_at_all_its_users(rep
 
 
 def test_mopd_sweep_reaches_512k_and_the_full_window_at_one_and_all_its_users():
-    """The 512K point asked for and one that fills the 1,044,480-token window, each at 1 user and at all 9 (9 x the
-    window is the budget nine slots hold: three users of the whole window on each decode, the limit the 9users preset
-    serves). -RL, the one-slot 1P1D, keeps the standard super_cluster sweep (up to its 1M point) without these two."""
+    """The 512K point asked for and one that fills the 1,044,480-token window once the chat template is added, each
+    at 1 user and at all 9 (9 x the window is the budget nine slots hold: three users of the whole window on each
+    decode, the limit the 9users preset serves). The full-window point leaves CHAT_TEMPLATE_RESERVE tokens for the
+    template, so the request still has room for its 128-token answer. -RL, the one-slot 1P1D, keeps the standard
+    super_cluster sweep (up to its 1M point) without these two."""
     by_point = {}
     for point in _sweep_points(MOPD_REPO):
         by_point.setdefault((point.isl, point.osl), set()).add(point.max_concurrency)
     assert by_point[(524160, 128)] == {1, USERS[MOPD_REPO]}
-    # 1,044,352 + 128 = the window
-    assert by_point[(1044352, 128)] == {1, USERS[MOPD_REPO]}
+    # 1,044,224 + 128 + CHAT_TEMPLATE_RESERVE = the window
+    assert by_point[(1044224, 128)] == {1, USERS[MOPD_REPO]}
+    assert max(isl + osl for isl, osl in by_point) <= 1044480 - CHAT_TEMPLATE_RESERVE
     rl_points = {(p.isl, p.osl) for p in _sweep_points(MIMO_REPO)}
     assert (524160, 128) not in rl_points
-    assert (1044352, 128) not in rl_points
+    assert (1044224, 128) not in rl_points
 
 
 def test_mopd_agentx_replays_the_full_one_million_traces_one_lane_per_user(monkeypatch):
