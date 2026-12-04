@@ -87,6 +87,8 @@ class AgenticTracesRun:
     history_mode: str = "faithful"
     max_tokens: int = 4096
     max_tokens_mode: str = "flat"
+    extra_inputs: Optional[Dict[str, Any]] = None
+    unsafe_override: bool = False
     env: Dict[str, str] = field(default_factory=dict)
     # Free-form provenance echoed into the result payload for the report.
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -204,6 +206,8 @@ def build_runs(
                 history_mode=spec.history_mode,
                 max_tokens=spec.max_tokens,
                 max_tokens_mode=spec.max_tokens_mode,
+                extra_inputs=dict(spec.extra_inputs) if spec.extra_inputs else None,
+                unsafe_override=spec.unsafe_override,
                 env=dict(spec.env),
                 metadata={
                     "model_id": getattr(model_spec, "model_id", ""),

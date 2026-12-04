@@ -108,6 +108,9 @@ class AgenticTracesRunSpec:
     # mirror the swo-bench defaults documented in SWO_BENCH_REPORT.md.
     task: Optional[str] = None
     resident: Optional[int] = None
+    # Endpoint body fields passed as ``--extra-inputs`` JSON; a field the scenario locks also needs ``unsafe_override``.
+    extra_inputs: Optional[Dict[str, Any]] = None
+    unsafe_override: bool = False
     cache_mode: str = "realistic"
     history_mode: str = "faithful"
     max_tokens: int = 4096
@@ -485,6 +488,10 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
                 trace_source=TraceSource.INFERENCEX_AGENTX,
                 public_dataset="semianalysis_cc_traces_weka_062126_256k",
                 concurrency=_agentx_concurrency(32),
+                # The worker refuses ignore_eos, so replies end at EOS and the run is marked submission-invalid.
+                max_context_length=196608,
+                extra_inputs={"ignore_eos": False},
+                unsafe_override=True,
             ),
         ),
     ),

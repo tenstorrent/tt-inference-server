@@ -341,6 +341,10 @@ def build_aiperf_cmd(
         cmd.extend(
             ["--trace-idle-gap-cap-seconds", f"{run.trace_idle_gap_cap_seconds:g}"]
         )
+    if run.extra_inputs:
+        cmd.extend(["--extra-inputs", json.dumps(run.extra_inputs)])
+    if run.unsafe_override:
+        cmd.append("--unsafe-override")
     if auth_token:
         cmd.extend(["--api-key", auth_token])
     return cmd
