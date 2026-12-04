@@ -1466,6 +1466,25 @@ def check_fl2va(base, token):
     status, job = expect(
         base,
         token,
+        "fl2va: the i2v route without image_prompts is accepted (text only)",
+        I2V,
+        {"prompt": "a stream"},
+        202,
+    )
+    if status == 202:
+        finish(base, token, job["id"])
+    expect(
+        base,
+        token,
+        "fl2va: an empty image_prompts list is refused",
+        I2V,
+        {"prompt": "a stream", "image_prompts": []},
+        422,
+        "1 to 81 entries",
+    )
+    status, job = expect(
+        base,
+        token,
         "fl2va: first and last keyframe are accepted",
         I2V,
         {
