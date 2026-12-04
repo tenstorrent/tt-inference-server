@@ -21,6 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from llm_module.agentic import ergo_openai_adapter as adapter
+from workflows.model_spec import load_templates_from_yaml
+from workflows.utils import get_repo_root_path
 
 MODEL = "Amazon-FMR/Ergo-bf16"
 TOOLS = [
@@ -416,3 +418,10 @@ def test_running_serves_in_a_subprocess_until_exit():
     finally:
         upstream.shutdown()
 
+
+def test_ergo_spec_opts_in():
+    templates = load_templates_from_yaml(
+        get_repo_root_path() / "workflows" / "model_specs" / "dev" / "llm.yaml"
+    )
+    ergo = [s for t in templates if t.weights == [MODEL] for s in t.expand_to_specs()]
+    assert ergo and all(s.metadata.get("ergo_openai_adapter") is True for s in ergo)
