@@ -99,10 +99,19 @@ def read_env(path):
     return out
 
 
-def composed_for(comp, B, envf):
-    """wire's composition for this entry: the composed flags the env file does not set (compose_env's setdefault), then the Phase A overrides"""
+def composed_for(comp, B, envf, phase="a"):
+    """wire's composition for this entry (pone_wire.compose_env): the composed flags the env file does not set (setdefault), then the forces:
+    PHASE_A_FORCE minus the names Phase B drops (PHASE_B_DROPS_FORCE: cross-row hits on under PONE_WIRE_RESUME=1), and Engram sharing's own
+    forces when the entry runs it (ENGRAM_SHARE_FORCE: DS41_ENGRAM_TABLE=shared; ENGRAM_PREPACK_FORCE with DSV41_PONE_ENGRAM_PREPACK=1)"""
     out = {k: v for k, v in comp["flags"][str(B)].items() if k not in envf}
-    out.update(comp["force"])
+    drop = set(comp.get("phase_b_drops_force", ())) if phase == "b" else set()
+    out.update({k: v for k, v in comp["force"].items() if k not in drop})
+    eff = dict(envf)
+    eff.update(out)
+    if eff.get("DSV41_PONE_ENGRAM_SHARE") == "1":
+        out.update(comp.get("engram_share_force", {}))
+        if eff.get("DSV41_PONE_ENGRAM_PREPACK") == "1":
+            out.update(comp.get("engram_prepack_force", {}))
     return out
 
 
@@ -112,6 +121,9 @@ def pone_env(block, dms_block, envf, composed):
     new.update(composed)
     new.update(PONE)
     new.update(PONE_P)
+    for k in ("DS41_ENGRAM_TABLE", "DS41_ENGRAM_PREPACK"):  # (Engram sharing's runtime forces win over PONE_P's table mode, as compose_env does)
+        if k in composed:
+            new[k] = composed[k]
     for k in REL7_PREFILL_OFF:
         new[k] = "0"
     return new
@@ -126,7 +138,7 @@ def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
     e = copy.deepcopy(base)
     dms = e["device_model_spec"]
     rel7_dms_env = dict(dms["env_vars"])
-    composed = composed_for(comp_pb if (phase == "b" and comp_pb) else comp, B, envf)
+    composed = composed_for(comp_pb if (phase == "b" and comp_pb) else comp, B, envf, phase)
     if phase == "b":
         composed = {k: v for k, v in composed.items() if k not in PB_DROP}
     e["env_vars"] = pone_env(e["env_vars"], rel7_dms_env, envf, composed)
@@ -163,7 +175,7 @@ def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
         ("DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one "
          "request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH "
          "follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin "
-         "da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: " + ((comp_pb or comp)["source"])),
+         "da5795a). Cross-row hits: Phase A forces DSV41_APC_PAGED_XROW=0, Phase B drops that force (PHASE_B_DROPS_FORCE). Composition: " + ((comp_pb or comp)["source"])),
     )
     return e
 
@@ -179,7 +191,11 @@ def check(entries, envs, comp, comp_pb=None):
             for k, v in envs[B].items():
                 if k not in PONE and k not in PONE_P and k not in REL7_PREFILL_OFF and k not in composed:
                     assert blk[k] == v, (name, k, blk.get(k), v)
-            for k, v in list(composed.items()) + list(PONE.items()) + list(PONE_P.items()):
+            want = dict(composed)
+            want.update(PONE)
+            want.update(PONE_P)
+            want.update({k: composed[k] for k in ("DS41_ENGRAM_TABLE", "DS41_ENGRAM_PREPACK") if k in composed})  # (Engram sharing's forces)
+            for k, v in want.items():
                 assert blk[k] == v, (name, k, blk.get(k), v)
             for k, v in comp["required"].items():  # (pone_wire.check_env refuses any other value)
                 assert blk[k] == v, (name, k, blk.get(k), v)
@@ -198,7 +214,7 @@ def check(entries, envs, comp, comp_pb=None):
         assert e["impl"]["impl_id"] == name + "_pone" and not dms["default_impl"], name
         assert va["max_num_seqs"] == base["device_model_spec"]["vllm_args"]["max_num_seqs"] == str(B), name
         pb = entries[name + "_pone_pb"]
-        composed_pb = composed_for(comp_pb or comp, B, envs[B])
+        composed_pb = composed_for(comp_pb or comp, B, envs[B], "b")
         for blk in (pb["env_vars"], pb["device_model_spec"]["env_vars"]):
             for k, v in list(composed_pb.items()) + list(PONE_PB.items()):
                 assert blk[k] == v, (name, "pb", k, blk.get(k))

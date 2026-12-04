@@ -1,4 +1,10 @@
 {
+ "engram_prepack_force": {
+  "DS41_ENGRAM_PREPACK": "on"
+ },
+ "engram_share_force": {
+  "DS41_ENGRAM_TABLE": "shared"
+ },
  "extra": {},
  "flags": {
   "16": {
@@ -82,6 +88,9 @@
   "DSV41_APC_PAGED_XROW": "0",
   "DSV41_UNI_COPY_LAYERS": ""
  },
+ "phase_b_drops_force": [
+  "DSV41_APC_PAGED_XROW"
+ ],
  "required": {
   "DS41_DECODER_SKIP": "exact",
   "DS41_PREFILL_END": "end",
