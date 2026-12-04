@@ -24928,8 +24928,10 @@
         "DS41_TP_Q_CHAIN": "on",
         "DS41_TP_WO_A_K0": "on",
         "DS41_TRACE_SAFE": "on",
+        "DSV41_ENGRAM_RAM_BG": "1",
         "DSV41_PONE_APC": "1",
         "DSV41_PONE_DEFER_READ": "1",
+        "DSV41_PONE_ENGRAM_SHARE": "1",
         "DSV41_PONE_SIZES": "5120",
         "P7_P_LAYERS": "40",
         "PONE_IDS_CALLER": "1",
@@ -25164,8 +25166,10 @@
        "DS41_TP_Q_CHAIN": "on",
        "DS41_TP_WO_A_K0": "on",
        "DS41_TRACE_SAFE": "on",
+       "DSV41_ENGRAM_RAM_BG": "1",
        "DSV41_PONE_APC": "1",
        "DSV41_PONE_DEFER_READ": "1",
+       "DSV41_PONE_ENGRAM_SHARE": "1",
        "DSV41_PONE_SIZES": "5120",
        "P7_P_LAYERS": "40",
        "PONE_IDS_CALLER": "1",
@@ -25224,7 +25228,7 @@
       "uses_tensor_model_cache": true,
       "has_builtin_warmup": true,
       "metadata": {
-       "pone": "DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend (tt-metal 7f41bac3804 tt/pone_wire.composed_flags / PHASE_A_FORCE) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)"
+       "pone": "DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend (tt-metal 8b135f8e3f3 tt/pone_wire.composed_flags / PHASE_A_FORCE) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)"
       },
       "cli_args": {}
      },
@@ -25473,8 +25477,11 @@
         "DS41_TP_Q_CHAIN": "on",
         "DS41_TP_WO_A_K0": "on",
         "DS41_TRACE_SAFE": "on",
+        "DSV41_APC_PAGED_XROW_MIN": "2048",
+        "DSV41_ENGRAM_RAM_BG": "1",
         "DSV41_PONE_APC": "1",
         "DSV41_PONE_DEFER_READ": "1",
+        "DSV41_PONE_ENGRAM_SHARE": "1",
         "DSV41_PONE_SIZES": "5120",
         "P7_P_LAYERS": "40",
         "PONE_IDS_CALLER": "1",
@@ -25495,6 +25502,7 @@
         "PONE_TAIL": "1",
         "PONE_TAIL_RESUME_B": "1",
         "PONE_TAIL_STAIR": "split",
+        "PONE_WIRE_RESUME_EAGER_CHUNKS": "0",
         "PONE_WIRE_RING_LOADER": "1",
         "PONE_WIRE_SNAP_FINAL": "1",
         "P_VIS": "1",
@@ -25720,8 +25728,11 @@
        "DS41_TP_Q_CHAIN": "on",
        "DS41_TP_WO_A_K0": "on",
        "DS41_TRACE_SAFE": "on",
+       "DSV41_APC_PAGED_XROW_MIN": "2048",
+       "DSV41_ENGRAM_RAM_BG": "1",
        "DSV41_PONE_APC": "1",
        "DSV41_PONE_DEFER_READ": "1",
+       "DSV41_PONE_ENGRAM_SHARE": "1",
        "DSV41_PONE_SIZES": "5120",
        "P7_P_LAYERS": "40",
        "PONE_IDS_CALLER": "1",
@@ -25742,6 +25753,7 @@
        "PONE_TAIL": "1",
        "PONE_TAIL_RESUME_B": "1",
        "PONE_TAIL_STAIR": "split",
+       "PONE_WIRE_RESUME_EAGER_CHUNKS": "0",
        "PONE_WIRE_RING_LOADER": "1",
        "PONE_WIRE_SNAP_FINAL": "1",
        "P_VIS": "1",
@@ -25789,7 +25801,7 @@
       "uses_tensor_model_cache": true,
       "has_builtin_warmup": true,
       "metadata": {
-       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 7f41bac3804 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
+       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 8b135f8e3f3 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
       },
       "cli_args": {}
      },
@@ -26048,8 +26060,10 @@
         "DS41_TP_Q_CHAIN": "on",
         "DS41_TP_WO_A_K0": "on",
         "DS41_TRACE_SAFE": "on",
+        "DSV41_ENGRAM_RAM_BG": "1",
         "DSV41_PONE_APC": "1",
         "DSV41_PONE_DEFER_READ": "1",
+        "DSV41_PONE_ENGRAM_SHARE": "1",
         "DSV41_PONE_SIZES": "5120",
         "P7_P_LAYERS": "40",
         "PONE_IDS_CALLER": "1",
@@ -26297,8 +26311,10 @@
        "DS41_TP_Q_CHAIN": "on",
        "DS41_TP_WO_A_K0": "on",
        "DS41_TRACE_SAFE": "on",
+       "DSV41_ENGRAM_RAM_BG": "1",
        "DSV41_PONE_APC": "1",
        "DSV41_PONE_DEFER_READ": "1",
+       "DSV41_PONE_ENGRAM_SHARE": "1",
        "DSV41_PONE_SIZES": "5120",
        "P7_P_LAYERS": "40",
        "PONE_IDS_CALLER": "1",
@@ -26358,7 +26374,7 @@
       "uses_tensor_model_cache": true,
       "has_builtin_warmup": true,
       "metadata": {
-       "pone": "DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend (tt-metal 7f41bac3804 tt/pone_wire.composed_flags / PHASE_A_FORCE) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)"
+       "pone": "DRAFT, not active: P-only prefill (DSV41_PONE=1), Phase A (one P slot, no APC hits). Needs a tt-metal tree with the pone wire backend (tt-metal 8b135f8e3f3 tt/pone_wire.composed_flags / PHASE_A_FORCE) and the plugin with prefill_step_tokens + prefill_zone_cut (ssinghal/pone-sched-plugin b5be303 or later); P's art dir mounted at the spec's paths.art; images refused (DSV41_PONE_IMAGES unset)"
       },
       "cli_args": {}
      },
@@ -26619,8 +26635,11 @@
         "DS41_TP_Q_CHAIN": "on",
         "DS41_TP_WO_A_K0": "on",
         "DS41_TRACE_SAFE": "on",
+        "DSV41_APC_PAGED_XROW_MIN": "2048",
+        "DSV41_ENGRAM_RAM_BG": "1",
         "DSV41_PONE_APC": "1",
         "DSV41_PONE_DEFER_READ": "1",
+        "DSV41_PONE_ENGRAM_SHARE": "1",
         "DSV41_PONE_SIZES": "5120",
         "P7_P_LAYERS": "40",
         "PONE_IDS_CALLER": "1",
@@ -26641,6 +26660,7 @@
         "PONE_TAIL": "1",
         "PONE_TAIL_RESUME_B": "1",
         "PONE_TAIL_STAIR": "split",
+        "PONE_WIRE_RESUME_EAGER_CHUNKS": "0",
         "PONE_WIRE_RING_LOADER": "1",
         "PONE_WIRE_SNAP_FINAL": "1",
         "P_VIS": "1",
@@ -26879,8 +26899,11 @@
        "DS41_TP_Q_CHAIN": "on",
        "DS41_TP_WO_A_K0": "on",
        "DS41_TRACE_SAFE": "on",
+       "DSV41_APC_PAGED_XROW_MIN": "2048",
+       "DSV41_ENGRAM_RAM_BG": "1",
        "DSV41_PONE_APC": "1",
        "DSV41_PONE_DEFER_READ": "1",
+       "DSV41_PONE_ENGRAM_SHARE": "1",
        "DSV41_PONE_SIZES": "5120",
        "P7_P_LAYERS": "40",
        "PONE_IDS_CALLER": "1",
@@ -26901,6 +26924,7 @@
        "PONE_TAIL": "1",
        "PONE_TAIL_RESUME_B": "1",
        "PONE_TAIL_STAIR": "split",
+       "PONE_WIRE_RESUME_EAGER_CHUNKS": "0",
        "PONE_WIRE_RING_LOADER": "1",
        "PONE_WIRE_SNAP_FINAL": "1",
        "P_VIS": "1",
@@ -26949,7 +26973,7 @@
       "uses_tensor_model_cache": true,
       "has_builtin_warmup": true,
       "metadata": {
-       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 7f41bac3804 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
+       "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits off (wire forces DSV41_APC_PAGED_XROW=0). Composition: tt-metal 8b135f8e3f3 tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'}"
       },
       "cli_args": {}
      }
