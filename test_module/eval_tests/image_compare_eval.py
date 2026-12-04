@@ -162,6 +162,12 @@ def run_compare(
     return json.loads(result_path.read_text()), None
 
 
+def _not_scored(group: str, check: str, result: dict, metric: str) -> dict:
+    """A gated metric the scorer could not compute: a failed check, not a skipped one."""
+    why = result.get(f"{metric}_error") or f"no {metric} score"
+    return {"group": group, "check": check, "status": "FAIL", "detail": why}
+
+
 def grade(
     result: dict,
     model_id: str,
@@ -174,6 +180,9 @@ def grade(
 
     A threshold the config leaves null is not checked (NA); a gate with nothing
     set is NA. Calibration means are per group, over the cases both runs have.
+    A case that could not be compared (a wrong size, an unreadable image, no GPU
+    image) fails the gate, as does a metric the config gates on that could not
+    be scored: the cases that were compared do not stand in for them.
     A text-to-image benchmark the run has fails if TT's score is more than
     ``text_image_max_drop`` below the GPU run's, or if it could not be scored.
     That drop is one number, or one per eval subset (``{"ci": 16.0, "all":
@@ -184,6 +193,20 @@ def grade(
     limits = (config.get("models", {}).get(model_id) or {}).get(reference) or {}
     cases = result.get("cases") or {}
     checks = []
+    not_compared = {c: r["error"] for c, r in cases.items() if "error" in r}
+    if not_compared:
+        checks.append(
+            {
+                "group": "all",
+                "check": "compared",
+                "value": len(cases) - len(not_compared),
+                "threshold": len(cases),
+                "status": "FAIL",
+                "detail": "; ".join(
+                    f"{c}: {e}" for c, e in sorted(not_compared.items())
+                )[:2000],
+            }
+        )
     for group, summary in (result.get("groups") or {}).items():
         group_cases = {
             c: r
@@ -191,7 +214,9 @@ def grade(
             if "error" not in r and r.get("group") == group
         }
         cap = limits.get("max_image_lpips")
-        if cap is not None and "lpips" in summary:
+        if cap is not None and "lpips" not in summary:
+            checks.append(_not_scored(group, "max_image_lpips", result, "lpips"))
+        elif cap is not None:
             over = sorted(c for c, r in group_cases.items() if r.get("lpips", 0) > cap)
             checks.append(
                 {
@@ -204,7 +229,9 @@ def grade(
                 }
             )
         floor = limits.get("min_mean_dino")
-        if floor is not None and "dino" in summary:
+        if floor is not None and "dino" not in summary:
+            checks.append(_not_scored(group, "min_mean_dino", result, "dino"))
+        elif floor is not None:
             checks.append(
                 {
                     "group": group,
@@ -363,8 +390,9 @@ def run_image_compare_eval(ctx: MediaContext, model: ImageModel) -> Block:
     accept_blocks([section], envelope=sweep_envelope(ctx))
 
     accuracy_check = ReportCheckTypes[gate["verdict"]] if gate else ReportCheckTypes.NA
-    if failures:
-        # A run that could not make every case it asked for is not a valid pass.
+    if failures or (problem and usable):
+        # A run that could not make, or could not compare, every case it asked
+        # for is not a valid pass.
         accuracy_check = ReportCheckTypes.FAIL
     summary = {
         "task_name": TASK_NAME,
@@ -373,6 +401,8 @@ def run_image_compare_eval(ctx: MediaContext, model: ImageModel) -> Block:
         "num_generated": len(index),
         "accuracy_check": accuracy_check,
     }
+    if problem and usable:
+        summary["problem"] = problem
     if gate:
         failed = [c for c in gate["checks"] if c["status"] == "FAIL"]
         summary.update(num_checks=len(gate["checks"]), num_failed=len(failed))
