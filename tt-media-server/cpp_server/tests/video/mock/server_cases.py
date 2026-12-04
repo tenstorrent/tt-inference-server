@@ -1450,6 +1450,225 @@ def check_h3_generations(base, token):
     )
 
 
+def check_fl2va(base, token):
+    """MiniMax-H3 first/last frame deployment (MODEL_RUNNER=tt-minimax-h3-fl2va)."""
+    keyframe = png_b64(320, 256)
+    status, job = expect(
+        base,
+        token,
+        "fl2va: text only is accepted (runs as t2va)",
+        GEN,
+        {"prompt": "a stream"},
+        202,
+    )
+    if status == 202:
+        finish(base, token, job["id"])
+    status, job = expect(
+        base,
+        token,
+        "fl2va: the i2v route without image_prompts is accepted (text only)",
+        I2V,
+        {"prompt": "a stream"},
+        202,
+    )
+    if status == 202:
+        finish(base, token, job["id"])
+    expect(
+        base,
+        token,
+        "fl2va: an empty image_prompts list is refused",
+        I2V,
+        {"prompt": "a stream", "image_prompts": []},
+        422,
+        "1 to 81 entries",
+    )
+    status, job = expect(
+        base,
+        token,
+        "fl2va: first and last keyframe are accepted",
+        I2V,
+        {
+            "prompt": "p",
+            "image_prompts": [
+                {"image": keyframe, "frame_pos": 0},
+                {"image": keyframe, "frame_pos": -1},
+            ],
+        },
+        202,
+    )
+    if status == 202:
+        finish(base, token, job["id"])
+    expect(
+        base,
+        token,
+        "fl2va: three keyframes",
+        I2V,
+        {
+            "prompt": "p",
+            "image_prompts": [
+                {"image": keyframe, "frame_pos": 0},
+                {"image": keyframe, "frame_pos": -1},
+                {"image": keyframe, "frame_pos": 5},
+            ],
+        },
+        422,
+        "at most two image_prompts",
+    )
+    expect(
+        base,
+        token,
+        "fl2va: frame_pos must be 0 or -1",
+        I2V,
+        {"prompt": "p", "image_prompts": [{"image": keyframe, "frame_pos": 7}]},
+        422,
+        "must be 0 (first) or -1 (last)",
+    )
+    expect(
+        base,
+        token,
+        "fl2va: a keyframe under 256 pixels",
+        I2V,
+        {
+            "prompt": "p",
+            "image_prompts": [{"image": png_b64(100, 100), "frame_pos": 0}],
+        },
+        422,
+        "each side must be from 256 to 5760",
+    )
+    expect(
+        base,
+        token,
+        "fl2va: /ref2va is refused",
+        REF2VA,
+        {"prompt": "p", "references": {"images": [{"b64": keyframe}]}},
+        422,
+        "does not serve Ref2VA",
+    )
+
+
+FL2VA_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v"
+FL2VA_BASE_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-fl2va"
+
+
+def check_fl2va_generations(base, token):
+    """MiniMax-H3 FL2VA deployment: the generations API (first_frame/last_frame)."""
+    frame = "data:image/png;base64," + png_b64(320, 256)
+    models = ("minimaxai/minimax-h3-fl2va", "tenstorrent/minimax-h3-fl2va-lightx2v")
+    check_generations_job(
+        base,
+        token,
+        "generations fl2va (first and last frame)",
+        FL2VA_GENERATIONS,
+        {
+            "prompt": "a stream",
+            "duration": 5,
+            "first_frame": frame,
+            "last_frame": frame,
+        },
+        models,
+        download=False,
+    )
+    check_generations_job(
+        base,
+        token,
+        "generations fl2va (base route, text only)",
+        FL2VA_BASE_GENERATIONS,
+        {"prompt": "a stream", "duration": 5, "aspect_ratio": "16:9"},
+        models,
+        download=False,
+    )
+    check_generations_job(
+        base,
+        token,
+        "generations fl2va (last frame only)",
+        FL2VA_BASE_GENERATIONS,
+        {"prompt": "a stream", "last_frame": frame},
+        models,
+        download=False,
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: an unknown field",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "images": [frame]},
+        422,
+        "Extra inputs are not permitted",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a ratio other than adaptive with a frame",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": frame, "aspect_ratio": "16:9"},
+        422,
+        "'adaptive'",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: adaptive without a frame",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "aspect_ratio": "adaptive"},
+        422,
+        "needs first_frame or last_frame",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a size tier that is not served",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "size": "480p"},
+        422,
+        "size must be '768p'",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: first_frame must be a URL or a data URI",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": "not a data uri"},
+        422,
+        "first_frame",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a keyframe under 256 pixels",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": "data:image/png;base64," + png_b64(100, 100)},
+        422,
+        "each side must be from 256 to 5760",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a URL is refused (no allowed domains)",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": "https://example.com/a.png"},
+        400,
+        "MEDIA_URL_ALLOWED_DOMAINS",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: the Ref2VA route is not served here",
+        H3_GENERATIONS,
+        {"prompt": "p", "images": [frame]},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: the Wan route is not served here",
+        WAN_GENERATIONS,
+        {"prompt": "p", "first_frame": frame},
+        404,
+        "does not serve",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     # These phases only run against the server that run_server_tests.sh starts on
@@ -1467,6 +1686,7 @@ def main():
             "i2v",
             "media-url",
             "ref2va",
+            "fl2va",
         ],
     )
     parser.add_argument(
@@ -1507,6 +1727,9 @@ def main():
         elif args.phase == "ref2va":
             check_ref2va(base, token)
             check_h3_generations(base, token)
+        elif args.phase == "fl2va":
+            check_fl2va(base, token)
+            check_fl2va_generations(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 
