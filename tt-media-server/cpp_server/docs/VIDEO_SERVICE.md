@@ -412,7 +412,12 @@ with `FLAG_CANARY` on the shm queue; in process: a slot the runner thread takes
 before its next task). The runner answers it with `healthCheck(deep)` instead
 of running the model. Consecutive misses (timeout, error, false) move the state
 `healthy` -> `suspect` -> `dead`; a real request in flight counts as proof of
-life and clears the misses.
+life and clears the misses. In `suspect` and `dead` only a request a runner has
+taken and is working on counts: one that merely waits in the queue may sit
+behind a wedged runner, and a probe queues behind a running job and would time
+out for as long as it runs. A device that hangs in the middle of a job is
+therefore not caught by the canary while that job counts as running; the job
+becomes `failed` (`stale_job`) after `JOB_MAX_STUCK_TIME_SECONDS`.
 
 - **Shallow probe:** the worker loop or the runner thread takes work.
 - **Deep probe** (every Nth probe, off by default): also a small computation on
@@ -539,7 +544,8 @@ codes, error cases and the `Range` behaviour are the same):
   same way: on a T3K only the first frames can be conditioned.
 - No media URL download (a URL is refused with `400`): images are sent as base64 in the
   JSON body or as a multipart upload on `/i2v/upload`.
-- The multihost lockstep is tested with a fake transport, not on several hosts.
+- The multihost lockstep and the canary are tested with a fake transport and on one T3K
+  split into 2 ranks (Wan2.2 T2V and I2V), not on several hosts.
 
 ## Tests
 
