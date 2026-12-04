@@ -207,9 +207,9 @@ struct ReferenceInfo {
   std::optional<int> audioChannels;
 };
 
-/** Python `admit_request`: rejects a request the model is not warmed for, from
- *  metadata alone, before it is queued. The reference limits
- *  (`checkReferenceKinds`) come first.
+/** Python `admit_request`, without its reference-count check (the caller does
+ *  it first, with `checkReferenceCounts`, as Python does): rejects a request
+ *  the model is not warmed for, from metadata alone, before it is queued.
  *  `references` is nullopt for a request without references.
  *  Throws std::invalid_argument. */
 inline void admitRequest(
@@ -228,11 +228,6 @@ inline void admitRequest(
     validateKeyframeAspectRatio(name, size.first, size.second);
   }
   if (!references) return;
-  std::vector<std::string> kinds;
-  for (const ReferenceInfo& reference : *references) {
-    kinds.push_back(reference.kind);
-  }
-  checkReferenceKinds(kinds);
   if (!keyframes.empty()) {
     throw std::invalid_argument(
         "references (ref2va) and keyframes (fl2va) are different tasks");
