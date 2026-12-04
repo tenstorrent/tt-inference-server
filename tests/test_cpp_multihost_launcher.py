@@ -36,10 +36,10 @@ def _run(tmp_path, **env):
 
 
 ROWS = [
-    [0, 1, 2, 3, 11, 10, 9, 8],
-    [4, 5, 6, 7, 15, 14, 13, 12],
-    [28, 29, 30, 31, 23, 22, 21, 20],
-    [24, 25, 26, 27, 19, 18, 17, 16],
+    [0, 1, 2, 3, 27, 26, 25, 24],
+    [4, 5, 6, 7, 31, 30, 29, 28],
+    [12, 13, 14, 15, 23, 22, 21, 20],
+    [8, 9, 10, 11, 19, 18, 17, 16],
 ]
 
 
@@ -70,7 +70,7 @@ def test_two_ranks_each_get_two_rows_of_the_galaxy(tmp_path):
     assert "device_topology { dims: [ 4, 8 ]" in descriptor
     assert "host_topology   { dims: [ 2, 1 ] }" in descriptor
     # rank 0's DEVICE_IDS are its chips, so the server keeps tt-run's binding
-    assert "DEVICE_IDS=(0,1,2,3,11,10,9,8,4,5,6,7,15,14,13,12)" in result.stdout
+    assert "DEVICE_IDS=(0,1,2,3,27,26,25,24,4,5,6,7,31,30,29,28)" in result.stdout
     assert "tt-run --rank-binding" in result.stderr
 
 
@@ -84,7 +84,7 @@ def test_four_ranks_each_get_one_row_of_the_galaxy(tmp_path):
     descriptor = (tmp_path / "mesh_graph_descriptor.textproto").read_text()
     assert "device_topology { dims: [ 4, 8 ]" in descriptor
     assert "host_topology   { dims: [ 4, 1 ] }" in descriptor
-    assert "DEVICE_IDS=(0,1,2,3,11,10,9,8)" in result.stdout
+    assert "DEVICE_IDS=(0,1,2,3,27,26,25,24)" in result.stdout
 
 
 def test_the_mesh_is_a_torus_because_the_fabric_is_a_ring(tmp_path):

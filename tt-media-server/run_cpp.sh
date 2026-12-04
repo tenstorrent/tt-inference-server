@@ -19,14 +19,15 @@
 # the mesh spanned that many hosts: rank 0 serves HTTP and runs the model in lockstep
 # with the follower ranks (see cpp_server/docs/VIDEO_SERVICE.md, "Multihost"). It tests
 # the multihost code path on one Blackhole Galaxy; it is not a faster launch.
-# The galaxy is the (4, 8) mesh the C++ server opens. Its four rows of 8 chips are the
-# groups of tt-metal's one-galaxy example (tt-train .../1galaxy_pp4/rank_bindings.yaml);
-# 4 ranks take one row each (host topology 4x1), 2 ranks two rows each (2x1).
+# The galaxy is the (4, 8) mesh the C++ server opens. Its four rows of 8 chips are the rows
+# tt-metal maps that mesh to when one process opens it (PCIe ids in mesh order, measured on a
+# Blackhole Galaxy); every rank must hold whole rows of that mapping, or the topology mapper
+# finds no placement. 4 ranks take one row each (host topology 4x1), 2 ranks two rows each (2x1).
 #   TT_VIDEO_MULTIHOST_RANKS            2 or 4
 #   TT_VIDEO_MULTIHOST_DEVICE_TOPOLOGY  mesh of the whole galaxy, default "4, 8"
 #   TT_VIDEO_MULTIHOST_DIM_TYPES        RING or LINE per axis of that mesh, default "RING, RING"
 #   TT_VIDEO_MULTIHOST_HOST_TOPOLOGY    hosts of that mesh, default "2, 1" (2 ranks), "4, 1" (4)
-#   TT_VIDEO_MULTIHOST_CARDS_0 .. _3    PCIe ids of each rank, in the order tt-metal's example gives
+#   TT_VIDEO_MULTIHOST_CARDS_0 .. _3    PCIe ids of each rank, in mesh order
 #   TT_VIDEO_MULTIHOST_DRY_RUN=1        write the descriptor and bindings, print the
 #                                       command, start nothing
 # DEVICE_IDS is rewritten to the chips of rank 0: a rank's chips come from tt-run, and
@@ -46,10 +47,10 @@ if [ "${TT_VIDEO_MULTIHOST_RANKS:-1}" != "1" ] && [ -n "${TT_VIDEO_MULTIHOST_RAN
   # requires more connectivity than MGD provides MESH") and every rank exits.
   MH_DIM_TYPES="${TT_VIDEO_MULTIHOST_DIM_TYPES:-RING, RING}"
   # the four rows of the galaxy, one per rank of a 4-rank launch
-  MH_ROW_0="0,1,2,3,11,10,9,8"
-  MH_ROW_1="4,5,6,7,15,14,13,12"
-  MH_ROW_2="28,29,30,31,23,22,21,20"
-  MH_ROW_3="24,25,26,27,19,18,17,16"
+  MH_ROW_0="0,1,2,3,27,26,25,24"
+  MH_ROW_1="4,5,6,7,31,30,29,28"
+  MH_ROW_2="12,13,14,15,23,22,21,20"
+  MH_ROW_3="8,9,10,11,19,18,17,16"
   if [ "$MH_RANKS" = "4" ]; then
     MH_HOST_TOPOLOGY="${TT_VIDEO_MULTIHOST_HOST_TOPOLOGY:-4, 1}"
     MH_CARDS_0="${TT_VIDEO_MULTIHOST_CARDS_0:-$MH_ROW_0}"
