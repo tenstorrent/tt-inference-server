@@ -160,6 +160,38 @@ def test_mplug_is_used_only_if_its_weights_are_the_gpu_runs(tmp_path, monkeypatc
     assert t2i.fetch_mplug(tmp_path) == (tmp_path, None)
 
 
+def test_mplug_comes_from_its_hugging_face_copy(tmp_path, monkeypatch):
+    calls = []
+
+    def snapshot_download(repo, revision, allow_patterns, local_dir):
+        calls.append((repo, revision))
+        (Path(local_dir) / "pytorch_model.bin").write_bytes(b"weights")
+
+    monkeypatch.setattr(
+        "huggingface_hub.snapshot_download", snapshot_download, raising=True
+    )
+    monkeypatch.setattr(t2i.subprocess, "run", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(t2i, "MPLUG_SHA256", hashlib.sha256(b"weights").hexdigest())
+    assert t2i.fetch_mplug(tmp_path) == (tmp_path, None)
+    assert calls == [(t2i.MPLUG_HF_REPO, t2i.MPLUG_HF_REVISION)]
+
+
+def test_mplug_falls_back_to_modelscope(tmp_path, monkeypatch):
+    def snapshot_download(*a, **k):
+        raise ConnectionError("hub down")
+
+    def run(command, **kwargs):
+        assert t2i.MPLUG_MODEL in command
+        (tmp_path / "pytorch_model.bin").write_bytes(b"weights")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", snapshot_download)
+    monkeypatch.setattr(t2i, "_uv", lambda: Path("/uv"))
+    monkeypatch.setattr(t2i.subprocess, "run", run)
+    monkeypatch.setattr(t2i, "MPLUG_SHA256", hashlib.sha256(b"weights").hexdigest())
+    assert t2i.fetch_mplug(tmp_path) == (tmp_path, None)
+
+
 def test_the_gate_checks_a_benchmark_against_the_gpu_score_less_its_drop():
     model, ref = "black-forest-labs/flux.2-klein-4b", "refs/r1"
     config = {

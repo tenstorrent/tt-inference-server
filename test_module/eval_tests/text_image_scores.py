@@ -18,9 +18,12 @@ or the eval can score them there itself (``IMAGE_EVAL_SCORER_DEVICE=cuda``).
 
 The scorers' models are the ones the GPU run was scored with: Qwen2.5-VL at
 the revision ``longtext_score.py`` pins, and mPLUG-large, checked by sha256.
-mPLUG is downloaded with a current modelscope, because the 1.9.5 that
-DPG-Bench's scorer pins refuses files the hub sends without a
-``Content-Length``.
+mPLUG comes from a Hugging Face copy of ModelScope's repo at a pinned
+revision (its files are ModelScope's, byte for byte): ModelScope serves the
+3 GB weights at a few hundred kB/s to the CI runners, slower than the
+download's time limit. It falls back to ModelScope, with a current
+modelscope, because the 1.9.5 that DPG-Bench's scorer pins refuses files the
+hub sends without a ``Content-Length``.
 """
 
 from __future__ import annotations
@@ -38,6 +41,16 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCORERS_DIR = _PROJECT_ROOT / "test_module" / "_test_common"
 CPU_TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
 MPLUG_MODEL = "damo/mplug_visual-question-answering_coco_large_en"
+MPLUG_HF_REPO = "xingjianleng/mplug_visual-question-answering_coco_large_en"
+MPLUG_HF_REVISION = "a251c211c58a58104b114639896ac8cbc7507027"
+# What the pipeline loads; the copy's README and hub metadata are left out.
+MPLUG_FILES = [
+    "config.yaml",
+    "config_bert.json",
+    "configuration.json",
+    "pytorch_model.bin",
+    "vocab.txt",
+]
 MPLUG_SHA256 = "702b1fcb760b1a2bb4ab7f7b0d6f540aad438716f9fdb602f85e121d5a371332"
 MPLUG_DIR = Path.home() / ".cache" / "modelscope" / "tt-image-eval" / "mplug_large"
 MODELSCOPE_DOWNLOADER = "modelscope==1.40.2"
@@ -89,9 +102,32 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _download_mplug_from_hf(dest: Path) -> str | None:
+    """Why mPLUG-large did not come from its Hugging Face copy, or None."""
+    try:
+        from huggingface_hub import snapshot_download
+
+        snapshot_download(
+            MPLUG_HF_REPO,
+            revision=MPLUG_HF_REVISION,
+            allow_patterns=MPLUG_FILES,
+            local_dir=dest,
+        )
+    except Exception as e:  # any failure falls back to ModelScope
+        return f"{type(e).__name__}: {e}"
+    return None
+
+
 def fetch_mplug(dest: Path = MPLUG_DIR) -> tuple[Path | None, str | None]:
     """mPLUG-large in ``dest``, downloaded if it isn't there, or why it isn't."""
     weights = dest / "pytorch_model.bin"
+    if not weights.is_file():
+        logger.info("Downloading mPLUG-large from %s", MPLUG_HF_REPO)
+        if problem := _download_mplug_from_hf(dest):
+            logger.warning(
+                "mPLUG-large's Hugging Face copy failed (%s); trying ModelScope",
+                problem,
+            )
     if not weights.is_file():
         command = [
             str(_uv()),
