@@ -28,6 +28,15 @@ namespace tt::services {
 
 namespace {
 
+/** The stage times of a finished ok video as metric samples (see
+ *  VideoStageTimings); a failed task or an untimed one adds nothing. */
+void recordVideoStages(const domain::video::VideoResponse& response) {
+  if (!response.error.empty() || !response.stages) return;
+  tt::metrics::ServerMetrics::instance().onVideoStages(
+      response.stages->device, response.stages->resolution,
+      response.stages->denoiseSeconds, response.stages->vaeSeconds);
+}
+
 void writeJsonFile(const std::filesystem::path& path, const Json::Value& json) {
   Json::StreamWriterBuilder builder;
   builder["indentation"] = "";
@@ -63,6 +72,10 @@ domain::video::VideoResponse responseFromJson(uint32_t taskId,
   }
   if (json.isMember("generation_time") && json["generation_time"].isNumeric()) {
     response.generationTimeSeconds = json["generation_time"].asDouble();
+  }
+  if (json.isMember("stages")) {
+    response.stages =
+        domain::video::VideoStageTimings::fromJson(json["stages"]);
   }
   if (json.isMember("error") && json["error"].isString()) {
     response.error = json["error"].asString();
@@ -327,8 +340,9 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
           // Counted by what the job ended as: a cancelled or
           // stale job's discarded result is not an "ok" task.
           if (const auto ok = jobs.complete(taskId, r.videoPath, r.error)) {
-            tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-                *ok, r.generationTimeSeconds, r.e2eSeconds);
+            auto& metrics = tt::metrics::ServerMetrics::instance();
+            metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
+            if (*ok) recordVideoStages(r);
           }
         });
   } catch (...) {
@@ -554,8 +568,10 @@ domain::video::VideoResponse VideoService::buildResponse(
     belongsToJob = jobTasks_.count(taskId) > 0;
   }
   if (!belongsToJob) {
-    tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-        response.error.empty(), result.generation_time_seconds, e2eSeconds);
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(response.error.empty(),
+                            result.generation_time_seconds, e2eSeconds);
+    recordVideoStages(response);
   }
   return response;
 }
@@ -768,6 +784,7 @@ domain::video::VideoResponse VideoService::runInProcessTask(
   const auto started = std::chrono::steady_clock::now();
   try {
     response.videoPath = inRunner_->run(task.request);
+    response.stages = inRunner_->lastStageTimings();
     faststartFinishedMp4(response.videoPath, taskId);
     if (response.videoPath.empty()) {
       response.error = "video response missing video_path";
@@ -792,8 +809,7 @@ void VideoService::inProcessLoop() {
     // The interpreter (device runner) lives in the server process: keep the
     // server's own SIGINT / SIGTERM handlers.
     tt::runners::setVideoPythonSignalHandlers(false);
-    using MediaRunner =
-        tt::runners::IMediaRunner<domain::VideoGenerateRequest, std::string>;
+    using MediaRunner = tt::runners::IVideoRunner;
     inRunner_ = tt::utils::RunnerRegistry::instance().createMedia<MediaRunner>(
         config::ModelService::VIDEO, videoConfig.runner_type,
         config::RunnerConfig{videoConfig});
@@ -915,6 +931,7 @@ void VideoService::serveInProcessTask(InProcessTask& task) {
     metrics.onVideoTaskDone(response.error.empty(),
                             response.generationTimeSeconds,
                             response.e2eSeconds);
+    recordVideoStages(response);
   }
   // inRunning_ stays set until the callback has recorded the result (the loop
   // clears it), so the queue size does not drop while the job is in progress.

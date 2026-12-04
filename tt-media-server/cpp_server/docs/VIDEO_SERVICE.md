@@ -473,6 +473,20 @@ life and clears the misses.
   exits with code 1 without closing the device, so the next start needs
   `tt-smi -r`. `tt_video_server_overhead_seconds{phase="request_write"|"shm_enqueue"}`
   has no samples in this mode (there is no request file and no shm queue).
+- **Stage times.** The device runner times the two stages of a Wan2.2 generation, the
+  sampling loop and the VAE decode, and the server exports them as the histograms
+  `tt_video_denoise_seconds` and `tt_video_vae_decode_seconds`, labelled with
+  `device_id` (the device group of the worker) and `resolution` (`WxH` of the frames,
+  or `unknown`). They use the buckets of the Python server's
+  `tt_media_server_video_denoise_duration_seconds` and
+  `tt_media_server_video_vae_decode_duration_seconds`. In worker mode the worker puts
+  the two numbers in the response json of the task (`stages`) and the server reads
+  them when the result arrives; in process mode the service asks the runner for them
+  right after `run()`. They are not part of the API. A failed job, a stage
+  that never closed (a decode that died) and a model that does not time its stages
+  give no sample. On a T3K the two stages add up to 99.5 % of
+  `tt_video_generation_seconds` (the rest is the mp4 export); the denoising span
+  includes the swap between the two transformers.
 - **Shutdown.** SIGTERM of an idle server exits cleanly (code 0, no worker left, the
   ipc folder and shm queues are removed) and the next start works at once. SIGTERM
   while a job is running closes the device under the generation and exits in under a
