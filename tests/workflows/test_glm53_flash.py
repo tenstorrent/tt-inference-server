@@ -73,7 +73,7 @@ def test_every_glm53_profile_is_listed_once_with_one_default():
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)
-def test_admission_is_resident_and_the_pool_is_one_context_per_user(impl_id):
+def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
     dms = _spec(impl_id).device_model_spec
     max_num_seqs = int(dms.vllm_args["max_num_seqs"])
     # every admitted user is resident: the clients' concurrency is the engine's admission
@@ -85,6 +85,21 @@ def test_admission_is_resident_and_the_pool_is_one_context_per_user(impl_id):
     # the bounded top-k default that keeps requests omitting top_k on the stack's device sampler (max_device_top_k 10):
     # without it the plugin samples every such request's steps on the host
     assert json.loads(dms.vllm_args["override_generation_config"])["top_k"] == 10
+    # tool calls: the glm47 parser's default strict level (function) gives every request with tools a grammar; auto
+    # leaves tool_choice "auto" requests with non-strict tools and parallel_tool_calls left true without one
+    assert dms.vllm_args["tool-strict-level"] == "auto"
+    # structured output (and the tool calls that keep a grammar) speculates on glm53_flash_1m: tt-metal declares
+    # supports_spec_device_mask only with GLM53_SPEC_SAMPLED and GLM53_DEVICE_GRAMMAR (generator_vllm_stack
+    # spec_device_mask_enabled), and the plugin admits such requests on a plan with narrow decode and a
+    # sample_on_device_mode (spec_masks_offered); glm53_flash_mtp / _mtp_mu refuse them, the plain profiles sample
+    # them on the host
+    env = dms.env_vars
+    masked = env.get("GLM53_SPEC_DEVICE_MASK") == "1"
+    assert masked == (impl_id == "glm53_flash_1m")
+    if masked:
+        assert env["GLM53_SPEC_SAMPLED"] == env["GLM53_DEVICE_GRAMMAR"] == "1"
+        assert "GLM53_STACK_NARROW_WIDTHS" in env
+        assert dms.override_tt_config["sample_on_device_mode"]
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)
@@ -114,3 +129,19 @@ def test_the_build_holds_every_user_and_every_speculative_step(impl_id):
             rows = max(rows, alt_users * (alt_k + 1))
         assert 0 < rows <= SPEC_MULTI_BUILD_ROWS
         assert build_b >= SPEC_MULTI_BUILD_ROWS
+
+    if env.get("GLM53_SPEC_W8_VERIFY") == "1":
+        # the width-8 verify runs the 8-row half of a 16-row multi-user step on the shared MTP state; tt-metal refuses
+        # it otherwise (generator.spec_w8_env: GLM53_SPEC_MULTI + GLM53_SPEC_MTP_SPARSE on the B 16 build;
+        # spec_w8_verify: a 16-row step with an even user count to halve)
+        assert (
+            env.get("GLM53_SPEC_MULTI") == "1"
+            and env.get("GLM53_SPEC_MTP_SPARSE") == "1"
+        )
+        assert build_b == SPEC_MULTI_BUILD_ROWS
+        steps = [(int(env.get("GLM53_SPEC_MULTI_USERS", "0")), k)]
+        if "GLM53_SPEC_MULTI_ALT" in env:
+            steps.append(tuple(int(v) for v in env["GLM53_SPEC_MULTI_ALT"].split(":")))
+        assert any(
+            g % 2 == 0 and g * (kk + 1) == SPEC_MULTI_BUILD_ROWS for g, kk in steps
+        ), steps

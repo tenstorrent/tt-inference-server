@@ -3953,6 +3953,28 @@ templates:
       # spec-decode, agentic-traces) must trust remote code to load it.
       tokenizer_trust_remote_code: true
 
+# Kimi-K3.1 (checkpoint Kimi-K3.1-Pro), served under its HF repo name by the
+# tt-d-gen Dynamo frontend. Remote-served like Kimi-K3 above: evaluated via
+# `--server-url`, with the device entry as a placeholder.
+- weights:
+    - moonshotai/Kimi-K3.1-Pro
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 25
+      max_context: 1048576  # 1024 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+  metadata:
+    moonshotai/Kimi-K3.1-Pro:
+      remote_api_model: moonshotai/Kimi-K3.1-Pro
+      reasoning_parser_name: kimi_k3
+      tool_call_parser_name: kimi_k3
+      # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
+      # spec-decode, agentic-traces) must trust remote code to load it.
+      tokenizer_trust_remote_code: true
+
 - weights:
     - MiniMaxAI/MiniMax-M3
   impl: blaze
@@ -8055,14 +8077,20 @@ templates:
 #   glm53_flash_mtp      1 M x 4 users (B 4 build); MTP speculation for a lone greedy request, up to 256 K
 #   glm53_flash_mtp_mu   1 M x 16 users (B 16 build); multi-user MTP steps (4 users x 3 drafts, 8 x 1)
 #   glm53_flash_1m       default; 1 M x 8 users (B 16 build); narrow width 4, exact-position prefix snapshots with
-#                        a 64 GiB host tier, lone / 4-user / 8-user MTP steps, 4 device steps per verify, one prefill
-#                        chunk per 4 decode steps (the others: 8)
+#                        a 64 GiB host tier, lone / 4-user / 8-user MTP steps and their 8-row halves (2 x 3, 4 x 1),
+#                        4 device steps per verify, one prefill chunk per 4 decode steps (the others: 8)
 #   glm53_flash_128k     128 K x 16 users (B 16 build); plain decode; packed short prefills; async scheduling
 #   glm53_flash_128k_mm  glm53_flash_128k with image input
 # Sampling: top_k 10 (the default) keeps a request on the device sampler; a request with top_k above 10, 0 or -1
 # moves the steps it shares to the host sampler, without MTP.
 # Reproducible seeds (glm53_flash, glm53_flash_128k, glm53_flash_128k_mm; the plugin rejects it with speculation):
 # seeded_sampling_policy: host in override_tt_config.
+# Tool calls: tool-strict-level auto. The glm47 parser's default level (function) gives every request with tools
+# a grammar; under auto a request carries one only when any of its tools is strict: true, tool_choice is required or
+# a named function, or parallel_tool_calls is false.
+# Structured output (response_format, those tool calls): glm53_flash_1m speculates it, its verifies drawing under
+# vLLM's token mask on the device (GLM53_DEVICE_GRAMMAR, GLM53_SPEC_DEVICE_MASK); glm53_flash_mtp and
+# glm53_flash_mtp_mu refuse it; the plain profiles sample it on the host.
 - weights:
     - zai-org/GLM-5.3-Flash
   min_disk_gb: 900
@@ -8106,6 +8134,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -8164,6 +8193,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -8227,6 +8257,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -8291,6 +8322,9 @@ templates:
         GLM53_PF_SPARSE_RESHARD: "a2a"
         GLM53_DSA_SHARD_PREFILTER: "1"
         GLM53_SPEC_STEPS_PER_CALL: "4"
+        GLM53_SPEC_W8_VERIFY: "1"  # users all on one half (2 on 0/4, K 3; up to 4 on 0/2/4/6, K 1): 8-row verify
+        GLM53_DEVICE_GRAMMAR: "1"  # the decode head applies vLLM's grammar bitmask on the device
+        GLM53_SPEC_DEVICE_MASK: "1"  # structured output speculates: one argmax_ids verify under the token mask
       override_tt_config:
         fabric_config: FABRIC_1D
         fabric_reliability_mode: RELAXED_INIT
@@ -8315,6 +8349,7 @@ templates:
         renderer-num-workers: 8
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -8370,6 +8405,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
   status: EXPERIMENTAL
@@ -8427,6 +8463,7 @@ templates:
         enable-prompt-tokens-details: true
         enable-auto-tool-choice: true
         tool-call-parser: glm47
+        tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
         limit-mm-per-prompt: '{"image": 4, "video": 0}'

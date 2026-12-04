@@ -29,8 +29,6 @@ from config.constants import (
     LTX_HEIGHT,
     LTX_NUM_FRAMES,
     LTX_WIDTH,
-    MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS,
-    MINIMAX_H3_NUM_INFERENCE_STEPS,
     WAN22_I2V_A14B_NUM_STEPS,
     WAN22_NUM_FRAMES,
     Resolution,
@@ -682,8 +680,6 @@ class _MiniMaxH3Runner(_GenerationRunner):
 
     pipeline_task = "t2va"
     dit_fsdp = not is_blackhole()
-    # The base model's steps; the distilled adapters fix their own.
-    num_inference_steps = MINIMAX_H3_NUM_INFERENCE_STEPS
     # Off on the other ranks of a multi-host mesh, whose output is discarded.
     export_in_runner = True
 
@@ -763,7 +759,6 @@ class _MiniMaxH3Runner(_GenerationRunner):
                 if request.aspect_ratio == "adaptive"
                 else {"aspect_ratio": tuple(map(int, request.aspect_ratio.split(":")))}
             ),
-            num_inference_steps=self.num_inference_steps,
             seed=request._seed,
             **inputs,
         )
@@ -851,7 +846,11 @@ class _MiniMaxH3ReferencesRunner(_MiniMaxH3Runner):
             for index, data in enumerate(request._files.get("videos", [])):
                 path = Path(directory) / f"video{index}.mp4"
                 path.write_bytes(data)
-                references.append(reference_from_video_file(str(path)))
+                references.append(
+                    reference_from_video_file(
+                        str(path), with_audio=request.soundtrack_enabled(index)
+                    )
+                )
             for index, data in enumerate(request._files.get("audios", [])):
                 path = Path(directory) / f"audio{index}.wav"
                 path.write_bytes(data)
@@ -863,20 +862,15 @@ class _MiniMaxH3ReferencesRunner(_MiniMaxH3Runner):
 
 
 class _MiniMaxH3TurboMixin:
-    """Binds a lightx2v 4-step Turbo adapter onto an H3 runner's transformer.
+    """Binds the adapter file in ``MINIMAX_H3_LORA_PATH`` (lightx2v Turbo, HyperFlow or FastH3)
+    onto an H3 runner's transformer; each subclass says which adapter it takes.
 
     The FL2VA and Ref2VA adapters are separate files (Ref2VA's targets ``transformer_ref/``), so one
     deployment serves one task with the adapter for that task in ``MINIMAX_H3_LORA_PATH``. The
     adapter's own ``alpha / rank`` is applied by the loader; ``MINIMAX_H3_LORA_STRENGTH`` multiplies
-    it and defaults to 1.0.
-
-    Each adapter was distilled at its own (video, audio) shift. A wrong shift still completes, over
-    the wrong sigma grid, so the shift is pinned per runner to the adapter it serves.
+    it and defaults to 1.0. The pipeline defaults the shifts, the step count and VSA to what its
+    adapter was distilled at.
     """
-
-    num_inference_steps = MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS
-    video_shift: float
-    audio_shift: float
 
     def _pipeline_factory(self):
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
@@ -889,18 +883,33 @@ class _MiniMaxH3TurboMixin:
         lora_path = os.environ.get("MINIMAX_H3_LORA_PATH")
         if not lora_path or not os.path.isfile(lora_path):
             raise ValueError(
-                f"{type(self).__name__} needs MINIMAX_H3_LORA_PATH set to the lightx2v Turbo "
-                f"adapter's .safetensors file; got {lora_path!r}"
+                f"{type(self).__name__} needs MINIMAX_H3_LORA_PATH set to its adapter's "
+                f".safetensors file; got {lora_path!r}"
             )
-        return {
-            "lora_path": lora_path,
-            "video_shift": float(
-                os.environ.get("MINIMAX_H3_VIDEO_SHIFT", self.video_shift)
-            ),
-            "audio_shift": float(
-                os.environ.get("MINIMAX_H3_AUDIO_SHIFT", self.audio_shift)
-            ),
-        }
+        return {"lora_path": lora_path}
+
+
+class _MiniMaxH3HyperFlowMixin(_MiniMaxH3TurboMixin):
+    """A HyperFlow adapter in ``MINIMAX_H3_LORA_PATH``; its header fixes the sigma grid. The
+    pipeline refuses a file without that header before it loads the weights."""
+
+    def _pipeline_factory(self):
+        from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
+            MiniMaxH3HyperFlowPipeline,
+        )
+
+        return MiniMaxH3HyperFlowPipeline
+
+
+class _MiniMaxH3FastMixin(_MiniMaxH3TurboMixin):
+    """FastVideo's FastH3 vsa-datafree adapter in ``MINIMAX_H3_LORA_PATH``."""
+
+    def _pipeline_factory(self):
+        from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_fast import (
+            MiniMaxH3FastPipeline,
+        )
+
+        return MiniMaxH3FastPipeline
 
 
 class TTMiniMaxH3Runner(_MiniMaxH3KeyframesRunner):
@@ -910,8 +919,13 @@ class TTMiniMaxH3Runner(_MiniMaxH3KeyframesRunner):
 class TTMiniMaxH3TurboRunner(_MiniMaxH3TurboMixin, TTMiniMaxH3Runner):
     """MiniMax-H3 FL2VA with the lightx2v FL2VA Turbo 4-step v1.x 768p adapter."""
 
-    video_shift = 6.0
-    audio_shift = 3.0
+
+class TTMiniMaxH3HyperFlowRunner(_MiniMaxH3HyperFlowMixin, TTMiniMaxH3Runner):
+    """MiniMax-H3 FL2VA with a HyperFlow 8-step adapter."""
+
+
+class TTMiniMaxH3FastRunner(_MiniMaxH3FastMixin, _MiniMaxH3Runner):
+    """MiniMax-H3 T2VA with FastVideo's FastH3 4-step DMD student."""
 
 
 class TTMiniMaxH3Ref2VARunner(_MiniMaxH3ReferencesRunner):
@@ -921,8 +935,32 @@ class TTMiniMaxH3Ref2VARunner(_MiniMaxH3ReferencesRunner):
 class TTMiniMaxH3TurboRef2VARunner(_MiniMaxH3TurboMixin, TTMiniMaxH3Ref2VARunner):
     """MiniMax-H3 Ref2VA with the lightx2v Ref2VA Turbo 4-step v1.0 768p adapter."""
 
-    video_shift = 12.0
-    audio_shift = 3.0
+
+class TTMiniMaxH3HyperFlowRef2VARunner(
+    _MiniMaxH3HyperFlowMixin, TTMiniMaxH3Ref2VARunner
+):
+    """MiniMax-H3 Ref2VA with a HyperFlow 8-step adapter; it must target ``transformer_ref/``."""
+
+
+class TTMiniMaxH3FastOmniRef2VARunner(TTMiniMaxH3Ref2VARunner):
+    """MiniMax-H3 Ref2VA with FastVideo's FastH3 OmniRef PDD export in ``MINIMAX_H3_PDD_EXPORT``.
+    The export fixes the shifts and the forward count; VSA defaults to its trained sparsity."""
+
+    def _pipeline_factory(self):
+        from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_pdd import (
+            MiniMaxH3PDDPipeline,
+        )
+
+        return MiniMaxH3PDDPipeline
+
+    def _create_pipeline_kwargs(self) -> dict:
+        export = os.environ.get("MINIMAX_H3_PDD_EXPORT")
+        if not export or not os.path.isdir(export):
+            raise ValueError(
+                f"{type(self).__name__} needs MINIMAX_H3_PDD_EXPORT set to the PDD export "
+                f"directory; got {export!r}"
+            )
+        return {"pdd_export_dir": export}
 
 
 class TTIdeogram4Runner(_GenerationRunner):
