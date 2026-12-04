@@ -5,6 +5,7 @@ P device backend (store / apc / tail tracks); with DSV41_PONE=1 and no backend t
 usage: dsv41_make_pone_catalog.py <rel7 model_spec.json> <env dir with pone_b8_1m.env, pone_b16_1m.env> <out model_spec.json> --composed <composed.json>
        [--composed-pb <composed_pb.json>] [--check]
   --composed-pb: wire's Phase B composition (dump_composed.py with PONE_WIRE_RESUME=1 DSV41_PONE_IMAGES=1); the _pone_pb entries layer it instead of --composed
+  --pb-share-composed: keep wire's Engram sharing on the _pone_pb (image) entries (default: DSV41_PONE_ENGRAM_SHARE=0 there, option 2 of 12-04)
   composed.json: wire's DSV41_PONE=1 composition per env file (relpf/pone/audit_sched/drivers/dump_composed.py on the tt-metal tree the image carries)
 
 Adds two entries next to the rel7 ones (everything else copied unchanged, same JSON formatting):
@@ -270,5 +271,7 @@ if __name__ == "__main__":
         j = argv.index("--composed-pb")
         pb_path = argv[j + 1]
         del argv[j : j + 2]
+    if "--pb-share-composed" in argv:  # (Engram sharing on the image entries as wire composes it: a head where P_VIS works with the shared table)
+        PONE_PB.pop("DSV41_PONE_ENGRAM_SHARE", None)
     a = [x for x in argv if not x.startswith("--")]
     main(*a[:3], comp_path, do_check="--check" in argv, composed_pb=pb_path)
