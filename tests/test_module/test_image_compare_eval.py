@@ -254,15 +254,27 @@ class DeploymentServer(FakeImageServer):
 
 
 def run_eval(
-    tmp_path, monkeypatch, fail=frozenset(), compare_in_process=True, openapi=None
+    tmp_path,
+    monkeypatch,
+    fail=frozenset(),
+    compare_in_process=True,
+    openapi=None,
+    gpu_size=None,
 ):
+    """``gpu_size``: case id -> (width, height) of a GPU image unlike TT's.
+
+    The gate config sets nothing, so only what every run must do is checked.
+    """
     root = tmp_path / "data"
+    gate_config = tmp_path / "gate.json"
+    gate_config.write_text(json.dumps({"models": {}}))
+    monkeypatch.setattr(eval_, "GATE_CONFIG", gate_config)
     cases = make_dataset(root)
     for case in cases:
-        save(
-            root / data.reference_for(QWEN.model_id) / f"{case['case_id']}.png",
-            gpu_image(root, case),
-        )
+        gpu = gpu_image(root, case)
+        if case["case_id"] in (gpu_size or {}):
+            gpu = np.asarray(Image.fromarray(gpu).resize(gpu_size[case["case_id"]]))
+        save(root / data.reference_for(QWEN.model_id) / f"{case['case_id']}.png", gpu)
     monkeypatch.setattr(
         eval_, "load_cases", lambda model_id, subset, reference: (root, cases)
     )
@@ -440,6 +452,56 @@ def test_a_case_the_deployment_could_not_make_fails_the_eval(tmp_path, monkeypat
     assert evals.data["accuracy_check"].name == "FAIL"
     rendered = render_image_compare(section, {})
     assert "❌ case1: not made" in rendered and "| edit " in rendered
+
+
+def test_an_image_that_could_not_be_compared_fails_the_eval(tmp_path, monkeypatch):
+    pytest.importorskip("skimage")
+    # The GPU image is another size: the other cases compare, but this one cannot.
+    evals, [section], _ = run_eval(tmp_path, monkeypatch, gpu_size={"case1": (64, 64)})
+    assert section.data["compare_failed"] == {"case1": "TT is 1376x768, GPU is 64x64"}
+    assert section.data["groups"]["edit"]["cases"] == 1
+    (check,) = section.data["gate"]["checks"]
+    assert (check["check"], check["status"], check["value"], check["threshold"]) == (
+        "compared",
+        "FAIL",
+        2,
+        3,
+    )
+    assert evals.data["accuracy_check"].name == "FAIL"
+    assert "case1: not compared, TT is 1376x768" in render_image_compare(section, {})
+
+
+def test_a_comparison_that_did_not_run_fails_the_eval(tmp_path, monkeypatch):
+    pytest.importorskip("skimage")
+    monkeypatch.setattr(
+        eval_,
+        "run_compare",
+        lambda *a: (None, "the comparison exited with code 1"),
+    )
+    evals, [section], _ = run_eval(tmp_path, monkeypatch, compare_in_process=False)
+    assert section.data["error"] == "the comparison exited with code 1"
+    assert evals.data["accuracy_check"].name == "FAIL"
+    assert evals.data["problem"] == "the comparison exited with code 1"
+
+
+def test_a_gated_metric_that_could_not_be_scored_fails():
+    result = {
+        "cases": {"a": {"group": "edit", "psnr": 30.0, "ssim": 0.9}},
+        "groups": {"edit": {"cases": 1, "worst": {"case_id": "a", "psnr": 30.0}}},
+        "lpips_error": "OSError: no weights",
+    }
+    model, ref = "qwen/qwen-image-edit-2511", "refs/r1"
+    config = {"models": {model: {ref: {"max_image_lpips": 0.3}}}}
+    gate = eval_.grade(result, model, ref, config)
+    (check,) = gate["checks"]
+    assert (check["check"], check["status"], check["detail"]) == (
+        "max_image_lpips",
+        "FAIL",
+        "OSError: no weights",
+    )
+    assert gate["verdict"] == "FAIL"
+    # A metric the config does not gate on is not required.
+    assert eval_.grade(result, model, ref, {"models": {}})["verdict"] == "NA"
 
 
 def test_the_gate_checks_what_the_config_sets():
