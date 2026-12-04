@@ -277,11 +277,6 @@
                         "T3K",
                         "GALAXY"
                     ]
-                },
-                "release": {
-                    "devices": [
-                        "GALAXY"
-                    ]
                 }
             }
         },
@@ -354,18 +349,6 @@
                             "devices": [
                                 "P300X2",
                                 "P150X4"
-                            ]
-                        }
-                    }
-                },
-                {
-                    "inference_engine": "vLLM",
-                    "impl": "qwen36-27b-qb2",
-                    "image_source": "agentic-models",
-                    "ci": {
-                        "release": {
-                            "devices": [
-                                "P300X2"
                             ]
                         }
                     }
@@ -594,12 +577,6 @@
                         "P300X2",
                         "BH_GALAXY"
                     ]
-                },
-                "release": {
-                    "devices": [
-                        "P300X2",
-                        "BH_GALAXY"
-                    ]
                 }
             }
         },
@@ -613,57 +590,10 @@
                 }
             }
         },
-        "IFM/K2-Horizon-MoVA-36B-A4B": {
-            "inference_engine": "vLLM",
-            "image_source": "agentic-models",
-            "ci": {
-                "release": {
-                    "devices": [
-                        "P300X2"
-                    ]
-                }
-            }
-        },
         "meta-models/Muse-Glimmer-30B": {
             "inference_engine": "vLLM",
             "ci": {
                 "nightly": {
-                    "devices": [
-                        "P300X2"
-                    ]
-                }
-            }
-        },
-        "Qwen/Qwen3.6-35B-A3B": {
-            "inference_engine": "vLLM",
-            "impl": "qwen36-35b-a3b-qb2",
-            "image_source": "agentic-models",
-            "ci": {
-                "release": {
-                    "devices": [
-                        "P300X2"
-                    ]
-                }
-            }
-        },
-        "ornith-ai/Ornith-1.5-9B": {
-            "inference_engine": "vLLM",
-            "impl": "ornith15-9b-qb2",
-            "image_source": "agentic-models",
-            "ci": {
-                "release": {
-                    "devices": [
-                        "P300X2"
-                    ]
-                }
-            }
-        },
-        "ornith-ai/Ornith-1.5-35B-A3B": {
-            "inference_engine": "vLLM",
-            "impl": "ornith15-35b-a3b-qb2",
-            "image_source": "agentic-models",
-            "ci": {
-                "release": {
                     "devices": [
                         "P300X2"
                     ]
@@ -702,29 +632,6 @@
                                 "P300X2",
                                 "BH_GALAXY"
                             ]
-                        },
-                        "release": {
-                            "devices": [
-                                "P300X2",
-                                "BH_GALAXY"
-                            ]
-                        }
-                    }
-                },
-                {
-                    "inference_engine": "vLLM",
-                    "impl": "gemma4-12b-qb2",
-                    "image_source": "agentic-models",
-                    "ci": {
-                        "release": {
-                            "devices": [
-                                "P300X2"
-                            ],
-                            "device-args": {
-                                "P300X2": {
-                                    "additional-args": "--eval-tasks r1_gpqa_diamond,livecodebench"
-                                }
-                            }
                         }
                     }
                 }
@@ -964,12 +871,6 @@
                 "nightly": {
                     "devices": [
                         "P300X2"
-                    ]
-                },
-                "release": {
-                    "devices": [
-                        "P300X2",
-                        "BH_GALAXY"
                     ]
                 }
             }
