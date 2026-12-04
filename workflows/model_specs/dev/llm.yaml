@@ -371,8 +371,10 @@ templates:
         # TPOT 100 -> 79 ms, total 37.2K -> 44.9K tok/s; 131K / 248K needles pass.
         GEMMA4_MAX_TOKENS_ALL_USERS: "1835008"
         GEMMA4_KV_BFP8: "1"
-        # Decode graphs for 1, 4, 8 and 32 residents: the fastest set measured (2-8 residents per
-        # engine decode up to 2x faster than in the 32-row graph alone). RoPE is held identical
+        # Decode graphs for 1, 4, 8, 16 and 32 residents: 2-8 residents per engine decode up to 2x faster than in
+        # the 32-row graph alone, and the 16-row graph takes the steps with 9-16 live rows, ~20 % of the plain steps:
+        # 67.6 -> 51.3 ms each (AgentX c32, 256K traces, tt-metal 3f0cd86af86 with renderer_num_workers 8, 2026-12-03,
+        # one run per side; total 53,032 -> 55,019 tok/s against a 1.7 % run-to-run spread). RoPE is held identical
         # across the graphs (the batch-1 graph used a different op than the wider graphs, PCC
         # 0.99999, not bitwise; GEMMA4_ROPE_PERUSER_B1 keeps every graph on the elementwise form).
         # The decode SDPA core split is no longer pinned to the widest graph's value: the =3 pin
@@ -382,8 +384,10 @@ templates:
         # speeds the lone-row long-context step. GEMMA4_SDPA_DECODE_SPLITFREE above makes the sliding
         # layers batch-invariant; the global layers run the pair split, whose bits can still follow the
         # decode graph, but test_non_uniform_seeding passes on this entry (shield release 45727170736
-        # and a local served check, 2026-11-26), so it carries no known issue.
-        GEMMA4_DECODE_WARMUP_BATCHES: "1,4,8,32"
+        # and a local served check, 2026-11-26). That test's 32-request burst lands on one engine, in the 32-row
+        # graph; its checks on bursts of 6 - 32 requests (thinking off), which decode in the 8-, 16- and 32-row
+        # graphs, passed on the served entry (2026-12-03), so it carries no known issue.
+        GEMMA4_DECODE_WARMUP_BATCHES: "1,4,8,16,32"
         GEMMA4_ROPE_PERUSER_B1: "1"
         GEMMA4_VLLM_SINGLE_CHUNK: "0"
         # Prefix caching needs vLLM-managed sliding KV (hybrid kv-cache groups), so the
@@ -396,10 +400,11 @@ templates:
         GEMMA4_CHUNKED_PREFILL_TRACE: "0"
       override_tt_config:
         fabric_config: FABRIC_1D
-        trace_region_size: 1200000000  # four resident decode-bucket traces (~110 MB) + 16 speculative records (4 shapes x 4 rungs, GEMMA4_SPEC_WIDTH_RUNGS) x ~37 MB = ~700 MB per engine; the boot log's "[spec-serving] plan: ... of trace region" line is the check
+        trace_region_size: 1200000000  # five resident decode-bucket traces (262.6 MB; 225.3 MB with four) + 16 speculative records (4 shapes x 4 rungs, GEMMA4_SPEC_WIDTH_RUNGS) = 1037.6 MB in use per engine after the boot captures (2026-12-03); the boot log's "[spec-serving] captured record ... MB in use" lines are the check (the "plan" line counts the records at ~32 MB; they capture at ~48 MB on average)
         l1_small_size: 24576
         sample_on_device_mode: decode_only  # host sampling (logprobs etc.) is correct but slower
       vllm_args:
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B and 26B Galaxy and 31B QB2 entries) beside the prompt ends and shared-prefix junctions the default (0) keeps, so a follow-up turn that diverges inside an earlier prompt still finds its prefix up to the last checkpoint before the divergence. AgentX full c32, same tree, unset (2026-12-02) -> 16384 (2026-12-03): total 50,324 -> 51,823 tok/s, prefix hit 93.6 -> 93.8 % (theoretical 95.9), TTFT p90 8.9 -> 7.7 s, p99 79.3 -> 66.6 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 4
@@ -693,8 +698,9 @@ templates:
         # 6 x 256K users per engine (24 per Galaxy); bfloat8_b KV halves pool bytes.
         GEMMA4_MAX_TOKENS_ALL_USERS: "1523712"
         GEMMA4_KV_BFP8: "1"
-        # Decode graphs for 1, 4, 8 and 32 residents: the fastest set measured (2-8 residents per
-        # engine decode up to 2x faster than in the 32-row graph alone). Seeded requests must
+        # Decode graphs for 1, 4, 8 and 32 residents, the MTP entry's set before its 16-row graph (that
+        # graph is unmeasured here); 2-8 residents per engine decode up to 2x faster than in the 32-row
+        # graph alone. Seeded requests must
         # reproduce whichever graph they decode in (spec test_non_uniform_seeding at DP=4), so two
         # things are held identical across the graphs (tt-metal#59300, measured 2026-10-06 22/22):
         #  - RoPE: the batch-1 graph used a different op than the wider graphs (PCC 0.99999, not
@@ -717,7 +723,7 @@ templates:
         GEMMA4_CHUNKED_PREFILL_TRACE: "0"
       override_tt_config:
         fabric_config: FABRIC_1D
-        trace_region_size: 1200000000  # as on the MTP default (four resident decode-bucket traces ~110 MB + the speculative captures); the dFlash width set's record size is unmeasured on the contract rail, so the boot log's trace-region projection line is the check
+        trace_region_size: 1200000000  # four resident decode-bucket traces (1,4,8,32: 225.3 MB on the MTP entry, 2026-12-03) + the speculative captures; the dFlash width set's record size is unmeasured on the contract rail, so the boot log's trace-region projection line is the check
         l1_small_size: 24576
         sample_on_device_mode: decode_only  # host sampling (logprobs etc.) is correct but slower
       vllm_args:
@@ -1289,7 +1295,7 @@ templates:
         sample_on_device_mode: decode_only
       vllm_args:
         max_num_seqs: 32  # scheduler cap above max users (8): AgentX sessions fan out to 10-13 requests in flight, and the plugin sizes the KV pool as GEMMA4_MAX_TOKENS_ALL_USERS + max_num_seqs x (block + 8 x sliding window), the pool the max-users runs measured
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks; at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy and 31B QB2 entries): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so the engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c8, same tree, 4096 (2026-11-30) -> 16384 (2026-12-03): total 15,759 -> 16,588 tok/s, prefix hit 94.0 -> 95.3 % (theoretical 96.1), TTFT p99 18.5 -> 8.6 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
@@ -1328,6 +1334,7 @@ templates:
         GEMMA4_PREFILL_SDPA_SPLITK: "1"  # split-K global prefill SDPA (tt-metal #64930), taken from a 16K prefix where it pays on the chip; 16K continuation after a 64K prefix: 3141 -> 1918 ms per (1,8) row (measured on the previous (1,8) engine layout)
         GEMMA4_PREFILL_SDPA_NARROW: "wide"  # the sliding layers prefill SDPA (narrow chips) on the whole grid at q = k = 128 (2K prose gate neutral on the 12B): QB2 block prefill 4K..32K -7..-12 %, Galaxy row -1..-5 %
         GEMMA4_SDPA_GROUP_SPLIT: "1"  # decode SDPA of the global layers split over the chips holding the KV head (12B: 4, 26B: 2; tt-metal #64930), merged by log-sum-exp: traced plain step at 86K context, 12B 8 / 16 rows 36.2 -> 26.5 / 52.4 -> 31.4 ms, 26B 35.3 -> 30.8 / 46.6 -> 38.1 ms; 64-position HF gate top-1 12B 52 -> 54 / 64, 26B 48 -> 48 / 64
+        GEMMA4_SDPA_K_FROM_V: "1"  # the group-split decode attention of the K=V-tied global layers reads only the K tiles RoPE rotates and takes the rest from V (tt-metal #68425; no effect on a tree without it): traced plain step off -> on at 131K, 12B 16 / 8 rows -3.4 / -1.8 % (1 row flat); per-engine needles at 32K and 131K 16/16 (2026-12-04)
         GEMMA4_PRECISION_LM_HEAD: "bfp8"  # the lm_head in bfloat8_b, as the 12B P300X2 entry
         GEMMA4_SDPA_MAX_CORES_PER_HEAD: "32"  # stock decode SDPA core cap per (row, head): measured 2026-10-30/31 on the Galaxy finals vs the default 16: 12B 256K 36.0 vs 31.3 tok/s, 128K 39.0 vs 36.4; 31B 256K 20.9 vs 19.0, 128K 22.5 vs 21.3; short-context and multi-row points unchanged (the c128 spread was the host, present at cap 16 too)
         GEMMA4_PREFILL_PAD_BUCKETS: "256,512,1024"  # Gemma 4 prefill padding: 129-256-token prompts pad to 256 and 257-512 to 512 instead of 1024 (tt_transformers default). A chat-templated 128-token benchmark prompt is ~144 tokens; measured 2026-10-31 on the Galaxy DP=4 entry vs the knob off (same tree): 128/128 c1 TTFT 137 -> 87 ms, c8 214 -> 173 ms, c128 2.82 -> 1.60 s with 38.2 -> 42.6 tok/s/user; 128K/256K TTFT and decode unchanged.
@@ -1375,7 +1382,7 @@ templates:
         # reachable (host sampling only sees device 0's vocab shard).
         sample_on_device_mode: decode_only
       vllm_args:
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) the mask is dense and every cached prefix keeps all its sliding-window blocks (40 of 48 layers); at 4096 a quarter of them, ~2-2.6x the prefixes a 4-chip engine holds (MiMo-V2.6-Flash measured 1.26M -> 2.7M tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 31B QB2 entry): a cached prefix keeps 1/16 of its sliding-window blocks (40 of 48 layers) instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 -> 16384 (both 2026-12-02): total 109,592 -> 131,185 tok/s, prefix hit 85.4 -> 91.4 % (theoretical 95.1), TTFT p90 16.3 -> 6.8 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 8
@@ -3523,7 +3530,7 @@ templates:
         decode_interleave_prefill_steps: 1  # one decode-only step after every prefill step (see the Galaxy entry)
       vllm_args:
         max_num_seqs: 32  # scheduler cap above max users (8): AgentX sessions fan out to 10-13 requests in flight, and the plugin sizes the KV pool as GEMMA4_MAX_TOKENS_ALL_USERS + max_num_seqs x (block + 8 x sliding window), the pool the max-users runs measured
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks; at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks; at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact. 16384 made no measurable difference at this entry's 8 users (AgentX c8, same tree, 4096 2026-11-30 -> 16384 2026-12-03: total 17,213 -> 17,125 tok/s, prefix hit 95.30 -> 95.17 %, one run each), so it keeps 4096
         # 128-token blocks: prefix-cache hits land on the SDPA chunk alignment, so a continuation never
         # re-prefills a shared cached block or reaches past the sliding window the allocator keeps.
         block_size: 128
@@ -3553,6 +3560,8 @@ templates:
       env_vars:
         GEMMA4_PREFILL_SDPA_SPLITK: "1"  # split-K global prefill SDPA (tt-metal #64930), taken from a 16K prefix where it pays on the chip; 16K continuation after a 64K prefix: 7762 -> 7333 ms on a 1x4 block
         GEMMA4_SDPA_GROUP_SPLIT: "1"  # decode SDPA of the global layers split over the chips holding the KV head (12B: 4, 26B: 2; tt-metal #64930), merged by log-sum-exp: traced plain step at 86K context, 12B 8 / 16 rows 36.2 -> 26.5 / 52.4 -> 31.4 ms, 26B 35.3 -> 30.8 / 46.6 -> 38.1 ms; 64-position HF gate top-1 12B 52 -> 54 / 64, 26B 48 -> 48 / 64
+        GEMMA4_SDPA_K_FROM_V: "1"  # the group-split decode attention of the K=V-tied global layers reads only the K tiles RoPE rotates and takes the rest from V (tt-metal #68425; no effect on a tree without it): traced plain step off -> on at 131K, 26B 16 / 8 rows -3.3 / -1.9 % (1 row flat); per-engine needles at 32K and 131K 16/16 (2026-12-04)
+        GEMMA4_QKV_HEADS_FUSED: "1"  # the decode head split, per-head norms and q/k RoPE as one program per (user, tensor) (custom_ops/qkv_heads_norm_rope, the dense builds' default) instead of one core per user: traced plain step off -> on -0.82 to -0.86 ms at 1 / 8 / 16 rows and 32K / 86K / 131K (-2.1 to -4.1 %); greedy text identical off vs on on 7 prompts (needles 32K / 131K / 254K, a 131K summary, 3 short), per-engine needles at 32K and 131K 16/16 (2026-12-04)
         GEMMA4_CCL_ONESHOT: "0"  # off (tt-metal #64930 default on every mesh; the 26B (4,1) build never takes it): no receiver-ready handshake on the per-call scratch
         GEMMA4_PACKED_KV_WRITE_OP: "1"  # the speculative records write their K/V rows through the model-local paged_update_rows op (one program per layer instead of the per-position loop); measured 2026-10-31 on this block vs the loop: prose c1 63.9 vs 56.4 tok/s (+13 %), every other point at parity, coherent at 256K/128K/short, record unit tests greedy-identical
         # Text + image + video: the multimodal serving class for the checkpoint's architecture (same text
@@ -3605,7 +3614,7 @@ templates:
         data_parallel_size: 8  # the eight engines
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy), each with the 26B P300X2 entry's 4-chip settings: every engine prefills and decodes on its own (the fracture entry ran one 32-chip instance, one prefill at a time)
         max_num_seqs: 32  # per engine; max_concurrency above is whole-box
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks (25 of 30 layers); at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy entry): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 (2026-12-02) -> 16384 (2026-12-03): total 104,313 -> 106,928 tok/s, prefix hit 91.1 -> 92.2 % (theoretical 94.9), TTFT p99 64.6 -> 49.8 s
         # 128-token blocks: prefix-cache hits land on the SDPA chunk alignment, so a continuation never
         # re-prefills a shared cached block or reaches past the sliding window the allocator keeps.
         block_size: 128
