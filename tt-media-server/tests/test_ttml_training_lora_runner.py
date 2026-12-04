@@ -602,22 +602,25 @@ class TestRun:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("frequency, announced", [(5, True), (0, False)])
-    async def test_announces_the_first_validation_before_the_job_runs_it(
-        self, runner, frequency, announced
+    @pytest.mark.parametrize(
+        "frequency, first", [(5, "validation"), (0, "train forward")]
+    )
+    async def test_announces_the_first_pass_the_trainer_runs(
+        self, runner, frequency, first
     ):
         await runner.warmup()
         request = _request(
             metrics={"train": {"frequency": 5}, "validation": {"frequency": frequency}}
         )
 
-        runner.run([request])
+        with _scripted(runner._job, _one_step(2.0)):
+            runner.run([request])
 
-        message = (
-            "Epoch 1 | Step 0/500 | First validation pass; compiling its kernels "
+        announced = [m for m in _info_messages(runner.logger) if "First" in m]
+        assert announced[0] == (
+            f"Epoch 1 | Step 0/500 | First {first} pass; compiling its kernels "
             "on first use can take several minutes..."
         )
-        assert (message in _info_messages(runner.logger)) is announced
 
     @pytest.mark.asyncio
     async def test_logs_an_invalid_request_as_raised(self, runner):
@@ -914,18 +917,17 @@ class TestJobMetricsCallback:
 
     def test_announces_each_compile_once_before_its_first_pass(self):
         request = _request(
-            metrics={"train": {"frequency": 10}},
+            metrics={"train": {"frequency": 10}, "validation": {"frequency": 10}},
             stopping_criteria={"type": "epoch", "limit": 2},
             checkpoint={"save_strategy": {"type": "none"}},
         )
         callback = self._callback(request)
         trainer = _fake_trainer()
 
-        # The runner's notice, the job's first validation, then two steps in
-        # SFTTrainer's order.
-        callback.announce_compile(trainer, "validation")
-        callback.on_eval_end(trainer, 0, 2.0)
+        # SFTTrainer's order: the validation before the first step, then two
+        # steps.
         callback.on_train_begin(trainer)
+        callback.on_eval_end(trainer, 0, 2.0)
         for step in (1, 2):
             callback.on_after_forward(trainer, None, 1.0)
             callback.on_before_optimizer_step(trainer)
@@ -933,9 +935,9 @@ class TestJobMetricsCallback:
 
         compiling = "compiling its kernels on first use can take several minutes..."
         assert _info_messages(callback._logger) == [
+            "Epoch 1/2 | Step 0 | Starting training",
             f"Epoch 1/2 | Step 0 | First validation pass; {compiling}",
             "Epoch 1/2 | Step 0 | val_loss: 2.000000",
-            "Epoch 1/2 | Step 0 | Starting training",
             f"Epoch 1/2 | Step 0 | First train forward pass; {compiling}",
             f"Epoch 1/2 | Step 0 | First train backward pass; {compiling}",
             f"Epoch 1/2 | Step 0 | First optimizer pass; {compiling}",

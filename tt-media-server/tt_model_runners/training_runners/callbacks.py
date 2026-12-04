@@ -55,11 +55,11 @@ class JobMetricsCallback(JobCallback):
     """Feeds train/validation losses to the job's metrics and logs.
 
     Progress (epoch/step) is logged every step so the job stream moves while
-    tqdm stays off. A job's first train forward, train backward and optimizer
-    passes are announced before they run, since compiling the kernels they use
-    for the first time takes minutes; the runner announces the first
-    validation, which runs before the first step. The end of the loop is logged
-    with its duration since ``on_train_begin``.
+    tqdm stays off. A job's first validation, train forward, train backward and
+    optimizer passes are announced before they run, since compiling the kernels
+    they use for the first time takes minutes; a job that validates does so
+    once before its first step, right after ``on_train_begin``. The end of the
+    loop is logged with its duration since ``on_train_begin``.
     The train loss is the mean over the steps since it was last logged, every
     ``metrics.train.frequency`` steps and on the run's last step; the
     validation loss is logged after each validation.
@@ -85,8 +85,16 @@ class JobMetricsCallback(JobCallback):
             f" ({n_batches} batches per epoch)" if n_batches is not None else ""
         )
         self._logger.info(msg, extra={"log_type": "info", "step": trainer.step})
-        # The first forward runs next.
-        self.announce_compile(trainer, "train forward")
+        # The validation before the first step runs next (a request validates
+        # when it sets a frequency; a resumed run doesn't), or else the first
+        # forward.
+        validates = (
+            self._request is not None and self._request.metrics.validation.frequency > 0
+        )
+        if validates and trainer.step == 0:
+            self.announce_compile(trainer, "validation")
+        else:
+            self.announce_compile(trainer, "train forward")
 
     def on_after_forward(self, trainer, batch, loss):
         self.announce_compile(trainer, "train backward")
@@ -116,6 +124,9 @@ class JobMetricsCallback(JobCallback):
     def on_eval_end(self, trainer, step, eval_loss):
         self.last_val_loss = float(eval_loss)
         self._record(trainer, "val_loss", self.last_val_loss, log_type="eval")
+        # After the validation before the first step, the first forward runs next.
+        if "validation" in self._compile_announced:
+            self.announce_compile(trainer, "train forward")
 
     def on_train_end(self, trainer):
         self._log_training_end(trainer, cancelled=False)

@@ -113,9 +113,6 @@ class TtmlTrainingLoraRunner(BaseDeviceRunner):
             # The job checks the config before it downloads weights or opens the
             # device, and reports its own failures to the callbacks.
             job.setup(self._job_config(request))
-            if request.metrics.validation.frequency > 0:
-                # The job validates once before the first step.
-                self._metrics_callback.announce_compile(job.trainer, "validation")
             # Cancellation ends the run early; the job still succeeded.
             with contextlib.suppress(StopTraining):
                 job.train()
