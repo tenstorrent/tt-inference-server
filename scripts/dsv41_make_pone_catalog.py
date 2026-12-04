@@ -77,6 +77,9 @@ PONE_PB = {
     "DSV41_PONE_IMAGES": "1",  # (pone_wire.check_env: refuses it without DSV41_VISION=1 or with P_VIS != 1; tail 7db3176eeaa + 999573efb05)
     "P_VIS": "1",
     "P_VIS_WAVE_SLOTS": "4",  # (coordinator 12-03 ~15:44Z: 4 (the default); B or more is the reserve: 0.625 MiB/bank a slot, audit_mem_b16.md)
+    # coordinator 12-04 ~00:55Z (option 2): Engram sharing OFF on the image entries: P_VIS's Engram zero rows need the resident bfp8 table, and
+    # sharing forces DS41_ENGRAM_TABLE=shared (g4c_b8_44b's boot: AssertionError in pone_wire._build). The catalog value wins over compose_env's setdefault.
+    "DSV41_PONE_ENGRAM_SHARE": "0",
 }
 # (Phase A's DSV41_APC_PAGED_XROW=0 stays: cross-row hits need apc's d2d path composed by wire (PoneXrow; rel7's XrowD2D on PoneApc's stores is unverified,
 # wire F-W5). Phase B v0 = same-row hits only; PB_DROP lists the Phase A overrides wire's Phase B composition lifts: TODO(wire))
@@ -99,7 +102,7 @@ def read_env(path):
     return out
 
 
-def composed_for(comp, B, envf, phase="a"):
+def composed_for(comp, B, envf, phase="a", over=None):
     """wire's composition for this entry (pone_wire.compose_env): the composed flags the env file does not set (setdefault), then the forces:
     PHASE_A_FORCE minus the names Phase B drops (PHASE_B_DROPS_FORCE: cross-row hits on under PONE_WIRE_RESUME=1), and Engram sharing's own
     forces when the entry runs it (ENGRAM_SHARE_FORCE: DS41_ENGRAM_TABLE=shared; ENGRAM_PREPACK_FORCE with DSV41_PONE_ENGRAM_PREPACK=1)"""
@@ -108,6 +111,7 @@ def composed_for(comp, B, envf, phase="a"):
     out.update({k: v for k, v in comp["force"].items() if k not in drop})
     eff = dict(envf)
     eff.update(out)
+    eff.update(over or {})  # (the entry's own overrides, e.g. PONE_PB's Engram sharing off: the forces follow the value that runs)
     if eff.get("DSV41_PONE_ENGRAM_SHARE") == "1":
         out.update(comp.get("engram_share_force", {}))
         if eff.get("DSV41_PONE_ENGRAM_PREPACK") == "1":
@@ -138,7 +142,7 @@ def make_entry(base, B, envf, comp, phase="a", comp_pb=None):
     e = copy.deepcopy(base)
     dms = e["device_model_spec"]
     rel7_dms_env = dict(dms["env_vars"])
-    composed = composed_for(comp_pb if (phase == "b" and comp_pb) else comp, B, envf, phase)
+    composed = composed_for(comp_pb if (phase == "b" and comp_pb) else comp, B, envf, phase, PONE_PB if phase == "b" else None)
     if phase == "b":
         composed = {k: v for k, v in composed.items() if k not in PB_DROP}
     e["env_vars"] = pone_env(e["env_vars"], rel7_dms_env, envf, composed)
@@ -214,9 +218,9 @@ def check(entries, envs, comp, comp_pb=None):
         assert e["impl"]["impl_id"] == name + "_pone" and not dms["default_impl"], name
         assert va["max_num_seqs"] == base["device_model_spec"]["vllm_args"]["max_num_seqs"] == str(B), name
         pb = entries[name + "_pone_pb"]
-        composed_pb = composed_for(comp_pb or comp, B, envs[B], "b")
+        composed_pb = composed_for(comp_pb or comp, B, envs[B], "b", PONE_PB)
         for blk in (pb["env_vars"], pb["device_model_spec"]["env_vars"]):
-            for k, v in list(composed_pb.items()) + list(PONE_PB.items()):
+            for k, v in dict(composed_pb, **PONE_PB).items():
                 assert blk[k] == v, (name, "pb", k, blk.get(k))
             if comp_pb:  # (the Phase B switches wire composes under PONE_WIRE_RESUME=1, and the always-on store flags)
                 for k, v in (("DS41_HISTORY_SRC", "view"), ("DS41_INDEX_K_SOURCE", "store"), ("PONE_STORE_RESUME", "1"), ("PONE_STORE_SWITCH_HALO", "1"),
