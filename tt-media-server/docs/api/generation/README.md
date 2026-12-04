@@ -23,10 +23,13 @@ format or quantization suffixes. Models covered:
 | MiniMax-H3 Ref2VA, LightX2V | `POST /v1/generations/lightx2v/minimax-h3-ref2va-lightx2v` |
 | MiniMax-H3 Ref2VA, HyperFlow | `POST /v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow` |
 | MiniMax-H3 Ref2VA, FastH3-Omni | `POST /v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni` |
-| LTX-2.3 22B distilled | `POST /v1/generations/lightricks/ltx-2.3-22b-distilled` |
+| LTX-2.3 22B distilled | `POST /v1/generations/lightricks/ltx-2.3-fast` |
 
 When one upstream repo holds several checkpoints, the checkpoint's name is
-appended (`minimax-h3-fl2va`, `ltx-2.3-22b-distilled`). Variants we derive,
+appended (`minimax-h3-fl2va`). When the provider's own API names the
+checkpoint, we use that name: `lightricks/ltx-2.3-fast` serves the distilled
+checkpoint that Lightricks calls LTX-2.3 Fast. Model paths match regardless of
+case, so `Lightricks/LTX-2.3-Fast` works too. Variants we derive,
 such as distillations, live under `tenstorrent/` and share their base
 model's request schema: the same API, a different route.
 
