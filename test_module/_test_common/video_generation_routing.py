@@ -35,7 +35,7 @@ GENERATIONS_API_SUBMIT_ENDPOINTS = {
     "MiniMax-H3-Ref2VA-HyperFlow": "v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow",
     "MiniMax-H3-T2VA-FastH3": "v1/generations/fastvideo/minimax-h3-t2va-fasth3",
     "MiniMax-H3-Ref2VA-FastH3-Omni": "v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni",
-    "LTX-2.3-distilled": "v1/generations/lightricks/ltx-2.3-22b-distilled",
+    "LTX-2.3-distilled": "v1/generations/lightricks/ltx-2.3-fast",
 }
 FIXTURE_IMAGE_PATH = (
     Path("test_fixtures") / "datasets" / "imagenet_subset" / "imagenet_002_volcano.jpg"

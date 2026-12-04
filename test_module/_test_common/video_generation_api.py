@@ -171,7 +171,7 @@ MODELS = {
     model.model_id: model
     for model in (
         VideoModel(
-            model_id="lightricks/ltx-2.3-22b-distilled",
+            model_id="lightricks/ltx-2.3-fast",
             hf_repos=("Lightricks/LTX-2.3-distilled", "Lightricks/LTX-2.3"),
             unserved_model_id="wan-ai/wan2.2-i2v-a14b",
             kind="text",
