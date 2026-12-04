@@ -41,10 +41,18 @@ def probe_video(
     *,
     expected_duration: float,
     expected_ratio: str,
+    expected_fps: float | None = None,
     duration_tolerance: float = 0.5,
     ratio_tolerance: float = 0.03,
+    fps_tolerance: float = 0.01,
 ) -> dict[str, Any]:
-    """Verify downloaded video metadata with ffprobe or imageio-ffmpeg."""
+    """Verify downloaded video metadata with ffprobe or imageio-ffmpeg.
+
+    ``valid`` needs the duration and aspect ratio within their tolerances and,
+    when ``expected_fps`` is given, the encoded frame rate within
+    ``fps_tolerance`` of it (relative): a clip with every frame but encoded at
+    twice the rate plays in half the time.
+    """
 
     ffprobe = shutil.which("ffprobe")
     try:
@@ -115,12 +123,18 @@ def probe_video(
     actual_ratio = width / height if height else 0.0
     ratio_error = abs(actual_ratio - expected_ratio_value) / expected_ratio_value
 
+    fps = parse_frame_rate(video_stream.get("r_frame_rate"))
+    fps_ok = expected_fps is None or (
+        fps is not None and abs(fps - expected_fps) <= fps_tolerance * expected_fps
+    )
+
     return {
         "valid": (
             width > 0
             and height > 0
             and abs(duration - expected_duration) <= duration_tolerance
             and ratio_error <= ratio_tolerance
+            and fps_ok
         ),
         "width": width,
         "height": height,
@@ -130,8 +144,26 @@ def probe_video(
         "aspect_ratio_error": ratio_error,
         "codec": video_stream.get("codec_name"),
         "frame_rate": video_stream.get("r_frame_rate"),
+        "fps": fps,
+        "fps_ok": fps_ok,
         "frame_count": video_stream.get("nb_frames"),
     }
+
+
+def parse_frame_rate(value: Any) -> float | None:
+    """Frames per second from ffprobe's ``"25/1"`` or imageio's ``25.0``; None
+    when the container does not say (``"0/0"``, missing)."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, str) and "/" in value:
+            num, den = (float(part) for part in value.split("/", 1))
+            rate = num / den if den else 0.0
+        else:
+            rate = float(value)
+    except ValueError:
+        return None
+    return rate if rate > 0 else None
 
 
 # One stream line of ``ffmpeg -i``, e.g. "Stream #0:0[0x1](und): Video: h264
@@ -352,6 +384,7 @@ __all__ = [
     "SampledVideoFrames",
     "mp4_top_level_boxes",
     "parse_ffmpeg_streams",
+    "parse_frame_rate",
     "probe_container",
     "probe_video",
     "sample_video_frames",

@@ -31,6 +31,9 @@ WAN22_LARGE_MESH_SIZE = (1280, 720)
 WAN22_SMALL_MESH_SIZE = (832, 480)
 # A deployment that sets WAN22_RESOLUTION serves that size whatever its mesh.
 WAN22_SIZES = {"480p": WAN22_SMALL_MESH_SIZE, "720p": WAN22_LARGE_MESH_SIZE}
+# How far a clip's duration may be from num_frames / fps: the container's
+# rounding and an audio track that runs a little past the last frame.
+DURATION_TOLERANCE_SECONDS = 0.5
 
 
 def expected_video_shape(
@@ -54,6 +57,21 @@ def deployment_resolution(model_spec) -> str | None:
     return (getattr(model_spec, "env_vars", None) or {}).get("WAN22_RESOLUTION")
 
 
+def timing_problems(probe: dict, *, fps: float, num_frames: int) -> list[str]:
+    """Why a probed clip does not play ``num_frames`` at ``fps``: its encoded
+    frame rate and its duration, which a clip with every frame can still get wrong."""
+    problems = []
+    if probe["fps"] is None:
+        problems.append(f"no frame rate in the container, expected {fps:g} fps")
+    elif not probe["fps_ok"]:
+        problems.append(f"encoded at {probe['fps']:g} fps, expected {fps:g}")
+    if probe["duration_error_seconds"] > DURATION_TOLERANCE_SECONDS:
+        problems.append(
+            f"{probe['duration_seconds']:.2f} s long, expected {num_frames / fps:.2f} s"
+        )
+    return problems
+
+
 def check_video_output(
     video_path: str | Path,
     *,
@@ -64,8 +82,9 @@ def check_video_output(
 ) -> str | None:
     """Return why a downloaded clip is unusable, or None when it is fine.
 
-    A completed job whose mp4 is black, flat, frozen or the wrong shape is a failed
-    generation: without this, any file that downloads counts as a success.
+    A completed job whose mp4 is black, flat, frozen, the wrong shape, or encoded
+    at another frame rate or length is a failed generation: without this, any
+    file that downloads counts as a success.
     ``shape`` is the ``(width, height)`` the request asked for; without it the
     clip must have the deployment's shape.
     """
@@ -101,6 +120,7 @@ def check_video_output(
                 path,
                 expected_duration=num_frames / WAN22_FPS,
                 expected_ratio=f"{width}:{height}",
+                expected_fps=WAN22_FPS,
             )
         except (ValueError, MissingVideoQualityDependency) as e:
             return f"clip could not be probed: {e}"
@@ -108,6 +128,7 @@ def check_video_output(
             problems.append(
                 f"{probe['width']}x{probe['height']}, expected {width}x{height}"
             )
+        problems += timing_problems(probe, fps=WAN22_FPS, num_frames=num_frames)
     return "; ".join(problems) or None
 
 
@@ -216,6 +237,7 @@ def save_clip(
 __all__ = [
     "check_mp4_container",
     "check_video_output",
+    "timing_problems",
     "save_clip",
     "deployment_resolution",
     "expected_video_shape",

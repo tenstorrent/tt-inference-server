@@ -255,7 +255,9 @@ def _run_lifecycle(server, repo, output_path=None, targets=None) -> dict:
 
 @pytest.fixture(scope="module")
 def clips(tmp_path_factory):
-    """``clip(model, request, hue=0, **kwargs)``: the clip a request asks for, made once."""
+    """``clip(model, request, hue=0, **kwargs)``: the clip a request asks for, made once.
+
+    ``frames`` and ``fps`` replace what the request asks for."""
     pytest.importorskip("numpy")
     pytest.importorskip("imageio_ffmpeg")
     pytest.importorskip("imageio.v3")
@@ -263,16 +265,17 @@ def clips(tmp_path_factory):
     root = tmp_path_factory.mktemp("video_api_clips")
     made: dict[tuple, Path] = {}
 
-    def clip(model, request, hue=0, frames=None, audio=True):
+    def clip(model, request, hue=0, frames=None, audio=True, fps=None):
         width, height = api.requested_shape(
             model, request, lifecycle.frame_size(request)
         )
         frames = frames or model.num_frames(request.get("duration"))
-        key = (width, height, frames, model.fps, hue, audio)
+        fps = fps or model.fps
+        key = (width, height, frames, fps, hue, audio)
         if key not in made:
             name = "_".join(str(part) for part in key)
             made[key] = write_sound_clip(
-                root / f"{name}.mp4", width, height, frames, model.fps, hue, audio
+                root / f"{name}.mp4", width, height, frames, fps, hue, audio
             )
         return made[key]
 
@@ -349,6 +352,20 @@ def test_lifecycle_wants_every_frame_the_output_reports(clips):
     assert not result["success"]
     assert _status(result)["clip"] == "FAIL"
     assert any("145 frames, expected 153" in p for p in result["problems"])
+
+
+def test_lifecycle_wants_the_clip_encoded_at_the_models_frame_rate(clips):
+    # Every frame, but at twice the rate: the clip plays in half the time.
+    model = api.model_for(LTX)
+    server = FakeVideoJobsServer(
+        model, lambda request: clips(model, request, fps=2 * model.fps)
+    )
+    result = _run_lifecycle(server, LTX)
+    assert not result["success"]
+    assert _status(result)["clip"] == "FAIL"
+    problems = " ".join(result["problems"])
+    assert "encoded at 50 fps, expected 25" in problems
+    assert "s long, expected 6.12 s" in problems
 
 
 def test_lifecycle_names_the_step_that_failed_so_it_can_be_waived(clips):
