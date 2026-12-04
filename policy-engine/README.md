@@ -222,6 +222,37 @@ uploads simply does not match), `all`, `any`, `not`,
 **Built-in stages**: `prompt_enhancer`, `request_headers` / `response_headers`
 (`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `respond` (a fixed status/JSON/text).
 
+## Live stream
+
+The `live_stream` handler (`config/policies/40-live-stream.yml`, disabled by default) turns the
+media server into a continuous, LLM-directed stream made of short clips. A session keeps one
+video job in flight per renderer, asks the LLM for the next beat from the character, the last
+few clips and the viewers' chat, and queues finished clips for a player.
+
+```bash
+curl -s localhost:8080/v1/streams -H 'content-type: application/json' \
+  -d '{"character": "Mira, a cheerful streamer in a cozy attic studio"}'      # -> {"id": "stream-..."}
+curl -s localhost:8080/v1/streams/$ID/chat -H 'content-type: application/json' \
+  -d '{"user": "ann", "text": "show the cat"}'
+curl -s localhost:8080/v1/streams/$ID                    # jobs in flight, queue, counters, last error
+curl -s localhost:8080/v1/streams/$ID/clips              # playable clips, in order
+curl -s localhost:8080/v1/streams/$ID/clips/0.mp4 -o 0.mp4
+curl -s -X DELETE localhost:8080/v1/streams/$ID/clips/0  # consumed: frees a queue slot
+curl -s -X DELETE localhost:8080/v1/streams/$ID          # end the stream
+```
+
+* **Renderers**: one per entry of `upstreams`. Two entries are two parallel jobs only if they are
+  two servers (or one server with two workers); listing one single-worker server twice just queues
+  the second job behind the first. A 10 s clip that renders in under twice its length keeps two renderers ahead of playback.
+* **Backpressure**: ready plus rendering clips never exceed `queue_depth`; consuming a clip
+  (`DELETE .../clips/{seq}`) lets the next job start. Unconsumed clips expire after `clip_ttl`.
+* **Planner**: fails open. If the LLM is down, slow or refuses, the story continues from the
+  previous beat. Chat is untrusted: sanitized, capped at 200 characters and fenced for the model.
+* **Failures**: a failed or timed-out job is skipped and counted (`clips_failed`, `last_error`); the
+  renderer backs off up to 16 s and carries on.
+* **Not in this version**: the clips are plain mp4, not HLS/fMP4 or WebRTC (a player chains them);
+  sessions live in memory and end on a config reload; there is no authentication on `/v1/streams`.
+
 ## Extending it
 
 Three traits, registered by name, referenced from YAML ([src/plugin.rs](src/plugin.rs)):
