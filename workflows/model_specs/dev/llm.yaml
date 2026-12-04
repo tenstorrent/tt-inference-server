@@ -3906,6 +3906,91 @@ templates:
       reasoning_parser_name: mistral
       tool_call_parser_name: mistral
 
+# MiMo-V2.6-Flash-RL on the Blaze d-gen P/D deployment on exabox (decode:
+# agentic-models' Reload ring on tt-blaze, one galaxy; prefill: agentic-models'
+# tt-metal runner, one galaxy; chart values in tt-orchestration
+# charts/ttop-pmix-disaggregated-dgen/values/values.mimo-v2.6-flash-rl.yaml, at
+# agentic-models main 7e407152). Remote-served like the entries above: evaluated
+# against the dynamo frontend via `--server-url`; the device entry only lets the
+# model resolve through MODEL_SPECS / EVAL_CONFIGS (r1_gpqa_diamond) and the
+# benchmark sweep. max_concurrency follows the chart's global.pd.maxSlots (1),
+# so the sweep runs every point at one user; max_context is the chart's
+# global.model.maxSeqLen (1,044,480). The parsers are the dgen-workers'
+# (--reasoning-parser qwen3, --tool-call-parser qwen3_coder).
+- weights:
+    - XiaomiMiMo/MiMo-V2.6-Flash-RL
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 1
+      max_context: 1044480  # 1020 * 1024
+      default_impl: true
+      # Spec-test checks the tt-d-gen worker (dgen-worker 03dc0940) refuses by design: it answers each with 400
+      # "request asks for behaviour this worker does not implement: <option>" (tt-shield run 46395184335,
+      # 2026-11-30). Waived one by one, so the other six parameter checks still block.
+      known_issues:
+      - workflow_type: SPEC_TESTS
+        task_name: test_logprobs
+        reason: 'The tt-d-gen worker does not implement per-token logprobs: 400 "request asks for behaviour this
+          worker does not implement: logprobs (per-token logprobs)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_n
+        reason: 'The tt-d-gen worker does not implement more than one answer per request: 400 "request asks for
+          behaviour this worker does not implement: n (more than one sequence per request)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_penalties
+        reason: 'The tt-d-gen worker does not implement frequency_penalty, presence_penalty or repetition_penalty:
+          each of the 9 cases gets 400 "request asks for behaviour this worker does not implement: <penalty>".'
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    XiaomiMiMo/MiMo-V2.6-Flash-RL:
+      remote_api_model: XiaomiMiMo/MiMo-V2.6-Flash-RL
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+
+# MiMo-V2.6-Flash-MOPD on the Blaze d-gen P/D deployment on exabox: the -RL setup above with the MOPD checkpoint, the
+# same model implementation (tt-orchestration values.mimo-v2.6-flash-mopd.yaml, at agentic-models main 166a553a:
+# Mooncake store, tt-d-gen 50af33e3). Remote-served like the -RL entry; its GPU eval config above grades the runs
+# against the GPU references. Same context, parsers and spec-test waivers as -RL; on this branch nine users (the
+# 1P3D, three per decode) where -RL has one.
+- weights:
+    - XiaomiMiMo/MiMo-V2.6-Flash-MOPD
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      # Nine users: the 1P3D (tt-shield pmopsd / pmopse) with three slots on each of three decodes, each user with the
+      # whole window (tt-orchestration vcankovic/mimo-1p3d-9users, agentic-models' 9users preset). On this branch
+      # only; vcankovic/mimo-1p3d keeps three (one per decode). The sweep, the evals and AgentX read this limit.
+      max_concurrency: 9
+      max_context: 1044480  # 1020 * 1024
+      default_impl: true
+      # The checks the tt-d-gen worker refuses by design (measured on -RL, tt-shield run 46395184335).
+      known_issues:
+      - workflow_type: SPEC_TESTS
+        task_name: test_logprobs
+        reason: 'The tt-d-gen worker does not implement per-token logprobs: 400 "request asks for behaviour this
+          worker does not implement: logprobs (per-token logprobs)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_n
+        reason: 'The tt-d-gen worker does not implement more than one answer per request: 400 "request asks for
+          behaviour this worker does not implement: n (more than one sequence per request)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_penalties
+        reason: 'The tt-d-gen worker does not implement frequency_penalty, presence_penalty or repetition_penalty:
+          each of the 9 cases gets 400 "request asks for behaviour this worker does not implement: <penalty>".'
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    XiaomiMiMo/MiMo-V2.6-Flash-MOPD:
+      remote_api_model: XiaomiMiMo/MiMo-V2.6-Flash-MOPD
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+
 - weights:
     - moonshotai/Kimi-K2.7-Code
   impl: blaze
