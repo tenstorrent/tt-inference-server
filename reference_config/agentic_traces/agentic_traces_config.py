@@ -475,6 +475,19 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # DeepSeek-V4.1-Flash on tt-lab behind tt-d-gen P/D, 32 decode slots.
+    # 256k dataset to match the spec's 262144 max_context.
+    AgenticTracesConfig(
+        model_id="id_tt-lab-dsv41_DeepSeek-V4.1-Flash-1017_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126_256k",
+                concurrency=_agentx_concurrency(32),
+            ),
+        ),
+    ),
 ]
 
 AGENTIC_TRACES_CONFIGS: Dict[str, AgenticTracesConfig] = map_configs_by_attr(
