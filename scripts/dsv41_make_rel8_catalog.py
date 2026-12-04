@@ -13,6 +13,8 @@ Changes on those two entries, both env blocks (entry level and device_model_spec
                         P's spec inside the image (the served runs pointed it at the mounted tree; the tree is baked now)
   metadata.rel8         one-line note
 A key the input entry already sets to the rel8 value (e.g. PONE_RESUME_ALIGN=1 in sched's c9 catalogs) is left as it is.
+  TT_METAL_CACHE=/cache/kernels  OVERRIDDEN (coordinator 12-04): the shipped value rel7 used; sched's run catalogs carry a per-tree JIT dir
+                        (/cache/kernels_<tree>) that must not ship
 Fallback entry (optional, second argument not '-'; coordinator 12-04: if a B=8 gate fails because of Engram sharing, boot the share-off B=8 entry):
   deepseek_v41_flash_b8_1m_pone_pb_noshare (--impl deepseek-v41-flash-b8-1m-pone-pb-noshare) = the B=8 _pone_pb entry of the share-off catalog,
   which differs from the share entry ONLY in DS41_ENGRAM_TABLE (resident) and DSV41_PONE_ENGRAM_SHARE (0) (asserted), + the rel8 env above.
@@ -31,6 +33,7 @@ REL8 = {
 }
 ENTRIES = ("deepseek_v41_flash_b8_1m_pone_pb", "deepseek_v41_flash_b16_1m_pone_pb")
 FB_SRC = "deepseek_v41_flash_b8_1m_pone_pb"
+OVERRIDE = {"TT_METAL_CACHE": "/cache/kernels"}  # (replaces the input's value whatever it is)
 FB = "deepseek_v41_flash_b8_1m_pone_pb_noshare"
 FB_IMPL = "deepseek-v41-flash-b8-1m-pone-pb-noshare"
 FB_DIFF = {"DS41_ENGRAM_TABLE", "DSV41_PONE_ENGRAM_SHARE"}
@@ -46,6 +49,8 @@ def add_rel8(e, note):
     for env in (e["env_vars"], e["device_model_spec"]["env_vars"]):
         for k, v in REL8.items():
             assert env.get(k) in (None, v), f"{e['impl']['impl_id']}: {k} already set to {env.get(k)!r}"
+            env[k] = v
+        for k, v in OVERRIDE.items():
             env[k] = v
     e["metadata"] = dict(e.get("metadata") or {}, rel8=note)
 
@@ -84,13 +89,14 @@ def check(share_path, noshare_path, out, d):
     for name in ENTRIES:
         e = vllm(o)[name]
         for blk, base in ((e["env_vars"], s[name]["env_vars"]), (e["device_model_spec"]["env_vars"], s[name]["device_model_spec"]["env_vars"])):
-            assert all(blk[k] == val for k, val in REL8.items())
+            want = dict(REL8, **OVERRIDE)
+            assert all(blk[k] == val for k, val in want.items())
             extra = {k for k in set(blk) | set(base) if blk.get(k) != base.get(k)}
-            assert extra == set(REL8) - {k for k in REL8 if base.get(k) == REL8[k]}, f"{name}: unexpected env change {sorted(extra)}"
+            assert extra == {k for k in want if base.get(k) != want[k]}, f"{name}: unexpected env change {sorted(extra)}"
     others = {k for k in set(vllm(o)) | set(s) if k not in ENTRIES and k != FB and vllm(o).get(k) != s.get(k)}
     assert not others, f"entries changed that rel8 does not touch: {sorted(others)}"
     assert (FB in vllm(o)) == (noshare_path != "-"), "fallback entry presence does not match the arguments"
-    print(f"CHECK OK: {', '.join(ENTRIES)}{' + ' + FB if FB in vllm(o) else ' (no fallback entry)'}; rel8 env {REL8}")
+    print(f"CHECK OK: {', '.join(ENTRIES)}{' + ' + FB if FB in vllm(o) else ' (no fallback entry)'}; rel8 env {REL8}, overridden {OVERRIDE}")
 
 
 def main():
