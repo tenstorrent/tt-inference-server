@@ -81,18 +81,14 @@ inline const std::string& requiredString(const Json::Value& body,
   return storage;
 }
 
-/** A media field as the bare base64 the video path takes: Python's `Media` is
- *  a URL or a data URI. URLs need the fetch policy this server does not have
- *  (400, like the other video routes). */
-inline std::string frameBase64(const Json::Value& body, const char* name) {
+/** A media field as the `image` of an `image_prompts` entry: Python's `Media`
+ *  is a URL or a data URI. A URL stays as it is (the controller fetches it
+ *  under the media URL policy before the job is queued); a data URI becomes
+ *  its bare base64. */
+inline std::string frameImage(const Json::Value& body, const char* name) {
   std::string value;
   requiredString(body, name, value);
-  if (isMediaUrl(value)) {
-    throw MediaRequestError(
-        400,
-        "Media URL downloads are not enabled on this server; send the media "
-        "as a data URI");
-  }
+  if (isMediaUrl(value)) return value;
   if (value.rfind("data:", 0) != 0 || value.find(',') == std::string::npos) {
     throw MediaRequestError(
         422,
@@ -105,7 +101,7 @@ inline std::string frameBase64(const Json::Value& body, const char* name) {
 
 /** A generations submit body as the body of `/v1/videos/generations/i2v`.
  *  Throws MediaRequestError (status and message to answer): 422 for a missing,
- *  unknown or invalid field, 400 for a media URL. A size other than the served
+ *  unknown or invalid field. A size other than the served
  *  one is a 422, like Python's `media_errors()` for a size the mesh does not
  *  serve. */
 inline Json::Value wanI2VBody(const Json::Value& body) {
@@ -170,12 +166,12 @@ inline Json::Value wanI2VBody(const Json::Value& body) {
   out["num_frames"] = kWanFrames;
 
   Json::Value first;
-  first["image"] = detail::frameBase64(body, "first_frame");
+  first["image"] = detail::frameImage(body, "first_frame");
   first["frame_pos"] = 0;
   out["image_prompts"].append(first);
   if (body.isMember("last_frame") && !body["last_frame"].isNull()) {
     Json::Value last;
-    last["image"] = detail::frameBase64(body, "last_frame");
+    last["image"] = detail::frameImage(body, "last_frame");
     last["frame_pos"] = kWanFrames - 1;
     out["image_prompts"].append(last);
   }
