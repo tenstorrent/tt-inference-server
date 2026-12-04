@@ -684,9 +684,8 @@ TEST(DiTMultihost, FailedCollectOfProbeRepliesIsFatal) {
   auto comm = std::make_shared<FakeComm>();
   comm->failCollect = true;
   std::string fatal;
-  LockstepRunner lockstep(
-      std::make_unique<StubRunner>(&events), comm,
-      [&fatal](const std::string& why) { fatal = why; });
+  LockstepRunner lockstep(std::make_unique<StubRunner>(&events), comm,
+                          [&fatal](const std::string& why) { fatal = why; });
   EXPECT_THROW(lockstep.checkAlive(), std::runtime_error);
   EXPECT_NE(fatal.find("collecting the replies"), std::string::npos);
 }
@@ -731,7 +730,8 @@ TEST(DiTMultihost, FollowerAnswersCanaryProbes) {
   const std::vector<std::string> expected = {"open",    "warmup",  "check 3",
                                              "infer a", "check 4", "close"};
   EXPECT_EQ(events, expected);
-  const std::vector<std::string> replies = {K_CANARY_OK, K_CANARY_OK, K_CANARY_OK};
+  const std::vector<std::string> replies = {K_CANARY_OK, K_CANARY_OK,
+                                            K_CANARY_OK};
   EXPECT_EQ(comm->sentReplies, replies);
 }
 

@@ -180,7 +180,8 @@ void Follower::answerCanary(const CanaryProbe& probe) {
       runner_->checkDevice(probe.seed);
     } catch (const std::exception& e) {
       answer = e.what();
-      if (answer.empty() || answer == K_CANARY_OK) answer = "device check failed";
+      if (answer.empty() || answer == K_CANARY_OK)
+        answer = "device check failed";
       TT_LOG_ERROR("[DiTMultihost] Rank {}: device check failed: {}", rank_,
                    answer);
     }
