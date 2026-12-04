@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Union
+from typing import Any, Dict, List, Mapping, Optional, Union
 
 from report_module.schema import Block
 from utils.model_naming import slugify_name_parts
@@ -29,8 +30,12 @@ class AgenticEvalParser(LLMResultParser):
         result_path: Optional[Path] = None,
         limit_mode: Any = None,
         priority: str = "must",
+        score_all_trials: bool = False,
     ) -> None:
         self.task_name = task_name
+        # See HarborEvalConfig.score_all_trials: rescore from the per-trial
+        # result.json files next to result_path.
+        self.score_all_trials = score_all_trials
         self.score = score
         self.result_path = result_path
         # EvalLimitMode (or None). Under --ci-mode the accuracy check compares
@@ -44,6 +49,8 @@ class AgenticEvalParser(LLMResultParser):
 
     def parse(self, raw: Mapping[str, Any], *, device: str = "") -> Block:
         metrics = extract_harbor_metrics(raw)
+        if self.score_all_trials and self.result_path is not None:
+            metrics.update(score_all_harbor_trials(self.result_path.parent, raw))
         targets: Dict[str, Any] = {"task_name": self.task_name}
         if device:
             targets["device"] = device
@@ -169,7 +176,16 @@ def _attach_harbor_targets(targets: Dict[str, Any], metrics: Mapping[str, Any]) 
     raised (infrastructure or agent errors, a trial can be both); and
     ``n_total_trials`` the trials the job ran, so a consumer can check the
     scored coverage."""
-    for key in ("n_trials", "n_errors", "n_total_trials", "n_resolved", "pass_at_1"):
+    for key in (
+        "n_trials",
+        "n_errors",
+        "n_total_trials",
+        "n_resolved",
+        "pass_at_1",
+        "n_unrewarded",
+        "harbor_accuracy",
+        "harbor_n_trials",
+    ):
         if key in metrics:
             targets[key] = metrics[key]
     for key, value in metrics.items():
@@ -186,6 +202,56 @@ def extract_harbor_metrics(raw: Mapping[str, Any]) -> Dict[str, Any]:
     mean_seconds = _mean_seconds_per_task(raw, metrics)
     if mean_seconds is not None:
         metrics["mean_seconds_per_task"] = mean_seconds
+    return metrics
+
+
+def score_all_harbor_trials(
+    job_dir: Path, raw: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Accuracy over every trial in a Harbor job dir, unrewarded trials as 0.
+
+    Reads ``<job_dir>/<trial>/result.json`` (Harbor's per-trial results) and
+    takes each one's verifier ``reward``. The denominator is the job's
+    ``n_total_trials`` when larger than the trials found, so a trial that never
+    wrote a result also counts as 0. Harbor's own summary is kept under
+    ``harbor_accuracy`` / ``harbor_n_trials`` for comparison. Returns {} when no
+    trial results are found, leaving Harbor's summary in place.
+    """
+    rewards: List[float] = []
+    n_found = 0
+    for path in sorted(job_dir.glob("*/result.json")):
+        try:
+            trial = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(trial, Mapping) or "trial_name" not in trial:
+            continue
+        n_found += 1
+        verifier = trial.get("verifier_result") or {}
+        reward = (verifier.get("rewards") or {}).get("reward")
+        if isinstance(reward, (int, float)) and not isinstance(reward, bool):
+            rewards.append(float(reward))
+    if not n_found:
+        return {}
+
+    n_total = raw.get("n_total_trials")
+    if not isinstance(n_total, int) or isinstance(n_total, bool):
+        n_total = 0
+    n_total = max(n_total, n_found)
+    accuracy = sum(rewards) / n_total
+
+    summary = _extract_harbor_summary_metrics(raw)
+    metrics: Dict[str, Any] = {
+        "accuracy": accuracy,
+        "pass_at_1": accuracy,
+        "n_trials": n_total,
+        "n_resolved": sum(1 for r in rewards if r > 0),
+        "n_unrewarded": n_total - len(rewards),
+    }
+    if "accuracy" in summary:
+        metrics["harbor_accuracy"] = summary["accuracy"]
+    if "n_trials" in summary:
+        metrics["harbor_n_trials"] = summary["n_trials"]
     return metrics
 
 

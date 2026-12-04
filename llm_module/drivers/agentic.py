@@ -106,6 +106,11 @@ class AgenticEvalDriver(LLMDriver):
             result_path=result_path,
             limit_mode=_get_limit_mode(self.runtime_config),
             priority=getattr(self.task, "priority", "must"),
+            score_all_trials=getattr(
+                getattr(self.task, "agentic_eval_config", None),
+                "score_all_trials",
+                False,
+            ),
         )
         return DriverResult(return_code=rc, raw=raw, raw_path=result_path)
 

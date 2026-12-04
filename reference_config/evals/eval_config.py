@@ -355,6 +355,15 @@ class HarborEvalConfig:
     # otherwise each pull it inside their build, and on a slow registry link
     # every build fails together.
     prepull_images: List[str] = field(default_factory=list)
+    # Score from each trial's verifier reward over every trial the job ran,
+    # counting a trial with no reward as 0, instead of Harbor's summary. Harbor
+    # drops a trial from its score when it records an error type it treats as
+    # infrastructure (rate limit, network, authentication), and it picks that
+    # type by searching the agent's whole output: opencode prints the full
+    # conversation, so a security task that mentions rate limiting gets
+    # labelled ApiRateLimitError and dropped although it finished and was
+    # graded. Leave False for benchmarks whose references used Harbor's score.
+    score_all_trials: bool = False
 
 
 TerminalBenchEvalConfig = HarborEvalConfig
@@ -12157,19 +12166,33 @@ _eval_config_list = [
                     # No published Qwen3.8 CWE-bench score: GPU-reference graded.
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    # 37/100 tasks passed by the verifier (score_all_trials
+                    # below). Harbor's own summary said 34.7 (25/72): it
+                    # dropped 28 finished trials it mislabelled as rate-limit,
+                    # network or authentication errors. By language: Rust 4/5,
+                    # C 5/10, C++ 6/13, Go 10/27, Java 5/15, JS 4/14,
+                    # Python 3/10, TS 0/3. 18 trials hit the 1 h limit.
+                    gpu_reference_score=37.0,
+                    gpu_reference_score_ref=(
+                        "Local H100 NVL (310 W cap) run 2026-12-03, vLLM 0.32.0 "
+                        "+ MTP (3 tokens) + FP8 KV cache, 4 concurrent "
+                        "(job cwe_bench_20261203T134407)"
+                    ),
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=45.0,
+                            ref=(
+                                "First 20 tasks (all C/C++) of the 2026-12-03 "
+                                "H100 NVL full run: 9/20"
+                            ),
+                        ),
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
                         "unit": "percent",
                     },
                 ),
-                # Partial GPU run (1x H100 NVL, power-capped at 310 W, vLLM
-                # 0.17.0 with prefix caching), stopped at 58/100 tasks: 4 passed
-                # (6.9%), 45 hit the 1 h limit. Tasks run alphabetically, so it
-                # covers C, C++, Go and 7/15 Java only; not a full-set reference.
-                gpu_reference_requested="partial only (4/58 on a power-capped H100); needs a full 100-task run",
                 agentic_eval_config=HarborEvalConfig(
                     dataset="collinear-ai/cwe-bench",
                     # The CWE-bench leaderboard runs open-weight models (GLM-5.3,
@@ -12182,10 +12205,12 @@ _eval_config_list = [
                     # opencode calls the model from inside the container, so let
                     # it reach the inference server.
                     allow_agent_endpoint=True,
-                    # Sized for one H100 serving bf16 (132K KV tokens): an agent's
-                    # context grows to ~50-100K over an hour, so 6 keeps
-                    # preemption rare. Raise it with more KV room.
-                    n_concurrent_trials=6,
+                    # Sized for one H100 (vLLM 0.32, MTP, FP8 KV cache: ~854K
+                    # tokens). Agent contexts reach 100-200K within the hour; 6
+                    # at once with bf16 KV (~446K) caused constant preemption,
+                    # with queued agents still spending their 1 h limit. Raise it
+                    # with more KV room.
+                    n_concurrent_trials=4,
                     # The leaderboard averages 4 rollouts per task; one keeps a
                     # GPU reference affordable (pass@1 over 100 tasks).
                     n_attempts=1,
@@ -12222,18 +12247,18 @@ _eval_config_list = [
                             "agent": {"build": {"temperature": 1.0, "top_p": 0.95}},
                         },
                     },
-                    task_names_map={
-                        # One task each from C, Go, Java, Python and Rust.
-                        EvalLimitMode.CI_NIGHTLY: [
-                            "c-cwe290-e0ad1617",
-                            "go-cwe1004-40781c18",
-                            "java-cwe291-c861dc98-hardened-v2",
-                            "python-cwe1333-d7b470ff",
-                            "rust-cwe311-7563813b",
-                        ],
-                    },
+                    # opencode exits 1 after a finished session (an EPIPE from
+                    # a git subprocess), and Harbor then labels the trial by
+                    # searching the whole transcript; see the field's comment.
+                    score_all_trials=True,
                 ),
-                limit_samples_map={EvalLimitMode.SMOKE_TEST: 1},
+                # Agentic limits are task counts. Harbor sorts the local task
+                # folders by name and keeps the first N, so CI_NIGHTLY always
+                # runs the same 20 tasks (C and C++ only).
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
             ),
         ],
     ),

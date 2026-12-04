@@ -102,7 +102,16 @@ def test_qwen38_cwe_bench_runs_the_public_set():
     assert provider["npm"] == "@ai-sdk/openai-compatible"
     assert "Qwen/Qwen3.8-27B" in provider["models"]
     assert cfg.agent_timeout_sec == 60 * 60
-    assert len(cfg.task_names_map[EvalLimitMode.CI_NIGHTLY]) == 5
+    # Score every trial from its verifier reward, not Harbor's summary.
+    assert cfg.score_all_trials is True
+    # CI runs the first 20 tasks in folder order, not a named list.
+    task = _eval_config_map["Qwen/Qwen3.8-27B"].tasks[4]
+    assert EvalLimitMode.CI_NIGHTLY not in cfg.task_names_map
+    assert task.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 20
+    assert task.score.gpu_reference_score == 37.0
+    assert (
+        task.score.mode_reference_scores[EvalLimitMode.CI_NIGHTLY].score == 45.0
+    )
 
 
 def test_qwen38_serves_images_on_gpu_only():
