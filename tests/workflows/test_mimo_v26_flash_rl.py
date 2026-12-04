@@ -117,15 +117,16 @@ def test_the_benchmark_sweep_reaches_128k_inputs_at_one_and_at_all_its_users(rep
 def test_mopd_sweep_reaches_512k_and_the_full_window_at_one_and_all_its_users():
     """The 512K point asked for and one that fills the 1,044,480-token window, each at 1 user and at all 9 (9 x the
     window is the budget nine slots hold: three users of the whole window on each decode, the limit the 9users preset
-    serves). -RL, the one-slot 1P1D, keeps the standard sweep."""
+    serves). -RL, the one-slot 1P1D, keeps the standard super_cluster sweep (up to its 1M point) without these two."""
     by_point = {}
     for point in _sweep_points(MOPD_REPO):
         by_point.setdefault((point.isl, point.osl), set()).add(point.max_concurrency)
     assert by_point[(524160, 128)] == {1, USERS[MOPD_REPO]}
     # 1,044,352 + 128 = the window
     assert by_point[(1044352, 128)] == {1, USERS[MOPD_REPO]}
-    assert (524160, 128) not in {(p.isl, p.osl) for p in _sweep_points(MIMO_REPO)}
-    assert max(p.isl + p.osl for p in _sweep_points(MIMO_REPO)) < 524288
+    rl_points = {(p.isl, p.osl) for p in _sweep_points(MIMO_REPO)}
+    assert (524160, 128) not in rl_points
+    assert (1044352, 128) not in rl_points
 
 
 def test_mopd_agentx_replays_the_full_one_million_traces_one_lane_per_user(monkeypatch):

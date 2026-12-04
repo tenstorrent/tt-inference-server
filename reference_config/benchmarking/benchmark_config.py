@@ -133,8 +133,8 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
         (1047612, 160),
     ],
     # MiMo-V2.6-Flash-MOPD (Blaze d-gen P/D on exabox, a 1,044,480-token window): the 512K point and one that fills the
-    # window (1,044,352 + 128), measured at 1 user and at every user the deployment serves. The standard sweep and
-    # SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS stop at 240K.
+    # window (1,044,352 + 128), measured at 1 user and at every user the deployment serves. The standard sweep stops
+    # at 128K; SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS adds 192K, 240K and 1M (1,024,000), which -RL gets too.
     "MiMo-V2.6-Flash-MOPD": [
         (524288 - 128, 128),  # 512K
         (1044480 - 128, 128),  # the window
