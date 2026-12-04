@@ -730,7 +730,9 @@ replay: `context_overflow_count` (traces truncated against
 correctly), both prefix-cache hit rates (see below), the `branch_stats` subagent
 fan-out counters, and a ranked `error_summary` so a
 run dominated by one failure mode is obvious. `output_token_throughput_per_user`
-is decode speed while a request streams, whereas
+is decode speed while a request streams, computed as 1000 / mean ITL (AIPerf's
+own per-request mean of 1000/ITL, which one-chunk answers with an ITL near 0 ms
+inflate, is kept as `output_token_throughput_per_user_request_mean`), whereas
 e2e normalized interactivity (`mean_e2e_norm_intvty`) divides by whole-request
 wall clock and is the honest user-visible speed for a long-prefill agentic turn —
 the two differ by roughly 3x in practice. Its `p75`/`p90`/`p95` companions are
