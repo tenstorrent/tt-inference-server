@@ -461,7 +461,8 @@ void ServerMetrics::onVideoStages(const std::string& device,
   static const prometheus::Histogram::BucketBoundaries kDenoiseSeconds{
       1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200};
   static const prometheus::Histogram::BucketBoundaries kVaeSeconds{
-      0.25, 0.5, 1, 2, 3, 5, 7.5, 10};
+      0.25, 0.5, 1,  2,  3,  5,  7.5, 10,  12.5, 15,  20,
+      25,   30,  40, 50, 60, 90, 120, 180, 300,  600};
   const prometheus::Labels labels{{"device_id", device},
                                   {"resolution", resolution}};
   if (denoiseSeconds && video_denoise_seconds_ != nullptr) {
