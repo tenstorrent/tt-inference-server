@@ -633,7 +633,7 @@ def test_a_deployment_on_a_bh_galaxy_runs_the_three_spec_tests(repo):
 
 def test_ltx_is_benchmarked_and_evaluated_through_the_generations_api():
     assert get_video_generation_submit_endpoint(LTX) == (
-        "v1/generations/lightricks/ltx-2.3-22b-distilled"
+        "v1/generations/lightricks/ltx-2.3-fast"
     )
     # The benchmark routes by the served model name, the eval by the repo.
     assert get_video_generation_submit_endpoint("LTX-2.3-distilled") == (
