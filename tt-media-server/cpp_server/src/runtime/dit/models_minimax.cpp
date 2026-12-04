@@ -46,9 +46,16 @@ int numFramesFor(int seconds) {
   return frames;
 }
 
-/** A base64 string as the adapter will decode it: the standard alphabet,
- *  padding only at the end, line breaks ignored. */
-bool looksLikeBase64(const std::string& text) {
+/** A base64 string as the adapter's decode_base64 will decode it: an optional
+ *  `data:...,` prefix, the standard alphabet, padding only at the end (and
+ *  optional: JSON transport may have stripped it), line breaks ignored. */
+bool looksLikeBase64(const std::string& value) {
+  std::string text = value;
+  if (text.compare(0, 5, "data:") == 0) {
+    const auto comma = text.find(',');
+    if (comma == std::string::npos) return false;
+    text.erase(0, comma + 1);
+  }
   size_t size = 0, padding = 0;
   for (char c : text) {
     if (c == '\n' || c == '\r') continue;
@@ -60,7 +67,9 @@ bool looksLikeBase64(const std::string& text) {
     }
     ++size;
   }
-  return size > 0 && size % 4 == 0 && padding <= 2;
+  if (size == 0 || padding > 2) return false;
+  // Padded: whole quads. Unpadded: one char left over can not encode a byte.
+  return padding > 0 ? size % 4 == 0 : size % 4 != 1;
 }
 
 /** One references.<kind>[index] entry: an object with a base64 string `b64`.
@@ -78,6 +87,20 @@ void requireBase64Source(const Json::Value& source, int index,
   }
   if (!b64.isString() || !looksLikeBase64(b64.asString())) {
     throw RequestError(where + ".b64 must be a base64 string");
+  }
+}
+
+/** An explicit canvas (both sides or neither) and the duration: the checks
+ *  every MiniMax task shares, as the server's submit check makes them. */
+void requireServedCanvas(const DiTRequest& r) {
+  try {
+    if (r.height.has_value() != r.width.has_value()) {
+      throw std::invalid_argument("pass both height and width, or neither");
+    }
+    if (r.height)
+      tt::domain::video::h3::validateExplicitCanvas(*r.height, *r.width);
+  } catch (const std::invalid_argument& e) {
+    throw RequestError(e.what());
   }
 }
 
@@ -124,9 +147,13 @@ Json::Value MiniMaxModel::adapterOptions(const HostEnv& host) const {
   return o;
 }
 
+void MiniMaxModel::validate(const DiTRequest& r) const {
+  requireServedCanvas(r);
+}
+
 Json::Value MiniMaxModel::buildCall(const DiTRequest& r) const {
-  const auto [ratioW, ratioH] = r.aspectRatio ? parseAspectRatio(*r.aspectRatio)
-                                              : std::pair<int, int>{16, 9};
+  const auto ratio = r.aspectRatio ? parseAspectRatio(*r.aspectRatio)
+                                   : std::pair<int, int>{16, 9};
   int seconds = DEFAULT_DURATION_S;
   if (r.duration) {
     try {
@@ -139,8 +166,12 @@ Json::Value MiniMaxModel::buildCall(const DiTRequest& r) const {
   Json::Value call;
   call["prompt"] = r.prompt;
   call["num_frames"] = numFramesFor(seconds);
-  call["aspect_ratio"].append(ratioW);
-  call["aspect_ratio"].append(ratioH);
+  // A keyframe decides the output's shape, so the pipeline refuses an
+  // aspect_ratio next to one (validate() has already refused the client's).
+  if (r.imagePrompts.empty()) {
+    call["aspect_ratio"].append(ratio.first);
+    call["aspect_ratio"].append(ratio.second);
+  }
   call["height"] = r.height ? Json::Value(*r.height) : Json::Value();
   call["width"] = r.width ? Json::Value(*r.width) : Json::Value();
   call["num_inference_steps"] = numInferenceSteps();
@@ -150,6 +181,12 @@ Json::Value MiniMaxModel::buildCall(const DiTRequest& r) const {
 }
 
 void MiniMaxFL2VAModel::validate(const DiTRequest& r) const {
+  MiniMaxModel::validate(r);
+  if (!r.imagePrompts.empty() && r.aspectRatio) {
+    throw RequestError(
+        "aspect_ratio must not be set with a keyframe; the output follows the "
+        "keyframe's shape");
+  }
   if (r.imagePrompts.size() > 2) {
     throw RequestError(
         "MiniMax-H3 FL2VA accepts at most two image_prompts (frame_pos 0 = "
@@ -165,6 +202,9 @@ void MiniMaxFL2VAModel::validate(const DiTRequest& r) const {
     if (!seen.insert(p.framePos).second) {
       throw RequestError("duplicate frame_pos in image_prompts");
     }
+    if (!looksLikeBase64(p.image)) {
+      throw RequestError("image_prompts[].image must be a base64 string");
+    }
   }
 }
 
@@ -177,19 +217,27 @@ void MiniMaxFL2VAModel::addCallInputs(Json::Value& call,
 }
 
 void MiniMaxRef2VAModel::validate(const DiTRequest& r) const {
+  MiniMaxModel::validate(r);
   const Json::Value& refs = r.references;
-  bool any = false;
+  std::vector<std::string> kinds;
   for (const char* kind : {"images", "videos", "audios"}) {
     if (!refs.isObject() || !refs[kind].isArray()) continue;
     int index = 0;
     for (const auto& source : refs[kind]) {
       requireBase64Source(source, index++, kind);
-      any = true;
+      std::string singular = kind;
+      singular.pop_back();  // images -> image
+      kinds.push_back(singular);
     }
   }
-  if (!any) {
+  if (kinds.empty()) {
     throw RequestError(
         "MiniMax-H3 Ref2VA needs references (images, videos and/or audios)");
+  }
+  try {
+    tt::domain::video::h3::checkReferenceKinds(kinds);
+  } catch (const std::invalid_argument& e) {
+    throw RequestError(e.what());
   }
 }
 
