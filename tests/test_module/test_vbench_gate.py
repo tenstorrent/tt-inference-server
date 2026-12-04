@@ -158,16 +158,63 @@ def test_output_is_not_gated_where_there_is_no_calibration():
     result = grade(comparison(R1), config=config)
     assert statuses(result)[(R1, "mean_shift")] == "NA"
     assert statuses(result)[(R1, "clip_lpips")] == "PASS"
+    assert result["accuracy_check"] == ReportCheckTypes.PASS
     config["output"]["480p"] = None
-    assert statuses(grade(comparison(R1), config=config))[(R1, "output")] == "NA"
+    result = grade(comparison(R1), config=config)
+    assert statuses(result)[(R1, "output")] == "NA"
+    assert result["accuracy_check"] == ReportCheckTypes.PASS
+    assert result["missing"] == []
 
 
-def test_a_comparison_that_could_not_be_made_is_na_not_a_pass():
-    assert grade()["accuracy_check"] == ReportCheckTypes.NA
+def missing(result):
+    return [(c["reference"], c["check"]) for c in result["missing"]]
+
+
+def test_a_comparison_that_could_not_be_made_fails_the_gate():
+    result = grade()
+    assert result["accuracy_check"] == ReportCheckTypes.FAIL
+    assert missing(result) == [(R1, "comparison")]
     errored = {"reference": f"x/{R1}", "error": "no HF_TOKEN"}
     result = grade(errored)
-    assert result["accuracy_check"] == ReportCheckTypes.NA
+    assert result["accuracy_check"] == ReportCheckTypes.FAIL
+    assert result["checks"][0]["status"] == "NA"
     assert result["checks"][0]["detail"] == "no HF_TOKEN"
+
+
+def test_a_cached_run_without_its_budget_comparison_fails():
+    # Drift against refs/r2/tt passes; refs/r1 was never compared.
+    result = grade(comparison(R2), runs=gate.reference_runs(True))
+    assert statuses(result)[(R2, "imaging_quality")] == "PASS"
+    assert missing(result) == [(R1, "comparison")]
+    assert result["accuracy_check"] == ReportCheckTypes.FAIL
+
+
+def test_a_gated_dimension_that_was_not_scored_fails():
+    reference = comparison(R1)
+    del reference["dimensions"]["imaging_quality"]
+    result = grade(reference)
+    assert missing(result) == [(R1, "imaging_quality")]
+    assert result["accuracy_check"] == ReportCheckTypes.FAIL
+
+
+def test_a_reported_dimension_that_was_not_scored_is_not_required():
+    reference = comparison(R1)
+    del reference["dimensions"]["dynamic_degree"]
+    result = grade(reference)
+    assert statuses(result)[(R1, "dynamic_degree")] == "NA"
+    assert result["accuracy_check"] == ReportCheckTypes.PASS
+
+
+def test_a_calibrated_resolution_with_no_clip_compared_fails():
+    reference = comparison(R1)
+    reference["lpips"] = {}
+    result = grade(reference)
+    assert missing(result) == [(R1, "output")]
+    assert result["accuracy_check"] == ReportCheckTypes.FAIL
+
+
+def test_with_no_reference_to_compare_with_the_gate_is_na():
+    assert gate.grade({}, [], CONFIG)["accuracy_check"] == ReportCheckTypes.NA
 
 
 def test_the_config_calibrates_480p_for_both_references_and_720p_for_cached():

@@ -337,8 +337,9 @@ def _generation_data(eval_result: dict) -> dict:
 def _i2v_eval_block(ctx: MediaContext, eval_result: dict, gate: dict | None) -> Block:
     """The I2V eval: its videos, graded by the VBench gate.
 
-    The checks are in the VBench section. A run that did not make every video
-    fails whatever the gate says; with no gate the eval is NA.
+    The checks are in the VBench section. The gate fails on a failed check and
+    on a required one it could not make (``missing``). A run that did not make
+    every video fails whatever the gate says; with no gate the eval is NA.
     """
     from .._test_common import vbench_gate
 
@@ -349,6 +350,7 @@ def _i2v_eval_block(ctx: MediaContext, eval_result: dict, gate: dict | None) -> 
     accuracy_check = ReportCheckTypes.NA
     if gate is not None:
         failed = [c for c in gate["checks"] if c["status"] == vbench_gate.FAIL]
+        missing = gate.get("missing") or []
         references = ", ".join(f"{run} ({role})" for run, role in gate["references"])
         targets["references"] = references
         data.update(
@@ -359,6 +361,12 @@ def _i2v_eval_block(ctx: MediaContext, eval_result: dict, gate: dict | None) -> 
         if failed:
             data["failed"] = "; ".join(
                 f"{c['reference']} {c['check']}: {c.get('value')}" for c in failed
+            )[:2000]
+        if missing:
+            # Required checks that could not be made: the gate fails on them.
+            data["num_missing"] = len(missing)
+            data["missing"] = "; ".join(
+                f"{c['reference']} {c['check']}: {c.get('detail')}" for c in missing
             )[:2000]
         accuracy_check = gate["accuracy_check"]
     if (eval_result or {}).get("accuracy_check") == ReportCheckTypes.FAIL:

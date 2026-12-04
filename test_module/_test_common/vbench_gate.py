@@ -15,8 +15,13 @@ of caching?). Two kinds of check, with thresholds in GATE_CONFIG:
   the same clips. Set per resolution; a resolution without calibration is not
   gated.
 
-A comparison that could not be made is NA, not a pass. The VBench report
-section shows the checks (report_module.renderers.render_vbench).
+The gate passes only when every required check ran and passed: each
+comparison, each gated dimension in it, and the output checks of a calibrated
+resolution. A required check that could not be made is NA in the report and
+fails the gate (``missing``). Not required: reported dimensions, a resolution
+the config does not calibrate, and the mean shifts where the calibration has
+none of the run's clips. The VBench report section shows the checks
+(report_module.renderers.render_vbench).
 """
 
 from __future__ import annotations
@@ -79,7 +84,9 @@ def _vbench_checks(reference: dict, run: str, role: str, config: dict) -> list[d
         gated = name in config["gated_dimensions"]
         check = {"reference": run, "role": role, "check": name}
         if not record or not record.get("gpu"):
-            checks.append({**check, "status": NA, "detail": "not scored"})
+            checks.append(
+                {**check, "status": NA, "detail": "not scored", "required": gated}
+            )
             continue
         change = 100 * (record["tt"] - record["gpu"]) / record["gpu"]
         check.update(
@@ -92,7 +99,7 @@ def _vbench_checks(reference: dict, run: str, role: str, config: dict) -> list[d
         if gated:
             check["status"] = PASS if change >= -tolerance else FAIL
         else:
-            check["status"] = "REPORTED"
+            check.update(status="REPORTED", required=False)
         checks.append(check)
     return checks
 
@@ -112,7 +119,13 @@ def _output_checks(
         base = {"reference": run, "role": "drift", "resolution": res}
         if not limits:
             checks.append(
-                {**base, "check": "output", "status": NA, "detail": "no calibration"}
+                {
+                    **base,
+                    "check": "output",
+                    "status": NA,
+                    "detail": "no calibration",
+                    "required": False,
+                }
             )
             continue
         measured = {}
@@ -149,6 +162,7 @@ def _output_checks(
                     "check": "mean_shift",
                     "status": NA,
                     "detail": "no calibrated clip",
+                    "required": False,
                 }
             )
             continue
@@ -173,8 +187,15 @@ def _output_checks(
     return checks
 
 
+def is_missing(check: dict) -> bool:
+    """A required check that could not be made."""
+    return check["status"] == NA and check.get("required", True)
+
+
 def grade(result: dict, runs: list[tuple[str, str]], config: dict) -> dict:
-    """The gate over a scorer result: every check, and the verdict as an accuracy_check."""
+    """The gate over a scorer result: every check, the required ones that could
+    not be made (``missing``), and the verdict as an accuracy_check: PASS only
+    when nothing failed and nothing required is missing."""
     checks = []
     compared = {}
     for reference in result.get("gpu_references") or []:
@@ -198,11 +219,11 @@ def grade(result: dict, runs: list[tuple[str, str]], config: dict) -> dict:
         checks += _vbench_checks(reference, run, role, config)
         if role == "drift":
             checks += _output_checks(reference, run, result.get("clips") or [], config)
-    statuses = {c["status"] for c in checks}
-    if FAIL in statuses:
-        verdict = ReportCheckTypes.FAIL
-    elif PASS in statuses:
-        verdict = ReportCheckTypes.PASS
-    else:
+    missing = [c for c in checks if is_missing(c)]
+    if not checks:
         verdict = ReportCheckTypes.NA
-    return {"accuracy_check": verdict, "checks": checks}
+    elif missing or any(c["status"] == FAIL for c in checks):
+        verdict = ReportCheckTypes.FAIL
+    else:
+        verdict = ReportCheckTypes.PASS
+    return {"accuracy_check": verdict, "checks": checks, "missing": missing}
