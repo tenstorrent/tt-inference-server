@@ -162,7 +162,7 @@ Unless `API_KEY` is set, the default key is `your-secret-key`.
 AUTH='Authorization: Bearer your-secret-key'
 
 JOB=$(
-  curl -s -X POST http://127.0.0.1:8000/v1/generations/lightricks/ltx-2.3-22b-distilled \
+  curl -s -X POST http://127.0.0.1:8000/v1/generations/lightricks/ltx-2.3-fast \
     -H "$AUTH" \
     -H 'Content-Type: application/json' \
     -d '{"prompt":"a cinematic shot of a futuristic city at sunset","seed":10}' \
@@ -175,7 +175,7 @@ echo "$JOB"
 The shape fields may be passed explicitly; this is equivalent to the above:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/v1/generations/lightricks/ltx-2.3-22b-distilled \
+curl -s -X POST http://127.0.0.1:8000/v1/generations/lightricks/ltx-2.3-fast \
   -H "$AUTH" \
   -H 'Content-Type: application/json' \
   -d '{"prompt":"a cinematic shot of a futuristic city at sunset","seed":10,

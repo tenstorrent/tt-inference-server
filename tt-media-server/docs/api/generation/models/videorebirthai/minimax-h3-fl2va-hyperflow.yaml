@@ -1,41 +1,36 @@
 openapi: 3.1.0
 info:
-  title: MiniMax-H3 Ref2VA LightX2V generation API (tt-media-server)
+  title: MiniMax-H3 FL2VA HyperFlow generation API (tt-media-server)
   version: 0.1.0
   description: |
-    What a `tenstorrent/minimax-h3-ref2va-lightx2v` deployment serves: its submit
+    What a `videorebirthai/minimax-h3-fl2va-hyperflow` deployment serves: its submit
     endpoint and the common `/v1/jobs` API. Shared schemas, responses and auth
     live in `common.yaml`, which also describes the API as a whole.
 security:
   - Bearer: []
 paths:
-  /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v:
+  /v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow:
     post:
-      operationId: submitMiniMaxH3Ref2VALightX2V
-      tags: [MiniMax-H3 Ref2VA LightX2V]
-      summary: Submit a MiniMax-H3 Ref2VA LightX2V job
+      operationId: submitMiniMaxH3FL2VAHyperFlow
+      tags: [MiniMax-H3 FL2VA HyperFlow]
+      summary: Submit a MiniMax-H3 FL2VA HyperFlow job
       description: |
-        MiniMax-H3 Ref2VA with lightx2v's Turbo distillation adapter: the same
-        request as `minimaxai/minimax-h3-ref2va`, generated in far fewer
-        denoising steps, so faster, with somewhat different output.
+        MiniMax-H3 FL2VA with a HyperFlow interval-conditioned adapter: the same
+        request as `minimaxai/minimax-h3-fl2va`, generated in 8 denoising steps,
+        so faster, with somewhat different output.
 
-        **tt-media-server today:** `MiniMax-H3-Ref2VA-LightX2V`.
+        **tt-media-server today:** `MiniMax-H3-FL2VA-HyperFlow`.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "../minimaxai/minimax-h3-ref2va.yaml#/components/schemas/MiniMaxH3Ref2VARequest"
+              $ref: "../minimaxai/minimax-h3-fl2va.yaml#/components/schemas/MiniMaxH3FL2VARequest"
             example:
               prompt: >-
-                The man from Picture 1 walks through the market from Video 1,
-                speaking in the voice of Audio 1.
-              images:
-                - https://storage.internal/inputs/man.png
-              videos:
-                - https://storage.internal/inputs/market.mp4
-              audios:
-                - https://storage.internal/inputs/voice.wav
+                The woman turns toward the window and smiles as rain begins to
+                tap on the glass.
+              first_frame: https://storage.internal/inputs/woman.png
               duration: 5
       responses:
         "202":

@@ -1,35 +1,37 @@
 openapi: 3.1.0
 info:
-  title: LTX-2.3 22B distilled generation API (tt-media-server)
+  title: MiniMax-H3 T2VA FastH3 generation API (tt-media-server)
   version: 0.1.0
   description: |
-    What a `lightricks/ltx-2.3-22b-distilled` deployment serves: its submit
+    What a `fastvideo/minimax-h3-t2va-fasth3` deployment serves: its submit
     endpoint and the common `/v1/jobs` API. Shared schemas, responses and auth
     live in `common.yaml`, which also describes the API as a whole.
 security:
   - Bearer: []
 paths:
-  /v1/generations/lightricks/ltx-2.3-22b-distilled:
+  /v1/generations/fastvideo/minimax-h3-t2va-fasth3:
     post:
-      operationId: submitLtx23Distilled
-      tags: [LTX-2.3 22B distilled]
-      summary: Submit an LTX-2.3 22B distilled job
+      operationId: submitMiniMaxH3T2VAFastH3
+      tags: [MiniMax-H3 T2VA FastH3]
+      summary: Submit a MiniMax-H3 T2VA FastH3 job
       description: |
-        Video with sound from text. Runs the distilled checkpoint of
-        `Lightricks/LTX-2.3` (`ltx-2.3-22b-distilled-1.1`).
+        Video with sound from text, with FastVideo's FastH3 DMD student and
+        video sparse attention: 4 denoising steps, so faster, with somewhat
+        different output. FastH3 distilled the text-to-video path only, so
+        there are no keyframes.
 
-        **tt-media-server today:** `POST /v1/videos/generations`.
+        **tt-media-server today:** `MiniMax-H3-T2VA-FastH3`.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/Ltx23DistilledRequest"
+              $ref: "#/components/schemas/MiniMaxH3T2VARequest"
             example:
               prompt: >-
-                A fishing boat rocks in a harbour at dawn as gulls call overhead
-                and waves slap against the hull.
-              seed: 42
+                The woman turns toward the window and smiles as rain begins to
+                tap on the glass.
+              duration: 5
       responses:
         "202":
           $ref: "../../common.yaml#/components/responses/Submitted"
@@ -60,48 +62,50 @@ components:
     Bearer:
       $ref: "../../common.yaml#/components/securitySchemes/Bearer"
   schemas:
-    Ltx23DistilledRequest:
+    MiniMaxH3T2VARequest:
       type: object
       additionalProperties: false
       required: [prompt]
       description: |
-        One output shape for now: 1920×1088, 6 s at 25 fps. The shape fields
-        are kept so more can be allowed later without a schema change.
+        MiniMax-H3 from text alone: FastH3 distilled the text-to-video+audio
+        path only.
       properties:
         prompt:
           type: string
           minLength: 1
         aspect_ratio:
           type: string
-          enum: ["16:9"]
+          enum: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
           default: "16:9"
           description: |
-            Output shape. Only `16:9` for now.
+            Output shape. Each output reports its exact size.
         size:
           type: string
-          enum: [1080p]
-          default: 1080p
+          enum: [768p]
+          default: 768p
           description: |
-            Size tier: `1080p` is 1920×1088 at `16:9`.
+            Size tier: a short edge of 768, the area capped at 768×1344, sides
+            multiples of 32:
+
+            | `aspect_ratio` | `768p`    |
+            | -------------- | --------- |
+            | `21:9`         | 1536×672  |
+            | `16:9`         | 1344×768  |
+            | `4:3`          | 1024×768  |
+            | `1:1`          | 768×768   |
+            | `3:4`          | 768×1024  |
+            | `9:16`         | 768×1344  |
+
+            Only `768p` for now; kept so other tiers can be added without a
+            schema change.
         duration:
           type: integer
-          enum: [6]
-          default: 6
+          minimum: 4
+          maximum: 15
+          default: 5
           description: |
-            Seconds. 6 s at 25 fps is 153 frames (6.12 s): the frame count must
-            be 8k + 1. Each output reports its exact `duration` and
-            `num_frames`.
-
-            **tt-media-server today:** `duration`, `num_frames` and `fps`, each
-            accepted only at the served value.
-        fps:
-          type: integer
-          enum: [25]
-          default: 25
-          description: |
-            Frames per second. Only 25 for now: it sets the audio length and the
-            audio-video alignment, both fixed when the pipeline starts.
-
-            **tt-media-server today:** `fps`, accepted only at 25.
+            Seconds. The video runs at 24 fps and its length is rounded up to the
+            frame counts the model generates (17k + 5): 5 s gives 124 frames
+            (5.17 s). Each output reports its exact `duration` and `num_frames`.
         seed:
           $ref: "../../common.yaml#/components/schemas/Seed"

@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Policy engine: main configuration.
+#
+#   policy-engine check   -c config/policy-engine.yml     # validate everything
+#   policy-engine explain -c config/policy-engine.yml POST /v1/videos/generations -H 'content-type: application/json'
+#   policy-engine run     -c config/policy-engine.yml
+#
+# ${NAME} and ${NAME:-default} are replaced from the environment, so the same
+# files work in every deployment. Unknown keys are errors, not warnings.
+#
+# What lives where:
+#   this file        servers, upstreams, LLM endpoints
+#   policies/*.yml   one policy per concern; each says WHICH requests it applies
+#                    to (`match`), WHAT happens to them (`request` / `response`
+#                    stages) and, optionally, WHERE they go (`route`)
+
+version: 1
+
+server:
+  listen: ${POLICY_ENGINE_LISTEN:-0.0.0.0:8080}               # data plane: point clients (and your load balancer) here
+  admin_listen: ${POLICY_ENGINE_ADMIN_LISTEN:-127.0.0.1:9901} # /healthz /readyz /metrics /admin/reload. Unauthenticated: keep internal.
+  max_body_bytes: 64MiB           # ceiling for bodies a stage asks to buffer (i2v requests carry base64 images)
+  trust_forwarded_headers: false  # true only behind a load balancer you control
+  # worker_threads: 0             # 0 = one per core
+  # max_inflight_requests: 0      # >0 sheds load with 503 instead of queueing without bound
+  # max_buffered_bytes: 1GiB      # memory for request bodies being buffered, all requests together; beyond it 503.
+  #                               # A buffered body costs ~2.5x its size: use (memory limit - headroom) / 2.5
+  # body_idle_timeout: 30s        # longest pause between chunks of a body being buffered
+  # body_read_timeout: 120s       # longest the whole buffered upload may take (stops clients that trickle bytes)
+
+logging:
+  level: info                     # RUST_LOG overrides
+  format: json                    # json | text
+  access_log: { enabled: true, sample: 1.0 }   # errors and rejections are always logged
+
+upstreams:
+  media:                          # the TT media server: video / image generation
+    url: ${MEDIA_SERVER_URL:-http://tt-media-server:8000}
+    response_timeout: 15m         # synchronous video generation can take minutes
+  dynamo:                         # the Dynamo frontend: chat, completions, models
+    url: ${DYNAMO_FRONTEND_URL:-http://dynamo-frontend:8000}
+
+default_upstream: media           # where requests go when no policy says otherwise
+
+llms:
+  enhancer:                       # any OpenAI-compatible /v1/chat/completions endpoint
+    url: ${ENHANCER_LLM_URL:-http://dynamo-frontend:8000/v1/chat/completions}
+    model: ${ENHANCER_LLM_MODEL:-meta-llama/Llama-3.1-8B-Instruct}
+    # api_key_env: ENHANCER_LLM_API_KEY   # NAME of the env var holding the bearer token
+    timeout: 8s                   # whole call; on expiry the original prompt goes through
+    max_concurrency: 128          # calls in flight to the LLM; beyond it callers queue briefly, then skip enhancement
+    queue_timeout: 250ms
+    breaker: { failure_threshold: 5, cooldown: 10s }   # a dead LLM costs microseconds, not its timeout
+    # extra_body: { chat_template_kwargs: { enable_thinking: false } }   # e.g. switch off reasoning on Qwen3
+
+policies_dir: policies
