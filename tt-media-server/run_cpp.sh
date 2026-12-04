@@ -80,6 +80,9 @@ MGDEOF
       eval "cards=\$MH_CARDS_$i"
       echo "  - rank: $i"
       echo "    mesh_id: 0"
+      # the host of the mesh this rank is (row-major over the host topology); tt-metal's
+      # one-galaxy example sets it for every rank
+      echo "    mesh_host_rank: $i"
       echo "    env_overrides:"
       echo "      TT_VISIBLE_DEVICES: \"$cards\""
     done

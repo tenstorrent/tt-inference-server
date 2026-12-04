@@ -48,6 +48,7 @@ def _chips(tmp_path):
     ranks = bindings["rank_bindings"]
     assert [r["rank"] for r in ranks] == list(range(len(ranks)))
     assert all(r["mesh_id"] == 0 for r in ranks)
+    assert [r["mesh_host_rank"] for r in ranks] == list(range(len(ranks)))
     chips = [
         [int(c) for c in r["env_overrides"]["TT_VISIBLE_DEVICES"].split(",")]
         for r in ranks
