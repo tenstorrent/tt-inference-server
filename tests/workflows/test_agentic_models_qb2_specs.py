@@ -39,6 +39,8 @@ QB2_IMPLS = {
         True,
     ),
     "k2_horizon_mova_qb2": ("IFM/K2-Horizon-MoVA-36B-A4B", True),
+    # Nanbeige links at its own agentic-models revision (its package lands after the shared one).
+    "nanbeige43_33b_qb2": ("Nanbeige/Nanbeige4.3-33B", True),
 }
 
 
@@ -89,9 +91,11 @@ def test_agentic_models_impls_link_at_their_own_revision():
         if impl.repo_url == AGENTIC_MODELS_URL
     }
     assert set(agentic) == set(QB2_IMPLS)
-    assert {impl.code_revision for impl in agentic.values()} == {
-        AGENTIC_MODELS_QB2_REVISION
-    }
+    assert {
+        impl.code_revision
+        for impl_id, impl in agentic.items()
+        if impl_id != "nanbeige43_33b_qb2"
+    } == {AGENTIC_MODELS_QB2_REVISION}
     tt_metal = [
         impl
         for impl in _IMPL_REGISTRY.values()

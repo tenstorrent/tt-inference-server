@@ -554,6 +554,16 @@ nemotron35_lightning_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
 
+# Nanbeige/Nanbeige4.3-33B TP4 (dense Llama)
+nanbeige43_33b_qb2_impl = ImplSpec(
+    impl_id="nanbeige43_33b_qb2",
+    impl_name="nanbeige43-33b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nanbeige_4_3_33b/vllm",
+    # agentic-models #356 (merged as 6cd5b7c0): the Nanbeige package on tt-metal 37178622; its own revision, after the shared one.
+    code_revision="6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00",
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -640,6 +650,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen36_27b_qb2": qwen36_27b_qb2_impl,
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
+    "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,
