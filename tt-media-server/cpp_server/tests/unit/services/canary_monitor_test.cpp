@@ -36,9 +36,13 @@ struct FakeService {
   // Outcome for deep probes when set; otherwise `outcome` applies to both.
   std::optional<CanaryProbeOutcome> deepOutcome;
   size_t inFlight = 0;
+  // Requests a runner has taken (a subset of `inFlight`).
+  size_t running = 0;
   bool ready = true;
   // A real request lands while the probe is in flight.
   bool requestArrivesDuringProbe = false;
+  // ... and a runner takes it before the probe ends.
+  bool runningArrivesDuringProbe = false;
   std::vector<ProbeCall> calls;
 
   CanaryMonitor::Hooks hooks() {
@@ -47,9 +51,11 @@ struct FakeService {
         [this](bool deep, double timeoutSeconds) {
           calls.push_back({deep, timeoutSeconds});
           if (requestArrivesDuringProbe) inFlight = 1;
+          if (runningArrivesDuringProbe) running = 1;
           const auto result = (deep && deepOutcome) ? *deepOutcome : outcome;
           return CanaryProbeResult{result, 0.01};
-        }};
+        },
+        [this] { return running; }};
   }
 };
 
@@ -171,6 +177,50 @@ TEST(CanaryMonitorTest, QueuedRequestsDoNotReviveAWedgedService) {
   EXPECT_EQ(monitor.state(), CanaryState::Dead);
   EXPECT_EQ(service.calls.size(), 4U);
   service.outcome = CanaryProbeOutcome::Success;
+  monitor.tick();
+  EXPECT_EQ(monitor.state(), CanaryState::Healthy);
+}
+
+TEST(CanaryMonitorTest, LongRunningJobDoesNotKillASuspectService) {
+  FakeService service;
+  CanaryMonitor monitor(fastConfig(), "test", service.hooks());
+  monitor.tick();  // one transient miss
+  ASSERT_EQ(monitor.state(), CanaryState::Suspect);
+  ASSERT_EQ(service.calls.size(), 1U);
+  // A client starts a long job: the runner has taken it. A probe would queue
+  // behind it and time out, so the service must not be probed and not die.
+  service.inFlight = 1;
+  service.running = 1;
+  for (int i = 0; i < 10; ++i) {
+    monitor.tick();
+    EXPECT_EQ(monitor.state(), CanaryState::Healthy);
+  }
+  EXPECT_EQ(service.calls.size(), 1U);
+}
+
+TEST(CanaryMonitorTest, JobTakenByARunnerClearsSuspicionOfADeadService) {
+  FakeService service;
+  CanaryMonitor monitor(fastConfig(), "test", service.hooks());
+  monitor.tick();
+  monitor.tick();
+  monitor.tick();
+  ASSERT_EQ(monitor.state(), CanaryState::Dead);
+  // The runner took a task, so it is alive again.
+  service.inFlight = 1;
+  service.running = 1;
+  monitor.tick();
+  EXPECT_EQ(monitor.state(), CanaryState::Healthy);
+}
+
+TEST(CanaryMonitorTest, JobTakenDuringAProbeOfASuspectServiceIsNotAMiss) {
+  FakeService service;
+  CanaryMonitor monitor(fastConfig(), "test", service.hooks());
+  monitor.tick();
+  ASSERT_EQ(monitor.state(), CanaryState::Suspect);
+  // The probe of a suspect service times out because the runner took a job
+  // meanwhile: that is no miss.
+  service.requestArrivesDuringProbe = true;
+  service.runningArrivesDuringProbe = true;
   monitor.tick();
   EXPECT_EQ(monitor.state(), CanaryState::Healthy);
 }

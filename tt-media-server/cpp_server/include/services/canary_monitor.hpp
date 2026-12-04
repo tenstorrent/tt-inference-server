@@ -62,8 +62,10 @@ struct CanaryStatus {
  * same task queue the requests use, and the worker answers it with the
  * runner's health check instead of running the model. Consecutive misses
  * (timeout, error, false) move the state HEALTHY -> SUSPECT -> DEAD. A real
- * request in flight keeps a healthy service from being probed; it does not
- * clear SUSPECT or DEAD (a request can be waiting behind a wedged runner).
+ * request in flight keeps a healthy service from being probed. In SUSPECT or
+ * DEAD it does not count (a request can be waiting behind a wedged runner);
+ * only a request a runner has taken and is working on does, because a probe
+ * queues behind it and would time out for as long as the job runs.
  *
  * Two tiers: a shallow probe proves the worker loop is alive; a deep probe
  * (every Nth probe, off by default) asks the runner to prove the device can
@@ -71,7 +73,7 @@ struct CanaryStatus {
  * hides a failing deep one.
  *
  * The monitor does not know about queues or workers: the service gives it
- * three hooks.
+ * its hooks.
  */
 class CanaryMonitor {
  public:
@@ -82,6 +84,9 @@ class CanaryMonitor {
     std::function<size_t()> inFlightCount;
     /** Send one probe and wait for its answer for at most `timeoutSeconds`. */
     std::function<CanaryProbeResult(bool deep, double timeoutSeconds)> probe;
+    /** Real requests a runner has taken and is working on (not those that
+     *  only wait). Optional: without it nothing counts as running. */
+    std::function<size_t()> runningCount;
   };
 
   CanaryMonitor(CanaryConfig config, std::string modelType, Hooks hooks);
@@ -111,6 +116,9 @@ class CanaryMonitor {
 
   bool inStartupGrace(Clock::time_point now);
   bool isSuspicious() const;
+  /** A real request proves the service alive. `suspicious`: the state is
+   *  SUSPECT or DEAD, where only a request a runner is working on counts. */
+  bool isBusy(bool suspicious) const;
   void onRealActivity();
   bool shouldDeepProbe() const;
   void probeOnce();

@@ -89,6 +89,12 @@ class RequestPipeline : public IService {
    */
   virtual size_t currentQueueSize() const { return 0; }
 
+  /** Requests a runner has taken and is working on now. Unlike the queue size
+   *  it does not count requests that only wait, so it is zero behind a wedged
+   *  runner. The canary treats a non-zero value as proof that the runner is
+   *  alive. */
+  virtual size_t runningTaskCount() const { return 0; }
+
   virtual std::vector<tt::worker::WorkerInfo> getWorkerInfo() const {
     return {};
   }
@@ -254,6 +260,16 @@ class BaseAsyncService : public RequestPipeline<RequestType> {
 
   size_t currentQueueSize() const override {
     return inFlight_.load(std::memory_order_relaxed);
+  }
+
+  /** Pending requests that a worker has reported as CLAIMED. */
+  size_t runningTaskCount() const override {
+    std::lock_guard<std::mutex> lock(pendingMutex_);
+    size_t running = 0;
+    for (const auto& [taskId, entry] : pendingResults_) {
+      if (entry.claimedByWorker >= 0) ++running;
+    }
+    return running;
   }
 
   std::vector<tt::worker::WorkerInfo> getWorkerInfo() const override {

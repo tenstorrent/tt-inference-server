@@ -123,6 +123,7 @@ class VideoService
                        std::chrono::steady_clock::time_point doneTime) override;
   void onStopped() override;
   size_t currentQueueSize() const override;
+  size_t runningTaskCount() const override;
   std::vector<tt::worker::WorkerInfo> getWorkerInfo() const override;
   bool interceptResult(size_t workerIdx, const IpcResult& result) override;
 

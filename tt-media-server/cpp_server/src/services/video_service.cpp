@@ -267,7 +267,8 @@ void VideoService::makeCanaryMonitor() {
                            [this] { return currentQueueSize(); },
                            [this](bool deep, double timeoutSeconds) {
                              return sendCanaryProbe(deep, timeoutSeconds);
-                           }});
+                           },
+                           [this] { return runningTaskCount(); }});
 }
 
 std::optional<CanaryStatus> VideoService::canaryStatus() const {
@@ -861,6 +862,12 @@ size_t VideoService::currentQueueSize() const {
   if (!inProcess_) return BaseAsyncService::currentQueueSize();
   std::lock_guard<std::mutex> lock(inMutex_);
   return inQueue_.size() + (inRunning_ ? 1 : 0);
+}
+
+size_t VideoService::runningTaskCount() const {
+  if (!inProcess_) return BaseAsyncService::runningTaskCount();
+  std::lock_guard<std::mutex> lock(inMutex_);
+  return inRunning_ ? 1 : 0;
 }
 
 std::vector<tt::worker::WorkerInfo> VideoService::getWorkerInfo() const {

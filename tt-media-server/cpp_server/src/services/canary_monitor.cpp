@@ -201,11 +201,12 @@ void CanaryMonitor::tick() {
     return;
   }
   // Busy = alive: a real request in flight resets the timer, so a healthy
-  // service is never probed under load. It does not clear SUSPECT or DEAD: the
-  // count includes requests that were only submitted and wait behind a wedged
-  // runner, so a client sending requests would otherwise bring a dead service
-  // back to HEALTHY. Only a probe answer (or an idle service) recovers it.
-  if (hooks.inFlightCount() > 0 && !isSuspicious()) {
+  // service is never probed under load. In SUSPECT or DEAD only a request a
+  // runner is working on counts: the in-flight count also holds requests that
+  // only wait behind a wedged runner, which must not bring a dead service back
+  // to HEALTHY. A probe queues behind a running job and would time out for as
+  // long as the job runs, so a running job also stops the probes.
+  if (isBusy(isSuspicious())) {
     onRealActivity();
     return;
   }
@@ -220,6 +221,11 @@ void CanaryMonitor::tick() {
 bool CanaryMonitor::isSuspicious() const {
   const CanaryState current = state();
   return current == CanaryState::Suspect || current == CanaryState::Dead;
+}
+
+bool CanaryMonitor::isBusy(bool suspicious) const {
+  if (hooks.runningCount && hooks.runningCount() > 0) return true;
+  return !suspicious && hooks.inFlightCount() > 0;
 }
 
 void CanaryMonitor::onRealActivity() {
@@ -259,8 +265,9 @@ void CanaryMonitor::probeOnce() {
 
   // A real request that arrived during the probe of a healthy service is
   // proof of liveness: do not count the probe either way. After SUSPECT or
-  // DEAD it proves nothing (see tick()), so the probe result counts.
-  if (hooks.inFlightCount() > 0 && !wasSuspicious) {
+  // DEAD a request that only waits proves nothing, but one a runner is working
+  // on does (see tick()); otherwise the probe result counts.
+  if (isBusy(wasSuspicious)) {
     onRealActivity();
     return;
   }
