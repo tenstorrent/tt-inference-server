@@ -4,16 +4,17 @@
 #
 # Expected LoRA training-loss trajectory for meta-llama/Llama-3.1-8B-Instruct on
 # SST-2, run through the media server's `ttml-training-lora` runner (tt-metal's
-# tt-train SFTTrainer) on P150, P300 and P300X2, all single-chip (see
-# workflows/training/registry.py).
+# tt-train ttml.jobs, on its SFTTrainer) on P150, P300 and P300X2, all
+# single-chip (see workflows/training/registry.py).
 #
 # expected_losses was recorded on P300X2 (one chip) with the image built with
 # BUILD_TT_TRAIN=true at tt-metal 158d41fa4c44 (2026-11-24); repeated runs gave
-# identical values. Regenerate whenever the tt-metal commit of the image moves.
+# identical values. ttml.jobs reproduces them within the tolerances below.
+# Regenerate whenever the tt-metal commit of the image moves.
 
-# Hyperparameters forwarded verbatim into the TrainingRequest POST body, laid
-# out as tt-metal's experimental trainer recipes are. Kept small so a nightly P150
-# job stays bounded while still exercising the full submit -> train -> metrics
+# Hyperparameters forwarded verbatim into the TrainingRequest POST body. Kept
+# small so a nightly P150 job stays bounded while still exercising the full
+# submit -> train -> metrics
 # path. Checkpointing is intentionally disabled (save_strategy "none"), so no
 # adapter is written; this test only grades the loss trajectory from
 # GET /v1/jobs/{id}/metrics.

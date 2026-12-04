@@ -2,32 +2,32 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-"""Callbacks bridging ttml's ``Trainer`` to the fine-tuning job API."""
+"""Callbacks bridging ttml's training jobs (``ttml.jobs.TrainingJob``) to the fine-tuning job API.
+
+They are trainer callbacks on the hooks of ttml's ``SFTTrainer``, which the job runs, plus the job's own
+``on_setup_error`` / ``on_train_error``. ``self.job`` is the ttml job (its ``total_steps``, ``epoch``) once its
+``setup`` starts; ``bind`` points a callback at the request it reports to.
+"""
 
 import os
 import time
 import traceback
 from datetime import timedelta
 
-from ttml.experimental.trainer import Callback
-
-# Keys in `trainer.callback_handler.state`, which the trainer's cleanup frees
-# before it closes the device: the logging window's summed loss, a device
-# tensor, and its number of optimizer steps.
-_RUNNING_LOSS = "job_metrics/running_loss"
-_RUNNING_STEPS = "job_metrics/running_steps"
+from ttml.jobs import JobCallback as TtmlJobCallback
 
 
 class StopTraining(Exception):
-    """Raised from a callback to end the training loop early.
+    """Raised from a callback to end the run early.
 
-    Like any exception, it goes through ``on_train_error`` and propagates out of
-    ``Trainer.train()``. The runner treats it as a successful end of the job, and
-    the job callbacks' ``on_train_error`` tell it apart from a real failure.
+    Like any exception, it reaches every callback's ``on_train_error`` and
+    propagates out of ``TrainingJob.train()``. The runner treats it as a
+    successful end of the job, and the job callbacks' ``on_train_error`` tell it
+    apart from a real failure.
     """
 
 
-class JobCallback(Callback):
+class JobCallback(TtmlJobCallback):
     """Base for callbacks that outlive the job they report on."""
 
     def __init__(self, logger):
@@ -46,137 +46,117 @@ class JobCallback(Callback):
         if self._request is not None:
             self._request.touch_progress()
 
+    def _epoch(self) -> int:
+        """The 1-based epoch of the job's current step, as the job API reports it."""
+        return (self.job.epoch if self.job is not None else 0) + 1
+
 
 class JobMetricsCallback(JobCallback):
     """Feeds train/validation losses to the job's metrics and logs.
 
-    Progress (epoch/step, validation batch index) is logged every step so the
-    job stream moves while tqdm stays on process stdout. A job's first train
-    forward, train backward, optimizer and validation passes are announced
-    before they run, since compiling the kernels they use for the first time
-    takes minutes, and the end of the loop is logged with its duration since
-    ``on_train_start``.
-    Loss itself is only logged every ``metrics.train.frequency`` steps and on the
-    run's last step, plus once at the end of validation.
+    Progress (epoch/step) is logged every step so the job stream moves while
+    tqdm stays off. A job's first validation, train forward, train backward and
+    optimizer passes are announced before they run, since compiling the kernels
+    they use for the first time takes minutes; a job that validates does so
+    once before its first step, right after ``on_train_begin``. The end of the
+    loop is logged with its duration since ``on_train_begin``.
+    The train loss is the mean over the steps since it was last logged, every
+    ``metrics.train.frequency`` steps and on the run's last step; the
+    validation loss is logged after each validation.
     """
 
     def _reset(self) -> None:
-        self._total_steps = None
-        self._val_batch = 0
         self._compile_announced = set()
         self._train_started_at = None
+        self._window_loss = 0.0
+        self._window_steps = 0
+        self._learning_rate = None
         self.last_train_loss = None
         self.last_val_loss = None
 
-    def on_optimizer_step_end(self, trainer, window_loss, *args, **kwargs):
-        # window_loss is the mean loss of the step's micro-batches. The logging
-        # window's sum is read with `loss_to_float` once, when it is logged.
-        state = trainer.callback_handler.state
-        running = state.get(_RUNNING_LOSS)
-        state[_RUNNING_LOSS] = window_loss if running is None else running + window_loss
-        state[_RUNNING_STEPS] = state.get(_RUNNING_STEPS, 0) + 1
-
-    def on_train_start(self, trainer, *args, **kwargs):
+    def on_train_begin(self, trainer):
         self._train_started_at = time.monotonic()
-        self._total_steps = trainer.total_steps()
         n_batches = None
         try:
             n_batches = len(trainer.train_dataloader)
         except TypeError:
             pass
-        msg = f"{self._epoch_step_label(trainer)} | Starting training" + (
+        msg = f"{self._label(trainer)} | Starting training" + (
             f" ({n_batches} batches per epoch)" if n_batches is not None else ""
         )
-        self._logger.info(msg, extra={"log_type": "info", "step": trainer.global_step})
-
-    def on_forward_start(self, trainer, batch, *args, **kwargs):
-        self._announce_compile(trainer, "train forward")
-
-    def on_backward_start(self, trainer, loss, *args, **kwargs):
-        self._announce_compile(trainer, "train backward")
-
-    def on_optimizer_step_start(self, trainer, *args, **kwargs):
-        self._announce_compile(trainer, "optimizer")
-
-    def on_validation_start(self, trainer, *args, **kwargs):
-        self._val_batch = 0
-        n_batches = None
-        try:
-            n_batches = len(trainer.val_dataloader)
-        except TypeError:
-            pass
-        msg = f"{self._epoch_step_label(trainer)} | Starting validation" + (
-            f" ({n_batches} batches)" if n_batches is not None else ""
+        self._logger.info(msg, extra={"log_type": "info", "step": trainer.step})
+        # The validation before the first step runs next (a request validates
+        # when it sets a frequency; a resumed run doesn't), or else the first
+        # forward.
+        validates = (
+            self._request is not None and self._request.metrics.validation.frequency > 0
         )
-        self._logger.info(msg, extra={"log_type": "info", "step": trainer.global_step})
+        if validates and trainer.step == 0:
+            self.announce_compile(trainer, "validation")
+        else:
+            self.announce_compile(trainer, "train forward")
 
-    def on_validation_batch_start(self, trainer, batch, *args, **kwargs):
-        # Validation has no forward hook; its forward runs right after this one.
-        self._announce_compile(trainer, "validation")
+    def on_after_forward(self, trainer, batch, loss):
+        self.announce_compile(trainer, "train backward")
 
-    def on_validation_batch_end(self, trainer, batch, loss, *args, **kwargs):
-        self._val_batch += 1
-        total = None
-        try:
-            total = len(trainer.val_dataloader)
-        except TypeError:
-            pass
-        suffix = f"/{total}" if total is not None else ""
+    def on_before_optimizer_step(self, trainer):
+        self.announce_compile(trainer, "optimizer")
+
+    def on_step_end(self, trainer, step, loss, lr):
+        # loss is the mean loss of the step's micro-batches.
+        self._learning_rate = lr
+        self._window_loss += loss
+        self._window_steps += 1
         self._logger.info(
-            f"{self._epoch_step_label(trainer)} | Validation batch {self._val_batch}{suffix}",
-            extra={"log_type": "info", "step": trainer.global_step},
+            self._label(trainer), extra={"log_type": "info", "step": step}
         )
 
-    def on_step_end(self, trainer, global_step, *args, **kwargs):
-        self._logger.info(
-            self._epoch_step_label(trainer),
-            extra={"log_type": "info", "step": global_step},
-        )
-
-        frequency = trainer.config.metrics.train.frequency
-        if global_step % frequency and global_step != self._total_steps:
+        frequency = self._request.metrics.train.frequency if self._request else 1
+        total_steps = self.job.total_steps if self.job is not None else None
+        if step % frequency and step != total_steps:
             return
 
         # The last step's window may be shorter than frequency.
-        state = trainer.callback_handler.state
-        self.last_train_loss = trainer.loss_to_float(
-            state.pop(_RUNNING_LOSS)
-        ) / state.pop(_RUNNING_STEPS)
+        self.last_train_loss = self._window_loss / self._window_steps
+        self._window_loss, self._window_steps = 0.0, 0
         self._record(trainer, "train_loss", self.last_train_loss, log_type="info")
 
-    def on_validation_end(self, trainer, val_loss, *args, **kwargs):
-        self.last_val_loss = trainer.loss_to_float(val_loss)
+    def on_eval_end(self, trainer, step, eval_loss):
+        self.last_val_loss = float(eval_loss)
         self._record(trainer, "val_loss", self.last_val_loss, log_type="eval")
+        # After the validation before the first step, the first forward runs next.
+        if "validation" in self._compile_announced:
+            self.announce_compile(trainer, "train forward")
 
-    def on_train_end(self, trainer, *args, **kwargs):
+    def on_train_end(self, trainer):
         self._log_training_end(trainer, cancelled=False)
 
-    def on_train_error(self, trainer, exception, *args, **kwargs):
-        # Cancellation ends the loop with StopTraining, so on_train_end never fires.
+    def on_train_error(self, trainer, exception):
+        # Cancellation ends the run with StopTraining, so on_train_end never fires.
         if isinstance(exception, StopTraining):
             self._log_training_end(trainer, cancelled=True)
 
-    @staticmethod
-    def _epoch_step_label(trainer) -> str:
-        # The stopping criterion's limit is shown next to what it counts.
-        stopping = trainer.config.stopping_criteria
-        epoch_part = f"Epoch {trainer.epoch + 1}"
-        step_part = f"Step {trainer.global_step}"
-        if stopping.type == "epoch":
-            epoch_part += f"/{stopping.limit}"
-        else:
-            step_part += f"/{stopping.limit}"
-        return f"{epoch_part} | {step_part}"
-
-    def _announce_compile(self, trainer, pass_name: str) -> None:
+    def announce_compile(self, trainer, pass_name: str) -> None:
+        """Log, once per job, that *pass_name* runs for the first time and compiles its kernels."""
         if pass_name in self._compile_announced:
             return
         self._compile_announced.add(pass_name)
         self._logger.info(
-            f"{self._epoch_step_label(trainer)} | First {pass_name} pass; compiling "
+            f"{self._label(trainer)} | First {pass_name} pass; compiling "
             "its kernels on first use can take several minutes...",
-            extra={"log_type": "info", "step": trainer.global_step},
+            extra={"log_type": "info", "step": trainer.step},
         )
+
+    def _label(self, trainer) -> str:
+        # The stopping criterion's limit is shown next to what it counts.
+        epoch_part = f"Epoch {self._epoch()}"
+        step_part = f"Step {trainer.step}"
+        stopping = self._request.stopping_criteria if self._request else None
+        if stopping is not None and stopping.type == "epoch":
+            epoch_part += f"/{stopping.limit}"
+        elif stopping is not None:
+            step_part += f"/{stopping.limit}"
+        return f"{epoch_part} | {step_part}"
 
     def _log_training_end(self, trainer, cancelled: bool) -> None:
         # Raising from on_train_error would replace StopTraining and fail the job.
@@ -187,91 +167,59 @@ class JobMetricsCallback(JobCallback):
             f"cancelled after {elapsed}" if cancelled else f"finished in {elapsed}"
         )
         self._logger.info(
-            f"{self._epoch_step_label(trainer)} | Training {outcome}",
-            extra={"log_type": "info", "step": trainer.global_step},
+            f"{self._label(trainer)} | Training {outcome}",
+            extra={"log_type": "info", "step": trainer.step},
         )
 
     def _record(self, trainer, name: str, value: float, log_type: str) -> None:
         self._logger.info(
-            f"{self._epoch_step_label(trainer)} | {name}: {value:.6f}",
-            extra={"log_type": log_type, "step": trainer.global_step},
+            f"{self._label(trainer)} | {name}: {value:.6f}",
+            extra={"log_type": log_type, "step": trainer.step},
         )
         if self._request is None or self._request._training_metrics is None:
             return
+        learning_rate = self._learning_rate
+        if learning_rate is None:  # a validation before the first step
+            learning_rate = self._request.optimizer.lr
         self._request._training_metrics.append(
             {
-                "global_step": trainer.global_step,
-                "epoch": trainer.epoch,
+                "global_step": trainer.step,
+                "epoch": self._epoch(),
                 "metric_name": name,
                 "value": round(value, 6),
-                # TODO: record every optimizer's learning rate once the metrics
-                # store has a column for several; jobs train with one optimizer.
-                "learning_rate": trainer.current_learning_rate()[0],
+                "learning_rate": learning_rate,
                 "timestamp": time.time(),
             }
         )
 
 
 class AdapterCheckpointCallback(JobCallback):
-    """Saves the LoRA adapter every ``frequency`` optimizer steps of a "step"
-    ``checkpoint.save_strategy``, and on the run's last step.
+    """Records each adapter checkpoint the job writes in the job's checkpoints.
 
-    Every checkpoint carries the train and validation loss of its own step:
-    ``TrainingRequest`` requires the frequency to be a multiple of the metrics'
-    ``frequency``, and the last step logs and validates too.
+    The job saves ``<output>/ckpt-step-<N>`` every ``frequency`` optimizer steps
+    of a "step" ``checkpoint.save_strategy``, and on the run's last step, after
+    that step's validation. Every checkpoint carries the train and validation
+    loss of its own step: ``TrainingRequest`` requires the frequency to be a
+    multiple of the metrics' ``frequency``, and the last step logs and
+    validates too.
     """
 
     def __init__(self, logger, metrics: JobMetricsCallback):
         super().__init__(logger)
         self._metrics = metrics
-        self._total_steps = None
 
-    def _reset(self) -> None:
-        self._total_steps = None
-
-    def on_train_start(self, trainer, *args, **kwargs):
-        self._total_steps = trainer.total_steps()
-
-    def on_step_end(self, trainer, global_step, *args, **kwargs):
-        strategy = trainer.config.checkpoint.save_strategy
-        if strategy.type != "step":
-            return
-        if global_step % strategy.frequency and global_step != self._total_steps:
-            return
-        self._save(trainer)
-
-    def _save(self, trainer) -> None:
-        checkpoint_id = f"ckpt-step-{trainer.global_step}"
-        checkpoint_path = os.path.join(
-            trainer.config.checkpoint.save_strategy.project_dir, checkpoint_id
-        )
-        try:
-            trainer.save_checkpoint(
-                checkpoint_path,
-                {
-                    "step": trainer.global_step,
-                    "epoch": trainer.epoch,
-                    "metrics": self._checkpoint_metrics(),
-                },
-            )
-        except Exception as exception:
-            self._logger.error(
-                f"Failed to save checkpoint at step {trainer.global_step}: {exception}"
-            )
-            return
-
+    def on_save(self, trainer, step, path):
         self._logger.info(
-            f"Model checkpoint saved to {checkpoint_path}.",
-            extra={"log_type": "checkpoint", "step": trainer.global_step},
+            f"Model checkpoint saved to {path}.",
+            extra={"log_type": "checkpoint", "step": step},
         )
         if self._request is None or self._request._training_checkpoints is None:
             return
-
         self._request._training_checkpoints.append(
             {
-                "id": checkpoint_id,
-                "step": trainer.global_step,
-                "epoch": trainer.epoch + 1,
+                "id": os.path.basename(os.path.normpath(path)),
+                "step": step,
+                "epoch": self._epoch(),
                 "metrics": self._checkpoint_metrics(),
                 "created_at": time.time(),
             }
@@ -287,31 +235,27 @@ class AdapterCheckpointCallback(JobCallback):
 
 
 class JobControlCallback(JobCallback):
-    """Enforces cancellation and logs real failures to the job."""
+    """Enforces cancellation, keeps the job's progress heartbeat, and logs real
+    failures to the job.
+
+    Cancellation is checked after every micro-batch's backward, so it stays
+    responsive when a step takes several micro-batches, and after every
+    validation; a validation pass runs to its end first.
+    """
 
     def _reset(self) -> None:
         self.stop_reason = None
 
-    def on_train_start(self, trainer, *args, **kwargs):
-        self._touch_progress()
-
-    def on_validation_start(self, trainer, *args, **kwargs):
-        self._touch_progress()
-
-    def on_train_batch_start(self, trainer, batch, *args, **kwargs):
-        self._stop_if_cancelled(trainer)
-
-    def on_validation_batch_start(self, trainer, batch, *args, **kwargs):
-        self._stop_if_cancelled(trainer)
-
-    def on_validation_batch_end(self, trainer, batch, loss, *args, **kwargs):
+    def on_train_begin(self, trainer):
         self._touch_progress()
         self._stop_if_cancelled(trainer)
 
-    def on_train_batch_end(self, trainer, *args, **kwargs):
+    def on_after_backward(self, trainer, batch):
         self._touch_progress()
-        # Checked per micro-batch, so cancellation stays responsive even when
-        # `global_step` only advances every `gradient_accumulation_steps` batches.
+        self._stop_if_cancelled(trainer)
+
+    def on_eval_end(self, trainer, step, eval_loss):
+        self._touch_progress()
         self._stop_if_cancelled(trainer)
 
     def _stop_if_cancelled(self, trainer) -> None:
@@ -322,32 +266,28 @@ class JobControlCallback(JobCallback):
             return
         self._stop(
             trainer,
-            f"Job cancelled at step {trainer.global_step}. "
+            f"Job cancelled at step {trainer.step}. "
             f"Directory containing checkpoints: {request._output_model_path}",
         )
 
     def _stop(self, trainer, reason: str) -> None:
         self.stop_reason = reason
-        self._logger.info(
-            reason, extra={"log_type": "info", "step": trainer.global_step}
-        )
+        self._logger.info(reason, extra={"log_type": "info", "step": trainer.step})
         raise StopTraining(reason)
 
-    def on_setup_error(self, trainer, exception, *args, **kwargs):
-        self._log_failure(trainer, f"Job failed during setup: {exception}")
+    def on_setup_error(self, job, exception):
+        self._log_failure(0, f"Job failed during setup: {exception}")
 
-    def on_train_error(self, trainer, exception, *args, **kwargs):
+    def on_train_error(self, trainer, exception):
         if isinstance(exception, StopTraining):
             return
         self._log_failure(
-            trainer, f"Job failed at step {trainer.global_step}: {exception}"
+            trainer.step, f"Job failed at step {trainer.step}: {exception}"
         )
 
-    def _log_failure(self, trainer, message: str) -> None:
-        self._logger.error(
-            message, extra={"log_type": "error", "step": trainer.global_step}
-        )
+    def _log_failure(self, step: int, message: str) -> None:
+        self._logger.error(message, extra={"log_type": "error", "step": step})
         self._logger.error(
             f"Full traceback: {traceback.format_exc()}",
-            extra={"log_type": "error", "step": trainer.global_step},
+            extra={"log_type": "error", "step": step},
         )
