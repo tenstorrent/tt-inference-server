@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Local demo of the live_stream handler. Python 3 standard library plus ffmpeg.
+
+    cargo build            # once, in policy-engine/
+    python3 examples/live-stream-demo/demo.py
+    open http://127.0.0.1:8090
+
+Against a real media server (e.g. MiniMax-H3 on a Galaxy), one --media per renderer:
+    python3 examples/live-stream-demo/demo.py --media http://127.0.0.1:8000
+
+Real:  the policy engine (target/debug/policy-engine) with the live_stream handler.
+Mock:  two renderers (/v1/videos/generations... on :18200 and :18201, ffmpeg clips with
+       the prompt drawn on them, ~17 s per clip like the real model) and the planner LLM
+       (:8091, builds a beat from the character and the chat).
+The page on :8090 also proxies /v1/streams to the engine, so the browser has no CORS issue.
+"""
+import http.client, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))          # policy-engine/
+ENGINE_BIN = os.environ.get("ENGINE_BIN", os.path.join(ROOT, "target/debug/policy-engine"))
+UI_PORT, LLM_PORT, ENGINE_PORT, ADMIN_PORT = 8090, 8091, 8080, 9901
+RENDER_PORTS = [18200, 18201]
+CLIP_SECONDS = 10
+RENDER_SECONDS = float(os.environ.get("RENDER_SECONDS", "17"))   # mock render time; the real model takes 16-19
+
+# Switches the page flips at run time.
+MOCK = {"real": False, "llm_down": False, "fail_renderer": None, "render_seconds": RENDER_SECONDS}
+WORK = tempfile.mkdtemp(prefix="live-stream-demo-")
+
+
+def wrap(text, width=44, lines=6):
+    words, out, cur = text.split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > width:
+            out.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    out.append(cur)
+    return "\n".join(out[:lines])
+
+
+# ---------------------------------------------------------------- mock renderer
+class Renderer(BaseHTTPRequestHandler):
+    jobs = None   # per server class, set below
+    port = 0
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("content-type", ctype)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        n = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path.endswith("/cancel"):
+            jid = self.path.split("/")[-2]
+            if jid in self.jobs:
+                self.jobs[jid]["status"] = "cancelled"
+                return self.reply(200, {"id": jid, "status": "cancelled"})
+            return self.reply(404, {"detail": "not found"})
+        jid = "job-" + uuid.uuid4().hex[:8]
+        job = {"id": jid, "status": "queued", "prompt": body.get("prompt", ""), "file": None}
+        self.jobs[jid] = job
+        threading.Thread(target=self.render, args=(job,), daemon=True).start()
+        self.reply(202, {"id": jid, "status": "queued"})
+
+    def render(self, job):
+        job["status"] = "in_progress"
+        time.sleep(max(0.0, MOCK["render_seconds"] * random.uniform(0.9, 1.1)))
+        if job["status"] == "cancelled":
+            return
+        if MOCK["fail_renderer"] == self.port:
+            job["status"] = "failed"
+            return
+        txt = os.path.join(WORK, job["id"] + ".txt")
+        out = os.path.join(WORK, job["id"] + ".mp4")
+        with open(txt, "w") as f:
+            f.write(f"renderer :{self.port}  {job['id']}\n\n" + wrap(job["prompt"]))
+        hue = random.randint(0, 359)
+        cmd = ["ffmpeg", "-loglevel", "error", "-y",
+               "-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=15:duration={CLIP_SECONDS}",
+               "-f", "lavfi", "-i", f"sine=frequency={random.choice([220, 330, 440])}:duration={CLIP_SECONDS}",
+               "-vf", f"hue=h={hue},drawbox=x=0:y=0:w=640:h=170:color=black@0.7:t=fill,"
+                      f"drawtext=textfile={txt}:fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:"
+                      f"fontsize=17:fontcolor=white:x=12:y=10",
+               "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-shortest", "-movflags", "+faststart", out]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            print("ffmpeg failed:", r.stderr[-300:], flush=True)
+            job["status"] = "failed"
+            return
+        job["file"] = out
+        job["status"] = "completed"
+
+    def do_GET(self):
+        parts = self.path.split("?")[0].rstrip("/").split("/")
+        jid = parts[-2] if parts[-1] == "download" else parts[-1]
+        job = self.jobs.get(jid)
+        if not job:
+            return self.reply(404, {"detail": "Video job not found"})
+        if parts[-1] == "download":
+            if job["status"] != "completed":
+                return self.reply(409, {"detail": "not completed"})
+            with open(job["file"], "rb") as f:
+                return self.reply(200, f.read(), "video/mp4")
+        self.reply(200, {"id": jid, "status": job["status"]})
+
+
+def make_renderer(port):
+    cls = type(f"R{port}", (Renderer,), {"jobs": {}, "port": port})
+    srv = ThreadingHTTPServer(("127.0.0.1", port), cls)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+# ---------------------------------------------------------------- mock planner LLM
+ACTIONS = [
+    "She waves at the camera and starts tidying the shelves behind her.",
+    "She picks up a mug, takes a sip and looks out of the window.",
+    "She turns on a small lamp and the room glows warm orange.",
+    "She sits down at the desk and flips open a notebook.",
+    "A cat jumps onto the desk and she laughs.",
+    "She stands, stretches, and reaches for a guitar on the wall.",
+]
+
+
+class LLM(BaseHTTPRequestHandler):
+    step = 0
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("content-length") or 0)
+        req = json.loads(self.rfile.read(n) or b"{}")
+        if MOCK["llm_down"]:
+            self.send_response(503)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
+        user = req["messages"][-1]["content"]
+        character = user.split("\n\n")[0].replace("Character:\n", "").strip()
+        chat = re.findall(r"<chat>\n(.*?)</chat>", user, re.S)
+        if chat:
+            wishes = " ".join(chat[0].split("\n")).strip()
+            beat = f"{character}. The viewers ask: {wishes}. She reacts and does exactly that."
+        else:
+            LLM.step += 1
+            beat = f"{character}. {ACTIONS[LLM.step % len(ACTIONS)]}"
+        body = json.dumps({
+            "id": "mock", "object": "chat.completion", "model": req.get("model", "mock"),
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": beat}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+# ---------------------------------------------------------------- UI server + proxy to the engine
+class UI(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, obj, code=200):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_any(self):
+        path = self.path.split("?")[0]
+        if path == "/" or path == "/index.html":
+            with open(os.path.join(HERE, "index.html"), "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif path == "/mock":                       # GET state, POST changes
+            if self.command == "POST":
+                n = int(self.headers.get("content-length") or 0)
+                MOCK.update(json.loads(self.rfile.read(n) or b"{}"))
+            self.send_json(MOCK)
+        elif path.startswith("/v1/streams"):
+            self.proxy()
+        else:
+            self.send_json({"detail": "not found"}, 404)
+
+    do_GET = do_POST = do_DELETE = handle_any
+
+    def proxy(self):
+        n = int(self.headers.get("content-length") or 0)
+        body = self.rfile.read(n) if n else None
+        conn = http.client.HTTPConnection("127.0.0.1", ENGINE_PORT, timeout=60)
+        hdrs = {"content-type": self.headers.get("content-type", "application/json")}
+        try:
+            conn.request(self.command, self.path, body=body, headers=hdrs)
+            r = conn.getresponse()
+            data = r.read()
+        except Exception as e:                      # engine not up yet
+            return self.send_json({"detail": f"engine unreachable: {e}"}, 502)
+        self.send_response(r.status)
+        self.send_header("content-type", r.getheader("content-type", "application/json"))
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+# ---------------------------------------------------------------- engine
+def check_ports(real):
+    import socket
+    ports = [UI_PORT, ENGINE_PORT, ADMIN_PORT] + ([] if real else [LLM_PORT] + RENDER_PORTS)
+    busy = []
+    for p in ports:
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", p)) == 0:
+                busy.append(p)
+    if busy:
+        sys.exit(f"ports already in use: {busy}. Another copy of the demo (or a server) is running; "
+                 "stop it first, e.g. `pkill -x policy-engine; pkill -f live-stream-demo/demo[.]py`")
+
+
+def write_config(a, urls):
+    cfg = os.path.join(WORK, "cfg")
+    os.makedirs(os.path.join(cfg, "policies"))
+    names = [f"r{i}" for i in range(len(urls))]
+    ups = "\n".join(f'  {n}: {{ url: "{u}", response_timeout: 5m }}' for n, u in zip(names, urls))
+    llm_url = a.llm_url or (None if MOCK["real"] else f"http://127.0.0.1:{LLM_PORT}/v1/chat/completions")
+    llms = "llms: {}\n"
+    if llm_url:
+        key = f"    api_key_env: {a.llm_key_env}\n" if a.llm_key_env else ""
+        llms = (f"llms:\n  enhancer:\n    url: {llm_url}\n    model: {a.llm_model}\n{key}"
+                "    timeout: 20s\n    breaker: { failure_threshold: 100, cooldown: 1s }\n")
+    with open(os.path.join(cfg, "policy-engine.yml"), "w") as f:
+        f.write(f"""version: 1
+server:
+  listen: 127.0.0.1:{ENGINE_PORT}
+  admin_listen: 127.0.0.1:{ADMIN_PORT}
+logging:
+  level: info
+  format: text
+  access_log: {{ enabled: true, sample: 1.0 }}
+upstreams:
+{ups}
+default_upstream: {names[0]}
+{llms}policies_dir: policies
+""")
+    depth = a.queue_depth or (4 if not MOCK["real"] else 2 * len(urls))
+    bearer = a.bearer_env if MOCK["real"] else None
+    with open(os.path.join(cfg, "policies/40-live-stream.yml"), "w") as f:
+        f.write(f"""name: live-stream
+description: demo
+enabled: true
+priority: 100
+match:
+  path: [/v1/streams, /v1/streams/**]
+route:
+  handler: live_stream
+  with:
+{"    llm: enhancer" if llm_url else ""}
+    upstreams: [{", ".join(names)}]
+    clip_seconds: {a.clip_seconds}
+    queue_depth: {depth}
+    job_timeout: {a.job_timeout}
+    clip_ttl: 30m
+    idle_timeout: 30m
+    max_sessions: 4
+    video_params: {json.dumps(json.loads(a.video_params))}
+{f"    upstream_bearer_env: {bearer}" if bearer else ""}
+""")
+    return cfg
+
+
+def parse_args(argv=None):
+    import argparse
+    p = argparse.ArgumentParser(description="live_stream demo: mock by default, real with --media")
+    p.add_argument("--media", action="append", default=[], metavar="URL",
+                   help="real media server, one per renderer (repeat for two); omit for the mock renderers")
+    p.add_argument("--clip-seconds", type=int, default=10)
+    p.add_argument("--video-params", default="{}", metavar="JSON",
+                   help='extra fields for every generation request, e.g. \'{"duration": 10, "aspect_ratio": "16:9"}\'')
+    p.add_argument("--queue-depth", type=int, default=0, help="default: 4 (mock) or 2 per renderer (real)")
+    p.add_argument("--job-timeout", default="15m")
+    p.add_argument("--bearer-env", default="OPENAI_API_KEY",
+                   help="env var with the media server's API key (real mode); the engine sends it as Bearer")
+    p.add_argument("--llm-url", help="OpenAI-compatible /v1/chat/completions for the planner; real mode default: no LLM")
+    p.add_argument("--llm-model", default="meta-llama/Llama-3.1-8B-Instruct")
+    p.add_argument("--llm-key-env")
+    p.add_argument("--ui-port", type=int, default=UI_PORT)
+    p.add_argument("--engine-port", type=int, default=ENGINE_PORT, help="where the policy engine listens")
+    p.add_argument("--admin-port", type=int, default=ADMIN_PORT)
+    p.add_argument("--host", default="127.0.0.1", help="UI bind address; use 0.0.0.0 to reach it without an ssh tunnel")
+    return p.parse_args(argv)
+
+
+def main():
+    a = parse_args()
+    MOCK["real"] = bool(a.media)
+    global UI_PORT, ENGINE_PORT, ADMIN_PORT
+    UI_PORT, ENGINE_PORT, ADMIN_PORT = a.ui_port, a.engine_port, a.admin_port
+    if a.queue_depth < 0 or a.clip_seconds < 1:
+        sys.exit("bad --queue-depth / --clip-seconds")
+    global CLIP_SECONDS
+    CLIP_SECONDS = a.clip_seconds
+    try:
+        json.loads(a.video_params)
+    except ValueError as e:
+        sys.exit(f"--video-params is not valid JSON: {e}")
+    if MOCK["real"] and a.bearer_env and not os.environ.get(a.bearer_env):
+        print(f"note: ${a.bearer_env} is not set; requests go to the media server without a Bearer token")
+        a.bearer_env = None
+    check_ports(MOCK["real"])
+    if not os.path.exists(ENGINE_BIN):
+        sys.exit(f"{ENGINE_BIN} not found: run `cargo build` in policy-engine/ first")
+    if not MOCK["real"] and not shutil.which("ffmpeg"):
+        sys.exit("ffmpeg is needed for the mock renderers")
+    if MOCK["real"]:
+        urls = [u.rstrip("/") for u in a.media]
+    else:
+        for p in RENDER_PORTS:
+            make_renderer(p)
+        llm = ThreadingHTTPServer(("127.0.0.1", LLM_PORT), LLM)
+        threading.Thread(target=llm.serve_forever, daemon=True).start()
+        urls = [f"http://127.0.0.1:{p}" for p in RENDER_PORTS]
+    cfg = write_config(a, urls)
+    engine = subprocess.Popen([ENGINE_BIN, "run", "-c", os.path.join(cfg, "policy-engine.yml")],
+                              stdout=open(os.path.join(WORK, "engine.log"), "w"), stderr=subprocess.STDOUT)
+    print(f"mode: {'REAL media server(s): ' + ', '.join(urls) if MOCK['real'] else 'mock renderers + mock LLM'}")
+    print(f"engine log: {WORK}/engine.log")
+    print(f"open http://{'127.0.0.1' if a.host == '0.0.0.0' else a.host}:{UI_PORT}   (Ctrl-C stops everything)", flush=True)
+    try:
+        ThreadingHTTPServer((a.host, UI_PORT), UI).serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        engine.terminate()
+        shutil.rmtree(WORK, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
