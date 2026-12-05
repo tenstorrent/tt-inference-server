@@ -675,6 +675,54 @@ TERMINAL_BENCH_2_DATASET_REF = (
 TERMINAL_BENCH_4_DATASET_REF = (
     "sha256:39d9f44b40420cde8fdcc087579c0d72a7e14fa3656d603c3f0d22fb35e27732"
 )
+# Ergo's tau3 ci-long subset: random.Random(20261205).sample of the 97 tasks.
+ERGO_TAU3_BANKING_SUBSET = (
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-001",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-002",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-003",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-004",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-006",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-012",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-016",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-017",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-022",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-024",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-027",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-028",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-032",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-034",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-035",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-037",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-038",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-040",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-041",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-044",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-047",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-048",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-049",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-053",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-054",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-056",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-057",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-058",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-059",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-061",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-062",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-067",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-068",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-073",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-074",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-076",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-077",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-078",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-085",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-086",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-087",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-090",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-095",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-098",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-101",
+)
 # Ergo's ci-long subset: random.Random(20261205).sample of the 66 tasks.
 ERGO_TERMINAL_BENCH_4_SUBSET = (
     "batched-eval-parity",
@@ -14493,6 +14541,7 @@ _eval_config_list = [
                         "TAU2_NL_ASSERTIONS_MODEL": "openai/Amazon-FMR/Ergo-bf16",
                     },
                     task_names_map={
+                        EvalLimitMode.CI_LONG: list(ERGO_TAU3_BANKING_SUBSET),
                         EvalLimitMode.CI_NIGHTLY: [
                             "sierra-research/tau3-bench__tau3-banking_knowledge-task-031",
                             "sierra-research/tau3-bench__tau3-banking_knowledge-task-032",
@@ -14503,6 +14552,7 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 3,
+                    EvalLimitMode.CI_LONG: len(ERGO_TAU3_BANKING_SUBSET),
                 },
             ),
         ],
