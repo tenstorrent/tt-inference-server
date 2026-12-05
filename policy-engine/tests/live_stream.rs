@@ -261,3 +261,49 @@ async fn an_idle_stream_ends_by_itself() {
         .cloned();
     assert_eq!(listed.unwrap()["ended_because"], "idle");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn chained_clips_start_from_the_last_frame_one_at_a_time() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = dir.path().join("ffmpeg");
+    // Stands in for ffmpeg: writes a fixed frame to the output path, the last argument.
+    std::fs::write(
+        &ffmpeg,
+        "#!/bin/sh\nfor a; do out=$a; done\nprintf FRAME > \"$out\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let extra = format!(
+        "queue_depth: 4
+        chain_frames: true
+        ffmpeg: {}
+        job_path: /mockvideo/generations/{{id}}
+        download_path: /mockvideo/generations/{{id}}/download",
+        ffmpeg.display()
+    );
+    let h = start(&extra, 50).await;
+    let id = create(&h).await;
+    wait_for("three clips", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 3
+    })
+    .await;
+
+    assert_eq!(
+        h.mock.state.peak_jobs.load(Ordering::SeqCst),
+        1,
+        "two renderers, but one clip at a time"
+    );
+    let created: Vec<Value> = h
+        .mock
+        .state
+        .upstream_requests()
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.target == "/mockvideo/generations")
+        .map(|r| r.json())
+        .collect();
+    assert!(created[0].get("first_frame").is_none(), "the opening clip has no frame");
+    assert_eq!(created[1]["first_frame"], "data:image/jpeg;base64,RlJBTUU=");
+    assert_eq!(status(&h, &id).await["last_error"], Value::Null);
+}

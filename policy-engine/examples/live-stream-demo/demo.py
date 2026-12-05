@@ -284,6 +284,10 @@ route:
     max_sessions: 4
     video_params: {json.dumps(json.loads(a.video_params))}
 {f"    upstream_bearer_env: {bearer}" if bearer else ""}
+{f"    generate_path: {a.generate_path}" if a.generate_path else ""}
+{f"    job_path: {a.job_path}" if a.job_path else ""}
+{f"    download_path: {a.download_path}" if a.download_path else ""}
+{f"    chain_frames: true{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if a.chain_frames else ""}
 """)
     return cfg
 
@@ -296,6 +300,14 @@ def parse_args(argv=None):
     p.add_argument("--clip-seconds", type=int, default=10)
     p.add_argument("--video-params", default="{}", metavar="JSON",
                    help='extra fields for every generation request, e.g. \'{"duration": 10, "aspect_ratio": "16:9"}\'')
+    p.add_argument("--generate-path", help="job-creating path on the media server; default /v1/videos/generations. "
+                   "H3 on the generations API: /v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v")
+    p.add_argument("--job-path", help="job status path with {id}, e.g. /v1/jobs/{id}")
+    p.add_argument("--download-path", help="finished video path with {id}, e.g. /v1/jobs/{id}/content/0")
+    p.add_argument("--chain-frames", action="store_true",
+                   help="start each clip from the last frame of the previous one (same character; one clip at a time). "
+                   "Leave aspect_ratio out of --video-params: H3 follows the frame")
+    p.add_argument("--ffmpeg", default="ffmpeg", help="ffmpeg binary for --chain-frames")
     p.add_argument("--queue-depth", type=int, default=0, help="default: 4 (mock) or 2 per renderer (real)")
     p.add_argument("--job-timeout", default="15m")
     p.add_argument("--bearer-env", default="OPENAI_API_KEY",

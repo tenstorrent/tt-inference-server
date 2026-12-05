@@ -53,6 +53,7 @@ use crate::stages::enhancer::{clean_output, sanitize_input};
 const BASE: &str = "/v1/streams";
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_UPSTREAM_JSON: usize = 1024 * 1024;
+const MAX_CLIP_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CHAT_CHARS: usize = 200;
 const MAX_CHARACTER_CHARS: usize = 2000;
 const BEAT_HISTORY: usize = 6;
@@ -76,6 +77,17 @@ struct Settings {
     upstreams: Vec<String>,
     /// Path of the job-creating endpoint on the renderer.
     generate_path: String,
+    /// A job's status path, `{id}` replaced by the job id; `/cancel` is
+    /// appended to cancel it. Default: `{generate_path}/{id}`.
+    job_path: Option<String>,
+    /// A finished job's video, `{id}` replaced. Default: `{generate_path}/{id}/download`.
+    download_path: Option<String>,
+    /// Start every clip from the last frame of the session's previous clip,
+    /// sent as `first_frame`, so the scene and character carry over. Each clip
+    /// needs the one before it, so a session renders one clip at a time.
+    chain_frames: bool,
+    /// ffmpeg binary that takes the last frame (used with `chain_frames`).
+    ffmpeg: String,
     /// Merged into every generation request (size, steps, seed, ...).
     video_params: serde_json::Map<String, Value>,
     clip_seconds: u32,
@@ -102,6 +114,10 @@ impl Default for Settings {
             llm: None,
             upstreams: Vec::new(),
             generate_path: "/v1/videos/generations".into(),
+            job_path: None,
+            download_path: None,
+            chain_frames: false,
+            ffmpeg: "ffmpeg".into(),
             video_params: Default::default(),
             clip_seconds: 10,
             queue_depth: 4,
@@ -121,6 +137,8 @@ impl Default for Settings {
 
 struct Config {
     s: Settings,
+    job_path: String,
+    download_path: String,
     renderers: Vec<Arc<Upstream>>,
     llm: Option<Arc<LlmClient>>,
     planner_prompt: String,
@@ -188,6 +206,9 @@ struct Session {
     state: Mutex<State>,
     /// Serialises planning so beats are produced in sequence order.
     planner: tokio::sync::Mutex<()>,
+    /// With `chain_frames`: held for a whole clip; the last frame of the
+    /// previous clip as a data URI.
+    chain: tokio::sync::Mutex<Option<String>>,
     wake: Notify,
     stop: watch::Sender<bool>,
     stop_reason: Mutex<Option<String>>,
@@ -259,6 +280,20 @@ impl LiveStreamHandler {
             s.generate_path.starts_with('/'),
             "`generate_path` must start with '/'"
         );
+        let job_path = s
+            .job_path
+            .clone()
+            .unwrap_or_else(|| format!("{}/{{id}}", s.generate_path));
+        let download_path = s
+            .download_path
+            .clone()
+            .unwrap_or_else(|| format!("{}/{{id}}/download", s.generate_path));
+        for (name, p) in [("job_path", &job_path), ("download_path", &download_path)] {
+            anyhow::ensure!(
+                p.starts_with('/') && p.contains("{id}"),
+                "`{name}` must start with '/' and contain {{id}}"
+            );
+        }
         let renderers = s
             .upstreams
             .iter()
@@ -286,6 +321,8 @@ impl LiveStreamHandler {
         Ok(Self {
             cfg: Arc::new(Config {
                 s,
+                job_path,
+                download_path,
                 renderers,
                 llm,
                 planner_prompt,
@@ -350,6 +387,7 @@ impl LiveStreamHandler {
                 ..Default::default()
             }),
             planner: tokio::sync::Mutex::new(()),
+            chain: tokio::sync::Mutex::new(None),
             wake: Notify::new(),
             stop,
             stop_reason: Mutex::new(None),
@@ -468,7 +506,7 @@ impl LiveStreamHandler {
             .cloned()
             .ok_or_else(|| not_found("no such clip (consumed, expired or not ready)"))?;
         let up = &self.cfg.renderers[clip.renderer];
-        let path = format!("{}/{}/download", self.cfg.s.generate_path, clip.job);
+        let path = job_url(&self.cfg.download_path, &clip.job);
         let resp = send(up, Method::GET, &path, self.cfg.bearer.as_ref(), None)
             .await
             .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "renderer_unreachable", e))?;
@@ -591,6 +629,16 @@ async fn renderer_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize) {
         }
         housekeeping(&cfg, &s);
 
+        // A chained clip starts from the previous clip's last frame: hold the
+        // chain for the whole clip, so the next one is also planned after it.
+        let mut chain = None;
+        if cfg.s.chain_frames {
+            tokio::select! {
+                g = s.chain.lock() => chain = Some(g),
+                _ = stop.changed() => continue,
+            }
+        }
+
         // Reserve a slot and plan its clip, in sequence order.
         let reserved = {
             let _turn = s.planner.lock().await;
@@ -617,10 +665,12 @@ async fn renderer_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize) {
             continue;
         };
 
+        let first_frame = chain.as_deref().and_then(|f| f.as_deref());
         let outcome = tokio::select! {
-            r = render(&cfg, idx, &prompt) => r,
+            r = render(&cfg, idx, &prompt, first_frame) => r,
             _ = stop.changed() => Err("stream ended".to_string()),
         };
+        let finished = outcome.as_ref().ok().cloned();
         let backoff = {
             let mut st = s.lock();
             st.inflight.remove(&seq);
@@ -650,6 +700,14 @@ async fn renderer_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize) {
                 }
             }
         };
+        if let (Some(guard), Some(job)) = (chain.as_mut(), finished) {
+            // On failure the next clip reuses the older frame: same character,
+            // only the continuity is lost.
+            match last_frame(&cfg, idx, &job).await {
+                Ok(frame) => **guard = Some(frame),
+                Err(e) => s.lock().last_error = Some(format!("last frame of {job}: {e}")),
+            }
+        }
         if let Some(wait) = backoff {
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
@@ -746,11 +804,19 @@ async fn plan(cfg: &Config, s: &Session) -> String {
 }
 
 /// Submit one job and wait for it. Returns the job id of the finished clip.
-async fn render(cfg: &Config, idx: usize, prompt: &str) -> Result<String, String> {
+async fn render(
+    cfg: &Config,
+    idx: usize,
+    prompt: &str,
+    first_frame: Option<&str>,
+) -> Result<String, String> {
     let up = &cfg.renderers[idx];
     let bearer = cfg.bearer.as_ref();
     let mut body = cfg.s.video_params.clone();
     body.insert("prompt".into(), Value::String(prompt.to_string()));
+    if let Some(f) = first_frame {
+        body.insert("first_frame".into(), Value::String(f.to_string()));
+    }
     let bytes = serde_json::to_vec(&Value::Object(body)).map_err(|e| e.to_string())?;
     let created = json_call(up, Method::POST, &cfg.s.generate_path, bearer, Some(bytes)).await?;
     let job = created
@@ -761,7 +827,7 @@ async fn render(cfg: &Config, idx: usize, prompt: &str) -> Result<String, String
         .to_string();
 
     let deadline = Instant::now() + cfg.s.job_timeout.0;
-    let job_path = format!("{}/{job}", cfg.s.generate_path);
+    let job_path = job_url(&cfg.job_path, &job);
     let mut errors = 0;
     loop {
         tokio::time::sleep(cfg.s.poll_interval.0).await;
@@ -799,6 +865,54 @@ async fn render(cfg: &Config, idx: usize, prompt: &str) -> Result<String, String
             }
         }
     }
+}
+
+/// The last frame of a finished clip, as a JPEG data URI for the next clip's
+/// `first_frame`.
+async fn last_frame(cfg: &Config, idx: usize, job: &str) -> Result<String, String> {
+    let up = &cfg.renderers[idx];
+    let path = job_url(&cfg.download_path, job);
+    let resp = send(up, Method::GET, &path, cfg.bearer.as_ref(), None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("{}: {} on {path}", up.name, resp.status()));
+    }
+    let video = Limited::new(resp.into_body(), MAX_CLIP_BYTES)
+        .collect()
+        .await
+        .map_err(|e| format!("{}: reading the clip: {e}", up.name))?
+        .to_bytes();
+    let ffmpeg = cfg.s.ffmpeg.clone();
+    let jpeg = tokio::task::spawn_blocking(move || extract_last_frame(&ffmpeg, &video))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(format!("data:image/jpeg;base64,{}", base64(&jpeg)))
+}
+
+fn extract_last_frame(ffmpeg: &str, video: &[u8]) -> Result<Vec<u8>, String> {
+    let dir = std::env::temp_dir().join(format!("live-stream-{:016x}", fastrand::u64(..)));
+    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (input, output) = (dir.join("clip.mp4"), dir.join("last.jpg"));
+    let result = (|| {
+        std::fs::write(&input, video).map_err(|e| e.to_string())?;
+        // Decode only the last second; `-update 1` rewrites one image per
+        // frame, so the file ends up holding the last one.
+        let out = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-sseof", "-1", "-i"])
+            .arg(&input)
+            .args(["-update", "1", "-q:v", "2", "-y"])
+            .arg(&output)
+            .output()
+            .map_err(|e| format!("{ffmpeg}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "{ffmpeg}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        std::fs::read(&output).map_err(|e| format!("{ffmpeg} wrote no frame: {e}"))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
 }
 
 // ───────────────────────────── upstream calls ─────────────────────────────────
@@ -864,6 +978,27 @@ fn links(id: &str) -> Value {
     })
 }
 
+fn job_url(template: &str, job: &str) -> String {
+    template.replace("{id}", job)
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let byte = |i: usize| c.get(i).copied().unwrap_or(0) as u32;
+        let n = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for i in 0..4 {
+            out.push(if i <= c.len() {
+                T[(n >> (18 - 6 * i)) as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
 fn parse_seq(s: &str) -> Result<u64, ApiError> {
     s.parse()
         .map_err(|_| ApiError::bad_request("bad clip number"))
@@ -922,6 +1057,15 @@ mod tests {
         st.inflight.remove(&1);
         st.ready.remove(&0);
         assert_eq!(st.playable().iter().map(|c| c.seq).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn base64_pads_like_rfc4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0x00]), "//79AA==");
     }
 
     #[test]
