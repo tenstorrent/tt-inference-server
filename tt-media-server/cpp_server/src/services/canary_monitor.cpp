@@ -200,13 +200,13 @@ void CanaryMonitor::tick() {
   if (inStartupGrace(now)) {
     return;
   }
-  // Busy = alive: a real request in flight resets the timer, so a healthy
-  // service is never probed under load. In SUSPECT or DEAD only a request a
-  // runner is working on counts: the in-flight count also holds requests that
-  // only wait behind a wedged runner, which must not bring a dead service back
-  // to HEALTHY. A probe queues behind a running job and would time out for as
-  // long as the job runs, so a running job also stops the probes.
-  if (isBusy(isSuspicious())) {
+  // Busy = alive: a request a runner is working on resets the timer, so a
+  // healthy service is never probed under load. Requests that only wait are
+  // not counted in any state: they may sit behind a wedged runner, which must
+  // not bring a suspect or dead service back to HEALTHY or hide a hang from
+  // an idle one. A probe queues behind a running job and would time out for
+  // as long as the job runs, so a running job also stops the probes.
+  if (isBusy()) {
     onRealActivity();
     return;
   }
@@ -218,14 +218,8 @@ void CanaryMonitor::tick() {
   probeOnce();
 }
 
-bool CanaryMonitor::isSuspicious() const {
-  const CanaryState current = state();
-  return current == CanaryState::Suspect || current == CanaryState::Dead;
-}
-
-bool CanaryMonitor::isBusy(bool suspicious) const {
-  if (hooks.runningCount && hooks.runningCount() > 0) return true;
-  return !suspicious && hooks.inFlightCount() > 0;
+bool CanaryMonitor::isBusy() const {
+  return hooks.runningCount && hooks.runningCount() > 0;
 }
 
 void CanaryMonitor::onRealActivity() {
@@ -253,7 +247,6 @@ void CanaryMonitor::probeOnce() {
                                     ? canaryConfig.deepProbeTimeoutSeconds
                                     : canaryConfig.probeTimeoutSeconds;
   const CanaryState before = state();
-  const bool wasSuspicious = isSuspicious();
   // PROBING only replaces STARTING/HEALTHY. Python shows PROBING in every
   // state, and since its is_alive() is "state != DEAD", a DEAD model reads as
   // alive (and /health flips back to 200) for the length of every probe.
@@ -263,11 +256,10 @@ void CanaryMonitor::probeOnce() {
   }
   const CanaryProbeResult result = hooks.probe(tier == Deep, timeoutSeconds);
 
-  // A real request that arrived during the probe of a healthy service is
-  // proof of liveness: do not count the probe either way. After SUSPECT or
-  // DEAD a request that only waits proves nothing, but one a runner is working
-  // on does (see tick()); otherwise the probe result counts.
-  if (isBusy(wasSuspicious)) {
+  // A request a runner took during the probe is proof of liveness (and the
+  // probe queued behind it): do not count the probe either way. A request
+  // that only waits proves nothing (see tick()), so the probe result counts.
+  if (isBusy()) {
     onRealActivity();
     return;
   }

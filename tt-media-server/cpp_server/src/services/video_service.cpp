@@ -264,7 +264,6 @@ void VideoService::makeCanaryMonitor() {
   canary = std::make_unique<CanaryMonitor>(
       CanaryConfig::fromEnv(), runnerInUse(),
       CanaryMonitor::Hooks{[this] { return isModelReady(); },
-                           [this] { return currentQueueSize(); },
                            [this](bool deep, double timeoutSeconds) {
                              return sendCanaryProbe(deep, timeoutSeconds);
                            },

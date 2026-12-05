@@ -58,14 +58,14 @@ struct CanaryStatus {
  * Model-agnostic canary monitor, a port of
  * health_monitoring/canary_monitor.py.
  *
- * While no real request is in flight, it sends a synthetic probe through the
+ * While no real request is running, it sends a synthetic probe through the
  * same task queue the requests use, and the worker answers it with the
  * runner's health check instead of running the model. Consecutive misses
  * (timeout, error, false) move the state HEALTHY -> SUSPECT -> DEAD. A real
- * request in flight keeps a healthy service from being probed. In SUSPECT or
- * DEAD it does not count (a request can be waiting behind a wedged runner);
- * only a request a runner has taken and is working on does, because a probe
- * queues behind it and would time out for as long as the job runs.
+ * request a runner has taken and is working on proves the service alive and
+ * keeps it from being probed (a probe queues behind it and would time out for
+ * as long as the job runs). A request that only waits does not count in any
+ * state: it can be sitting behind a wedged runner.
  *
  * Two tiers: a shallow probe proves the worker loop is alive; a deep probe
  * (every Nth probe, off by default) asks the runner to prove the device can
@@ -80,8 +80,6 @@ class CanaryMonitor {
   struct Hooks {
     /** The service is warm and can take work. Probing waits until it is. */
     std::function<bool()> isReady;
-    /** Real (non-probe) requests that are waiting for a result. */
-    std::function<size_t()> inFlightCount;
     /** Send one probe and wait for its answer for at most `timeoutSeconds`. */
     std::function<CanaryProbeResult(bool deep, double timeoutSeconds)> probe;
     /** Real requests a runner has taken and is working on (not those that
@@ -115,10 +113,8 @@ class CanaryMonitor {
   using Clock = std::chrono::steady_clock;
 
   bool inStartupGrace(Clock::time_point now);
-  bool isSuspicious() const;
-  /** A real request proves the service alive. `suspicious`: the state is
-   *  SUSPECT or DEAD, where only a request a runner is working on counts. */
-  bool isBusy(bool suspicious) const;
+  /** A request a runner is working on proves the service alive. */
+  bool isBusy() const;
   void onRealActivity();
   bool shouldDeepProbe() const;
   void probeOnce();
