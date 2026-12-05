@@ -4263,7 +4263,7 @@ templates:
   device_model_specs:
     - device: SUPER_CLUSTER
       max_concurrency: 3
-      max_context: 1044480  # S3 admission limit, under decode depth
+      max_context: 1048576  # decode depth; longer prompts get 400
       default_impl: true
   status: EXPERIMENTAL
   env_vars:
