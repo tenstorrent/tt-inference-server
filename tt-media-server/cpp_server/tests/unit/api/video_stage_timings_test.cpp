@@ -6,6 +6,10 @@
 #include <gtest/gtest.h>
 #include <json/json.h>
 
+#include <cmath>
+#include <limits>
+#include <optional>
+
 #include "domain/video/video_response.hpp"
 
 using tt::domain::video::VideoResponse;
@@ -67,8 +71,21 @@ TEST(VideoStageTimings, MissingLabelsFallBackToUnknown) {
   json["denoise_seconds"] = 1.5;
   const auto back = VideoStageTimings::fromJson(json);
   ASSERT_TRUE(back.has_value());
-  EXPECT_EQ(back->device, "");
+  EXPECT_EQ(back->device, "unknown");
+  json["device_id"] = "";
+  EXPECT_EQ(VideoStageTimings::fromJson(json)->device, "unknown");
   EXPECT_EQ(back->resolution, "unknown");
+}
+
+TEST(VideoStageTimings, ValidSecondsRejectsNonFiniteAndOutOfRange) {
+  EXPECT_EQ(VideoStageTimings::validSeconds(2.5), 2.5);
+  EXPECT_EQ(VideoStageTimings::validSeconds(0.0), 0.0);
+  EXPECT_FALSE(VideoStageTimings::validSeconds(std::nullopt));
+  EXPECT_FALSE(VideoStageTimings::validSeconds(-1.0));
+  EXPECT_FALSE(VideoStageTimings::validSeconds(2e9));
+  EXPECT_FALSE(VideoStageTimings::validSeconds(std::nan("")));
+  EXPECT_FALSE(VideoStageTimings::validSeconds(
+      std::numeric_limits<double>::infinity()));
 }
 
 TEST(VideoStageTimings, ResolutionLabelIsWidthByHeight) {

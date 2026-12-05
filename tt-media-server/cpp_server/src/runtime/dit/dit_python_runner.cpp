@@ -275,6 +275,17 @@ DiTResult DiTRunner::exportResult(
   out.kind = model_->outputKind();
   const std::string kind = py::str(result["kind"]).cast<std::string>();
   const std::string& dir = model_->config().outputDir;
+  // Read and log the device stage times first: they are valid even when the
+  // export below fails.
+  readStages(result, out);
+  if (out.denoiseSeconds) {
+    TT_LOG_INFO("[DiT] {} task {} denoising took {:.1f} s",
+                model_->spec().logName, request.taskId, *out.denoiseSeconds);
+  }
+  if (out.vaeSeconds) {
+    TT_LOG_INFO("[DiT] {} task {} VAE decode took {:.1f} s",
+                model_->spec().logName, request.taskId, *out.vaeSeconds);
+  }
   if (kind == "path") {
     out.path = result["path"].cast<std::string>();
   } else if (kind == "frames") {
@@ -296,6 +307,15 @@ DiTResult DiTRunner::exportResult(
     av.samplingRate = result["sampling_rate"].cast<int>();
     av.fps = result["fps"].cast<double>();
     av.pixelFormat = result["pixel_format"].cast<std::string>();
+    const auto& shape = av.frames.shape;
+    if (av.pixelFormat == "yuv420p" && shape.size() == 3) {
+      // Planar (N, H*3/2, W).
+      out.height = static_cast<int>(shape[1] * 2 / 3);
+      out.width = static_cast<int>(shape[2]);
+    } else if (shape.size() == 4 || shape.size() == 5) {
+      out.height = static_cast<int>(shape[shape.size() - 3]);
+      out.width = static_cast<int>(shape[shape.size() - 2]);
+    }
     out.path = exportMp4WithAudio(av, dir);
   } else if (kind == "images") {
     for (const auto& image : result["images"]) {
@@ -304,15 +324,6 @@ DiTResult DiTRunner::exportResult(
   } else {
     throw std::runtime_error("adapter returned an unknown result kind '" +
                              kind + "'");
-  }
-  readStages(result, out);
-  if (out.denoiseSeconds) {
-    TT_LOG_INFO("[DiT] {} task {} denoising took {:.1f} s",
-                model_->spec().logName, request.taskId, *out.denoiseSeconds);
-  }
-  if (out.vaeSeconds) {
-    TT_LOG_INFO("[DiT] {} task {} VAE decode took {:.1f} s",
-                model_->spec().logName, request.taskId, *out.vaeSeconds);
   }
   TT_LOG_INFO("[DiT] {} task {} exported in {:.1f} s", model_->spec().logName,
               request.taskId, secondsSince(started));

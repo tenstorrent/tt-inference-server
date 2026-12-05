@@ -46,16 +46,16 @@ std::string MockVideoRunner::run(
   }
   // The mock "times" its stages as fractions of the delay (see the header).
   {
-    constexpr int MOCK_WIDTH = 832;
-    constexpr int MOCK_HEIGHT = 480;
+    constexpr int mockWidth = 832;
+    constexpr int mockHeight = 480;
     tt::domain::video::VideoStageTimings timings;
     const double delaySeconds = delayMs > 0 ? delayMs / 1000.0 : 0.0;
     timings.denoiseSeconds = 0.8 * delaySeconds;
     timings.vaeSeconds = 0.1 * delaySeconds;
     timings.device = "mock";
     timings.resolution = tt::domain::video::VideoStageTimings::formatResolution(
-        request.width.value_or(MOCK_WIDTH),
-        request.height.value_or(MOCK_HEIGHT));
+        request.width.value_or(mockWidth),
+        request.height.value_or(mockHeight));
     stageTimings = std::move(timings);
   }
   // Test hook: TT_VIDEO_MOCK_WRITE_FILE=1 returns a small real file (an mp4

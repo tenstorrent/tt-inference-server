@@ -32,9 +32,12 @@ namespace {
  *  VideoStageTimings); a failed task or an untimed one adds nothing. */
 void recordVideoStages(const domain::video::VideoResponse& response) {
   if (!response.error.empty() || !response.stages) return;
+  // In-process timings skip VideoStageTimings::fromJson, so check them here.
+  using domain::video::VideoStageTimings;
   tt::metrics::ServerMetrics::instance().onVideoStages(
       response.stages->device, response.stages->resolution,
-      response.stages->denoiseSeconds, response.stages->vaeSeconds);
+      VideoStageTimings::validSeconds(response.stages->denoiseSeconds),
+      VideoStageTimings::validSeconds(response.stages->vaeSeconds));
 }
 
 void writeJsonFile(const std::filesystem::path& path, const Json::Value& json) {
