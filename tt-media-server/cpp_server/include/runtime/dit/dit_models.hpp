@@ -60,6 +60,8 @@ class MiniMaxModel : public DiTModel {
   Json::Value buildCall(const DiTRequest& request) const override;
   DeviceParams deviceParams(const HostEnv& host) const override;
   bool runsWarmupRequest() const override { return false; }
+  /** The checks every task shares (an explicit canvas). */
+  void validate(const DiTRequest& request) const override;
 
  protected:
   virtual std::string task() const { return "t2va"; }
@@ -83,7 +85,8 @@ class MiniMaxFL2VAModel : public MiniMaxModel {
   void validate(const DiTRequest& request) const override;
 
  protected:
-  std::string task() const override { return "fl2va"; }
+  // task() stays "t2va": that pipeline task also serves fl2va, and the
+  // pipeline refuses "fl2va".
   void addCallInputs(Json::Value& call, const DiTRequest& r) const override;
 };
 

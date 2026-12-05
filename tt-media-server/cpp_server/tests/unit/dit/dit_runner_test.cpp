@@ -694,6 +694,24 @@ TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
                    testImg + R"(","frame_pos":)" + std::to_string(pos) + "}]}");
   };
   expectRefused<RequestError>([&] { fl2va->validate(frames(3)); }, "0 or -1");
+  // The pipeline serves fl2va as its t2va task and refuses an aspect_ratio
+  // next to a keyframe.
+  EXPECT_EQ(fl2va->adapterOptions({false})["task"].asString(), "t2va");
+  expectRefused<RequestError>(
+      [&] {
+        fl2va->validate(request(
+            std::string(
+                R"({"prompt":"x","aspect_ratio":"1:1","image_prompts":[{"image":")") +
+            testImg + R"(","frame_pos":0}]})"));
+      },
+      "must not be set with a keyframe");
+  EXPECT_FALSE(fl2va->buildCall(frames(0)).isMember("aspect_ratio"));
+  expectRefused<RequestError>(
+      [&] {
+        fl2va->validate(request(
+            R"({"prompt":"x","image_prompts":[{"image":"not base64!","frame_pos":0}]})"));
+      },
+      "base64");
   fl2va->validate(frames(-1));
   const Json::Value call = fl2va->buildCall(frames(-1));
   EXPECT_EQ(call["last_image"].asString(), testImg);
@@ -710,6 +728,14 @@ TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
             R"({"prompt":"x","references":{"videos":[{"url":"https://a"}]}})"));
       },
       "b64");
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(request(
+            std::string(R"({"prompt":"x","image_prompts":[{"image":")") +
+            testImg + R"(","frame_pos":0}],"references":{"images":[{"b64":")" +
+            testImg + R"("}]}})"));
+      },
+      "image_prompts");
   const DiTRequest ok =
       request(std::string(R"({"prompt":"x","references":{"images":[{"b64":")") +
               testImg + R"("}]}})");
@@ -747,11 +773,47 @@ TEST(DiTMiniMax, ClientMistakesAreRequestErrorsNotJsonOrStdExceptions) {
                               "base64");
   expectRefused<RequestError>(
       [&] { ref->validate(refs(R"({"b64":"not base64!"})")); }, "base64");
-  expectRefused<RequestError>([&] { ref->validate(refs(R"({"b64":"abc"})")); },
-                              "base64");
+  expectRefused<RequestError>(
+      [&] { ref->validate(refs(R"({"b64":"abcde"})")); }, "base64");
   expectRefused<RequestError>([&] { ref->validate(refs(R"({"b64":"ab=c"})")); },
                               "base64");
   ref->validate(refs(R"({"b64":"aGVs\nbG8="})"));  // line breaks are fine
+  // What the adapter's decode_base64 accepts: a data: prefix, no padding.
+  ref->validate(refs(R"({"b64":"data:image/png;base64,aGVsbG8="})"));
+  ref->validate(refs(R"({"b64":"aGVsbG8"})"));
+  expectRefused<RequestError>(
+      [&] { ref->validate(refs(R"({"b64":"data:image/png"})")); }, "base64");
+  // Audio alone, and too many images.
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(request(
+            R"({"prompt":"x","references":{"audios":[{"b64":"aGVsbG8="}]}})"));
+      },
+      "paired with at least one image or video");
+  std::string tenImages;
+  for (int i = 0; i < 10; ++i)
+    tenImages += (i ? "," : "") + std::string(R"({"b64":"aGVsbG8="})");
+  expectRefused<RequestError>([&] { ref->validate(refs(tenImages)); },
+                              "at most 9 image");
+  // An explicit canvas is checked at submit, not on the device.
+  auto canvas = [&](const std::string& fields) {
+    return request(R"({"prompt":"x",)" + fields + "}");
+  };
+  expectRefused<RequestError>(
+      [&] { t2va->validate(canvas(R"("height":100)")); },
+      "both height and width");
+  expectRefused<RequestError>(
+      [&] { t2va->validate(canvas(R"("height":0,"width":0)")); }, "positive");
+  expectRefused<RequestError>(
+      [&] { t2va->validate(canvas(R"("height":96,"width":5024)")); },
+      "aspect ratio");
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(canvas(
+            R"("height":100,"width":64,"references":{"images":[{"b64":"aGVsbG8="}]})"));
+      },
+      "multiple of 32");
+  t2va->validate(canvas(R"("height":704,"width":1280)"));
 }
 
 TEST(DiTMiniMax, LightX2VNeedsItsAdapterFile) {

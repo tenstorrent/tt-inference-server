@@ -83,12 +83,6 @@ def minimax(mesh, o: dict) -> Adapter:
     for key in ("lora_path", "video_shift", "audio_shift"):
         if key in o:
             extra[key] = o[key]
-    if "vsa_sparsity" in o:
-        from models.tt_dit.models.transformers.minimax_h3.vsa_stages_minimax_h3 import (
-            MiniMaxH3VSAConfig,
-        )
-
-        extra["vsa_config"] = MiniMaxH3VSAConfig(sparsity=o["vsa_sparsity"])
     # No topology: the pipeline resolves it from its per-mesh preset.
     pipeline = Pipeline.create_pipeline(
         mesh_device=mesh,
@@ -103,7 +97,8 @@ def minimax(mesh, o: dict) -> Adapter:
     def run(args: dict) -> dict:
         kwargs = dict(args)
         prompt = kwargs.pop("prompt")
-        kwargs["aspect_ratio"] = tuple(kwargs["aspect_ratio"])
+        if "aspect_ratio" in kwargs:  # absent next to a keyframe
+            kwargs["aspect_ratio"] = tuple(kwargs["aspect_ratio"])
         first, last = kwargs.pop("first_image", None), kwargs.pop("last_image", None)
         if first or last:
             kwargs["image"] = decode_image(first) if first else None

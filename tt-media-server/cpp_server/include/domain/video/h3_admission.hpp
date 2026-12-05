@@ -27,6 +27,10 @@ constexpr long kMaxPixels = 768L * 1344L;
 constexpr double kMinAspect = 0.25;  // 1:4
 constexpr double kMaxAspect = 4.0;   // 4:1
 constexpr int kMaxAudioChannels = 2;
+constexpr int kMaxReferenceImages = 9;
+constexpr int kMaxReferenceVideos = 3;
+constexpr int kMaxReferenceAudios = 3;
+constexpr int kMaxReferences = 12;
 
 inline std::string supportedRatios() {
   std::string s;
@@ -111,6 +115,10 @@ inline void validateDuration(double seconds) {
 inline void validateExplicitCanvas(int height, int width) {
   const std::string canvas =
       "canvas " + std::to_string(height) + "x" + std::to_string(width);
+  // Before the ratio below: 0 / 0 is NaN, which no comparison rejects.
+  if (height <= 0 || width <= 0) {
+    throw std::invalid_argument(canvas + " must have positive sides");
+  }
   if (height % kCanvasMultiple != 0 || width % kCanvasMultiple != 0) {
     throw std::invalid_argument(canvas + " must be a multiple of " +
                                 std::to_string(kCanvasMultiple) +
@@ -147,6 +155,45 @@ inline void checkReferenceAspectRatio(const std::string& name, int width,
     throw std::invalid_argument(name + " must be within 1:4 and 4:1, got " +
                                 std::to_string(width) + "x" +
                                 std::to_string(height));
+  }
+}
+
+/** The per-request reference limits, from the kinds ("image", "video",
+ *  "audio") of the references in the request: Python `check_reference_kinds`.
+ *  Audio alone leaves the picture nothing to condition on.
+ *  Throws std::invalid_argument. */
+inline void checkReferenceKinds(const std::vector<std::string>& kinds) {
+  if (kinds.empty()) {
+    throw std::invalid_argument(
+        "ref2va needs at least one reference; use a t2va call for text-only "
+        "requests");
+  }
+  const struct {
+    const char* kind;
+    int limit;
+  } limits[] = {{"image", kMaxReferenceImages},
+                {"video", kMaxReferenceVideos},
+                {"audio", kMaxReferenceAudios}};
+  for (const auto& [kind, limit] : limits) {
+    int count = 0;
+    for (const std::string& k : kinds) count += (k == kind);
+    if (count > limit) {
+      throw std::invalid_argument("H3 accepts at most " +
+                                  std::to_string(limit) + " " + kind +
+                                  " references, got " + std::to_string(count));
+    }
+  }
+  if (kinds.size() > static_cast<size_t>(kMaxReferences)) {
+    throw std::invalid_argument(
+        "H3 accepts at most " + std::to_string(kMaxReferences) +
+        " references in total, got " + std::to_string(kinds.size()));
+  }
+  bool onlyAudio = true;
+  for (const std::string& k : kinds) onlyAudio = onlyAudio && k == "audio";
+  if (onlyAudio) {
+    throw std::invalid_argument(
+        "an audio reference must be paired with at least one image or video "
+        "reference");
   }
 }
 
