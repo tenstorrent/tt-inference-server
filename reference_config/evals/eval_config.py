@@ -675,6 +675,30 @@ TERMINAL_BENCH_2_DATASET_REF = (
 TERMINAL_BENCH_4_DATASET_REF = (
     "sha256:39d9f44b40420cde8fdcc087579c0d72a7e14fa3656d603c3f0d22fb35e27732"
 )
+# Ergo's ci-long subset: random.Random(20261205).sample of the 66 tasks.
+ERGO_TERMINAL_BENCH_4_SUBSET = (
+    "batched-eval-parity",
+    "biped-contact-dynamics",
+    "cad-model",
+    "coq-block-bound",
+    "data-anonymization",
+    "embedding-drift-monitor",
+    "freecad-impeller",
+    "interleaved-vigenere",
+    "ks-solver-cpp",
+    "legacy-utility-triage",
+    "math-eval-grader",
+    "medical-claims-processing",
+    "nextjs-performance",
+    "ontology-kg-querying",
+    "photonic-waveguide-routing",
+    "roy-polymorph-cn",
+    "satb-audio-transcription",
+    "vba-userform-port",
+    "vf2-speedup-networkx",
+    "wal-recovery-ordering",
+    "wdm-design",
+)
 
 # Custom lm-eval task definitions for IFM/K2-Horizon-7B model-card evals that the
 # pinned lm-eval fork does not ship. Absolute, so it resolves independently of the
@@ -14406,6 +14430,9 @@ _eval_config_list = [
                     n_concurrent_trials=3,
                     n_attempts=1,
                     n_tasks=66,
+                    task_names_map={
+                        EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_4_SUBSET)
+                    },
                     agent_kwargs={
                         "parser_name": "json",
                         "temperature": 1.0,
@@ -14423,7 +14450,7 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 5,
-                    EvalLimitMode.CI_LONG: 21,
+                    EvalLimitMode.CI_LONG: len(ERGO_TERMINAL_BENCH_4_SUBSET),
                 },
             ),
             EvalTask(
