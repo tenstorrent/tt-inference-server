@@ -502,6 +502,13 @@ void ServerMetrics::onCanaryMiss(const std::string& modelType,
       .Increment();
 }
 
+namespace {
+// The Python histogram uses the prometheus_client default buckets.
+const prometheus::Histogram::BucketBoundaries K_DEFAULT_BUCKETS{
+    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25,
+    0.5,   0.75, 1.0,   2.5,  5.0,   7.5, 10.0};
+}  // namespace
+
 void ServerMetrics::onCanarySuccess(const std::string& modelType,
                                     const std::string& depth,
                                     double latencySeconds) {
@@ -510,10 +517,6 @@ void ServerMetrics::onCanarySuccess(const std::string& modelType,
       .Set(std::chrono::duration<double>(
                std::chrono::system_clock::now().time_since_epoch())
                .count());
-  // The Python histogram uses the prometheus_client default buckets.
-  static const prometheus::Histogram::BucketBoundaries K_DEFAULT_BUCKETS{
-      0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25,
-      0.5,   0.75, 1.0,   2.5,  5.0,   7.5, 10.0};
   canaryLatencyFamily
       ->Add({{"model_type", modelType}, {"depth", depth}}, K_DEFAULT_BUCKETS)
       .Observe(latencySeconds);
