@@ -14487,12 +14487,12 @@ _eval_config_list = [
                         "temperature": 1.0,
                         # Input + output fit the 418,816 window.
                         "model_info": {
-                            "max_input_tokens": 418816 - 64 * 1024,
-                            "max_output_tokens": 64 * 1024,
+                            "max_input_tokens": 418816 - 128 * 1024,
+                            "max_output_tokens": 128 * 1024,
                         },
                         "llm_kwargs": {
                             "top_p": 0.99,
-                            "max_tokens": 64 * 1024,
+                            "max_tokens": 128 * 1024,
                             "timeout": 60 * 60,
                         },
                     },
