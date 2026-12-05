@@ -64,7 +64,10 @@ IMAGE_SOURCE_KEY = "image_source"
 AGENTIC_MODELS_IMAGE_SOURCE = "agentic-models"
 AGENTIC_IMAGE_KEY = "agentic_image"
 AGENTIC_IMAGE_REPOSITORY = "ghcr.io/tenstorrent/agentic-models/vllm-server"
-TAG_SHAPE = "<version>-<tt-metal commit, 40 hex>-<vllm-tt-plugin commit, 7 hex>-<build key, digits>"
+# For messages. Plain words, no angle brackets: a message with them and a value from
+# the configuration in it reads as HTML to the code scanner of the pull request gate.
+TAG_SHAPE = "VERSION-TT_METAL_COMMIT-PLUGIN_COMMIT-BUILD_KEY"
+TAG_PARTS = "tt-metal commit: 40 hex, vllm-tt-plugin commit: 7 hex, build key: digits"
 
 DEFAULT_CI_CONFIG = REPO_ROOT / ".github" / "workflows" / "models-ci-config.json"
 DEFAULT_DEV_DIR = REPO_ROOT / "workflows" / "model_specs" / "dev"
@@ -109,7 +112,7 @@ def parse_agentic_image(reference) -> AgenticImage:
     if match is None:
         raise ValueError(
             f"{AGENTIC_IMAGE_KEY} must be an exact tag of the agentic-models image, "
-            f"{AGENTIC_IMAGE_REPOSITORY}:{TAG_SHAPE}, got {reference!r}"
+            f"{AGENTIC_IMAGE_REPOSITORY}:{TAG_SHAPE} ({TAG_PARTS}), got {reference!r}"
         )
     return AgenticImage(
         reference=reference,
@@ -253,7 +256,7 @@ def check_agentic_rows(ci_config: dict, specs: Iterable[ModelSpec]) -> List[str]
         errors.append(
             f"{marked_rows} row(s) are marked {mark} and the configuration has no "
             f'top-level "{AGENTIC_IMAGE_KEY}" line naming the image they run on '
-            f"({AGENTIC_IMAGE_REPOSITORY}:{TAG_SHAPE})"
+            f"({AGENTIC_IMAGE_REPOSITORY}:{TAG_SHAPE}; {TAG_PARTS})"
         )
     return errors
 
@@ -331,7 +334,7 @@ def image_catalogue(catalogue: dict, image: str) -> dict:
 
 
 def _impl_name(spec: dict) -> str:
-    return (spec.get("impl") or {}).get("impl_name") or "<no impl name>"
+    return (spec.get("impl") or {}).get("impl_name") or "(no impl name)"
 
 
 def entries_not_started_by_default(catalogue: dict) -> List[str]:

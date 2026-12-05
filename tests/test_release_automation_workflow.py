@@ -18,6 +18,7 @@ input list and the agentic-models image:
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tarfile
 import textwrap
@@ -152,7 +153,8 @@ def _fake_bin(tmp_path, **tools):
     for name, body in tools.items():
         tool = bin_dir / name
         tool.write_text("#!/usr/bin/env bash\n" + body)
-        tool.chmod(0o755)
+        # A stand-in has to be executable. For its owner only: nobody else runs it.
+        tool.chmod(stat.S_IRWXU)
     return bin_dir
 
 
@@ -657,7 +659,7 @@ esac
     )
     if not GNU_TAR:
         (bin_dir / "tar").write_text(FAKE_GNU_TAR)
-        (bin_dir / "tar").chmod(0o755)
+        (bin_dir / "tar").chmod(stat.S_IRWXU)
     runner_temp = tmp_path / "runner_temp"
     runner_temp.mkdir()
     base = {
