@@ -1345,6 +1345,14 @@ def check_wan_generations(base, token):
     expect(
         base,
         token,
+        "generations i2v: ?async=false still answers with a job",
+        WAN_GENERATIONS + "?async=false",
+        body,
+        202,
+    )
+    expect(
+        base,
+        token,
         "generations i2v: a size the pipeline is not built for",
         WAN_GENERATIONS,
         {**body, "size": "720p"},

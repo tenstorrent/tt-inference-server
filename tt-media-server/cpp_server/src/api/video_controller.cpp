@@ -553,6 +553,9 @@ void VideoController::submit(
                         "invalid_request_error"));
     return;
   }
+  // shapeJob only runs on the job response, so a shaped route is always async
+  // whatever ?async says.
+  if (shapeJob) asyncMode = true;
   if (!asyncMode) {
     TT_LOG_INFO("[VideoController] generations req={} sync", reqNum);
     auto callbackPtr = std::make_shared<Callback>(std::move(callback));
