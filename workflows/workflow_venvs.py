@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tarfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -79,6 +80,9 @@ MINIMAX_VERIFIER_PATHS = (
 TARBALL_TIMEOUT_S = 300
 # Written next to the exported files: the commit they came from.
 SOURCE_COMMIT_FILE = ".source_commit"
+# Runner network blips fail clones and fetches; retry them.
+GIT_NETWORK_ATTEMPTS = 3
+GIT_NETWORK_RETRY_SEC = 30
 
 
 def checkout_pinned_repo(dest: Path, repo: str, ref: str) -> bool:
@@ -94,27 +98,41 @@ def checkout_pinned_repo(dest: Path, repo: str, ref: str) -> bool:
         if dest.exists():
             logger.info("Discarding non-git directory at %s", dest)
             shutil.rmtree(dest)
-        if (
-            run_command(
-                f"git clone --filter=blob:none --no-checkout {repo} {dest}",
-                logger=logger,
-            )
-            != 0
+        if not _run_git_network(
+            f"git clone --filter=blob:none --no-checkout {repo} {dest}"
         ):
             return False
 
     # Fetch the selected branch or commit rather than all remote refs.
     # --depth 1 keeps repeated updates from accumulating history.
-    steps = (
-        f"git -C {dest} remote set-url origin {repo}",
-        f"git -C {dest} fetch --depth 1 origin {ref}",
-        f"git -C {dest} checkout --detach --force FETCH_HEAD",
+    steps_ok = (
+        run_command(f"git -C {dest} remote set-url origin {repo}", logger=logger) == 0
+        and _run_git_network(f"git -C {dest} fetch --depth 1 origin {ref}")
+        and run_command(
+            f"git -C {dest} checkout --detach --force FETCH_HEAD", logger=logger
+        )
+        == 0
     )
-    for step in steps:
-        if run_command(step, logger=logger) != 0:
-            logger.error("Failed to pin %s to %s (%s)", dest, ref, step)
-            return False
-    return True
+    if not steps_ok:
+        logger.error("Failed to pin %s to %s", dest, ref)
+    return steps_ok
+
+
+def _run_git_network(command: str) -> bool:
+    """Run a git command that talks to the remote, retrying transient failures."""
+    for attempt in range(1, GIT_NETWORK_ATTEMPTS + 1):
+        if run_command(command, logger=logger) == 0:
+            return True
+        if attempt < GIT_NETWORK_ATTEMPTS:
+            logger.warning(
+                "Retrying in %d s (attempt %d/%d): %s",
+                GIT_NETWORK_RETRY_SEC,
+                attempt,
+                GIT_NETWORK_ATTEMPTS,
+                command,
+            )
+            time.sleep(GIT_NETWORK_RETRY_SEC)
+    return False
 
 
 def read_source_commit(dest: Path) -> Optional[str]:
