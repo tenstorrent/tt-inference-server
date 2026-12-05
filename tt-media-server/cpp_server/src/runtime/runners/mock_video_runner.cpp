@@ -54,8 +54,7 @@ std::string MockVideoRunner::run(
     timings.vaeSeconds = 0.1 * delaySeconds;
     timings.device = "mock";
     timings.resolution = tt::domain::video::VideoStageTimings::formatResolution(
-        request.width.value_or(mockWidth),
-        request.height.value_or(mockHeight));
+        request.width.value_or(mockWidth), request.height.value_or(mockHeight));
     stageTimings = std::move(timings);
   }
   // Test hook: TT_VIDEO_MOCK_WRITE_FILE=1 returns a small real file (an mp4

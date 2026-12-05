@@ -84,8 +84,8 @@ TEST(VideoStageTimings, ValidSecondsRejectsNonFiniteAndOutOfRange) {
   EXPECT_FALSE(VideoStageTimings::validSeconds(-1.0));
   EXPECT_FALSE(VideoStageTimings::validSeconds(2e9));
   EXPECT_FALSE(VideoStageTimings::validSeconds(std::nan("")));
-  EXPECT_FALSE(VideoStageTimings::validSeconds(
-      std::numeric_limits<double>::infinity()));
+  EXPECT_FALSE(
+      VideoStageTimings::validSeconds(std::numeric_limits<double>::infinity()));
 }
 
 TEST(VideoStageTimings, ResolutionLabelIsWidthByHeight) {
