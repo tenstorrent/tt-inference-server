@@ -14423,6 +14423,7 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 5,
+                    EvalLimitMode.CI_LONG: 21,
                 },
             ),
             EvalTask(
