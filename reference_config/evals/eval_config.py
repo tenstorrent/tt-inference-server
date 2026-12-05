@@ -722,27 +722,13 @@ ERGO_TAU3_BANKING_SUBSET = (
     "sierra-research/tau3-bench__tau3-banking_knowledge-task-050",
     "sierra-research/tau3-bench__tau3-banking_knowledge-task-051",
 )
-# Ergo's ci-long subset: random.Random(20261205).sample of the 66 tasks.
+# Ergo's ci-long subset: random.Random(20261205).sample(7) of the 66 tasks.
 ERGO_TERMINAL_BENCH_SUBSET = (
     "terminal-bench/batched-eval-parity",
     "terminal-bench/biped-contact-dynamics",
-    "terminal-bench/cad-model",
-    "terminal-bench/coq-block-bound",
-    "terminal-bench/data-anonymization",
-    "terminal-bench/embedding-drift-monitor",
-    "terminal-bench/freecad-impeller",
     "terminal-bench/interleaved-vigenere",
-    "terminal-bench/ks-solver-cpp",
-    "terminal-bench/legacy-utility-triage",
-    "terminal-bench/math-eval-grader",
-    "terminal-bench/medical-claims-processing",
     "terminal-bench/nextjs-performance",
-    "terminal-bench/ontology-kg-querying",
-    "terminal-bench/photonic-waveguide-routing",
-    "terminal-bench/roy-polymorph-cn",
     "terminal-bench/satb-audio-transcription",
-    "terminal-bench/vba-userform-port",
-    "terminal-bench/vf2-speedup-networkx",
     "terminal-bench/wal-recovery-ordering",
     "terminal-bench/wdm-design",
 )
@@ -14475,7 +14461,7 @@ _eval_config_list = [
                     dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
                     agent="mini-swe-agent",
                     n_concurrent_trials=3,
-                    n_attempts=1,
+                    n_attempts=3,
                     n_tasks=66,
                     task_names_map={
                         EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_SUBSET)
@@ -14484,12 +14470,13 @@ _eval_config_list = [
                         "version": MINI_SWE_AGENT_VERSION,
                         "max_tokens": 128 * 1024,
                         "config": {
+                            "agent": {"step_limit": 500},
                             "model": {
                                 "model_kwargs": {
                                     "temperature": 1.0,
                                     "top_p": 0.99,
                                 }
-                            }
+                            },
                         },
                     },
                 ),
