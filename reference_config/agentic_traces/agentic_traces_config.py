@@ -589,6 +589,19 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # Ergo on SUPER_CLUSTER (dev catalog), tt-d-gen P/D. Full (1M) dataset up
+    # to the spec's max_context. Concurrency 3 = the served concurrency cap.
+    AgenticTracesConfig(
+        model_id="id_blaze_Ergo-bf16_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=_agentx_concurrency(3),
+            ),
+        ),
+    ),
 ]
 
 AGENTIC_TRACES_CONFIGS: Dict[str, AgenticTracesConfig] = map_configs_by_attr(

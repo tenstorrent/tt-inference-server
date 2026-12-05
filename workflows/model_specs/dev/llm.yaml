@@ -4255,6 +4255,25 @@ templates:
       reasoning_parser_name: glm45
       tool_call_parser_name: glm47
 
+# Remote-served model: tt-d-gen P/D on two galaxies, reached via `--server-url`.
+- weights:
+    - Amazon-FMR/Ergo-bf16
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 3
+      max_context: 1048576  # decode depth; longer prompts get 400
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    Amazon-FMR/Ergo-bf16:
+      remote_api_model: Amazon-FMR/Ergo-bf16
+      reasoning_parser_name: ergo
+      tool_call_parser_name: ergo
+
 - weights:
     - Qwen/Qwen3.5-27B
   impl: qwen36_blackhole  # the same model structure as 3.6
