@@ -92,6 +92,27 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
+Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
+`TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
+follow it (see `include/runtime/dit/dit_multihost.hpp`):
+
+```bash
+TT_VIDEO_MULTIHOST_HOSTS=host0,host1,host2,host3 \
+TT_VIDEO_MULTIHOST_TCP_INTERFACE=<nic between the hosts> \
+MODEL_SERVICE=video MODEL=Wan2.2-T2V-A14B-Diffusers MODEL_RUNNER=tt-wan2.2 DEVICE=galaxy_quad \
+TT_DIT_CACHE_DIR=<cache on storage every host sees> \
+bash run_cpp.sh
+```
+
+`tt-run` has to reach every host over ssh without a password, as the user the ranks run
+as (on the quad: one sshd worker container per host and a controller container, as in
+`vllm-tt-metal/multihost_entrypoint.sh`). It finds out which host sits where in the
+physical ring, so the host order does not matter. The variables are in the header of
+`run_cpp.sh`; `TT_VIDEO_MULTIHOST_DRY_RUN=1` prints the `tt-run` command. The tt_dit
+weight cache keeps one folder per host's part of the mesh, so one cache directory on
+shared storage works.
+
 Mock runner (no device, for development and CI-style checks):
 [tests/video/mock/README.md](../tests/video/mock/README.md).
 
