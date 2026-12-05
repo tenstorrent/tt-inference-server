@@ -76,6 +76,31 @@ void MediaIpcRunner::processTask(
   writeJsonFile(task.response_path, responseJson);
 }
 
+// Answered inline: the monitor only probes when no request is in flight, and
+// the default check returns at once. (Python runs health_check in a thread so a
+// slow deep check cannot delay a request that lands meanwhile; a C++ runner
+// with a slow deep check should do the same.) A failed check is reported in
+// the reply, not as a task error, so it never touches request accounting.
+void MediaIpcRunner::answerCanary(
+    const tt::ipc::media_payload::MediaPayloadTask& task) {
+  std::string error;
+  try {
+    if (!healthCheck(task.isDeepCanary())) {
+      error = "health check returned false";
+    }
+  } catch (const std::exception& e) {
+    error = std::string("health check raised: ") + e.what();
+  } catch (...) {
+    error = "health check raised an unknown error";
+  }
+  if (!error.empty()) {
+    TT_LOG_WARN("[MediaIpcRunner] Worker {} canary {} probe failed: {}",
+                workerIndex, task.isDeepCanary() ? "deep" : "shallow", error);
+  }
+  resultQueue->push(tt::ipc::media_payload::MediaPayloadResult::canaryReply(
+      task.task_id, std::move(error)));
+}
+
 void MediaIpcRunner::run() {
   TT_LOG_INFO("[MediaIpcRunner] Worker {} entering {} request loop",
               workerIndex, runnerName);
@@ -91,6 +116,11 @@ void MediaIpcRunner::run() {
       TT_LOG_INFO("[MediaIpcRunner] Worker {} received shutdown task",
                   workerIndex);
       break;
+    }
+
+    if (task.isCanary()) {
+      answerCanary(task);
+      continue;
     }
 
     // A cancel is a marker file next to the request (see VideoService::
