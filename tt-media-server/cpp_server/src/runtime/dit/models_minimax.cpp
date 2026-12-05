@@ -218,6 +218,11 @@ void MiniMaxFL2VAModel::addCallInputs(Json::Value& call,
 
 void MiniMaxRef2VAModel::validate(const DiTRequest& r) const {
   MiniMaxModel::validate(r);
+  // Keyframes are never forwarded to the Ref2VA pipeline, and buildCall would
+  // drop aspect_ratio on their account.
+  if (!r.imagePrompts.empty()) {
+    throw RequestError("MiniMax-H3 Ref2VA does not accept image_prompts");
+  }
   const Json::Value& refs = r.references;
   std::vector<std::string> kinds;
   for (const char* kind : {"images", "videos", "audios"}) {

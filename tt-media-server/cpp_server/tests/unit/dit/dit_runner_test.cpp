@@ -728,6 +728,14 @@ TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
             R"({"prompt":"x","references":{"videos":[{"url":"https://a"}]}})"));
       },
       "b64");
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(request(
+            std::string(R"({"prompt":"x","image_prompts":[{"image":")") +
+            testImg + R"(","frame_pos":0}],"references":{"images":[{"b64":")" +
+            testImg + R"("}]}})"));
+      },
+      "image_prompts");
   const DiTRequest ok =
       request(std::string(R"({"prompt":"x","references":{"images":[{"b64":")") +
               testImg + R"("}]}})");
