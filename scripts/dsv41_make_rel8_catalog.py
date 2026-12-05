@@ -11,6 +11,11 @@ Changes on those two entries, both env blocks (entry level and device_model_spec
                         image must run it from the catalog
   BRINGUP_SPEC=<image tree>/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml
                         P's spec inside the image (the served runs pointed it at the mounted tree; the tree is baked now)
+  BRINGUP_RESULTS_DIR=/tmp/bringup_results
+                        where P's bringup metrics (core/metrics.record, called by batch.shared_model at model load) are written. The default is
+                        <tree>/generated/bringup_adhoc, which is owned by container_app_user (uid 15863) in the image; the server runs as
+                        --user $(id -u):$(id -g) (GETTING_STARTED), so the first boot of the baked tree (rel8 b8, 12-05 10:59Z) died at load with
+                        PermissionError on generated/bringup_adhoc/adhoc.<pid>.tmp. /tmp is writable for any uid
   metadata.rel8         one-line note
 A key the input entry already sets to the rel8 value (e.g. PONE_RESUME_ALIGN=1 in sched's c9 catalogs) is left as it is.
   TT_METAL_CACHE=/cache/kernels  OVERRIDDEN (coordinator 12-04): the shipped value rel7 used; sched's run catalogs carry a per-tree JIT dir
@@ -30,6 +35,7 @@ IMAGE_TREE = "/home/container_app_user/tt-metal"
 REL8 = {
     "PONE_RESUME_ALIGN": "1",
     "BRINGUP_SPEC": IMAGE_TREE + "/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml",
+    "BRINGUP_RESULTS_DIR": "/tmp/bringup_results",
 }
 ENTRIES = ("deepseek_v41_flash_b8_1m_pone_pb", "deepseek_v41_flash_b16_1m_pone_pb")
 FB_SRC = "deepseek_v41_flash_b8_1m_pone_pb"
@@ -37,7 +43,7 @@ OVERRIDE = {"TT_METAL_CACHE": "/cache/kernels"}  # (replaces the input's value w
 FB = "deepseek_v41_flash_b8_1m_pone_pb_noshare"
 FB_IMPL = "deepseek-v41-flash-b8-1m-pone-pb-noshare"
 FB_DIFF = {"DS41_ENGRAM_TABLE", "DSV41_PONE_ENGRAM_SHARE"}
-NOTE = "rel8 release entry: P-only prefill inside rel7 (pone); PONE_RESUME_ALIGN=1 + BRINGUP_SPEC (image tree) added by dsv41_make_rel8_catalog.py"
+NOTE = "rel8 release entry: P-only prefill inside rel7 (pone); PONE_RESUME_ALIGN=1 + BRINGUP_SPEC (image tree) + BRINGUP_RESULTS_DIR (/tmp) added by dsv41_make_rel8_catalog.py"
 FB_NOTE = "rel8 fallback (Engram sharing OFF, ~430-440 GB host RAM): the share-off B=8 _pone_pb entry + the rel8 env; use only if the share entry fails"
 
 

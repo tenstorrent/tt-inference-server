@@ -25591,7 +25591,8 @@
         "TT_PREFILL_RETRY_PIN": "1",
         "TT_PREFILL_PREBIND": "1",
         "TT_PREFILL_PREUNPARK": "1",
-        "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml"
+        "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml",
+        "BRINGUP_RESULTS_DIR": "/tmp/bringup_results"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -25882,7 +25883,8 @@
        "TT_PREFILL_RETRY_PIN": "1",
        "TT_PREFILL_PREBIND": "1",
        "TT_PREFILL_PREUNPARK": "1",
-       "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml"
+       "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml",
+       "BRINGUP_RESULTS_DIR": "/tmp/bringup_results"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
@@ -25912,7 +25914,7 @@
       "has_builtin_warmup": true,
       "metadata": {
        "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits: Phase A forces DSV41_APC_PAGED_XROW=0, Phase B drops that force (PHASE_B_DROPS_FORCE). Composition: tt-metal ea17037e01c tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'} | r81 --pone-set: DSV41_ROW_MATCH_K=0 TT_METAL_CACHE=/cache/kernels_c9z3_ea17037e01c | r81 --pb-set: PONE_P_TRACE_START_CLASS_SIZES= TT_PREFILL_STEP_PICK=srpt TT_PREFILL_STEP_QUANTUM=1 TT_PREFILL_RR_FINISH_CHUNKS=2 TT_PREFILL_RR_AGE_S=120 DSV41_PONE_MAX_PARTIAL=0 TT_PREFILL_RETRY_PIN=1 TT_PREFILL_PREBIND=1 TT_PREFILL_PREUNPARK=1",
-       "rel8": "rel8 release entry: P-only prefill inside rel7 (pone); PONE_RESUME_ALIGN=1 + BRINGUP_SPEC (image tree) added by dsv41_make_rel8_catalog.py"
+       "rel8": "rel8 release entry: P-only prefill inside rel7 (pone); PONE_RESUME_ALIGN=1 + BRINGUP_SPEC (image tree) + BRINGUP_RESULTS_DIR (/tmp) added by dsv41_make_rel8_catalog.py"
       },
       "cli_args": {}
      },
@@ -26860,7 +26862,8 @@
         "TT_PREFILL_RETRY_PIN": "1",
         "TT_PREFILL_PREBIND": "1",
         "TT_PREFILL_PREUNPARK": "1",
-        "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml"
+        "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml",
+        "BRINGUP_RESULTS_DIR": "/tmp/bringup_results"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -27163,7 +27166,8 @@
        "TT_PREFILL_RETRY_PIN": "1",
        "TT_PREFILL_PREBIND": "1",
        "TT_PREFILL_PREUNPARK": "1",
-       "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml"
+       "BRINGUP_SPEC": "/home/container_app_user/tt-metal/models/demos/deepseek_v41_flash_d_p/bringup/ledgers/galaxy_8x4-full/spec_p7pfab_4x8.yaml",
+       "BRINGUP_RESULTS_DIR": "/tmp/bringup_results"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
@@ -27193,7 +27197,7 @@
       "has_builtin_warmup": true,
       "metadata": {
        "pone": "DRAFT, not active: P-only prefill Phase B (P reads the store's views, resumes at APC hits; images on P). Scheduling as Phase A (fifo, one request in prefill) until wire's park / unpark lands, then rr + quantum 16 + no partial cap. Done: store g1_switch4, tail row-6 G2. Pending: wire's Phase B demo pb4 (real hits); PONE_STORE_REBUILD_BATCH follows wire's composition (with its boot warm-ups, store eecd176d709). Plugin with prefill_step_quantum (ssinghal/pone-sched-plugin da5795a). Cross-row hits: Phase A forces DSV41_APC_PAGED_XROW=0, Phase B drops that force (PHASE_B_DROPS_FORCE). Composition: tt-metal ea17037e01c tt/pone_wire.composed_flags / PHASE_A_FORCE with {'PONE_WIRE_RESUME': '1', 'DSV41_PONE_IMAGES': '1'} | r81 --pone-set: DSV41_ROW_MATCH_K=0 TT_METAL_CACHE=/cache/kernels_c9z3_ea17037e01c | r81 --pb-set: PONE_P_TRACE_START_CLASS_SIZES= TT_PREFILL_STEP_PICK=srpt TT_PREFILL_STEP_QUANTUM=1 TT_PREFILL_RR_FINISH_CHUNKS=2 TT_PREFILL_RR_AGE_S=120 DSV41_PONE_MAX_PARTIAL=0 TT_PREFILL_RETRY_PIN=1 TT_PREFILL_PREBIND=1 TT_PREFILL_PREUNPARK=1 | r83 --pb-set-b16: DSV41_APC_PAGED_HALO_A=128 DSV41_APC_PAGED_HALO_B=32",
-       "rel8": "rel8 release entry: P-only prefill inside rel7 (pone); PONE_RESUME_ALIGN=1 + BRINGUP_SPEC (image tree) added by dsv41_make_rel8_catalog.py"
+       "rel8": "rel8 release entry: P-only prefill inside rel7 (pone); PONE_RESUME_ALIGN=1 + BRINGUP_SPEC (image tree) + BRINGUP_RESULTS_DIR (/tmp) added by dsv41_make_rel8_catalog.py"
       },
       "cli_args": {}
      }
