@@ -1426,7 +1426,6 @@ class TestAgenticBridge:
         ctx.all_params.tasks = [_harbor_task()]
         ctx.model_spec.model_name = "test-llm"
         ctx.model_spec.hf_model_repo = "Qwen/Qwen3.6-27B"
-        ctx.model_spec.metadata = {}
         ctx.device.name = "N150"
         ctx.service_port = 8000
         ctx.output_path = "/tmp/out"
@@ -1468,7 +1467,6 @@ class TestAgenticBridge:
         ctx.all_params.tasks = [_harbor_task(), _swebench_task()]
         ctx.model_spec.model_name = "test-llm"
         ctx.model_spec.hf_model_repo = "Qwen/Qwen3.6-27B"
-        ctx.model_spec.metadata = {}
         ctx.device.name = "N150"
         ctx.service_port = 8000
         ctx.output_path = "/tmp/out"
@@ -1507,7 +1505,6 @@ class TestAgenticBridge:
         ctx.all_params.tasks = [_harbor_task(), _swebench_task()]
         ctx.model_spec.model_name = "test-llm"
         ctx.model_spec.hf_model_repo = "Qwen/Qwen3.6-27B"
-        ctx.model_spec.metadata = {}
         ctx.device.name = "N150"
         ctx.service_port = 8000
         ctx.output_path = "/tmp/out"
@@ -1533,53 +1530,6 @@ class TestAgenticBridge:
             run_llm_agentic_eval(ctx)
 
         assert accept.call_args.args[0] == [failure_block]
-
-    def test_ergo_adapter_fronts_the_server_while_tasks_run(self):
-        from contextlib import contextmanager
-
-        from test_module.llm_tests.agentic_eval_tests import run_llm_agentic_eval
-
-        ctx = MagicMock()
-        ctx.all_params.tasks = [_harbor_task()]
-        ctx.model_spec.hf_model_repo = "Amazon-FMR/Ergo-bf16"
-        ctx.model_spec.metadata = {"ergo_openai_adapter": True}
-        ctx.base_url = "http://frontend:8000"
-        ctx.device.name = "SUPER_CLUSTER"
-        ctx.output_path = "/tmp/out"
-        ctx.runtime_config = _runtime("smoke-test")
-        upstreams, seen = [], {}
-
-        @contextmanager
-        def fake_running(upstream):
-            upstreams.append(upstream)
-            yield "http://10.0.0.5:4321"
-
-        def run(config, server, context):
-            seen["url"] = server.url_with_port
-            seen["env"] = os.environ["OPENAI_BASE_URL"]
-            return SimpleNamespace(return_code=0, raw=None)
-
-        driver = MagicMock()
-        driver.name = "harbor"
-        driver.run.side_effect = run
-        with patch(
-            "test_module.llm_tests.agentic_eval_tests._require_openai_server"
-        ), patch(
-            "test_module.llm_tests.agentic_eval_tests.ergo_openai_adapter.running",
-            fake_running,
-        ), patch(
-            "test_module.llm_tests.agentic_eval_tests.make_agentic_driver",
-            return_value=driver,
-        ), patch.dict(os.environ, {"OPENAI_BASE_URL": "http://frontend:8000/v1"}):
-            run_llm_agentic_eval(ctx)
-            restored = os.environ["OPENAI_BASE_URL"]
-
-        assert upstreams == ["http://frontend:8000"]
-        assert seen == {
-            "url": "http://10.0.0.5:4321",
-            "env": "http://10.0.0.5:4321/v1",
-        }
-        assert restored == "http://frontend:8000/v1"
 
 
 class TestAgenticRequestOverrides:

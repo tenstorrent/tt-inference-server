@@ -5,12 +5,10 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
-from dataclasses import replace
 from pathlib import Path
-from typing import Iterator, List
+from typing import List
 
 from llm_module import (
     DriverContext,
@@ -20,7 +18,6 @@ from llm_module import (
     ServerConnection,
     make_agentic_driver,
 )
-from llm_module.agentic import ergo_openai_adapter
 from report_module.schema import Block
 from utils.auth_helpers import setup_tests_auth
 from workflow_module.engine_types import WorkflowVenvType
@@ -30,8 +27,6 @@ from .._test_common import sweep_envelope
 from ..context import MediaContext
 
 logger = logging.getLogger(__name__)
-
-_OPENAI_BASE_URL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_BASE")
 
 
 # Aliases accepted by --agentic-benchmark, mapped to the EVALS_AGENTIC task
@@ -139,26 +134,6 @@ def _server_connection(ctx: MediaContext) -> ServerConnection:
     )
 
 
-@contextlib.contextmanager
-def _agent_server_connection(ctx: MediaContext) -> Iterator[ServerConnection]:
-    """The server the agents call: the Ergo adapter when the spec asks for it."""
-    server = _server_connection(ctx)
-    if not ctx.model_spec.metadata.get("ergo_openai_adapter"):
-        yield server
-        return
-    with ergo_openai_adapter.running(ctx.base_url) as adapter_url:
-        logger.info(
-            "Agents reach %s through the Ergo adapter at %s", ctx.base_url, adapter_url
-        )
-        saved_env = {key: os.environ[key] for key in _OPENAI_BASE_URL_ENV}
-        # tau3's user simulator reads it from the environment.
-        os.environ.update({key: f"{adapter_url}/v1" for key in _OPENAI_BASE_URL_ENV})
-        try:
-            yield replace(server, base_url=adapter_url)
-        finally:
-            os.environ.update(saved_env)
-
-
 def _driver_context(ctx: MediaContext) -> DriverContext:
     device = ctx.device.name if hasattr(ctx.device, "name") else str(ctx.device)
     # In a `release` run the agentic driver shares the run directory with the
@@ -251,41 +226,41 @@ def run_llm_agentic_eval(ctx: MediaContext) -> List[Block]:
         )
 
     runtime_config = getattr(ctx, "runtime_config", None)
+    server = _server_connection(ctx)
     driver_context = _driver_context(ctx)
     placeholder_config = LLMRunConfig(isl=0, osl=0, max_concurrency=0, num_prompts=0)
     envelope = sweep_envelope(ctx)
 
     blocks: List[Block] = []
-    with _agent_server_connection(ctx) as server:
-        for task in agentic_tasks:
-            driver = make_agentic_driver(task, runtime_config=runtime_config)
-            logger.info("Running %s task: %s", driver.name, task.task_name)
-            outcome = driver.run(placeholder_config, server, driver_context)
+    for task in agentic_tasks:
+        driver = make_agentic_driver(task, runtime_config=runtime_config)
+        logger.info("Running %s task: %s", driver.name, task.task_name)
+        outcome = driver.run(placeholder_config, server, driver_context)
 
-            if outcome.return_code != 0:
-                logger.error(
-                    "Task %s exited with rc=%d",
-                    task.task_name,
-                    outcome.return_code,
-                )
-                blocks.append(
-                    driver.failure_block(
-                        return_code=outcome.return_code,
-                        device=driver_context.device,
-                    )
-                )
-                accept_blocks([blocks[-1]], envelope=envelope)
-                continue
-            if outcome.raw is None:
-                continue
-
-            blocks.append(driver.parse(outcome.raw, device=driver_context.device))
-            accept_blocks([blocks[-1]], envelope=envelope)
-            logger.info(
-                "Task %s done: accuracy=%s",
+        if outcome.return_code != 0:
+            logger.error(
+                "Task %s exited with rc=%d",
                 task.task_name,
-                blocks[-1].data.get("accuracy"),
+                outcome.return_code,
             )
+            blocks.append(
+                driver.failure_block(
+                    return_code=outcome.return_code,
+                    device=driver_context.device,
+                )
+            )
+            accept_blocks([blocks[-1]], envelope=envelope)
+            continue
+        if outcome.raw is None:
+            continue
+
+        blocks.append(driver.parse(outcome.raw, device=driver_context.device))
+        accept_blocks([blocks[-1]], envelope=envelope)
+        logger.info(
+            "Task %s done: accuracy=%s",
+            task.task_name,
+            blocks[-1].data.get("accuracy"),
+        )
 
     return blocks
 

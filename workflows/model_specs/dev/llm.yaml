@@ -4271,8 +4271,8 @@ templates:
   metadata:
     Amazon-FMR/Ergo-bf16:
       remote_api_model: Amazon-FMR/Ergo-bf16
-      # Agentic evals parse Ergo's turns client-side.
-      ergo_openai_adapter: true
+      reasoning_parser_name: ergo
+      tool_call_parser_name: ergo
 
 - weights:
     - Qwen/Qwen3.5-27B
