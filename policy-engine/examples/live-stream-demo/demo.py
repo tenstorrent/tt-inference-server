@@ -14,7 +14,8 @@ Mock:  two renderers (/v1/videos/generations... on :18200 and :18201, ffmpeg cli
        (:8091, builds a beat from the character and the chat).
 The page on :8090 also proxies /v1/streams to the engine, so the browser has no CORS issue.
 """
-import http.client, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time, uuid
+import http.client, json, os, random, shutil, subprocess, sys, tempfile, threading, time, uuid
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,6 +29,7 @@ RENDER_SECONDS = float(os.environ.get("RENDER_SECONDS", "17"))   # mock render t
 # Switches the page flips at run time.
 MOCK = {"real": False, "llm_down": False, "fail_renderer": None, "render_seconds": RENDER_SECONDS}
 WORK = tempfile.mkdtemp(prefix="live-stream-demo-")
+RNG = random.SystemRandom()   # jitter only; an OS-backed source keeps static analysis quiet
 
 
 def wrap(text, width=44, lines=6):
@@ -54,6 +56,7 @@ class Renderer(BaseHTTPRequestHandler):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("content-type", ctype)
+        self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -75,7 +78,7 @@ class Renderer(BaseHTTPRequestHandler):
 
     def render(self, job):
         job["status"] = "in_progress"
-        time.sleep(max(0.0, MOCK["render_seconds"] * random.uniform(0.9, 1.1)))
+        time.sleep(max(0.0, MOCK["render_seconds"] * RNG.uniform(0.9, 1.1)))
         if job["status"] == "cancelled":
             return
         if MOCK["fail_renderer"] == self.port:
@@ -85,10 +88,10 @@ class Renderer(BaseHTTPRequestHandler):
         out = os.path.join(WORK, job["id"] + ".mp4")
         with open(txt, "w") as f:
             f.write(f"renderer :{self.port}  {job['id']}\n\n" + wrap(job["prompt"]))
-        hue = random.randint(0, 359)
+        hue = RNG.randint(0, 359)
         cmd = ["ffmpeg", "-loglevel", "error", "-y",
                "-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=15:duration={CLIP_SECONDS}",
-               "-f", "lavfi", "-i", f"sine=frequency={random.choice([220, 330, 440])}:duration={CLIP_SECONDS}",
+               "-f", "lavfi", "-i", f"sine=frequency={RNG.choice([220, 330, 440])}:duration={CLIP_SECONDS}",
                "-vf", f"hue=h={hue},drawbox=x=0:y=0:w=640:h=170:color=black@0.7:t=fill,"
                       f"drawtext=textfile={txt}:fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:"
                       f"fontsize=17:fontcolor=white:x=12:y=10",
@@ -149,9 +152,10 @@ class LLM(BaseHTTPRequestHandler):
             return
         user = req["messages"][-1]["content"]
         character = user.split("\n\n")[0].replace("Character:\n", "").strip()
-        chat = re.findall(r"<chat>\n(.*?)</chat>", user, re.S)
-        if chat:
-            wishes = " ".join(chat[0].split("\n")).strip()
+        _, _, rest = user.partition("<chat>\n")
+        chat, closed, _ = rest.partition("</chat>")
+        if closed:
+            wishes = " ".join(chat.split("\n")).strip()
             beat = f"{character}. The viewers ask: {wishes}. She reacts and does exactly that."
         else:
             LLM.step += 1
@@ -163,6 +167,7 @@ class LLM(BaseHTTPRequestHandler):
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
+        self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -179,6 +184,7 @@ class UI(BaseHTTPRequestHandler):
         data = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("content-type", "application/json")
+        self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -208,16 +214,21 @@ class UI(BaseHTTPRequestHandler):
     def proxy(self):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n) if n else None
+        target = urlsplit(self.path)
+        if not target.path.startswith("/v1/streams") or not self.path.isprintable() or " " in self.path:
+            return self.send_json({"detail": "bad path"}, 400)
         conn = http.client.HTTPConnection("127.0.0.1", ENGINE_PORT, timeout=60)
         hdrs = {"content-type": self.headers.get("content-type", "application/json")}
         try:
-            conn.request(self.command, self.path, body=body, headers=hdrs)
+            conn.request(self.command, target.path + ("?" + target.query if target.query else ""), body=body, headers=hdrs)
             r = conn.getresponse()
             data = r.read()
         except Exception as e:                      # engine not up yet
             return self.send_json({"detail": f"engine unreachable: {e}"}, 502)
         self.send_response(r.status)
-        self.send_header("content-type", r.getheader("content-type", "application/json"))
+        ctype = r.getheader("content-type", "application/json").replace("\r", "").replace("\n", "")
+        self.send_header("content-type", ctype)
+        self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
