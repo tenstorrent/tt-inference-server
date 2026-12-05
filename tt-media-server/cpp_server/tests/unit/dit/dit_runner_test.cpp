@@ -5,9 +5,11 @@
 // Python: the models (mesh, device parameters, validation, pipeline calls),
 // the mp4 export (needs ffmpeg on PATH) and the multihost lockstep.
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <json/json.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <csignal>
 #include <filesystem>
@@ -659,6 +661,59 @@ TEST(DiTExport, AFailedEncodeLeavesNoFileDescriptorTempFileOrOutput) {
   }
   EXPECT_EQ(openFds(), fds) << "descriptors leaked by failed exports";
   EXPECT_EQ(ffmpegErrFiles(), errs) << "ffmpeg stderr temp files left behind";
+  EXPECT_TRUE(fs::is_empty(dir.path)) << "partial output left behind";
+}
+
+namespace {
+
+/** A script called `ffmpeg`, first on PATH while this object lives. */
+struct FakeFfmpeg {
+  TempDir dir;
+  std::string oldPath;
+  explicit FakeFfmpeg(const std::string& script) {
+    const char* path = ::getenv("PATH");
+    oldPath = path ? path : "";
+    const fs::path file = dir.path / "ffmpeg";
+    std::ofstream(file) << script;
+    fs::permissions(file, fs::perms::owner_all);
+    ::setenv("PATH", (dir.path.string() + ":" + oldPath).c_str(), 1);
+  }
+  ~FakeFfmpeg() { ::setenv("PATH", oldPath.c_str(), 1); }
+};
+
+}  // namespace
+
+TEST(DiTExport, FfmpegDoesNotInheritTheServersDescriptors) {
+  // Reads its input to the end, then reports whether a descriptor the server
+  // left open without O_CLOEXEC (a socket, a device) reached this process.
+  FakeFfmpeg fake(
+      "#!/bin/sh\n"
+      "cat > /dev/null\n"
+      "if [ -e \"/proc/$$/fd/$TT_TEST_FD\" ]; then echo leaked; "
+      "else echo closed; fi > \"$TT_TEST_OUT\"\n");
+  TempDir dir;
+  const int inherited = ::open("/dev/null", O_RDONLY);
+  ASSERT_GE(inherited, 3);
+  const std::string report = (dir.path / "report").string();
+  EnvGuard fdVar("TT_TEST_FD", std::to_string(inherited).c_str());
+  EnvGuard outVar("TT_TEST_OUT", report.c_str());
+  std::vector<uint8_t> frames(2 * 32 * 32 * 3, 9);
+  EXPECT_NO_THROW(exportMp4({frames.data(), {2, 32, 32, 3}, DType::U8}, 8,
+                            dir.path.string()));
+  ::close(inherited);
+  EXPECT_EQ(slurp(report), "closed\n");
+}
+
+TEST(DiTExport, AnFfmpegThatCannotBeStartedSaysWhy) {
+  FakeFfmpeg fake("#!/no/such/interpreter\n");
+  TempDir dir;
+  std::vector<uint8_t> frames(2 * 32 * 32 * 3, 9);
+  expectRefused<std::runtime_error>(
+      [&] {
+        exportMp4({frames.data(), {2, 32, 32, 3}, DType::U8}, 8,
+                  dir.path.string());
+      },
+      "cannot start ffmpeg: No such file or directory");
   EXPECT_TRUE(fs::is_empty(dir.path)) << "partial output left behind";
 }
 
