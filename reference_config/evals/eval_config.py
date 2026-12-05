@@ -671,10 +671,8 @@ LIVECODEBENCH_V6_DOC_IDS = [
 TERMINAL_BENCH_2_DATASET_REF = (
     "sha256:c6fc2e2382c1dbae99b2d5ecd2f4f4a60c3c01e0d84642d69b4afd92e99d078b"
 )
-# Terminal-Bench 4.0 (terminal-bench/terminal-bench tag 4.0.0, 66 tasks).
-TERMINAL_BENCH_4_DATASET_REF = (
-    "sha256:39d9f44b40420cde8fdcc087579c0d72a7e14fa3656d603c3f0d22fb35e27732"
-)
+# Terminal-Bench 4.1 (terminal-bench/terminal-bench tag 4.1.0, 66 tasks).
+TERMINAL_BENCH_4_1_DATASET_REF = "4.1.0"
 # Ergo's tau3 ci-long subset: the 46 tasks release 1 graded.
 ERGO_TAU3_BANKING_SUBSET = (
     "sierra-research/tau3-bench__tau3-banking_knowledge-task-001",
@@ -725,7 +723,7 @@ ERGO_TAU3_BANKING_SUBSET = (
     "sierra-research/tau3-bench__tau3-banking_knowledge-task-051",
 )
 # Ergo's ci-long subset: random.Random(20261205).sample of the 66 tasks.
-ERGO_TERMINAL_BENCH_4_SUBSET = (
+ERGO_TERMINAL_BENCH_SUBSET = (
     "terminal-bench/batched-eval-parity",
     "terminal-bench/biped-contact-dynamics",
     "terminal-bench/cad-model",
@@ -14461,11 +14459,11 @@ _eval_config_list = [
                 },
             ),
             EvalTask(
-                task_name="terminal_bench_4_0",
+                task_name="terminal_bench_4_1",
                 workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
                 score=EvalTaskScore(
-                    published_score=46.2,
-                    published_score_ref="https://www.aboutamazon.com/amazon-ergo",
+                    published_score=49.0,
+                    published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -14474,32 +14472,30 @@ _eval_config_list = [
                 ),
                 agentic_eval_config=TerminalBenchEvalConfig(
                     dataset="terminal-bench/terminal-bench",
-                    dataset_ref=TERMINAL_BENCH_4_DATASET_REF,
-                    agent="terminus-2",
+                    dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
+                    agent="mini-swe-agent",
                     n_concurrent_trials=3,
                     n_attempts=1,
                     n_tasks=66,
                     task_names_map={
-                        EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_4_SUBSET)
+                        EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_SUBSET)
                     },
                     agent_kwargs={
-                        "parser_name": "json",
-                        "temperature": 1.0,
-                        # Input + output fit the 418,816 window.
-                        "model_info": {
-                            "max_input_tokens": 418816 - 128 * 1024,
-                            "max_output_tokens": 128 * 1024,
-                        },
-                        "llm_kwargs": {
-                            "top_p": 0.99,
-                            "max_tokens": 128 * 1024,
-                            "timeout": 60 * 60,
+                        "version": MINI_SWE_AGENT_VERSION,
+                        "max_tokens": 128 * 1024,
+                        "config": {
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 0.99,
+                                }
+                            }
                         },
                     },
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 5,
-                    EvalLimitMode.CI_LONG: len(ERGO_TERMINAL_BENCH_4_SUBSET),
+                    EvalLimitMode.CI_LONG: len(ERGO_TERMINAL_BENCH_SUBSET),
                 },
             ),
             EvalTask(
