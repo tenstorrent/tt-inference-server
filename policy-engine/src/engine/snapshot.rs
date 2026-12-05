@@ -274,6 +274,7 @@ impl Snapshot {
                 policy: &policy.name,
                 base_dir: &loaded.base_dir,
                 llms: &llms,
+                upstreams: &upstreams,
                 metrics,
             };
 
@@ -435,12 +436,20 @@ struct CtxFactory<'a> {
     policy: &'a str,
     base_dir: &'a Path,
     llms: &'a HashMap<String, Arc<LlmClient>>,
+    upstreams: &'a HashMap<String, Arc<Upstream>>,
     metrics: &'a Metrics,
 }
 
 impl CtxFactory<'_> {
     fn make<'b>(&'b self, label: &'b str) -> BuildCtx<'b> {
-        BuildCtx::new(self.policy, label, self.base_dir, self.llms, self.metrics)
+        BuildCtx::new(
+            self.policy,
+            label,
+            self.base_dir,
+            self.llms,
+            self.upstreams,
+            self.metrics,
+        )
     }
 }
 
