@@ -671,6 +671,83 @@ LIVECODEBENCH_V6_DOC_IDS = [
 TERMINAL_BENCH_2_DATASET_REF = (
     "sha256:c6fc2e2382c1dbae99b2d5ecd2f4f4a60c3c01e0d84642d69b4afd92e99d078b"
 )
+# Terminal-Bench 4.0 (terminal-bench/terminal-bench tag 4.0.0, 66 tasks).
+TERMINAL_BENCH_4_DATASET_REF = (
+    "sha256:39d9f44b40420cde8fdcc087579c0d72a7e14fa3656d603c3f0d22fb35e27732"
+)
+# Ergo's tau3 ci-long subset: the 46 tasks release 1 graded.
+ERGO_TAU3_BANKING_SUBSET = (
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-001",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-002",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-003",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-004",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-005",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-006",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-007",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-008",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-010",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-012",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-014",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-015",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-016",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-017",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-018",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-019",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-020",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-021",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-022",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-023",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-024",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-025",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-026",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-027",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-028",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-029",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-031",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-032",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-033",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-034",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-035",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-036",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-037",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-038",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-039",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-040",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-041",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-043",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-044",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-045",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-046",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-047",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-048",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-049",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-050",
+    "sierra-research/tau3-bench__tau3-banking_knowledge-task-051",
+)
+# Ergo's ci-long subset: random.Random(20261205).sample of the 66 tasks.
+ERGO_TERMINAL_BENCH_4_SUBSET = (
+    "terminal-bench/batched-eval-parity",
+    "terminal-bench/biped-contact-dynamics",
+    "terminal-bench/cad-model",
+    "terminal-bench/coq-block-bound",
+    "terminal-bench/data-anonymization",
+    "terminal-bench/embedding-drift-monitor",
+    "terminal-bench/freecad-impeller",
+    "terminal-bench/interleaved-vigenere",
+    "terminal-bench/ks-solver-cpp",
+    "terminal-bench/legacy-utility-triage",
+    "terminal-bench/math-eval-grader",
+    "terminal-bench/medical-claims-processing",
+    "terminal-bench/nextjs-performance",
+    "terminal-bench/ontology-kg-querying",
+    "terminal-bench/photonic-waveguide-routing",
+    "terminal-bench/roy-polymorph-cn",
+    "terminal-bench/satb-audio-transcription",
+    "terminal-bench/vba-userform-port",
+    "terminal-bench/vf2-speedup-networkx",
+    "terminal-bench/wal-recovery-ordering",
+    "terminal-bench/wdm-design",
+)
 
 # Custom lm-eval task definitions for IFM/K2-Horizon-7B model-card evals that the
 # pinned lm-eval fork does not ship. Absolute, so it resolves independently of the
@@ -14325,6 +14402,41 @@ _eval_config_list = [
         hf_model_repo="Amazon-FMR/Ergo-bf16",
         tasks=[
             EvalTask(
+                task_name="gpqa_diamond_cot_zeroshot",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=3,
+                # The d-gen Dynamo frontend serves /v1/chat/completions.
+                use_chat_api=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,flexible-extract",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 418816,
+                    "timeout": 7200,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 400 * 1024,
+                    # Ergo's end-of-turn token (tokenizer_config eos_token).
+                    "until": ["<ctrl100>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "stream": "true",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.999,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
                 task_name="aa_omniscience",
                 include_path=_AA_OMNISCIENCE_LM_EVAL_TASKS,
                 workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
@@ -14346,6 +14458,102 @@ _eval_config_list = [
                     "temperature": 1.0,
                     "top_p": 0.99,
                     "stream": "true",
+                },
+            ),
+            EvalTask(
+                task_name="terminal_bench_4_0",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=46.2,
+                    published_score_ref="https://www.aboutamazon.com/amazon-ergo",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench",
+                    dataset_ref=TERMINAL_BENCH_4_DATASET_REF,
+                    agent="terminus-2",
+                    n_concurrent_trials=3,
+                    n_attempts=1,
+                    n_tasks=66,
+                    task_names_map={
+                        EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_4_SUBSET)
+                    },
+                    agent_kwargs={
+                        "parser_name": "json",
+                        "temperature": 1.0,
+                        # Input + output fit the 418,816 window.
+                        "model_info": {
+                            "max_input_tokens": 418816 - 64 * 1024,
+                            "max_output_tokens": 64 * 1024,
+                        },
+                        "llm_kwargs": {
+                            "top_p": 0.99,
+                            "max_tokens": 64 * 1024,
+                            "timeout": 60 * 60,
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                    EvalLimitMode.CI_LONG: len(ERGO_TERMINAL_BENCH_4_SUBSET),
+                },
+            ),
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    # Agent, user simulator and verifier share the 3 slots.
+                    n_concurrent_trials=3,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=3600,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 1.0,
+                        # JSON string: the adapter shlex-quotes it.
+                        "llm_args_json": '{"top_p": 0.99}',
+                        "max_steps": 200,
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 120,
+                    },
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/Amazon-FMR/Ergo-bf16",
+                    },
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/Amazon-FMR/Ergo-bf16",
+                    },
+                    task_names_map={
+                        EvalLimitMode.CI_LONG: list(ERGO_TAU3_BANKING_SUBSET),
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-031",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-032",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-052",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-002",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 3,
+                    EvalLimitMode.CI_LONG: len(ERGO_TAU3_BANKING_SUBSET),
                 },
             ),
         ],
