@@ -14457,7 +14457,7 @@ _eval_config_list = [
                     },
                 ),
                 model_kwargs={
-                    "max_length": 418816,
+                    "max_length": 1044480,
                     "timeout": 7200,
                 },
                 gen_kwargs={
@@ -14485,7 +14485,7 @@ _eval_config_list = [
                 # Keep <ctrl2> so grade.py can drop the reasoning.
                 request_body={"skip_special_tokens": False},
                 model_kwargs={
-                    "max_length": 418816,
+                    "max_length": 1044480,
                     "timeout": 7200,
                 },
                 gen_kwargs={
