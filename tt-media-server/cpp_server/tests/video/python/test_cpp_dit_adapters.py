@@ -322,7 +322,7 @@ def test_minimax_variants_and_planar_video(monkeypatch):
         MiniMaxH3TurboPipeline=P,
     )  # fmt: skip
     options = {
-        "pipeline": "turbo", "task": "fl2va", "weights_dir": "/w", "dit_fsdp": False,
+        "pipeline": "turbo", "task": "t2va", "weights_dir": "/w", "dit_fsdp": False,
         "trace_denoise": False, "bucket_denoise": None, "lora_path": "/l",
         "video_shift": 6.0, "audio_shift": 3.0,
     }  # fmt: skip

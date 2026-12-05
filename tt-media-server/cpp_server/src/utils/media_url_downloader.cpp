@@ -78,6 +78,9 @@ std::string downloadMediaUrl(const std::string& url, const std::string& kind,
         /*useOldTLS=*/false, /*validateCert=*/true);
     auto request = drogon::HttpRequest::newHttpRequest();
     request->setMethod(drogon::Get);
+    // The target goes out as it is: Drogon would percent-encode the path again
+    // (`%2F` -> `%252F`), and a presigned URL is signed over the exact bytes.
+    request->setPathEncode(false);
     request->setPath(current.target);
 
     auto promise = std::make_shared<

@@ -279,8 +279,11 @@ inline std::optional<std::string> runFfprobe(
     }
   } cleanup{file};
 
+  // O_CLOEXEC: a child spawned by a concurrent probe must not inherit the
+  // write end, or this reader would not see EOF until that child exits. The
+  // dup2 onto stdout below clears the flag on the copy ffprobe keeps.
   int fds[2];
-  if (::pipe(fds) != 0) return std::nullopt;
+  if (::pipe2(fds, O_CLOEXEC) != 0) return std::nullopt;
   posix_spawn_file_actions_t actions;
   ::posix_spawn_file_actions_init(&actions);
   ::posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
@@ -294,6 +297,11 @@ inline std::optional<std::string> runFfprobe(
   std::vector<char*> argv = {const_cast<char*>("ffprobe"),
                              const_cast<char*>("-v"),
                              const_cast<char*>("error"),
+                             // The bytes are user-supplied and ffprobe sniffs
+                             // the container: a playlist inside must not make
+                             // it open http:, tcp: or other protocols.
+                             const_cast<char*>("-protocol_whitelist"),
+                             const_cast<char*>("file"),
                              const_cast<char*>("-print_format"),
                              const_cast<char*>("json"),
                              const_cast<char*>("-show_format"),

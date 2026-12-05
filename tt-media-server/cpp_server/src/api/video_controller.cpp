@@ -7,6 +7,7 @@
 #include <json/json.h>
 #include <trantor/utils/ConcurrentTaskQueue.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -307,6 +308,12 @@ trantor::ConcurrentTaskQueue& mediaDownloadQueue() {
   return queue;
 }
 
+/** Requests running or waiting for the download threads. Past this a request
+ *  is refused (429) instead of queued, so slow URLs cannot pile up requests
+ *  (and their bodies) behind the four threads. */
+constexpr int kMaxPendingDownloads = 16;
+std::atomic<int> pendingDownloads{0};
+
 }  // namespace
 
 void VideoController::generateI2VUpload(const drogon::HttpRequestPtr& req,
@@ -496,7 +503,19 @@ void VideoController::handle(
   };
   auto pending = std::make_shared<Pending>(
       Pending{std::move(callback), std::move(*request)});
+  if (hasUrls && pendingDownloads.fetch_add(1) >= kMaxPendingDownloads) {
+    pendingDownloads.fetch_sub(1);
+    pending->callback(
+        refusal(429, "Too many media URL downloads in progress; retry later"));
+    return;
+  }
   auto work = [this, req, body, pending, hasUrls, shapeJob]() {
+    struct Release {
+      bool active;
+      ~Release() {
+        if (active) pendingDownloads.fetch_sub(1);
+      }
+    } release{hasUrls};
     try {
       std::optional<size_t> inlineChars;
       if (hasUrls) {
@@ -537,6 +556,9 @@ void VideoController::submit(
                         "invalid_request_error"));
     return;
   }
+  // shapeJob only runs on the job response, so a shaped route is always async
+  // whatever ?async says.
+  if (shapeJob) asyncMode = true;
   if (!asyncMode) {
     TT_LOG_INFO("[VideoController] generations req={} sync", reqNum);
     auto callbackPtr = std::make_shared<Callback>(std::move(callback));

@@ -104,12 +104,6 @@ TEST(WanGenerations, RefusesWhatPythonRefuses) {
   expectRefused(b, 422, "frames must be 81 for now");
 
   b = clientBody();
-  b["first_frame"] = "https://example.com/a.png";
-  expectRefused(b, 400,
-                "Media URL downloads are not enabled on this server; send the "
-                "media as a data URI");
-
-  b = clientBody();
   b["first_frame"] = "QUJD";
   expectRefused(b, 422,
                 "first_frame must be a data URI (data:image/...;base64,)");
@@ -117,6 +111,18 @@ TEST(WanGenerations, RefusesWhatPythonRefuses) {
   b = clientBody();
   b["prompt"] = "";
   expectRefused(b, 422, "prompt must not be empty");
+}
+
+TEST(WanGenerations, AMediaUrlIsPassedOnForTheControllerToFetch) {
+  Json::Value b = clientBody();
+  b["first_frame"] = "https://cdn.example.com/a.png";
+  b["last_frame"] = "https://cdn.example.com/b.png?X-Amz-Signature=a%2Fb";
+  const Json::Value out = wanI2VBody(b);
+  ASSERT_EQ(out["image_prompts"].size(), 2u);
+  EXPECT_EQ(out["image_prompts"][0]["image"].asString(),
+            "https://cdn.example.com/a.png");
+  EXPECT_EQ(out["image_prompts"][1]["image"].asString(),
+            "https://cdn.example.com/b.png?X-Amz-Signature=a%2Fb");
 }
 
 TEST(WanGenerations, OnlyTheServedSizeIsAccepted) {
