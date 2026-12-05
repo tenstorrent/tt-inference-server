@@ -45,6 +45,9 @@ REQUIREMENTS_DIR = get_repo_root_path() / "requirements"
 # is stable.
 HARBOR_REPO = "https://github.com/tenstorrent/harbor.git"
 HARBOR_REF = "tt-inference-server"
+# Harbor pings exec streams every 30 s, on the edge of the route's idle timeout.
+HARBOR_EXEC_PING_LINE = "_KUBERNETES_EXEC_STREAM_PING_INTERVAL_SEC = 30.0"
+HARBOR_EXEC_PING_INTERVAL_SEC = 10.0
 
 EVALS_COMMON_LM_EVAL_COMMIT = "af401ef3dd3d2d90e55680990ed1f0c9f7892448"
 
@@ -352,6 +355,8 @@ def setup_evals_agentic(
     harbor_dir = venv_config.venv_path / "harbor"
     if not checkout_pinned_repo(harbor_dir, HARBOR_REPO, HARBOR_REF):
         return False
+    if not _shorten_harbor_exec_ping(harbor_dir):
+        return False
 
     # Install with the `kubernetes` extra so the Python k8s client comes in: the
     # kubernetes environment needs it, and it is declared as an optional extra,
@@ -366,6 +371,22 @@ def setup_evals_agentic(
         return False
 
     return _write_harbor_adapters_pth(venv_config, harbor_dir)
+
+
+def _shorten_harbor_exec_ping(harbor_dir: Path) -> bool:
+    """Ping in-pod agent exec streams well inside the cluster route's 30 s idle timeout."""
+    path = harbor_dir / "src" / "harbor" / "environments" / "kubernetes_base.py"
+    text = path.read_text()
+    if HARBOR_EXEC_PING_LINE not in text:
+        logger.error("%s no longer sets %r", path, HARBOR_EXEC_PING_LINE)
+        return False
+    path.write_text(
+        text.replace(
+            HARBOR_EXEC_PING_LINE,
+            f"_KUBERNETES_EXEC_STREAM_PING_INTERVAL_SEC = {HARBOR_EXEC_PING_INTERVAL_SEC}",
+        )
+    )
+    return True
 
 
 def _write_harbor_adapters_pth(
