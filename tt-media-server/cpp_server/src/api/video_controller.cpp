@@ -438,10 +438,7 @@ void VideoController::handle(
   Json::Value shaped = body;
   if (route != dv::VideoRoute::I2V) shaped.removeMember("image_prompts");
   if (route != dv::VideoRoute::Ref2va) shaped.removeMember("references");
-  // A FL2VA deployment runs with no keyframe too (text only).
-  const bool needsFrames =
-      route == dv::VideoRoute::I2V && deployment_ != dv::VideoDeployment::Fl2va;
-  const char* required = needsFrames                       ? "image_prompts"
+  const char* required = route == dv::VideoRoute::I2V  ? "image_prompts"
                          : route == dv::VideoRoute::Ref2va ? "references"
                                                            : nullptr;
   if (required != nullptr &&
@@ -793,8 +790,12 @@ void VideoController::generateMiniMaxFl2va(const drogon::HttpRequestPtr& req,
     callback(refusal(e.status(), e.what()));
     return;
   }
-  // FL2VA takes its keyframes as image_prompts, like `/generations/i2v`.
-  handle(req, std::move(callback), domain::video::VideoRoute::I2V, &translated,
+  // FL2VA takes its keyframes as image_prompts, like `/generations/i2v`; with
+  // none it runs text only, which the I2V route would refuse.
+  const auto route = translated.isMember("image_prompts")
+                         ? domain::video::VideoRoute::I2V
+                         : domain::video::VideoRoute::Text;
+  handle(req, std::move(callback), route, &translated,
          [](const Json::Value& job) {
            return domain::video::miniMaxGenerationsJob(job);
          });

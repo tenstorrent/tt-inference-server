@@ -1471,16 +1471,15 @@ def check_fl2va(base, token):
     )
     if status == 202:
         finish(base, token, job["id"])
-    status, job = expect(
+    expect(
         base,
         token,
-        "fl2va: the i2v route without image_prompts is accepted (text only)",
+        "fl2va: the public i2v route requires image_prompts",
         I2V,
         {"prompt": "a stream"},
-        202,
+        422,
+        "image_prompts",
     )
-    if status == 202:
-        finish(base, token, job["id"])
     expect(
         base,
         token,
