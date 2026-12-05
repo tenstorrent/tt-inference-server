@@ -28,6 +28,18 @@ constexpr int TORCH_THREADS = 1;
 constexpr uint64_t MESSAGE_TAG = 0x7E57;
 constexpr int ROOT_RANK = 0;
 
+// The stage timings an adapter put in its result: {"denoising": s, "vae": s}.
+void readStages(const py::dict& result, DiTResult& out) {
+  if (!result.contains("stages")) return;
+  const py::dict stages = result["stages"].cast<py::dict>();
+  if (stages.contains("denoising")) {
+    out.denoiseSeconds = stages["denoising"].cast<double>();
+  }
+  if (stages.contains("vae")) {
+    out.vaeSeconds = stages["vae"].cast<double>();
+  }
+}
+
 double secondsSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t)
       .count();
@@ -263,11 +275,29 @@ DiTResult DiTRunner::exportResult(
   out.kind = model_->outputKind();
   const std::string kind = py::str(result["kind"]).cast<std::string>();
   const std::string& dir = model_->config().outputDir;
+  // Read and log the device stage times first: they are valid even when the
+  // export below fails.
+  readStages(result, out);
+  if (out.denoiseSeconds) {
+    TT_LOG_INFO("[DiT] {} task {} denoising took {:.1f} s",
+                model_->spec().logName, request.taskId, *out.denoiseSeconds);
+  }
+  if (out.vaeSeconds) {
+    TT_LOG_INFO("[DiT] {} task {} VAE decode took {:.1f} s",
+                model_->spec().logName, request.taskId, *out.vaeSeconds);
+  }
   if (kind == "path") {
     out.path = result["path"].cast<std::string>();
   } else if (kind == "frames") {
     py::array frames = contiguous(result["frames"]);
-    out.path = exportMp4(viewOf(frames), model_->fps(request), dir);
+    const ArrayView view = viewOf(frames);
+    // (frames, height, width, channels), or with a leading batch axis.
+    if (view.shape.size() == 4 || view.shape.size() == 5) {
+      const size_t first = view.shape.size() - 3;
+      out.height = static_cast<int>(view.shape[first]);
+      out.width = static_cast<int>(view.shape[first + 1]);
+    }
+    out.path = exportMp4(view, model_->fps(request), dir);
   } else if (kind == "av") {
     py::array frames = contiguous(result["frames"]);
     py::array audio = contiguous(result["audio"]);
@@ -277,6 +307,15 @@ DiTResult DiTRunner::exportResult(
     av.samplingRate = result["sampling_rate"].cast<int>();
     av.fps = result["fps"].cast<double>();
     av.pixelFormat = result["pixel_format"].cast<std::string>();
+    const auto& shape = av.frames.shape;
+    if (av.pixelFormat == "yuv420p" && shape.size() == 3) {
+      // Planar (N, H*3/2, W).
+      out.height = static_cast<int>(shape[1] * 2 / 3);
+      out.width = static_cast<int>(shape[2]);
+    } else if (shape.size() == 4 || shape.size() == 5) {
+      out.height = static_cast<int>(shape[shape.size() - 3]);
+      out.width = static_cast<int>(shape[shape.size() - 2]);
+    }
     out.path = exportMp4WithAudio(av, dir);
   } else if (kind == "images") {
     for (const auto& image : result["images"]) {

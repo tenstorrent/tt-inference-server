@@ -21,7 +21,7 @@
 #include "domain/video/video_response.hpp"
 #include "domain/video_generate_request.hpp"
 #include "ipc/media_payload_ipc.hpp"
-#include "runtime/runners/media_runner.hpp"
+#include "runtime/runners/video_runner.hpp"
 #include "runtime/worker/worker_manager.hpp"
 #include "services/request_pipeline.hpp"
 #include "services/video_job_store.hpp"
@@ -169,9 +169,7 @@ class VideoService
   domain::video::VideoResponse runInProcessTask(const InProcessTask& task);
 
   bool inProcess_ = false;
-  std::unique_ptr<
-      tt::runners::IMediaRunner<domain::VideoGenerateRequest, std::string>>
-      inRunner_;
+  std::unique_ptr<tt::runners::IVideoRunner> inRunner_;
   std::thread inThread_;
   mutable std::mutex inMutex_;  // guards inQueue_, inRunning_, inStop_
   std::condition_variable inCv_;

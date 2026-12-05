@@ -171,6 +171,15 @@ class ServerMetrics {
    *  `e2eSeconds` runs from submit to the result being popped. */
   void onVideoTaskDone(bool ok, double generationSeconds, double e2eSeconds);
   void onVideoOverhead(VideoOverheadPhase phase, double seconds);
+  /**
+   * Denoising and VAE decode time of one finished video, as the model runner
+   * measured them (see VideoStageTimings). One histogram sample per stage that
+   * was timed, labelled with the device group and the output resolution
+   * ("WxH" or "unknown"), as the Python server's video stage metrics.
+   */
+  void onVideoStages(const std::string& device, const std::string& resolution,
+                     std::optional<double> denoiseSeconds,
+                     std::optional<double> vaeSeconds);
   /** Jobs currently in the store, by status (queued, in_progress, ...). */
   void setVideoJobs(const std::array<size_t, 6>& byStatus);
   void onVideoSweep(size_t evicted, size_t stuck);
@@ -290,6 +299,8 @@ class ServerMetrics {
              static_cast<size_t>(VideoOverheadPhase::Count)>
       video_overhead_{};
   std::array<prometheus::Gauge*, 6> video_jobs_{};
+  prometheus::Family<prometheus::Histogram>* video_denoise_seconds_{nullptr};
+  prometheus::Family<prometheus::Histogram>* video_vae_decode_seconds_{nullptr};
   prometheus::Counter* video_sweep_evicted_{nullptr};
   prometheus::Counter* video_sweep_stuck_{nullptr};
 };

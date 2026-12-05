@@ -47,6 +47,9 @@ Json::Value VideoIpcRunner::processJsonTask(const Json::Value& requestJson,
 
   tt::domain::video::VideoResponse response(taskId);
   response.videoPath = runner->run(request);
+  // The stage timings go to the server in the response json; it exports them
+  // as metrics there (the worker has no metrics registry of its own).
+  response.stages = runner->lastStageTimings();
   // Make the finished mp4 faststart once, here, so /download can stream the
   // file as it is. Skipped when it already is (the usual case); a failure
   // keeps the original file (it still plays).
