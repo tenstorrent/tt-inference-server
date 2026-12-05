@@ -352,14 +352,14 @@ TEST(CanaryMonitorTest, ThreadTicksUntilStopped) {
   std::atomic<int> probes{0};
   CanaryConfig config = fastConfig();
   config.tickSeconds = 0.05;
-  CanaryMonitor monitor(
-      config, "test",
-      CanaryMonitor::Hooks{[] { return true; },
-                           [&probes](bool, double) {
-                             ++probes;
-                             return CanaryProbeResult{
-                                 CanaryProbeOutcome::Success, 0.0};
-                           }});
+  CanaryMonitor monitor(config, "test",
+                        CanaryMonitor::Hooks{[] { return true; },
+                                             [&probes](bool, double) {
+                                               ++probes;
+                                               return CanaryProbeResult{
+                                                   CanaryProbeOutcome::Success,
+                                                   0.0};
+                                             }});
   monitor.start();
   std::this_thread::sleep_for(std::chrono::milliseconds(400));
   monitor.stop();
