@@ -438,7 +438,7 @@ void VideoController::handle(
   Json::Value shaped = body;
   if (route != dv::VideoRoute::I2V) shaped.removeMember("image_prompts");
   if (route != dv::VideoRoute::Ref2va) shaped.removeMember("references");
-  const char* required = route == dv::VideoRoute::I2V  ? "image_prompts"
+  const char* required = route == dv::VideoRoute::I2V      ? "image_prompts"
                          : route == dv::VideoRoute::Ref2va ? "references"
                                                            : nullptr;
   if (required != nullptr &&
