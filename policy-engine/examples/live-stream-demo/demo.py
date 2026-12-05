@@ -14,7 +14,17 @@ Mock:  two renderers (/v1/videos/generations... on :18200 and :18201, ffmpeg cli
        (:8091, builds a beat from the character and the chat).
 The page on :8090 also proxies /v1/streams to the engine, so the browser has no CORS issue.
 """
-import http.client, json, os, random, shutil, subprocess, sys, tempfile, threading, time, uuid
+import http.client
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
