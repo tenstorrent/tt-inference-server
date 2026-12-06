@@ -308,11 +308,14 @@ trantor::ConcurrentTaskQueue& mediaDownloadQueue() {
   return queue;
 }
 
-/** Requests running or waiting for the download threads. Past this a request
- *  is refused (429) instead of queued, so slow URLs cannot pile up requests
- *  (and their bodies) behind the four threads. */
+/** Requests running or waiting for the download threads, and for the media
+ *  check threads. Past this a request is refused (429) instead of queued, so
+ *  slow URLs or a flood of clip uploads cannot pile up requests (and their
+ *  bodies) behind four threads. */
 constexpr int kMaxPendingDownloads = 16;
+constexpr int kMaxPendingMediaChecks = 16;
 std::atomic<int> pendingDownloads{0};
+std::atomic<int> pendingMediaChecks{0};
 
 }  // namespace
 
@@ -500,19 +503,20 @@ void VideoController::handle(
   };
   auto pending = std::make_shared<Pending>(
       Pending{std::move(callback), std::move(*request)});
-  if (hasUrls && pendingDownloads.fetch_add(1) >= kMaxPendingDownloads) {
-    pendingDownloads.fetch_sub(1);
-    pending->callback(
-        refusal(429, "Too many media URL downloads in progress; retry later"));
+  std::atomic<int>& queued = hasUrls ? pendingDownloads : pendingMediaChecks;
+  const int maxQueued = hasUrls ? kMaxPendingDownloads : kMaxPendingMediaChecks;
+  if (queued.fetch_add(1) >= maxQueued) {
+    queued.fetch_sub(1);
+    pending->callback(refusal(
+        429, hasUrls ? "Too many media URL downloads in progress; retry later"
+                     : "Too many media checks in progress; retry later"));
     return;
   }
-  auto work = [this, req, body, pending, hasUrls, shapeJob]() {
+  auto work = [this, req, body, pending, hasUrls, shapeJob, &queued]() {
     struct Release {
-      bool active;
-      ~Release() {
-        if (active) pendingDownloads.fetch_sub(1);
-      }
-    } release{hasUrls};
+      std::atomic<int>& counter;
+      ~Release() { counter.fetch_sub(1); }
+    } release{queued};
     try {
       std::optional<size_t> inlineChars;
       if (hasUrls) {

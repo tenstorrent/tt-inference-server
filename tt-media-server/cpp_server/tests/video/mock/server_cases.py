@@ -25,6 +25,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1236,6 +1237,11 @@ H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
 
 def fetch_bytes(base, path, token):
     """(status, body bytes) of a GET that answers with a file."""
+    target = urllib.parse.urlsplit(base)
+    if target.scheme != "http" or target.hostname not in ("127.0.0.1", "localhost"):
+        raise ValueError(f"the mock server runs on loopback, not {base}")
+    if not path.startswith("/"):
+        raise ValueError(f"not a server path: {path}")
     req = urllib.request.Request(base + path, method="GET")
     req.add_header("authorization", f"Bearer {token}")
     try:
