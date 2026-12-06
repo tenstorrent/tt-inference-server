@@ -108,8 +108,10 @@ async fn required_with_pup_disabled_is_a_400_before_anything_runs() {
         )
         .await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+    let error = &resp.json()["error"];
+    assert_eq!(error["code"], "pup_conflicting_options");
     assert_eq!(
-        resp.json()["error"]["message"],
+        error["message"],
         "pup.required cannot be true when pup.enabled is false"
     );
     assert_eq!(h.mock.state.pup_call_count(), 0);
@@ -129,6 +131,7 @@ async fn malformed_pup_options_are_a_400() {
             .post_json(PATH, &format!(r#"{{"prompt":"a red fox",{field}}}"#))
             .await;
         assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{field}");
+        assert_eq!(resp.json()["error"]["code"], "invalid_request", "{field}");
     }
     assert!(h.mock.state.upstream_requests().is_empty());
 }

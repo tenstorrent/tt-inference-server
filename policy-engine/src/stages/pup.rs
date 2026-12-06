@@ -377,26 +377,35 @@ struct Options {
     required: bool,
 }
 
-/// Reads the client's `pup` value. The error is the 400 message.
-fn parse_options(value: Option<&Value>) -> Result<Options, String> {
+/// Reads the client's `pup` value. Every error is a 400; a contradiction has
+/// its own code so a client can tell it from a malformed value.
+fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
     let (enabled, required) = match value {
         None => (true, false),
         Some(Value::Bool(b)) => (*b, false),
         Some(Value::Object(map)) => {
             if let Some(k) = map.keys().find(|k| *k != "enabled" && *k != "required") {
-                return Err(format!("unknown field pup.{k}"));
+                return Err(ApiError::bad_request(format!("unknown field pup.{k}")));
             }
             let flag = |name: &str, default: bool| match map.get(name) {
                 None => Ok(default),
                 Some(Value::Bool(b)) => Ok(*b),
-                Some(_) => Err(format!("pup.{name} must be a boolean")),
+                Some(_) => Err(ApiError::bad_request(format!(
+                    "pup.{name} must be a boolean"
+                ))),
             };
             (flag("enabled", true)?, flag("required", false)?)
         }
-        Some(_) => return Err("pup must be a boolean or an object".into()),
+        Some(_) => {
+            return Err(ApiError::bad_request("pup must be a boolean or an object"));
+        }
     };
     if !enabled && required {
-        return Err("pup.required cannot be true when pup.enabled is false".into());
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "pup_conflicting_options",
+            "pup.required cannot be true when pup.enabled is false",
+        ));
     }
     Ok(Options { enabled, required })
 }
@@ -839,7 +848,7 @@ impl Stage for PupStage {
 
         let options = match parse_options(obj.get("pup")) {
             Ok(o) => o,
-            Err(message) => return Ok(Action::Deny(ApiError::bad_request(message))),
+            Err(error) => return Ok(Action::Deny(error)),
         };
         let had_pup = obj.remove("pup").is_some();
 
@@ -1081,7 +1090,7 @@ impl PupStage {
 mod tests {
     use super::*;
 
-    fn opts(v: Value) -> Result<Options, String> {
+    fn opts(v: Value) -> Result<Options, ApiError> {
         parse_options(Some(&v))
     }
 
@@ -1123,7 +1132,12 @@ mod tests {
     #[test]
     fn disabled_and_required_contradict() {
         let e = opts(json!({"enabled": false, "required": true})).unwrap_err();
-        assert_eq!(e, "pup.required cannot be true when pup.enabled is false");
+        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert_eq!(e.code, "pup_conflicting_options");
+        assert_eq!(
+            e.message,
+            "pup.required cannot be true when pup.enabled is false"
+        );
     }
 
     #[test]
@@ -1133,10 +1147,9 @@ mod tests {
         assert!(opts(json!(null)).is_err());
         assert!(opts(json!({"enabled": "no"})).is_err());
         assert!(opts(json!({"required": 1})).is_err());
-        assert_eq!(
-            opts(json!({"provider": "x"})).unwrap_err(),
-            "unknown field pup.provider"
-        );
+        let e = opts(json!({"provider": "x"})).unwrap_err();
+        assert_eq!(e.code, "invalid_request");
+        assert_eq!(e.message, "unknown field pup.provider");
     }
 
     #[test]
