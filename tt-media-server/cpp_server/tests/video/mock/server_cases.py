@@ -20,13 +20,12 @@ tests/video/mock/run_server_tests.sh starts the server once per --phase:
 """
 
 import argparse
+import http.client
 import json
 import os
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import contract_cases as cc  # noqa: E402
@@ -1238,17 +1237,17 @@ H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
 def fetch_bytes(base, path, token):
     """(status, body bytes) of a GET that answers with a file."""
     target = urllib.parse.urlsplit(base)
-    if target.scheme != "http" or target.hostname not in ("127.0.0.1", "localhost"):
-        raise ValueError(f"the mock server runs on loopback, not {base}")
-    if not path.startswith("/"):
-        raise ValueError(f"not a server path: {path}")
-    req = urllib.request.Request(base + path, method="GET")
-    req.add_header("authorization", f"Bearer {token}")
+    # The mock server is always on loopback; the host is a constant, not input.
+    host = "127.0.0.1" if target.hostname in ("127.0.0.1", "localhost") else None
+    if target.scheme != "http" or host is None or not path.startswith("/"):
+        raise ValueError(f"not the mock server: {base}{path}")
+    conn = http.client.HTTPConnection(host, target.port, timeout=60)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return resp.status, resp.read()
-    except urllib.error.HTTPError as exc:
-        return exc.status, exc.read()
+        conn.request("GET", path, headers={"authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
 
 
 def poll_generations_job(base, token, job_id, timeout=30):
