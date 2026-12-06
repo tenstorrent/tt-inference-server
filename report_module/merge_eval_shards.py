@@ -39,6 +39,14 @@ So a CI that collects a run.py run collects the merged verdict the same way.
 Without a shard runtime model spec under the shard dirs these two files are
 not written (a report with no run config could not be told apart from an
 unsharded run); the grade and exit code are unchanged.
+
+An agentic (Harbor) task shards its configured task names instead of docs.
+Its merge reads each shard's Harbor job dir (``<task>_<stamp>/``, found
+recursively), requires every job finished with all of its trials, one
+resolved dataset across shards, and the trials to cover the configured task
+names exactly once each; it writes ``results_merged.json`` with accuracy =
+passed tasks / configured tasks (a trial with no reward counts as failed) and
+each task's reward. Exit 0 merged, 2 refused.
 """
 
 from __future__ import annotations
@@ -278,6 +286,97 @@ def merge(
         "samples_logged": logged,
     }
     return doc
+
+
+def find_harbor_jobs(dirs: Sequence[Path], task: str) -> List[Path]:
+    """Every Harbor job dir of ``task`` under ``dirs`` (the driver's ``<task>_<stamp>``)."""
+    pattern = re.compile(rf"^{re.escape(task)}_\d{{8}}T\d{{6}}$")
+    return sorted(
+        {
+            path.parent
+            for root in dirs
+            for path in Path(root).rglob("result.json")
+            if pattern.match(path.parent.name)
+        }
+    )
+
+
+def merge_harbor_shards(
+    dirs: Sequence[Path], task: str, dataset: str, task_names: Sequence[str]
+) -> Dict[str, Any]:
+    """Join N shards' Harbor jobs into one score over ``task_names``.
+
+    Refused unless every job finished with all of its trials, all jobs ran
+    ``dataset`` at one resolved ref, and the trials cover ``task_names``
+    exactly once each.
+    """
+    if not task_names:
+        raise ShardError(f"{task}: no task_names configured to merge against")
+    jobs = find_harbor_jobs(dirs, task)
+    if not jobs:
+        raise ShardError(f"no Harbor job of {task} under {list(map(str, dirs))}")
+    problems = []
+    refs = set()
+    trials_by_task: Dict[str, List[str]] = {}
+    rewards: Dict[str, Optional[float]] = {}
+    exceptions: Dict[str, str] = {}
+    sources = []
+    for job in jobs:
+        result = json.loads((job / "result.json").read_text())
+        datasets = json.loads((job / "config.json").read_text()).get("datasets") or []
+        if [entry.get("name") for entry in datasets] != [dataset]:
+            problems.append(f"{job}: datasets {datasets} are not [{dataset}]")
+        refs.update(str(entry.get("ref")) for entry in datasets)
+        if not result.get("finished_at"):
+            problems.append(f"{job}: the Harbor job did not finish")
+        trials = [
+            json.loads(path.read_text()) for path in sorted(job.glob("*/result.json"))
+        ]
+        if len(trials) != result.get("n_total_trials"):
+            problems.append(
+                f"{job}: {len(trials)} trial results, the job ran "
+                f"{result.get('n_total_trials')}"
+            )
+        for trial in trials:
+            name = trial["task_name"]
+            trials_by_task.setdefault(name, []).append(trial["trial_name"])
+            verifier = trial.get("verifier_result") or {}
+            rewards[name] = (verifier.get("rewards") or {}).get("reward")
+            if trial.get("exception_info"):
+                exceptions[name] = trial["exception_info"].get("exception_type")
+        sources.append(
+            {
+                "job_dir": str(job),
+                "result_sha256": _sha(job / "result.json"),
+                "n_trials": len(trials),
+            }
+        )
+    if len(refs) > 1:
+        problems.append(f"the shards resolved different dataset refs {sorted(refs)}")
+    missing = sorted(set(task_names) - set(trials_by_task))
+    extra = sorted(set(trials_by_task) - set(task_names))
+    repeated = sorted(n for n, trials in trials_by_task.items() if len(trials) > 1)
+    if missing or extra or repeated:
+        problems.append(
+            f"trials must cover the {len(task_names)} configured tasks exactly once; "
+            f"missing {missing}, not configured {extra}, repeated {repeated}"
+        )
+    if problems:
+        raise ShardError(
+            "Harbor shards are not one complete run:\n  - " + "\n  - ".join(problems)
+        )
+    passed = sum(1 for name in task_names if (rewards[name] or 0) > 0)
+    return {
+        "task_name": task,
+        "accuracy": passed / len(task_names),
+        "n_passed": passed,
+        "n_tasks": len(task_names),
+        "rewards": {name: rewards[name] for name in sorted(task_names)},
+        "exceptions": exceptions,
+        "dataset": dataset,
+        "dataset_ref": refs.pop(),
+        "sources": sources,
+    }
 
 
 def _graded(
@@ -588,16 +687,28 @@ def main(argv=None) -> int:
     try:
         variant = shard_eval_config_variant(args.shard_dirs)
         task = eval_task(args.model, args.task, variant)
-        doc = merge(args.shard_dirs, args.task, task.doc_ids)
-        shard_spec = find_shard_runtime_model_spec(
-            args.shard_dirs, args.model, doc["eval_shard_merge"]
-        )
+        harbor = task.agentic_eval_config
+        if harbor is not None:
+            doc = merge_harbor_shards(
+                args.shard_dirs, args.task, harbor.dataset, harbor.task_names
+            )
+        else:
+            doc = merge(args.shard_dirs, args.task, task.doc_ids)
+            shard_spec = find_shard_runtime_model_spec(
+                args.shard_dirs, args.model, doc["eval_shard_merge"]
+            )
     except ShardError as exc:
         print(f"merge refused: {exc}", file=sys.stderr)
         return 2
     args.out.mkdir(parents=True, exist_ok=True)
     results_path = args.out / MERGED_RESULTS_NAME
     results_path.write_text(json.dumps(doc, indent=2, default=str))
+    if harbor is not None:
+        print(
+            f"{args.task}: {doc['n_passed']}/{doc['n_tasks']} passed, "
+            f"accuracy {doc['accuracy']:.4f}"
+        )
+        return 0
     try:
         report, workflow, schema = _graded(
             args.model, args.task, doc, results_path, variant

@@ -29,6 +29,7 @@ from llm_module.parsers.agentic import (
     compute_accuracy_check,
     extract_harbor_metrics,
 )
+from test_module._test_common import TestStatus
 from test_module.llm_tests.agentic_eval_tests import (
     _filter_agentic_tasks_by_benchmark,
     _parse_agentic_benchmark,
@@ -52,6 +53,7 @@ class FakeHarborConfig:
     model: Optional[str] = None
     n_concurrent_trials: int = 5
     n_attempts: int = 1
+    n_attempts_map: Dict[EvalLimitMode, int] = field(default_factory=dict)
     n_tasks: Optional[int] = 89
     task_names: List[str] = field(default_factory=list)
     exclude_task_names: List[str] = field(default_factory=list)
@@ -1453,6 +1455,31 @@ class TestAgenticBridge:
         driver.run.assert_called_once()
         driver.parse.assert_called_once_with(HARBOR_RESULT_FIXTURE, device="N150")
         accept.assert_called_once()
+
+    def test_an_eval_shard_block_is_partial(self):
+        from test_module.llm_tests.agentic_eval_tests import run_llm_agentic_eval
+
+        ctx = MagicMock()
+        ctx.all_params.tasks = [_harbor_task()]
+        ctx.model_spec.hf_model_repo = "Qwen/Qwen3.6-27B"
+        ctx.device.name = "N150"
+        ctx.runtime_config = SimpleNamespace(limit_samples_mode=None, eval_shard="1/4")
+        driver = MagicMock()
+        driver.run.return_value.return_code = 0
+        driver.parse.return_value = AgenticEvalParser(
+            task_name="terminal_bench_2", score=FakeScore()
+        ).parse(HARBOR_RESULT_FIXTURE, device="N150")
+
+        with patch(
+            "test_module.llm_tests.agentic_eval_tests._require_openai_server"
+        ), patch(
+            "test_module.llm_tests.agentic_eval_tests.make_agentic_driver",
+            return_value=driver,
+        ), patch("test_module.llm_tests.agentic_eval_tests.accept_blocks"):
+            (block,) = run_llm_agentic_eval(ctx)
+
+        assert block.data["status"] == TestStatus.PARTIAL.value
+        assert block.data["accuracy_check"] == ReportCheckTypes.NA
 
     def test_each_task_is_accepted_before_the_next_one_starts(self):
         """A job cancelled during task N must still have tasks 1..N-1 accepted.
