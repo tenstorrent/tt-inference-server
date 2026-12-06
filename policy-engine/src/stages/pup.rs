@@ -9,8 +9,10 @@
 //! The client steers it with a `pup` object in the request body:
 //!
 //! * `pup.enabled` (default `true`): `false` forwards the prompt untouched.
-//! * `pup.required` (default `false`): when the upsampler fails, `false`
-//!   forwards the original prompt, `true` answers 503.
+//! * `pup.required` (default `false`): when PUP cannot be applied, `false`
+//!   forwards the original prompt; `true` answers 503 if the upsampler is down
+//!   and 422 if it can never apply to this request (prompt over
+//!   `skip_above_words`, or the upsampler refused it).
 //!
 //! `pup.enabled: false` with `pup.required: true` contradicts itself and is a
 //! 400 before anything is called. The `pup` key never reaches the upstream.
@@ -47,6 +49,8 @@ const REASON_UNAVAILABLE: &str = "pup service unavailable";
 const REASON_REJECTED: &str = "pup service rejected the request";
 const REASON_NO_PROMPT: &str = "no prompt to upsample";
 const REASON_IMAGES: &str = "reference image format not supported by pup";
+const REASON_DETAILED: &str = "prompt already detailed";
+const REASON_TOO_LONG: &str = "prompt too long for pup";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -65,6 +69,9 @@ struct Settings {
     expose_header: bool,
     /// Largest request body this stage will buffer; the server-wide ceiling if unset.
     max_body_bytes: Option<crate::config::Size>,
+    /// Prompts with more words than this skip the upsampler: it rewrites every
+    /// prompt to a caption of a few hundred words, so a longer one loses detail.
+    skip_above_words: Option<usize>,
 }
 
 impl Default for Settings {
@@ -77,6 +84,7 @@ impl Default for Settings {
             connect_timeout: Dur(Duration::from_secs(2)),
             expose_header: true,
             max_body_bytes: None,
+            skip_above_words: None,
         }
     }
 }
@@ -163,17 +171,37 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
         .collect()
 }
 
-#[derive(Debug)]
+/// Why PUP was not applied to a request that asked for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
+    /// Down, slow or overloaded: a retry may work.
     Unavailable,
+    /// The upsampler refused the request.
     Rejected,
+    /// Over the upsampler's context window.
+    TooLong,
+    /// Over `skip_above_words`; the upsampler is not called.
+    Detailed,
+    /// A reference image this stage cannot hand over.
+    Images,
 }
 
 impl Failure {
-    fn reason(&self) -> &'static str {
+    fn reason(self) -> &'static str {
         match self {
             Failure::Unavailable => REASON_UNAVAILABLE,
             Failure::Rejected => REASON_REJECTED,
+            Failure::TooLong => REASON_TOO_LONG,
+            Failure::Detailed => REASON_DETAILED,
+            Failure::Images => REASON_IMAGES,
+        }
+    }
+
+    fn header(self) -> &'static str {
+        match self {
+            Failure::Unavailable => "unavailable",
+            Failure::Detailed => "skipped",
+            Failure::Rejected | Failure::TooLong | Failure::Images => "rejected",
         }
     }
 }
@@ -199,6 +227,7 @@ pub struct PupStage {
     client: HyperClient,
     expose_header: bool,
     max_body_bytes: Option<usize>,
+    skip_above_words: Option<usize>,
 }
 
 impl PupStage {
@@ -220,6 +249,7 @@ impl PupStage {
             client,
             expose_header: settings.expose_header,
             max_body_bytes: settings.max_body_bytes.map(crate::config::Size::as_usize),
+            skip_above_words: settings.skip_above_words,
         })
     }
 
@@ -253,7 +283,13 @@ impl PupStage {
                 return Err(Failure::Unavailable);
             }
             if !status.is_success() {
-                return Err(Failure::Rejected);
+                let over_context =
+                    std::str::from_utf8(&bytes).is_ok_and(|b| b.contains("context_length"));
+                return Err(if over_context {
+                    Failure::TooLong
+                } else {
+                    Failure::Rejected
+                });
             }
             let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)?;
             match reply.get("caption").and_then(Value::as_str) {
@@ -339,6 +375,18 @@ impl Stage for PupStage {
             ("skipped", Outcome::not_applied(original, REASON_NO_PROMPT))
         } else {
             let prompt = original.as_deref().unwrap_or_default();
+            if self
+                .skip_above_words
+                .is_some_and(|max| prompt.split_whitespace().count() > max)
+            {
+                return self.refuse_or_forward(
+                    req,
+                    &options,
+                    Failure::Detailed,
+                    &mut root,
+                    original,
+                );
+            }
             let started = Instant::now();
             let result = match reference_images(&root, &self.images_field) {
                 Ok(images) => self.upsample(prompt, &images).await,
@@ -346,7 +394,7 @@ impl Stage for PupStage {
                     return self.refuse_or_forward(
                         req,
                         &options,
-                        REASON_IMAGES,
+                        Failure::Images,
                         &mut root,
                         original,
                     );
@@ -371,13 +419,7 @@ impl Stage for PupStage {
                     );
                 }
                 Err(failure) => {
-                    return self.refuse_or_forward(
-                        req,
-                        &options,
-                        failure.reason(),
-                        &mut root,
-                        original,
-                    );
+                    return self.refuse_or_forward(req, &options, failure, &mut root, original);
                 }
             }
         };
@@ -421,28 +463,41 @@ impl Stage for PupStage {
 }
 
 impl PupStage {
-    /// The upsampler failed: `pup.required` decides between 503 and the original prompt.
+    /// PUP was not applied: `pup.required` decides between an error and the original prompt.
     fn refuse_or_forward(
         &self,
         req: &mut RequestCtx,
         options: &Options,
-        reason: &'static str,
+        failure: Failure,
         root: &mut Value,
         original: Option<String>,
     ) -> Result<Action, StageError> {
+        let reason = failure.reason();
         if options.required {
             req.log("pup.result", "failed");
             req.log("pup.reason", reason);
-            let error = ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "pup_unavailable",
-                format!("pup.required is true and the prompt upsampler failed: {reason}"),
-            )
-            .with_retry_after(1);
+            let error = if failure == Failure::Unavailable {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "pup_unavailable",
+                    format!("pup.required is true and the prompt upsampler failed: {reason}"),
+                )
+                .with_retry_after(1)
+            } else {
+                ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "pup_not_applicable",
+                    format!("pup.required is true but pup cannot be applied: {reason}"),
+                )
+            };
             return Ok(Action::Deny(error));
         }
         req.set_body(Bytes::from(serde_json::to_vec(root).unwrap_or_default()));
-        self.finish(req, "unavailable", Outcome::not_applied(original, reason))
+        self.finish(
+            req,
+            failure.header(),
+            Outcome::not_applied(original, reason),
+        )
     }
 }
 

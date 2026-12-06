@@ -46,7 +46,7 @@ If the engine runs on a remote host, forward the page port:
 ## Use
 
 - **Request:** prompt, size, seed, one optional reference image, and the `pup` field (not sent, `true`/`false`, or object with `enabled` and `required`).
-- **Test cases:** each button fills the form and runs it. They cover the default, `pup:false`, `enabled=false` with `required=true` (400), `required` with PUP up, PUP down with fallback, PUP down with `required` (503), and two edits with a reference image.
+- **Test cases:** each button fills the form and runs it. They cover the default, `pup:false`, `enabled=false` with `required=true` (400), `required` with PUP up, PUP down with fallback, PUP down with `required` (503), two edits with a reference image, and a prompt over 200 words: skipped, and with `required` a 422.
 - **Run all cases:** runs every case in order with a caption for each. Good for a recording.
 - **Result:** HTTP status, `x-policy-pup` header, the typed and the upsampled prompt, the image, the raw response, the final job record, and a history table.
 - **Metrics:**

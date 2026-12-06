@@ -286,3 +286,91 @@ async fn other_routes_are_untouched() {
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert!(resp.json().get("pup").is_none());
 }
+
+fn words(n: usize) -> String {
+    vec!["fox"; n].join(" ")
+}
+
+#[tokio::test]
+async fn prompts_over_the_word_limit_skip_pup() {
+    let h = Harness::with_policies(&policy(", skip_above_words: 5")).await;
+    let long = words(6);
+    let resp = h
+        .post_json(PATH, &json!({"prompt": long}).to_string())
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert_eq!(h.mock.state.last_upstream().json()["prompt"], long);
+    let body = resp.json();
+    assert_eq!(body["upsampled_prompt"], json!(null));
+    assert_eq!(
+        body["pup"],
+        json!({"applied": false, "reason": "prompt already detailed"})
+    );
+    assert_eq!(resp.header("x-policy-pup"), Some("skipped"));
+
+    let resp = h
+        .post_json(PATH, &json!({"prompt": words(5)}).to_string())
+        .await;
+    assert_eq!(resp.json()["pup"]["applied"], true);
+    assert_eq!(h.mock.state.pup_call_count(), 1);
+}
+
+#[tokio::test]
+async fn required_with_a_prompt_over_the_word_limit_is_a_422_without_calling_pup() {
+    let h = Harness::with_policies(&policy(", skip_above_words: 5")).await;
+    let resp = h
+        .post_json(
+            PATH,
+            &json!({"prompt": words(6), "pup": {"required": true}}).to_string(),
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let err = resp.json();
+    assert_eq!(err["error"]["code"], "pup_not_applicable");
+    assert_eq!(
+        err["error"]["message"],
+        "pup.required is true but pup cannot be applied: prompt already detailed"
+    );
+    assert!(resp.header("retry-after").is_none());
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_prompt_over_the_pup_context_falls_back_with_its_own_reason() {
+    let h = Harness::with_policies(&policy("")).await;
+    h.mock.state.set_pup(PupBehavior {
+        status: 400,
+        reply: PupReply::Raw(
+            r#"{"error": "Invalid request: {\"type\": \"context_length\", \"limit\": 4096}"}"#
+                .into(),
+        ),
+        ..PupBehavior::default()
+    });
+    let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(resp.json()["pup"]["reason"], "prompt too long for pup");
+    assert_eq!(resp.header("x-policy-pup"), Some("rejected"));
+
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(resp.json()["error"]["code"], "pup_not_applicable");
+}
+
+#[tokio::test]
+async fn required_and_refused_by_pup_is_a_422_not_a_503() {
+    let h = Harness::with_policies(&policy("")).await;
+    h.mock.state.set_pup(failing(400));
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        resp.json()["error"]["message"],
+        "pup.required is true but pup cannot be applied: pup service rejected the request"
+    );
+    assert_eq!(h.mock.state.upstream_requests().len(), 0);
+}

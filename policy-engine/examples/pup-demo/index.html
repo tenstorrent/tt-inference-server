@@ -174,6 +174,7 @@ const PATH = "/v1/generations/black-forest-labs/flux-3-image-klein";
 let refImage = null, runs = 0, busy = false;
 
 const DEFAULT_PROMPT = "a red fox in snow";
+const LONG_PROMPT = "A full-color outdoor photograph taken at eye level in the first hour after sunrise, showing a red fox standing alone in fresh, knee-deep snow at the edge of a quiet birch forest. The fox is slightly left of center, its body turned three quarters toward the camera, the head raised and alert, both ears pointed forward, amber eyes looking just past the lens. Its coat is a deep orange-red along the back and flanks, fading to cream on the cheeks, throat and chest, with dark brown, almost black, lower legs and paws that sink into the powder. The long bushy tail curves behind it and ends in a clean white tip that brushes the surface of the snow. Fine frost crystals cling to the fur around the muzzle and along the top of the head, and a faint cloud of breath hangs in the cold air in front of its nose. Low golden light comes from the left, catching the edges of the fur and throwing a long soft blue shadow across the snow to the right. Behind the fox, slender white birch trunks with black markings rise out of frame, blurred by a shallow depth of field, and between them the distant forest fades into pale blue haze. Small tracks lead from the lower left corner to where the fox stands. The snow in the foreground is sharp, with visible crystal texture, while everything beyond the fox is soft. The mood is calm, cold and clear, with natural colors, no people, no buildings and no text.";
 const CASES = [
   { name: "Default (PUP on)",            mode: "omit", engine: "live",  say: "No pup field: PUP runs by default" },
   { name: "pup:false",                   mode: "bool", enabled: false, engine: "live", say: "Client turns PUP off" },
@@ -183,6 +184,8 @@ const CASES = [
   { name: "PUP down + required=true",    mode: "obj", enabled: true, required: true, engine: "pup-down", say: "PUP is down and required: 503, no generation" },
   { name: "Edit: bicycle to green (ref image)", mode: "omit", engine: "live", image: "bike_reference.jpg", prompt: "change the bicycle to green and make it rain", seed: 11, say: "Reference image: PUP sees the image and keeps the scene" },
   { name: "Edit: fox to night (ref image)",     mode: "omit", engine: "live", image: "fox_reference.jpg", prompt: "make it a night scene with snow falling", seed: 7, say: "Reference image: same fox, night scene" },
+  { name: "Long prompt (>200 words): PUP skipped", mode: "omit", engine: "live", prompt: LONG_PROMPT, say: "Prompt over 200 words: PUP is skipped, the original prompt is rendered" },
+  { name: "Long prompt + required=true", mode: "obj", enabled: true, required: true, engine: "live", prompt: LONG_PROMPT, say: "Prompt over 200 words and PUP required: 422, no PUP call, no generation" },
 ];
 
 function readOptions() {
