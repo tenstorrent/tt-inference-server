@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<!--
+SPDX-License-Identifier: Apache-2.0
+
+SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FLUX.3 klein + PUP demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#15171c; --mute:#6b7280; --line:#e3e6ea; --acc:#4f46e5; --ok:#15803d; --okbg:#dcfce7; --warn:#a16207; --warnbg:#fef3c7; --bad:#b91c1c; --badbg:#fee2e2; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; font-weight:650; }
+  header .sub { color:var(--mute); }
+  header .sp { flex:1; }
+  main { display:grid; grid-template-columns:400px 1fr; gap:20px; padding:20px 24px; max-width:1500px; margin:0 auto; }
+  @media (max-width:1000px){ main{grid-template-columns:1fr;} }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:0 0 12px; font-weight:600; }
+  label { display:block; font-weight:550; margin:10px 0 4px; }
+  textarea, input[type=text], input[type=number], select { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:7px; font:inherit; background:#fff; }
+  textarea { min-height:78px; resize:vertical; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
+  .seg label { flex:1; margin:0; text-align:center; padding:7px 4px; cursor:pointer; font-weight:500; border-right:1px solid var(--line); }
+  .seg label:last-child { border-right:0; }
+  .seg input { display:none; }
+  .seg input:checked + span { color:#fff; }
+  .seg label:has(input:checked) { background:var(--acc); color:#fff; }
+  .check { display:flex; gap:8px; align-items:flex-start; margin:8px 0; font-weight:500; cursor:pointer; }
+  .check small { display:block; color:var(--mute); font-weight:400; }
+  .check input { margin-top:3px; }
+  .check.off { opacity:.45; }
+  button { font:inherit; font-weight:600; border:0; border-radius:7px; padding:9px 14px; cursor:pointer; background:var(--acc); color:#fff; }
+  button.sec { background:#eef0f4; color:var(--ink); }
+  button.rec { background:#fee2e2; color:var(--bad); }
+  button.rec.on { background:var(--bad); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  .presets { display:flex; flex-wrap:wrap; gap:6px; }
+  .presets button { padding:5px 9px; font-size:12px; font-weight:550; }
+  pre { margin:0; font:12px/1.5 var(--mono); background:#0f1218; color:#d7dde8; padding:12px; border-radius:8px; overflow:auto; max-height:340px; white-space:pre-wrap; word-break:break-word; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:99px; font-weight:650; font-size:12px; }
+  .b-ok { background:var(--okbg); color:var(--ok); } .b-warn { background:var(--warnbg); color:var(--warn); } .b-bad { background:var(--badbg); color:var(--bad); } .b-mute { background:#eef0f4; color:var(--mute); }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; }
+  .kpi { border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .kpi b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+  .kpi span { color:var(--mute); font-size:12px; }
+  .cmp { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  @media (max-width:1300px){ .cmp{grid-template-columns:1fr;} }
+  .cmp div { border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .cmp h3 { margin:0 0 6px; font-size:12px; color:var(--mute); text-transform:uppercase; letter-spacing:.05em; }
+  .cmp p { margin:0; white-space:pre-wrap; }
+  .imgbox { display:flex; justify-content:center; background:#0f1218; border-radius:8px; padding:8px; min-height:60px; }
+  .imgbox img { max-width:100%; max-height:520px; border-radius:4px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--mute); font-weight:600; }
+  .hdrs { font:12px var(--mono); color:var(--mute); margin:6px 0 0; }
+  .step { display:flex; gap:8px; align-items:center; color:var(--mute); margin:2px 0; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#cbd0d8; } .dot.run { background:var(--acc); animation:p 1s infinite; } .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); }
+  @keyframes p { 50% { opacity:.3; } }
+  .case { padding:6px 10px; border-radius:7px; background:#eef0f4; margin:3px 0; font-weight:550; }
+  .case.cur { background:#e0e7ff; color:var(--acc); }
+  #banner { display:none; position:fixed; left:50%; bottom:28px; transform:translateX(-50%); background:#15171c; color:#fff; padding:12px 20px; border-radius:10px; font-size:16px; font-weight:600; z-index:9; max-width:80vw; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>FLUX.3 klein + PUP</h1>
+  <span class="sub">policy engine → prompt upsampler → klein</span>
+  <span class="sp"></span>
+  <span id="health" class="badge b-mute">checking…</span>
+  <button id="recBtn" class="rec" title="Records this browser tab to a .webm file">● Record screen</button>
+</header>
+
+<main>
+<section>
+  <div class="card">
+    <h2>Request</h2>
+    <label for="engine">Engine</label>
+    <select id="engine"></select>
+
+    <label for="prompt">Prompt</label>
+    <textarea id="prompt">a red fox in snow</textarea>
+
+    <div class="row">
+      <div><label for="size">Size</label>
+        <select id="size"><option>1K</option><option>2K</option><option>4K</option></select></div>
+      <div><label for="seed">Seed</label><input id="seed" type="number" value="7"></div>
+    </div>
+
+    <label>Reference image (optional, 1 max)</label>
+    <input id="file" type="file" accept="image/*">
+    <div id="thumb" class="hdrs"></div>
+  </div>
+
+  <div class="card">
+    <h2>PUP options</h2>
+    <label>How the <code>pup</code> field is sent</label>
+    <div class="seg" id="mode">
+      <label><input type="radio" name="mode" value="omit" checked><span>Not sent</span></label>
+      <label><input type="radio" name="mode" value="bool"><span>true / false</span></label>
+      <label><input type="radio" name="mode" value="obj"><span>Object</span></label>
+    </div>
+    <label class="check" id="enL"><input type="checkbox" id="enabled" checked><div>enabled<small>off = skip the upsampler, send the prompt as typed</small></div></label>
+    <label class="check" id="reqL"><input type="checkbox" id="required"><div>required<small>on = if PUP fails, return 503 instead of falling back</small></div></label>
+    <div class="btns">
+      <button id="go">Generate</button>
+      <button id="clear" class="sec">Clear history</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Test cases (click = fill and run)</h2>
+    <div class="presets" id="presets"></div>
+    <div class="btns"><button id="runAll" class="sec">▶ Run all cases (for recording)</button></div>
+    <div id="cases" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Body sent to the engine</h2>
+    <pre id="preview"></pre>
+  </div>
+</section>
+
+<section>
+  <div class="card">
+    <h2>Result <span id="status" class="badge b-mute" style="margin-left:8px">idle</span></h2>
+    <div id="steps"></div>
+    <div class="kpis" id="kpis" style="margin-top:12px"></div>
+    <div class="hdrs" id="hdrs"></div>
+  </div>
+
+  <div class="card">
+    <h2>Prompt: typed vs sent to klein</h2>
+    <div class="cmp">
+      <div><h3>original_prompt</h3><p id="orig">—</p></div>
+      <div><h3>upsampled_prompt</h3><p id="ups">—</p></div>
+    </div>
+    <div class="hdrs" id="pupinfo"></div>
+  </div>
+
+  <div class="card">
+    <h2>Image</h2>
+    <div class="imgbox"><img id="img" alt=""></div>
+  </div>
+
+  <div class="card">
+    <h2>Raw response (exact bytes from the engine)</h2>
+    <pre id="raw">—</pre>
+  </div>
+
+  <div class="card">
+    <h2>Final job record</h2>
+    <pre id="job">—</pre>
+  </div>
+
+  <div class="card">
+    <h2>History</h2>
+    <table><thead><tr><th>#</th><th>case</th><th>HTTP</th><th>pup</th><th>reason</th><th>submit s</th><th>render s</th><th>total s</th><th>KB</th></tr></thead><tbody id="hist"></tbody></table>
+  </div>
+</section>
+</main>
+<div id="banner"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const PATH = "/v1/generations/black-forest-labs/flux-3-image-klein";
+let refImage = null, runs = 0, busy = false;
+
+const DEFAULT_PROMPT = "a red fox in snow";
+const LONG_PROMPT = "A full-color outdoor photograph taken at eye level in the first hour after sunrise, showing a red fox standing alone in fresh, knee-deep snow at the edge of a quiet birch forest. The fox is slightly left of center, its body turned three quarters toward the camera, the head raised and alert, both ears pointed forward, amber eyes looking just past the lens. Its coat is a deep orange-red along the back and flanks, fading to cream on the cheeks, throat and chest, with dark brown, almost black, lower legs and paws that sink into the powder. The long bushy tail curves behind it and ends in a clean white tip that brushes the surface of the snow. Fine frost crystals cling to the fur around the muzzle and along the top of the head, and a faint cloud of breath hangs in the cold air in front of its nose. Low golden light comes from the left, catching the edges of the fur and throwing a long soft blue shadow across the snow to the right. Behind the fox, slender white birch trunks with black markings rise out of frame, blurred by a shallow depth of field, and between them the distant forest fades into pale blue haze. Small tracks lead from the lower left corner to where the fox stands. The snow in the foreground is sharp, with visible crystal texture, while everything beyond the fox is soft. The mood is calm, cold and clear, with natural colors, no people, no buildings and no text.";
+const CASES = [
+  { name: "Default (PUP on)",            mode: "omit", engine: "live",  say: "No pup field: PUP runs by default" },
+  { name: "pup:false",                   mode: "bool", enabled: false, engine: "live", say: "Client turns PUP off" },
+  { name: "enabled=false + required=true", mode: "obj", enabled: false, required: true, engine: "live", say: "Invalid combination: 400 before any generation" },
+  { name: "required=true, PUP up",       mode: "obj", enabled: true, required: true, engine: "live", say: "Required and PUP works" },
+  { name: "PUP down, fallback",          mode: "omit", engine: "pup-down", say: "PUP is down: falls back to the original prompt, 200" },
+  { name: "PUP down + required=true",    mode: "obj", enabled: true, required: true, engine: "pup-down", say: "PUP is down and required: 503, no generation" },
+  { name: "Edit: bicycle to green (ref image)", mode: "omit", engine: "live", image: "bike_reference.jpg", prompt: "change the bicycle to green and make it rain", seed: 11, say: "Reference image: PUP sees the image and keeps the scene" },
+  { name: "Edit: fox to night (ref image)",     mode: "omit", engine: "live", image: "fox_reference.jpg", prompt: "make it a night scene with snow falling", seed: 7, say: "Reference image: same fox, night scene" },
+  { name: "Long prompt (>200 words): PUP skipped", mode: "omit", engine: "live", prompt: LONG_PROMPT, say: "Prompt over 200 words: PUP is skipped, the original prompt is rendered" },
+  { name: "Long prompt + required=true", mode: "obj", enabled: true, required: true, engine: "live", prompt: LONG_PROMPT, say: "Prompt over 200 words and PUP required: 422, no PUP call, no generation" },
+];
+
+function readOptions() {
+  const mode = document.querySelector('input[name=mode]:checked').value;
+  const en = $("enabled").checked, rq = $("required").checked;
+  $("enL").classList.toggle("off", mode === "omit");
+  $("reqL").classList.toggle("off", mode !== "obj");
+  $("enabled").disabled = mode === "omit";
+  $("required").disabled = mode !== "obj";
+  return { mode, en, rq };
+}
+function buildBody() {
+  const { mode, en, rq } = readOptions();
+  const b = { prompt: $("prompt").value, size: $("size").value, seed: Number($("seed").value) };
+  if (refImage) b.images = [refImage];
+  if (mode === "bool") b.pup = en;
+  if (mode === "obj") b.pup = { enabled: en, required: rq };
+  return b;
+}
+function refresh() {
+  const b = buildBody();
+  const shown = JSON.parse(JSON.stringify(b));
+  if (shown.images) shown.images = shown.images.map(s => s.slice(0, 40) + "…(" + Math.round(s.length / 1024) + " KB)");
+  $("preview").textContent = JSON.stringify(shown, null, 2);
+}
+document.querySelectorAll("input,textarea,select").forEach(e => e.addEventListener("input", refresh));
+$("file").addEventListener("change", e => {
+  const f = e.target.files[0];
+  if (!f) { refImage = null; $("thumb").textContent = ""; return refresh(); }
+  const r = new FileReader();
+  r.onload = () => { refImage = r.result; $("thumb").textContent = f.name + " · " + Math.round(f.size / 1024) + " KB"; refresh(); };
+  r.readAsDataURL(f);
+});
+
+async function setImage(name) {
+  if (!name) { refImage = null; $("file").value = ""; $("thumb").textContent = ""; return; }
+  const blob = await (await fetch("/assets/" + name)).blob();
+  refImage = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+  $("thumb").textContent = name + " · " + Math.round(blob.size / 1024) + " KB (preset)";
+}
+async function applyCase(c) {
+  $("prompt").value = c.prompt || DEFAULT_PROMPT;
+  $("seed").value = c.seed ?? 7;
+  await setImage(c.image);
+  document.querySelector(`input[name=mode][value=${c.mode}]`).checked = true;
+  $("enabled").checked = c.enabled !== false;
+  $("required").checked = !!c.required;
+  if (c.engine && [...$("engine").options].some(o => o.value === c.engine)) $("engine").value = c.engine;
+  refresh();
+}
+
+function setStatus(text, cls) { $("status").textContent = text; $("status").className = "badge " + cls; }
+function step(id, text, state) {
+  let el = $("st_" + id);
+  if (!el) { el = document.createElement("div"); el.id = "st_" + id; el.className = "step"; el.innerHTML = '<i class="dot"></i><span></span>'; $("steps").appendChild(el); }
+  el.querySelector(".dot").className = "dot " + state; el.querySelector("span").textContent = text;
+}
+function kpi(label, value) { const d = document.createElement("div"); d.className = "kpi"; d.innerHTML = `<b>${value}</b><span>${label}</span>`; $("kpis").appendChild(d); }
+const sec = ms => (ms / 1000).toFixed(2);
+
+async function run(label) {
+  if (busy) return; busy = true; $("go").disabled = true;
+  const eng = $("engine").value, body = buildBody(), t0 = performance.now();
+  ["steps", "kpis", "hdrs", "pupinfo"].forEach(i => $(i).innerHTML = "");
+  ["orig", "ups"].forEach(i => $(i).textContent = "—");
+  $("raw").textContent = "—"; $("job").textContent = "—"; $("img").removeAttribute("src");
+  setStatus("running", "b-mute");
+  const row = { label: label || "manual", http: "", pup: "", reason: "", submit: "", render: "", total: "", kb: "" };
+  try {
+    step("sub", "POST " + PATH + " (engine → PUP → klein)", "run");
+    const resp = await fetch(`/e/${eng}${PATH}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const t1 = performance.now(), raw = await resp.text();
+    $("raw").textContent = raw;
+    $("hdrs").textContent = "x-policy-pup: " + (resp.headers.get("x-policy-pup") || "(none)") + "   retry-after: " + (resp.headers.get("retry-after") || "(none)") + "   content-type: " + (resp.headers.get("content-type") || "");
+    let j = {}; try { j = JSON.parse(raw); } catch {}
+    row.http = resp.status; row.submit = sec(t1 - t0);
+    const ok = resp.status >= 200 && resp.status < 300;
+    step("sub", `Engine answered HTTP ${resp.status} in ${sec(t1 - t0)} s (includes the PUP call)`, ok ? "ok" : "bad");
+    kpi("HTTP status", resp.status); kpi("submit latency (PUP + enqueue)", sec(t1 - t0) + " s");
+    if (j.original_prompt !== undefined) { $("orig").textContent = j.original_prompt ?? "—"; }
+    if (j.upsampled_prompt !== undefined) { $("ups").textContent = j.upsampled_prompt ?? "(not applied — original prompt was used)"; }
+    if (j.pup) {
+      row.pup = j.pup.applied ? "applied" : "not applied"; row.reason = j.pup.reason || "";
+      $("pupinfo").textContent = "pup: " + JSON.stringify(j.pup) + (j.upsampled_prompt ? "   ·   words " + j.original_prompt.split(/\s+/).length + " → " + j.upsampled_prompt.split(/\s+/).length : "");
+    }
+    if (!ok) {
+      const msg = j.error ? j.error.message : raw.slice(0, 200);
+      $("orig").textContent = body.prompt;
+      $("ups").textContent = "(no generation: " + msg + ")";
+      row.reason = msg; setStatus(resp.status + " " + (j.error ? j.error.code : "error"), resp.status >= 500 ? "b-bad" : "b-warn");
+      row.total = sec(t1 - t0); addHist(row); return;
+    }
+    const id = j.id; const tq = performance.now();
+    step("job", "Waiting for klein job " + id.slice(0, 8) + "…", "run");
+    let s;
+    for (;;) {
+      s = await (await fetch(`/e/${eng}/v1/jobs/${id}`)).json();
+      if (["completed", "failed", "cancelled"].includes(s.status)) break;
+      await new Promise(r => setTimeout(r, 200));
+    }
+    const t2 = performance.now();
+    $("job").textContent = JSON.stringify(s, null, 2);
+    step("job", `Job ${s.status} in ${sec(t2 - tq)} s`, s.status === "completed" ? "ok" : "bad");
+    kpi("render (queued → done)", sec(t2 - tq) + " s"); kpi("total (click → done)", sec(t2 - t0) + " s");
+    row.render = sec(t2 - tq); row.total = sec(t2 - t0);
+    if (s.status === "completed") {
+      step("img", "Fetching image", "run");
+      const blob = await (await fetch(`/e/${eng}/v1/jobs/${id}/content/0`)).blob();
+      $("img").src = URL.createObjectURL(blob);
+      kpi("image", Math.round(blob.size / 1024) + " KB"); row.kb = Math.round(blob.size / 1024);
+      step("img", "Image received", "ok"); setStatus(j.pup && !j.pup.applied ? "done — PUP not applied" : "done", j.pup && !j.pup.applied ? "b-warn" : "b-ok");
+    } else setStatus("job " + s.status, "b-bad");
+    addHist(row);
+  } catch (e) {
+    step("err", "Error: " + e, "bad"); setStatus("error", "b-bad"); row.reason = String(e); addHist(row);
+  } finally { busy = false; $("go").disabled = false; }
+}
+function addHist(r) {
+  runs++; const tr = document.createElement("tr");
+  tr.innerHTML = `<td>${runs}</td><td>${r.label}</td><td>${r.http}</td><td>${r.pup}</td><td>${r.reason}</td><td>${r.submit}</td><td>${r.render}</td><td>${r.total}</td><td>${r.kb}</td>`;
+  $("hist").prepend(tr);
+}
+$("go").onclick = () => run();
+$("clear").onclick = () => { $("hist").innerHTML = ""; runs = 0; };
+
+function banner(t, ms = 2500) { const b = $("banner"); b.textContent = t; b.style.display = "block"; return new Promise(r => setTimeout(() => { b.style.display = "none"; r(); }, ms)); }
+const wait = ms => new Promise(r => setTimeout(r, ms));
+$("runAll").onclick = async () => {
+  if (busy) return; $("runAll").disabled = true;
+  const box = $("cases"); box.innerHTML = CASES.map((c, i) => `<div class="case" id="c${i}">${i + 1}. ${c.name}</div>`).join("");
+  for (let i = 0; i < CASES.length; i++) {
+    const c = CASES[i]; $("c" + i).classList.add("cur"); await applyCase(c);
+    await banner(`${i + 1}/${CASES.length}  ${c.say}`, 3000);
+    await run(c.name); await wait(2500);
+    $("c" + i).classList.remove("cur");
+  }
+  $("runAll").disabled = false; await banner("All cases done", 2000);
+};
+
+let rec = null, chunks = [];
+$("recBtn").onclick = async () => {
+  if (rec) { rec.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false, preferCurrentTab: true });
+    rec = new MediaRecorder(stream, { mimeType: "video/webm" }); chunks = [];
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(chunks, { type: "video/webm" }));
+      a.download = "pup-demo-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".webm"; a.click();
+      rec = null; $("recBtn").textContent = "● Record screen"; $("recBtn").classList.remove("on");
+    };
+    stream.getVideoTracks()[0].onended = () => rec && rec.stop();
+    rec.start(); $("recBtn").textContent = "■ Stop and save"; $("recBtn").classList.add("on");
+  } catch (e) { alert("Recording was not started: " + e); }
+};
+
+(async () => {
+  const cfg = await (await fetch("/api/config")).json();
+  $("engine").innerHTML = cfg.map(c => `<option value="${c.name}">${c.label}</option>`).join("");
+  $("presets").innerHTML = ""; CASES.forEach(c => { const b = document.createElement("button"); b.className = "sec"; b.textContent = c.name; b.onclick = async () => { if (busy) return; await applyCase(c); await run(c.name); }; $("presets").appendChild(b); });
+  try { const r = await fetch(`/e/${cfg[0].name}/v1/models`); $("health").textContent = "engine reachable"; $("health").className = "badge b-ok"; }
+  catch { $("health").textContent = "engine down"; $("health").className = "badge b-bad"; }
+  refresh();
+})();
+</script>
+</body>
+</html>
