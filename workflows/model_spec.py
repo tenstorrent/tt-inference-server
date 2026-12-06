@@ -290,9 +290,16 @@ class ImplSpec:
     # right for an implementation in tt-metal; one in another repository sets its own.
     code_revision: Optional[str] = None
 
-    def source_revision(self, tt_metal_commit: Optional[str]) -> Optional[str]:
-        """The revision source links use: ``code_revision``, else ``tt_metal_commit``."""
-        return self.code_revision or tt_metal_commit
+    def source_revision(
+        self, tt_metal_commit: Optional[str], released: Optional[str] = None
+    ) -> Optional[str]:
+        """The revision source links use.
+
+        ``released`` is the one a release recorded for an entry (a prod template's
+        ``code_revision``: the commit its image was built from). Else this
+        implementation's own ``code_revision``, else ``tt_metal_commit``.
+        """
+        return released or self.code_revision or tt_metal_commit
 
 
 tt_transformers_impl = ImplSpec(
@@ -1446,6 +1453,10 @@ class ModelSpecTemplate:
                 device_model_spec_with_perf = replace(
                     device_model_spec, perf_reference=perf_reference
                 )
+                # A release can record the commit an entry's image was built from
+                # (prod only, see ProdModelSpecTemplate.code_revision). Its link names
+                # that commit; without one ModelSpec links as the implementation says.
+                released_revision = getattr(self, "code_revision", None)
                 spec = ModelSpec(
                     # Core identity
                     device_type=device_type,
@@ -1469,6 +1480,11 @@ class ModelSpecTemplate:
                     repacked=self.repacked,
                     version=getattr(self, "version", None),
                     docker_image=getattr(self, "docker_image", None),
+                    code_link=generate_code_link(
+                        self.impl.repo_url, released_revision, self.impl.code_path
+                    )
+                    if released_revision
+                    else None,
                     status=self.status,
                     override_tt_config=device_model_spec.override_tt_config,
                     supported_modalities=self.supported_modalities,
@@ -1497,6 +1513,12 @@ class ProdModelSpecTemplate(ModelSpecTemplate):
     tt_metal_commit: str
     version: str
     vllm_commit: Optional[str] = None
+    # The commit of impl.repo_url the released image was built from, when the
+    # release knows it. Written for an entry served from the agentic-models image:
+    # the image tag names the tt-metal and vLLM commits but not the agentic-models
+    # one, and the revision the implementation names (ImplSpec.code_revision) is
+    # typed once while the image moves on. Source links prefer this value.
+    code_revision: Optional[str] = None
 
 
 # Catalog data lives in workflows/model_specs/catalog.yaml.

@@ -10,11 +10,15 @@ The scope is every ``release`` row of models-ci-config.json, or with
 A row built from this repository is pinned to ``--tt-metal-commit`` and
 ``--vllm-commit``. A row served from the agentic-models image is pinned to the
 commits in the tag of that image (scripts/release/agentic_models.py), so those two
-flags are needed only when the scope holds a built row.
+flags are needed only when the scope holds a built row. Such a row also gets
+``code_revision``, the agentic-models commit the image was built from
+(``--agentic-code-revision``, read from the image by the tt-shield run), when the
+release knows it: its code link then shows the code inside the released image.
 """
 
 import argparse
 import json
+import re
 import sys
 import tempfile
 from copy import deepcopy
@@ -61,7 +65,8 @@ DEFAULT_CI_CONFIG = REPO_ROOT / ".github" / "workflows" / "models-ci-config.json
 DEFAULT_DEV_DIR = REPO_ROOT / "workflows" / "model_specs" / "dev"
 DEFAULT_PROD_DIR = REPO_ROOT / "workflows" / "model_specs" / "prod"
 
-_PIN_FIELDS = ("version", "tt_metal_commit", "vllm_commit")
+_PIN_FIELDS = ("version", "tt_metal_commit", "vllm_commit", "code_revision")
+_FULL_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def _round_trip_yaml() -> YAML:
@@ -225,6 +230,7 @@ def _inject_pins(
     version: str,
     tt_metal_commit: str,
     vllm_commit: str | None,
+    code_revision: str | None = None,
 ) -> None:
     for field in _PIN_FIELDS:
         leaf.pop(field, None)
@@ -239,6 +245,8 @@ def _inject_pins(
     ]
     if vllm_commit is not None:
         pins.append(("vllm_commit", vllm_commit))
+    if code_revision is not None:
+        pins.append(("code_revision", code_revision))
     for offset, (key, value) in enumerate(pins):
         leaf.insert(
             insert_at + offset,
@@ -398,15 +406,25 @@ def promote(
     dry_run=False,
     release_input=None,
     agentic_image=None,
+    agentic_code_revision=None,
 ) -> dict:
     """Plan, validate, and optionally write exact leaf promotion.
 
     ``release_input`` (a ``ReleaseInput``) limits the scope to the entries it lists;
     without it every release row is promoted. ``agentic_image`` names the image the
     agentic-models entries are pinned to; without it the CI configuration's
-    ``agentic_image`` line is used.
+    ``agentic_image`` line is used. ``agentic_code_revision`` is the agentic-models
+    commit that image was built from; the agentic-models entries get it as
+    ``code_revision``. Empty when the release does not know it: they then link at
+    the revision their implementation names.
     """
     version = _require_non_empty("version", version)
+    agentic_code_revision = (agentic_code_revision or "").strip() or None
+    if agentic_code_revision and not _FULL_COMMIT_RE.fullmatch(agentic_code_revision):
+        raise ValueError(
+            f"agentic_code_revision must be a full commit (40 hex), "
+            f"got {agentic_code_revision!r}"
+        )
 
     ci_config = json.loads(Path(ci_config_path).read_text())
     if release_input is not None:
@@ -475,6 +493,7 @@ def promote(
                 version=version,
                 tt_metal_commit=agentic_pins.tt_metal_commit,
                 vllm_commit=agentic_pins.vllm_commit,
+                code_revision=agentic_code_revision,
             )
         else:
             _inject_pins(
@@ -669,6 +688,14 @@ def main(argv=None) -> int:
         help="Exact tag of the agentic-models image the release publishes "
         "(default: the agentic_image line of --ci-config)",
     )
+    parser.add_argument(
+        "--agentic-code-revision",
+        default=None,
+        help="agentic-models commit the released image was built from (its label, "
+        "as the tt-shield run recorded it). Written as code_revision into the "
+        "entries served from that image, for their code links. Empty: they link at "
+        "the revision their implementation names",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true", dest="json_output")
     args = parser.parse_args(argv)
@@ -686,6 +713,7 @@ def main(argv=None) -> int:
                 load_release_input(args.release_input) if args.release_input else None
             ),
             agentic_image=args.agentic_image,
+            agentic_code_revision=args.agentic_code_revision,
         )
     except (OSError, PyYAMLError, RuamelYAMLError, ValueError) as exc:
         if args.json_output:

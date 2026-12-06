@@ -16,8 +16,9 @@ images produced by the run's build jobs, grouped by engine family:
 and the image the run did not build but tested its agentic-models rows on:
 
     agentic <- job "resolve-agentic-models-image" (the tag pinned in
-               models-ci-config.json, the digest the run resolved it to, and the
-               tt-inference-server commit whose server code the image carries)
+               models-ci-config.json, the digest the run resolved it to, the
+               tt-inference-server commit whose server code the image carries,
+               and the agentic-models commit the image was built from)
 
 Usage
 -----
@@ -83,6 +84,12 @@ _AGENTIC_DIGEST_RE = re.compile(r"agentic-models-image-digest=\s*(sha256:[0-9a-f
 _AGENTIC_SERVER_CODE_COMMIT_RE = re.compile(
     r"agentic-models-tt-inference-server-commit=\s*([0-9a-f]{40})\b"
 )
+# The tenstorrent/agentic-models commit the image was built from (an image label):
+# the code of the models it serves. The tag does not name it. The release writes it
+# into the entries served from the image, for their code links, because the revision
+# the catalogue names for an implementation is typed once and the image moves on.
+# Empty for an image without the label.
+_AGENTIC_MODELS_COMMIT_RE = re.compile(r"agentic-models-commit=\s*([0-9a-f]{40})\b")
 
 
 def run_gh(args: list[str], binary: bool = False):
@@ -201,6 +208,12 @@ def extract_agentic_server_code_commit(log_text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def extract_agentic_models_commit(log_text: str) -> str | None:
+    """First `agentic-models-commit=<40 hex>` value in the log, or None."""
+    m = _AGENTIC_MODELS_COMMIT_RE.search(_ANSI_RE.sub("", log_text))
+    return m.group(1) if m else None
+
+
 def resolve_source_images(repo: str, run_id: str) -> dict[str, dict]:
     """Resolve each family's source image from the run's build jobs.
 
@@ -209,8 +222,9 @@ def resolve_source_images(repo: str, run_id: str) -> dict[str, dict]:
     or (an error condition) the log could not be fetched / held no tag.
     `log_fetch_error` is set only when the log download failed after retries.
     The `agentic` family also carries `digest`, the registry digest the run
-    resolved the pinned tag to, and `tt_inference_server_commit`: the commit the
-    server code inside the image was taken from (None when the image names none).
+    resolved the pinned tag to, `tt_inference_server_commit`: the commit the
+    server code inside the image was taken from, and `agentic_models_commit`: the
+    commit the image was built from (each None when the image names none).
     """
     result = {
         fam: {
@@ -224,6 +238,7 @@ def resolve_source_images(repo: str, run_id: str) -> dict[str, dict]:
     }
     result[AGENTIC_FAMILY]["digest"] = None
     result[AGENTIC_FAMILY]["tt_inference_server_commit"] = None
+    result[AGENTIC_FAMILY]["agentic_models_commit"] = None
     for job in list_jobs(repo, run_id):
         fam = job_family(job.get("name", ""))
         # First matching build job per family wins; skip non-build jobs and
@@ -247,6 +262,7 @@ def resolve_source_images(repo: str, run_id: str) -> dict[str, dict]:
             result[fam]["tt_inference_server_commit"] = (
                 extract_agentic_server_code_commit(log)
             )
+            result[fam]["agentic_models_commit"] = extract_agentic_models_commit(log)
     return result
 
 
@@ -388,6 +404,12 @@ def agentic_server_code_note(result: dict[str, dict]) -> str:
     )
 
 
+def _write_report(path: str | None, report: dict) -> None:
+    if path:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description="Resolve the vllm/media/forge source dev images built by a tt-shield Release run.",
@@ -415,9 +437,22 @@ def main() -> None:
         "lists an entry served from that image. Exits non-zero otherwise "
         "(skips the JSON/text report).",
     )
+    ap.add_argument(
+        "--json-out",
+        default=None,
+        help="Also write the JSON report to this file. With --expect it is written "
+        "only when the check passes, so the step that checked the run can hand on "
+        "what it read (the promotion needs the code commit of the tested image).",
+    )
     args = ap.parse_args()
 
     result = resolve_source_images(args.repo, args.run_id)
+    report = {
+        "run_id": args.run_id,
+        "repo": args.repo,
+        "images": {fam: result[fam]["image"] for fam in ALL_FAMILIES},
+        "detail": result,
+    }
 
     if args.expect or args.expect_agentic_image:
         expect = {
@@ -441,21 +476,13 @@ def main() -> None:
                 f"{args.expect_agentic_image} ({result[AGENTIC_FAMILY]['digest']}); "
                 f"{agentic_server_code_note(result)}"
             )
+        _write_report(args.json_out, report)
         return
 
+    _write_report(args.json_out, report)
     if args.json:
         # Compact {family: image|None} plus a detailed block for traceability.
-        print(
-            json.dumps(
-                {
-                    "run_id": args.run_id,
-                    "repo": args.repo,
-                    "images": {fam: result[fam]["image"] for fam in ALL_FAMILIES},
-                    "detail": result,
-                },
-                indent=2,
-            )
-        )
+        print(json.dumps(report, indent=2))
     else:
         print(f"Repo:   {args.repo}")
         print(f"Run:    {args.run_id}")

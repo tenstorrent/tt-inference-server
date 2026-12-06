@@ -32,6 +32,8 @@ OTHER_AGENTIC = (
 DIGEST = "sha256:b9e69338441124b38321a6b81639c031ac1b66c1bd0a8c9f1b5a0e93c2287c29"
 # The tt-inference-server commit whose vllm-tt-metal/src and utils the image carries.
 SERVER_CODE_COMMIT = "5d0a2cd433a8ec6bdea5ebc7e74ab10a5b2df425"
+# The agentic-models commit the image was built from: the code of its models.
+AGENTIC_MODELS_COMMIT = "4a7b956f71de4390acbbdd2e31aacf0fb67d85e4"
 
 # What tt-shield's save-build-results step prints in the two kinds of job.
 BUILD_LOG = f"""
@@ -42,7 +44,9 @@ AGENTIC_LOG = f"""
 2026-12-02T13:00:00Z image={AGENTIC}
 2026-12-02T13:00:01Z \x1b[36;1magentic-models-dev-image-tag={AGENTIC}\x1b[0m
 2026-12-02T13:00:01Z agentic-models-image-digest={DIGEST}
-2026-12-02T13:00:01Z agentic-models-commit=3d7200253f6f5415849d02f926513517ba8febb2
+2026-12-02T13:00:01Z agentic-models-commit={AGENTIC_MODELS_COMMIT}
+2026-12-02T13:00:01Z agentic-models-tt-metal-commit={TT_METAL}
+2026-12-02T13:00:01Z agentic-models-vllm-commit=f6fe76b
 2026-12-02T13:00:01Z agentic-models-tt-inference-server-commit={SERVER_CODE_COMMIT}
 """
 
@@ -86,7 +90,28 @@ def test_agentic_models_image_is_read_from_the_resolve_job(run):
     assert result["agentic"]["image"] == AGENTIC
     assert result["agentic"]["digest"] == DIGEST
     assert result["agentic"]["job_id"] == 2
+    assert result["agentic"]["agentic_models_commit"] == AGENTIC_MODELS_COMMIT
     assert result["media"]["image"] is None and result["forge"]["image"] is None
+
+
+def test_code_commit_of_the_image_is_not_taken_from_its_other_commits(run):
+    """The job prints four commits of the image; only one is the agentic-models one.
+
+    An image without that label gives none, and the release then keeps the revision
+    the catalogue names for the implementation.
+    """
+    without = "\n".join(
+        line
+        for line in AGENTIC_LOG.splitlines()
+        if "agentic-models-commit=" not in line
+    )
+    run([AGENTIC_JOB], {2: (without, None)})
+
+    result = rsi.resolve_source_images("tenstorrent/tt-shield", "1")
+
+    assert result["agentic"]["image"] == AGENTIC
+    assert result["agentic"]["tt_inference_server_commit"] == SERVER_CODE_COMMIT
+    assert result["agentic"]["agentic_models_commit"] is None
 
 
 def test_test_jobs_of_the_agentic_models_rows_are_not_the_resolve_job():
@@ -106,6 +131,7 @@ def test_run_without_agentic_models_rows_has_no_agentic_image(run):
         "log_fetch_error": None,
         "digest": None,
         "tt_inference_server_commit": None,
+        "agentic_models_commit": None,
     }
 
 
@@ -222,6 +248,54 @@ def test_json_report_carries_the_agentic_models_image_and_digest(
         "agentic": AGENTIC,
     }
     assert report["detail"]["agentic"]["digest"] == DIGEST
+    assert report["detail"]["agentic"]["agentic_models_commit"] == AGENTIC_MODELS_COMMIT
+
+
+def test_expect_mode_can_hand_on_what_it_read(run, monkeypatch, capsys, tmp_path):
+    """The check of a release runs before the promotion, and the promotion needs the
+    code commit of the tested image. One read of the run serves both."""
+    run([BUILD_JOB, AGENTIC_JOB], {1: (BUILD_LOG, None), 2: (AGENTIC_LOG, None)})
+    report = tmp_path / "tested_images.json"
+
+    code, captured = _main(
+        monkeypatch,
+        capsys,
+        "--run-id",
+        "1",
+        "--expect",
+        "ttm=,vllm=",
+        "--expect-agentic-image",
+        AGENTIC,
+        "--json-out",
+        str(report),
+    )
+
+    assert code == 0
+    assert "OK" in captured.out
+    detail = json.loads(report.read_text())["detail"]["agentic"]
+    assert detail["image"] == AGENTIC
+    assert detail["agentic_models_commit"] == AGENTIC_MODELS_COMMIT
+
+
+def test_failed_check_hands_nothing_on(run, monkeypatch, capsys, tmp_path):
+    run([AGENTIC_JOB], {2: (AGENTIC_LOG, None)})
+    report = tmp_path / "tested_images.json"
+
+    code, _ = _main(
+        monkeypatch,
+        capsys,
+        "--run-id",
+        "1",
+        "--expect",
+        "ttm=,vllm=",
+        "--expect-agentic-image",
+        OTHER_AGENTIC,
+        "--json-out",
+        str(report),
+    )
+
+    assert code not in (0, None)
+    assert not report.exists()
 
 
 def test_expect_mode_checks_the_agentic_models_image(run, monkeypatch, capsys):

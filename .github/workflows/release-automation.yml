@@ -306,6 +306,16 @@ jobs:
             echo "::error::main does not have${missing}. The post-release branch is cut from main and runs main's release scripts with the release list, after the images are published. Bring that change to main first."
             exit 1
           fi
+          # The same for the flags that step gives main's promotion.
+          unknown=""
+          for flag in --release-input --agentic-image --agentic-code-revision; do
+            git show FETCH_HEAD:scripts/release/promote_dev_spec_to_prod.py 2>/dev/null \
+              | grep -q -F -- "\"${flag}\"" || unknown="${unknown} ${flag}"
+          done
+          if [ -n "${unknown}" ]; then
+            echo "::error::promote_dev_spec_to_prod.py on main does not know${unknown}. The post-release branch is cut from main and runs main's promotion with it, after the images are published. Bring that change to main first."
+            exit 1
+          fi
           echo "Checking, on a copy, that main's agentic_image line can be kept in the carried configuration:"
           git show FETCH_HEAD:.github/workflows/models-ci-config.json > "${RUNNER_TEMP}/models-ci-config.json.main"
           cp .github/workflows/models-ci-config.json "${RUNNER_TEMP}/models-ci-config.json.check"
@@ -345,14 +355,32 @@ jobs:
           EXPECT_ARGS=(--expect "ttm=${TT_METAL_COMMIT},vllm=${VLLM_COMMIT}")
           if [ -n "${AGENTIC_IMAGE}" ]; then
             EXPECT_ARGS+=(--expect-agentic-image "${AGENTIC_IMAGE}")
+            EXPECT_ARGS+=(--json-out "${RUNNER_TEMP}/tested_images.json")
           fi
           python3 scripts/release/resolve_release_source_images.py \
             --run-id "${TT_SHIELD_RUN_ID}" \
             "${EXPECT_ARGS[@]}"
 
+          # The agentic-models commit the tested image was built from. Its tag does
+          # not name it; tt-shield read it from the image (a label). The entries
+          # served from the image get it for their code links (Step 1), so a link
+          # shows the code inside the released image. Empty when no such entry is
+          # released, or when the image has no label: those entries then link at the
+          # revision the catalogue names for their implementation.
+          AGENTIC_CODE_REVISION=""
+          if [ -n "${AGENTIC_IMAGE}" ]; then
+            AGENTIC_CODE_REVISION=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['detail']['agentic'].get('agentic_models_commit') or '')" "${RUNNER_TEMP}/tested_images.json")
+            if [ -z "${AGENTIC_CODE_REVISION}" ]; then
+              echo "::warning::The tested agentic-models image names no agentic-models commit (label com.tenstorrent.agentic-models.revision). The code links of its entries use the revision the catalogue names for their implementation, which can be older than the code in the image."
+            fi
+          fi
+          echo "AGENTIC_CODE_REVISION=${AGENTIC_CODE_REVISION}" >> "$GITHUB_ENV"
+
       # ----- Step 1: promote dev model specs -> prod (release-scoped only).
       #       Listed entries only. Built entries get the typed commits; an
-      #       agentic-models entry gets the commits in the tag of AGENTIC_IMAGE. -----
+      #       agentic-models entry gets the commits in the tag of AGENTIC_IMAGE and,
+      #       as code_revision, the agentic-models commit that image was built from
+      #       (AGENTIC_CODE_REVISION, from the check above). -----
       - name: "Step 1 — promote dev specs to prod"
         run: |
           python3 scripts/release/promote_dev_spec_to_prod.py \
@@ -360,7 +388,8 @@ jobs:
             --release-input "${RELEASE_INPUT}" \
             --tt-metal-commit "${TT_METAL_COMMIT}" \
             --vllm-commit "${VLLM_COMMIT}" \
-            --agentic-image "${AGENTIC_IMAGE}"
+            --agentic-image "${AGENTIC_IMAGE}" \
+            --agentic-code-revision "${AGENTIC_CODE_REVISION}"
 
       # ----- Step 2: regenerate model-support docs + release_model_spec.json ----
       - name: "Step 2 — export model spec (docs + JSON)"
@@ -480,6 +509,8 @@ jobs:
           # The tt-inference-server commit the server code inside that image was
           # taken from. A record only: the run tested the image with that code.
           AGENTIC_SERVER_CODE=$(python3 -c "import json;print(json.load(open('${RUNNER_TEMP}/source_images.json'))['detail']['agentic'].get('tt_inference_server_commit') or 'None')")
+          # The agentic-models commit the image was built from: the code of its models.
+          AGENTIC_MODELS_CODE=$(python3 -c "import json;print(json.load(open('${RUNNER_TEMP}/source_images.json'))['detail']['agentic'].get('agentic_models_commit') or 'None')")
 
           # Human-readable summary on the run page.
           {
@@ -496,6 +527,10 @@ jobs:
             if [ "${AGENTIC_SERVER_CODE}" != "None" ]; then
               echo
               echo "Server code inside the agentic-models image (\`vllm-tt-metal/src\`, \`utils\`), as the run tested it: tt-inference-server \`${AGENTIC_SERVER_CODE}\`"
+            fi
+            if [ "${AGENTIC_MODELS_CODE}" != "None" ]; then
+              echo
+              echo "Model code inside the agentic-models image: agentic-models \`${AGENTIC_MODELS_CODE}\` (the code links of the released entries use it)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1002,14 +1037,16 @@ jobs:
       - name: "Post-release: regenerate artifacts (same 4 steps, on post-release branch)"
         run: |
           python -m pip install -r requirements-dev.txt
-          # The same list and the same agentic-models image as the release itself:
-          # the configuration on this branch can name a newer image.
+          # The same list, the same agentic-models image and the same code commit
+          # of that image as the release itself: the configuration on this branch
+          # can name a newer image.
           python3 scripts/release/promote_dev_spec_to_prod.py \
             --version "${RELEASE_VERSION}" \
             --release-input "${RELEASE_INPUT}" \
             --tt-metal-commit "${TT_METAL_COMMIT}" \
             --vllm-commit "${VLLM_COMMIT}" \
-            --agentic-image "${AGENTIC_IMAGE}"
+            --agentic-image "${AGENTIC_IMAGE}" \
+            --agentic-code-revision "${AGENTIC_CODE_REVISION}"
           python3 scripts/release/export_model_spec.py
           python -m workflows.helm_generator
           helm-docs \

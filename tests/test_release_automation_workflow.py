@@ -37,6 +37,8 @@ NEWER_AGENTIC_IMAGE = f"{AGENTIC_REPOSITORY}:0.26.1-{'5' * 40}-abc1234-99"
 DIGEST = "sha256:b9e69338441124b38321a6b81639c031ac1b66c1bd0a8c9f1b5a0e93c2287c29"
 # The tt-inference-server commit whose vllm-tt-metal/src and utils the image carries.
 SERVER_CODE_COMMIT = "5d0a2cd433a8ec6bdea5ebc7e74ab10a5b2df425"
+# The agentic-models commit the tested image was built from (an image label).
+IMAGE_CODE_COMMIT = "4a7b956f71de4390acbbdd2e31aacf0fb67d85e4"
 AGENTIC_RELEASE_IMAGE = (
     "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:"
     "0.28.0-37178622051a-f6fe76b"
@@ -206,6 +208,19 @@ def test_both_promotions_name_the_released_agentic_models_image():
     ]
     assert len(runs) == 2
     assert all('--agentic-image "${AGENTIC_IMAGE}"' in run for run in runs)
+
+
+def test_both_promotions_get_the_code_commit_of_the_tested_image():
+    """The released entries and the ones regenerated on main must link the same code."""
+    runs = [
+        s["run"]
+        for s in _steps()
+        if "python3 scripts/release/promote_dev_spec_to_prod.py" in s.get("run", "")
+    ]
+    assert len(runs) == 2
+    assert all(
+        '--agentic-code-revision "${AGENTIC_CODE_REVISION}"' in run for run in runs
+    )
 
 
 # --- Resolve inputs ------------------------------------------------------------------------
@@ -968,11 +983,15 @@ def test_guards_come_before_the_steps_they_protect():
     }
 
 
+PROMOTION_FLAGS = ("--release-input", "--agentic-image", "--agentic-code-revision")
+
+
 def _main_guard(
     tmp_path,
     *,
     main_scripts=("release_input.py", "agentic_models.py"),
     main_image=NEWER_AGENTIC_IMAGE,
+    main_promotion_flags=PROMOTION_FLAGS,
 ):
     """Run the guard in a clone of `stable` whose origin has the given `main`."""
     origin = tmp_path / "origin"
@@ -983,6 +1002,9 @@ def _main_guard(
     config.write_text(_config_text(main_image, {"on-main": {}}))
     for name in main_scripts:
         (origin / "scripts" / "release" / name).write_text("# main\n")
+    (origin / "scripts" / "release" / "promote_dev_spec_to_prod.py").write_text(
+        "".join(f'parser.add_argument("{flag}")\n' for flag in main_promotion_flags)
+    )
     _git(origin, "add", ".")
     _git(origin, "commit", "-q", "-m", "main")
 
@@ -1020,6 +1042,18 @@ def test_main_without_the_release_scripts_stops_the_release_at_the_start(tmp_pat
     assert (
         "::error::main does not have scripts/release/release_input.py" in result.stdout
     )
+
+
+@pytest.mark.parametrize("unknown", PROMOTION_FLAGS)
+def test_main_whose_promotion_lacks_a_flag_stops_the_release_at_the_start(
+    tmp_path, unknown
+):
+    """The post-release step runs main's promotion with these flags, after the images
+    are published. A main that does not know one of them would fail there."""
+    flags = tuple(flag for flag in PROMOTION_FLAGS if flag != unknown)
+    result, _ = _main_guard(tmp_path, main_promotion_flags=flags)
+    assert result.returncode != 0
+    assert "::error::" in result.stdout and unknown in result.stdout
 
 
 def test_image_line_of_main_that_cannot_be_kept_stops_the_release_at_the_start(
@@ -1081,20 +1115,34 @@ def test_image_built_with_another_user_stops_before_anything_is_published(tmp_pa
 # --- validation against the tt-shield run -------------------------------------------------
 
 
-def _validate_args(tmp_path, **env):
-    """The arguments the step gives resolve_release_source_images.py."""
+def _validate(tmp_path, *, code_commit=IMAGE_CODE_COMMIT, **env):
+    """Run the step with a stand-in for resolve_release_source_images.py.
+
+    The stand-in records its arguments and, asked to (--json-out), writes the report
+    of a run whose agentic-models image names `code_commit`.
+    """
     work = tmp_path / "work"
     (work / "scripts" / "release").mkdir(parents=True)
     recorded = tmp_path / "args.json"
+    report = {"detail": {"agentic": {"agentic_models_commit": code_commit}}}
     (work / "scripts" / "release" / "resolve_release_source_images.py").write_text(
-        f"import json, sys\njson.dump(sys.argv[1:], open({str(recorded)!r}, 'w'))\n"
+        "import json, sys\n"
+        f"json.dump(sys.argv[1:], open({str(recorded)!r}, 'w'))\n"
+        "if '--json-out' in sys.argv:\n"
+        "    path = sys.argv[sys.argv.index('--json-out') + 1]\n"
+        f"    json.dump({report!r}, open(path, 'w'))\n"
     )
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    github_env = tmp_path / "github_env"
     base = {
         "TT_SHIELD_RUN_ID": "46884364953",
         "TT_METAL_COMMIT": "",
         "VLLM_COMMIT": "",
         "AGENTIC_IMAGE": "",
         "DRY_RUN": "false",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ENV": str(github_env),
     }
     result = _bash(
         _script("Validate input commits against the tt-shield run"),
@@ -1102,7 +1150,13 @@ def _validate_args(tmp_path, **env):
         {**base, **env},
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    return json.loads(recorded.read_text())
+    args = json.loads(recorded.read_text())
+    return args, _key_values(github_env), result, runner_temp
+
+
+def _validate_args(tmp_path, **env):
+    """The arguments the step gives resolve_release_source_images.py."""
+    return _validate(tmp_path, **env)[0]
 
 
 def test_standard_only_release_validates_the_typed_commits_as_before(tmp_path):
@@ -1116,7 +1170,7 @@ def test_standard_only_release_validates_the_typed_commits_as_before(tmp_path):
 
 
 def test_release_with_an_agentic_models_entry_also_checks_the_tested_image(tmp_path):
-    args = _validate_args(tmp_path, AGENTIC_IMAGE=AGENTIC_IMAGE)
+    args, _, _, runner_temp = _validate(tmp_path, AGENTIC_IMAGE=AGENTIC_IMAGE)
     assert args == [
         "--run-id",
         "46884364953",
@@ -1124,7 +1178,36 @@ def test_release_with_an_agentic_models_entry_also_checks_the_tested_image(tmp_p
         "ttm=,vllm=",
         "--expect-agentic-image",
         AGENTIC_IMAGE,
+        # What the check read is kept: the promotion needs one value of it.
+        "--json-out",
+        str(runner_temp / "tested_images.json"),
     ]
+
+
+def test_code_commit_of_the_tested_image_is_handed_to_the_promotions(tmp_path):
+    """The image tag does not name the agentic-models commit; the run read it from
+    the image. The entries served from the image get it for their code links."""
+    _, env, result, _ = _validate(tmp_path, AGENTIC_IMAGE=AGENTIC_IMAGE)
+    assert env == {"AGENTIC_CODE_REVISION": IMAGE_CODE_COMMIT}
+    assert "::warning::" not in result.stdout
+
+
+def test_image_that_names_no_code_commit_only_warns(tmp_path):
+    """An image without the label is released all the same; its entries link at the
+    revision the catalogue names for their implementation."""
+    _, env, result, _ = _validate(
+        tmp_path, AGENTIC_IMAGE=AGENTIC_IMAGE, code_commit=None
+    )
+    assert env == {"AGENTIC_CODE_REVISION": ""}
+    assert "::warning::" in result.stdout
+    assert "com.tenstorrent.agentic-models.revision" in result.stdout
+
+
+def test_standard_only_release_asks_for_no_code_commit(tmp_path):
+    args, env, result, _ = _validate(tmp_path, TT_METAL_COMMIT="a" * 40)
+    assert "--json-out" not in args
+    assert env == {"AGENTIC_CODE_REVISION": ""}
+    assert "::warning::" not in result.stdout
 
 
 def test_dry_run_validates_the_tested_image_as_a_real_release_does(tmp_path):
@@ -1132,7 +1215,9 @@ def test_dry_run_validates_the_tested_image_as_a_real_release_does(tmp_path):
     code for a dry run to excuse."""
     real = _validate_args(tmp_path, AGENTIC_IMAGE=AGENTIC_IMAGE)
     dry = _validate_args(tmp_path / "dry", AGENTIC_IMAGE=AGENTIC_IMAGE, DRY_RUN="true")
-    assert dry == real
+    # The last argument is a file in the runner's own temp folder.
+    assert dry[:-1] == real[:-1]
+    assert dry[-2] == real[-2] == "--json-out"
 
 
 # --- the images the tt-shield run gives ---------------------------------------------------
@@ -1150,6 +1235,7 @@ def _resolve_source_images(tmp_path, **agentic):
         "log_fetch_error": None,
         "digest": None,
         "tt_inference_server_commit": None,
+        "agentic_models_commit": None,
         **agentic,
     }
     report = {
@@ -1204,6 +1290,17 @@ def test_release_summary_names_the_server_code_inside_the_agentic_models_image(
     assert f"tt-inference-server `{SERVER_CODE_COMMIT}`" in summary
 
 
+def test_release_summary_names_the_code_commit_the_links_use(tmp_path):
+    _, summary = _resolve_source_images(
+        tmp_path,
+        image=AGENTIC_IMAGE,
+        digest=DIGEST,
+        agentic_models_commit=IMAGE_CODE_COMMIT,
+    )
+    assert f"agentic-models `{IMAGE_CODE_COMMIT}`" in summary
+    assert "code links" in summary
+
+
 @pytest.mark.parametrize(
     "agentic",
     [{}, {"image": AGENTIC_IMAGE, "digest": DIGEST}],
@@ -1215,3 +1312,4 @@ def test_release_summary_says_nothing_of_a_server_code_commit_it_does_not_know(
     out, summary = _resolve_source_images(tmp_path, **agentic)
     assert out["agentic"] == (agentic.get("image") or "None")
     assert "Server code" not in summary
+    assert "code links" not in summary

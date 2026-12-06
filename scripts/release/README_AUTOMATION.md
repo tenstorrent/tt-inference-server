@@ -119,9 +119,25 @@ When the release lists an entry served from the agentic-models image, one more t
 
 Nothing is asked of the server code inside that image (see "Models served from the agentic-models image" below). The step prints the tt-inference-server commit that code was taken from, and the run summary of 4.11 repeats it.
 
+The same step keeps one more value the tt-shield job read from the image: the agentic-models commit the image was built from (label `com.tenstorrent.agentic-models.revision`). The image tag does not name it. 4.5 writes it into the released entries. An image without the label only gives a warning here.
+
 ### 4.5 Promote dev → prod specs
 Runs `promote_dev_spec_to_prod.py`: copies the release-listed model specs from `dev` to `prod`, pinning this release's `version`, `tt_metal_commit` and `vllm_commit`.
 An entry built from this repository gets the two typed commits. An entry served from the agentic-models image gets the commits in the tag of that image.
+
+An entry served from the agentic-models image also gets `code_revision`, the agentic-models commit that image was built from (from 4.4):
+
+```yaml
+- weights:
+    - google/gemma-4-12B-it
+  version: "0.28.0"
+  tt_metal_commit: "37178622051a06321789c9962d1c4b9b753a8131"   # from the image tag
+  vllm_commit: "f6fe76b"                                        # from the image tag
+  code_revision: "4a7b956f71de4390acbbdd2e31aacf0fb67d85e4"     # from the image itself
+  impl: gemma4_12b_qb2
+```
+
+The link "Implementation Code" on the docs page and the `code_link` of the released spec use it, so they show the code inside the released image. Without it they use the revision `workflows/model_spec.py` names for the implementation (`code_revision` of its `ImplSpec`). That one is typed once, when the implementation is added, and the image moves on: for the first tested image four of the seven model packages had changed in between.
 
 ### 4.6 Duplicate guard
 Asserts the promotion did not create a **shadowed duplicate** (a stale prod block left behind for the same model+device). If found, the run fails so the dead block never reaches the docs/catalogue. (See the manual pre-flight in `README_MANUAL.md`.)

@@ -6,9 +6,13 @@
 
 An entry built from this repository is pinned to the commits typed for the release.
 An entry served from the agentic-models image is pinned to the commits in the tag
-of the image models-ci-config.json names, so nobody types them.
+of the image models-ci-config.json names, so nobody types them. The tag does not
+name the agentic-models commit the image was built from; the tt-shield run reads
+it from the image, and the release writes it into the entry for the code link.
 """
 
+import contextlib
+import io
 import json
 import textwrap
 
@@ -20,15 +24,25 @@ from scripts.release.agentic_models import (
     agentic_release_image,
     parse_agentic_image,
 )
+from scripts.release.generate_model_support_docs import generate_doc_pages
 from scripts.release.promote_dev_spec_to_prod import main, promote
 from scripts.release.release_input import parse_release_input
 from scripts.release.release_scope import load_prod_leaves
-from workflows.model_spec import MODEL_SPEC_CATALOG_FILES
+from workflows.model_spec import (
+    AGENTIC_MODELS_QB2_REVISION,
+    MODEL_SPEC_CATALOG_FILES,
+    load_templates_from_yaml,
+)
 
 TT_METAL = "37178622051a06321789c9962d1c4b9b753a8131"
 IMAGE = f"{AGENTIC_IMAGE_REPOSITORY}:0.26.1-{TT_METAL}-f6fe76b-266522477843083"
 NEWER_TT_METAL = "58afa8579450ba8afd6df45d05ad01b2860cd32b"
 NEWER_IMAGE = f"{AGENTIC_IMAGE_REPOSITORY}:0.26.1-{NEWER_TT_METAL}-abc1234-99"
+
+# The agentic-models commit the image was built from (its label, as the tt-shield run
+# recorded it). Not the revision the catalogue names for the implementation.
+IMAGE_CODE_COMMIT = "4a7b956f71de4390acbbdd2e31aacf0fb67d85e4"
+GEMMA_CODE = "src/agentic_models/models/gemma_4_12b_it/vllm"
 
 GEMMA = "google/gemma-4-12B-it"
 BUILT = (GEMMA, "P300X2", "vLLM", "tt_transformers")
@@ -134,6 +148,246 @@ def _pins(prod_dir):
         identity: (leaf.pin.version, leaf.pin.tt_metal_commit, leaf.pin.vllm_commit)
         for identity, leaf in load_prod_leaves(prod_dir).items()
     }
+
+
+def _entries(prod_dir):
+    """The released llm entries as written, by implementation."""
+    document = yaml.safe_load((prod_dir / "llm.yaml").read_text())
+    return {entry["impl"]: entry for entry in document["templates"]}
+
+
+def _code_links(prod_dir):
+    return {
+        spec.impl.impl_id: spec.code_link
+        for template in load_templates_from_yaml(prod_dir / "llm.yaml", env="prod")
+        for spec in template.expand_to_specs()
+    }
+
+
+def test_agentic_entry_gets_the_code_commit_of_the_released_image(repo):
+    tmp_path, dev_dir, prod_dir = repo
+
+    promote(
+        _ci(tmp_path),
+        dev_dir,
+        prod_dir,
+        version="0.28.0",
+        release_input=_list(AGENTIC_ENTRY, BUILT_ENTRY),
+        agentic_code_revision=IMAGE_CODE_COMMIT,
+        **TYPED,
+    )
+
+    entries = _entries(prod_dir)
+    assert entries["gemma4_12b_qb2"]["code_revision"] == IMAGE_CODE_COMMIT
+    # Entries built from this repository link at their tt-metal commit, as before.
+    assert "code_revision" not in entries["tt_transformers"]
+    links = _code_links(prod_dir)
+    assert links["gemma4_12b_qb2"] == (
+        f"https://github.com/tenstorrent/agentic-models/tree/{IMAGE_CODE_COMMIT}/"
+        f"{GEMMA_CODE}"
+    )
+    assert "/tt-metal/tree/typed-metal/" in links["tt_transformers"]
+
+
+def test_code_commit_is_written_next_to_the_other_pins(repo):
+    tmp_path, dev_dir, prod_dir = repo
+    promote(
+        _ci(tmp_path),
+        dev_dir,
+        prod_dir,
+        version="0.28.0",
+        release_input=_list(AGENTIC_ENTRY),
+        agentic_code_revision=IMAGE_CODE_COMMIT,
+    )
+
+    keys = list(_entries(prod_dir)["gemma4_12b_qb2"])
+    start = keys.index("version")
+    assert keys[start : start + 5] == [
+        "version",
+        "tt_metal_commit",
+        "vllm_commit",
+        "code_revision",
+        "device_model_specs",
+    ]
+
+
+def test_release_that_does_not_know_the_commit_links_as_the_catalogue_says(repo):
+    """An image without the label, or a promotion run by hand without the value."""
+    tmp_path, dev_dir, prod_dir = repo
+
+    promote(
+        _ci(tmp_path),
+        dev_dir,
+        prod_dir,
+        version="0.28.0",
+        release_input=_list(AGENTIC_ENTRY),
+    )
+
+    assert "code_revision" not in _entries(prod_dir)["gemma4_12b_qb2"]
+    assert (
+        f"/tree/{AGENTIC_MODELS_QB2_REVISION}/"
+        in _code_links(prod_dir)["gemma4_12b_qb2"]
+    )
+
+
+@pytest.mark.parametrize("empty", ["", "   "])
+def test_empty_code_commit_is_no_code_commit(repo, empty):
+    """The workflow always passes the flag; it is empty when nothing was read."""
+    tmp_path, dev_dir, prod_dir = repo
+    promote(
+        _ci(tmp_path),
+        dev_dir,
+        prod_dir,
+        version="0.28.0",
+        release_input=_list(AGENTIC_ENTRY),
+        agentic_code_revision=empty,
+    )
+    assert "code_revision" not in _entries(prod_dir)["gemma4_12b_qb2"]
+
+
+@pytest.mark.parametrize(
+    "value", ["4a7b956", "main", IMAGE_CODE_COMMIT.upper(), IMAGE_CODE_COMMIT + "0"]
+)
+def test_code_commit_must_be_a_full_commit(repo, value):
+    tmp_path, dev_dir, prod_dir = repo
+    before = (prod_dir / "llm.yaml").read_bytes()
+
+    with pytest.raises(ValueError, match="agentic_code_revision"):
+        promote(
+            _ci(tmp_path),
+            dev_dir,
+            prod_dir,
+            version="0.28.0",
+            release_input=_list(AGENTIC_ENTRY),
+            agentic_code_revision=value,
+        )
+
+    assert (prod_dir / "llm.yaml").read_bytes() == before
+
+
+def test_next_release_replaces_the_code_commit_of_the_last_one(repo):
+    """The commit belongs to the image of one release, not to the entry for good."""
+    tmp_path, dev_dir, prod_dir = repo
+    promote(
+        _ci(tmp_path),
+        dev_dir,
+        prod_dir,
+        version="0.28.0",
+        release_input=_list(AGENTIC_ENTRY),
+        agentic_code_revision=IMAGE_CODE_COMMIT,
+    )
+    newer = "b" * 40
+
+    promote(
+        _ci(tmp_path, image=NEWER_IMAGE),
+        dev_dir,
+        prod_dir,
+        version="0.29.0",
+        release_input=_list(AGENTIC_ENTRY, version="0.29.0"),
+        agentic_code_revision=newer,
+    )
+    assert _entries(prod_dir)["gemma4_12b_qb2"]["code_revision"] == newer
+
+    promote(
+        _ci(tmp_path, image=NEWER_IMAGE),
+        dev_dir,
+        prod_dir,
+        version="0.30.0",
+        release_input=_list(AGENTIC_ENTRY, version="0.30.0"),
+    )
+    assert "code_revision" not in _entries(prod_dir)["gemma4_12b_qb2"]
+
+
+def test_second_promotion_with_the_code_commit_is_byte_idempotent(repo):
+    tmp_path, dev_dir, prod_dir = repo
+    kwargs = dict(
+        version="0.28.0",
+        release_input=_list(AGENTIC_ENTRY, BUILT_ENTRY),
+        agentic_code_revision=IMAGE_CODE_COMMIT,
+        **TYPED,
+    )
+    promote(_ci(tmp_path), dev_dir, prod_dir, **kwargs)
+    first = (prod_dir / "llm.yaml").read_bytes()
+
+    report = promote(_ci(tmp_path), dev_dir, prod_dir, **kwargs)
+
+    assert (prod_dir / "llm.yaml").read_bytes() == first
+    assert set(report["actions"].values()) == {"unchanged"}
+
+
+def test_docs_page_links_the_code_the_released_image_was_built_from(tmp_path):
+    """The row a reader clicks: "Implementation Code"."""
+    prod_dir = tmp_path / "prod"
+    prod_dir.mkdir()
+    (prod_dir / "llm.yaml").write_text(
+        textwrap.dedent(
+            f"""
+            templates:
+            - weights: [Qwen/Qwen3.6-35B-A3B]
+              impl: qwen36_35b_a3b_qb2
+              inference_engine: VLLM
+              version: "0.28.0"
+              tt_metal_commit: "{TT_METAL}"
+              vllm_commit: "f6fe76b"
+              code_revision: "{IMAGE_CODE_COMMIT}"
+              device_model_specs:
+                - {{device: P300X2, max_concurrency: 32, max_context: 262144, default_impl: true}}
+            """
+        )
+    )
+    templates = load_templates_from_yaml(prod_dir / "llm.yaml", env="prod")
+
+    docs = tmp_path / "docs"
+    with contextlib.redirect_stdout(io.StringIO()):
+        generate_doc_pages(templates, str(docs))
+    pages = [p.read_text() for p in docs.rglob("*.md")]
+    rows = [
+        line
+        for page in pages
+        for line in page.splitlines()
+        if line.startswith("| Implementation Code |")
+    ]
+
+    assert rows == [
+        "| Implementation Code | [qwen36-35b-a3b-qb2]"
+        f"(https://github.com/tenstorrent/agentic-models/tree/{IMAGE_CODE_COMMIT}/"
+        "src/agentic_models/models/qwen3_6_35b_a3b/vllm) |"
+    ]
+
+
+def test_cli_takes_the_code_commit(repo, capsys):
+    tmp_path, dev_dir, prod_dir = repo
+    release_input = tmp_path / "release_input.yaml"
+    release_input.write_text(
+        yaml.safe_dump(
+            {
+                "schema": "tt-inference-server/release-input/1",
+                "version": "0.28.0",
+                "models": [AGENTIC_ENTRY],
+            }
+        )
+    )
+
+    code = main(
+        [
+            "--ci-config",
+            str(_ci(tmp_path)),
+            "--dev-dir",
+            str(dev_dir),
+            "--prod-dir",
+            str(prod_dir),
+            "--version",
+            "0.28.0",
+            "--release-input",
+            str(release_input),
+            "--agentic-code-revision",
+            IMAGE_CODE_COMMIT,
+            "--json",
+        ]
+    )
+
+    assert code == 0, capsys.readouterr().out
+    assert _entries(prod_dir)["gemma4_12b_qb2"]["code_revision"] == IMAGE_CODE_COMMIT
 
 
 def test_agentic_only_release_needs_no_typed_commit(repo):

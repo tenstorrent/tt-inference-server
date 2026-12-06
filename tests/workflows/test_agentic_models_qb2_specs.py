@@ -6,6 +6,7 @@ import pytest
 
 from workflows.model_spec import (
     _IMPL_REGISTRY,
+    _build_template,
     AGENTIC_MODELS_QB2_REVISION,
     AGENTIC_MODELS_RELEASE_IMAGE,
     AGENTIC_MODELS_REPO_URL,
@@ -104,12 +105,13 @@ def test_agentic_models_impls_link_at_their_own_revision():
     assert tt_metal and all(impl.code_revision is None for impl in tt_metal)
 
 
-def _spec(impl, tt_metal_commit):
+def _spec(impl, tt_metal_commit, **pins):
     template = ProdModelSpecTemplate(
         impl=impl,
         version="0.0.0",
         tt_metal_commit=tt_metal_commit,
         vllm_commit="abc123",
+        **pins,
         inference_engine=InferenceEngine.VLLM.value,
         device_model_specs=[
             DeviceModelSpec(
@@ -145,6 +147,74 @@ def test_code_link_uses_the_impl_revision_else_tt_metal_commit():
     assert agentic.source_revision("1234567890ab") == AGENTIC_MODELS_QB2_REVISION
     with pytest.raises(ValueError, match="revision is None"):
         generate_code_link("https://example.com/r", None, "p")
+
+
+# --- the code commit of a released entry -----------------------------------------------
+# The image is built from a newer agentic-models commit than the one the implementation
+# names (tt-shield run 47450322398: image 4a7b956f, catalogue 3d720025, and the code of
+# four of the seven packages changed in between). A release writes the image's commit
+# into the entry, and the entry's link uses it.
+
+IMAGE_CODE_COMMIT = "4a7b956f71de4390acbbdd2e31aacf0fb67d85e4"
+
+
+def test_released_entry_links_the_code_its_image_was_built_from():
+    agentic = _IMPL_REGISTRY["qwen36_27b_qb2"]
+
+    released = _spec(
+        agentic, tt_metal_commit="1234567890ab", code_revision=IMAGE_CODE_COMMIT
+    )
+
+    assert released.code_link == (
+        f"{AGENTIC_MODELS_URL}/tree/{IMAGE_CODE_COMMIT}/"
+        "src/agentic_models/models/qwen3_6_27b/vllm"
+    )
+    assert agentic.source_revision("1234567890ab", IMAGE_CODE_COMMIT) == (
+        IMAGE_CODE_COMMIT
+    )
+
+
+def test_entry_without_its_own_code_commit_links_as_before():
+    agentic = _IMPL_REGISTRY["qwen36_27b_qb2"]
+    assert _spec(agentic, tt_metal_commit="1234567890ab").code_link == (
+        f"{AGENTIC_MODELS_URL}/tree/{AGENTIC_MODELS_QB2_REVISION}/"
+        "src/agentic_models/models/qwen3_6_27b/vllm"
+    )
+    assert agentic.source_revision("1234567890ab", None) == AGENTIC_MODELS_QB2_REVISION
+
+
+_ENTRY = {
+    "weights": ["Qwen/Qwen3.6-27B"],
+    "impl": "qwen36_27b_qb2",
+    "inference_engine": "VLLM",
+    "device_model_specs": [
+        {
+            "device": "P300X2",
+            "max_concurrency": 32,
+            "max_context": 262144,
+            "default_impl": True,
+        }
+    ],
+}
+_PINS = {
+    "version": "0.28.0",
+    "tt_metal_commit": "1234567890ab",
+    "vllm_commit": "abc123",
+}
+
+
+def test_code_commit_is_read_from_a_released_catalogue_entry():
+    template = _build_template(
+        {**_ENTRY, **_PINS, "code_revision": IMAGE_CODE_COMMIT}, env="prod"
+    )
+    [spec] = template.expand_to_specs()
+    assert f"/tree/{IMAGE_CODE_COMMIT}/" in spec.code_link
+
+
+def test_code_commit_is_a_release_pin_a_dev_entry_cannot_set():
+    """Like version and tt_metal_commit: a release writes it, nobody types it."""
+    with pytest.raises(ValueError, match="code_revision"):
+        _build_template({**_ENTRY, "code_revision": IMAGE_CODE_COMMIT}, env="dev")
 
 
 # --- the release image name ---------------------------------------------------------

@@ -106,7 +106,7 @@ Script that will execute this promotion automatically is:
 
 Script will take into account only models which are planned for the current release (have defined `release` job in `models-ci-config.json`)
 
-To promote only what a release lists, as the automation does, add `--release-input release_input.yaml` (see `README_AUTOMATION.md`, Step 2). The same option exists on `build_release_artifacts.py`, `create_post_release_pr.py` and `build_release_manifest.py`. An entry served from the agentic-models image takes its pins from the tag in the `agentic_image` line of `models-ci-config.json`, not from `--tt-metal-commit` / `--vllm-commit`.
+To promote only what a release lists, as the automation does, add `--release-input release_input.yaml` (see `README_AUTOMATION.md`, Step 2). The same option exists on `build_release_artifacts.py`, `create_post_release_pr.py` and `build_release_manifest.py`. An entry served from the agentic-models image takes its pins from the tag in the `agentic_image` line of `models-ci-config.json`, not from `--tt-metal-commit` / `--vllm-commit`. For its code link give `--agentic-code-revision <commit>`: the agentic-models commit the image was built from. The tt-shield job `resolve-agentic-models-image` prints it as `agentic-models-commit`. Without the option the link uses the revision `workflows/model_spec.py` names for the implementation, which can be older than the code in the image.
 
 Once the script is executed we need to verify which changes are being introduced into the production catalogue.
 

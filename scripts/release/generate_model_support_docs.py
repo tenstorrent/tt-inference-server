@@ -777,7 +777,8 @@ def generate_model_page_group_page(
 
         # Code link
         code_revision = target_template.impl.source_revision(
-            target_template.tt_metal_commit
+            target_template.tt_metal_commit,
+            getattr(target_template, "code_revision", None),
         )
         code_link = f"{target_template.impl.repo_url}/tree/{code_revision}/{target_template.impl.code_path}"
         lines.append(
