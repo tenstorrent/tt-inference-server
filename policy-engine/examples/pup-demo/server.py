@@ -4,19 +4,41 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 """Serves the PUP demo page and forwards /e/<name>/... to a policy engine."""
-import json, os, re, sys, urllib.request, urllib.error, uuid
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # name=url pairs, e.g. "live=http://127.0.0.1:8080,pup-down=http://127.0.0.1:8081"
-ENGINES = dict(p.split("=", 1) for p in os.environ.get("ENGINES", "live=http://127.0.0.1:8080").split(","))
-LABELS = dict(p.split("=", 1) for p in os.environ.get("ENGINE_LABELS", "").split(",") if "=" in p)
+ENGINES = dict(
+    p.split("=", 1)
+    for p in os.environ.get("ENGINES", "live=http://127.0.0.1:8080").split(",")
+)
+LABELS = dict(
+    p.split("=", 1) for p in os.environ.get("ENGINE_LABELS", "").split(",") if "=" in p
+)
 # The media server's default key; set API_KEY when the server uses another one.
 API_KEY = os.environ.get("API_KEY", "your-secret-key")
-ASSETS = {name: os.path.join(HERE, name) for name in ("bike_reference.jpg", "fox_reference.jpg")}
+ASSETS = {
+    name: os.path.join(HERE, name)
+    for name in ("bike_reference.jpg", "fox_reference.jpg")
+}
 KLEIN = "/v1/generations/black-forest-labs/flux-3-image-klein"
 JOB = re.compile(r"/v1/jobs/([0-9a-fA-F-]{36})(/content/0)?")
-DROP = {"connection", "transfer-encoding", "keep-alive", "content-length", "server", "date"}
+DROP = {
+    "connection",
+    "transfer-encoding",
+    "keep-alive",
+    "content-length",
+    "server",
+    "date",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -38,16 +60,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
-                return self.send(200, f.read(), {"Content-Type": "text/html; charset=utf-8"})
+                return self.send(
+                    200, f.read(), {"Content-Type": "text/html; charset=utf-8"}
+                )
         if self.path.startswith("/assets/"):
-            name = self.path[len("/assets/"):]
+            name = self.path[len("/assets/") :]
             if name not in ASSETS:
                 return self.send(404, b"not found", {})
             with open(ASSETS[name], "rb") as f:
                 return self.send(200, f.read(), {"Content-Type": "image/jpeg"})
         if self.path == "/api/config":
-            cfg = [{"name": n, "url": u, "label": LABELS.get(n, n)} for n, u in ENGINES.items()]
-            return self.send(200, json.dumps(cfg).encode(), {"Content-Type": "application/json"})
+            cfg = [
+                {"name": n, "url": u, "label": LABELS.get(n, n)}
+                for n, u in ENGINES.items()
+            ]
+            return self.send(
+                200, json.dumps(cfg).encode(), {"Content-Type": "application/json"}
+            )
         self.forward()
 
     do_POST = do_GET
@@ -63,8 +92,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, b"not a demo endpoint", {})
         length = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(length) if length else None
-        req = urllib.request.Request(ENGINES[name] + path, data=data, method=self.command)
-        req.add_header("Content-Type", self.headers.get("Content-Type", "application/json"))
+        req = urllib.request.Request(
+            ENGINES[name] + path, data=data, method=self.command
+        )
+        req.add_header(
+            "Content-Type", self.headers.get("Content-Type", "application/json")
+        )
         req.add_header("Authorization", "Bearer " + API_KEY)
         try:
             resp = urllib.request.urlopen(req, timeout=600)
@@ -72,8 +105,11 @@ class Handler(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:
             return self.send(e.code, e.read(), dict(e.headers))
         except Exception as e:
-            return self.send(502, json.dumps({"error": {"message": f"engine unreachable: {e}"}}).encode(),
-                             {"Content-Type": "application/json"})
+            return self.send(
+                502,
+                json.dumps({"error": {"message": f"engine unreachable: {e}"}}).encode(),
+                {"Content-Type": "application/json"},
+            )
 
 
 def engine_path(method, path):
@@ -84,7 +120,9 @@ def engine_path(method, path):
         return "/v1/models"
     m = JOB.fullmatch(path) if method == "GET" else None
     if m:
-        return f"/v1/jobs/{uuid.UUID(m.group(1))}" + ("/content/0" if m.group(2) else "")
+        return f"/v1/jobs/{uuid.UUID(m.group(1))}" + (
+            "/content/0" if m.group(2) else ""
+        )
     return None
 
 
