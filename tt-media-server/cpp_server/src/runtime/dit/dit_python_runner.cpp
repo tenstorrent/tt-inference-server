@@ -311,8 +311,18 @@ py::dict DiTRunner::callAdapter(const DiTRequest& request) {
   }
   validate(request);
   const auto started = std::chrono::steady_clock::now();
-  py::dict result =
-      python_->adapter.attr("call")(toPython(model_->buildCall(request)));
+  py::dict result;
+  try {
+    result =
+        python_->adapter.attr("call")(toPython(model_->buildCall(request)));
+  } catch (const py::error_already_set& e) {
+    // A payload that does not decode fails the request, not the service.
+    if (e.matches(py::module_::import("cpp_dit_adapters._common")
+                      .attr("MediaDecodeError"))) {
+      throw RequestError(e.what());
+    }
+    throw;
+  }
   TT_LOG_INFO("[DiT] {} task {} inference done in {:.1f} s",
               model_->spec().logName, request.taskId, secondsSince(started));
   return result;

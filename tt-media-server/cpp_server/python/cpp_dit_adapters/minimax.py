@@ -14,7 +14,7 @@ import tempfile
 import numpy as np
 
 from . import register
-from ._common import Adapter, decode_base64, decode_image
+from ._common import Adapter, MediaDecodeError, decode_base64, decode_image
 
 
 def _write_temp(b64: str, suffix: str) -> str:
@@ -100,12 +100,15 @@ def minimax(mesh, o: dict) -> Adapter:
         if "aspect_ratio" in kwargs:  # absent next to a keyframe
             kwargs["aspect_ratio"] = tuple(kwargs["aspect_ratio"])
         first, last = kwargs.pop("first_image", None), kwargs.pop("last_image", None)
-        if first or last:
-            kwargs["image"] = decode_image(first) if first else None
-            kwargs["last_image"] = decode_image(last) if last else None
         refs = kwargs.pop("references", None)
-        if refs is not None:
-            kwargs["references"] = _references(refs)
+        try:
+            if first or last:
+                kwargs["image"] = decode_image(first) if first else None
+                kwargs["last_image"] = decode_image(last) if last else None
+            if refs is not None:
+                kwargs["references"] = _references(refs)
+        except Exception as e:  # PIL, ffmpeg and audio decoders raise anything
+            raise MediaDecodeError(f"could not decode the request media: {e}") from e
         return _av_result(pipeline(prompt, **kwargs))
 
     return Adapter(run, pipeline)
