@@ -348,10 +348,16 @@ def validate_agentic_image(result: dict[str, dict], expected: str) -> list[str]:
             f"one ({expected}). Start the Release Automation again."
         ]
     if r["image"] != expected:
+        # Two ways lead here, and the run does not say which: the line changed
+        # after the run, or the run was started on another image.
         return [
             f"agentic-models image mismatch: models-ci-config.json pins {expected}, the "
-            f"tt-shield run tested {r['image']}. The line changed after that run; start a "
-            f"new tt-shield Release run and use its ID."
+            f"tt-shield run tested {r['image']}. Either the line changed after that run, "
+            f"or the run was started with another image (tt-shield input "
+            f"agentic-models-image). To release the image the run tested, set "
+            f"agentic_image to {r['image']} on the release branch. To release the "
+            f"pinned image, start a new tt-shield Release run with that input empty and "
+            f"use its ID."
         ]
     if not r.get("digest"):
         return [

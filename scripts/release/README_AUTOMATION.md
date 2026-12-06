@@ -115,7 +115,7 @@ A second guard checks that `main` can finish the release. The last steps of the 
 ### 4.4 Validate commits against the tt-shield run
 Reads the images the given tt-shield run actually built and confirms the `tt-metal` / `vLLM` commit inputs match them (the 7-char input must be a prefix of the built 40-char SHA). Guards against a typo'd commit that would pin the wrong build. Runs before any change is made.
 
-When the release lists an entry served from the agentic-models image, one more thing is checked against the tt-shield job `resolve-agentic-models-image`: the run must have tested exactly the image that `agentic_image` names on `stable`. If the line changed after the chosen run, the pipeline stops and prints both images: start a new tt-shield `Release` run and use its ID.
+When the release lists an entry served from the agentic-models image, one more thing is checked against the tt-shield job `resolve-agentic-models-image`: the run must have tested exactly the image that `agentic_image` names on `stable`. If the two differ, the pipeline stops and prints both images. Two things lead there. The line changed after the chosen run: start a new tt-shield `Release` run and use its ID. Or the run was started on another image (tt-shield input `agentic-models-image`, see "Models served from the agentic-models image" below): set `agentic_image` to the image the run tested, or start a new run with that input empty.
 
 Nothing is asked of the server code inside that image (see "Models served from the agentic-models image" below). The step prints the tt-inference-server commit that code was taken from, and the run summary of 4.11 repeats it.
 
@@ -254,6 +254,8 @@ Some vLLM implementations live in `tenstorrent/agentic-models`. The vLLM image b
 tt-shield reads both: marked rows leave the vLLM matrix, run on the pinned image and build nothing (tt-shield `.github/workflows/README.md`).
 
 **Switching to a new image** is one pull request that changes the `agentic_image` line. It reaches `main` and `stable` in the usual way, and from the next tt-shield run on that branch every marked row is tested on the new image.
+
+**Trying an image before the line changes** needs no pull request here: tt-shield's `release.yml` has the input `agentic-models-image`. With an image typed there, the marked rows of that one run are tested on it instead of the pinned one (same shape, one exact tag). A release still publishes only what `agentic_image` names. So to release an image that was tested this way, set the line to that image on `stable` before the Release Automation is started; the check of 4.4 then finds that the run tested exactly the pinned image.
 
 **For a release** nothing about the image is typed. List the entry in `release_input.yaml`; the pipeline reads `agentic_image` on `stable`, checks that the chosen tt-shield run tested exactly that image, takes the pins from its tag and publishes it as `ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:<version>-<tt-metal commit>-<vLLM commit>`.
 

@@ -153,6 +153,18 @@ def test_another_tested_image_stops_the_release_and_names_both():
     assert "new tt-shield" in errors[0]
 
 
+def test_another_tested_image_names_both_ways_to_go_on():
+    """Two things lead here: the line changed after the run, or the run was
+    started on another image (tt-shield release.yml, input agentic-models-image).
+    The first asks for a new run, the second usually for a new line."""
+    [error] = rsi.validate_agentic_image(_resolved(), OTHER_AGENTIC)
+    assert "agentic-models-image" in error
+    # Release what the run tested: the line has to name it.
+    assert f"set agentic_image to {AGENTIC}" in error
+    # Release what the line names: a run has to test it.
+    assert "new tt-shield Release run" in error and "use its ID" in error
+
+
 def test_run_that_tested_no_agentic_models_image_stops_the_release():
     errors = rsi.validate_agentic_image(
         _resolved(
