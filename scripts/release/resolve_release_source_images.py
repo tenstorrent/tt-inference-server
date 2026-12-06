@@ -13,6 +13,12 @@ images produced by the run's build jobs, grouped by engine family:
     media  <- build job "build-media-inference-server"
     forge  <- build job "build-forge-media-inference-server"
 
+and the image the run did not build but tested its agentic-models rows on:
+
+    agentic <- job "resolve-agentic-models-image" (the tag pinned in
+               models-ci-config.json, the digest the run resolved it to, and the
+               tt-inference-server commit whose server code the image carries)
+
 Usage
 -----
     # human-readable
@@ -53,11 +59,30 @@ BUILD_JOB_FAMILY = {
 }
 FAMILIES = ("vllm", "media", "forge")
 
+# The image of the rows marked image_source: agentic-models is prebuilt by
+# tenstorrent/agentic-models. The run builds nothing for them: this job resolves
+# the tag models-ci-config.json pins to its digest, every such row is tested on
+# that digest, and the job records both the way a build job records its image.
+# Kept apart from FAMILIES: the typed tt-metal / vLLM commits do not describe it.
+AGENTIC_FAMILY = "agentic"
+AGENTIC_JOB = "resolve-agentic-models-image"
+ALL_FAMILIES = FAMILIES + (AGENTIC_FAMILY,)
+JOB_FAMILY = {**BUILD_JOB_FAMILY, AGENTIC_JOB: AGENTIC_FAMILY}
+
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # The build jobs write `dev-image-tag=<url>` (summary/output) and
 # `dev_image_tag=<url>` (GITHUB_OUTPUT); accept either separator. Capture the
 # ghcr.io reference up to the first quote / space / comma.
 _TAG_RE = re.compile(r"dev[-_]image[-_]tag=\s*(ghcr\.io/[^\s\"',]+)")
+_AGENTIC_DIGEST_RE = re.compile(r"agentic-models-image-digest=\s*(sha256:[0-9a-f]{64})")
+# The tt-inference-server commit the image's own vllm-tt-metal/src and utils were
+# taken from when tenstorrent/agentic-models built it (an image label). tt-shield
+# tests the image with that code (run.py --no-source-mounts), so it is a record of
+# what was tested and gets published, never a condition. Empty for an image
+# without the label.
+_AGENTIC_SERVER_CODE_COMMIT_RE = re.compile(
+    r"agentic-models-tt-inference-server-commit=\s*([0-9a-f]{40})\b"
+)
 
 
 def run_gh(args: list[str], binary: bool = False):
@@ -86,14 +111,15 @@ def list_jobs(repo: str, run_id: str) -> list[dict]:
 
 
 def job_family(job_name: str) -> str | None:
-    """Return the engine family for a build job, or None if it isn't one.
+    """Return the image family a job records, or None if it records none.
 
-    Matches any '/'-separated segment of the job name against BUILD_JOB_FAMILY
+    Matches any '/'-separated segment of the job name against JOB_FAMILY
     by exact equality (so build-forge-media / build-blaze-media don't collide
-    with build-media-inference-server)."""
+    with build-media-inference-server, and the test jobs of the agentic-models
+    rows are not taken for the job that resolves their image)."""
     for seg in (s.strip() for s in job_name.split("/")):
-        if seg in BUILD_JOB_FAMILY:
-            return BUILD_JOB_FAMILY[seg]
+        if seg in JOB_FAMILY:
+            return JOB_FAMILY[seg]
     return None
 
 
@@ -163,13 +189,28 @@ def extract_dev_image_tag(log_text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def extract_agentic_digest(log_text: str) -> str | None:
+    """First `agentic-models-image-digest=<sha256:...>` value in the log, or None."""
+    m = _AGENTIC_DIGEST_RE.search(_ANSI_RE.sub("", log_text))
+    return m.group(1) if m else None
+
+
+def extract_agentic_server_code_commit(log_text: str) -> str | None:
+    """First `agentic-models-tt-inference-server-commit=<40 hex>` value in the log, or None."""
+    m = _AGENTIC_SERVER_CODE_COMMIT_RE.search(_ANSI_RE.sub("", log_text))
+    return m.group(1) if m else None
+
+
 def resolve_source_images(repo: str, run_id: str) -> dict[str, dict]:
-    """Resolve each family's source dev image from the run's build jobs.
+    """Resolve each family's source image from the run's build jobs.
 
     Returns {family: {image, build_job, job_id, conclusion, log_fetch_error}}.
     `image` is None when: no build job matched, the build job did not succeed,
     or (an error condition) the log could not be fetched / held no tag.
     `log_fetch_error` is set only when the log download failed after retries.
+    The `agentic` family also carries `digest`, the registry digest the run
+    resolved the pinned tag to, and `tt_inference_server_commit`: the commit the
+    server code inside the image was taken from (None when the image names none).
     """
     result = {
         fam: {
@@ -179,8 +220,10 @@ def resolve_source_images(repo: str, run_id: str) -> dict[str, dict]:
             "conclusion": None,
             "log_fetch_error": None,
         }
-        for fam in FAMILIES
+        for fam in ALL_FAMILIES
     }
+    result[AGENTIC_FAMILY]["digest"] = None
+    result[AGENTIC_FAMILY]["tt_inference_server_commit"] = None
     for job in list_jobs(repo, run_id):
         fam = job_family(job.get("name", ""))
         # First matching build job per family wins; skip non-build jobs and
@@ -199,6 +242,11 @@ def resolve_source_images(repo: str, run_id: str) -> dict[str, dict]:
             result[fam]["log_fetch_error"] = err
             continue
         result[fam]["image"] = extract_dev_image_tag(log)
+        if fam == AGENTIC_FAMILY:
+            result[fam]["digest"] = extract_agentic_digest(log)
+            result[fam]["tt_inference_server_commit"] = (
+                extract_agentic_server_code_commit(log)
+            )
     return result
 
 
@@ -266,6 +314,74 @@ def validate_expected(result: dict[str, dict], expect: dict[str, str]) -> list[s
     return errors
 
 
+def validate_agentic_image(result: dict[str, dict], expected: str) -> list[str]:
+    """What stops a release of agentic-models entries on this tt-shield run.
+
+    `expected` is the image models-ci-config.json pins on the release branch. The
+    run must have tested exactly that image: the line can change after the chosen
+    run, and then that run says nothing about the image being released.
+    """
+    r = result[AGENTIC_FAMILY]
+    if r["job_id"] is None:
+        return [
+            f"the release lists an entry served from the agentic-models image, but the "
+            f"tt-shield run has no '{AGENTIC_JOB}' job: it tested no entry on that image. "
+            f"Pinned image: {expected}"
+        ]
+    if r["conclusion"] != "success":
+        return [
+            f"the tt-shield job '{r['build_job']}' (id {r['job_id']}) ended "
+            f"'{r['conclusion']}': the run did not resolve the agentic-models image, so "
+            f"it tested no entry on it. Pinned image: {expected}"
+        ]
+    if r["image"] is None:
+        # Not a mismatch: the job is fine and its log could not be read just now.
+        why = (
+            f"its log could not be downloaded after {LOG_FETCH_ATTEMPTS} attempts "
+            f"({r['log_fetch_error']})"
+            if r.get("log_fetch_error")
+            else "its log names no image"
+        )
+        return [
+            f"the tt-shield job '{r['build_job']}' (id {r['job_id']}) succeeded, but "
+            f"{why}, so the image the run tested cannot be compared with the pinned "
+            f"one ({expected}). Start the Release Automation again."
+        ]
+    if r["image"] != expected:
+        return [
+            f"agentic-models image mismatch: models-ci-config.json pins {expected}, the "
+            f"tt-shield run tested {r['image']}. The line changed after that run; start a "
+            f"new tt-shield Release run and use its ID."
+        ]
+    if not r.get("digest"):
+        return [
+            f"the tt-shield job '{r['build_job']}' (id {r['job_id']}) recorded no digest "
+            f"for {expected}, so the tested image cannot be copied as tested"
+        ]
+    return []
+
+
+def agentic_server_code_note(result: dict[str, dict]) -> str:
+    """Which server code the tested agentic-models image carries, for the run log.
+
+    The image holds its own copy of ``vllm-tt-metal/src`` and ``utils``, taken from
+    a tt-inference-server commit when tenstorrent/agentic-models built it. tt-shield
+    starts the image with ``run.py --no-source-mounts``, so that copy is what the
+    tests ran and what the published image runs. It need not be the commit of this
+    release, and nothing is compared.
+    """
+    commit = result[AGENTIC_FAMILY].get("tt_inference_server_commit")
+    if commit:
+        return (
+            f"its server code (vllm-tt-metal/src, utils) is tt-inference-server {commit}, "
+            f"as tested"
+        )
+    return (
+        "the image names no tt-inference-server commit for its server code "
+        "(label com.tenstorrent.tt-inference-server.revision)"
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description="Resolve the vllm/media/forge source dev images built by a tt-shield Release run.",
@@ -285,24 +401,40 @@ def main() -> None:
         "'ttm=<sha>,vllm=<sha>'. Empty values are ignored. Exits "
         "non-zero on any mismatch (skips the JSON/text report).",
     )
+    ap.add_argument(
+        "--expect-agentic-image",
+        default=None,
+        help="Validate that the run tested exactly this agentic-models image (the "
+        "agentic_image line of models-ci-config.json). Pass it when the release "
+        "lists an entry served from that image. Exits non-zero otherwise "
+        "(skips the JSON/text report).",
+    )
     args = ap.parse_args()
 
     result = resolve_source_images(args.repo, args.run_id)
 
-    if args.expect:
+    if args.expect or args.expect_agentic_image:
         expect = {
             k: v
-            for kv in args.expect.split(",")
+            for kv in (args.expect or "").split(",")
             if "=" in kv
             for k, v in [kv.split("=", 1)]
             if v.strip()
         }
         errs = validate_expected(result, expect)
+        if args.expect_agentic_image:
+            errs += validate_agentic_image(result, args.expect_agentic_image)
         for e in errs:
             print(f"::error::{e}", file=sys.stderr)
         if errs:
-            sys.exit(f"{len(errs)} commit mismatch(es) vs tt-shield run {args.run_id}")
+            sys.exit(f"{len(errs)} mismatch(es) vs tt-shield run {args.run_id}")
         print(f"OK - inputs match the tt-shield run's built images: {expect}")
+        if args.expect_agentic_image:
+            print(
+                f"OK - the tt-shield run tested the pinned agentic-models image: "
+                f"{args.expect_agentic_image} ({result[AGENTIC_FAMILY]['digest']}); "
+                f"{agentic_server_code_note(result)}"
+            )
         return
 
     if args.json:
@@ -312,7 +444,7 @@ def main() -> None:
                 {
                     "run_id": args.run_id,
                     "repo": args.repo,
-                    "images": {fam: result[fam]["image"] for fam in FAMILIES},
+                    "images": {fam: result[fam]["image"] for fam in ALL_FAMILIES},
                     "detail": result,
                 },
                 indent=2,
@@ -322,16 +454,20 @@ def main() -> None:
         print(f"Repo:   {args.repo}")
         print(f"Run:    {args.run_id}")
         print("Source dev images by engine family:")
-        for fam in FAMILIES:
+        for fam in ALL_FAMILIES:
             image = result[fam]["image"]
-            print(f"  {fam:6s}: {image if image else 'None'}")
+            print(f"  {fam:7s}: {image if image else 'None'}")
 
     # Fail loudly: a build job that SUCCEEDED but produced no resolvable image is
     # an error (log fetch failed after retries, or the tag was missing from the
     # log) — never let that pass as a silent "None". Families with no build job,
     # or a skipped/failed/cancelled build, legitimately have no image.
+    # The agentic-models image only warns here: this mode does not know whether
+    # the release lists an entry served from it, and a release that lists none
+    # must not stop for an image it does not publish. A release that lists one
+    # is stopped by --expect-agentic-image and by the workflow's publish plan.
     errors = []
-    for fam in FAMILIES:
+    for fam in ALL_FAMILIES:
         r = result[fam]
         if r["job_id"] is None or r["image"] or r["conclusion"] != "success":
             continue
@@ -340,10 +476,14 @@ def main() -> None:
             if r["log_fetch_error"]
             else "no dev image tag found in the job log"
         )
-        errors.append(
+        message = (
             f"{fam}: build job '{r['build_job']}' (id {r['job_id']}) succeeded "
             f"but no image could be resolved — {reason}."
         )
+        if fam == AGENTIC_FAMILY:
+            print(f"::warning::{message}", file=sys.stderr)
+            continue
+        errors.append(message)
 
     if errors:
         print(

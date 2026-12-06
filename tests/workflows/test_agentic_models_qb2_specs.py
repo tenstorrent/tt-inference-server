@@ -7,10 +7,14 @@ import pytest
 from workflows.model_spec import (
     _IMPL_REGISTRY,
     AGENTIC_MODELS_QB2_REVISION,
+    AGENTIC_MODELS_RELEASE_IMAGE,
+    AGENTIC_MODELS_REPO_URL,
     DeviceModelSpec,
     ImplSpec,
     ProdModelSpecTemplate,
     generate_code_link,
+    generate_default_docker_link,
+    is_agentic_models_impl,
     load_templates_from_yaml,
     resolve_model_spec,
 )
@@ -141,3 +145,70 @@ def test_code_link_uses_the_impl_revision_else_tt_metal_commit():
     assert agentic.source_revision("1234567890ab") == AGENTIC_MODELS_QB2_REVISION
     with pytest.raises(ValueError, match="revision is None"):
         generate_code_link("https://example.com/r", None, "p")
+
+
+# --- the release image name ---------------------------------------------------------
+# An agentic-models implementation is released on the agentic-models image under its own
+# package, never mixed with the vLLM image built from this repository.
+
+AGENTIC_RELEASE_REPOSITORY = (
+    "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server"
+)
+VLLM_RELEASE_REPOSITORY = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64"
+IMAGE_TT_METAL = "37178622051a06321789c9962d1c4b9b753a8131"
+
+
+def test_agentic_models_impl_is_recognised_by_its_repository():
+    assert AGENTIC_MODELS_REPO_URL == AGENTIC_MODELS_URL
+    assert {
+        impl_id
+        for impl_id, impl in _IMPL_REGISTRY.items()
+        if is_agentic_models_impl(impl)
+    } == set(QB2_IMPLS)
+    assert not is_agentic_models_impl(None)
+
+
+def test_agentic_models_impl_gets_the_agentic_release_image():
+    agentic = _IMPL_REGISTRY["gemma4_12b_qb2"]
+    link = generate_default_docker_link(
+        "0.28.0",
+        IMAGE_TT_METAL,
+        "f6fe76b",
+        inference_engine=InferenceEngine.VLLM.value,
+        impl=agentic,
+    )
+    assert link == f"{AGENTIC_RELEASE_REPOSITORY}:0.28.0-37178622051a-f6fe76b"
+    assert link.startswith(f"{AGENTIC_MODELS_RELEASE_IMAGE}:")
+
+
+def test_other_impls_keep_their_release_image():
+    tt_metal_impl = _IMPL_REGISTRY["tt_transformers"]
+    expected = f"{VLLM_RELEASE_REPOSITORY}:0.28.0-37178622051a-f6fe76b"
+    for kwargs in ({}, {"impl": None}, {"impl": tt_metal_impl}):
+        assert (
+            generate_default_docker_link(
+                "0.28.0",
+                IMAGE_TT_METAL,
+                "f6fe76b",
+                inference_engine=InferenceEngine.VLLM.value,
+                **kwargs,
+            )
+            == expected
+        )
+
+
+def test_agentic_release_image_needs_a_vllm_commit():
+    with pytest.raises(ValueError, match="vllm_commit"):
+        generate_default_docker_link(
+            "0.28.0", IMAGE_TT_METAL, None, impl=_IMPL_REGISTRY["gemma4_12b_qb2"]
+        )
+
+
+def test_prod_leaf_of_an_agentic_models_impl_names_the_agentic_release_image():
+    agentic = _spec(_IMPL_REGISTRY["qwen36_27b_qb2"], tt_metal_commit=IMAGE_TT_METAL)
+    assert (
+        agentic.docker_image
+        == f"{AGENTIC_RELEASE_REPOSITORY}:0.0.0-37178622051a-abc123"
+    )
+    built = _spec(_IMPL_REGISTRY["tt_transformers"], tt_metal_commit=IMAGE_TT_METAL)
+    assert built.docker_image == f"{VLLM_RELEASE_REPOSITORY}:0.0.0-37178622051a-abc123"

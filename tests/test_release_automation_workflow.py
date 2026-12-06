@@ -1,0 +1,1217 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""Contract: the Release Automation releases what release_input.yaml lists.
+
+The workflow cannot run outside GitHub, so these tests run the scripts of its
+steps under ``bash -e`` (GitHub's shell) with the step's ``env:`` and stand-ins
+for the registry and the release scripts. They cover what changed with the release
+input list and the agentic-models image:
+
+* the list decides the image families and which commits must be typed;
+* the agentic-models image is copied by the digest the tt-shield run tested, to
+  its own release name, and gets the catalogue layer as one file;
+* the post-release branch keeps main's empty list and main's image line.
+"""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tarfile
+import textwrap
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-automation.yml"
+
+TT_METAL = "37178622051a06321789c9962d1c4b9b753a8131"
+AGENTIC_REPOSITORY = "ghcr.io/tenstorrent/agentic-models/vllm-server"
+AGENTIC_IMAGE = f"{AGENTIC_REPOSITORY}:0.26.1-{TT_METAL}-f6fe76b-266522477843083"
+NEWER_AGENTIC_IMAGE = f"{AGENTIC_REPOSITORY}:0.26.1-{'5' * 40}-abc1234-99"
+DIGEST = "sha256:b9e69338441124b38321a6b81639c031ac1b66c1bd0a8c9f1b5a0e93c2287c29"
+# The tt-inference-server commit whose vllm-tt-metal/src and utils the image carries.
+SERVER_CODE_COMMIT = "5d0a2cd433a8ec6bdea5ebc7e74ab10a5b2df425"
+AGENTIC_RELEASE_IMAGE = (
+    "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:"
+    "0.28.0-37178622051a-f6fe76b"
+)
+VLLM_DEV = (
+    "ghcr.io/tenstorrent/tt-shield/vllm-tt-metal-src-dev-ubuntu-22.04-amd64:"
+    "0.27.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbb-1"
+)
+VLLM_RELEASE = (
+    "ghcr.io/tenstorrent/tt-inference-server/"
+    "vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.28.0-aaaaaaaaaaaa-bbbbbbb"
+)
+
+GEMMA = "google/gemma-4-12B-it"
+CI_CONFIG = {
+    "agentic_image": AGENTIC_IMAGE,
+    "models": {
+        GEMMA: {
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "ci": {"release": {"devices": ["P300X2"]}},
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "gemma4-12b-qb2",
+                    "image_source": "agentic-models",
+                    "ci": {"release": {"devices": ["P300X2"]}},
+                },
+            ]
+        },
+        "openai/whisper-large-v3": {
+            "inference_engine": "MEDIA",
+            "ci": {"release": {"devices": ["P150"]}},
+        },
+    },
+}
+AGENTIC_ENTRY = {
+    "model": GEMMA,
+    "engine": "vLLM",
+    "impl": "gemma4-12b-qb2",
+    "devices": ["P300X2"],
+}
+BUILT_ENTRY = {"model": GEMMA, "engine": "vLLM", "devices": ["P300X2"]}
+MEDIA_ENTRY = {
+    "model": "openai/whisper-large-v3",
+    "engine": "MEDIA",
+    "devices": ["P150"],
+}
+
+
+def _steps():
+    workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    return workflow["jobs"]["release-prep"]["steps"]
+
+
+def _step(name):
+    matches = [s for s in _steps() if s.get("name") == name]
+    assert len(matches) == 1, name
+    return matches[0]
+
+
+def _script(name):
+    """A step's script; refuses one that still splices a GitHub expression into the shell."""
+    run = _step(name)["run"]
+    assert "${{" not in run, (
+        f"step {name!r} uses an expression this test does not evaluate"
+    )
+    return run
+
+
+def _environment():
+    """The caller's environment without git's own variables.
+
+    A pre-commit hook that runs pytest from a linked worktree exports GIT_DIR and
+    GIT_INDEX_FILE. With them, the git commands of a test would act on the
+    developer's repository instead of the scratch one the test made.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def _bash(script, cwd, env, bin_dir=None):
+    """Run a step's script as GitHub does without a `shell:` line: `bash -e`, no pipefail."""
+    path = f"{bin_dir}:{os.environ['PATH']}" if bin_dir else os.environ["PATH"]
+    return subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=cwd,
+        env={**_environment(), "PYTHONDONTWRITEBYTECODE": "1", **env, "PATH": path},
+        capture_output=True,
+        text=True,
+    )
+
+
+def _key_values(path):
+    """A GITHUB_ENV / GITHUB_OUTPUT file as a dict (`key<<DELIM` blocks included)."""
+    values, lines = {}, path.read_text().splitlines() if path.exists() else []
+    i = 0
+    while i < len(lines):
+        if "<<" in lines[i] and "=" not in lines[i].split("<<", 1)[0]:
+            key, delimiter = lines[i].split("<<", 1)
+            end = lines.index(delimiter, i + 1)
+            values[key] = "\n".join(lines[i + 1 : end])
+            i = end + 1
+        else:
+            key, _, value = lines[i].partition("=")
+            values[key] = value
+            i += 1
+    return values
+
+
+def _fake_bin(tmp_path, **tools):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in tools.items():
+        tool = bin_dir / name
+        tool.write_text("#!/usr/bin/env bash\n" + body)
+        # A stand-in has to be executable. For its owner only: nobody else runs it.
+        tool.chmod(stat.S_IRWXU)
+    return bin_dir
+
+
+# --- wiring ----------------------------------------------------------------------------
+
+
+def test_tt_metal_commit_is_typed_only_when_a_built_model_is_released():
+    inputs = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["on"][
+        "workflow_dispatch"
+    ]["inputs"]
+    assert inputs["tt-metal-commit"]["required"] == "false"
+    assert inputs["vllm-commit"]["required"] == "false"
+    assert inputs["version"]["required"] == "true"
+    assert inputs["tt-shield-run-id"]["required"] == "true"
+
+
+def test_no_step_reads_the_release_scope_from_the_ci_config_on_its_own():
+    """The two one-liners that listed every release row are gone: the list decides."""
+    text = WORKFLOW.read_text()
+    assert "RELEASE_FAMS=$(python3" not in text
+    assert "i.get('ci',{}).get('release')" not in text
+
+
+@pytest.mark.parametrize(
+    "script, calls",
+    [
+        ("promote_dev_spec_to_prod.py", 2),
+        ("build_release_artifacts.py", 1),
+        ("create_post_release_pr.py", 1),
+        ("build_release_manifest.py", 1),
+    ],
+)
+def test_every_release_script_gets_the_list(script, calls):
+    runs = [
+        s["run"] for s in _steps() if f"scripts/release/{script}" in s.get("run", "")
+    ]
+    commands = [r for r in runs if f"python3 scripts/release/{script}" in r]
+    assert len(commands) == calls
+    for run in commands:
+        assert '--release-input "${RELEASE_INPUT}"' in run
+
+
+def test_both_promotions_name_the_released_agentic_models_image():
+    """The second one runs on a checkout of main, whose line can name a newer image."""
+    runs = [
+        s["run"]
+        for s in _steps()
+        if "python3 scripts/release/promote_dev_spec_to_prod.py" in s.get("run", "")
+    ]
+    assert len(runs) == 2
+    assert all('--agentic-image "${AGENTIC_IMAGE}"' in run for run in runs)
+
+
+# --- Resolve inputs ------------------------------------------------------------------------
+
+
+def _resolve_inputs(
+    tmp_path, entries, *, version="0.28.0", list_version="0.28.0", **inputs
+):
+    """Run the step in a stand-in checkout that holds the three files it reads."""
+    work = tmp_path / "work"
+    (work / ".github" / "workflows").mkdir(parents=True)
+    (work / "scripts" / "release").mkdir(parents=True)
+    (work / "VERSION").write_text(f"{version}\n")
+    (work / ".github" / "workflows" / "models-ci-config.json").write_text(
+        json.dumps(CI_CONFIG)
+    )
+    (work / "release_input.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "schema": "tt-inference-server/release-input/1",
+                "version": list_version,
+                "models": entries,
+            }
+        )
+    )
+    # The real planner, pointed at the stand-in files instead of the repository's.
+    (work / "scripts" / "release" / "release_input.py").write_text(
+        textwrap.dedent(
+            f"""\
+            import sys
+            sys.path.insert(0, {str(REPO_ROOT)!r})
+            from scripts.release.release_input import main
+            sys.exit(main([sys.argv[1], "--release-input", "release_input.yaml",
+                           "--ci-config", ".github/workflows/models-ci-config.json", *sys.argv[2:]]))
+            """
+        )
+    )
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    github_env = tmp_path / "github_env"
+    env = {
+        "IN_VERSION": inputs.get("in_version", version),
+        "IN_TT_METAL_COMMIT": inputs.get("tt_metal_commit", ""),
+        "IN_VLLM_COMMIT": inputs.get("vllm_commit", ""),
+        "IN_TT_SHIELD_RUN_ID": "46884364953",
+        "IN_TAG_SUFFIX": "",
+        "IN_POST_RELEASE_SUFFIX": "",
+        "GITHUB_ENV": str(github_env),
+        "RUNNER_TEMP": str(runner_temp),
+    }
+    result = _bash(_script("Resolve inputs"), work, env)
+    return result, _key_values(github_env), runner_temp
+
+
+def test_release_with_both_kinds(tmp_path):
+    result, env, runner_temp = _resolve_inputs(
+        tmp_path,
+        [AGENTIC_ENTRY, BUILT_ENTRY],
+        tt_metal_commit="a" * 40,
+        vllm_commit="b" * 7,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert env["RELEASE_FAMS"] == "agentic vllm"
+    assert env["RELEASE_ENTRIES"] == "2"
+    assert env["AGENTIC_IMAGE"] == AGENTIC_IMAGE
+    assert env["AGENTIC_RELEASE_IMAGE"] == AGENTIC_RELEASE_IMAGE
+    assert env["TT_METAL_COMMIT"] == "a" * 40
+    assert env["VLLM_COMMIT"] == "b" * 7
+    assert env["RELEASE_INPUT"] == str(runner_temp / "release_input.yaml")
+    assert (runner_temp / "release_input.yaml").read_text().count("gemma4-12b-qb2") == 1
+
+
+def test_agentic_only_release_types_no_commit(tmp_path):
+    result, env, _ = _resolve_inputs(tmp_path, [AGENTIC_ENTRY])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert env["RELEASE_FAMS"] == "agentic"
+    assert env["TT_METAL_COMMIT"] == "" and env["VLLM_COMMIT"] == ""
+    assert "::warning::" not in result.stdout
+
+
+def test_commits_typed_for_an_agentic_only_release_are_dropped_with_a_warning(tmp_path):
+    """They would pin nothing; passing them on would validate them against the run."""
+    result, env, _ = _resolve_inputs(
+        tmp_path, [AGENTIC_ENTRY], tt_metal_commit="a" * 40, vllm_commit="b" * 7
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert env["TT_METAL_COMMIT"] == "" and env["VLLM_COMMIT"] == ""
+    assert "::warning::" in result.stdout
+
+
+def test_standard_only_release_is_as_before(tmp_path):
+    result, env, _ = _resolve_inputs(
+        tmp_path,
+        [BUILT_ENTRY, MEDIA_ENTRY],
+        tt_metal_commit="a" * 40,
+        vllm_commit="b" * 7,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert env["RELEASE_FAMS"] == "media vllm"
+    assert env["AGENTIC_IMAGE"] == "" and env["AGENTIC_RELEASE_IMAGE"] == ""
+    assert env["TT_METAL_COMMIT"] == "a" * 40
+
+
+@pytest.mark.parametrize(
+    "entries, inputs, error",
+    [
+        pytest.param(
+            [BUILT_ENTRY],
+            {"vllm_commit": "b" * 7},
+            "tt-metal-commit is empty",
+            id="built-without-tt-metal",
+        ),
+        pytest.param(
+            [BUILT_ENTRY],
+            {"tt_metal_commit": "a" * 40},
+            "vllm-commit is empty",
+            id="vllm-without-vllm-commit",
+        ),
+        pytest.param(
+            [MEDIA_ENTRY], {}, "tt-metal-commit is empty", id="media-without-tt-metal"
+        ),
+        pytest.param(
+            [], {"tt_metal_commit": "a" * 40}, "nothing to release", id="empty-list"
+        ),
+        pytest.param(
+            [AGENTIC_ENTRY],
+            {"list_version": "0.27.0"},
+            "another release",
+            id="list-of-another-version",
+        ),
+        pytest.param(
+            [{**AGENTIC_ENTRY, "impl": "gemma4-12b-qb3"}],
+            {},
+            "no release candidate",
+            id="entry-without-candidate",
+        ),
+        pytest.param(
+            [AGENTIC_ENTRY],
+            {"in_version": "0.29.0"},
+            "does not match the VERSION file",
+            id="version-input",
+        ),
+    ],
+)
+def test_what_stops_the_run_before_anything_is_written(
+    tmp_path, entries, inputs, error
+):
+    result, env, _ = _resolve_inputs(tmp_path, entries, **inputs)
+    assert result.returncode != 0
+    assert error in result.stdout + result.stderr
+    assert env == {}, "nothing reaches GITHUB_ENV from a run that stops"
+
+
+def test_media_only_release_needs_no_vllm_commit(tmp_path):
+    result, env, _ = _resolve_inputs(tmp_path, [MEDIA_ENTRY], tt_metal_commit="a" * 40)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert env["RELEASE_FAMS"] == "media"
+
+
+# --- image mapping -------------------------------------------------------------------------
+
+
+def _run_map_images(tmp_path, **env):
+    output = tmp_path / "github_output"
+    summary = tmp_path / "summary"
+    base = {
+        "RELEASE_VERSION": "0.28.0",
+        "TT_METAL_COMMIT": "a" * 40,
+        "VLLM_COMMIT": "b" * 7,
+        "AGENTIC_IMAGE": "",
+        "AGENTIC_RELEASE_IMAGE": "",
+        "SRC_VLLM": VLLM_DEV,
+        "SRC_MEDIA": "None",
+        "SRC_FORGE": "None",
+        "SRC_AGENTIC": "None",
+        "AGENTIC_DIGEST": "None",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    result = _bash(
+        _script("Map source -> target docker images to publish"),
+        tmp_path,
+        {**base, **env},
+    )
+    return result, _key_values(output)
+
+
+def _map_images(tmp_path, **env):
+    result, outputs = _run_map_images(tmp_path, **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return outputs
+
+
+def test_agentic_models_image_is_copied_by_digest_to_its_release_name(tmp_path):
+    out = _map_images(
+        tmp_path,
+        AGENTIC_IMAGE=AGENTIC_IMAGE,
+        AGENTIC_RELEASE_IMAGE=AGENTIC_RELEASE_IMAGE,
+        SRC_AGENTIC=AGENTIC_IMAGE,
+        AGENTIC_DIGEST=DIGEST,
+    )
+    assert out["agentic_source"] == f"{AGENTIC_REPOSITORY}@{DIGEST}"
+    assert out["agentic_dest"] == AGENTIC_RELEASE_IMAGE
+    assert out["vllm_source"] == VLLM_DEV and out["vllm_dest"] == VLLM_RELEASE
+
+
+def test_image_the_run_tested_is_not_published_when_the_release_lists_no_such_entry(
+    tmp_path,
+):
+    out = _map_images(tmp_path, SRC_AGENTIC=AGENTIC_IMAGE, AGENTIC_DIGEST=DIGEST)
+    assert out["agentic_source"] == "None" and out["agentic_dest"] == "None"
+    assert out["vllm_dest"] == VLLM_RELEASE
+
+
+def test_agentic_only_release_publishes_no_built_image(tmp_path):
+    out = _map_images(
+        tmp_path,
+        TT_METAL_COMMIT="",
+        VLLM_COMMIT="",
+        AGENTIC_IMAGE=AGENTIC_IMAGE,
+        AGENTIC_RELEASE_IMAGE=AGENTIC_RELEASE_IMAGE,
+        SRC_AGENTIC=AGENTIC_IMAGE,
+        AGENTIC_DIGEST=DIGEST,
+    )
+    assert out["vllm_dest"] == "None"
+    assert out["agentic_dest"] == AGENTIC_RELEASE_IMAGE
+
+
+@pytest.mark.parametrize(
+    "tested",
+    [
+        # The second read of the job log gave no image, or no digest.
+        {"SRC_AGENTIC": "None", "AGENTIC_DIGEST": "None"},
+        {"SRC_AGENTIC": AGENTIC_IMAGE, "AGENTIC_DIGEST": "None"},
+        # ... or another image than the one the release publishes.
+        {"SRC_AGENTIC": NEWER_AGENTIC_IMAGE, "AGENTIC_DIGEST": DIGEST},
+    ],
+)
+def test_release_with_an_agentic_models_entry_stops_without_its_image_to_copy(
+    tmp_path, tested
+):
+    """The released specs name the image, so the copy is never skipped silently."""
+    result, outputs = _run_map_images(
+        tmp_path,
+        AGENTIC_IMAGE=AGENTIC_IMAGE,
+        AGENTIC_RELEASE_IMAGE=AGENTIC_RELEASE_IMAGE,
+        **tested,
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout and AGENTIC_IMAGE in result.stdout
+    assert outputs == {}, "no publish plan is written"
+
+
+# --- crane copy ----------------------------------------------------------------------------
+
+
+def _crane_copy(tmp_path, *, families, dry_run="false", crane_exit=0, **env):
+    calls = tmp_path / "crane_calls"
+    bin_dir = _fake_bin(tmp_path, crane=f'echo "$*" >> "{calls}"\nexit {crane_exit}\n')
+    output = tmp_path / "github_output"
+    base = {
+        "RELEASE_VERSION": "0.28.0",
+        "RELEASE_FAMS": families,
+        "DRY_RUN": dry_run,
+        "SRC_VLLM": VLLM_DEV,
+        "DST_VLLM": VLLM_RELEASE,
+        "SRC_MEDIA": "None",
+        "DST_MEDIA": "None",
+        "SRC_FORGE": "None",
+        "DST_FORGE": "None",
+        "SRC_AGENTIC": f"{AGENTIC_REPOSITORY}@{DIGEST}",
+        "DST_AGENTIC": AGENTIC_RELEASE_IMAGE,
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    result = _bash(
+        _script("crane copy (publish release images)"),
+        tmp_path,
+        {**base, **env},
+        bin_dir,
+    )
+    copied = calls.read_text().splitlines() if calls.exists() else []
+    return result, copied, _key_values(output)
+
+
+def test_only_the_families_in_the_release_are_copied(tmp_path):
+    result, copied, out = _crane_copy(tmp_path, families="agentic")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert copied == [f"copy {AGENTIC_REPOSITORY}@{DIGEST} {AGENTIC_RELEASE_IMAGE}"]
+    assert out["promoted_images"].split() == [AGENTIC_RELEASE_IMAGE]
+    assert "# skip vllm: no vllm models in this release" in result.stdout
+
+
+def test_release_with_both_kinds_copies_both_images(tmp_path):
+    result, copied, out = _crane_copy(tmp_path, families="agentic vllm")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert copied == [
+        f"copy {VLLM_DEV} {VLLM_RELEASE}",
+        f"copy {AGENTIC_REPOSITORY}@{DIGEST} {AGENTIC_RELEASE_IMAGE}",
+    ]
+    assert out["promoted_images"].split() == [VLLM_RELEASE, AGENTIC_RELEASE_IMAGE]
+
+
+def test_standard_only_release_copies_as_before(tmp_path):
+    result, copied, out = _crane_copy(
+        tmp_path, families="vllm", SRC_AGENTIC="None", DST_AGENTIC="None"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert copied == [f"copy {VLLM_DEV} {VLLM_RELEASE}"]
+    assert out["promoted_images"].split() == [VLLM_RELEASE]
+
+
+def test_dry_run_copies_nothing_and_still_lists_the_plan(tmp_path):
+    result, copied, out = _crane_copy(tmp_path, families="agentic vllm", dry_run="true")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert copied == []
+    assert out["promoted_images"].split() == [VLLM_RELEASE, AGENTIC_RELEASE_IMAGE]
+
+
+def test_failed_copy_stops_the_run(tmp_path):
+    result, _, _ = _crane_copy(tmp_path, families="agentic", crane_exit=1)
+    assert result.returncode != 0
+    assert "::error::crane copy failed" in result.stdout
+
+
+# --- catalogue re-bake -----------------------------------------------------------------------
+
+REBAKE_STEP = "Re-bake model catalogue into the published vLLM image"
+GNU_TAR = (
+    "GNU tar"
+    in subprocess.run(["tar", "--version"], capture_output=True, text=True).stdout
+)
+# The step packs its layer with GNU tar (ubuntu-latest). Where `tar` is another one
+# (macOS), this stands in for the one call the step makes:
+#   tar --owner=<uid> --group=<gid> -C <dir> -cf <layer.tar> <name>
+FAKE_GNU_TAR = r"""#!/usr/bin/env python3
+import os, sys, tarfile
+
+owner = group = out = None
+directory, names, args = ".", [], sys.argv[1:]
+while args:
+    arg = args.pop(0)
+    if arg.startswith("--owner="):
+        owner = int(arg.split("=", 1)[1])
+    elif arg.startswith("--group="):
+        group = int(arg.split("=", 1)[1])
+    elif arg == "-C":
+        directory = args.pop(0)
+    elif arg == "-cf":
+        out = args.pop(0)
+    elif arg.startswith("-"):
+        sys.exit(f"stand-in tar: unknown option {arg}")
+    else:
+        names.append(arg)
+
+
+def owned(member):
+    member.uid, member.gid, member.uname, member.gname = owner, group, "", ""
+    return member
+
+
+with tarfile.open(out, "w") as layer:
+    for name in names:
+        layer.add(os.path.join(directory, name), arcname=name, filter=owned)
+"""
+
+CATALOGUE_PATH = "home/container_app_user/model_specs/model_spec.json"
+
+
+def _catalogue_leaf(impl_name, image, default):
+    return {
+        "impl": {"impl_name": impl_name, "impl_id": impl_name.replace("-", "_")},
+        "docker_image": image,
+        "device_model_spec": {"default_impl": default},
+    }
+
+
+# gemma-4-12B-it on P300X2 as a release with both implementations has it: the default
+# one in the image built from this repository, the other in the agentic-models image.
+GENERATED_CATALOGUE = {
+    "release_version": "0.28.0",
+    "model_specs": {
+        GEMMA: {
+            "P300X2": {
+                "vLLM": {
+                    "tt_transformers": _catalogue_leaf(
+                        "tt-transformers", VLLM_RELEASE, True
+                    ),
+                    "gemma4_12b_qb2": _catalogue_leaf(
+                        "gemma4-12b-qb2", AGENTIC_RELEASE_IMAGE, False
+                    ),
+                }
+            }
+        }
+    },
+}
+
+
+def _real_script(work, name):
+    """Put the repository's scripts/release/<name> at the path a step calls in `work`."""
+    target = work / "scripts" / "release" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        textwrap.dedent(
+            f"""\
+            import sys
+            sys.path.insert(0, {str(REPO_ROOT)!r})
+            from scripts.release.{name[:-3]} import main
+            sys.exit(main(sys.argv[1:]))
+            """
+        )
+    )
+
+
+def _rebake(tmp_path, *, manifest, dry_run="false", catalogue=None, **env):
+    """Run the re-bake with a registry stand-in; returns (result, crane calls, layers by image)."""
+    work = tmp_path / "work"
+    (work / "scripts").mkdir(parents=True)
+    (work / "scripts" / "__init__.py").write_text("")
+    # Stands in for the catalogue generator: the step needs its file, with the
+    # version and the image each entry names.
+    generated = tmp_path / "generated.json"
+    generated.write_text(
+        json.dumps(GENERATED_CATALOGUE if catalogue is None else catalogue)
+    )
+    (work / "scripts" / "build_docker_images.py").write_text(
+        "import shutil\n"
+        "def generate_model_specs_json():\n"
+        f"    shutil.copy({str(generated)!r}, 'model_spec.json')\n"
+    )
+    _real_script(work, "agentic_models.py")
+    calls = tmp_path / "crane_calls"
+    layers = tmp_path / "layers"
+    layers.mkdir()
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest))
+    bin_dir = _fake_bin(
+        tmp_path,
+        crane=f"""echo "$*" >> "{calls}"
+case "$1" in
+  manifest)
+    # FAKE_CRANE_UNREADABLE: the images the registry does not answer for.
+    case " ${{FAKE_CRANE_UNREADABLE:-}} " in *" $2 "*) echo "MANIFEST_UNKNOWN" >&2; exit 1 ;; esac
+    cat "{manifest_file}" ;;
+  digest) echo "sha256:{"d" * 64}" ;;
+  append)
+    # crane append -b <base> -f <layer.tar> -t <image>
+    cp "$5" "{layers}/$(echo "$7" | tr '/:' '__').tar" ;;
+esac
+""",
+    )
+    if not GNU_TAR:
+        (bin_dir / "tar").write_text(FAKE_GNU_TAR)
+        (bin_dir / "tar").chmod(stat.S_IRWXU)
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    base = {
+        "RELEASE_VERSION": "0.28.0",
+        "DRY_RUN": dry_run,
+        "DST_VLLM": VLLM_RELEASE,
+        "SRC_VLLM": VLLM_DEV,
+        "DST_AGENTIC": AGENTIC_RELEASE_IMAGE,
+        "SRC_AGENTIC": f"{AGENTIC_REPOSITORY}@{DIGEST}",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "RUNNER_TEMP": str(runner_temp),
+    }
+    result = _bash(_script(REBAKE_STEP), work, {**base, **env}, bin_dir)
+    crane_calls = calls.read_text().splitlines() if calls.exists() else []
+    return result, crane_calls, {p.stem: p for p in layers.glob("*.tar")}
+
+
+def _layer(layers, image):
+    return tarfile.open(layers[image.replace("/", "_").replace(":", "_")])
+
+
+def _baked(layer):
+    return json.load(layer.extractfile(CATALOGUE_PATH))
+
+
+INDEX = {
+    "manifests": [
+        {
+            "digest": "sha256:" + "1" * 64,
+            "platform": {"architecture": "amd64", "os": "linux"},
+        },
+        {
+            "digest": "sha256:" + "2" * 64,
+            "platform": {"architecture": "unknown", "os": "unknown"},
+        },
+    ]
+}
+SINGLE_IMAGE = {"schemaVersion": 2, "config": {}, "layers": []}
+
+
+def test_rebake_works_in_the_runner_temp_folder_only():
+    """A fixed /tmp path would be shared with whatever else runs on the machine."""
+    assert "/tmp" not in _script(REBAKE_STEP)
+
+
+def test_dry_run_builds_the_catalogue_and_appends_nothing(tmp_path):
+    result, crane_calls, layers = _rebake(tmp_path, manifest=INDEX, dry_run="true")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert crane_calls == [] and layers == {}
+    assert f"would append it to {VLLM_RELEASE}" in result.stdout
+    assert f"would append it to {AGENTIC_RELEASE_IMAGE}" in result.stdout
+    # The file of the agentic-models image is built in a dry run as well.
+    assert f"catalogue of {AGENTIC_RELEASE_IMAGE}: 1 entry" in result.stdout
+
+
+def test_release_without_either_image_has_nothing_to_rebake(tmp_path):
+    result, crane_calls, _ = _rebake(
+        tmp_path, manifest=INDEX, DST_VLLM="None", DST_AGENTIC="None"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert crane_calls == []
+    assert "No vLLM image published this release" in result.stdout
+    assert "No agentic-models image published this release" in result.stdout
+
+
+def test_both_images_get_the_catalogue_as_a_tree_owned_by_user_1000(tmp_path):
+    result, crane_calls, layers = _rebake(tmp_path, manifest=INDEX)
+    assert result.returncode == 0, result.stdout + result.stderr
+    appends = [c for c in crane_calls if c.startswith("append")]
+    assert len(appends) == 2
+    # The index's amd64 image is the base: crane append needs a single image.
+    assert all(f"@sha256:{'1' * 64}" in c for c in appends)
+
+    for image in (VLLM_RELEASE, AGENTIC_RELEASE_IMAGE):
+        layer = _layer(layers, image)
+        # Every folder on the path is in the layer, with the owner the image gives
+        # it. A layer that left one out would hand that folder to root.
+        assert layer.getnames() == [
+            "home",
+            "home/container_app_user",
+            "home/container_app_user/model_specs",
+            CATALOGUE_PATH,
+        ], image
+        assert {(m.uid, m.gid) for m in layer.getmembers()} == {(1000, 1000)}, image
+        assert all(m.isdir() for m in layer.getmembers()[:3]), image
+
+
+def test_agentic_models_image_gets_only_the_entries_that_name_it(tmp_path):
+    result, _, layers = _rebake(tmp_path, manifest=INDEX)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    # The image built from this repository: the whole catalogue, as before.
+    assert _baked(_layer(layers, VLLM_RELEASE)) == GENERATED_CATALOGUE
+
+    # The agentic-models image: its own entry only, so --model and --tt-device
+    # alone start gemma4-12b-qb2 there, not the default tt-transformers.
+    own = _baked(_layer(layers, AGENTIC_RELEASE_IMAGE))
+    assert own["release_version"] == "0.28.0"
+    assert list(own["model_specs"][GEMMA]["P300X2"]["vLLM"]) == ["gemma4_12b_qb2"]
+
+
+@pytest.mark.parametrize("dry_run", ["true", "false"])
+def test_catalogue_without_an_entry_for_the_agentic_models_image_stops_the_step(
+    tmp_path, dry_run
+):
+    only_built = json.loads(json.dumps(GENERATED_CATALOGUE))
+    del only_built["model_specs"][GEMMA]["P300X2"]["vLLM"]["gemma4_12b_qb2"]
+    result, crane_calls, layers = _rebake(
+        tmp_path, manifest=INDEX, dry_run=dry_run, catalogue=only_built
+    )
+    assert result.returncode != 0
+    assert "no entry of the catalogue names the image" in result.stderr
+    assert AGENTIC_RELEASE_IMAGE.replace("/", "_").replace(":", "_") not in layers
+
+
+def test_vllm_image_that_is_not_in_the_registry_is_skipped_as_before(tmp_path):
+    """Its release name is built whenever the run built a vLLM image, also for a
+    release that ships no vLLM model and so copied none."""
+    result, crane_calls, layers = _rebake(
+        tmp_path, manifest=INDEX, FAKE_CRANE_UNREADABLE=VLLM_RELEASE
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"::warning::{VLLM_RELEASE} not in the registry" in result.stdout
+    assert list(layers) == [AGENTIC_RELEASE_IMAGE.replace("/", "_").replace(":", "_")]
+
+
+def test_agentic_models_image_that_cannot_be_read_stops_the_release(tmp_path):
+    """Its release name is set only when the copy ran, so it must be there. Skipping
+    would release an image without a catalogue: it could start no model."""
+    result, crane_calls, layers = _rebake(
+        tmp_path, manifest=INDEX, FAKE_CRANE_UNREADABLE=AGENTIC_RELEASE_IMAGE
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout and AGENTIC_RELEASE_IMAGE in result.stdout
+    assert not [
+        c for c in crane_calls if c.startswith("append") and AGENTIC_RELEASE_IMAGE in c
+    ]
+
+
+VERIFY_STEP = "Verify published vLLM image resolves every spec pinned to it"
+
+
+def _verify(tmp_path, unreadable, **env):
+    """Run the verification against a registry that does not answer for `unreadable`."""
+    calls = tmp_path / "crane_calls"
+    bin_dir = _fake_bin(
+        tmp_path,
+        crane=f"""echo "$*" >> "{calls}"
+case " {unreadable} " in *" $2 "*) echo "MANIFEST_UNKNOWN" >&2; exit 1 ;; esac
+echo "the test reads no image that the registry answers for" >&2
+exit 64
+""",
+    )
+    base = {
+        "RELEASE_VERSION": "0.28.0",
+        "DST_VLLM": VLLM_RELEASE,
+        "DST_AGENTIC": AGENTIC_RELEASE_IMAGE,
+    }
+    return _bash(_script(VERIFY_STEP), tmp_path, {**base, **env}, bin_dir)
+
+
+def test_verification_skips_a_vllm_image_that_is_not_in_the_registry_as_before(
+    tmp_path,
+):
+    result = _verify(tmp_path, VLLM_RELEASE, DST_AGENTIC="None")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "nothing to verify" in result.stdout
+
+
+def test_verification_never_skips_the_agentic_models_image(tmp_path):
+    """A release that lists an agentic-models entry published this image. If it
+    cannot be read, the release has an image nobody checked."""
+    result = _verify(tmp_path, f"{VLLM_RELEASE} {AGENTIC_RELEASE_IMAGE}")
+    assert result.returncode != 0
+    assert "::error::" in result.stdout and AGENTIC_RELEASE_IMAGE in result.stdout
+    assert "nothing to verify" not in result.stdout
+
+
+def test_image_pushed_as_a_single_manifest_is_its_own_base(tmp_path):
+    result, crane_calls, _ = _rebake(tmp_path, manifest=SINGLE_IMAGE, DST_VLLM="None")
+    assert result.returncode == 0, result.stdout + result.stderr
+    (append,) = [c for c in crane_calls if c.startswith("append")]
+    assert f"@sha256:{'d' * 64}" in append
+
+
+# --- post-release branch ----------------------------------------------------------------------
+
+
+def _git(cwd, *args):
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        cwd=cwd,
+        env=_environment(),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _config_text(image, models):
+    return (
+        '{\n    "agentic_image": "'
+        + image
+        + '",\n    "models": '
+        + json.dumps(models)
+        + "\n}\n"
+    )
+
+
+def test_post_release_branch_keeps_the_empty_list_and_the_image_line_of_main(tmp_path):
+    EMPTY_LIST = (
+        'schema: tt-inference-server/release-input/1\nversion: ""\nmodels: []\n'
+    )
+    origin = tmp_path / "origin"
+    config = origin / ".github" / "workflows" / "models-ci-config.json"
+    (origin / "scripts" / "release").mkdir(parents=True)
+    config.parent.mkdir(parents=True)
+    _git(origin, "init", "-q", "-b", "main")
+
+    # main: a newer image than the released one, the old version, the empty list.
+    config.write_text(_config_text(NEWER_AGENTIC_IMAGE, {"on-main": {}}))
+    (origin / "VERSION").write_text("0.27.0\n")
+    (origin / "release_input.yaml").write_text(EMPTY_LIST)
+    (origin / "scripts" / "release" / "create_post_release_pr.py").write_text(
+        "# main\n"
+    )
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "main")
+
+    # stable: the released image, the bumped version, the filled list.
+    _git(origin, "checkout", "-q", "-b", "stable")
+    config.write_text(_config_text(AGENTIC_IMAGE, {"released-on-stable": {}}))
+    (origin / "VERSION").write_text("0.28.0\n")
+    (origin / "release_input.yaml").write_text(EMPTY_LIST.replace('""', '"0.28.0"'))
+    (origin / "scripts" / "release" / "create_post_release_pr.py").write_text(
+        "# stable\n"
+    )
+    _git(origin, "commit", "-q", "-am", "stable")
+
+    work = tmp_path / "work"
+    _git(tmp_path, "clone", "-q", "--branch", "stable", origin.as_uri(), str(work))
+    # The real helper of the release branch, reached through the path the step calls.
+    shutil.copy(
+        REPO_ROOT / "scripts" / "release" / "agentic_models.py",
+        work / "scripts" / "release" / "agentic_models.py",
+    )
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    github_env = tmp_path / "github_env"
+
+    result = _bash(
+        _script("Post-release: branch from main + carry VERSION/config"),
+        work,
+        {
+            "SRC_REF": "stable",
+            "RELEASE_VERSION": "0.28.0",
+            "POST_RELEASE_SUFFIX": "",
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_ENV": str(github_env),
+            "PYTHONPATH": str(REPO_ROOT),
+        },
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _git(work, "rev-parse", "--abbrev-ref", "HEAD") == "post-release-v0.28.0"
+    assert _key_values(github_env)["POST_RELEASE_BRANCH"] == "post-release-v0.28.0"
+    # Carried from stable: the version and the configuration ...
+    assert (work / "VERSION").read_text() == "0.28.0\n"
+    carried = json.loads(
+        (work / ".github" / "workflows" / "models-ci-config.json").read_text()
+    )
+    assert carried["models"] == {"released-on-stable": {}}
+    # ... except the image line, which stays main's.
+    assert carried["agentic_image"] == NEWER_AGENTIC_IMAGE
+    # Not carried: the list. main keeps the empty one.
+    assert (work / "release_input.yaml").read_text() == EMPTY_LIST
+
+
+# --- guards that run before anything is published --------------------------------------------
+
+MAIN_GUARD = "Guard: main can finish this release"
+USER_GUARD = "Guard: the agentic-models image runs as user id 1000"
+
+
+def _step_index(name):
+    return [s.get("name") for s in _steps()].index(name)
+
+
+def test_guards_come_before_the_steps_they_protect():
+    assert _step_index(MAIN_GUARD) < _step_index("Step 1 — promote dev specs to prod")
+    assert _step_index(USER_GUARD) < _step_index("crane copy (publish release images)")
+    step = _step(USER_GUARD)
+    # Only when the release publishes that image; a dry run checks it as well.
+    assert step["if"] == "steps.image-mapping.outputs.agentic_source != 'None'"
+    assert step["env"] == {
+        "SRC_AGENTIC": "${{ steps.image-mapping.outputs.agentic_source }}"
+    }
+
+
+def _main_guard(
+    tmp_path,
+    *,
+    main_scripts=("release_input.py", "agentic_models.py"),
+    main_image=NEWER_AGENTIC_IMAGE,
+):
+    """Run the guard in a clone of `stable` whose origin has the given `main`."""
+    origin = tmp_path / "origin"
+    config = origin / ".github" / "workflows" / "models-ci-config.json"
+    (origin / "scripts" / "release").mkdir(parents=True)
+    config.parent.mkdir(parents=True)
+    _git(origin, "init", "-q", "-b", "main")
+    config.write_text(_config_text(main_image, {"on-main": {}}))
+    for name in main_scripts:
+        (origin / "scripts" / "release" / name).write_text("# main\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "main")
+
+    _git(origin, "checkout", "-q", "-b", "stable")
+    config.write_text(_config_text(AGENTIC_IMAGE, {"released-on-stable": {}}))
+    # The real helper of the release branch, at the path the step calls.
+    _real_script(origin, "agentic_models.py")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "stable")
+
+    work = tmp_path / "work"
+    _git(tmp_path, "clone", "-q", "--branch", "stable", origin.as_uri(), str(work))
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    result = _bash(_script(MAIN_GUARD), work, {"RUNNER_TEMP": str(runner_temp)})
+    return result, work
+
+
+def test_main_that_has_the_release_scripts_lets_the_release_start(tmp_path):
+    result, work = _main_guard(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    # A check on copies: the checkout is as it was.
+    assert _git(work, "rev-parse", "--abbrev-ref", "HEAD") == "stable"
+    assert _git(work, "status", "--porcelain") == ""
+    carried = json.loads(
+        (work / ".github" / "workflows" / "models-ci-config.json").read_text()
+    )
+    assert carried["agentic_image"] == AGENTIC_IMAGE
+
+
+def test_main_without_the_release_scripts_stops_the_release_at_the_start(tmp_path):
+    """Else the job would fail on main's scripts after the images are published."""
+    result, _ = _main_guard(tmp_path, main_scripts=("agentic_models.py",))
+    assert result.returncode != 0
+    assert (
+        "::error::main does not have scripts/release/release_input.py" in result.stdout
+    )
+
+
+def test_image_line_of_main_that_cannot_be_kept_stops_the_release_at_the_start(
+    tmp_path,
+):
+    result, _ = _main_guard(tmp_path, main_image=f"{AGENTIC_REPOSITORY}:latest")
+    assert result.returncode != 0
+    assert "::error::" in result.stderr and "exact tag" in result.stderr
+
+
+def _user_guard(tmp_path, uid):
+    work = tmp_path / "work"
+    _real_script(work, "agentic_models.py")
+    # The image configuration as `crane config` prints it; BuildKit records the
+    # build argument the useradd command of the agentic-models Dockerfile saw.
+    config = tmp_path / "image_config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "history": [
+                    {
+                        "created_by": f"RUN |1 CONTAINER_APP_UID={uid} /bin/sh -c "
+                        "useradd -u ${CONTAINER_APP_UID} -s /bin/bash -m "
+                        "-d /home/container_app_user container_app_user # buildkit"
+                    }
+                ]
+            }
+        )
+    )
+    calls = tmp_path / "crane_calls"
+    bin_dir = _fake_bin(tmp_path, crane=f'echo "$*" >> "{calls}"\ncat "{config}"\n')
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    result = _bash(
+        _script(USER_GUARD),
+        work,
+        {
+            "SRC_AGENTIC": f"{AGENTIC_REPOSITORY}@{DIGEST}",
+            "RUNNER_TEMP": str(runner_temp),
+        },
+        bin_dir,
+    )
+    return result, calls.read_text().splitlines()
+
+
+def test_image_built_with_user_1000_passes_the_guard(tmp_path):
+    result, calls = _user_guard(tmp_path, 1000)
+    assert result.returncode == 0, result.stdout + result.stderr
+    # The configuration of the digest the run tested; no layer is read.
+    assert calls == [f"config {AGENTIC_REPOSITORY}@{DIGEST}"]
+
+
+def test_image_built_with_another_user_stops_before_anything_is_published(tmp_path):
+    result, _ = _user_guard(tmp_path, 1001)
+    assert result.returncode != 0
+    assert "::error::" in result.stderr and "1001" in result.stderr
+
+
+# --- validation against the tt-shield run -------------------------------------------------
+
+
+def _validate_args(tmp_path, **env):
+    """The arguments the step gives resolve_release_source_images.py."""
+    work = tmp_path / "work"
+    (work / "scripts" / "release").mkdir(parents=True)
+    recorded = tmp_path / "args.json"
+    (work / "scripts" / "release" / "resolve_release_source_images.py").write_text(
+        f"import json, sys\njson.dump(sys.argv[1:], open({str(recorded)!r}, 'w'))\n"
+    )
+    base = {
+        "TT_SHIELD_RUN_ID": "46884364953",
+        "TT_METAL_COMMIT": "",
+        "VLLM_COMMIT": "",
+        "AGENTIC_IMAGE": "",
+        "DRY_RUN": "false",
+    }
+    result = _bash(
+        _script("Validate input commits against the tt-shield run"),
+        work,
+        {**base, **env},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(recorded.read_text())
+
+
+def test_standard_only_release_validates_the_typed_commits_as_before(tmp_path):
+    args = _validate_args(tmp_path, TT_METAL_COMMIT="a" * 40, VLLM_COMMIT="b" * 7)
+    assert args == [
+        "--run-id",
+        "46884364953",
+        "--expect",
+        f"ttm={'a' * 40},vllm={'b' * 7}",
+    ]
+
+
+def test_release_with_an_agentic_models_entry_also_checks_the_tested_image(tmp_path):
+    args = _validate_args(tmp_path, AGENTIC_IMAGE=AGENTIC_IMAGE)
+    assert args == [
+        "--run-id",
+        "46884364953",
+        "--expect",
+        "ttm=,vllm=",
+        "--expect-agentic-image",
+        AGENTIC_IMAGE,
+    ]
+
+
+def test_dry_run_validates_the_tested_image_as_a_real_release_does(tmp_path):
+    """tt-shield tests the image as it is, so there is no comparison of its server
+    code for a dry run to excuse."""
+    real = _validate_args(tmp_path, AGENTIC_IMAGE=AGENTIC_IMAGE)
+    dry = _validate_args(tmp_path / "dry", AGENTIC_IMAGE=AGENTIC_IMAGE, DRY_RUN="true")
+    assert dry == real
+
+
+# --- the images the tt-shield run gives ---------------------------------------------------
+
+
+def _resolve_source_images(tmp_path, **agentic):
+    """Run the step on what resolve_release_source_images.py --json would print."""
+    work = tmp_path / "work"
+    (work / "scripts" / "release").mkdir(parents=True)
+    detail = {
+        "image": None,
+        "build_job": None,
+        "job_id": None,
+        "conclusion": None,
+        "log_fetch_error": None,
+        "digest": None,
+        "tt_inference_server_commit": None,
+        **agentic,
+    }
+    report = {
+        "run_id": "46884364953",
+        "repo": "tenstorrent/tt-shield",
+        "images": {
+            "vllm": VLLM_DEV,
+            "media": None,
+            "forge": None,
+            "agentic": detail["image"],
+        },
+        "detail": {"agentic": detail},
+    }
+    (work / "scripts" / "release" / "resolve_release_source_images.py").write_text(
+        f"print({json.dumps(report)!r})\n"
+    )
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    output, summary = tmp_path / "github_output", tmp_path / "summary"
+    result = _bash(
+        _script("Resolve source docker images (vllm/media/forge/agentic)"),
+        work,
+        {
+            "TT_SHIELD_RUN_ID": "46884364953",
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return _key_values(output), summary.read_text()
+
+
+def test_release_summary_names_the_server_code_inside_the_agentic_models_image(
+    tmp_path,
+):
+    """A record only: the run tested the image with that code, and it is published with it."""
+    out, summary = _resolve_source_images(
+        tmp_path,
+        image=AGENTIC_IMAGE,
+        digest=DIGEST,
+        tt_inference_server_commit=SERVER_CODE_COMMIT,
+    )
+    assert out == {
+        "vllm": VLLM_DEV,
+        "media": "None",
+        "forge": "None",
+        "agentic": AGENTIC_IMAGE,
+        "agentic_digest": DIGEST,
+    }
+    assert f"`{DIGEST}`" in summary
+    assert f"tt-inference-server `{SERVER_CODE_COMMIT}`" in summary
+
+
+@pytest.mark.parametrize(
+    "agentic",
+    [{}, {"image": AGENTIC_IMAGE, "digest": DIGEST}],
+    ids=["no agentic-models image", "image without the label"],
+)
+def test_release_summary_says_nothing_of_a_server_code_commit_it_does_not_know(
+    tmp_path, agentic
+):
+    out, summary = _resolve_source_images(tmp_path, **agentic)
+    assert out["agentic"] == (agentic.get("image") or "None")
+    assert "Server code" not in summary

@@ -49,9 +49,11 @@ def cmd_live(args) -> None:
         build_rows,
         fetch_job_log,
         fetch_run_jobs,
+        release_candidate_models,
         resolve_release_scope,
         resolve_token,
     )
+    from scripts.release.release_input import load_release_input
     from scripts.release.release_scope import (
         load_prod_leaves,
         load_prod_leaves_from_ref,
@@ -80,7 +82,12 @@ def cmd_live(args) -> None:
 
     try:
         ci_config = json.loads(Path(args.ci_config).read_text())
-        scope = resolve_release_scope(ci_config, Path(args.dev_dir))
+        # Optional, so a caller that builds its own arguments keeps working.
+        release_input_path = getattr(args, "release_input", None)
+        release_input = (
+            load_release_input(release_input_path) if release_input_path else None
+        )
+        scope = resolve_release_scope(ci_config, Path(args.dev_dir), release_input)
         current_prod = load_prod_leaves(Path(args.prod_dir))
         base_prod = load_prod_leaves_from_ref(args.base_ref)
         rows = build_rows(
@@ -96,6 +103,8 @@ def cmd_live(args) -> None:
                 if token
                 else None
             ),
+            # The run has a job for every candidate, not only for the listed ones.
+            rival_models=release_candidate_models(ci_config),
         )
     except (OSError, ValueError, yaml.YAMLError) as exc:
         sys.exit(f"ERROR: {exc}")
@@ -142,6 +151,13 @@ def main() -> None:
         "--ci-config",
         type=Path,
         default=REPO_ROOT / ".github" / "workflows" / "models-ci-config.json",
+    )
+    live.add_argument(
+        "--release-input",
+        type=Path,
+        default=None,
+        help="release_input.yaml: record only the release entries it lists "
+        "(default: every release entry of --ci-config)",
     )
     live.add_argument(
         "--dev-dir", type=Path, default=REPO_ROOT / "workflows" / "model_specs" / "dev"

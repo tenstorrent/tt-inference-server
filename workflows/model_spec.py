@@ -58,14 +58,36 @@ def generate_code_link(repo_url: str, revision: Optional[str], code_path: str) -
     return f"{repo_url}/tree/{revision}/{code_path}"
 
 
+# Implementations whose code lives in tenstorrent/agentic-models are served by the vLLM
+# server image that repository builds, not by the image built from this one. A release
+# publishes that image under its own package, so the two never share a name.
+AGENTIC_MODELS_REPO_URL = "https://github.com/tenstorrent/agentic-models"
+AGENTIC_MODELS_RELEASE_IMAGE = (
+    "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server"
+)
+
+
+def is_agentic_models_impl(impl: Optional["ImplSpec"]) -> bool:
+    """Whether an implementation's code lives in tenstorrent/agentic-models."""
+    return impl is not None and impl.repo_url == AGENTIC_MODELS_REPO_URL
+
+
 def generate_default_docker_link(
     version: Optional[str],
     tt_metal_commit: Optional[str],
     vllm_commit: Optional[str],
     inference_engine: str = "",
     multihost: bool = False,
+    impl: Optional["ImplSpec"] = None,
 ) -> str:
     _default_docker_tag = generate_docker_tag(version, tt_metal_commit, vllm_commit)
+    if is_agentic_models_impl(impl):
+        if not vllm_commit:
+            raise ValueError(
+                "Cannot generate docker link: an agentic-models implementation is "
+                "served by a vLLM image, vllm_commit is required"
+            )
+        return f"{AGENTIC_MODELS_RELEASE_IMAGE}:{_default_docker_tag}"
     if vllm_commit is not None:
         if multihost:
             _default_docker_repo = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-multihost-ubuntu-22.04-amd64"
@@ -968,6 +990,7 @@ class ModelSpec:
                 self.vllm_commit,
                 inference_engine=self.inference_engine,
                 multihost=self.device_type.is_multihost(),
+                impl=self.impl,
             )
             object.__setattr__(self, "docker_image", _default_docker_link)
 

@@ -699,6 +699,7 @@ def generate_model_page_group_page(
                         target_template.vllm_commit,
                         inference_engine=target_template.inference_engine,
                         multihost=is_multihost,
+                        impl=target_template.impl,
                     )
                 )
                 lines.append("**docker run command**")
@@ -746,6 +747,7 @@ def generate_model_page_group_page(
                 target_template.vllm_commit,
                 inference_engine=target_template.inference_engine,
                 multihost=device.is_multihost(),
+                impl=target_template.impl,
             )
 
         # Model Parameters table
@@ -811,6 +813,7 @@ def generate_model_page_group_page(
                         alternate.vllm_commit,
                         inference_engine=alternate.inference_engine,
                         multihost=device.is_multihost(),
+                        impl=alternate.impl,
                     )
                 )
                 values = [
