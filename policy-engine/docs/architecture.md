@@ -114,7 +114,7 @@ src/
   engine/        matcher (3-valued), snapshot (immutable built config), request pipeline
   http/          server, admin, client pool, body reading, response Tap, headers, path normalization
   llm/           OpenAI-compatible client: concurrency cap, circuit breaker, timeouts
-  stages/        prompt_enhancer (+ enhancer core, prompts), request/response headers
+  stages/        prompt_enhancer (+ enhancer core, prompts), pup, request/response headers
   handlers/      enhance (own API), respond (static)
   json_pointer.rs  find/splice one JSON string without building a DOM
   observability/ access log, Prometheus metrics, logging setup

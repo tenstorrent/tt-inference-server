@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+//! The `pup` stage, end to end: prompts are upsampled by default, the client
+//! can opt out or demand PUP, and the response reports what happened.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use http::StatusCode;
+use serde_json::json;
+
+const PATH: &str = "/v1/generations/black-forest-labs/flux-3-image-klein";
+
+fn policy(extra_with: &str) -> String {
+    format!(
+        r#"
+policies:
+  - name: pup
+    match: {{ method: POST, path: {PATH}, content_type: json }}
+    request:
+      - stage: pup
+        with: {{ url: "http://MOCK_ADDR/v1/flux3/upsample" {extra_with} }}
+    response:
+      - stage: pup
+        with: {{ url: "http://MOCK_ADDR/v1/flux3/upsample" {extra_with} }}
+"#
+    )
+}
+
+fn failing(status: u16) -> PupBehavior {
+    PupBehavior {
+        status,
+        ..PupBehavior::default()
+    }
+}
+
+#[tokio::test]
+async fn prompt_is_upsampled_by_default() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","seed":7}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+
+    assert_eq!(
+        h.mock.state.last_pup().json(),
+        json!({"prompt": "a red fox"})
+    );
+    assert_eq!(
+        h.mock.state.last_upstream().json(),
+        json!({"prompt": "UPSAMPLED[a red fox]", "seed": 7})
+    );
+
+    let body = resp.json();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["original_prompt"], "a red fox");
+    assert_eq!(body["upsampled_prompt"], "UPSAMPLED[a red fox]");
+    assert_eq!(body["pup"], json!({"applied": true, "reason": null}));
+    assert_eq!(resp.header("x-policy-pup"), Some("applied"));
+}
+
+#[tokio::test]
+async fn pup_true_is_the_same_as_the_default() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","pup":true}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.pup_call_count(), 1);
+    assert_eq!(resp.json()["pup"]["applied"], true);
+    assert!(h.mock.state.last_upstream().json().get("pup").is_none());
+}
+
+#[tokio::test]
+async fn client_can_turn_pup_off() {
+    let h = Harness::with_policies(&policy("")).await;
+    for field in [r#""pup":false"#, r#""pup":{"enabled":false}"#] {
+        let resp = h
+            .post_json(PATH, &format!(r#"{{"prompt":"a red fox",{field}}}"#))
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        assert_eq!(
+            h.mock.state.last_upstream().json(),
+            json!({"prompt": "a red fox"})
+        );
+        let body = resp.json();
+        assert_eq!(body["original_prompt"], "a red fox");
+        assert_eq!(body["upsampled_prompt"], json!(null));
+        assert_eq!(
+            body["pup"],
+            json!({"applied": false, "reason": "pup disabled by request"})
+        );
+        assert_eq!(resp.header("x-policy-pup"), Some("disabled"));
+    }
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+}
+
+#[tokio::test]
+async fn required_with_pup_disabled_is_a_400_before_anything_runs() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json(
+            PATH,
+            r#"{"prompt":"a red fox","pup":{"enabled":false,"required":true}}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.json()["error"]["message"],
+        "pup.required cannot be true when pup.enabled is false"
+    );
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn malformed_pup_options_are_a_400() {
+    let h = Harness::with_policies(&policy("")).await;
+    for field in [
+        r#""pup":"yes""#,
+        r#""pup":{"enabled":"no"}"#,
+        r#""pup":{"required":1}"#,
+        r#""pup":{"strength":2}"#,
+    ] {
+        let resp = h
+            .post_json(PATH, &format!(r#"{{"prompt":"a red fox",{field}}}"#))
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{field}");
+    }
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn failure_falls_back_to_the_original_prompt() {
+    for behavior in [
+        failing(500),
+        failing(503),
+        failing(429),
+        PupBehavior {
+            reply: PupReply::Raw("not json".into()),
+            ..PupBehavior::default()
+        },
+        PupBehavior {
+            reply: PupReply::Caption(String::new()),
+            ..PupBehavior::default()
+        },
+    ] {
+        let h = Harness::with_policies(&policy("")).await;
+        h.mock.state.set_pup(behavior.clone());
+        let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
+        assert_eq!(resp.status, StatusCode::OK, "{behavior:?}");
+        assert_eq!(
+            h.mock.state.last_upstream().json(),
+            json!({"prompt": "a red fox"})
+        );
+        let body = resp.json();
+        assert_eq!(body["original_prompt"], "a red fox");
+        assert_eq!(body["upsampled_prompt"], json!(null));
+        assert_eq!(
+            body["pup"],
+            json!({"applied": false, "reason": "pup service unavailable"}),
+            "{behavior:?}"
+        );
+        assert_eq!(resp.header("x-policy-pup"), Some("unavailable"));
+    }
+}
+
+#[tokio::test]
+async fn unreachable_pup_falls_back() {
+    let policies = format!(
+        r#"
+policies:
+  - name: pup
+    match: {{ method: POST, path: {PATH}, content_type: json }}
+    request:
+      - stage: pup
+        with: {{ url: "http://127.0.0.1:9/v1/flux3/upsample" }}
+    response:
+      - stage: pup
+        with: {{ url: "http://127.0.0.1:9/v1/flux3/upsample" }}
+"#
+    );
+    let h = Harness::with_policies(&policies).await;
+    let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(resp.json()["pup"]["reason"], "pup service unavailable");
+}
+
+#[tokio::test]
+async fn slow_pup_times_out_and_falls_back() {
+    let h = Harness::with_policies(&policy(", timeout: 100ms")).await;
+    h.mock.state.set_pup(PupBehavior {
+        delay: Duration::from_secs(5),
+        ..PupBehavior::default()
+    });
+    let started = std::time::Instant::now();
+    let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(resp.json()["pup"]["reason"], "pup service unavailable");
+}
+
+#[tokio::test]
+async fn required_pup_failure_is_a_503_and_nothing_is_generated() {
+    let h = Harness::with_policies(&policy("")).await;
+    h.mock.state.set_pup(failing(500));
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE);
+    let err = resp.json();
+    assert_eq!(err["error"]["code"], "pup_unavailable");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pup.required is true")
+    );
+    assert_eq!(resp.header("retry-after"), Some("1"));
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn required_pup_success_is_applied() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(resp.json()["pup"]["applied"], true);
+}
+
+#[tokio::test]
+async fn pup_rejecting_the_request_is_reported_as_such() {
+    let h = Harness::with_policies(&policy("")).await;
+    h.mock.state.set_pup(failing(400));
+    let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        resp.json()["pup"]["reason"],
+        "pup service rejected the request"
+    );
+}
+
+#[tokio::test]
+async fn reference_images_go_to_pup_as_data_urls() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json(
+            PATH,
+            r#"{"prompt":"make it night","images":["data:image/png;base64,AAAA",{"b64_json":"QkJC"}]}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    let sent = h.mock.state.last_pup().json();
+    assert_eq!(sent["prompt"], "make it night");
+    assert_eq!(sent["images"][0], "data:image/png;base64,AAAA");
+    assert!(
+        sent["images"][1]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/")
+    );
+    assert_eq!(resp.json()["pup"]["applied"], true);
+}
+
+#[tokio::test]
+async fn requests_without_a_prompt_skip_pup() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h.post_json(PATH, r#"{"seed":7}"#).await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert_eq!(resp.json()["pup"]["reason"], "no prompt to upsample");
+}
+
+#[tokio::test]
+async fn other_routes_are_untouched() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json("/v1/images/generations", r#"{"prompt":"a red fox"}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert!(resp.json().get("pup").is_none());
+}

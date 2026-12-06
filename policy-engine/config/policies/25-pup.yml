@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Prompt upsampling (PUP) for FLUX.3 klein.
+#
+# On by default. A client turns it off with `"pup": false` or
+# `"pup": {"enabled": false}`. `"pup": {"required": true}` returns 503 instead
+# of falling back to the original prompt when the upsampler fails.
+# The response gains `original_prompt`, `upsampled_prompt` and `pup`.
+name: flux3-pup
+description: Upsample FLUX.3 klein prompts with PUP.
+priority: 110
+match:
+  method: POST
+  path: /v1/generations/black-forest-labs/flux-3-image-klein
+  content_type: json
+# The response phase annotates the reply, so the stage is listed in both
+# phases with the same settings.
+request:
+  - stage: pup
+    with: &pup
+      url: ${PUP_URL:-http://pup:8100/v1/flux3/upsample}
+      timeout: 30s
+response:
+  - stage: pup
+    with: *pup
