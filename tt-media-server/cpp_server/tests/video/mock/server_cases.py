@@ -1230,8 +1230,8 @@ def check_media_url(base, token):
 # ---- the generations API (phases i2v and ref2va) ----------------------------------
 
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
-H3_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
-H3_BASE_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
+H3_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
+H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
 
 
 def fetch_bytes(base, path, token):
@@ -1407,18 +1407,18 @@ def check_h3_generations(base, token):
         "aspect_ratio": "16:9",
         "images": [frame],
     }
-    models = ("minimaxai/minimax-h3-ref2va", "tenstorrent/minimax-h3-ref2va-lightx2v")
+    models = ("minimaxai/minimax-h3-ref2va",)
     check_generations_job(
         base, token, "generations ref2va", H3_GENERATIONS, body, models, download=False
     )
-    check_generations_job(
+    expect(
         base,
         token,
-        "generations ref2va (base route)",
-        H3_BASE_GENERATIONS,
+        "generations ref2va: the LightX2V route is not served by the base runner",
+        H3_LIGHTX2V_GENERATIONS,
         body,
-        models,
-        download=False,
+        404,
+        "does not serve that model",
     )
     expect(
         base,

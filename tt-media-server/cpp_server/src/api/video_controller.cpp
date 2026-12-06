@@ -750,7 +750,28 @@ Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
 
 void VideoController::generateMiniMaxRef2va(const drogon::HttpRequestPtr& req,
                                             Callback&& callback) {
+  submitMiniMaxRef2va(req, std::move(callback),
+                      std::string(domain::video::kMiniMaxRef2vaModelId));
+}
+
+void VideoController::generateMiniMaxRef2vaLightx2v(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  submitMiniMaxRef2va(
+      req, std::move(callback),
+      std::string(domain::video::kMiniMaxRef2vaLightx2vModelId));
+}
+
+void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
+                                          Callback&& callback,
+                                          const std::string& urlModelId) {
   if (!servesGenerations(callback, domain::video::VideoDeployment::Ref2va)) {
+    return;
+  }
+  // Both URLs share a deployment class; only the loaded runner's own is served.
+  if (urlModelId != domain::video::miniMaxRef2vaModelId()) {
+    callback(videoError(drogon::k404NotFound,
+                        "This deployment does not serve that model.",
+                        "invalid_request_error"));
     return;
   }
   auto json = req->getJsonObject();
