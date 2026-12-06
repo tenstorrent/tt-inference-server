@@ -770,7 +770,7 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
     return;
   }
   // Both URLs share a deployment class; only the loaded runner's own is served.
-  if (urlModelId != domain::video::miniMaxRef2vaModelId()) {
+  if (urlModelId != domain::video::miniMaxModelId()) {
     callback(videoError(drogon::k404NotFound,
                         "This deployment does not serve that model.",
                         "invalid_request_error"));
