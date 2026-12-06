@@ -5,13 +5,13 @@
 
 """Serves the PUP demo page and forwards /e/<name>/... to a policy engine."""
 
+import http.client
 import json
 import os
 import re
 import sys
-import urllib.error
-import urllib.request
 import uuid
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +20,17 @@ ENGINES = dict(
     p.split("=", 1)
     for p in os.environ.get("ENGINES", "live=http://127.0.0.1:8080").split(",")
 )
+
+
+# Engine name -> (host, port), fixed at startup; requests choose a name, never an address.
+def _address(url):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "http" or not u.hostname:
+        raise SystemExit(f"engine URL must be http://host[:port]: {url}")
+    return u.hostname, u.port or 80
+
+
+ENGINE_ADDRESSES = {name: _address(url) for name, url in ENGINES.items()}
 LABELS = dict(
     p.split("=", 1) for p in os.environ.get("ENGINE_LABELS", "").split(",") if "=" in p
 )
@@ -85,25 +96,26 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith("/e/"):
             return self.send(404, b"not found", {})
         name, _, rest = self.path[3:].partition("/")
-        if name not in ENGINES:
+        if name not in ENGINE_ADDRESSES:
             return self.send(404, b"unknown engine", {})
         path = engine_path(self.command, "/" + rest)
         if path is None:
             return self.send(404, b"not a demo endpoint", {})
         length = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(length) if length else None
-        req = urllib.request.Request(
-            ENGINES[name] + path, data=data, method=self.command
-        )
-        req.add_header(
-            "Content-Type", self.headers.get("Content-Type", "application/json")
-        )
-        req.add_header("Authorization", "Bearer " + API_KEY)
+        host, port = ENGINE_ADDRESSES[name]
+        headers = {
+            "Content-Type": self.headers.get("Content-Type", "application/json"),
+            "Authorization": "Bearer " + API_KEY,
+        }
         try:
-            resp = urllib.request.urlopen(req, timeout=600)
-            return self.send(resp.status, resp.read(), dict(resp.headers))
-        except urllib.error.HTTPError as e:
-            return self.send(e.code, e.read(), dict(e.headers))
+            conn = http.client.HTTPConnection(host, port, timeout=600)
+            try:
+                conn.request(self.command, path, body=data, headers=headers)
+                resp = conn.getresponse()
+                return self.send(resp.status, resp.read(), dict(resp.getheaders()))
+            finally:
+                conn.close()
         except Exception as e:
             return self.send(
                 502,
