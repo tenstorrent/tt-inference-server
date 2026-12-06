@@ -67,6 +67,16 @@ def wrap(text, width=44, lines=6):
 
 
 # ---------------------------------------------------------------- mock renderer
+def one_line(text):
+    """The text without CR or LF, so it cannot split an HTTP message."""
+    return text.replace("\r", "").replace("\n", "")
+
+
+def json_line(obj):
+    """JSON bytes on one line (json.dumps escapes CR and LF in strings)."""
+    return one_line(json.dumps(obj)).encode()
+
+
 class Renderer(BaseHTTPRequestHandler):
     jobs = None  # per server class, set below
     port = 0
@@ -75,9 +85,9 @@ class Renderer(BaseHTTPRequestHandler):
         pass
 
     def reply(self, code, body, ctype="application/json"):
-        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        data = body if isinstance(body, bytes) else json_line(body)
         self.send_response(code)
-        self.send_header("content-type", ctype)
+        self.send_header("content-type", one_line(ctype))
         self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -209,7 +219,7 @@ class LLM(BaseHTTPRequestHandler):
         else:
             LLM.step += 1
             beat = f"{character}. {ACTIONS[LLM.step % len(ACTIONS)]}"
-        body = json.dumps(
+        body = json_line(
             {
                 "id": "mock",
                 "object": "chat.completion",
@@ -227,7 +237,7 @@ class LLM(BaseHTTPRequestHandler):
                     "total_tokens": 2,
                 },
             }
-        ).encode()
+        )
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("x-content-type-options", "nosniff")
@@ -244,7 +254,7 @@ class UI(BaseHTTPRequestHandler):
         pass
 
     def send_json(self, obj, code=200):
-        data = json.dumps(obj).encode()
+        data = json_line(obj)
         self.send_response(code)
         self.send_header("content-type", "application/json")
         self.send_header("x-content-type-options", "nosniff")
