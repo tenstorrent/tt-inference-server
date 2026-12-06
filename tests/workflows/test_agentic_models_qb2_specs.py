@@ -151,8 +151,8 @@ def test_code_link_uses_the_impl_revision_else_tt_metal_commit():
 
 # --- the code commit of a released entry -----------------------------------------------
 # The image is built from a newer agentic-models commit than the one the implementation
-# names (tt-shield run 47450322398: image 4a7b956f, catalogue 3d720025, and the code of
-# four of the seven packages changed in between). A release writes the image's commit
+# names (tt-shield run 47450322398: image 4a7b956f, catalogue 3d720025, 15 commits
+# apart; the gap grows with every new image). A release writes the image's commit
 # into the entry, and the entry's link uses it.
 
 IMAGE_CODE_COMMIT = "4a7b956f71de4390acbbdd2e31aacf0fb67d85e4"

@@ -137,7 +137,7 @@ An entry served from the agentic-models image also gets `code_revision`, the age
   impl: gemma4_12b_qb2
 ```
 
-The link "Implementation Code" on the docs page and the `code_link` of the released spec use it, so they show the code inside the released image. Without it they use the revision `workflows/model_spec.py` names for the implementation (`code_revision` of its `ImplSpec`). That one is typed once, when the implementation is added, and the image moves on: for the first tested image four of the seven model packages had changed in between.
+The link "Implementation Code" on the docs page and the `code_link` of the released spec use it, so they show the code inside the released image. Without it they use the revision `workflows/model_spec.py` names for the implementation (`code_revision` of its `ImplSpec`). That one is typed once, when the implementation is added, and the image moves on. The first tested image was built 15 commits later. In the seven model packages that was a small difference then (a README in three of them, one added spec file, one kernel header of Qwen3.6-27B); it grows with every new image.
 
 ### 4.6 Duplicate guard
 Asserts the promotion did not create a **shadowed duplicate** (a stale prod block left behind for the same model+device). If found, the run fails so the dead block never reaches the docs/catalogue. (See the manual pre-flight in `README_MANUAL.md`.)
