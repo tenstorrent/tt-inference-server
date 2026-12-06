@@ -75,8 +75,13 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 
 // -- registry and tables ----------------------------------------------------
 
-TEST(DiTRegistry, ServesTheWanRunners) {
-  const std::vector<std::string> expected = {"tt-wan2.2", "tt-wan2.2-i2v"};
+TEST(DiTRegistry, ServesTheWanAndMiniMaxRunners) {
+  const std::vector<std::string> expected = {"tt-minimax-h3-fl2va",
+                                             "tt-minimax-h3-fl2va-lightx2v",
+                                             "tt-minimax-h3-ref2va",
+                                             "tt-minimax-h3-ref2va-lightx2v",
+                                             "tt-wan2.2",
+                                             "tt-wan2.2-i2v"};
   EXPECT_EQ(supportedRunners(), expected);
 }
 
@@ -689,4 +694,201 @@ TEST(DiTMultihost, FollowerStillReportsTheFatalErrorWhenCloseFails) {
   Follower follower(1, std::move(runner), comm);
   EXPECT_EQ(follower.run(), 1);
   EXPECT_EQ(events.back(), "close");
+}
+
+// -- MiniMax-H3 -------------------------------------------------------------
+
+TEST(DiTMiniMax, CallResolvesShapeAndFixesSteps) {
+  const auto model = make("tt-minimax-h3-fl2va", "galaxy");
+  const Json::Value call = model->buildCall(request(
+      R"({"prompt":"x","aspect_ratio":"9:16","duration":6,"num_inference_steps":4})"));
+  EXPECT_EQ(call["num_frames"].asInt(), 158);  // 6 s: 144 frames -> 17n + 5
+  EXPECT_EQ(call["aspect_ratio"][0].asInt(), 9);
+  EXPECT_EQ(call["num_inference_steps"].asInt(),
+            50);  // the client value is ignored
+  EXPECT_TRUE(call["height"].isNull());
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_frames"].asInt(),
+      124);
+  EXPECT_FALSE(model->runsWarmupRequest());
+  expectRefused<RequestError>(
+      [&] {
+        model->buildCall(request(R"({"prompt":"x","aspect_ratio":"7:5"})"));
+      },
+      "not served");
+  expectRefused<RequestError>(
+      [&] { model->buildCall(request(R"({"prompt":"x","duration":3})")); },
+      "whole number of seconds");
+}
+
+TEST(DiTMiniMax, DeviceParamsFollowThePreset) {
+  const auto model = make("tt-minimax-h3-fl2va", "galaxy");
+  HostEnv host;
+  host.minimaxPreset = [](MeshShape) { return MiniMaxPreset{true, true}; };
+  EnvGuard trace("MINIMAX_H3_TRACE_DENOISE");
+  DeviceParams p = model->deviceParams(host);
+  EXPECT_TRUE(p.ring);
+  EXPECT_EQ(p.routerPayloadBytes, 4096);
+  EXPECT_EQ(p.l1SmallBytes, 32768);
+  EXPECT_EQ(p.traceRegionBytes, 1'175'000'000);
+  host.blackhole = true;
+  EXPECT_EQ(model->deviceParams(host).l1SmallBytes, 65536);
+  host.minimaxPreset = [](MeshShape) { return MiniMaxPreset{false, false}; };
+  EXPECT_FALSE(model->deviceParams(host).traceRegionBytes.has_value());
+  ::setenv("MINIMAX_H3_TRACE_DENOISE", "1", 1);
+  EXPECT_TRUE(model->deviceParams(host).traceRegionBytes.has_value());
+  EXPECT_EQ(
+      make("tt-minimax-h3-ref2va", "galaxy")->deviceParams(host).l1SmallBytes,
+      16384);
+}
+
+TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
+  const auto fl2va = make("tt-minimax-h3-fl2va", "galaxy");
+  auto frames = [&](int pos) {
+    return request(std::string(R"({"prompt":"x","image_prompts":[{"image":")") +
+                   testImg + R"(","frame_pos":)" + std::to_string(pos) + "}]}");
+  };
+  expectRefused<RequestError>([&] { fl2va->validate(frames(3)); }, "0 or -1");
+  // The pipeline serves fl2va as its t2va task and refuses an aspect_ratio
+  // next to a keyframe.
+  EXPECT_EQ(fl2va->adapterOptions({false})["task"].asString(), "t2va");
+  expectRefused<RequestError>(
+      [&] {
+        fl2va->validate(request(
+            std::string(
+                R"({"prompt":"x","aspect_ratio":"1:1","image_prompts":[{"image":")") +
+            testImg + R"(","frame_pos":0}]})"));
+      },
+      "must not be set with a keyframe");
+  EXPECT_FALSE(fl2va->buildCall(frames(0)).isMember("aspect_ratio"));
+  expectRefused<RequestError>(
+      [&] {
+        fl2va->validate(request(
+            R"({"prompt":"x","image_prompts":[{"image":"not base64!","frame_pos":0}]})"));
+      },
+      "base64");
+  fl2va->validate(frames(-1));
+  const Json::Value call = fl2va->buildCall(frames(-1));
+  EXPECT_EQ(call["last_image"].asString(), testImg);
+  EXPECT_FALSE(call.isMember("first_image"));
+  EXPECT_FALSE(
+      fl2va->buildCall(request(R"({"prompt":"x"})")).isMember("last_image"));
+
+  const auto ref = make("tt-minimax-h3-ref2va", "galaxy");
+  expectRefused<RequestError>(
+      [&] { ref->validate(request(R"({"prompt":"x"})")); }, "needs references");
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(request(
+            R"({"prompt":"x","references":{"videos":[{"url":"https://a"}]}})"));
+      },
+      "b64");
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(request(
+            std::string(R"({"prompt":"x","image_prompts":[{"image":")") +
+            testImg + R"(","frame_pos":0}],"references":{"images":[{"b64":")" +
+            testImg + R"("}]}})"));
+      },
+      "image_prompts");
+  const DiTRequest ok =
+      request(std::string(R"({"prompt":"x","references":{"images":[{"b64":")") +
+              testImg + R"("}]}})");
+  ref->validate(ok);
+  const Json::Value refs = ref->buildCall(ok)["references"];
+  EXPECT_EQ(refs["images"][0].asString(), testImg);
+  EXPECT_TRUE(refs["audios"].empty());
+  const Json::Value options = ref->adapterOptions({false});
+  EXPECT_EQ(options["task"].asString(), "ref2va");
+  EXPECT_TRUE(options["dit_fsdp"].asBool());
+  EXPECT_TRUE(make("tt-minimax-h3-fl2va", "galaxy")
+                  ->adapterOptions({false})["dit_fsdp"]
+                  .asBool());
+  EXPECT_FALSE(make("tt-minimax-h3-fl2va", "galaxy")
+                   ->adapterOptions({true})["dit_fsdp"]
+                   .asBool());
+}
+
+TEST(DiTMiniMax, ClientMistakesAreRequestErrorsNotJsonOrStdExceptions) {
+  const auto t2va = make("tt-minimax-h3-fl2va", "galaxy");
+  // A number too large for an int must not escape as std::out_of_range.
+  expectRefused<RequestError>(
+      [&] {
+        t2va->buildCall(
+            request(R"({"prompt":"x","aspect_ratio":"99999999999:1"})"));
+      },
+      "aspect_ratio");
+  const auto ref = make("tt-minimax-h3-ref2va", "galaxy");
+  auto refs = [&](const std::string& item) {
+    return request(R"({"prompt":"x","references":{"images":[)" + item + "]}}");
+  };
+  // Not an object, b64 not a string, b64 not base64: all RequestErrors.
+  expectRefused<RequestError>([&] { ref->validate(refs("5")); }, "object");
+  expectRefused<RequestError>([&] { ref->validate(refs(R"({"b64":7})")); },
+                              "base64");
+  expectRefused<RequestError>(
+      [&] { ref->validate(refs(R"({"b64":"not base64!"})")); }, "base64");
+  expectRefused<RequestError>(
+      [&] { ref->validate(refs(R"({"b64":"abcde"})")); }, "base64");
+  expectRefused<RequestError>([&] { ref->validate(refs(R"({"b64":"ab=c"})")); },
+                              "base64");
+  ref->validate(refs(R"({"b64":"aGVs\nbG8="})"));  // line breaks are fine
+  // What the adapter's decode_base64 accepts: a data: prefix, no padding.
+  ref->validate(refs(R"({"b64":"data:image/png;base64,aGVsbG8="})"));
+  ref->validate(refs(R"({"b64":"aGVsbG8"})"));
+  expectRefused<RequestError>(
+      [&] { ref->validate(refs(R"({"b64":"data:image/png"})")); }, "base64");
+  // Audio alone, and too many images.
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(request(
+            R"({"prompt":"x","references":{"audios":[{"b64":"aGVsbG8="}]}})"));
+      },
+      "paired with at least one image or video");
+  std::string tenImages;
+  for (int i = 0; i < 10; ++i)
+    tenImages += (i ? "," : "") + std::string(R"({"b64":"aGVsbG8="})");
+  expectRefused<RequestError>([&] { ref->validate(refs(tenImages)); },
+                              "at most 9 image");
+  // An explicit canvas is checked at submit, not on the device.
+  auto canvas = [&](const std::string& fields) {
+    return request(R"({"prompt":"x",)" + fields + "}");
+  };
+  expectRefused<RequestError>(
+      [&] { t2va->validate(canvas(R"("height":100)")); },
+      "both height and width");
+  expectRefused<RequestError>(
+      [&] { t2va->validate(canvas(R"("height":0,"width":0)")); }, "positive");
+  expectRefused<RequestError>(
+      [&] { t2va->validate(canvas(R"("height":96,"width":5024)")); },
+      "aspect ratio");
+  expectRefused<RequestError>(
+      [&] {
+        ref->validate(canvas(
+            R"("height":100,"width":64,"references":{"images":[{"b64":"aGVsbG8="}]})"));
+      },
+      "multiple of 32");
+  t2va->validate(canvas(R"("height":704,"width":1280)"));
+}
+
+TEST(DiTMiniMax, LightX2VNeedsItsAdapterFile) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-fl2va-lightx2v", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-lora.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "turbo");
+  EXPECT_EQ(o["video_shift"].asDouble(), 6.0);
+  EXPECT_EQ(make("tt-minimax-h3-ref2va-lightx2v", "bh-galaxy")
+                ->adapterOptions({})["video_shift"]
+                .asDouble(),
+            12.0);
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      5);
+  fs::remove(file);
 }

@@ -202,6 +202,12 @@ void DiTRunner::openDevice() {
   setCpuThreadLimits();
   py::module_ ttnn = py::module_::import("ttnn");
   python_->host.blackhole = isBlackhole(ttnn);
+  python_->host.minimaxPreset = [](MeshShape mesh) {
+    py::dict preset = py::module_::import("cpp_dit_adapters")
+                          .attr("minimax_preset")(mesh.rows, mesh.cols);
+    return MiniMaxPreset{preset["ring"].cast<bool>(),
+                         preset["trace_denoise"].cast<bool>()};
+  };
   std::error_code ec;
   std::filesystem::create_directories(model_->config().outputDir, ec);
   python_->mesh = openMesh(model_->mesh(), model_->deviceParams(python_->host));
@@ -305,8 +311,18 @@ py::dict DiTRunner::callAdapter(const DiTRequest& request) {
   }
   validate(request);
   const auto started = std::chrono::steady_clock::now();
-  py::dict result =
-      python_->adapter.attr("call")(toPython(model_->buildCall(request)));
+  py::dict result;
+  try {
+    result =
+        python_->adapter.attr("call")(toPython(model_->buildCall(request)));
+  } catch (const py::error_already_set& e) {
+    // A payload that does not decode fails the request, not the service.
+    if (e.matches(py::module_::import("cpp_dit_adapters._common")
+                      .attr("MediaDecodeError"))) {
+      throw RequestError(e.what());
+    }
+    throw;
+  }
   TT_LOG_INFO("[DiT] {} task {} inference done in {:.1f} s",
               model_->spec().logName, request.taskId, secondsSince(started));
   return result;
