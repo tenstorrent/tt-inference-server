@@ -48,8 +48,9 @@ struct VideoGenerateRequest : BaseRequest {
   // {"images": [{"b64": ...}], "videos": [...], "audios": [...]}
   std::optional<Json::Value> references;
 
-  /** `withMedia` false replaces the base64 payloads by what they pin
-   *  (frame_pos) or count, for the job record clients read back. */
+  /** `withMedia` false leaves out `image_prompts` and `references` altogether
+   *  (the images, their `frame_pos` and the reference counts), for the job
+   *  record clients read back: it says nothing about the media. */
   Json::Value toJson(bool withMedia = true) const {
     Json::Value json;
     json["prompt"] = prompt;
@@ -62,29 +63,9 @@ struct VideoGenerateRequest : BaseRequest {
     if (fps) json["fps"] = *fps;
     if (duration) json["duration"] = *duration;
     if (numFrames) json["num_frames"] = *numFrames;
-    if (imagePrompts) {
-      if (withMedia) {
-        json["image_prompts"] = *imagePrompts;
-      } else {
-        Json::Value summary(Json::arrayValue);
-        for (const auto& entry : *imagePrompts) {
-          Json::Value item;
-          item["frame_pos"] = entry.get("frame_pos", 0);
-          summary.append(item);
-        }
-        json["image_prompts"] = summary;
-      }
-    }
-    if (references) {
-      if (withMedia) {
-        json["references"] = *references;
-      } else {
-        Json::Value summary;
-        for (const char* kind : {"images", "videos", "audios"}) {
-          summary[kind] = (*references).get(kind, Json::arrayValue).size();
-        }
-        json["references"] = summary;
-      }
+    if (withMedia) {
+      if (imagePrompts) json["image_prompts"] = *imagePrompts;
+      if (references) json["references"] = *references;
     }
     return json;
   }
@@ -148,15 +129,21 @@ struct VideoGenerateRequest : BaseRequest {
         if (hasB64 == hasUrl) {
           throw std::invalid_argument("provide exactly one of b64 or url");
         }
-        if (hasUrl) {
-          throw std::invalid_argument(
-              field + "[].url is not supported by this server; send b64");
-        }
-        if (json_field::getString(source["b64"], "b64").empty()) {
-          throw std::invalid_argument(field + "[].b64 must not be empty");
-        }
         Json::Value item;
-        item["b64"] = source["b64"];
+        if (hasUrl) {
+          // Fetched before the job is queued (see VideoController), which
+          // replaces the url by its base64.
+          const std::string url = json_field::getString(source["url"], "url");
+          if (url.empty()) {
+            throw std::invalid_argument(field + "[].url must not be empty");
+          }
+          item["url"] = url;
+        } else {
+          if (json_field::getString(source["b64"], "b64").empty()) {
+            throw std::invalid_argument(field + "[].b64 must not be empty");
+          }
+          item["b64"] = source["b64"];
+        }
         list.append(item);
       }
       total += list.size();
