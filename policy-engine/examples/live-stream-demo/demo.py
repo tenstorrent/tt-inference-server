@@ -25,9 +25,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
-from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))  # policy-engine/
@@ -186,12 +187,12 @@ def make_renderer(port):
 
 # ---------------------------------------------------------------- mock planner LLM
 ACTIONS = [
-    "She waves at the camera and starts tidying the shelves behind her.",
-    "She picks up a mug, takes a sip and looks out of the window.",
-    "She turns on a small lamp and the room glows warm orange.",
-    "She sits down at the desk and flips open a notebook.",
-    "A cat jumps onto the desk and she laughs.",
-    "She stands, stretches, and reaches for a guitar on the wall.",
+    "Seated at her desk, she reads the screen and smiles into it.",
+    "She types for a moment with her eyes on the monitor, then reacts to what she sees.",
+    "She leans toward the screen, squints at something and laughs.",
+    "She adjusts her headphones and keeps looking at the computer.",
+    "She nods at the screen as if reading the chat, then answers out loud.",
+    "She takes a sip from a mug, her eyes back on the monitor.",
 ]
 
 
@@ -246,6 +247,35 @@ class LLM(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+MEDIA_URLS = []
+
+
+def media_jobs():
+    """Job lists of every real media server (C++ and Python servers both answer /v1/videos/jobs)."""
+    out = {}
+    key = os.environ.get("OPENAI_API_KEY")
+    for u in MEDIA_URLS:
+        try:
+            if urlsplit(u).scheme not in ("http", "https"):
+                raise ValueError("only http(s) media URLs")
+            h = {"Authorization": f"Bearer {key}"} if key else {}
+            req = urllib.request.Request(u.rstrip("/") + "/v1/videos/jobs", headers=h)
+            with urllib.request.urlopen(req, timeout=10) as r:
+                jobs = json.loads(r.read())
+            jobs = jobs.get("data", jobs) if isinstance(jobs, dict) else jobs
+            out[u] = [
+                {
+                    "id": j.get("id"),
+                    "status": j.get("status"),
+                    "created_at": j.get("created_at"),
+                }
+                for j in jobs
+            ]
+        except (OSError, ValueError) as e:
+            out[u] = {"error": str(e)}
+    return out
+
+
 # ---------------------------------------------------------------- UI server + proxy to the engine
 class UI(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -277,6 +307,8 @@ class UI(BaseHTTPRequestHandler):
                 n = int(self.headers.get("content-length") or 0)
                 MOCK.update(json.loads(self.rfile.read(n) or b"{}"))
             self.send_json(MOCK)
+        elif path == "/check/jobs":
+            self.send_json(media_jobs())
         elif path.startswith("/v1/streams"):
             self.proxy()
         else:
@@ -396,6 +428,8 @@ route:
 {f"    job_path: {a.job_path}" if a.job_path else ""}
 {f"    download_path: {a.download_path}" if a.download_path else ""}
 {f"    chain_frames: true{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if a.chain_frames else ""}
+{f"    first_frame_path: {a.first_frame_path}" if a.first_frame_path else ""}
+{"    first_frame_as_image_prompt: true" if a.first_frame_image_prompt else ""}
 """)
     return cfg
 
@@ -437,6 +471,15 @@ def parse_args(argv=None):
         "Leave aspect_ratio out of --video-params: H3 follows the frame",
     )
     p.add_argument(
+        "--first-frame-path",
+        help="job-creating path for clips that start from a frame, e.g. /v1/videos/generations/i2v",
+    )
+    p.add_argument(
+        "--first-frame-image-prompt",
+        action="store_true",
+        help="send the frame as image_prompts (C++ media server) instead of first_frame",
+    )
+    p.add_argument(
         "--ffmpeg", default="ffmpeg", help="ffmpeg binary for --chain-frames"
     )
     p.add_argument(
@@ -476,6 +519,7 @@ def parse_args(argv=None):
 def main():
     a = parse_args()
     MOCK["real"] = bool(a.media)
+    MEDIA_URLS.extend(a.media)
     global UI_PORT, ENGINE_PORT, ADMIN_PORT
     UI_PORT, ENGINE_PORT, ADMIN_PORT = a.ui_port, a.engine_port, a.admin_port
     if a.queue_depth < 0 or a.clip_seconds < 1:
