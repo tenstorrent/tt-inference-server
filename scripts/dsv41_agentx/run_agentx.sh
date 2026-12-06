@@ -16,7 +16,8 @@ while [ $# -gt 0 ]; do case $1 in
   --concurrency) CONC=$2; shift 2;; --cache-salt) SALT=$2; shift 2;;
   *) echo "unknown option $1"; exit 2;; esac; done
 TT=${TT_INFERENCE_SERVER_DIR:-/home/container_app_user/tt-inference-server}
-IMPL=deepseek-v41-flash-b${B}-1m; IMPL_KEY=deepseek_v41_flash_b${B}_1m
+# the rel8 release entry of this batch size (the only DeepSeek-V4.1-Flash entries the image catalog carries)
+IMPL=deepseek-v41-flash-b${B}-1m-pone-pb; IMPL_KEY=deepseek_v41_flash_b${B}_1m_pone_pb
 OUT=${OUT_DIR:-/agentx_out}; mkdir -p "$OUT" 2>/dev/null; [ -w "$OUT" ] || { echo "ERROR: $OUT is not writable: bind-mount a host directory there (-v HOSTDIR:/agentx_out)"; exit 2; }
 HFH=${HF_HOME:-/agentx_hf}; mkdir -p "$HFH" 2>/dev/null; [ -w "$HFH" ] || { HFH=/tmp/agentx_hf; mkdir -p $HFH; echo "WARNING: HF_HOME not writable, using $HFH (dataset is re-downloaded on every container)"; }
 export HF_HOME=$HFH HOME=${HOME:-/tmp}; [ -w "$HOME" ] || export HOME=/tmp

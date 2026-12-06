@@ -493,6 +493,10 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         )
         for variant, batch, dataset in (
+            # rel8 release entries (P-only prefill, 1,044,480 tokens per request): B=8, B=16 (model_id carries "vlm"), B=4
+            ("-b8-1m-pone-pb", 8, "semianalysis_cc_traces_weka_062126"),
+            ("-vlm-b16-1m-pone-pb", 16, "semianalysis_cc_traces_weka_062126"),
+            ("-b4-1m-pone-pb", 4, "semianalysis_cc_traces_weka_062126"),
             # B=8, 1M per user (deepseek-v41-flash-b8-1m and its bfp4 / nobfp4 variants)
             ("-b8-1m", 8, "semianalysis_cc_traces_weka_062126"),
             ("-b8-1m-bfp4", 8, "semianalysis_cc_traces_weka_062126"),
