@@ -113,6 +113,16 @@ physical ring, so the host order does not matter. The variables are in the heade
 weight cache keeps one folder per host's part of the mesh, so one cache directory on
 shared storage works.
 
+`tt-wan2.2` (T2V) and `tt-wan2.2-i2v` (I2V) run on the quad, asynchronously and with
+`?async=false`, at 1280x720 with 81 frames. The I2V pipeline resolves its checkpoint through
+the Hugging Face cache, so give every rank `HF_HOME` and `HF_HUB_CACHE`
+(`TT_VIDEO_MULTIHOST_ENV="HF_HUB_OFFLINE HF_HUB_CACHE"`).
+
+Stop the server by sending SIGTERM to rank 0 only (in the controller:
+`pkill -TERM -f '^[.]/build/tt_media_server_cpp'`): rank 0 closes the mesh and the other
+ranks follow. SIGTERM to every rank at once (`docker stop`, `tt-run` interrupted) makes the
+followers exit first, rank 0 aborts, and the chips need a board reset.
+
 Mock runner (no device, for development and CI-style checks):
 [tests/video/mock/README.md](../tests/video/mock/README.md).
 
