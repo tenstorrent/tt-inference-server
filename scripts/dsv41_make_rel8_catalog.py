@@ -30,6 +30,10 @@ Fallback entry (optional, second argument not '-'; coordinator 12-04: if a B=8 g
   deepseek_v41_flash_b8_1m_pone_pb_noshare (--impl deepseek-v41-flash-b8-1m-pone-pb-noshare) = the B=8 _pone_pb entry of the share-off catalog,
   which differs from the share entry ONLY in DS41_ENGRAM_TABLE (resident) and DSV41_PONE_ENGRAM_SHARE (0) (asserted), + the rel8 env above.
   Needs ~430-440 GB host RAM (no container memory cap below that).
+Prune + default (user 12-06, "Prune + rel8 default"): the DeepSeek-V4.1-Flash entries of the output are the release entries (+ the fallback when
+asked) only; every other DeepSeek-V4.1-Flash entry of the input (rel7 and earlier configs, sched / pone drafts) is dropped, so the image offers what
+rel8 verified and nothing else. device_model_spec.default_impl = True on DEFAULT (B=8 _pone_pb: a launch without --impl boots it, see
+vllm-tt-metal/src/run_vllm_api_server.py find_default_impl), False on the other kept entries. Other models are copied unchanged.
 --check: regenerates and compares with <out>, and asserts the rules above (no other env difference to the input entries).
 """
 import copy
@@ -47,6 +51,7 @@ REQUIRED = ("deepseek_v41_flash_b8_1m_pone_pb", "deepseek_v41_flash_b16_1m_pone_
 OPTIONAL = ("deepseek_v41_flash_b4_1m_pone_pb",)  # (released when the input has it)
 REL_VERSION = "0.27.0"
 FB_SRC = "deepseek_v41_flash_b8_1m_pone_pb"
+DEFAULT = "deepseek_v41_flash_b8_1m_pone_pb"  # (default_impl True: the launch without --impl)
 OVERRIDE = {"TT_METAL_CACHE": "/cache/kernels"}  # (replaces the input's value whatever it is)
 FB = "deepseek_v41_flash_b8_1m_pone_pb_noshare"
 FB_IMPL = "deepseek-v41-flash-b8-1m-pone-pb-noshare"
@@ -93,8 +98,13 @@ def build(share_path, noshare_path):
     d = json.load(open(share_path))
     d["release_version"] = REL_VERSION
     v = vllm(d)
-    for name in entries(v):
+    keep = entries(v)
+    for name in keep:
         add_rel8(v[name], NOTE)
+    for name in [k for k in v if k not in keep]:
+        del v[name]  # (prune: the image offers the release entries only)
+    for name in keep:
+        v[name]["device_model_spec"]["default_impl"] = name == DEFAULT
     if noshare_path == "-":
         return d
     vn = vllm(json.load(open(noshare_path)))
@@ -136,12 +146,22 @@ def check(share_path, noshare_path, out, d):
             assert all(blk[k] == val for k, val in want.items())
             extra = {k for k in set(blk) | set(base) if blk.get(k) != base.get(k)}
             assert extra == {k for k in want if base.get(k) != want[k]}, f"{name}: unexpected env change {sorted(extra)}"
-    others = {k for k in set(vllm(o)) | set(s) if k not in ENTRIES and k != FB and vllm(o).get(k) != s.get(k)}
-    assert not others, f"entries changed that rel8 does not touch: {sorted(others)}"
+    kept = set(ENTRIES) | ({FB} if noshare_path != "-" else set())
+    assert set(vllm(o)) == kept, f"DeepSeek-V4.1-Flash entries {sorted(vllm(o))} != the release entries {sorted(kept)} (prune)"
+    dflt = sorted(k for k, e in vllm(o).items() if e["device_model_spec"].get("default_impl"))
+    assert dflt == [DEFAULT], f"default_impl on {dflt}, expected [{DEFAULT}]"
+    i = json.load(open(share_path))
+    others = {m for m in set(o["model_specs"]) | set(i["model_specs"]) if m != MODEL and o["model_specs"].get(m) != i["model_specs"].get(m)}
+    assert not others, f"models changed that rel8 does not touch: {sorted(others)}"
+    od, idv = dict(o["model_specs"][MODEL]), dict(i["model_specs"][MODEL])
+    od["BLACKHOLE_GALAXY"] = {k: x for k, x in od["BLACKHOLE_GALAXY"].items() if k != "vLLM"}
+    idv["BLACKHOLE_GALAXY"] = {k: x for k, x in idv["BLACKHOLE_GALAXY"].items() if k != "vLLM"}
+    assert od == idv, "DeepSeek-V4.1-Flash outside BLACKHOLE_GALAXY / vLLM changed"
+    pruned = sorted(set(s) - kept)
     assert (FB in vllm(o)) == (noshare_path != "-"), "fallback entry presence does not match the arguments"
     print(
         f"CHECK OK: release_version {REL_VERSION}; {', '.join(ENTRIES)}{' + ' + FB if FB in vllm(o) else ' (no fallback entry)'}; rel8 env {REL8}, overridden {OVERRIDE}; "
-        "metadata.pone = DESCRIPTION; vllm_args / override_tt_config unchanged"
+        f"metadata.pone = DESCRIPTION; vllm_args / override_tt_config unchanged; default_impl {DEFAULT}; pruned {len(pruned)} input entries; other models unchanged"
     )
 
 
