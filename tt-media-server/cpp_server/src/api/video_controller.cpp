@@ -736,7 +736,8 @@ bool VideoController::servesGenerations(
     std::optional<domain::video::VideoDeployment> required) const {
   const bool serves =
       deployment_ == domain::video::VideoDeployment::ImageOnly ||
-      deployment_ == domain::video::VideoDeployment::Ref2va;
+      deployment_ == domain::video::VideoDeployment::Ref2va ||
+      deployment_ == domain::video::VideoDeployment::Fl2va;
   if (serves && (!required || *required == deployment_) && service) {
     return true;
   }
@@ -747,7 +748,8 @@ bool VideoController::servesGenerations(
 }
 
 Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
-  return deployment_ == domain::video::VideoDeployment::Ref2va
+  return deployment_ == domain::video::VideoDeployment::Ref2va ||
+                 deployment_ == domain::video::VideoDeployment::Fl2va
              ? domain::video::miniMaxGenerationsJob(job)
              : domain::video::wanGenerationsJob(job);
 }
@@ -772,7 +774,7 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
     return;
   }
   // Both URLs share a deployment class; only the loaded runner's own is served.
-  if (urlModelId != domain::video::miniMaxRef2vaModelId()) {
+  if (urlModelId != domain::video::miniMaxModelId()) {
     callback(videoError(drogon::k404NotFound,
                         "This deployment does not serve that model.",
                         "invalid_request_error"));
@@ -792,6 +794,54 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
   }
   handle(req, std::move(callback), domain::video::VideoRoute::Ref2va,
          &translated, [](const Json::Value& job) {
+           return domain::video::miniMaxGenerationsJob(job);
+         });
+}
+
+void VideoController::generateMiniMaxFl2va(const drogon::HttpRequestPtr& req,
+                                           Callback&& callback) {
+  submitMiniMaxFl2va(req, std::move(callback),
+                     std::string(domain::video::kMiniMaxFl2vaModelId));
+}
+
+void VideoController::generateMiniMaxFl2vaLightx2v(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  submitMiniMaxFl2va(req, std::move(callback),
+                     std::string(domain::video::kMiniMaxFl2vaLightx2vModelId));
+}
+
+void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
+                                         Callback&& callback,
+                                         const std::string& urlModelId) {
+  if (!servesGenerations(callback, domain::video::VideoDeployment::Fl2va)) {
+    return;
+  }
+  // Both URLs share a deployment class; only the loaded runner's own is served.
+  if (urlModelId != domain::video::miniMaxModelId()) {
+    callback(videoError(drogon::k404NotFound,
+                        "This deployment does not serve that model.",
+                        "invalid_request_error"));
+    return;
+  }
+  auto json = req->getJsonObject();
+  if (!json) {
+    callback(refusal(422, "Invalid JSON body"));
+    return;
+  }
+  Json::Value translated;
+  try {
+    translated = domain::video::miniMaxFl2vaBody(*json);
+  } catch (const domain::video::MediaRequestError& e) {
+    callback(refusal(e.status(), e.what()));
+    return;
+  }
+  // FL2VA takes its keyframes as image_prompts, like `/generations/i2v`; with
+  // none it runs text only, which the I2V route would refuse.
+  const auto route = translated.isMember("image_prompts")
+                         ? domain::video::VideoRoute::I2V
+                         : domain::video::VideoRoute::Text;
+  handle(req, std::move(callback), route, &translated,
+         [](const Json::Value& job) {
            return domain::video::miniMaxGenerationsJob(job);
          });
 }

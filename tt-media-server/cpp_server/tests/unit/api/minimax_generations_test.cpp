@@ -14,9 +14,10 @@
 
 using tt::domain::VideoGenerateRequest;
 using tt::domain::video::MediaRequestError;
+using tt::domain::video::miniMaxFl2vaBody;
 using tt::domain::video::miniMaxGenerationsJob;
+using tt::domain::video::miniMaxModelId;
 using tt::domain::video::miniMaxRef2vaBody;
-using tt::domain::video::miniMaxRef2vaModelId;
 
 namespace {
 
@@ -114,9 +115,9 @@ TEST(MiniMaxGenerations, NoReferencesIsLeftToTheRef2vaCheck) {
 
 TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-lightx2v", 1);
-  EXPECT_EQ(miniMaxRef2vaModelId(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-ref2va-lightx2v");
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va", 1);
-  EXPECT_EQ(miniMaxRef2vaModelId(), "minimaxai/minimax-h3-ref2va");
+  EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-ref2va");
   unsetenv("MODEL_RUNNER");
 }
 
@@ -159,4 +160,107 @@ TEST(MiniMaxGenerations, OnlyTheServedSizeTierIsAccepted) {
   expectRefused(b, 422, "size must be '768p'");
   b["size"] = 768;
   expectRefused(b, 422, "size must be '768p'");
+}
+
+// -- FL2VA -----------------------------------------------------------------
+
+namespace {
+
+Json::Value fl2vaBody() {
+  Json::Value b;
+  b["prompt"] = "a flower opening";
+  b["duration"] = 5;
+  return b;
+}
+
+void expectFl2vaRefused(const Json::Value& body, const std::string& part) {
+  try {
+    miniMaxFl2vaBody(body);
+    FAIL() << "expected a refusal containing: " << part;
+  } catch (const MediaRequestError& e) {
+    EXPECT_EQ(e.status(), 422);
+    EXPECT_NE(std::string(e.what()).find(part), std::string::npos) << e.what();
+  }
+}
+
+}  // namespace
+
+TEST(MiniMaxFl2va, KeyframesBecomeImagePromptsAtPositionZeroAndMinusOne) {
+  Json::Value b = fl2vaBody();
+  b["first_frame"] = "data:image/png;base64,QUJD";
+  b["last_frame"] = "https://example.com/last.png";
+  const Json::Value out = miniMaxFl2vaBody(b);
+  ASSERT_EQ(out["image_prompts"].size(), 2u);
+  EXPECT_EQ(out["image_prompts"][0]["image"].asString(), "QUJD");
+  EXPECT_EQ(out["image_prompts"][0]["frame_pos"].asInt(), 0);
+  EXPECT_EQ(out["image_prompts"][1]["image"].asString(),
+            "https://example.com/last.png");
+  EXPECT_EQ(out["image_prompts"][1]["frame_pos"].asInt(), -1);
+  EXPECT_FALSE(out.isMember("aspect_ratio"));  // adaptive: the frame decides
+  EXPECT_TRUE(out["async"].asBool());
+}
+
+TEST(MiniMaxFl2va, LastFrameAloneIsAllowed) {
+  Json::Value b = fl2vaBody();
+  b["last_frame"] = "data:image/png;base64,QUJD";
+  const Json::Value out = miniMaxFl2vaBody(b);
+  ASSERT_EQ(out["image_prompts"].size(), 1u);
+  EXPECT_EQ(out["image_prompts"][0]["frame_pos"].asInt(), -1);
+}
+
+TEST(MiniMaxFl2va, TextOnlyKeepsTheRatioAndHasNoImagePrompts) {
+  Json::Value b = fl2vaBody();
+  b["aspect_ratio"] = "9:16";
+  b["seed"] = 3;
+  const Json::Value out = miniMaxFl2vaBody(b);
+  EXPECT_FALSE(out.isMember("image_prompts"));
+  EXPECT_EQ(out["aspect_ratio"].asString(), "9:16");
+  EXPECT_EQ(out["seed"].asInt(), 3);
+  EXPECT_EQ(out["duration"].asInt(), 5);
+}
+
+TEST(MiniMaxFl2va, TheRatioMustFitTheFrames) {
+  Json::Value withFrame = fl2vaBody();
+  withFrame["first_frame"] = "data:image/png;base64,QUJD";
+  withFrame["aspect_ratio"] = "16:9";
+  expectFl2vaRefused(withFrame, "'adaptive'");
+  withFrame["aspect_ratio"] = "adaptive";
+  EXPECT_NO_THROW(miniMaxFl2vaBody(withFrame));
+
+  Json::Value textOnly = fl2vaBody();
+  textOnly["aspect_ratio"] = "adaptive";
+  expectFl2vaRefused(textOnly, "needs first_frame or last_frame");
+}
+
+TEST(MiniMaxFl2va, BadFieldsAreRefusedLikeInPython) {
+  Json::Value b = fl2vaBody();
+  b["images"].append("data:image/png;base64,QUJD");  // a Ref2VA field
+  expectFl2vaRefused(b, "Extra inputs are not permitted: images");
+
+  Json::Value noPrompt(Json::objectValue);
+  expectFl2vaRefused(noPrompt, "prompt");
+
+  Json::Value badFrame = fl2vaBody();
+  badFrame["first_frame"] = "not a data uri";
+  expectFl2vaRefused(badFrame, "first_frame");
+
+  Json::Value badDuration = fl2vaBody();
+  badDuration["duration"] = "five";
+  expectFl2vaRefused(badDuration, "duration");
+}
+
+TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {
+  setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va", 1);
+  EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-fl2va");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va-lightx2v", 1);
+  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-fl2va-lightx2v");
+  unsetenv("MODEL_RUNNER");
+}
+
+TEST(MiniMaxFl2va, OnlyTheServedSizeTierIsAccepted) {
+  Json::Value b = fl2vaBody();
+  b["size"] = "768p";
+  EXPECT_NO_THROW(miniMaxFl2vaBody(b));
+  b["size"] = "1080p";
+  expectFl2vaRefused(b, "size must be '768p'");
 }
