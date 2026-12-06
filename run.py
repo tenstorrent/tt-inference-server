@@ -329,6 +329,7 @@ def parse_arguments():
         "doc_ids, else the whole dataset), with no sample caps. The N shards are "
         "disjoint and cover exactly that set; only `python -m "
         "report_module.merge_eval_shards` over all N can grade a task PASS. "
+        "An agentic task shards its configured task names the same way. "
         "Mutually exclusive with --eval-samples and --limit-samples-mode.",
     )
     parser.add_argument(

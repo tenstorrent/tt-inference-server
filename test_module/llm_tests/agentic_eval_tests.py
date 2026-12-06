@@ -23,7 +23,7 @@ from utils.auth_helpers import setup_tests_auth
 from workflow_module.engine_types import WorkflowVenvType
 from workflow_module import accept_blocks
 
-from .._test_common import sweep_envelope
+from .._test_common import ReportCheckTypes, TestStatus, sweep_envelope
 from ..context import MediaContext
 
 logger = logging.getLogger(__name__)
@@ -230,6 +230,7 @@ def run_llm_agentic_eval(ctx: MediaContext) -> List[Block]:
     driver_context = _driver_context(ctx)
     placeholder_config = LLMRunConfig(isl=0, osl=0, max_concurrency=0, num_prompts=0)
     envelope = sweep_envelope(ctx)
+    shard = getattr(runtime_config, "eval_shard", None)
 
     blocks: List[Block] = []
     for task in agentic_tasks:
@@ -255,6 +256,13 @@ def run_llm_agentic_eval(ctx: MediaContext) -> List[Block]:
             continue
 
         blocks.append(driver.parse(outcome.raw, device=driver_context.device))
+        if isinstance(shard, str) and shard:
+            # A shard is a measurement, never a verdict.
+            blocks[-1].data.update(
+                status=TestStatus.PARTIAL.value,
+                reason=f"eval shard {shard}; merge all shards to grade",
+                accuracy_check=ReportCheckTypes.NA,
+            )
         accept_blocks([blocks[-1]], envelope=envelope)
         logger.info(
             "Task %s done: accuracy=%s",

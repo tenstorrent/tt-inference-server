@@ -293,6 +293,8 @@ class HarborEvalConfig:
     dataset_ref: Optional[str] = None
     n_concurrent_trials: int = 1
     n_attempts: int = 1
+    # Per limit mode n_attempts, like task_names_map.
+    n_attempts_map: Dict[EvalLimitMode, int] = field(default_factory=dict)
     n_tasks: Optional[int] = None
     task_names: List[str] = field(default_factory=list)
     exclude_task_names: List[str] = field(default_factory=list)
@@ -730,6 +732,75 @@ ERGO_TAU3_BANKING_CONTEXT_LIMIT = (
     "sierra-research/tau3-bench__tau3-banking_knowledge-task-090",
     "sierra-research/tau3-bench__tau3-banking_knowledge-task-091",
     "sierra-research/tau3-bench__tau3-banking_knowledge-task-097",
+)
+# Terminal-Bench 4.1's 66 tasks, sorted (Hub manifest at TERMINAL_BENCH_4_1_DATASET_REF).
+TERMINAL_BENCH_4_1_TASKS = (
+    "terminal-bench/atrx-vep-crispr",
+    "terminal-bench/batched-eval-parity",
+    "terminal-bench/biped-contact-dynamics",
+    "terminal-bench/bun-sourcemap-leak",
+    "terminal-bench/cad-model",
+    "terminal-bench/cargo-flight-dispatch",
+    "terminal-bench/coq-block-bound",
+    "terminal-bench/ctr-optimization",
+    "terminal-bench/cumulative-layout-shift",
+    "terminal-bench/data-anonymization",
+    "terminal-bench/distributed-dedup",
+    "terminal-bench/embedding-drift-monitor",
+    "terminal-bench/fin-saccr-rwa",
+    "terminal-bench/foodstuff-beta-activity",
+    "terminal-bench/formal-crypto",
+    "terminal-bench/fp8-rmsnorm-gemm",
+    "terminal-bench/freecad-impeller",
+    "terminal-bench/freecad-platform-drawing",
+    "terminal-bench/freecad-spring-clip",
+    "terminal-bench/freight-dispatch-shift",
+    "terminal-bench/glycan-ms2-elucidation",
+    "terminal-bench/gsea-proteomics",
+    "terminal-bench/heat-pump-warranty",
+    "terminal-bench/hof-topology-interpenetration",
+    "terminal-bench/html-js-filter",
+    "terminal-bench/interleaved-vigenere",
+    "terminal-bench/intrastat-meldung",
+    "terminal-bench/jax-speedrun-gpu",
+    "terminal-bench/ks-solver-cpp",
+    "terminal-bench/kv-live-surgery",
+    "terminal-bench/lake-temp-glm",
+    "terminal-bench/layout-config-recreation",
+    "terminal-bench/layout-config-recreation2",
+    "terminal-bench/legacy-utility-triage",
+    "terminal-bench/live-database-cutover",
+    "terminal-bench/math-eval-grader",
+    "terminal-bench/medical-claims-processing",
+    "terminal-bench/mp-checkpoint-consolidation",
+    "terminal-bench/music-harmony",
+    "terminal-bench/mvcc-lsm-compaction",
+    "terminal-bench/nextjs-performance",
+    "terminal-bench/ontology-kg-querying",
+    "terminal-bench/payments-pipeline-fix",
+    "terminal-bench/photonic-waveguide-routing",
+    "terminal-bench/pretrain-shard-corruption",
+    "terminal-bench/production-planning",
+    "terminal-bench/protein-autointerp-disulfide",
+    "terminal-bench/react-lead-form",
+    "terminal-bench/retro-console-soc",
+    "terminal-bench/risk-scorer-replay",
+    "terminal-bench/roy-polymorph-cn",
+    "terminal-bench/rs-archive-clone",
+    "terminal-bench/satb-audio-transcription",
+    "terminal-bench/session-window-debug",
+    "terminal-bench/sglang-qwen-burst",
+    "terminal-bench/shadow-relay",
+    "terminal-bench/sound-change-cascade",
+    "terminal-bench/takens-embedding-lean",
+    "terminal-bench/telecom-entity-resolution",
+    "terminal-bench/uefi-bootkit",
+    "terminal-bench/vba-userform-port",
+    "terminal-bench/vf2-speedup-networkx",
+    "terminal-bench/vllm-deepseek-streaming",
+    "terminal-bench/vpp-loss-divergence",
+    "terminal-bench/wal-recovery-ordering",
+    "terminal-bench/wdm-design",
 )
 # Ergo's ci-long subset: random.Random(20261205).sample(7) of the 66 tasks.
 ERGO_TERMINAL_BENCH_SUBSET = (
@@ -14470,8 +14541,10 @@ _eval_config_list = [
                     dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
                     agent="mini-swe-agent",
                     n_concurrent_trials=3,
-                    n_attempts=3,
-                    n_tasks=66,
+                    n_attempts=1,
+                    n_attempts_map={EvalLimitMode.CI_LONG: 3},
+                    n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
+                    task_names=list(TERMINAL_BENCH_4_1_TASKS),
                     task_names_map={
                         EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_SUBSET)
                     },
