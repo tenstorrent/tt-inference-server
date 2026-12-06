@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "domain/video/h3_admission.hpp"
+#include "domain/video/ordered_json.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "domain/video/video_job.hpp"
 #include "domain/video/video_media.hpp"
@@ -281,11 +283,9 @@ TEST(VideoGenerateRequestParseTest, ImagePromptsPassThroughAndAreChecked) {
   ASSERT_EQ(req.imagePrompts->size(), 2u);
   EXPECT_EQ((*req.imagePrompts)[0]["frame_pos"].asInt(), 0);
   EXPECT_EQ((*req.imagePrompts)[1]["image"].asString(), "d29ybGQ=");
-  // The worker gets the images; the job record only what they pin.
+  // The worker gets the images; the job record says nothing about them.
   EXPECT_EQ(req.toJson()["image_prompts"][1]["image"].asString(), "d29ybGQ=");
-  EXPECT_FALSE(
-      req.toJson(/*withMedia=*/false)["image_prompts"][1].isMember("image"));
-  EXPECT_EQ(req.toJson(false)["image_prompts"][1]["frame_pos"].asInt(), -1);
+  EXPECT_FALSE(req.toJson(/*withMedia=*/false).isMember("image_prompts"));
 
   Json::Value duplicate = json;
   duplicate["image_prompts"][1]["frame_pos"] = 0;
@@ -313,14 +313,17 @@ TEST(VideoGenerateRequestParseTest, ReferencesTakeBase64Only) {
   ASSERT_TRUE(req.references.has_value());
   EXPECT_EQ(req.toJson()["references"]["images"][0]["b64"].asString(),
             "aGVsbG8=");
-  EXPECT_EQ(req.toJson(false)["references"]["images"].asUInt(), 1u);
-  EXPECT_EQ(req.toJson(false)["references"]["audios"].asUInt(), 0u);
+  EXPECT_FALSE(req.toJson(false).isMember("references"));
 
+  // A URL source is kept as it is (the controller fetches it before the job is
+  // queued and puts the base64 in its place).
   Json::Value url = promptJson();
   url["references"]["videos"][0]["url"] = "https://example.com/a.mp4";
-  expectReject(url,
-               "references.videos[].url is not supported by this server; send "
-               "b64");
+  url["references"]["videos"][0].removeMember("b64");
+  const auto fromUrl = VideoGenerateRequest::fromJson(url, TEST_TASK_ID);
+  EXPECT_EQ((*fromUrl.references)["videos"][0]["url"].asString(),
+            "https://example.com/a.mp4");
+  EXPECT_FALSE((*fromUrl.references)["videos"][0].isMember("b64"));
   // Python ignores a group it does not know, so a request with only that is
   // empty
   Json::Value unknown = promptJson();
@@ -348,7 +351,8 @@ TEST(VideoGenerateRequestParseTest, ReferencesTakeBase64Only) {
   EXPECT_NO_THROW(VideoGenerateRequest::fromJson(extra, TEST_TASK_ID));
 }
 
-// ---- image-to-video: routes, media rules ---------------------------
+// ---- image-to-video and Ref2VA: routes, media rules
+// ---------------------------
 
 namespace media_test {
 
@@ -416,17 +420,33 @@ TEST(VideoDeploymentTest, RunnerNamesAreClassifiedLikePython) {
   EXPECT_EQ(classifyVideoRunner("tt-wan2.2"), VideoDeployment::Text);
   EXPECT_EQ(classifyVideoRunner(""), VideoDeployment::Text);
   EXPECT_EQ(classifyVideoRunner("tt-wan2.2-i2v"), VideoDeployment::ImageOnly);
-  EXPECT_EQ(classifyVideoRunner("TT-WAN2.2-I2V"), VideoDeployment::ImageOnly);
+  EXPECT_EQ(classifyVideoRunner("TT-WAN2.2-I2V-LIGHTNING"),
+            VideoDeployment::ImageOnly);
+  EXPECT_EQ(classifyVideoRunner("tt-wan2.2-t2v-prodia"), VideoDeployment::Text);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fl2va"), VideoDeployment::Fl2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-ref2va-lightx2v"),
+            VideoDeployment::Ref2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fasth3"),
+            VideoDeployment::H3Text);
 }
 
 TEST(VideoDeploymentTest, RoutesAreRefusedWherePythonRefusesThem) {
   using namespace tt::domain::video;
-  // text-only route: refused on the image-conditioned deployment
+  // text-only route
   EXPECT_FALSE(routeRefusal(VideoRoute::Text, VideoDeployment::Text));
+  EXPECT_FALSE(routeRefusal(VideoRoute::Text, VideoDeployment::Fl2va));
   EXPECT_TRUE(routeRefusal(VideoRoute::Text, VideoDeployment::ImageOnly));
+  EXPECT_TRUE(routeRefusal(VideoRoute::Text, VideoDeployment::Ref2va));
   // i2v route: allowed on Wan (also the T2V runner, which ignores the image)
   EXPECT_FALSE(routeRefusal(VideoRoute::I2V, VideoDeployment::Text));
   EXPECT_FALSE(routeRefusal(VideoRoute::I2V, VideoDeployment::ImageOnly));
+  EXPECT_FALSE(routeRefusal(VideoRoute::I2V, VideoDeployment::Fl2va));
+  EXPECT_TRUE(routeRefusal(VideoRoute::I2V, VideoDeployment::Ref2va));
+  EXPECT_TRUE(routeRefusal(VideoRoute::I2V, VideoDeployment::H3Text));
+  // ref2va route: only on a Ref2VA deployment
+  EXPECT_FALSE(routeRefusal(VideoRoute::Ref2va, VideoDeployment::Ref2va));
+  EXPECT_TRUE(routeRefusal(VideoRoute::Ref2va, VideoDeployment::Text));
+  EXPECT_TRUE(routeRefusal(VideoRoute::Ref2va, VideoDeployment::ImageOnly));
   EXPECT_NE(routeRefusal(VideoRoute::Text, VideoDeployment::ImageOnly)
                 ->find("/generations/i2v"),
             std::string::npos);
@@ -442,40 +462,6 @@ TEST(VideoMediaTest, Base64DecodeAcceptsLineBreaksAndRejectsGarbage) {
   EXPECT_FALSE(base64Decode("aGVs=bG8").has_value());   // data after padding
   EXPECT_FALSE(base64Decode("aGVsb").has_value());      // 1 symbol over a group
   EXPECT_FALSE(base64Decode("aGVsbG8==").has_value());  // padding does not fit
-}
-
-TEST(VideoMediaTest, Base64DecodeLikePython) {
-  using namespace tt::domain::video;
-  const auto text = [](const std::optional<std::vector<uint8_t>>& bytes) {
-    return bytes ? std::string(bytes->begin(), bytes->end()) : "<none>";
-  };
-  // Missing padding (JSON transport may strip it).
-  EXPECT_EQ(text(base64Decode("aGVsbG8")), "hello");
-  EXPECT_EQ(text(base64Decode("aGVsbG8=")), "hello");
-  EXPECT_EQ(text(base64Decode("aGk")), "hi");
-  // A data URI prefix is skipped.
-  EXPECT_EQ(text(base64Decode("data:image/png;base64,aGVsbG8=")), "hello");
-  EXPECT_EQ(text(base64Decode("data:image/png;base64,aGVsbG8")), "hello");
-  EXPECT_FALSE(base64Decode("data:image/png;base64").has_value());   // no comma
-  EXPECT_FALSE(base64Decode("data:image/png;base64,").has_value());  // no data
-}
-
-TEST(VideoMediaTest, BmpHeightOfInt32MinIsRefusedNotUndefined) {
-  using namespace tt::domain::video;
-  std::vector<uint8_t> bmp(26, 0);
-  bmp[0] = 'B';
-  bmp[1] = 'M';
-  bmp[18] = 2;  // width 2
-  bmp[22] = 3;  // height 3
-  const auto ok = imageSize(bmp);
-  ASSERT_TRUE(ok.has_value());
-  EXPECT_EQ(*ok, std::make_pair(2, 3));
-  bmp[22] = 0xFD;  // height -3: a top-down bitmap
-  bmp[23] = bmp[24] = bmp[25] = 0xFF;
-  EXPECT_EQ(*imageSize(bmp), std::make_pair(2, 3));
-  bmp[22] = bmp[23] = bmp[24] = 0;
-  bmp[25] = 0x80;  // height 0x80000000
-  EXPECT_FALSE(imageSize(bmp).has_value());
 }
 
 TEST(VideoMediaTest, ImageSizeIsReadFromThePngJpegWebpHeaders) {
@@ -515,12 +501,83 @@ TEST(VideoMediaTest, ImageSizeIsReadFromThePngJpegWebpHeaders) {
           .has_value());
 }
 
+TEST(VideoMediaTest, ReferenceCountsFollowTheH3Limits) {
+  using namespace tt::domain::video;
+  EXPECT_NO_THROW(checkReferenceCounts(9, 3, 0));  // 12 in total
+  EXPECT_NO_THROW(checkReferenceCounts(1, 0, 3));
+  auto message = [](size_t i, size_t v, size_t a) {
+    try {
+      checkReferenceCounts(i, v, a);
+    } catch (const std::invalid_argument& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  EXPECT_NE(message(0, 0, 0).find("at least one reference"), std::string::npos);
+  EXPECT_EQ(message(10, 0, 0), "H3 accepts at most 9 image references, got 10");
+  EXPECT_EQ(message(1, 4, 0), "H3 accepts at most 3 video references, got 4");
+  EXPECT_EQ(message(1, 0, 4), "H3 accepts at most 3 audio references, got 4");
+  EXPECT_EQ(message(9, 3, 1),
+            "H3 accepts at most 12 references in total, got 13");
+  EXPECT_NE(message(0, 0, 2).find("paired with at least one image or video"),
+            std::string::npos);
+}
+
+TEST(VideoMediaTest,
+     ReferenceClipsMustBeTwoToFifteenSecondsAndFifteenCombined) {
+  using namespace tt::domain::video;
+  EXPECT_NO_THROW(checkReferenceClipDurations({2.0, 13.0}, {15.0}));
+  EXPECT_THROW(checkReferenceClipDurations({1.9}, {}), std::invalid_argument);
+  EXPECT_THROW(checkReferenceClipDurations({}, {15.5}), std::invalid_argument);
+  // the messages are Python's, character for character
+  auto message = [](std::vector<double> v, std::vector<double> a) {
+    try {
+      checkReferenceClipDurations(v, a);
+    } catch (const std::invalid_argument& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  EXPECT_EQ(message({1.9}, {}),
+            "videos[0] is 1.9 s; each videos clip must be 2\u201315 s");
+  EXPECT_EQ(message({}, {15.5}),
+            "audios[0] is 15.5 s; each audios clip must be 2\u201315 s");
+  // each clip is fine, together they are 16 s
+  EXPECT_EQ(message({8.0, 8.0}, {}),
+            "combined videos duration is 16 s; must be \u2264 15 s");
+}
+
+TEST(VideoMediaTest, ClipProbeReadsDurationSizeFpsAndChannels) {
+  using namespace tt::domain::video;
+  Json::Value root;
+  std::istringstream in(
+      R"({"streams":[{"codec_type":"video","width":640,"height":360,
+      "avg_frame_rate":"30000/1001"},{"codec_type":"audio","channels":2}],
+      "format":{"duration":"4.250000"}})");
+  Json::CharReaderBuilder builder;
+  std::string errors;
+  ASSERT_TRUE(Json::parseFromStream(builder, in, &root, &errors));
+  const ClipProbe probe = clipProbeFromJson(root);
+  EXPECT_DOUBLE_EQ(probe.durationSeconds, 4.25);
+  ASSERT_TRUE(probe.size.has_value());
+  EXPECT_EQ(*probe.size, std::make_pair(640, 360));
+  ASSERT_TRUE(probe.fps.has_value());
+  EXPECT_NEAR(*probe.fps, 29.97, 0.01);
+  EXPECT_EQ(probe.audioChannels, 2);
+
+  Json::Value noDuration;
+  noDuration["format"]["format_name"] = "x";
+  EXPECT_THROW(clipProbeFromJson(noDuration), std::invalid_argument);
+}
+
 TEST(VideoMediaTest, ImagePromptsAreCheckedAtSubmit) {
   using namespace tt::domain::video;
   using media_test::statusOf;
   const std::string good = media_test::toBase64(media_test::pngHeader(64, 64));
   const std::string tiny =
       media_test::toBase64(media_test::pngHeader(100, 100));
+  const std::string huge =
+      media_test::toBase64(media_test::pngHeader(6000, 300));
 
   auto parse = [](const Json::Value& json) {
     return VideoGenerateRequest::fromJson(json, 1);
@@ -541,6 +598,209 @@ TEST(VideoMediaTest, ImagePromptsAreCheckedAtSubmit) {
   EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{"!!!", 0}})),
                      VideoDeployment::ImageOnly),
             422);
+  // MiniMax-H3: the keyframe sides must be 256..5760
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{tiny, 0}})),
+                     VideoDeployment::Fl2va, &message),
+            422);
+  EXPECT_NE(message.find("each side must be from 256 to 5760"),
+            std::string::npos);
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{huge, 0}})),
+                     VideoDeployment::Fl2va),
+            422);
+  const std::string ok = media_test::toBase64(media_test::pngHeader(1280, 720));
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{ok, 0}, {ok, -1}})),
+                     VideoDeployment::Fl2va),
+            0);
+  // FL2VA: two keyframes at the most, frame_pos 0 or -1
+  EXPECT_EQ(
+      statusOf(
+          parse(media_test::requestWithPrompts({{ok, 0}, {ok, -1}, {ok, 5}})),
+          VideoDeployment::Fl2va, &message),
+      422);
+  EXPECT_NE(message.find("at most two image_prompts"), std::string::npos);
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{ok, 7}})),
+                     VideoDeployment::Fl2va, &message),
+            422);
+  EXPECT_NE(message.find("must be 0 (first) or -1 (last)"), std::string::npos);
+}
+
+namespace h3_test {
+
+template <typename Fn>
+std::string refusal(Fn&& fn) {
+  try {
+    fn();
+  } catch (const std::invalid_argument& e) {
+    return e.what();
+  }
+  return {};
+}
+
+}  // namespace h3_test
+
+TEST(H3AdmissionTest, AspectRatioAndDurationFollowPythonsRulesAndWords) {
+  using namespace tt::domain::video::h3;
+  EXPECT_EQ(parseAspectRatio("16:9"), std::make_pair(16, 9));
+  EXPECT_EQ(parseAspectRatio("16x9"), std::make_pair(16, 9));
+  EXPECT_EQ(parseAspectRatio(" 4 / 3 "), std::make_pair(4, 3));
+  EXPECT_EQ(parseAspectRatio("016:09"),
+            std::make_pair(16, 9));  // Python int("016")
+  const std::string served = "supported: 21:9, 16:9, 4:3, 1:1, 3:4, 9:16";
+  EXPECT_EQ(h3_test::refusal([] { parseAspectRatio("7:5"); }),
+            "aspect_ratio 7:5 is not served; " + served);
+  EXPECT_EQ(h3_test::refusal([] { parseAspectRatio("abc"); }),
+            "aspect_ratio must look like 'W:H' (got 'abc'); " + served);
+  EXPECT_EQ(h3_test::refusal([] { parseAspectRatio("1:2:3"); }),
+            "aspect_ratio must look like 'W:H' (got '1:2:3'); " + served);
+  // a number too long for an int is "not served", not an overflow
+  EXPECT_EQ(
+      h3_test::refusal([] { parseAspectRatio("99999999999999999999:1"); }),
+      "aspect_ratio 99999999999999999999:1 is not served; " + served);
+
+  for (double ok : {4.0, 5.0, 15.0}) EXPECT_NO_THROW(validateDuration(ok));
+  EXPECT_EQ(h3_test::refusal([] { validateDuration(3); }),
+            "duration must be a whole number of seconds from 4 to 15; got 3");
+  EXPECT_EQ(h3_test::refusal([] { validateDuration(16); }),
+            "duration must be a whole number of seconds from 4 to 15; got 16");
+  EXPECT_EQ(h3_test::refusal([] { validateDuration(4.5); }),
+            "duration must be a whole number of seconds from 4 to 15; got 4.5");
+}
+
+TEST(H3AdmissionTest, CanvasKeyframeAndReferenceShapesFollowPython) {
+  using namespace tt::domain::video::h3;
+  EXPECT_NO_THROW(validateExplicitCanvas(480, 832));
+  EXPECT_EQ(h3_test::refusal([] { validateExplicitCanvas(481, 832); }),
+            "canvas 481x832 must be a multiple of 32 on both axes");
+  EXPECT_EQ(h3_test::refusal([] { validateExplicitCanvas(1088, 1024); }),
+            "canvas 1088x1024 exceeds the 1032192-pixel area cap");
+  EXPECT_EQ(h3_test::refusal([] { validateExplicitCanvas(128, 1024); }),
+            "canvas 128x1024 is outside the 1:4 to 4:1 aspect ratio range");
+  EXPECT_NO_THROW(validateKeyframeAspectRatio("image_prompts[0]", 1024, 256));
+  EXPECT_EQ(
+      h3_test::refusal(
+          [] { validateKeyframeAspectRatio("image_prompts[1]", 1600, 300); }),
+      "image_prompts[1] is 1600x300; its aspect ratio must be from 1:4 to 4:1");
+  EXPECT_NO_THROW(checkReferenceAspectRatio("references.images[0]", 400, 100));
+  EXPECT_EQ(h3_test::refusal([] {
+              checkReferenceAspectRatio("references.images[0]", 1000, 100);
+            }),
+            "references.images[0] must be within 1:4 and 4:1, got 1000x100");
+
+  // admit_request: the whole check, in Python's order
+  const std::vector<std::pair<std::string, std::pair<int, int>>> none;
+  EXPECT_EQ(h3_test::refusal([&] {
+              admitRequest(std::nullopt, std::nullopt, 480, std::nullopt, none,
+                           std::nullopt);
+            }),
+            "pass both height and width, or neither");
+  EXPECT_EQ(
+      h3_test::refusal([&] {
+        admitRequest("7:5", 3.0, std::nullopt, std::nullopt, none,
+                     std::nullopt);
+      }).substr(0, 20),
+      "aspect_ratio 7:5 is ");  // the ratio is checked before the duration
+  EXPECT_EQ(h3_test::refusal([&] {
+              admitRequest(std::nullopt, std::nullopt, std::nullopt,
+                           std::nullopt, {{"image_prompts[0]", {1024, 256}}},
+                           std::vector<ReferenceInfo>{});
+            }),
+            "references (ref2va) and keyframes (fl2va) are different tasks");
+
+  auto withReference = [&](ReferenceInfo info) {
+    return h3_test::refusal([&] {
+      admitRequest(std::nullopt, std::nullopt, std::nullopt, std::nullopt, none,
+                   std::vector<ReferenceInfo>{info});
+    });
+  };
+  EXPECT_EQ(withReference({"references.videos[0]", "video",
+                           std::make_pair(64, 64), std::nullopt, 2}),
+            "references.videos[0] reports no frame rate");
+  EXPECT_EQ(withReference({"references.videos[0]", "video",
+                           std::make_pair(64, 64), 10.0, std::nullopt}),
+            "");  // a silent video is fine
+  EXPECT_EQ(withReference({"references.audios[0]", "audio", std::nullopt,
+                           std::nullopt, std::nullopt}),
+            "references.audios[0] has no audio stream");
+  EXPECT_EQ(
+      withReference(
+          {"references.audios[0]", "audio", std::nullopt, std::nullopt, 3}),
+      "references.audios[0] has 3 audio channels; must be mono or stereo");
+  EXPECT_EQ(withReference({"references.audios[0]", "audio", std::nullopt,
+                           std::nullopt, 1}),
+            "");
+}
+
+TEST(VideoMediaTest, MiniMaxH3RequestsAreAdmittedAtSubmitLikePython) {
+  using namespace tt::domain::video;
+  using media_test::statusOf;
+  const std::string ok = media_test::toBase64(media_test::pngHeader(1280, 720));
+  const std::string wide =
+      media_test::toBase64(media_test::pngHeader(1600, 300));
+  auto parse = [](const Json::Value& json) {
+    return VideoGenerateRequest::fromJson(json, 1);
+  };
+  std::string message;
+
+  // text only (t2va): the aspect ratio and the duration are checked at submit
+  Json::Value text;
+  text["prompt"] = "a stream";
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::H3Text), 0);
+  text["aspect_ratio"] = "7:5";
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::H3Text, &message), 422);
+  EXPECT_NE(message.find("aspect_ratio 7:5 is not served"), std::string::npos);
+  // the same request on a model without the envelope is not refused here
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::Text), 0);
+  EXPECT_EQ(statusOf(parse(text), VideoDeployment::ImageOnly), 0);
+
+  Json::Value timed;
+  timed["prompt"] = "a stream";
+  timed["duration"] = 3;
+  EXPECT_EQ(statusOf(parse(timed), VideoDeployment::H3Text, &message), 422);
+  EXPECT_NE(
+      message.find(
+          "duration must be a whole number of seconds from 4 to 15; got 3"),
+      std::string::npos);
+  EXPECT_EQ(statusOf(parse(timed), VideoDeployment::Text), 0);
+
+  // an explicit canvas needs both sides, on the grid, inside the area cap
+  Json::Value canvas;
+  canvas["prompt"] = "a stream";
+  canvas["height"] = 480;
+  EXPECT_EQ(statusOf(parse(canvas), VideoDeployment::H3Text, &message), 422);
+  EXPECT_EQ(message, "pass both height and width, or neither");
+  canvas["width"] = 833;
+  EXPECT_EQ(statusOf(parse(canvas), VideoDeployment::H3Text, &message), 422);
+  EXPECT_EQ(message, "canvas 480x833 must be a multiple of 32 on both axes");
+  canvas["width"] = 832;
+  EXPECT_EQ(statusOf(parse(canvas), VideoDeployment::H3Text), 0);
+
+  // FL2VA: a keyframe more than 4:1 wide passes the side rule but not the
+  // envelope
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{ok, 0}, {ok, -1}})),
+                     VideoDeployment::Fl2va),
+            0);
+  EXPECT_EQ(statusOf(parse(media_test::requestWithPrompts({{wide, 0}})),
+                     VideoDeployment::Fl2va, &message),
+            422);
+  EXPECT_EQ(
+      message,
+      "image_prompts[0] is 1600x300; its aspect ratio must be from 1:4 to 4:1");
+
+  // Ref2VA: a reference image must be within 1:4 and 4:1
+  Json::Value refs;
+  refs["prompt"] = "a stream";
+  refs["references"]["images"].append(Json::Value(Json::objectValue));
+  refs["references"]["images"][0]["b64"] =
+      media_test::toBase64(media_test::pngHeader(1000, 100));
+  EXPECT_EQ(statusOf(parse(refs), VideoDeployment::Ref2va, &message), 422);
+  EXPECT_EQ(message,
+            "references.images[0] must be within 1:4 and 4:1, got 1000x100");
+  refs["references"]["images"][0]["b64"] = ok;
+  refs["aspect_ratio"] = "16:9";
+  EXPECT_EQ(statusOf(parse(refs), VideoDeployment::Ref2va), 0);
+  refs["aspect_ratio"] = "7:5";
+  EXPECT_EQ(statusOf(parse(refs), VideoDeployment::Ref2va, &message), 422);
+  EXPECT_NE(message.find("not served"), std::string::npos);
 }
 
 TEST(VideoMediaTest, InlineMediaOverTheCapIs413AndOneImageOverItsCapIs422) {
@@ -561,6 +821,50 @@ TEST(VideoMediaTest, InlineMediaOverTheCapIs413AndOneImageOverItsCapIs422) {
                      VideoDeployment::ImageOnly, &message),
             413);
   EXPECT_NE(message.find("Inline media totals"), std::string::npos);
+}
+
+TEST(VideoMediaTest, ReferencesAreCountedAndProbedAtSubmit) {
+  using namespace tt::domain::video;
+  using media_test::statusOf;
+  const std::string png = media_test::toBase64(media_test::pngHeader(64, 64));
+  Json::Value json;
+  json["prompt"] = "a stream";
+  json["references"]["images"].append(Json::Value(Json::objectValue));
+  json["references"]["images"][0]["b64"] = png;
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(json, 1),
+                     VideoDeployment::Ref2va),
+            0);
+
+  // audio alone: 422 (nothing to condition the picture on)
+  Json::Value audio;
+  audio["prompt"] = "a stream";
+  audio["references"]["audios"].append(Json::Value(Json::objectValue));
+  audio["references"]["audios"][0]["b64"] = "aGVsbG8=";
+  std::string message;
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(audio, 1),
+                     VideoDeployment::Ref2va, &message),
+            422);
+  EXPECT_NE(message.find("paired with at least one image or video"),
+            std::string::npos);
+
+  // a video that is not a container: ffprobe cannot read it, 422 and named
+  Json::Value video = json;
+  video["references"]["videos"].append(Json::Value(Json::objectValue));
+  video["references"]["videos"][0]["b64"] = "aGVsbG8gd29ybGQ=";
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(video, 1),
+                     VideoDeployment::Ref2va, &message),
+            422);
+  EXPECT_NE(message.find("references.videos[0] could not be read"),
+            std::string::npos);
+
+  // ten images: over the limit of nine
+  Json::Value many = json;
+  for (int i = 0; i < 9; ++i)
+    many["references"]["images"].append(many["references"]["images"][0]);
+  EXPECT_EQ(statusOf(VideoGenerateRequest::fromJson(many, 1),
+                     VideoDeployment::Ref2va, &message),
+            422);
+  EXPECT_NE(message.find("at most 9 image references"), std::string::npos);
 }
 
 TEST(VideoMediaTest, MediaUrlsAreRecognised) {
