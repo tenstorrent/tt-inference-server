@@ -20,9 +20,9 @@ Changes on those entries, both env blocks (entry level and device_model_spec lev
                         PermissionError on generated/bringup_adhoc/adhoc.<pid>.tmp. /tmp is writable for any uid
   metadata.pone         replaced by the one-line description of what rel8 runs (DESCRIPTION; the input's note was the pone draft's)
   metadata.rel8         one-line note (how the entry was made)
-release_version: REL_VERSION (0.27.0, the rel8 image tag's version). The input carries the repo's VERSION file (0.25.0, the version every other
+release_version: REL_VERSION (0.27.1, the rel8 image tag's version; 0.27.0 was the first rel8 push, whose catalog still carried the older entries). The input carries the repo's VERSION file (0.25.0, the version every other
 model's catalog entry and unpinned image tag is synthesized from: workflows/model_spec.py VERSION / export_model_specs_json); only this catalog
-says 0.27.0, the repo's VERSION file is not touched.
+says 0.27.1, the repo's VERSION file is not touched.
 A key the input entry already sets to the rel8 value (e.g. PONE_RESUME_ALIGN=1 in sched's c9 catalogs) is left as it is.
   TT_METAL_CACHE=/cache/kernels  OVERRIDDEN (coordinator 12-04): the shipped value rel7 used; sched's run catalogs carry a per-tree JIT dir
                         (/cache/kernels_<tree>) that must not ship
@@ -49,7 +49,7 @@ REL8 = {
 }
 REQUIRED = ("deepseek_v41_flash_b8_1m_pone_pb", "deepseek_v41_flash_b16_1m_pone_pb")
 OPTIONAL = ("deepseek_v41_flash_b4_1m_pone_pb",)  # (released when the input has it)
-REL_VERSION = "0.27.0"
+REL_VERSION = "0.27.1"
 FB_SRC = "deepseek_v41_flash_b8_1m_pone_pb"
 DEFAULT = "deepseek_v41_flash_b8_1m_pone_pb"  # (default_impl True: the launch without --impl)
 OVERRIDE = {"TT_METAL_CACHE": "/cache/kernels"}  # (replaces the input's value whatever it is)
@@ -61,7 +61,7 @@ NOTE = (
     "adds PONE_RESUME_ALIGN=1, BRINGUP_SPEC (the image's tree), BRINGUP_RESULTS_DIR=/tmp/bringup_results, sets TT_METAL_CACHE=/cache/kernels"
 )
 DESCRIPTION = (
-    "rel8 (0.27.0), B={b} ({u} per mesh row): P-only prefill in the served process (DSV41_PONE=1; 5120-token P chunks, 1024-token lane for short "
+    "rel8 ({v}), B={b} ({u} per mesh row): P-only prefill in the served process (DSV41_PONE=1; 5120-token P chunks, 1024-token lane for short "
     "suffixes), APC on P's state (device paged prefix cache, cross-row hits), srpt prefill scheduling with one prefill slot, max_model_len 1,044,480"
 )
 FB_NOTE = "rel8 fallback (Engram sharing OFF, ~430-440 GB host RAM): the share-off B=8 _pone_pb entry + the rel8 env; use only if the share entry fails"
@@ -77,7 +77,7 @@ def entries(v):
 def description(e):
     b = int(e["device_model_spec"]["vllm_args"]["max_num_seqs"])
     u = b // 4
-    return DESCRIPTION.format(b=b, u=f"{u} user" + ("s" if u > 1 else ""))
+    return DESCRIPTION.format(v=REL_VERSION, b=b, u=f"{u} user" + ("s" if u > 1 else ""))
 
 
 def vllm(d):
