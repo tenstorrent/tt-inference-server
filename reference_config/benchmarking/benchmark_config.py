@@ -298,6 +298,18 @@ def get_num_prompts(input_len, output_len, max_concurrency, *, min_num_prompts=0
     else:
         raise ValueError(f"Invalid output_len: {output_len}")
 
+    # TT_BENCH_C1_PROMPTS="16384:4,2": at concurrency 1 use n=4 for ISL <= 16384 and n=2 above (decode-stress grid; replaces the stock count)
+    c1_rule = os.getenv("TT_BENCH_C1_PROMPTS", "").strip()
+    if c1_rule and max_concurrency == 1:
+        thr, counts = c1_rule.split(":")
+        small, large = (int(x) for x in counts.split(","))
+        return small if input_len <= int(thr) else large
+    # TT_BENCH_NO_MIN_PROMPTS=1: the stock count only, no per-model prompt floor at any ISL
+    if os.getenv("TT_BENCH_NO_MIN_PROMPTS"):
+        return base
+    # TT_BENCH_LONG_ONE_WAVE=1: at ISL >= 262016 run exactly one wave (n = concurrency), i.e. do not apply the per-model prompt floor
+    if input_len >= 262016 and os.getenv("TT_BENCH_LONG_ONE_WAVE"):
+        return base
     return max(base, min_num_prompts)
 
 
@@ -692,7 +704,9 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
         if not bench_concurrencies:
             bench_concurrencies = powers_of_two_up_to(model_max_concurrency)
     sweep_min_num_prompts = 0
-    text_isl_osl_pairs += MODEL_EXTRA_ISL_OSL_PAIRS.get(model_spec.model_name, [])
+    # TT_BENCH_NO_MODEL_EXTRA=1: do not append the model's own extra ISL/OSL pairs (a sweep of exactly the TT_BENCH_ISL_OSL_PAIRS)
+    if not _env_flag("TT_BENCH_NO_MODEL_EXTRA"):
+        text_isl_osl_pairs += MODEL_EXTRA_ISL_OSL_PAIRS.get(model_spec.model_name, [])
     if model_spec.model_name in MODEL_MIN_NUM_PROMPTS_BATCH_MULTIPLE:
         sweep_min_num_prompts = (
             MODEL_MIN_NUM_PROMPTS_BATCH_MULTIPLE[model_spec.model_name]
@@ -811,7 +825,7 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
                                 model_name=model_spec.model_name,
                             )
                         ]
-                        if "image" in model_spec.supported_modalities
+                        if "image" in model_spec.supported_modalities and not _env_flag("TT_BENCH_NO_IMAGE_SWEEP")
                         else []
                     )
                 },
