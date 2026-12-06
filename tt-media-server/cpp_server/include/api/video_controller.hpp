@@ -54,7 +54,7 @@ class VideoController : public drogon::HttpController<VideoController> {
   ADD_METHOD_TO(VideoController::generateWanI2V,
                 "/v1/generations/wan-ai/wan2.2-i2v-a14b", drogon::Post);
   // MiniMax-H3 Ref2VA, served only by a Ref2VA deployment (404 otherwise).
-  ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
+  ADD_METHOD_TO(VideoController::generateMiniMaxRef2vaLightx2v,
                 "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v",
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
@@ -110,6 +110,9 @@ class VideoController : public drogon::HttpController<VideoController> {
   void generateMiniMaxRef2va(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxRef2vaLightx2v(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void listGenerationsJobs(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
@@ -148,6 +151,13 @@ class VideoController : public drogon::HttpController<VideoController> {
       const std::function<void(const drogon::HttpResponsePtr&)>& callback,
       std::optional<domain::video::VideoDeployment> required =
           std::nullopt) const;
+
+  /** The Ref2VA generations submit of the model named in the URL; 404 when
+   *  the deployment serves another Ref2VA model. */
+  void submitMiniMaxRef2va(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+      const std::string& urlModelId);
 
   /** A video job record as the generations `Job` of the served model. */
   Json::Value shapeGenerationsJob(const Json::Value& job) const;
