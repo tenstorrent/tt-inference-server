@@ -774,7 +774,7 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
     return;
   }
   // Both URLs share a deployment class; only the loaded runner's own is served.
-  if (urlModelId != domain::video::miniMaxRef2vaModelId()) {
+  if (urlModelId != domain::video::miniMaxModelId()) {
     callback(videoError(drogon::k404NotFound,
                         "This deployment does not serve that model.",
                         "invalid_request_error"));
@@ -800,7 +800,27 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
 
 void VideoController::generateMiniMaxFl2va(const drogon::HttpRequestPtr& req,
                                            Callback&& callback) {
+  submitMiniMaxFl2va(req, std::move(callback),
+                     std::string(domain::video::kMiniMaxFl2vaModelId));
+}
+
+void VideoController::generateMiniMaxFl2vaLightx2v(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  submitMiniMaxFl2va(req, std::move(callback),
+                     std::string(domain::video::kMiniMaxFl2vaLightx2vModelId));
+}
+
+void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
+                                         Callback&& callback,
+                                         const std::string& urlModelId) {
   if (!servesGenerations(callback, domain::video::VideoDeployment::Fl2va)) {
+    return;
+  }
+  // Both URLs share a deployment class; only the loaded runner's own is served.
+  if (urlModelId != domain::video::miniMaxModelId()) {
+    callback(videoError(drogon::k404NotFound,
+                        "This deployment does not serve that model.",
+                        "invalid_request_error"));
     return;
   }
   auto json = req->getJsonObject();

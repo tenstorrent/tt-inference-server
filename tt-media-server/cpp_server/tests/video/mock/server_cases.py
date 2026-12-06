@@ -1558,14 +1558,14 @@ def check_fl2va(base, token):
     )
 
 
-FL2VA_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v"
-FL2VA_BASE_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-fl2va"
+FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v"
+FL2VA_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-fl2va"
 
 
 def check_fl2va_generations(base, token):
     """MiniMax-H3 FL2VA deployment: the generations API (first_frame/last_frame)."""
     frame = "data:image/png;base64," + png_b64(320, 256)
-    models = ("minimaxai/minimax-h3-fl2va", "tenstorrent/minimax-h3-fl2va-lightx2v")
+    models = ("minimaxai/minimax-h3-fl2va",)
     check_generations_job(
         base,
         token,
@@ -1584,7 +1584,7 @@ def check_fl2va_generations(base, token):
         base,
         token,
         "generations fl2va (base route, text only)",
-        FL2VA_BASE_GENERATIONS,
+        FL2VA_GENERATIONS,
         {"prompt": "a stream", "duration": 5, "aspect_ratio": "16:9"},
         models,
         download=False,
@@ -1593,10 +1593,19 @@ def check_fl2va_generations(base, token):
         base,
         token,
         "generations fl2va (last frame only)",
-        FL2VA_BASE_GENERATIONS,
+        FL2VA_GENERATIONS,
         {"prompt": "a stream", "last_frame": frame},
         models,
         download=False,
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: the LightX2V route is not served by the base runner",
+        FL2VA_LIGHTX2V_GENERATIONS,
+        {"prompt": "p", "first_frame": frame},
+        404,
+        "does not serve that model",
     )
     expect(
         base,
