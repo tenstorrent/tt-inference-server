@@ -19,21 +19,42 @@
 //!
 //! A successful JSON response gets `original_prompt`, `upsampled_prompt` and
 //! `pup: {applied, reason}` added at the top level.
+//!
+//! Readiness: stages naming the same `url` share one record of its calls.
+//! After `breaker.failure_threshold` failed calls in a row the circuit opens
+//! and PUP is skipped at once for `breaker.cooldown`, so a dead upsampler
+//! does not slow fallback traffic. The `pup_status` handler reports the state:
+//! `unknown` (no call yet), `ready`, `degraded` (slow, or failing below the
+//! threshold) or `unavailable` (circuit open).
+//!
+//! Job phases (`async_jobs: true`): a request that needs the upsampler is
+//! answered 202 at once with an engine job id, and PUP plus the upstream
+//! submit run in the background. `GET /v1/jobs/{id}` reports the `phase`:
+//! `pup_waiting` (all `max_concurrent` slots busy), `pup_running`,
+//! `pup_validating` (caption checked, upstream submit in flight), then
+//! `image_queued`, from which the upstream's own job record is served under
+//! the engine id. With `pup.required`, a PUP failure fails the job. Jobs live
+//! in memory for `job_ttl`.
 
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use http::{HeaderValue, Method, Request, StatusCode, Uri, header};
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Limited};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
-use crate::body::full;
-use crate::config::{Dur, OnError, PoolConfig, parse_http_url};
+use crate::body::{Body, full};
+use crate::config::{BreakerConfig, Dur, OnError, PoolConfig, parse_http_url};
 use crate::error::ApiError;
 use crate::http::client::{ClientCache, HyperClient};
 use crate::json_pointer::Pointer;
+use crate::llm::breaker::Breaker;
 use crate::plugin::{
     Action, BodyNeed, BuildCtx, Phases, RequestCtx, ResponseBodyMode, ResponseCtx, Stage,
     StageError, parse_with,
@@ -43,6 +64,9 @@ const PUP_HEADER: &str = "x-policy-pup";
 const MAX_UPSAMPLER_REPLY: usize = 1 << 20;
 /// A response larger than this is passed through unchanged rather than buffered.
 const MAX_REWRITTEN_RESPONSE: usize = 1 << 20;
+const JOBS_PREFIX: &str = "/v1/jobs/";
+/// Budget for the background submit to the upstream, which only enqueues.
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const REASON_DISABLED: &str = "pup disabled by request";
 const REASON_UNAVAILABLE: &str = "pup service unavailable";
@@ -72,6 +96,16 @@ struct Settings {
     /// Prompts with more words than this skip the upsampler: it rewrites every
     /// prompt to a caption of a few hundred words, so a longer one loses detail.
     skip_above_words: Option<usize>,
+    breaker: BreakerConfig,
+    /// A successful call slower than this marks the upsampler degraded.
+    degraded_after: Dur,
+    /// Answer 202 at once and run PUP and the upstream submit in the background.
+    async_jobs: bool,
+    /// Base URL of the model server, for the background submit.
+    upstream: Option<String>,
+    /// Background PUP calls in flight; the rest wait in `pup_waiting`.
+    max_concurrent: usize,
+    job_ttl: Dur,
 }
 
 impl Default for Settings {
@@ -85,8 +119,228 @@ impl Default for Settings {
             expose_header: true,
             max_body_bytes: None,
             skip_above_words: None,
+            breaker: BreakerConfig::default(),
+            degraded_after: Dur(Duration::from_secs(5)),
+            async_jobs: false,
+            upstream: None,
+            max_concurrent: 4,
+            job_ttl: Dur(Duration::from_secs(3600)),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Readiness {
+    Unknown = 0,
+    Ready = 1,
+    Degraded = 2,
+    Unavailable = 3,
+}
+
+impl Readiness {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Readiness::Unknown => "unknown",
+            Readiness::Ready => "ready",
+            Readiness::Degraded => "degraded",
+            Readiness::Unavailable => "unavailable",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Readiness::Ready,
+            2 => Readiness::Degraded,
+            _ => Readiness::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    PupWaiting,
+    PupRunning,
+    PupValidating,
+    ImageQueued,
+}
+
+impl Phase {
+    fn as_str(self) -> &'static str {
+        match self {
+            Phase::PupWaiting => "pup_waiting",
+            Phase::PupRunning => "pup_running",
+            Phase::PupValidating => "pup_validating",
+            Phase::ImageQueued => "image_queued",
+        }
+    }
+}
+
+/// A background job. Until the upstream accepts it the engine serves its record.
+struct Job {
+    born: Instant,
+    created_at: u64,
+    phase: Phase,
+    outcome: Outcome,
+    upstream_id: Option<String>,
+    error: Option<Value>,
+}
+
+impl Job {
+    fn record(&self, id: &str) -> Value {
+        let mut v = json!({
+            "id": id,
+            "status": if self.error.is_some() { "failed" } else { "queued" },
+            "phase": self.phase.as_str(),
+            "created_at": self.created_at,
+            "original_prompt": self.outcome.original,
+            "upsampled_prompt": self.outcome.upsampled,
+            "pup": {"applied": self.outcome.applied, "reason": self.outcome.reason},
+        });
+        if let Some(e) = &self.error {
+            v["error"] = e.clone();
+        }
+        v
+    }
+}
+
+/// One upsampler as seen by every stage that names its URL.
+struct Upsampler {
+    /// The settings it was built with; a reload that changes them starts afresh.
+    key: (u32, Duration, usize),
+    breaker: Breaker,
+    last: AtomicU8,
+    last_ms: AtomicU64,
+    answered: AtomicU64,
+    failed: AtomicU64,
+    skipped_open: AtomicU64,
+    slots: Semaphore,
+    jobs: Mutex<HashMap<String, Job>>,
+}
+
+impl Upsampler {
+    fn readiness(&self) -> Readiness {
+        if self.breaker.is_open() {
+            Readiness::Unavailable
+        } else {
+            Readiness::from_u8(self.last.load(Ordering::Relaxed))
+        }
+    }
+
+    /// Any reply counts as up, a refusal included; only `Unavailable` trips the breaker.
+    fn record(
+        &self,
+        result: &Result<String, Failure>,
+        elapsed: Duration,
+        degraded_after: Duration,
+    ) {
+        self.last_ms
+            .store(elapsed.as_millis() as u64, Ordering::Relaxed);
+        let state = if matches!(result, Err(Failure::Unavailable)) {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+            self.breaker.record_failure();
+            Readiness::Degraded
+        } else {
+            self.answered.fetch_add(1, Ordering::Relaxed);
+            self.breaker.record_success();
+            if elapsed > degraded_after {
+                Readiness::Degraded
+            } else {
+                Readiness::Ready
+            }
+        };
+        self.last.store(state as u8, Ordering::Relaxed);
+    }
+}
+
+fn registry() -> &'static Mutex<HashMap<String, Arc<Upsampler>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Upsampler>>>> = OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn shared_upsampler(url: &str, breaker: &BreakerConfig, max_concurrent: usize) -> Arc<Upsampler> {
+    let key = (
+        breaker.failure_threshold,
+        breaker.cooldown.0,
+        max_concurrent,
+    );
+    let mut map = lock(registry());
+    if let Some(u) = map.get(url)
+        && u.key == key
+    {
+        return u.clone();
+    }
+    let u = Arc::new(Upsampler {
+        key,
+        breaker: Breaker::new(breaker),
+        last: AtomicU8::new(Readiness::Unknown as u8),
+        last_ms: AtomicU64::new(0),
+        answered: AtomicU64::new(0),
+        failed: AtomicU64::new(0),
+        skipped_open: AtomicU64::new(0),
+        slots: Semaphore::new(max_concurrent),
+        jobs: Mutex::new(HashMap::new()),
+    });
+    map.insert(url.to_string(), u.clone());
+    u
+}
+
+/// The readiness report for the upsampler at `url`, as `pup_status` serves it.
+pub fn status(url: &str) -> Value {
+    let Some(u) = lock(registry()).get(url).cloned() else {
+        return json!({"state": Readiness::Unknown.as_str()});
+    };
+    let answered = u.answered.load(Ordering::Relaxed);
+    let failed = u.failed.load(Ordering::Relaxed);
+    let in_pup = lock(&u.jobs)
+        .values()
+        .filter(|j| j.error.is_none() && j.upstream_id.is_none())
+        .count();
+    json!({
+        "state": u.readiness().as_str(),
+        "breaker_open": u.breaker.is_open(),
+        "last_call_ms": (answered + failed > 0).then(|| u.last_ms.load(Ordering::Relaxed)),
+        "calls": {
+            "answered": answered,
+            "failed": failed,
+            "skipped_breaker_open": u.skipped_open.load(Ordering::Relaxed),
+        },
+        "jobs_before_upstream": in_pup,
+    })
+}
+
+fn new_job_id() -> String {
+    let mut b: [u8; 16] = std::array::from_fn(|_| fastrand::u8(..));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let mut s = String::with_capacity(36);
+    for (i, byte) in b.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            s.push('-');
+        }
+        s.push_str(&format!("{byte:02x}"));
+    }
+    s
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn json_reply(status: StatusCode, value: &Value) -> Response<Body> {
+    let mut resp = Response::new(full(serde_json::to_vec(value).unwrap_or_default()));
+    *resp.status_mut() = status;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    resp
 }
 
 /// What the request phase decided, handed to the response phase.
@@ -113,32 +367,45 @@ impl Outcome {
 #[derive(Clone)]
 struct Collecting(Vec<u8>);
 
+/// The engine id of a background job whose upstream record is being served.
+#[derive(Clone)]
+struct JobView(String);
+
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
     enabled: bool,
     required: bool,
 }
 
-/// Reads the client's `pup` value. The error is the 400 message.
-fn parse_options(value: Option<&Value>) -> Result<Options, String> {
+/// Reads the client's `pup` value. Every error is a 400; a contradiction has
+/// its own code so a client can tell it from a malformed value.
+fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
     let (enabled, required) = match value {
         None => (true, false),
         Some(Value::Bool(b)) => (*b, false),
         Some(Value::Object(map)) => {
             if let Some(k) = map.keys().find(|k| *k != "enabled" && *k != "required") {
-                return Err(format!("unknown field pup.{k}"));
+                return Err(ApiError::bad_request(format!("unknown field pup.{k}")));
             }
             let flag = |name: &str, default: bool| match map.get(name) {
                 None => Ok(default),
                 Some(Value::Bool(b)) => Ok(*b),
-                Some(_) => Err(format!("pup.{name} must be a boolean")),
+                Some(_) => Err(ApiError::bad_request(format!(
+                    "pup.{name} must be a boolean"
+                ))),
             };
             (flag("enabled", true)?, flag("required", false)?)
         }
-        Some(_) => return Err("pup must be a boolean or an object".into()),
+        Some(_) => {
+            return Err(ApiError::bad_request("pup must be a boolean or an object"));
+        }
     };
     if !enabled && required {
-        return Err("pup.required cannot be true when pup.enabled is false".into());
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "pup_conflicting_options",
+            "pup.required cannot be true when pup.enabled is false",
+        ));
     }
     Ok(Options { enabled, required })
 }
@@ -204,12 +471,35 @@ impl Failure {
             Failure::Rejected | Failure::TooLong | Failure::Images => "rejected",
         }
     }
+
+    /// The error for a request with `pup.required`.
+    fn refusal(self) -> ApiError {
+        let reason = self.reason();
+        if self == Failure::Unavailable {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "pup_unavailable",
+                format!("pup.required is true and the prompt upsampler failed: {reason}"),
+            )
+            .with_retry_after(1)
+        } else {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "pup_not_applicable",
+                format!("pup.required is true but pup cannot be applied: {reason}"),
+            )
+        }
+    }
 }
 
 /// Adds the report to a JSON object response. `None` leaves the response alone.
-fn annotate_response(body: &[u8], outcome: &Outcome) -> Option<Vec<u8>> {
+fn annotate_response(body: &[u8], outcome: &Outcome, job: Option<&JobView>) -> Option<Vec<u8>> {
     let mut root: Value = serde_json::from_slice(body).ok()?;
     let obj = root.as_object_mut()?;
+    if let Some(JobView(id)) = job {
+        obj.insert("id".into(), json!(id));
+        obj.insert("phase".into(), json!(Phase::ImageQueued.as_str()));
+    }
     obj.insert("original_prompt".into(), json!(outcome.original));
     obj.insert("upsampled_prompt".into(), json!(outcome.upsampled));
     obj.insert(
@@ -219,15 +509,29 @@ fn annotate_response(body: &[u8], outcome: &Outcome) -> Option<Vec<u8>> {
     serde_json::to_vec(&root).ok()
 }
 
-pub struct PupStage {
+/// What a PUP call needs; shared with background jobs.
+struct Core {
     uri: Uri,
+    timeout: Duration,
+    degraded_after: Duration,
+    client: HyperClient,
+    health: Arc<Upsampler>,
+}
+
+pub struct PupStage {
+    core: Arc<Core>,
     field: String,
     images_field: String,
-    timeout: Duration,
-    client: HyperClient,
     expose_header: bool,
     max_body_bytes: Option<usize>,
     skip_above_words: Option<usize>,
+    jobs: Option<JobSettings>,
+}
+
+struct JobSettings {
+    /// Upstream base URL, without a trailing slash.
+    upstream: String,
+    ttl: Duration,
 }
 
 impl PupStage {
@@ -239,21 +543,85 @@ impl PupStage {
         let uri = parse_http_url(&url).map_err(anyhow::Error::msg)?;
         Pointer::parse(&settings.field)?;
         Pointer::parse(&settings.images_field)?;
+        if settings.max_concurrent == 0 {
+            anyhow::bail!("`max_concurrent` must be at least 1");
+        }
+        let jobs = if settings.async_jobs {
+            let upstream = settings
+                .upstream
+                .ok_or_else(|| anyhow::anyhow!("`upstream` is required with `async_jobs`"))?;
+            parse_http_url(&upstream).map_err(anyhow::Error::msg)?;
+            Some(JobSettings {
+                upstream: upstream.trim_end_matches('/').to_string(),
+                ttl: settings.job_ttl.0,
+            })
+        } else {
+            None
+        };
         let client =
             ClientCache::default().get(settings.connect_timeout.0, false, &PoolConfig::default());
         Ok(Self {
-            uri,
+            core: Arc::new(Core {
+                uri,
+                timeout: settings.timeout.0,
+                degraded_after: settings.degraded_after.0,
+                client,
+                health: shared_upsampler(&url, &settings.breaker, settings.max_concurrent),
+            }),
             field: settings.field,
             images_field: settings.images_field,
-            timeout: settings.timeout.0,
-            client,
             expose_header: settings.expose_header,
             max_body_bytes: settings.max_body_bytes.map(crate::config::Size::as_usize),
             skip_above_words: settings.skip_above_words,
+            jobs,
         })
     }
 
-    async fn upsample(&self, prompt: &str, images: &[String]) -> Result<String, Failure> {
+    fn finish(
+        &self,
+        req: &mut RequestCtx,
+        header: &'static str,
+        outcome: Outcome,
+    ) -> Result<Action, StageError> {
+        req.log("pup.result", header);
+        if let Some(r) = outcome.reason {
+            req.log("pup.reason", r);
+        }
+        if self.expose_header {
+            req.response_headers
+                .insert(PUP_HEADER, HeaderValue::from_static(header));
+        }
+        req.ext.insert(outcome);
+        Ok(Action::Continue)
+    }
+}
+
+impl Core {
+    /// One PUP call, counted for readiness. `on_reply` runs once the upsampler
+    /// has answered, before the caption is checked.
+    async fn upsample(
+        &self,
+        prompt: &str,
+        images: &[String],
+        on_reply: impl FnOnce(),
+    ) -> Result<String, Failure> {
+        if !self.health.breaker.allow() {
+            self.health.skipped_open.fetch_add(1, Ordering::Relaxed);
+            return Err(Failure::Unavailable);
+        }
+        let started = Instant::now();
+        let result = self.call(prompt, images).await;
+        on_reply();
+        let result = result.and_then(|caption| match caption.trim() {
+            "" => Err(Failure::Unavailable),
+            c => Ok(c.to_string()),
+        });
+        self.health
+            .record(&result, started.elapsed(), self.degraded_after);
+        result
+    }
+
+    async fn call(&self, prompt: &str, images: &[String]) -> Result<String, Failure> {
         let mut payload = json!({ "prompt": prompt });
         if !images.is_empty() {
             payload["images"] = json!(images);
@@ -292,33 +660,149 @@ impl PupStage {
                 });
             }
             let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)?;
-            match reply.get("caption").and_then(Value::as_str) {
-                Some(c) if !c.trim().is_empty() => Ok(c.to_string()),
-                _ => Err(Failure::Unavailable),
-            }
+            reply
+                .get("caption")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or(Failure::Unavailable)
         };
         tokio::time::timeout(self.timeout, call)
             .await
             .unwrap_or(Err(Failure::Unavailable))
     }
 
-    fn finish(
-        &self,
-        req: &mut RequestCtx,
-        header: &'static str,
-        outcome: Outcome,
-    ) -> Result<Action, StageError> {
-        req.log("pup.result", header);
-        if let Some(r) = outcome.reason {
-            req.log("pup.reason", r);
+    fn set_phase(&self, id: &str, phase: Phase) {
+        if let Some(job) = lock(&self.health.jobs).get_mut(id) {
+            job.phase = phase;
         }
-        if self.expose_header {
-            req.response_headers
-                .insert(PUP_HEADER, HeaderValue::from_static(header));
-        }
-        req.ext.insert(outcome);
-        Ok(Action::Continue)
     }
+
+    /// The background half of an async job: PUP, then the upstream submit.
+    async fn run_job(self: Arc<Self>, work: JobWork) {
+        let JobWork {
+            id,
+            required,
+            field,
+            mut root,
+            prompt,
+            images,
+            target,
+            headers,
+        } = work;
+        let result = {
+            let _slot = self.health.slots.acquire().await;
+            self.set_phase(&id, Phase::PupRunning);
+            self.upsample(&prompt, &images, || {
+                self.set_phase(&id, Phase::PupValidating)
+            })
+            .await
+        };
+        let outcome = match result {
+            Ok(caption) => {
+                if let Some(slot) = root.pointer_mut(&field) {
+                    *slot = Value::String(caption.clone());
+                }
+                Outcome {
+                    original: Some(prompt),
+                    upsampled: Some(caption),
+                    applied: true,
+                    reason: None,
+                }
+            }
+            Err(failure) if required => {
+                let e = failure.refusal();
+                if let Some(job) = lock(&self.health.jobs).get_mut(&id) {
+                    job.error = Some(json!({"code": e.code, "message": e.message}));
+                }
+                return;
+            }
+            Err(failure) => Outcome::not_applied(Some(prompt), failure.reason()),
+        };
+        if let Some(job) = lock(&self.health.jobs).get_mut(&id) {
+            job.outcome = outcome;
+            job.phase = Phase::PupValidating;
+        }
+
+        let submitted = self.submit(&target, headers, &root).await;
+        let mut jobs = lock(&self.health.jobs);
+        let Some(job) = jobs.get_mut(&id) else {
+            return;
+        };
+        match submitted {
+            Ok(upstream_id) => {
+                job.upstream_id = Some(upstream_id);
+                job.phase = Phase::ImageQueued;
+            }
+            Err(error) => job.error = Some(error),
+        }
+    }
+
+    /// Posts the job to the upstream; `Ok` is the upstream job id.
+    async fn submit(
+        &self,
+        target: &str,
+        headers: HeaderMap,
+        root: &Value,
+    ) -> Result<String, Value> {
+        let unavailable = |detail: String| json!({"code": "upstream_unavailable", "message": format!("model server submit failed: {detail}")});
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(target)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in &headers {
+            builder = builder.header(name, value);
+        }
+        let req = builder
+            .body(full(serde_json::to_vec(root).unwrap_or_default()))
+            .map_err(|e| unavailable(e.to_string()))?;
+        let call = async {
+            let resp = self.client.request(req).await.map_err(|e| e.to_string())?;
+            let status = resp.status();
+            let bytes = Limited::new(resp.into_body(), MAX_UPSAMPLER_REPLY)
+                .collect()
+                .await
+                .map_err(|e| e.to_string())?
+                .to_bytes();
+            Ok::<_, String>((status, bytes))
+        };
+        let (status, bytes) = tokio::time::timeout(SUBMIT_TIMEOUT, call)
+            .await
+            .unwrap_or_else(|_| Err("timed out".into()))
+            .map_err(unavailable)?;
+        let reply: Option<Value> = serde_json::from_slice(&bytes).ok();
+        if status.is_success() {
+            return reply
+                .as_ref()
+                .and_then(|v| v.get("id")?.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    json!({"code": "upstream_error", "message": "the model server reply has no job id"})
+                });
+        }
+        let message = reply
+            .as_ref()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .or_else(|| v.get("detail"))
+                    .or_else(|| v.get("error"))
+            })
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).chars().take(300).collect());
+        Err(json!({"code": "upstream_error", "status": status.as_u16(), "message": message}))
+    }
+}
+
+/// Everything the background half of a job needs from the request.
+struct JobWork {
+    id: String,
+    required: bool,
+    field: String,
+    root: Value,
+    prompt: String,
+    images: Vec<String>,
+    target: String,
+    headers: HeaderMap,
 }
 
 #[async_trait]
@@ -349,6 +833,9 @@ impl Stage for PupStage {
     }
 
     async fn on_request(&self, req: &mut RequestCtx) -> Result<Action, StageError> {
+        if req.method == Method::GET {
+            return Ok(self.lookup_job(req));
+        }
         let Some(bytes) = req.body().cloned() else {
             return Ok(Action::Continue);
         };
@@ -361,7 +848,7 @@ impl Stage for PupStage {
 
         let options = match parse_options(obj.get("pup")) {
             Ok(o) => o,
-            Err(message) => return Ok(Action::Deny(ApiError::bad_request(message))),
+            Err(error) => return Ok(Action::Deny(error)),
         };
         let had_pup = obj.remove("pup").is_some();
 
@@ -387,9 +874,8 @@ impl Stage for PupStage {
                     original,
                 );
             }
-            let started = Instant::now();
-            let result = match reference_images(&root, &self.images_field) {
-                Ok(images) => self.upsample(prompt, &images).await,
+            let images = match reference_images(&root, &self.images_field) {
+                Ok(images) => images,
                 Err(()) => {
                     return self.refuse_or_forward(
                         req,
@@ -400,6 +886,15 @@ impl Stage for PupStage {
                     );
                 }
             };
+            // An open circuit fails at once, so the answer stays synchronous.
+            if let Some(jobs) = &self.jobs
+                && !self.core.health.breaker.is_open()
+            {
+                let prompt = prompt.to_string();
+                return Ok(self.start_job(req, jobs, &options, root, prompt, images));
+            }
+            let started = Instant::now();
+            let result = self.core.upsample(prompt, &images, || {}).await;
             req.log("pup.ms", started.elapsed().as_secs_f64() * 1e3);
             match result {
                 Ok(caption) => {
@@ -457,7 +952,8 @@ impl Stage for PupStage {
             return Ok(None);
         };
         let outcome = resp.request.ext.get::<Outcome>();
-        let rewritten = outcome.and_then(|o| annotate_response(&buf, o));
+        let job = resp.request.ext.get::<JobView>();
+        let rewritten = outcome.and_then(|o| annotate_response(&buf, o, job));
         Ok(Some(Bytes::from(rewritten.unwrap_or(buf))))
     }
 }
@@ -476,21 +972,7 @@ impl PupStage {
         if options.required {
             req.log("pup.result", "failed");
             req.log("pup.reason", reason);
-            let error = if failure == Failure::Unavailable {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "pup_unavailable",
-                    format!("pup.required is true and the prompt upsampler failed: {reason}"),
-                )
-                .with_retry_after(1)
-            } else {
-                ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "pup_not_applicable",
-                    format!("pup.required is true but pup cannot be applied: {reason}"),
-                )
-            };
-            return Ok(Action::Deny(error));
+            return Ok(Action::Deny(failure.refusal()));
         }
         req.set_body(Bytes::from(serde_json::to_vec(root).unwrap_or_default()));
         self.finish(
@@ -499,13 +981,116 @@ impl PupStage {
             Outcome::not_applied(original, reason),
         )
     }
+
+    /// Registers a background job and answers 202 with its record.
+    fn start_job(
+        &self,
+        req: &mut RequestCtx,
+        jobs: &JobSettings,
+        options: &Options,
+        root: Value,
+        prompt: String,
+        images: Vec<String>,
+    ) -> Action {
+        let id = new_job_id();
+        let job = Job {
+            born: Instant::now(),
+            created_at: unix_now(),
+            phase: Phase::PupWaiting,
+            outcome: Outcome {
+                original: Some(prompt.clone()),
+                upsampled: None,
+                applied: false,
+                reason: None,
+            },
+            upstream_id: None,
+            error: None,
+        };
+        let record = job.record(&id);
+        {
+            let mut map = lock(&self.core.health.jobs);
+            map.retain(|_, j| j.born.elapsed() < jobs.ttl);
+            map.insert(id.clone(), job);
+        }
+        let mut headers = HeaderMap::new();
+        if let Some(auth) = req.headers.get(header::AUTHORIZATION) {
+            headers.insert(header::AUTHORIZATION, auth.clone());
+        }
+        if let Ok(v) = HeaderValue::from_str(&req.id) {
+            headers.insert("x-request-id", v);
+        }
+        let path = req.uri.path_and_query().map_or("/", |p| p.as_str());
+        let work = JobWork {
+            id: id.clone(),
+            required: options.required,
+            field: self.field.clone(),
+            root,
+            prompt,
+            images,
+            target: format!("{}{path}", jobs.upstream),
+            headers,
+        };
+        tokio::spawn(self.core.clone().run_job(work));
+
+        req.log("pup.result", "pending");
+        req.log("pup.job", id);
+        if self.expose_header {
+            req.response_headers
+                .insert(PUP_HEADER, HeaderValue::from_static("pending"));
+        }
+        Action::Respond(json_reply(StatusCode::ACCEPTED, &record))
+    }
+
+    /// Serves `GET /v1/jobs/{id}` for background jobs; other ids pass through.
+    fn lookup_job(&self, req: &mut RequestCtx) -> Action {
+        let path = req.uri.path().to_string();
+        let Some(rest) = path.strip_prefix(JOBS_PREFIX) else {
+            return Action::Continue;
+        };
+        let (id, tail) = rest
+            .split_once('/')
+            .map_or((rest, None), |(i, t)| (i, Some(t)));
+        let jobs = lock(&self.core.health.jobs);
+        let Some(job) = jobs.get(id) else {
+            return Action::Continue;
+        };
+        let Some(upstream_id) = &job.upstream_id else {
+            if tail.is_some() {
+                return Action::Deny(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "job_not_ready",
+                    format!("job {id} has no output yet"),
+                ));
+            }
+            return Action::Respond(json_reply(StatusCode::OK, &job.record(id)));
+        };
+        let mut target = format!("{JOBS_PREFIX}{upstream_id}");
+        if let Some(t) = tail {
+            target.push('/');
+            target.push_str(t);
+        }
+        if let Some(q) = req.uri.query() {
+            target.push('?');
+            target.push_str(q);
+        }
+        let outcome = job.outcome.clone();
+        drop(jobs);
+        if let Ok(uri) = target.parse() {
+            req.uri = uri;
+        }
+        if tail.is_none() {
+            req.ext.insert(outcome);
+            req.ext.insert(JobView(id.to_string()));
+        }
+        Action::Continue
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn opts(v: Value) -> Result<Options, String> {
+    fn opts(v: Value) -> Result<Options, ApiError> {
         parse_options(Some(&v))
     }
 
@@ -547,7 +1132,12 @@ mod tests {
     #[test]
     fn disabled_and_required_contradict() {
         let e = opts(json!({"enabled": false, "required": true})).unwrap_err();
-        assert_eq!(e, "pup.required cannot be true when pup.enabled is false");
+        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert_eq!(e.code, "pup_conflicting_options");
+        assert_eq!(
+            e.message,
+            "pup.required cannot be true when pup.enabled is false"
+        );
     }
 
     #[test]
@@ -557,10 +1147,9 @@ mod tests {
         assert!(opts(json!(null)).is_err());
         assert!(opts(json!({"enabled": "no"})).is_err());
         assert!(opts(json!({"required": 1})).is_err());
-        assert_eq!(
-            opts(json!({"provider": "x"})).unwrap_err(),
-            "unknown field pup.provider"
-        );
+        let e = opts(json!({"provider": "x"})).unwrap_err();
+        assert_eq!(e.code, "invalid_request");
+        assert_eq!(e.message, "unknown field pup.provider");
     }
 
     #[test]
@@ -603,7 +1192,7 @@ mod tests {
             applied: true,
             reason: None,
         };
-        let out = annotate_response(br#"{"id":"j1","status":"queued"}"#, &outcome).unwrap();
+        let out = annotate_response(br#"{"id":"j1","status":"queued"}"#, &outcome, None).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["id"], "j1");
         assert_eq!(v["original_prompt"], "a cat");
@@ -619,7 +1208,7 @@ mod tests {
             applied: false,
             reason: Some(REASON_UNAVAILABLE),
         };
-        let out = annotate_response(br#"{"id":"j1"}"#, &outcome).unwrap();
+        let out = annotate_response(br#"{"id":"j1"}"#, &outcome, None).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["upsampled_prompt"], Value::Null);
         assert_eq!(
@@ -636,7 +1225,7 @@ mod tests {
             applied: false,
             reason: None,
         };
-        assert!(annotate_response(b"[1,2]", &outcome).is_none());
-        assert!(annotate_response(b"not json", &outcome).is_none());
+        assert!(annotate_response(b"[1,2]", &outcome, None).is_none());
+        assert!(annotate_response(b"not json", &outcome, None).is_none());
     }
 }
