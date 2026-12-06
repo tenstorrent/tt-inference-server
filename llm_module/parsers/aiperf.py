@@ -14,6 +14,7 @@ from report_module.schema import Block
 from .base import LLMResultParser
 from .base import metric_stat as _stat
 from .base import metric_stat_int as _stat_int
+from .base import metric_tput_user
 
 
 class AIPerfParser(LLMResultParser):
@@ -35,7 +36,7 @@ class AIPerfParser(LLMResultParser):
             "p99_ttft": _stat(raw, "time_to_first_token", "p99"),
             "mean_tpot_ms": _stat(raw, "inter_token_latency", "avg"),
             "mean_e2el_ms": _stat(raw, "request_latency", "avg"),
-            "tput_user": _stat(raw, "output_token_throughput_per_user"),
+            "tput_user": metric_tput_user(raw),
             "tps_decode_throughput": _stat(raw, "output_token_throughput"),
             "request_throughput": _stat(raw, "request_throughput"),
             "error_request_count": _errors(raw),

@@ -408,6 +408,18 @@ class TestSwarmOneRows:
         assert "Prefill Tok/s/Req" not in out
         assert "deliberately absent" not in out
 
+    def test_an_aiperf_report_defines_per_user_speed_from_mean_tpot(self):
+        """AIPerf's own per-user avg is a mean of 1000/ITL that one-chunk
+        answers inflate; the report must say the column is 1000 / mean TPOT and
+        where the raw mean went."""
+        out = _render(_record())
+        assert "1000 / mean TPOT" in out
+        assert "output_token_throughput_per_user_request_mean" in out
+
+    def test_a_swarmone_report_does_not_claim_the_aiperf_definition(self):
+        out = _render(_swo_record())
+        assert "1000 / mean TPOT" not in out
+
     def test_an_aiperf_report_still_defines_tpot(self):
         """AIPerf does report a usable TPOT, so moving the definition out of the
         shared group must not lose it."""

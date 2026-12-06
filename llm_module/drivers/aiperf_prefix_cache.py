@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 from ..config import DriverContext, ServerConnection
+from ..parsers.base import per_user_throughput_from_itl
 from ..prefix_cache import PrefixCacheRun
 from ._subprocess import load_json, run_command
 
@@ -632,12 +633,20 @@ def _parse_aiperf_output(artifact_dir: Path) -> Dict[str, Any]:
             summary.get("output_token_throughput", {}) or {}
         ).get("avg", 0),
         # Per-user output speed (tokens/s/user); maps to the customer's
-        # "Output Speed > 45 t/s/u" SLA and AIPerf's goodput metric tag.
-        "output_token_throughput_per_user": (
-            summary.get("output_token_throughput_per_user", {}) or {}
-        ).get("avg", 0),
+        # "Output Speed > 45 t/s/u" SLA. 1000 / mean ITL, not AIPerf's
+        # per-request mean of 1000/ITL, which a ~0 ms ITL inflates; that raw
+        # mean stays available under ..._request_mean.
+        "output_token_throughput_per_user": per_user_throughput_from_itl(
+            _pct(itl, "avg", "mean", default=None)
+        ),
         "median_output_token_throughput_per_user": _pct(
             summary.get("output_token_throughput_per_user", {}) or {}, "p50", "median"
+        ),
+        "output_token_throughput_per_user_request_mean": _pct(
+            summary.get("output_token_throughput_per_user", {}) or {},
+            "avg",
+            "mean",
+            default=None,
         ),
         "total_token_throughput": (summary.get("total_token_throughput", {}) or {}).get(
             "avg", 0
