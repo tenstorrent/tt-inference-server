@@ -346,7 +346,7 @@ async fn mock_handle(
     if let Some(rest) = path.strip_prefix("/mockvideo/generations") {
         let delay = Duration::from_millis(state.job_ms.load(Ordering::SeqCst) as u64);
         let rest = rest.trim_matches('/');
-        if rest.is_empty() && parts.method == Method::POST {
+        if (rest.is_empty() || rest == "i2v") && parts.method == Method::POST {
             let mut jobs = state.jobs.lock().unwrap();
             let id = format!("job-{}", jobs.len());
             jobs.insert(id.clone(), Instant::now());

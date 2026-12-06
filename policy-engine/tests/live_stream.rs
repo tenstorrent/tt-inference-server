@@ -264,6 +264,56 @@ async fn an_idle_stream_ends_by_itself() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn chained_clips_can_use_image_prompts_on_their_own_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = dir.path().join("ffmpeg");
+    std::fs::write(
+        &ffmpeg,
+        "#!/bin/sh\nfor a; do out=$a; done\nprintf FRAME > \"$out\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let extra = format!(
+        "queue_depth: 4
+        chain_frames: true
+        first_frame_path: /mockvideo/generations/i2v
+        first_frame_as_image_prompt: true
+        video_params: {{aspect_ratio: \"16:9\"}}
+        ffmpeg: {}
+        job_path: /mockvideo/generations/{{id}}
+        download_path: /mockvideo/generations/{{id}}/download",
+        ffmpeg.display()
+    );
+    let h = start(&extra, 50).await;
+    let id = create(&h).await;
+    wait_for("two clips", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 2
+    })
+    .await;
+
+    let posts: Vec<_> = h
+        .mock
+        .state
+        .upstream_requests()
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.target.starts_with("/mockvideo/generations"))
+        .collect();
+    assert_eq!(posts[0].target, "/mockvideo/generations");
+    assert_eq!(posts[0].json()["aspect_ratio"], "16:9");
+    assert_eq!(posts[1].target, "/mockvideo/generations/i2v");
+    let body = posts[1].json();
+    assert!(body.get("first_frame").is_none());
+    assert!(
+        body.get("aspect_ratio").is_none(),
+        "a keyframe fixes the shape"
+    );
+    assert_eq!(body["image_prompts"][0]["image"], "RlJBTUU=");
+    assert_eq!(body["image_prompts"][0]["frame_pos"], 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn chained_clips_start_from_the_last_frame_one_at_a_time() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -303,7 +353,10 @@ async fn chained_clips_start_from_the_last_frame_one_at_a_time() {
         .filter(|r| r.method == "POST" && r.target == "/mockvideo/generations")
         .map(|r| r.json())
         .collect();
-    assert!(created[0].get("first_frame").is_none(), "the opening clip has no frame");
+    assert!(
+        created[0].get("first_frame").is_none(),
+        "the opening clip has no frame"
+    );
     assert_eq!(created[1]["first_frame"], "data:image/jpeg;base64,RlJBTUU=");
     assert_eq!(status(&h, &id).await["last_error"], Value::Null);
 }

@@ -86,6 +86,11 @@ struct Settings {
     /// sent as `first_frame`, so the scene and character carry over. Each clip
     /// needs the one before it, so a session renders one clip at a time.
     chain_frames: bool,
+    /// Job-creating path for a clip that starts from a frame; default `generate_path`.
+    first_frame_path: Option<String>,
+    /// Send the frame as `image_prompts: [{image, frame_pos: 0}]` with raw base64,
+    /// the shape of the C++ media server, instead of a `first_frame` data URI.
+    first_frame_as_image_prompt: bool,
     /// ffmpeg binary that takes the last frame (used with `chain_frames`).
     ffmpeg: String,
     /// Merged into every generation request (size, steps, seed, ...).
@@ -117,6 +122,8 @@ impl Default for Settings {
             job_path: None,
             download_path: None,
             chain_frames: false,
+            first_frame_path: None,
+            first_frame_as_image_prompt: false,
             ffmpeg: "ffmpeg".into(),
             video_params: Default::default(),
             clip_seconds: 10,
@@ -746,9 +753,9 @@ async fn plan(cfg: &Config, s: &Session) -> String {
     let fallback = || {
         let last = beats.last().map(String::as_str);
         match (chat.last(), last) {
-            (Some(c), Some(prev)) => format!("{prev} Then: {c}"),
-            (Some(c), None) => format!("{} {c}", s.character),
-            (None, Some(prev)) => format!("{prev} The scene continues."),
+            // The chat line replaces the previous direction; the prompt never grows.
+            (Some(c), _) => format!("{} {c}", s.character),
+            (None, Some(prev)) => prev.to_string(),
             (None, None) => s.character.clone(),
         }
     };
@@ -814,11 +821,25 @@ async fn render(
     let bearer = cfg.bearer.as_ref();
     let mut body = cfg.s.video_params.clone();
     body.insert("prompt".into(), Value::String(prompt.to_string()));
+    let mut path = cfg.s.generate_path.as_str();
     if let Some(f) = first_frame {
-        body.insert("first_frame".into(), Value::String(f.to_string()));
+        if let Some(p) = cfg.s.first_frame_path.as_deref() {
+            path = p;
+        }
+        if cfg.s.first_frame_as_image_prompt {
+            let raw = f.split_once("base64,").map_or(f, |(_, b)| b);
+            body.insert(
+                "image_prompts".into(),
+                json!([{"image": raw, "frame_pos": 0}]),
+            );
+            // The keyframe fixes the size; the server refuses both.
+            body.remove("aspect_ratio");
+        } else {
+            body.insert("first_frame".into(), Value::String(f.to_string()));
+        }
     }
     let bytes = serde_json::to_vec(&Value::Object(body)).map_err(|e| e.to_string())?;
-    let created = json_call(up, Method::POST, &cfg.s.generate_path, bearer, Some(bytes)).await?;
+    let created = json_call(up, Method::POST, path, bearer, Some(bytes)).await?;
     let job = created
         .get("id")
         .or_else(|| created.get("job_id"))
