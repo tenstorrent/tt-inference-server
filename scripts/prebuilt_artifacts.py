@@ -39,7 +39,7 @@ build-image labels the image with the model, the device, the commits and the
 weights when it is given them; image-info reads that back, so a later job needs
 the image reference alone. model-info --spec-out also writes the spec that
 --spec-json of the other commands reads, for a capture run that run.py did not
-start.
+start, and with --host-volume the host folders of the weights.
 
 Run it from the repo root: python3 scripts/prebuilt_artifacts.py <command> --help
 tt-weights upload needs huggingface_hub and takes the token from HF_TOKEN.
@@ -1250,6 +1250,7 @@ def write_model_info(args) -> None:
         os.environ["MODEL_SPECS_ENV"] = "dev"
     try:
         from workflows.model_spec import get_runtime_model_spec
+        from workflows.runtime_config import RuntimeConfig
         from workflows.setup_host import SetupConfig
         from workflows.utils import get_default_persistent_volume_root
     except ImportError as error:
@@ -1279,24 +1280,48 @@ def write_model_info(args) -> None:
             f"no TT_DIT_CACHE_DIR in the env_vars of the model spec of {model} "
             f"on {device}"
         )
+    if args.override_docker_image:
+        # As run.py does: the tag of the image gives the version, which is in
+        # the name of the model's folder on the host volume.
+        spec.apply_overrides(
+            RuntimeConfig(
+                model=args.model,
+                workflow="server",
+                device=args.device,
+                override_docker_image=args.override_docker_image,
+            )
+        )
     # Host setup's paths for a run with --host-volume. The container side is the
     # same for any host folder.
     setup = SetupConfig(
         model_spec=spec,
-        host_volume=str(get_default_persistent_volume_root(project_root)),
+        host_volume=str(
+            args.host_volume or get_default_persistent_volume_root(project_root)
+        ),
     )
-    write_json(
-        args.out,
-        {
-            "model": model,
-            "device": device,
-            "variant": variant,
-            "weights_repo_name": PurePosixPath(spec.hf_weights_repo).name
-            + WEIGHTS_REPO_SUFFIX,
-            "converted_weights_dir": str(spec.env_vars["TT_DIT_CACHE_DIR"]),
-            "original_dir": str(setup.container_model_weights_path),
-        },
-    )
+    info = {
+        "model": model,
+        "device": device,
+        "variant": variant,
+        "weights_repo_name": PurePosixPath(spec.hf_weights_repo).name
+        + WEIGHTS_REPO_SUFFIX,
+        "converted_weights_dir": str(spec.env_vars["TT_DIT_CACHE_DIR"]),
+        "original_dir": str(setup.container_model_weights_path),
+    }
+    if args.host_volume:
+        # The server sees the model's folder of the host volume as its cache root.
+        cache_root = PurePosixPath(setup.cache_root)
+        for name in ("converted_weights_dir", "original_dir"):
+            folder = PurePosixPath(info[name])
+            if cache_root not in folder.parents:
+                raise CliError(
+                    f"{name} of {model} on {device}, {folder}, is not in "
+                    f"{cache_root}, the one folder of --host-volume the server sees"
+                )
+            info[f"host_{name}"] = str(
+                setup.host_model_volume_root / folder.relative_to(cache_root)
+            )
+    write_json(args.out, info)
     step(f"model info: {args.out}")
     if args.spec_out:
         write_json(args.spec_out, spec.get_serialized_dict())
@@ -1603,6 +1628,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     info.add_argument(
         "--out", type=path_argument, required=True, help="JSON file to write"
+    )
+    info.add_argument(
+        "--host-volume",
+        type=path_argument,
+        help="host folder run.py gets as --host-volume; the JSON then also holds "
+        "host_converted_weights_dir and host_original_dir, the folders in it "
+        "that the server sees as converted_weights_dir and original_dir",
+    )
+    info.add_argument(
+        "--override-docker-image",
+        help="image run.py gets as --override-docker-image; the version in its "
+        "tag is in the name of the model's folder on the host volume",
     )
     info.add_argument(
         "--spec-out",

@@ -1447,6 +1447,33 @@ def test_model_info_writes_the_spec_the_other_commands_read(
     }
 
 
+def test_model_info_names_the_host_folders_of_a_host_volume(tmp_path, made_up_catalog):
+    """As run.py --host-volume lays them out, with the version of the image it starts."""
+    volume = tmp_path / "volume"
+    image = f"registry.example/media-server:1.2.3-{'a' * 40}-bbbbbbb-1"
+    argv = model_info_argv(tmp_path, "--host-volume", str(volume))
+    out = tmp_path / "model_info.json"
+
+    assert main(argv) == 0
+    of_no_image = json.loads(out.read_text())
+    assert main(argv + ["--override-docker-image", image]) == 0
+
+    info = json.loads(out.read_text())
+    folder = volume.resolve() / "volume_id_tt_transformers-Example-Model-One-v1.2.3"
+    assert info["host_converted_weights_dir"] == str(folder / "tt_dit_cache")
+    assert info["host_original_dir"] == str(folder / "weights/Example-Model-One")
+    assert of_no_image["host_original_dir"] != info["host_original_dir"]
+    hosts = ("host_converted_weights_dir", "host_original_dir")
+    assert {key: info[key] for key in info if key not in hosts} == {
+        "model": MODEL,
+        "device": DEVICE,
+        "variant": VARIANT,
+        "weights_repo_name": "Example-Model-tt-weights",
+        "converted_weights_dir": CONTAINER_CACHE,
+        "original_dir": "/home/container_app_user/cache_root/weights/Example-Model-One",
+    }
+
+
 RECORDS = "tt_dit_cache/.tt_weights_complete"
 
 
