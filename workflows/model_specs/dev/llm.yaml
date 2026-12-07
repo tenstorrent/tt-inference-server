@@ -8679,10 +8679,9 @@ templates:
   device_model_specs:
     - device: P300X2
       max_concurrency: 8
-      max_context: 262144  # TBD(fit): 524288 or 1048576 from the buckets agent's fit test (p05t02)
-      # KV pool: QSA-bound, not DRAM-bound (measured 8@262144 DRAM pool 573440, doc/AB_buckets.md): the B 4 stack's
-      # QSA batch-sum limit admits 607 blocks in flight, vLLM allocates pool + 8 x 7 + 1 with prefix caching:
-      # 607 - 57 = 550 blocks. 589824 (576 + 57 = 633 blocks) refused to start (runs 47874139911, 47879390601).
+      max_context: 524288
+      # 512K single config, as the fit test bk_512_fit8 (p05t02): adapter default buckets (1, 2, 4, 8), PLE bf16, pool
+      # pinned 563200 (the B 4 stack's QSA limit with CI's prefix caching: 607 - 57 blocks; no 8@524288 measurement)
       max_tokens_all_users_override: 563200
       default_impl: true  # the release config: GPQA-198, DeepSWE-4, the perf row and the benchmark sweep
       tensor_cache_timeout: 10800.0
@@ -8698,8 +8697,8 @@ templates:
         QWEN4_KV_POOL_TOKENS: "563200"  # see max_tokens_all_users_override
         QWEN4_DECODE_BUCKETS: auto  # decode batch buckets (needs the buckets-series image)
         QWEN4_DECODE_ASYNC_READ: "1"  # default on since qwen4-ab fb7174cfaed
-        QWEN4_PLE_FMT: bfp8  # 8-bit n-gram table: frees the DRAM the long-context KV needs (fit test config)
-        # TBD(fit): the KV_LATE and SDPA_PRESCALE settings of the fit test, and QWEN4_KV_POOL_TOKENS / the override
+        QSA_PF_KV_LATE: "1"  # long-context prefill K/V written late (fit test)
+        QSA_PF_SDPA_PRESCALE: "1"  # prefill SDPA prescale (long1m; fit test)
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
@@ -8708,7 +8707,7 @@ templates:
         hf-overrides: '{"architectures":["Qwen4TTForCausalLM"]}'
         block_size: "32"
         max_num_seqs: "8"
-        max_model_len: "262144"  # TBD(fit): = max_context
+        max_model_len: "524288"
         max_num_batched_tokens: "8192"
         enable-prefix-caching: true
         async-scheduling: true
