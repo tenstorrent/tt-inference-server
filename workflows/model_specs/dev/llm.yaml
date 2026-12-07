@@ -8631,6 +8631,7 @@ templates:
         QWEN4_BUILD_CACHES: "1"
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
         QWEN4_PLE_SOURCE: ckpt
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
         tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
