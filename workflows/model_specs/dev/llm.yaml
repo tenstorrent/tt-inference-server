@@ -8605,6 +8605,8 @@ templates:
         QWEN4_BACKEND: real
         QWEN4_BUILD_CACHES: "1"
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
+        # the first start builds the weight caches inside model init: let the engine take longer than vLLM's 600 s
+        VLLM_ENGINE_READY_TIMEOUT_S: "7200"
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
         tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
