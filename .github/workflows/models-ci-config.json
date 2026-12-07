@@ -674,29 +674,7 @@
             "implementations": [
                 {
                     "inference_engine": "vLLM",
-                    "impl": "qwen4-35b-a3b-qb2",
-                    "ci": {
-                        "release": {
-                            "devices": [
-                                "P300X2"
-                            ]
-                        }
-                    }
-                },
-                {
-                    "inference_engine": "vLLM",
                     "impl": "qwen4-35b-a3b-qb2-agentic",
-                    "ci": {
-                        "release": {
-                            "devices": [
-                                "P300X2"
-                            ]
-                        }
-                    }
-                },
-                {
-                    "inference_engine": "vLLM",
-                    "impl": "qwen4-35b-a3b-qb2-1m",
                     "ci": {
                         "release": {
                             "devices": [

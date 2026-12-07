@@ -177,8 +177,8 @@ def test_qwen4_profiles_split_the_shared_tasks():
     shared = [t.task_name for t in ALL_EVAL_CONFIGS[QWEN4].tasks]
     split = {v: [t.task_name for t in EVAL_CONFIG_VARIANTS[v].tasks] for _, v in QWEN4_VARIANTS.values()}
     assert split == {
-        "qwen4-35b-a3b-qb2": ["r1_gpqa_diamond"],
-        "qwen4-35b-a3b-qb2-agentic": ["deepswe"],
+        "qwen4-35b-a3b-qb2": [],
+        "qwen4-35b-a3b-qb2-agentic": ["r1_gpqa_diamond", "deepswe"],
         "qwen4-35b-a3b-qb2-1m": [],
     }
     assert sorted(sum(split.values(), [])) == sorted(shared)

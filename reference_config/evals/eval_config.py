@@ -15950,14 +15950,14 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
         ],
     ),
-    # Qwen4-35B-A3B's three QB2 serving profiles split the shared config, so a release of each runs its own part:
-    # the 16-seat 262K default GPQA-198, the 8-seat agentic profile DeepSWE, the 1M profile no evals (benchmarks only).
+    # Qwen4-35B-A3B's release is one 8-seat config (qwen4-35b-a3b-qb2-agentic, the default impl): GPQA-198 and
+    # DeepSWE. The 16-seat and 1M profiles stay for local and one-off runs, no evals of their own (QWEN4_EVAL_TASKS).
     "qwen4-35b-a3b-qb2": EvalConfig(
         hf_model_repo="Qwen/Qwen4-35B-A3B",
         tasks=[
             t
             for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
-            if t.task_name in _qwen4_eval_tasks(["r1_gpqa_diamond"])
+            if t.task_name in _qwen4_eval_tasks([])
         ],
     ),
     "qwen4-35b-a3b-qb2-agentic": EvalConfig(
@@ -15965,7 +15965,7 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
         tasks=[
             t
             for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
-            if t.task_name in _qwen4_eval_tasks(["deepswe"])
+            if t.task_name in _qwen4_eval_tasks(["r1_gpqa_diamond", "deepswe"])
         ],
     ),
     # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,
