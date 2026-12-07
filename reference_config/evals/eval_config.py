@@ -12927,6 +12927,9 @@ _eval_config_list = [
                 workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
                 max_concurrent=16,
                 use_chat_api=True,
+                # The checkpoint's AutoTokenizer is remote code needing xgrammar, absent from the eval venv; chat
+                # requests go untokenized, so lm_eval needs no tokenizer.
+                tokenizer_backend="None",
                 model_kwargs={
                     "max_length": 65536,
                     "timeout": 21600,
