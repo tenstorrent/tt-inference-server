@@ -10,12 +10,19 @@
 # `"pup": {"required": true}`: then the answer is 503 if the upsampler is down
 # and 422 if PUP cannot apply to the request (too long, or refused).
 # The response gains `original_prompt`, `upsampled_prompt` and `pup`.
-# After 3 failed PUP calls in a row, PUP is skipped at once for 10 s.
+# After 3 failed PUP calls in a row, PUP is skipped at once for 10 s. A 429
+# from PUP (busy) falls back for that request but does not count as a failure.
 #
 # PUP_ASYNC_JOBS=true answers the submit 202 at once; PUP runs in the
 # background and `GET /v1/jobs/{id}` reports the phase (pup_waiting,
-# pup_running, pup_validating, image_queued). The GET match serves those jobs;
-# other job ids pass through untouched.
+# pup_running, pup_validating, image_queued). The /v1/jobs match maps those
+# ids, for the client that sent the same Authorization, to the model server's
+# job: the record, its output, cancel and delete; before image_queued only the
+# record exists and the rest is 409. Every other job call passes through
+# untouched, Content-Length included. Engine job ids live in this process for
+# 1 h (`job_ttl`): with several engines, call the one that answered the submit.
+# When 36 jobs (`max_concurrent` 4 + `max_waiting` 32) are already before
+# the model server, a new submit is handled synchronously like a busy PUP.
 name: flux3-pup
 description: Upsample FLUX.3 klein prompts with PUP.
 priority: 110
@@ -24,8 +31,7 @@ match:
     - method: POST
       path: /v1/generations/black-forest-labs/flux-3-image-klein
       content_type: json
-    - method: GET
-      path: /v1/jobs/**
+    - path: /v1/jobs/**
 # The response phase annotates the reply, so the stage is listed in both
 # phases with the same settings.
 request:

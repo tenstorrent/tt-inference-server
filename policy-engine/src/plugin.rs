@@ -409,7 +409,10 @@ pub trait Stage: Send + Sync + 'static {
         BodyNeed::None
     }
 
-    fn response_body(&self) -> ResponseBodyMode {
+    /// Whether this stage needs the body of this particular response. Asked
+    /// after every `on_response` has run, so it can depend on what they saw;
+    /// `Ignore` keeps the response zero-copy and its `Content-Length` intact.
+    fn response_body(&self, _resp: &ResponseCtx) -> ResponseBodyMode {
         ResponseBodyMode::Ignore
     }
 

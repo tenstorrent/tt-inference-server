@@ -182,7 +182,7 @@ impl Stage for Shout {
     fn phases(&self) -> Phases {
         Phases::RESPONSE
     }
-    fn response_body(&self) -> ResponseBodyMode {
+    fn response_body(&self, _resp: &ResponseCtx) -> ResponseBodyMode {
         ResponseBodyMode::Chunks {
             preserves_length: self.keep_length,
         }

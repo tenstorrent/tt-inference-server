@@ -23,9 +23,10 @@
 //! Readiness: stages naming the same `url` share one record of its calls.
 //! After `breaker.failure_threshold` failed calls in a row the circuit opens
 //! and PUP is skipped at once for `breaker.cooldown`, so a dead upsampler
-//! does not slow fallback traffic. The `pup_status` handler reports the state:
-//! `unknown` (no call yet), `ready`, `degraded` (slow, or failing below the
-//! threshold) or `unavailable` (circuit open).
+//! does not slow fallback traffic. A 429 means the upsampler is up but full:
+//! that request falls back, but the circuit stays closed. The `pup_status`
+//! handler reports the state: `unknown` (no call yet), `ready`, `degraded`
+//! (slow, busy, or failing below the threshold) or `unavailable` (circuit open).
 //!
 //! Job phases (`async_jobs: true`): a request that needs the upsampler is
 //! answered 202 at once with an engine job id, and PUP plus the upstream
@@ -33,10 +34,18 @@
 //! `pup_waiting` (all `max_concurrent` slots busy), `pup_running`,
 //! `pup_validating` (caption checked, upstream submit in flight), then
 //! `image_queued`, from which the upstream's own job record is served under
-//! the engine id. With `pup.required`, a PUP failure fails the job. Jobs live
-//! in memory for `job_ttl`.
+//! the engine id. With `pup.required`, a PUP failure fails the job. When
+//! `max_concurrent + max_waiting` jobs are already before the upstream, a new
+//! one is handled like a busy upsampler, synchronously.
+//!
+//! An engine job id is only known to this process, for `job_ttl`, and only to
+//! a client sending the same `Authorization` as the submit. Once the upstream
+//! has the job, every call on the engine id (record, output, cancel, delete)
+//! goes to the upstream job; before that only the record can be read and the
+//! rest is a 409, so a job cannot be cancelled while it is in PUP.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -70,6 +79,7 @@ const SUBMIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const REASON_DISABLED: &str = "pup disabled by request";
 const REASON_UNAVAILABLE: &str = "pup service unavailable";
+const REASON_BUSY: &str = "pup service busy";
 const REASON_REJECTED: &str = "pup service rejected the request";
 const REASON_NO_PROMPT: &str = "no prompt to upsample";
 const REASON_IMAGES: &str = "reference image format not supported by pup";
@@ -105,6 +115,8 @@ struct Settings {
     upstream: Option<String>,
     /// Background PUP calls in flight; the rest wait in `pup_waiting`.
     max_concurrent: usize,
+    /// Jobs allowed in `pup_waiting`. Each holds its whole request body.
+    max_waiting: usize,
     job_ttl: Dur,
 }
 
@@ -124,6 +136,7 @@ impl Default for Settings {
             async_jobs: false,
             upstream: None,
             max_concurrent: 4,
+            max_waiting: 32,
             job_ttl: Dur(Duration::from_secs(3600)),
         }
     }
@@ -184,9 +197,16 @@ struct Job {
     outcome: Outcome,
     upstream_id: Option<String>,
     error: Option<Value>,
+    /// The submit's `Authorization`, keyed; the engine does not check keys itself.
+    auth: Option<u64>,
 }
 
 impl Job {
+    /// Waiting for or inside PUP, or submitting to the upstream.
+    fn before_upstream(&self) -> bool {
+        self.error.is_none() && self.upstream_id.is_none()
+    }
+
     fn record(&self, id: &str) -> Value {
         let mut v = json!({
             "id": id,
@@ -213,7 +233,9 @@ struct Upsampler {
     last_ms: AtomicU64,
     answered: AtomicU64,
     failed: AtomicU64,
+    busy: AtomicU64,
     skipped_open: AtomicU64,
+    skipped_queue_full: AtomicU64,
     slots: Semaphore,
     jobs: Mutex<HashMap<String, Job>>,
 }
@@ -227,7 +249,8 @@ impl Upsampler {
         }
     }
 
-    /// Any reply counts as up, a refusal included; only `Unavailable` trips the breaker.
+    /// Any reply counts as up, a refusal or a 429 included; only `Unavailable`
+    /// trips the breaker.
     fn record(
         &self,
         result: &Result<String, Failure>,
@@ -239,6 +262,10 @@ impl Upsampler {
         let state = if matches!(result, Err(Failure::Unavailable)) {
             self.failed.fetch_add(1, Ordering::Relaxed);
             self.breaker.record_failure();
+            Readiness::Degraded
+        } else if matches!(result, Err(Failure::Busy)) {
+            self.busy.fetch_add(1, Ordering::Relaxed);
+            self.breaker.record_success();
             Readiness::Degraded
         } else {
             self.answered.fetch_add(1, Ordering::Relaxed);
@@ -281,7 +308,9 @@ fn shared_upsampler(url: &str, breaker: &BreakerConfig, max_concurrent: usize) -
         last_ms: AtomicU64::new(0),
         answered: AtomicU64::new(0),
         failed: AtomicU64::new(0),
+        busy: AtomicU64::new(0),
         skipped_open: AtomicU64::new(0),
+        skipped_queue_full: AtomicU64::new(0),
         slots: Semaphore::new(max_concurrent),
         jobs: Mutex::new(HashMap::new()),
     });
@@ -296,35 +325,36 @@ pub fn status(url: &str) -> Value {
     };
     let answered = u.answered.load(Ordering::Relaxed);
     let failed = u.failed.load(Ordering::Relaxed);
+    let busy = u.busy.load(Ordering::Relaxed);
     let in_pup = lock(&u.jobs)
         .values()
-        .filter(|j| j.error.is_none() && j.upstream_id.is_none())
+        .filter(|j| j.before_upstream())
         .count();
     json!({
         "state": u.readiness().as_str(),
         "breaker_open": u.breaker.is_open(),
-        "last_call_ms": (answered + failed > 0).then(|| u.last_ms.load(Ordering::Relaxed)),
+        "last_call_ms": (answered + failed + busy > 0).then(|| u.last_ms.load(Ordering::Relaxed)),
         "calls": {
             "answered": answered,
             "failed": failed,
+            "busy": busy,
             "skipped_breaker_open": u.skipped_open.load(Ordering::Relaxed),
+            "skipped_queue_full": u.skipped_queue_full.load(Ordering::Relaxed),
         },
         "jobs_before_upstream": in_pup,
     })
 }
 
-fn new_job_id() -> String {
-    let mut b: [u8; 16] = std::array::from_fn(|_| fastrand::u8(..));
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let mut s = String::with_capacity(36);
-    for (i, byte) in b.iter().enumerate() {
-        if matches!(i, 4 | 6 | 8 | 10) {
-            s.push('-');
-        }
-        s.push_str(&format!("{byte:02x}"));
-    }
-    s
+/// The client's `Authorization`, hashed with a per-process key so the job
+/// store does not hold the key itself.
+fn auth_key(headers: &HeaderMap) -> Option<u64> {
+    static HASHER: OnceLock<RandomState> = OnceLock::new();
+    let value = headers.get(header::AUTHORIZATION)?;
+    Some(
+        HASHER
+            .get_or_init(RandomState::new)
+            .hash_one(value.as_bytes()),
+    )
 }
 
 fn unix_now() -> u64 {
@@ -441,8 +471,10 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
 /// Why PUP was not applied to a request that asked for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    /// Down, slow or overloaded: a retry may work.
+    /// Down or slow: a retry may work.
     Unavailable,
+    /// Up but full (a 429, or this engine's job queue is full): a retry may work.
+    Busy,
     /// The upsampler refused the request.
     Rejected,
     /// Over the upsampler's context window.
@@ -457,6 +489,7 @@ impl Failure {
     fn reason(self) -> &'static str {
         match self {
             Failure::Unavailable => REASON_UNAVAILABLE,
+            Failure::Busy => REASON_BUSY,
             Failure::Rejected => REASON_REJECTED,
             Failure::TooLong => REASON_TOO_LONG,
             Failure::Detailed => REASON_DETAILED,
@@ -466,7 +499,7 @@ impl Failure {
 
     fn header(self) -> &'static str {
         match self {
-            Failure::Unavailable => "unavailable",
+            Failure::Unavailable | Failure::Busy => "unavailable",
             Failure::Detailed => "skipped",
             Failure::Rejected | Failure::TooLong | Failure::Images => "rejected",
         }
@@ -475,7 +508,7 @@ impl Failure {
     /// The error for a request with `pup.required`.
     fn refusal(self) -> ApiError {
         let reason = self.reason();
-        if self == Failure::Unavailable {
+        if matches!(self, Failure::Unavailable | Failure::Busy) {
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "pup_unavailable",
@@ -532,6 +565,8 @@ struct JobSettings {
     /// Upstream base URL, without a trailing slash.
     upstream: String,
     ttl: Duration,
+    /// Jobs allowed before the upstream at once: running plus waiting.
+    capacity: usize,
 }
 
 impl PupStage {
@@ -554,6 +589,7 @@ impl PupStage {
             Some(JobSettings {
                 upstream: upstream.trim_end_matches('/').to_string(),
                 ttl: settings.job_ttl.0,
+                capacity: settings.max_concurrent + settings.max_waiting,
             })
         } else {
             None
@@ -647,7 +683,10 @@ impl Core {
                 .await
                 .map_err(|_| Failure::Unavailable)?
                 .to_bytes();
-            if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(Failure::Busy);
+            }
+            if status.is_server_error() {
                 return Err(Failure::Unavailable);
             }
             if !status.is_success() {
@@ -826,15 +865,22 @@ impl Stage for PupStage {
         }
     }
 
-    fn response_body(&self) -> ResponseBodyMode {
-        ResponseBodyMode::Chunks {
-            preserves_length: false,
+    fn response_body(&self, resp: &ResponseCtx) -> ResponseBodyMode {
+        if resp.ext.get::<Collecting>().is_some() {
+            ResponseBodyMode::Chunks {
+                preserves_length: false,
+            }
+        } else {
+            ResponseBodyMode::Ignore
         }
     }
 
     async fn on_request(&self, req: &mut RequestCtx) -> Result<Action, StageError> {
-        if req.method == Method::GET {
-            return Ok(self.lookup_job(req));
+        if req.uri.path().starts_with(JOBS_PREFIX) {
+            return Ok(match &self.jobs {
+                Some(_) => self.lookup_job(req),
+                None => Action::Continue,
+            });
         }
         let Some(bytes) = req.body().cloned() else {
             return Ok(Action::Continue);
@@ -891,7 +937,16 @@ impl Stage for PupStage {
                 && !self.core.health.breaker.is_open()
             {
                 let prompt = prompt.to_string();
-                return Ok(self.start_job(req, jobs, &options, root, prompt, images));
+                return match self.start_job(req, jobs, &options, root, prompt, images) {
+                    Ok(action) => Ok(action),
+                    Err(mut root) => {
+                        self.core
+                            .health
+                            .skipped_queue_full
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.refuse_or_forward(req, &options, Failure::Busy, &mut root, original)
+                    }
+                };
             }
             let started = Instant::now();
             let result = self.core.upsample(prompt, &images, || {}).await;
@@ -982,7 +1037,8 @@ impl PupStage {
         )
     }
 
-    /// Registers a background job and answers 202 with its record.
+    /// Registers a background job and answers 202 with its record. `Err`
+    /// hands the body back when the queue is full.
     fn start_job(
         &self,
         req: &mut RequestCtx,
@@ -991,8 +1047,9 @@ impl PupStage {
         root: Value,
         prompt: String,
         images: Vec<String>,
-    ) -> Action {
-        let id = new_job_id();
+    ) -> Result<Action, Value> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let auth = auth_key(&req.headers);
         let job = Job {
             born: Instant::now(),
             created_at: unix_now(),
@@ -1005,11 +1062,15 @@ impl PupStage {
             },
             upstream_id: None,
             error: None,
+            auth,
         };
         let record = job.record(&id);
         {
             let mut map = lock(&self.core.health.jobs);
             map.retain(|_, j| j.born.elapsed() < jobs.ttl);
+            if map.values().filter(|j| j.before_upstream()).count() >= jobs.capacity {
+                return Err(root);
+            }
             map.insert(id.clone(), job);
         }
         let mut headers = HeaderMap::new();
@@ -1038,10 +1099,12 @@ impl PupStage {
             req.response_headers
                 .insert(PUP_HEADER, HeaderValue::from_static("pending"));
         }
-        Action::Respond(json_reply(StatusCode::ACCEPTED, &record))
+        Ok(Action::Respond(json_reply(StatusCode::ACCEPTED, &record)))
     }
 
-    /// Serves `GET /v1/jobs/{id}` for background jobs; other ids pass through.
+    /// Maps `/v1/jobs/{id}/...` of a background job to the upstream job, and
+    /// serves its record until there is one; other ids, and a client with
+    /// another `Authorization`, pass through untouched.
     fn lookup_job(&self, req: &mut RequestCtx) -> Action {
         let path = req.uri.path().to_string();
         let Some(rest) = path.strip_prefix(JOBS_PREFIX) else {
@@ -1051,15 +1114,16 @@ impl PupStage {
             .split_once('/')
             .map_or((rest, None), |(i, t)| (i, Some(t)));
         let jobs = lock(&self.core.health.jobs);
-        let Some(job) = jobs.get(id) else {
+        let Some(job) = jobs.get(id).filter(|j| j.auth == auth_key(&req.headers)) else {
             return Action::Continue;
         };
+        let record_read = req.method == Method::GET && tail.is_none();
         let Some(upstream_id) = &job.upstream_id else {
-            if tail.is_some() {
+            if !record_read {
                 return Action::Deny(ApiError::new(
                     StatusCode::CONFLICT,
                     "job_not_ready",
-                    format!("job {id} has no output yet"),
+                    format!("job {id} is not at the model server yet"),
                 ));
             }
             return Action::Respond(json_reply(StatusCode::OK, &job.record(id)));
@@ -1078,7 +1142,7 @@ impl PupStage {
         if let Ok(uri) = target.parse() {
             req.uri = uri;
         }
-        if tail.is_none() {
+        if record_read {
             req.ext.insert(outcome);
             req.ext.insert(JobView(id.to_string()));
         }

@@ -138,18 +138,25 @@ async fn malformed_pup_options_are_a_400() {
 
 #[tokio::test]
 async fn failure_falls_back_to_the_original_prompt() {
-    for behavior in [
-        failing(500),
-        failing(503),
-        failing(429),
-        PupBehavior {
-            reply: PupReply::Raw("not json".into()),
-            ..PupBehavior::default()
-        },
-        PupBehavior {
-            reply: PupReply::Caption(String::new()),
-            ..PupBehavior::default()
-        },
+    let down = "pup service unavailable";
+    for (behavior, reason) in [
+        (failing(500), down),
+        (failing(503), down),
+        (failing(429), "pup service busy"),
+        (
+            PupBehavior {
+                reply: PupReply::Raw("not json".into()),
+                ..PupBehavior::default()
+            },
+            down,
+        ),
+        (
+            PupBehavior {
+                reply: PupReply::Caption(String::new()),
+                ..PupBehavior::default()
+            },
+            down,
+        ),
     ] {
         let h = Harness::with_policies(&policy("")).await;
         h.mock.state.set_pup(behavior.clone());
@@ -164,7 +171,7 @@ async fn failure_falls_back_to_the_original_prompt() {
         assert_eq!(body["upsampled_prompt"], json!(null));
         assert_eq!(
             body["pup"],
-            json!({"applied": false, "reason": "pup service unavailable"}),
+            json!({"applied": false, "reason": reason}),
             "{behavior:?}"
         );
         assert_eq!(resp.header("x-policy-pup"), Some("unavailable"));
@@ -462,7 +469,7 @@ policies:
     match:
       any:
         - {{ method: POST, path: {PATH}, content_type: json }}
-        - {{ method: GET, path: "/v1/jobs/**" }}
+        - {{ path: "/v1/jobs/**" }}
     request:
       - stage: pup
         with: {with}
@@ -608,4 +615,114 @@ async fn other_job_ids_pass_through() {
     let body = resp.json();
     assert_eq!(body["id"], "someone-elses-job");
     assert!(body.get("phase").is_none());
+}
+
+async fn submit(h: &Harness, body: &str) -> String {
+    let resp = h.post_json(PATH, body).await;
+    assert_eq!(resp.status, StatusCode::ACCEPTED);
+    resp.json()["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn job_downloads_keep_their_content_length() {
+    let h = Harness::with_policies(&async_policy("")).await;
+    let foreign = h.get("/v1/jobs/someone-elses-job/content/0").await;
+    assert_eq!(foreign.header("content-length"), Some("5"));
+
+    let id = submit(&h, r#"{"prompt":"a red fox"}"#).await;
+    settled_job(&h, &id).await;
+    let image = h.get(&format!("/v1/jobs/{id}/content/0")).await;
+    assert_eq!(&image.body[..], b"IMAGE");
+    assert_eq!(image.header("content-length"), Some("5"));
+}
+
+#[tokio::test]
+async fn without_async_jobs_job_calls_pass_through_untouched() {
+    let policies = async_policy("").replace("async_jobs: true", "async_jobs: false");
+    let h = Harness::with_policies(&policies).await;
+    let record = h.get("/v1/jobs/upstream-job-1").await;
+    assert!(record.header("content-length").is_some());
+    assert!(record.json().get("pup").is_none());
+}
+
+#[tokio::test]
+async fn cancel_and_delete_reach_the_upstream_job_once_it_exists() {
+    let h = Harness::with_policies(&async_policy("")).await;
+    h.mock.state.set_pup(slow_pup(300));
+    let id = submit(&h, r#"{"prompt":"a red fox"}"#).await;
+
+    let early = h
+        .request("DELETE", &format!("/v1/jobs/{id}"), &[], "")
+        .await;
+    assert_eq!(early.status, StatusCode::CONFLICT);
+    assert_eq!(early.json()["error"]["code"], "job_not_ready");
+
+    settled_job(&h, &id).await;
+    let cancel = h
+        .request("POST", &format!("/v1/jobs/{id}/cancel"), &[], "")
+        .await;
+    assert_eq!(cancel.status, StatusCode::OK);
+    let seen = h.mock.state.last_upstream();
+    assert_eq!(seen.method, http::Method::POST);
+    assert_eq!(seen.target, "/v1/jobs/upstream-job-1/cancel");
+    assert!(cancel.json().get("pup").is_none());
+}
+
+#[tokio::test]
+async fn a_job_is_only_mapped_for_the_submitting_authorization() {
+    let h = Harness::with_policies(&async_policy("")).await;
+    let auth = [
+        ("content-type", "application/json"),
+        ("authorization", "Bearer key-a"),
+    ];
+    let resp = h
+        .request("POST", PATH, &auth, r#"{"prompt":"a red fox"}"#)
+        .await;
+    let id = resp.json()["id"].as_str().unwrap().to_string();
+
+    let mine = h
+        .request("GET", &format!("/v1/jobs/{id}"), &auth[1..], "")
+        .await;
+    assert!(mine.json().get("phase").is_some());
+    for other in [&[][..], &[("authorization", "Bearer key-b")][..]] {
+        let theirs = h.request("GET", &format!("/v1/jobs/{id}"), other, "").await;
+        assert!(theirs.json().get("phase").is_none(), "{other:?}");
+        assert!(theirs.json().get("original_prompt").is_none(), "{other:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_full_job_queue_falls_back_synchronously() {
+    let h = Harness::with_policies(
+        &(async_policy(", max_concurrent: 1, max_waiting: 1") + STATUS_POLICY),
+    )
+    .await;
+    h.mock.state.set_pup(slow_pup(300));
+    submit(&h, r#"{"prompt":"a red fox"}"#).await;
+    submit(&h, r#"{"prompt":"a blue fox"}"#).await;
+
+    let fallback = h.post_json(PATH, r#"{"prompt":"a green fox"}"#).await;
+    assert_eq!(fallback.status, StatusCode::OK);
+    assert_eq!(fallback.json()["pup"]["reason"], "pup service busy");
+    let required = h
+        .post_json(PATH, r#"{"prompt":"a green fox","pup":{"required":true}}"#)
+        .await;
+    assert_eq!(required.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(pup_state(&h).await["calls"]["skipped_queue_full"], 2);
+}
+
+#[tokio::test]
+async fn a_busy_pup_falls_back_without_opening_the_breaker() {
+    let extra = ", breaker: { failure_threshold: 2, cooldown: 60s }";
+    let h = Harness::with_policies(&(policy(extra) + STATUS_POLICY)).await;
+    h.mock.state.set_pup(failing(429));
+    for _ in 0..3 {
+        let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
+        assert_eq!(resp.json()["pup"]["reason"], "pup service busy");
+    }
+    assert_eq!(h.mock.state.pup_call_count(), 3);
+    let status = pup_state(&h).await;
+    assert_eq!(status["state"], "degraded");
+    assert_eq!(status["breaker_open"], false);
+    assert_eq!(status["calls"]["busy"], 3);
 }
