@@ -2,11 +2,12 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-"""Callbacks bridging ttml's training jobs (``ttml.jobs.TrainingJob``) to the fine-tuning job API.
+"""Callbacks bridging ttml's fine-tuning (``ttml.training.Training``) to the fine-tuning job API.
 
-They are trainer callbacks on the hooks of ttml's ``SFTTrainer``, which the job runs, plus the job's own
-``on_setup_error`` / ``on_train_error``. ``self.job`` is the ttml job (its ``total_steps``, ``epoch``) once its
-``setup`` starts; ``bind`` points a callback at the request it reports to.
+They are trainer callbacks on the hooks of ttml's ``SFTTrainer``, which ``Training`` runs, plus the two it fires
+itself, ``on_setup_error`` / ``on_train_error``. The trainer each hook gets has the run's ``step``, ``epoch`` (of the
+data the last step trained on) and length (``config.max_steps``); ``bind`` points a callback at the request it reports
+to.
 """
 
 import os
@@ -14,20 +15,20 @@ import time
 import traceback
 from datetime import timedelta
 
-from ttml.jobs import JobCallback as TtmlJobCallback
+from ttml.training import TrainingCallback
 
 
 class StopTraining(Exception):
     """Raised from a callback to end the run early.
 
     Like any exception, it reaches every callback's ``on_train_error`` and
-    propagates out of ``TrainingJob.train()``. The runner treats it as a
+    propagates out of ``Training.train()``. The runner treats it as a
     successful end of the job, and the job callbacks' ``on_train_error`` tell it
     apart from a real failure.
     """
 
 
-class JobCallback(TtmlJobCallback):
+class JobCallback(TrainingCallback):
     """Base for callbacks that outlive the job they report on."""
 
     def __init__(self, logger):
@@ -46,9 +47,10 @@ class JobCallback(TtmlJobCallback):
         if self._request is not None:
             self._request.touch_progress()
 
-    def _epoch(self) -> int:
-        """The 1-based epoch of the job's current step, as the job API reports it."""
-        return (self.job.epoch if self.job is not None else 0) + 1
+    @staticmethod
+    def _epoch(trainer) -> int:
+        """The 1-based epoch of the trainer's last step, as the job API reports it."""
+        return (trainer.epoch or 0) + 1
 
 
 class JobMetricsCallback(JobCallback):
@@ -112,8 +114,7 @@ class JobMetricsCallback(JobCallback):
         )
 
         frequency = self._request.metrics.train.frequency if self._request else 1
-        total_steps = self.job.total_steps if self.job is not None else None
-        if step % frequency and step != total_steps:
+        if step % frequency and step != trainer.config.max_steps:
             return
 
         # The last step's window may be shorter than frequency.
@@ -149,7 +150,7 @@ class JobMetricsCallback(JobCallback):
 
     def _label(self, trainer) -> str:
         # The stopping criterion's limit is shown next to what it counts.
-        epoch_part = f"Epoch {self._epoch()}"
+        epoch_part = f"Epoch {self._epoch(trainer)}"
         step_part = f"Step {trainer.step}"
         stopping = self._request.stopping_criteria if self._request else None
         if stopping is not None and stopping.type == "epoch":
@@ -184,7 +185,7 @@ class JobMetricsCallback(JobCallback):
         self._request._training_metrics.append(
             {
                 "global_step": trainer.step,
-                "epoch": self._epoch(),
+                "epoch": self._epoch(trainer),
                 "metric_name": name,
                 "value": round(value, 6),
                 "learning_rate": learning_rate,
@@ -194,7 +195,8 @@ class JobMetricsCallback(JobCallback):
 
 
 class AdapterCheckpointCallback(JobCallback):
-    """Records each adapter checkpoint the job writes in the job's checkpoints.
+    """Records each checkpoint the job writes in the job's checkpoints: a LoRA run's
+    adapter, or a full fine-tune's state.
 
     The job saves ``<output>/ckpt-step-<N>`` every ``frequency`` optimizer steps
     of a "step" ``checkpoint.save_strategy``, and on the run's last step, after
@@ -219,7 +221,7 @@ class AdapterCheckpointCallback(JobCallback):
             {
                 "id": os.path.basename(os.path.normpath(path)),
                 "step": step,
-                "epoch": self._epoch(),
+                "epoch": self._epoch(trainer),
                 "metrics": self._checkpoint_metrics(),
                 "created_at": time.time(),
             }

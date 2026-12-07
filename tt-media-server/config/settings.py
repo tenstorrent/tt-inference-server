@@ -51,6 +51,13 @@ class Settings(BaseSettings):
     )
     model_weights_path: str = ""
     training_model: Optional[str] = None
+    # The training presets (ttml.training.presets) the training runner trains with,
+    # comma-separated, at most one per method (lora, full). Unset, it takes the one
+    # preset per method that covers training_model on the server's device type.
+    training_presets: Optional[str] = None
+    # How many of a full fine-tune's checkpoints the job keeps (each holds the
+    # weights and the optimizer state); 0 keeps every one.
+    training_full_keep_checkpoints: int = 2
     chat_template_kwargs: dict = {}  # extra kwargs passed to apply_chat_template
     tokenizer_type: str = ""  # AutoTokenizer tokenizer_type
     preprocessing_model_weights_path: str = ""

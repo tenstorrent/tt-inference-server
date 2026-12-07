@@ -5,17 +5,24 @@
 
 import time
 from multiprocessing import Event
-from typing import Annotated, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from config.constants import DeviceTypes, TrainingOptimizers
 from config.settings import settings
 from domain.base_request import BaseRequest
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-# The ttml runner maps the request onto a ttml.jobs SFTJobConfig (tt-metal's
-# tt-train), adding what the server sets: model.name, the device and the
-# checkpoint directory. Unknown fields are rejected, so a misspelled or renamed
-# field fails instead of training with its default.
+# The ttml runner maps the request onto a ttml.training job (tt-metal's tt-train:
+# train.py's YAML layout, with supervised fine-tuning's block), adding what the
+# server sets: the model (TRAINING_MODEL) and the checkpoint directory, and lays it
+# over the server's training preset for its method, which sets the mesh and checks
+# the job against the limits it was run at. Unknown fields are rejected, so a
+# misspelled or renamed field fails instead of training with its default.
+#
+# A request names its components: the model's provider, the dataset, the
+# optimizer and the loss. Besides ttml's own, they are those the plug-ins
+# installed in the image register (ttml.training.plugins), with their options;
+# ttml checks every name before it opens the device.
 
 
 class _Options(BaseModel):
@@ -33,7 +40,12 @@ class LoraOptions(_Options):
 
 
 class ModelOptions(_Options):
-    # null trains every weight (full fine-tuning), as in ttml.
+    # The ttml.training model provider that provides the server's model
+    # (TRAINING_MODEL): "hf", its HuggingFace checkpoint, or a plug-in's, which
+    # gets the model's name and these options.
+    provider: str = Field(default="hf", min_length=1)
+    options: dict[str, Any] = Field(default_factory=dict)
+    # null trains every weight (full fine-tuning), with the server's full preset.
     lora: Optional[LoraOptions] = Field(default_factory=LoraOptions)
 
 
@@ -48,10 +60,17 @@ class CustomDatasetOptions(_Options):
     column_mapping: Optional[dict[str, str]] = None
 
 
+# The dataset providers ttml.training has built in, matched case-insensitively.
+BUILT_IN_DATASETS = ("sst2", "alpaca", "custom")
+
+
 class DatasetOptions(_Options):
-    # "sst2", "alpaca" or "custom", matched case-insensitively.
+    # "sst2", "alpaca" or "custom", matched case-insensitively, or the name of
+    # a dataset provider a plug-in registers.
     id: str = Field(default="sst2", min_length=1)
     custom_options: Optional[CustomDatasetOptions] = None
+    # The provider's options; a custom dataset takes custom_options instead.
+    options: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_custom_options(self) -> "DatasetOptions":
@@ -62,13 +81,38 @@ class DatasetOptions(_Options):
             raise ValueError(
                 f"custom_options is only read when id is 'custom', not {self.id!r}"
             )
+        if is_custom and self.options:
+            raise ValueError("a custom dataset takes custom_options, not options")
         return self
+
+    @property
+    def provider(self) -> str:
+        """The ttml.training dataset provider the id names."""
+        built_in = self.id.lower()
+        return built_in if built_in in BUILT_IN_DATASETS else self.id
 
 
 class OptimizerOptions(_Options):
+    # "adamw", or an optimizer type of ttml's or a plug-in's.
     type: str = TrainingOptimizers.ADAMW.value
     lr: float = Field(default=2e-5, gt=0.0)
     weight_decay: float = Field(default=0.01, ge=0.0)
+    # The optimizer's other settings, as its type reads them.
+    options: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_options(self) -> "OptimizerOptions":
+        if repeated := sorted({"type", "lr", "weight_decay"} & set(self.options)):
+            raise ValueError(
+                f"optimizer.options repeats {repeated}: set them as fields"
+            )
+        return self
+
+
+class LossOptions(_Options):
+    # A loss a plug-in registers (ttml.training.sft.register_loss).
+    type: str = Field(min_length=1)
+    options: dict[str, Any] = Field(default_factory=dict)
 
 
 class StoppingCriteria(_Options):
@@ -115,6 +159,8 @@ class TrainingRequest(BaseRequest):
     model: ModelOptions = Field(default_factory=ModelOptions)
     dataset: DatasetOptions = Field(default_factory=DatasetOptions)
     optimizer: OptimizerOptions = Field(default_factory=OptimizerOptions)
+    # null trains with ttml's own loss, cross-entropy over the response tokens.
+    loss: Optional[LossOptions] = None
     dtype: str = "bfloat16"
 
     batch_size: int = Field(default=4, gt=0)
