@@ -2605,7 +2605,7 @@ def host(tmp_path, monkeypatch, made_up_catalog, empty_hub, cache_dir):
 
 
 def build_argv(tmp_path, **options):
-    """build arguments for the fixtures; an option given here replaces its value, None leaves it out."""
+    """build arguments for the fixtures; an option given here replaces its value, None leaves it out, True is a flag."""
     values = {
         "--model": MODEL,
         "--device": DEVICE,
@@ -2621,7 +2621,8 @@ def build_argv(tmp_path, **options):
         values[f"--{name.replace('_', '-')}"] = value
     argv = ["build", "--dev-mode"]
     for name, value in values.items():
-        argv += [name, value] if value is not None else []
+        if value is not None:
+            argv += [name] if value is True else [name, value]
     return argv
 
 
@@ -2678,7 +2679,7 @@ def test_build_publishes_the_weights_then_bakes_checks_and_pushes_the_image(
         "schema_version": 1,
         "model": MODEL,
         "device": DEVICE,
-        "image": {"reference": BASE_IMAGE, "digest": DIGEST},
+        "image": {"reference": BASE_IMAGE, "digest": DIGEST, "pushed": True},
         "tt_metal_sha": TT_METAL_SHA,
         "server_sha": HEAD,
         "tt_weights": {**published, "commit": host.hub.head, "uploaded": True},
@@ -2740,8 +2741,8 @@ def test_build_publishes_the_weights_then_bakes_checks_and_pushes_the_image(
     assert tokens == [UPLOAD_TOKEN, UPLOAD_TOKEN]
     assert_nothing_is_left(host)
     assert capsys.readouterr().out.endswith(
-        f"image: registry.example/media-server@{DIGEST}\n"
         f"weights: {PUBLISHED_REPO} at tag {PUBLISHED_TAG}\n"
+        f"image: registry.example/media-server@{DIGEST}\n"
     )
 
 
@@ -2760,7 +2761,8 @@ def test_build_without_a_weights_repo_bakes_and_pushes_the_image_only(
     out = tmp_path / "out"
     record = json.loads((out / "build_record.json").read_text())
     assert record["tt_weights"] is None and host.hub.head == "0"
-    assert record["image"] == {"reference": released, "digest": DIGEST}
+    pushed = {"reference": released, "digest": DIGEST, "pushed": True}
+    assert record["image"] == pushed
     assert sorted(path.name for path in out.iterdir()) == [
         "build_record.json",
         "kernel_cache_manifest.json",
@@ -2771,7 +2773,28 @@ def test_build_without_a_weights_repo_bakes_and_pushes_the_image_only(
         assert start.command[9:13] == ["--dev-mode", "--ci-mode", "--device-id", "3"]
     assert (host.pushed, host.sleeps) == ([released], [60, 60])
     assert_nothing_is_left(host)
-    assert capsys.readouterr().out.endswith("weights: not published\n")
+    assert capsys.readouterr().out.endswith(
+        "weights: not published\n"
+        "image: registry.example/released/media-server@" + DIGEST + "\n"
+    )
+
+
+def test_build_with_no_push_keeps_the_checked_image_local(host, tmp_path, capsys):
+    """A trial on a machine that cannot write to the registry."""
+    argv = build_argv(tmp_path, tt_weights_repo="none", no_push=True)
+
+    assert main(argv) == 0
+
+    record = json.loads((tmp_path / "out" / "build_record.json").read_text())
+    kept = {"reference": BASE_IMAGE, "digest": None, "pushed": False}
+    assert (record["image"], record["warm_ready_seconds"]) == (kept, 300)
+    assert verbs(host)[-5:] == ["ps", "inspect", "stop", "tag", "image"]
+    assert host.commands[-2] == ["docker", "tag", "sha256:1111", BASE_IMAGE]
+    assert "push" not in verbs(host) and host.hub.head == "0"
+    assert_nothing_is_left(host)
+    assert capsys.readouterr().out.endswith(
+        f"weights: not published\nimage: {BASE_IMAGE}, kept local and not pushed\n"
+    )
 
 
 def set_host(**attributes):
@@ -2837,6 +2860,11 @@ BUILDS_REFUSED = {
         as_built,
         {"tt_weights_repo": "weights"},
         "a Hugging Face repo id (ORG/NAME), got 'weights'",
+    ),
+    "no-push-with-a-weights-repo": (
+        as_built,
+        {"no_push": True},
+        "--no-push goes with --tt-weights-repo none only",
     ),
     "auto-without-an-org": (
         as_built,

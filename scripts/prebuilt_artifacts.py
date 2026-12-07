@@ -1445,6 +1445,11 @@ def checked_build(args, work: Path, upload_token: str) -> argparse.Namespace:
             "--tt-weights-repo is auto, none (image only) or a Hugging Face repo "
             f"id (ORG/NAME), got '{repo}'"
         )
+    if args.no_push and repo:
+        raise CliError(
+            "--no-push goes with --tt-weights-repo none only: published weights "
+            "without a pushed image help nobody"
+        )
     if repo == "auto" and not args.tt_weights_org:
         raise CliError("--tt-weights-repo auto needs the org in --tt-weights-org")
     unset = [name for name in SERVER_SECRETS if not os.environ.get(name)]
@@ -1761,7 +1766,11 @@ def run_build(args, plan, work: Path, upload_token: str) -> None:
         )
     step(f"ready: {warm_ready_seconds} s after docker run, with nothing compiled")
 
-    digest = push_image(image_id, plan.push_as)
+    digest = None
+    if args.no_push:
+        docker(["tag", image_id, plan.push_as])
+    else:
+        digest = push_image(image_id, plan.push_as)
     kernel = read_kernel_manifest(kernel_manifest, base_image)
     weights = weights_manifest and read_json(weights_manifest)
     counts = ("build_keys", "kernel_hash_dirs", "files", "bytes")
@@ -1773,7 +1782,11 @@ def run_build(args, plan, work: Path, upload_token: str) -> None:
             "created_utc": utc_now(),
             "model": info["model"],
             "device": info["device"],
-            "image": {"reference": plan.push_as, "digest": digest},
+            "image": {
+                "reference": plan.push_as,
+                "digest": digest,
+                "pushed": not args.no_push,
+            },
             "tt_metal_sha": plan.tt_metal_sha,
             "server_sha": plan.server_sha,
             "tt_weights": weights
@@ -1784,9 +1797,12 @@ def run_build(args, plan, work: Path, upload_token: str) -> None:
         },
     )
     step(f"build record: {record}")
-    step(f"image: {tagged_repository(plan.push_as)}@{digest}")
     published = f"{weights['repo']} at tag {weights['tag']}" if weights else None
     step(f"weights: {published or 'not published'}")
+    if args.no_push:
+        step(f"image: {plan.push_as}, kept local and not pushed")
+    else:
+        step(f"image: {tagged_repository(plan.push_as)}@{digest}")
 
 
 def build_prebuilt(args) -> None:
@@ -2242,6 +2258,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--push-as",
         help="reference to push the baked image as; without it the reference of "
         "the base image, which the baked image then replaces in the registry",
+    )
+    build.add_argument(
+        "--no-push",
+        action="store_true",
+        help="stop after the check start: the checked image gets the --push-as "
+        "reference locally and is not pushed; only with --tt-weights-repo none",
     )
     build.add_argument("--device-id", help="device id, as run.py --device-id takes it")
     build.add_argument(
