@@ -491,7 +491,7 @@ qwen4_35b_a3b_qb2_agentic_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/autoports/qwen_qwen4_35b_a3b",
 )
-# The 32-seat showcase profile of the same code: 32 seats at 64K with decode batch buckets up to 32 (dev/llm.yaml);
+# The 32-seat showcase profile of the same code: 32 seats at 64K on one B 32 decode stack (dev/llm.yaml);
 # selected with --impl qwen4-35b-a3b-qb2-32. Benchmarks only, not a release profile (not in models-ci-config).
 qwen4_35b_a3b_qb2_32_impl = ImplSpec(
     impl_id="qwen4_35b_a3b_qb2_32",

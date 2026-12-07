@@ -8739,7 +8739,7 @@ templates:
       # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
       eval_config_variant: qwen4-35b-a3b-qb2-agentic
 # Qwen/Qwen4-35B-A3B 32-seat showcase profile (--impl qwen4-35b-a3b-qb2-32): the same model code and caches as
-# qwen4-35b-a3b-qb2, 32 seats at 64K with decode batch buckets up to 32, prefix caching on. Benchmarks only (the PR's
+# qwen4-35b-a3b-qb2, 32 seats at 64K on one B 32 decode stack (no buckets above 16 seats), prefix caching on. Benchmarks only (the PR's
 # 1 / 8 / 16 / 32-user table and peak total throughput, IMPL_BENCHMARK_SWEEPS); not a release profile, not in
 # models-ci-config.
 - weights:
@@ -8758,9 +8758,8 @@ templates:
     - device: P300X2
       max_concurrency: 32
       max_context: 65536
-      # KV pool 32 x 16K = 524288 tokens (PENDING the buckets agent's local B 32 fit: DRAM and the B 32 stack).
-      # QSA batch-sum: at 64K the B 2-7 stacks hold at most 7 x 65536 = 458752 tokens < ~622080 (23 cores), and
-      # 524288 + 32 x 7 + 1 blocks (~754688 tokens) is below the B 8-32 stacks' ~1.47M on 59 cores.
+      # KV pool 32 x 16K = 524288 tokens (PLACEHOLDER until bk_show32 measures it).
+      # QSA batch-sum: 524288 + 32 x 7 + 1 blocks (~754688 tokens) is below the B 32 stack's ~1.47M on 59 cores.
       max_tokens_all_users_override: 524288
       default_impl: false
       tensor_cache_timeout: 10800.0
@@ -8774,8 +8773,9 @@ templates:
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
         QWEN4_PLE_SOURCE: ckpt
         QWEN4_KV_POOL_TOKENS: "524288"  # see max_tokens_all_users_override
-        QWEN4_DECODE_BUCKETS: auto  # 1, 2, 4, 8, 16 and 32
-        QWEN4_BUCKET_AUTO_MAX: "32"  # the adapter default 16 gives one B 32 bucket
+        # auto above QWEN4_BUCKET_AUTO_MAX (adapter default 16) is one B 32 stack, as in run A: a bucket set up to 32
+        # is not supported (restoring the B 32 stack after the bucket builds fails)
+        QWEN4_DECODE_BUCKETS: auto
         QWEN4_DECODE_ASYNC_READ: "1"  # default on since qwen4-ab fb7174cfaed
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
