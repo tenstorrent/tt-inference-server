@@ -143,12 +143,30 @@ fn parse_options(value: Option<&Value>) -> Result<Options, String> {
     Ok(Options { enabled, required })
 }
 
+/// A bare base64 image as a data URL, its media type read from the magic bytes.
+fn data_url(b64: &str) -> String {
+    let mime = if b64.starts_with("/9j/") {
+        "image/jpeg"
+    } else if b64.starts_with("UklGR") {
+        "image/webp"
+    } else {
+        "image/png"
+    };
+    format!("data:{mime};base64,{b64}")
+}
+
 /// The reference images as data URLs, which is what the upsampler takes.
 /// `Err` when one is in a shape this stage cannot hand over.
 fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
     let items = match root.pointer(pointer) {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(items)) => items,
+        // The OpenAI-style sync routes (/v1/images/image-to-image, /edits) send one image as a
+        // string: a data URL or bare base64.
+        Some(Value::String(s)) if s.is_empty() => return Ok(Vec::new()),
+        Some(Value::String(s)) if s.starts_with("data:") => return Ok(vec![s.clone()]),
+        Some(Value::String(s)) if s.contains("://") => return Err(()),
+        Some(Value::String(s)) => return Ok(vec![data_url(s)]),
         Some(_) => return Err(()),
     };
     items
@@ -162,7 +180,7 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
                     return Ok(url.clone());
                 }
                 match o.get("b64").or_else(|| o.get("b64_json")) {
-                    Some(Value::String(b64)) => Ok(format!("data:image/png;base64,{b64}")),
+                    Some(Value::String(b64)) => Ok(data_url(b64)),
                     _ => Err(()),
                 }
             }
@@ -587,8 +605,29 @@ mod tests {
     }
 
     #[test]
+    fn a_single_image_string_is_one_reference() {
+        assert_eq!(
+            reference_images(&json!({"image": "/9j/AAA"}), "/image").unwrap(),
+            vec!["data:image/jpeg;base64,/9j/AAA"]
+        );
+        assert_eq!(
+            reference_images(&json!({"image": "iVBORw0K"}), "/image").unwrap(),
+            vec!["data:image/png;base64,iVBORw0K"]
+        );
+        assert_eq!(
+            reference_images(&json!({"image": "data:image/webp;base64,UklGR"}), "/image").unwrap(),
+            vec!["data:image/webp;base64,UklGR"]
+        );
+        assert!(
+            reference_images(&json!({"image": ""}), "/image")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn unsupported_image_shapes_fail() {
-        assert!(reference_images(&json!({"images": "x"}), "/images").is_err());
+        assert!(reference_images(&json!({"image": "http://x/y.png"}), "/image").is_err());
         assert!(reference_images(&json!({"images": [1]}), "/images").is_err());
         assert!(
             reference_images(&json!({"images": [{"url": "http://x/y.png"}]}), "/images").is_err()
