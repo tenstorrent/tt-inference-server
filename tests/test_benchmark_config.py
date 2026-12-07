@@ -560,3 +560,29 @@ def test_concurrency_sweeps_add_powers_of_two_under_the_cap(monkeypatch):
         by_shape.setdefault((p.isl, p.osl), set()).add(p.max_concurrency)
     assert by_shape[(128, 128)] == {1, 2, 4, 8}
     assert all(max(c) <= 8 for c in by_shape.values())
+
+
+def _glm53_sweep(monkeypatch, min_isl: Optional[str]):
+    if min_isl is None:
+        monkeypatch.delenv("BENCHMARK_MIN_ISL", raising=False)
+    else:
+        monkeypatch.setenv("BENCHMARK_MIN_ISL", min_isl)
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    model_id = _find_model_id(model_name="GLM-5.3", device=DeviceTypes.SUPER_CLUSTER)
+    config = benchmark_config.build_benchmark_config(MODEL_SPECS[model_id])
+    params = [p for task in config.tasks for p in task.param_map[DeviceTypes.SUPER_CLUSTER]]
+    return _extract_sweep_triplets(params)
+
+
+def test_benchmark_min_isl_keeps_only_the_long_points(monkeypatch):
+    """BENCHMARK_MIN_ISL drops every sweep pair with a shorter input, so one long-context point can be rerun alone."""
+    full = _glm53_sweep(monkeypatch, None)
+    only_1m = _glm53_sweep(monkeypatch, "1000000")
+    assert len(full) > len(only_1m) > 0
+    assert {isl for isl, _, _ in only_1m} == {1024000 - 128}
+    assert only_1m == [t for t in full if t[0] >= 1000000]
+
+
+def test_benchmark_min_isl_rejects_a_non_number(monkeypatch):
+    with pytest.raises(ValueError, match="BENCHMARK_MIN_ISL"):
+        _glm53_sweep(monkeypatch, "1M")

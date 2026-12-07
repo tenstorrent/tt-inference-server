@@ -150,6 +150,8 @@ SMOKE_TEST_BENCHMARK_PAIR = (16, 4)
 # endpoint that serves one user at a time. Unset keeps the spec's value; a value
 # above it is ignored.
 BENCHMARK_MAX_CONCURRENCY_ENV = "BENCHMARK_MAX_CONCURRENCY"
+# Keep only sweep pairs whose input is at least this many tokens (e.g. rerun one long-context point alone).
+BENCHMARK_MIN_ISL_ENV = "BENCHMARK_MIN_ISL"
 
 
 # Image resolution pairs for multimodal benchmarks
@@ -367,6 +369,19 @@ def get_benchmark_max_concurrency(
 
     # Return the minimum of context-limited and model-limited concurrency
     return min(max_concurrency_by_context, model_max_concurrency)
+
+
+def benchmark_min_isl() -> int:
+    """The shortest input the sweep keeps: BENCHMARK_MIN_ISL, or 0 (every pair) when unset."""
+    value = os.getenv(BENCHMARK_MIN_ISL_ENV, "").strip()
+    if not value:
+        return 0
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(
+            f"{BENCHMARK_MIN_ISL_ENV} must be an integer number of tokens, got {value!r}"
+        ) from None
 
 
 def benchmark_max_concurrency(spec_max_concurrency: int) -> int:
@@ -644,6 +659,8 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
         sweep_min_num_prompts = (
             SUPER_CLUSTER_MIN_NUM_PROMPTS_BATCH_MULTIPLE * model_max_concurrency
         )
+    min_isl = benchmark_min_isl()
+    text_isl_osl_pairs = [(isl, osl) for isl, osl in text_isl_osl_pairs if isl >= min_isl]
 
     vllm_benchmark_venv = select_vllm_benchmark_venv(model_spec)
 
