@@ -12889,7 +12889,9 @@ _eval_config_list = [
                     allow_agent_endpoint=True,
                     environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
                     verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
-                    n_concurrent_trials=8,
+                    # a DeepSWE-113 shard at 5 trials at once: 8 sandboxes at ~150K context reached 248 of 249 GB
+                    # host RAM and the harness was SIGKILLed (agentic-models 47858451882)
+                    n_concurrent_trials=5 if _qwen4_deepswe_shard() else 8,
                     n_attempts=1,
                     n_tasks=None,
                     task_names=_qwen4_deepswe_shard(),
