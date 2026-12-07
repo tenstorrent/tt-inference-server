@@ -155,15 +155,16 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
     "Kimi-K3.1-Pro": [
         (1018880 - 4096, 128),  # 1M
     ],
-    # Qwen4-35B-A3B on QB2 (1M native window): long decode at small and medium context (the per-user speed goal),
-    # and the long-context points at 1 user. Each is filtered by the spec's max_context, so the 256K / 512K / 1M
-    # rows run only on a spec that serves them (1,048,576 - 128 output - 128 for the chat template).
+    # Qwen4-35B-A3B on QB2 (1M native window): decode at small and medium context (the per-user speed goal), and the
+    # long-context points with 1024 output tokens, so each also measures decode at that context. Input = window -
+    # 1024 output - 128 for the chat template. Each point is filtered by the spec's max_context: 256K runs on the
+    # 262K 16-seat profile (and the 1M one), 512K and 1M only on the 1M profile (impl qwen4-35b-a3b-qb2-1m).
     "Qwen4-35B-A3B": [
         (4096, 1024),
         (32768, 1024),
-        (262144 - 256, 128),  # 256K
-        (524288 - 256, 128),  # 512K
-        (1048576 - 256, 128),  # 1M
+        (262144 - 1152, 1024),  # 256K
+        (524288 - 1152, 1024),  # 512K
+        (1048576 - 1152, 1024),  # 1M
     ],
 }
 # Longest input a model's endpoint accepts when that is below its max_context,
