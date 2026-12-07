@@ -507,6 +507,21 @@ class HostSetupManager:
             return True
         total, used, free = shutil.disk_usage(check_path)
         free_gb = free // (1024**3)
+        # What this model's volume already holds (weights and caches kept from an earlier run on a persistent
+        # --host-volume) counts toward min_disk_gb.
+        held_gb = 0
+        if self.setup_config.host_model_volume_root and Path(self.setup_config.host_model_volume_root).is_dir():
+            held = 0
+            for p in Path(self.setup_config.host_model_volume_root).rglob("*"):
+                try:
+                    if p.is_file() and not p.is_symlink():
+                        held += p.stat().st_size
+                except OSError:
+                    pass
+            held_gb = held // (1024**3)
+            if held_gb:
+                logger.info(f"Model volume already holds {held_gb}GB")
+        free_gb += held_gb
         if free_gb >= self.model_spec.min_disk_gb:
             logger.info(
                 f"✅ Sufficient disk space: {free_gb}GB (Required: {self.model_spec.min_disk_gb}GB)"
