@@ -3833,6 +3833,18 @@ templates:
 # through the standalone server with the plugin's loop: 78.3 / 52.8 and 79.3 / 55.6 tokens/s
 # (per user / E2E), first token 0.81 and 0.79 s (p50), a decode pass 25.6 and 25.7 ms. The
 # figures through `vllm serve` are the container's above.
+# SMOKE EVALS: a few items of each of the model's five evals against a running server (the
+# subsets are with the tencent/Hy4-preview entry in reference_config/evals/eval_config.py).
+# One command an eval,
+#   MODEL_SPECS_ENV=dev python3 run.py --model Hy4-preview --tt-device blackhole_galaxy \
+#     --dev-mode --server-url <the server> --no-auth --limit-samples-mode smoke-test <eval>
+# with <eval> one of
+#   --workflow evals                                     GPQA Diamond, 3 questions
+#   --workflow evals --eval-tasks longbench2_generate    LongBench v2, 3 questions (64K to 190K tokens in)
+#   --workflow agentic --agentic-benchmark tb2.1         Terminal-Bench 2.1, 3 tasks by name (Claude Code)
+#   --workflow agentic --agentic-benchmark tau3          tau3 banking, its first 3 tasks
+#   --workflow agentic --agentic-benchmark deepswe       DeepSWE, its first 2 tasks
+# None of the five has been run against the board yet.
 - weights:
     - tencent/Hy4-preview
   impl: hy4_preview

@@ -14331,6 +14331,14 @@ _eval_config_list = [
     # tenstorrent/tt-inference-server#5581 (GPQA and LongBench v2 have none
     # yet). The agentic evals' CI nightly subset is their first 20 tasks, with
     # a subset reference scored on the same GPU run.
+    # The smoke run (--limit-samples-mode smoke-test) takes a few items of each:
+    # GPQA Diamond and LongBench v2 their first 3 questions (the evals
+    # workflow's own smoke limit; it runs the first task only, so LongBench v2
+    # needs --eval-tasks longbench2_generate), Terminal-Bench 2.1 three tasks
+    # by name, tau3 banking its first 3 tasks, DeepSWE its first 2. A smoke
+    # run has no reference score: it shows that an eval runs end to end against
+    # the server, not an accuracy. The commands are with the Blackhole Galaxy
+    # entry in workflows/model_specs/dev/llm.yaml.
     EvalConfig(
         hf_model_repo="tencent/Hy4-preview",
         tasks=[
@@ -14469,10 +14477,20 @@ _eval_config_list = [
                     # The GPU reference run's window.
                     agent_env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"},
                     anthropic_proxy=True,
+                    # The smoke run's tasks by name (not the registry's first
+                    # ones): three that other models' CI subsets in this file
+                    # already run (_QB2_TERMINAL_BENCH_2_1_SUBSET).
+                    task_names_map={
+                        EvalLimitMode.SMOKE_TEST: [
+                            "terminal-bench/fix-git",
+                            "terminal-bench/openssl-selfsigned-cert",
+                            "terminal-bench/sqlite-db-truncate",
+                        ],
+                    },
                 ),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 20,
-                    EvalLimitMode.SMOKE_TEST: 5,
+                    EvalLimitMode.SMOKE_TEST: 3,
                 },
             ),
             EvalTask(
@@ -14597,7 +14615,7 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 20,
-                    EvalLimitMode.SMOKE_TEST: 1,
+                    EvalLimitMode.SMOKE_TEST: 2,
                 },
             ),
         ],
