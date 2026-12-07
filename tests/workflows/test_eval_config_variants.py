@@ -44,6 +44,14 @@ QB2_VARIANTS = {
     "qwen36_27b_qb2": (QWEN27, "qwen36-27b-qb2"),
     "qwen36_35b_a3b_qb2": (QWEN35, "qwen36-35b-a3b-qb2"),
 }
+# Qwen4-35B-A3B's QB2 serving profiles split its shared config: GPQA on the 16-seat
+# default, DeepSWE on the 8-seat agentic profile, no evals on the 1M profile.
+QWEN4 = "Qwen/Qwen4-35B-A3B"
+QWEN4_VARIANTS = {
+    "qwen4_35b_a3b_qb2": (QWEN4, "qwen4-35b-a3b-qb2"),
+    "qwen4_35b_a3b_qb2_agentic": (QWEN4, "qwen4-35b-a3b-qb2-agentic"),
+    "qwen4_35b_a3b_qb2_1m": (QWEN4, "qwen4-35b-a3b-qb2-1m"),
+}
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
 QB2_ONLY_REPOS = {
     "IFM/K2-Horizon-MoVA-36B-A4B": "k2_horizon_mova_qb2",
@@ -165,6 +173,17 @@ def test_qb2_variants_replace_the_shared_qwen36_configs():
     assert limits == {"qwen36-27b-qb2": 80, "qwen36-35b-a3b-qb2": 40}
 
 
+def test_qwen4_profiles_split_the_shared_tasks():
+    shared = [t.task_name for t in ALL_EVAL_CONFIGS[QWEN4].tasks]
+    split = {v: [t.task_name for t in EVAL_CONFIG_VARIANTS[v].tasks] for _, v in QWEN4_VARIANTS.values()}
+    assert split == {
+        "qwen4-35b-a3b-qb2": ["r1_gpqa_diamond"],
+        "qwen4-35b-a3b-qb2-agentic": ["deepswe"],
+        "qwen4-35b-a3b-qb2-1m": [],
+    }
+    assert sorted(sum(split.values(), [])) == sorted(shared)
+
+
 def test_resolve_eval_config_uses_variant_only_when_named():
     assert resolve_eval_config(GEMMA, _spec({})) is ALL_EVAL_CONFIGS[GEMMA]
     assert resolve_eval_config(GEMMA, None) is ALL_EVAL_CONFIGS[GEMMA]
@@ -208,7 +227,7 @@ def test_catalogs_point_exactly_the_qb2_profiles_at_their_variants():
     assert named == {
         **{
             variant: {(impl_id, repo)}
-            for impl_id, (repo, variant) in QB2_VARIANTS.items()
+            for impl_id, (repo, variant) in {**QB2_VARIANTS, **QWEN4_VARIANTS}.items()
         },
         **GROUP_VARIANTS,
     }
