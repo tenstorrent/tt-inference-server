@@ -726,6 +726,8 @@ def _gemma4_31b_lmms_task(
     gen_kwargs: Dict[str, str],
     ci_limit: int,
     search_rounds: int = 0,
+    gpu_reference_score: Optional[float] = None,
+    gpu_reference_score_ref: Optional[str] = None,
 ) -> EvalTask:
     """A Gemma 4 card eval with image input, run through lmms-eval on the TT
     client (llm_module/lmms_plugins), from the plugin's task directory.
@@ -758,8 +760,8 @@ def _gemma4_31b_lmms_task(
         score=EvalTaskScore(
             published_score=published_score,
             published_score_ref=published_score_ref,
-            gpu_reference_score=None,
-            gpu_reference_score_ref=None,
+            gpu_reference_score=gpu_reference_score,
+            gpu_reference_score_ref=gpu_reference_score_ref,
             score_func=score_task_single_key,
             score_func_kwargs={"result_keys": [result_key], "unit": unit},
         ),
@@ -12430,8 +12432,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=74.4,
                     published_score_ref="https://huggingface.co/google/gemma-4-31B",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=73.9,
+                    gpu_reference_score_ref="run.py --workflow evals bbeh full (n=4520, micro avg 73.89), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-04",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["exact_match,none"],
@@ -12464,8 +12466,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=66.4,
                     published_score_ref="https://ai.google.dev/gemma/docs/core/model_card_4",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=64.0,
+                    gpu_reference_score_ref="run.py --workflow evals mrcr_8needle_128k full (n=500, 63.97), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-04",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["mrcr_score,none"],
@@ -12541,6 +12543,8 @@ _eval_config_list = [
                 enable_thinking=True,
                 gen_kwargs={"temperature": "1.0", "max_new_tokens": "16384"},
                 ci_limit=120,
+                gpu_reference_score=75.2,
+                gpu_reference_score_ref="run.py --workflow evals mmmu_pro_standard_cot_shuffled full (n=1730, 75.20 scored with the Answer-line parser), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-05",
             ),
             # MATH-Vision test, rule-based boxed-answer scoring, thinking on.
             _gemma4_31b_lmms_task(

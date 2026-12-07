@@ -218,3 +218,64 @@ def test_hle_search_prompt(hle, monkeypatch):
     text = hle.doc_to_text_search(doc, {"search_rounds": 3})
     assert text.startswith(hle.SYSTEM_MC)
     assert "up to 3 times" in text and text.endswith("Q?")
+
+
+@pytest.fixture
+def card_vision(monkeypatch):
+    """card_vision/utils.py with lmms-eval's mathvision and mmmu_pro utils
+    stubbed: the upstream parser here always answers "Z" so a test can tell
+    which path chose the letter."""
+    import sys
+    import types
+
+    def choices(options):
+        letters = [chr(ord("A") + i) for i in range(len(options))]
+        return dict(zip(letters, options)), letters
+
+    def upstream(doc, results):
+        return {"mmmu_acc": {"id": doc["id"], "answer": doc["answer"], "parsed_pred": "Z"}}
+
+    mathvision = types.ModuleType("lmms_eval.tasks.mathvision.utils")
+    for name in (
+        "mathvision_aggregate_results_eval",
+        "mathvision_doc_to_text",
+        "mathvision_doc_to_visual",
+        "mathvision_process_results",
+    ):
+        setattr(mathvision, name, None)
+    mmmu_pro = types.ModuleType("lmms_eval.tasks.mmmu_pro.utils")
+    mmmu_pro.get_multi_choice_info = choices
+    mmmu_pro.mmmu_pro_process_results = upstream
+    for name in ("mmmu_pro_aggregate_results", "mmmu_pro_doc_to_text", "mmmu_pro_doc_to_visual"):
+        setattr(mmmu_pro, name, None)
+    for name in ("lmms_eval", "lmms_eval.tasks", "lmms_eval.tasks.mathvision", "lmms_eval.tasks.mmmu_pro"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, mathvision.__name__, mathvision)
+    monkeypatch.setitem(sys.modules, mmmu_pro.__name__, mmmu_pro)
+    return _load("card_vision_utils", "card_vision/utils.py")
+
+
+@pytest.mark.parametrize(
+    "reply, letter",
+    [
+        ("Option (A) is a trap.\n\nAnswer: $H", "H"),  # the prompt's "$" kept
+        ("Reasoning...\nAnswer: C", "C"),
+        ("**Answer:** (B)", "B"),
+        ("Answer: A\nOn reflection...\nAnswer: D", "D"),  # the last line wins
+        ("Answer: $LETTER", None),  # the placeholder, not a letter
+        ("Answer: K", None),  # not one of the options
+        ("I think it is (C).", None),
+        ("", None),
+    ],
+)
+def test_mmmu_pro_answer_line(card_vision, reply, letter):
+    choices = [chr(ord("A") + i) for i in range(10)]
+    assert card_vision.mmmu_pro_answer_letter(reply, choices) == letter
+
+
+def test_mmmu_pro_process_results(card_vision):
+    doc = {"id": "q", "answer": "H", "question": "?", "options": str([str(i) for i in range(10)])}
+    out = card_vision.mmmu_pro_process_results(doc, ["Thinking.\nAnswer: $H"])["mmmu_acc"]
+    assert out == {"id": "q", "answer": "H", "parsed_pred": "H"}
+    out = card_vision.mmmu_pro_process_results(doc, ["no answer line"])["mmmu_acc"]
+    assert out["parsed_pred"] == "Z"  # upstream's parse, unchanged
