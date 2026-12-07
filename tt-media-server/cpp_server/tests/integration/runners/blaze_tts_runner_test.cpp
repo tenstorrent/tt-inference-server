@@ -4,6 +4,8 @@
 #include "runtime/runners/blaze_runner/blaze_tts_runner.hpp"
 
 #include <gtest/gtest.h>
+#include <prometheus/registry.h>
+#include <prometheus/text_serializer.h>
 #include <stdlib.h>
 
 #include <algorithm>
@@ -23,6 +25,7 @@
 #include "metrics/metrics.hpp"
 #include "runtime/worker/single_process_worker_metrics.hpp"
 #include "runtime/worker/tts_metrics_layout.hpp"
+#include "runtime/worker/tts_worker_metrics_renderer.hpp"
 #include "runtime/worker/worker_metrics_shm.hpp"
 
 namespace tt::runners::blaze {
@@ -263,6 +266,28 @@ std::string uniqueQueueName(const char* prefix) {
          "_" + std::to_string(++sequence);
 }
 
+/** Reports a fixed stats snapshot and nothing else. */
+class StatsTtsScheduler final : public sched::ITtsScheduler {
+ public:
+  void start() override {}
+  void stop() override {}
+  bool pushRequest(const sched::SchedulerRequest&) override { return true; }
+  bool submit(const sched::TtsSubmit&) override { return true; }
+  bool tryPopResponse(sched::SchedulerResponse&) override { return false; }
+  bool tryPopToken(sched::TokenOutput&) override { return false; }
+  bool tryPopAudio(sched::AudioOutput&) override { return false; }
+  bool enqueueVoiceEncode(sched::VoiceEncodeRequest) override { return false; }
+  bool tryPopVoiceEncodeResult(sched::VoiceEncodeResult&) override {
+    return false;
+  }
+  bool readStats(tt::worker::tts::SchedulerStats& out) const override {
+    using Stat = tt::worker::tts::SchedulerStat;
+    out[static_cast<size_t>(Stat::LiveStreams)] = 640;
+    out[static_cast<size_t>(Stat::GateWaitUs)] = 2'500'000;
+    return true;
+  }
+};
+
 /** Like waitForFinish, but hands back the terminal message so its worker-side
  *  conditioning timings can be inspected. */
 std::optional<ipc::tts::TtsAudioChunkMessage> waitForFinishMessage(
@@ -378,9 +403,98 @@ TEST(BlazeTtsRunnerIntegrationTest, PublishesCodecTokensPerVoiceSource) {
                                     tts_layout::VoiceSource::VoiceSample)),
             0u);
   EXPECT_NE(shm->loadScratch(0, tts_layout::SCRATCH_LAST_OUTPUT_EPOCH_MS), 0u);
+  // A scheduler without stats leaves the stats cells untouched.
+  EXPECT_EQ(shm->loadScratch(0, tts_layout::SCRATCH_SCHEDULER_STATS_EPOCH_MS),
+            0u);
 
   taskQueue.remove();
   audioQueue.remove();
+}
+
+TEST(BlazeTtsRunnerIntegrationTest, PublishesSchedulerStats) {
+  namespace tts_layout = tt::worker::tts;
+  using Stat = tts_layout::SchedulerStat;
+
+  const std::string shmName = uniqueQueueName("tts_metrics_shm");
+  ASSERT_EQ(::setenv("TT_WORKER_METRICS_SHM", shmName.c_str(), 1), 0);
+  auto shm = tt::worker::WorkerMetricsShm::create(
+      tt::config::workerMetricsShmName(), 1);
+  ASSERT_NE(shm, nullptr);
+  tt::worker::SingleProcessWorkerMetrics::instance().initialize(
+      0, tt::worker::MetricsLayout::TTS_RUNNER);
+
+  config::TtsConfig config;
+  config.maxUsers = 1;
+  config.taskQueueCapacity = 1;
+  config.audioQueueCapacity = 4;
+  config.tokenizerPath.clear();
+  ipc::tts::TtsTaskQueue taskQueue(uniqueQueueName("tts_task"), 4);
+  ipc::tts::TtsAudioChunkQueue audioQueue(uniqueQueueName("tts_audio"), 8);
+  ipc::in_memory::CancelQueue cancelQueue;
+  BlazeTtsRunner runner(config, std::make_unique<StatsTtsScheduler>(),
+                        &taskQueue, &audioQueue, &cancelQueue);
+  std::thread runnerThread([&runner] { runner.start(); });
+
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (shm->loadScratch(0, tts_layout::SCRATCH_SCHEDULER_STATS_EPOCH_MS) ==
+             0 &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  taskQueue.shutdown();
+  runnerThread.join();
+
+  EXPECT_NE(shm->loadScratch(0, tts_layout::SCRATCH_SCHEDULER_STATS_EPOCH_MS),
+            0u);
+  EXPECT_EQ(
+      shm->loadScratch(0, tts_layout::schedulerStatIdx(Stat::LiveStreams)),
+      640u);
+  EXPECT_EQ(shm->loadScratch(0, tts_layout::schedulerStatIdx(Stat::GateWaitUs)),
+            2'500'000u);
+
+  taskQueue.remove();
+  audioQueue.remove();
+}
+
+TEST(TtsWorkerMetricsRendererTest, ExportsSchedulerStatsOnlyOncePublished) {
+  namespace tts_layout = tt::worker::tts;
+  using Stat = tts_layout::SchedulerStat;
+
+  auto shm = tt::worker::WorkerMetricsShm::create(
+      uniqueQueueName("tts_render_shm"), 1);
+  ASSERT_NE(shm, nullptr);
+  prometheus::Registry registry;
+  tt::worker::TtsWorkerMetricsRenderer renderer;
+  renderer.prebuildGauges(registry, 0);
+  const auto text = [&registry] {
+    return prometheus::TextSerializer().Serialize(registry.Collect());
+  };
+
+  // An engine without stats never publishes: no scheduler series at all.
+  renderer.render(*shm, 0, true);
+  EXPECT_EQ(text().find("tt_tts_scheduler_"), std::string::npos);
+
+  shm->storeScratch(0, tts_layout::schedulerStatIdx(Stat::LiveStreams), 640);
+  shm->storeScratch(0, tts_layout::schedulerStatIdx(Stat::RealtimeLimitMilli),
+                    750'500);
+  shm->storeScratch(0, tts_layout::schedulerStatIdx(Stat::GateWaitUs),
+                    2'500'000);
+  shm->storeScratch(0, tts_layout::SCRATCH_SCHEDULER_STATS_EPOCH_MS, 1);
+  renderer.render(*shm, 0, true);
+  const std::string out = text();
+  EXPECT_NE(out.find("tt_tts_scheduler_live_streams{worker_id=\"0\"} 640"),
+            std::string::npos)
+      << out;
+  EXPECT_NE(out.find("tt_tts_scheduler_realtime_limit_streams{worker_id=\"0\"} "
+                     "750.5"),
+            std::string::npos)
+      << out;
+  EXPECT_NE(
+      out.find("tt_tts_scheduler_gate_wait_seconds_total{worker_id=\"0\"} "
+               "2.5"),
+      std::string::npos)
+      << out;
 }
 
 TEST(BlazeTtsRunnerIntegrationTest, PublishesVocodedAudioPerBatchBucket) {
@@ -580,11 +694,17 @@ TEST(TtsMetricsLayoutTest, BucketsBatchSizesAndKeepsCellsDisjoint) {
     indices.push_back(tts_layout::vocoderChunksIdx(bucket));
   }
 
+  indices.push_back(tts_layout::SCRATCH_SCHEDULER_STATS_EPOCH_MS);
+  for (size_t i = 0; i < tts_layout::SCHEDULER_STAT_COUNT; ++i) {
+    indices.push_back(tts_layout::schedulerStatIdx(
+        static_cast<tts_layout::SchedulerStat>(i)));
+  }
+
   const size_t total = indices.size();
   std::sort(indices.begin(), indices.end());
   indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
   EXPECT_EQ(indices.size(), total) << "TTS scratch indices collide";
-  EXPECT_LT(indices.back(), tts_layout::SCRATCH_RESERVED_END);
+  EXPECT_LT(indices.back(), tt::worker::WORKER_SCRATCH_U64_COUNT);
 }
 
 }  // namespace
