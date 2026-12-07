@@ -38,6 +38,10 @@ class SupportedModels(Enum):
     MINIMAX_H3_REF2VA = "MiniMaxAI/MiniMax-H3"
     MINIMAX_H3_FL2VA_LIGHTX2V = "MiniMaxAI/MiniMax-H3"
     MINIMAX_H3_REF2VA_LIGHTX2V = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_FL2VA_HYPERFLOW = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_REF2VA_HYPERFLOW = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_T2VA_FASTH3 = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_REF2VA_FASTH3_OMNI = "MiniMaxAI/MiniMax-H3"
     DISTIL_WHISPER_LARGE_V3 = "distil-whisper/distil-large-v3"
     OPENAI_WHISPER_LARGE_V3 = "openai/whisper-large-v3"
     PYANNOTE_SPEAKER_DIARIZATION = "pyannote/speaker-diarization-3.0"
@@ -97,6 +101,10 @@ class ModelNames(Enum):
     MINIMAX_H3_REF2VA = "MiniMax-H3-Ref2VA"
     MINIMAX_H3_FL2VA_LIGHTX2V = "MiniMax-H3-FL2VA-LightX2V"
     MINIMAX_H3_REF2VA_LIGHTX2V = "MiniMax-H3-Ref2VA-LightX2V"
+    MINIMAX_H3_FL2VA_HYPERFLOW = "MiniMax-H3-FL2VA-HyperFlow"
+    MINIMAX_H3_REF2VA_HYPERFLOW = "MiniMax-H3-Ref2VA-HyperFlow"
+    MINIMAX_H3_T2VA_FASTH3 = "MiniMax-H3-T2VA-FastH3"
+    MINIMAX_H3_REF2VA_FASTH3_OMNI = "MiniMax-H3-Ref2VA-FastH3-Omni"
     DISTIL_WHISPER_LARGE_V3 = "distil-large-v3"
     OPENAI_WHISPER_LARGE_V3 = "whisper-large-v3"
     MICROSOFT_RESNET_50 = "resnet-50"
@@ -158,6 +166,10 @@ class ModelRunners(Enum):
     TT_MINIMAX_H3_REF2VA = "tt-minimax-h3-ref2va"
     TT_MINIMAX_H3_FL2VA_LIGHTX2V = "tt-minimax-h3-fl2va-lightx2v"
     TT_MINIMAX_H3_REF2VA_LIGHTX2V = "tt-minimax-h3-ref2va-lightx2v"
+    TT_MINIMAX_H3_FL2VA_HYPERFLOW = "tt-minimax-h3-fl2va-hyperflow"
+    TT_MINIMAX_H3_REF2VA_HYPERFLOW = "tt-minimax-h3-ref2va-hyperflow"
+    TT_MINIMAX_H3_T2VA_FASTH3 = "tt-minimax-h3-t2va-fasth3"
+    TT_MINIMAX_H3_REF2VA_FASTH3_OMNI = "tt-minimax-h3-ref2va-fasth3-omni"
     TT_WHISPER = "tt-whisper"
     VLLMForge = "vllm_forge"
     TT_YOLOV4 = "tt-yolov4"
@@ -214,6 +226,10 @@ MODEL_SERVICE_RUNNER_MAP = {
         ModelRunners.TT_FLUX_2_KLEIN_4B,
         ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V,
         ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V,
+        ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW,
+        ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW,
+        ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3,
+        ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI,
         ModelRunners.TT_IDEOGRAM_4,
     },
     ModelServices.IMAGE: {
@@ -308,6 +324,12 @@ WAN22_ANISORA_NUM_STEPS = 8
 # The lightx2v H3 Turbo adapters are distilled for 4 forwards. The H3 pipeline
 # counts sigma grid points, which is one more than the forward count.
 MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS = 5
+# A HyperFlow adapter publishes a fixed 9-point grid (8 forwards) in its header.
+MINIMAX_H3_HYPERFLOW_NUM_INFERENCE_STEPS = 9
+# FastH3 was distilled on a 5-point DMD ladder (4 forwards).
+MINIMAX_H3_FASTH3_NUM_INFERENCE_STEPS = 5
+# FastH3 OmniRef PDD-8: 8 fused forwards; the pipeline reads the count from the export.
+MINIMAX_H3_FASTH3_OMNI_NUM_INFERENCE_STEPS = 9
 # The generations API takes no step count: these models run their reference
 # defaults.
 WAN22_I2V_A14B_NUM_STEPS = 40
@@ -318,6 +340,9 @@ LTX23_DISTILLED_NUM_FORWARDS = 8 + 3
 # H3's step counts are grid points, one more than the forwards it runs.
 _MINIMAX_H3_FORWARDS = MINIMAX_H3_NUM_INFERENCE_STEPS - 1
 _MINIMAX_H3_LIGHTX2V_FORWARDS = MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS - 1
+_MINIMAX_H3_HYPERFLOW_FORWARDS = MINIMAX_H3_HYPERFLOW_NUM_INFERENCE_STEPS - 1
+_MINIMAX_H3_FASTH3_FORWARDS = MINIMAX_H3_FASTH3_NUM_INFERENCE_STEPS - 1
+_MINIMAX_H3_FASTH3_OMNI_FORWARDS = MINIMAX_H3_FASTH3_OMNI_NUM_INFERENCE_STEPS - 1
 
 VIDEO_FORCED_INFERENCE_STEPS_BY_RUNNER = {
     ModelRunners.TT_WAN_2_2_I2V_DISTILL: WAN22_DISTILL_NUM_STEPS,
@@ -329,6 +354,10 @@ VIDEO_FORCED_INFERENCE_STEPS_BY_RUNNER = {
     ModelRunners.TT_MINIMAX_H3_REF2VA: _MINIMAX_H3_FORWARDS,
     ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V: _MINIMAX_H3_LIGHTX2V_FORWARDS,
     ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V: _MINIMAX_H3_LIGHTX2V_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW: _MINIMAX_H3_HYPERFLOW_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW: _MINIMAX_H3_HYPERFLOW_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3: _MINIMAX_H3_FASTH3_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI: _MINIMAX_H3_FASTH3_OMNI_FORWARDS,
 }
 
 
@@ -381,6 +410,14 @@ INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP = {
     ModelRunners.TT_MINIMAX_H3_REF2VA: {ModelNames.MINIMAX_H3_REF2VA},
     ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V: {ModelNames.MINIMAX_H3_FL2VA_LIGHTX2V},
     ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V: {ModelNames.MINIMAX_H3_REF2VA_LIGHTX2V},
+    ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW: {ModelNames.MINIMAX_H3_FL2VA_HYPERFLOW},
+    ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW: {
+        ModelNames.MINIMAX_H3_REF2VA_HYPERFLOW
+    },
+    ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3: {ModelNames.MINIMAX_H3_T2VA_FASTH3},
+    ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI: {
+        ModelNames.MINIMAX_H3_REF2VA_FASTH3_OMNI
+    },
     ModelRunners.TT_WHISPER: {
         ModelNames.OPENAI_WHISPER_LARGE_V3,
         ModelNames.DISTIL_WHISPER_LARGE_V3,
@@ -1166,6 +1203,25 @@ ModelConfigs = {
         "download_weights_from_service": False,
         "request_processing_timeout_seconds": 5000,
     },
+    # The base models under the device's own name too, as their LightX2V
+    # deployments have it: run.py and Shield start a Blackhole Galaxy as
+    # DEVICE=blackhole_galaxy.
+    (ModelRunners.TT_MINIMAX_H3_FL2VA, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
     (ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V, DeviceTypes.GALAXY): {
         "device_mesh_shape": (4, 8),
         "is_galaxy": False,
@@ -1191,6 +1247,70 @@ ModelConfigs = {
         "request_processing_timeout_seconds": 5000,
     },
     (ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI, DeviceTypes.BLACKHOLE_GALAXY): {
         "device_mesh_shape": (4, 8),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
@@ -1316,6 +1436,16 @@ ModelConfigs = {
         # trace capture during warmup; give it a generous ceiling.
         "request_processing_timeout_seconds": 7200,
     },
+    # The same (4, 8) ring under the device's own name: run.py and Shield start
+    # a Blackhole Galaxy as DEVICE=blackhole_galaxy, and without an entry the
+    # server falls back to its default runner.
+    (ModelRunners.TT_LTX_2_3_DISTILLED, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 7200,
+    },
     # Galaxy quad: the 4x8 Galaxy configs above with the full (4, 32) mesh. One
     # device-id group -> one worker on rank 0; tt-run assigns each rank's chips.
     (ModelRunners.TT_MINIMAX_H3_FL2VA, DeviceTypes.GALAXY_QUAD): {
@@ -1343,6 +1473,38 @@ ModelConfigs = {
         "request_processing_timeout_seconds": 5000,
     },
     (ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI, DeviceTypes.GALAXY_QUAD): {
         "device_mesh_shape": (4, 32),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,

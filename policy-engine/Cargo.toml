@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+[package]
+name = "tt-policy-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+description = "Config-driven policy engine (filters, pre/post-processors, own APIs) in front of the TT media server and the Dynamo frontend"
+publish = false
+
+[lib]
+name = "policy_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "policy-engine"
+path = "src/main.rs"
+
+[features]
+default = ["tls", "mimalloc"]
+# https:// upstreams and LLM endpoints (rustls, no OpenSSL).
+tls = ["dep:hyper-rustls", "dep:rustls"]
+# Global allocator tuned for many small, short-lived allocations across threads.
+mimalloc = ["dep:mimalloc"]
+
+[dependencies]
+anyhow = "1"
+arc-swap = "1"
+async-trait = "0.1"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+fastrand = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+humantime = "2"
+hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
+hyper-util = { version = "0.1", features = [
+    "tokio",
+    "server-auto",
+    "server-graceful",
+    "client-legacy",
+    "http1",
+    "http2",
+] }
+moka = { version = "0.12", features = ["future"] }
+pin-project-lite = "0.2"
+prometheus = { version = "0.14", default-features = false }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+serde_yaml_ng = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "net",
+    "time",
+    "signal",
+    "sync",
+    "macros",
+    "io-util",
+    "fs",
+] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+hyper-rustls = { version = "0.27", optional = true, default-features = false, features = [
+    "http1",
+    "http2",
+    "ring",
+    "tls12",
+    "webpki-tokio",
+] }
+mimalloc = { version = "0.1", optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+tempfile = "3"
+
+[[bench]]
+name = "json_pointer"
+harness = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Keep line tables so flamegraphs of a release build stay readable.
+debug = "line-tables-only"

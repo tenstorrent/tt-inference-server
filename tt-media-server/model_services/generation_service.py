@@ -277,7 +277,9 @@ class GenerationService(BaseJobService):
             loc = ("body", name, index) if is_item else ("body", name)
             errors.append({"loc": loc, "msg": message, "type": "value_error"})
 
-        async def load(kind: str, value: str) -> tuple[bytes, Any]:
+        async def load(
+            name: str, index: int, kind: str, value: str
+        ) -> tuple[bytes, Any]:
             try:
                 if value.startswith(("https://", "http://")):
                     # The spec counts an http URL, even after a redirect, as
@@ -302,7 +304,8 @@ class GenerationService(BaseJobService):
                     return data, await asyncio.to_thread(_image_size, data)
                 return data, await asyncio.to_thread(decode_image, data)
             probe = await asyncio.to_thread(probe_reference_media, data)
-            if message := media_format_error(kind, probe):
+            soundtrack = request.uses_soundtrack(name, index)
+            if message := media_format_error(kind, probe, soundtrack=soundtrack):
                 raise ValueError(message)
             return data, probe
 
@@ -312,7 +315,8 @@ class GenerationService(BaseJobService):
             for index, value in enumerate(values)
         ]
         tasks = [
-            asyncio.ensure_future(load(kind, value)) for _, _, kind, value in inputs
+            asyncio.ensure_future(load(name, index, kind, value))
+            for name, index, kind, value in inputs
         ]
         try:
             pending = set(tasks)
