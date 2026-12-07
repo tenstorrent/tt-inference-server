@@ -19,6 +19,24 @@ from workflows.model_spec import MODEL_SPECS
 from workflows.utils import map_configs_by_attr
 from workflows.workflow_types import EvalLimitMode, WorkflowVenvType
 
+
+# Qwen4-35B-A3B full DeepSWE in CI shards (branch mvasiljevic/qwen4-ab-deepswe-full only): QWEN4_DEEPSWE_SHARD=k/n
+# selects the k-th of n contiguous chunks of the 113 task ids at DEEPSWE_COMMIT, sorted by name (38/38/37 for n=3);
+# unset runs every task (or, under --ci-mode, the nightly 4).
+_QWEN4_DEEPSWE_TASKS = ['abs-module-cache-flags', 'abs-stepped-slices', 'actionlint-action-pinning-lint', 'adaptix-name-mapping-aliases', 'aiomonitor-task-snapshots-diff', 'anko-default-function-arguments', 'anko-typed-variable-bindings', 'arcane-drift-detection-baselines', 'arktype-json-schema-refs-dependencies', 'awilix-async-container-initialization', 'bandit-incremental-cache-control', 'bandit-interprocedural-taint-checks', 'bandit-structured-nosec-directives', 'boa-hierarchical-evaluation-cancellation', 'cattrs-partial-structuring-recovery', 'clack-async-autocomplete-options', 'claude-code-by-agents-recursive-delegation', 'cliffy-config-file-parsing', 'csstree-shorthand-expansion-compression', 'dasel-html-document-format', 'dateutil-rfc5545-timezone-interop', 'drizzle-orm-window-function-builders', 'dynamodb-toolbox-conditional-attribute-requirements', 'dynamodb-toolbox-lazy-recursive-schemas', 'effect-sse-httpapi-streaming', 'eicrud-keyset-pagination-cursor', 'etree-xml-diff-patch', 'expr-try-catch-errors', 'fastapi-deprecation-response-headers', 'fastapi-implicit-head-options', 'fd-deterministic-multi-key-sorting', 'geo-shapeindex-serialization', 'go-critic-doc-link-checker', 'go-genai-streamed-function-args', 'go-git-worktree-merge-conflicts', 'goreleaser-retry-publish-auditing', 'gql-incremental-graphql-delivery', 'happy-dom-abort-pending-body-reads', 'happy-dom-deterministic-intersectionobserver', 'helm-array-merge-strategies', 'helm-unified-manifest-stream', 'httpx-deterministic-cookie-store', 'httpx-multipart-response-parsing', 'httpx-streaming-json-iteration', 'igel-persist-feature-schema', 'ink-grid-box-layout', 'ipython-session-bundle-replay', 'katex-multicolumn-array-spans', 'kcp-go-multiplexed-kcp-streams', 'kea-atomic-signal-selectors', 'kgateway-consistent-hash-policy', 'kombu-single-active-consumer-priority', 'kombu-virtual-queue-dead-lettering', 'koota-composite-trait-aspects', 'koota-deferred-mutation-buffer', 'koota-entity-snapshot-rollback', 'koota-pair-relation-tracking', 'koota-query-predicates', 'kysely-window-grouping-helpers', 'langchain-request-coalescing', 'mashumaro-flattened-dataclass-fields', 'meriyah-explicit-resource-declarations', 'mnamer-daemon-watch-lifecycle', 'mobly-grouped-test-barriers', 'narwhals-rolling-window-suite', 'numba-stencil-boundary-modes', 'obsidian-linter-auto-table-of-contents', 'obsidian-linter-link-format-conversion', 'obsidian-linter-scoped-ignore-markers', 'ofetch-per-origin-circuit-breaker', 'onedump-dump-encryption-pipeline', 'opa-rego-rule-profiling', 'opa-template-string-reconstruction', 'optique-conditional-option-dependencies', 'oxvg-structural-selector-preservation', 'participle-grammar-conflict-analysis', 'pebble-durability-wait-apis', 'pest-character-class-coalescing', 'prometheus-transactional-reload-status', 'prometheus-typed-label-sorting', 'psd-tools-blend-range-api', 'pwntools-tube-multiplexing', 'python-statemachine-state-data-scoping', 'query-persist-restored-query-state', 'quill-shared-toolbar-focus', 'returns-validated-error-accumulation', 'scc-bounded-memory-spilling', 'scriggo-method-declarations', 'skrub-duration-encoding', 'sql-formatter-bigquery-pipe-formatting', 'sqlfmt-create-table-ddl-formatting', 'sqlite-utils-safe-import-checkpoints', 'superjson-error-stack-serialization', 'task-task-graph-export', 'tengo-callable-instance-isolation', 'tengo-destructuring-bindings', 'termenv-preserve-ansi-resets', 'testem-bail-on-test-failure', 'testem-per-launcher-reports', 'textual-kitty-key-phases', 'textual-richlog-follow-state', 'tomlkit-toml-table-converters', 'true-myth-iterable-collection-combinators', 'ts-pattern-match-each', 'updo-policy-alerting', 'valibot-recursive-schema-composition', 'vitest-duration-sharding', 'vulture-persistent-analysis-cache', 'wasmi-trap-coredumps', 'wazero-multi-module-snapshots', 'yaegi-go-embed-directives', 'yjs-map-conflict-detection', 'ytt-jsonpath-query-api']
+
+
+def _qwen4_deepswe_shard() -> list:
+    spec = os.environ.get("QWEN4_DEEPSWE_SHARD", "").strip()
+    if not spec:
+        return []
+    k, n = (int(x) for x in spec.split("/"))
+    assert 1 <= k <= n, spec
+    names = sorted(_QWEN4_DEEPSWE_TASKS)
+    size, extra = divmod(len(names), n)
+    start = (k - 1) * size + min(k - 1, extra)
+    return names[start : start + size + (1 if k <= extra else 0)]
+
 logger = logging.getLogger(__name__)
 
 
@@ -12871,9 +12889,10 @@ _eval_config_list = [
                     allow_agent_endpoint=True,
                     environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
                     verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
-                    n_concurrent_trials=4,
+                    n_concurrent_trials=8,
                     n_attempts=1,
                     n_tasks=None,
+                    task_names=_qwen4_deepswe_shard(),
                     # None keeps each task's own 3h agent timeout.
                     agent_timeout_sec=None,
                     # Long thinking calls; the 600 s default cuts them.
