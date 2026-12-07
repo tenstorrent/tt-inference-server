@@ -1457,9 +1457,9 @@ class NoHub:
         raise AssertionError(f"the Hub was asked for {name}")
 
 
-def download(dest, variant=VARIANT, revision="main", repo=WEIGHTS_REPO):
+def download(dest, variant=VARIANT, revision="main", repo=WEIGHTS_REPO, options=()):
     argv = ["--repo", repo, "--revision", revision, "--variant", variant]
-    argv += ["--dest-cache", str(dest / "tt_dit_cache")]
+    argv += ["--dest-cache", str(dest / "tt_dit_cache"), *options]
     return tt_weights_download.main(argv + ["--dest-original", str(dest / "weights")])
 
 
@@ -1991,6 +1991,103 @@ def test_download_takes_a_directory_the_hub_holds_a_marker_for(hub, tmp_path):
 
     tensor = f"tt_dit_cache/{OWN_TENSOR}"
     assert (dest / tensor).read_bytes() == hub.files()[tensor]
+
+
+@pytest.fixture
+def downloaded(hub, tmp_path, monkeypatch, capsys):
+    """A destination a download completed; a later run has no token and no Hub."""
+    dest = tmp_path / "deployment"
+    assert download(dest) == 0
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setattr(tt_weights_download, "hugging_face_api", NoHub)
+    capsys.readouterr()
+    return dest
+
+
+def check(dest, capsys, variant=VARIANT):
+    """Exit code and output lines of a --check run, which must leave the destination as it is."""
+    before = tree(dest)
+    exit_code = download(dest, variant, options=["--check"])
+    assert tree(dest) == before
+    return exit_code, capsys.readouterr().out.splitlines()
+
+
+def test_check_passes_on_a_destination_as_the_download_left_it(downloaded, capsys):
+    exit_code, output = check(downloaded, capsys)
+
+    assert exit_code == 0
+    records = f"{downloaded / 'tt_dit_cache'} holds no file outside its records"
+    assert output[0].startswith("complete: ") and output[1:] == [f"check: {records}"]
+
+
+# What a server start that converts weights leaves in the cache destination.
+VAE = "model/vae/mesh4x8_bf16"
+HOST_FOLDER = f"{OWN[VARIANT]}/host_coords_r0-3_c0-7"
+CONVERTED_AT_START = {
+    "another-component": (
+        {f"{VAE}/conv.weight.tensorbin": b"new", f"{VAE}/cache_dict.json": b""},
+        [f"{VAE}: 2 file(s)"],
+    ),
+    "conversion-not-finished": (
+        {f"{VAE}/conv.weight.tensorbin": b"new"},
+        [f"{VAE}: 1 file(s)"],
+    ),
+    "folder-in-a-fetched-directory": (
+        {f"{HOST_FOLDER}/a.tensorbin": b"new", f"{VAE}/conv.weight.tensorbin": b"new"},
+        [f"{HOST_FOLDER}: 1 file(s)", f"{VAE}: 1 file(s)"],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "written, listed", CONVERTED_AT_START.values(), ids=CONVERTED_AT_START.keys()
+)
+def test_check_fails_on_weights_a_server_start_converted(
+    downloaded, capsys, written, listed
+):
+    write_files(downloaded / "tt_dit_cache", written)
+
+    exit_code, output = check(downloaded, capsys)
+
+    assert exit_code == 1
+    counted = f"not recorded: {len(written)} file(s) in {len(listed)} folder(s) of"
+    assert output[0].startswith("complete: ") and output[1].startswith(counted)
+    assert output[2:] == listed
+
+
+@pytest.mark.parametrize(
+    "path, content, reason",
+    CHANGES_AFTER_A_DOWNLOAD.values(),
+    ids=CHANGES_AFTER_A_DOWNLOAD.keys(),
+)
+def test_check_fails_on_a_fetched_file_that_changed_and_repairs_nothing(
+    downloaded, capsys, path, content, reason
+):
+    (downloaded / path).unlink()
+    if content:
+        (downloaded / path).write_bytes(content)
+
+    exit_code, output = check(downloaded, capsys)
+
+    assert exit_code == 1
+    assert output[0].startswith("not as recorded: ") and output[0].endswith(reason)
+
+
+def test_check_takes_the_files_of_every_variant_the_destination_records(
+    hub, cache_dir, tmp_path, capsys
+):
+    assert main(upload_argv(cache_dir, SIBLING)) == 0
+    dest = tmp_path / "deployment"
+    assert download(dest) == 0
+    assert download(dest, SIBLING) == 0
+    capsys.readouterr()
+
+    exit_code, output = check(dest, capsys, SIBLING)
+
+    assert exit_code == 1 and output[2:] == [f"{OWN[VARIANT]}: 3 file(s)"]
+    assert download(dest) == 0
+    assert check(dest, capsys)[0] == 0
+    assert check(dest, capsys, SIBLING)[0] == 0
 
 
 WEIGHTS = {"repo": WEIGHTS_REPO, "variant": VARIANT, "tag": "t", "commit": "1" * 40}
