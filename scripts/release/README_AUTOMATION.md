@@ -38,7 +38,7 @@ A candidate does not have to be released: Step 2 lists what a release ships. So 
 Right before the release, after you picked the finished tt-shield `Release` run, one pull request to `stable` does two things:
 
 1. bumps the `VERSION` file (major/minor/patch syntax);
-2. fills `release_input.yaml` (repository root) with what this release ships.
+2. fills `scripts/release/release_input.yaml` with what this release ships.
 
 ```yaml
 schema: tt-inference-server/release-input/1

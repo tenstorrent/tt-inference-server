@@ -156,10 +156,21 @@ def test_device_labels_follow_the_ci_config(tmp_path):
     ]
 
 
+def test_list_lives_next_to_the_release_scripts():
+    """Only the scripts in scripts/release read the list, so it is kept with them,
+    and in one place only."""
+    assert (
+        ri.DEFAULT_RELEASE_INPUT
+        == REPO_ROOT / "scripts" / "release" / "release_input.yaml"
+    )
+    assert ri.DEFAULT_RELEASE_INPUT.is_file()
+    assert not (REPO_ROOT / "release_input.yaml").exists()
+
+
 def test_repository_file_loads():
     """Empty on main. On stable it keeps the list of the last release until the next
     one (README_AUTOMATION, Step 2), so this must pass with a filled list too."""
-    release_input = load_release_input(REPO_ROOT / "release_input.yaml")
+    release_input = load_release_input(ri.DEFAULT_RELEASE_INPUT)
     assert release_input.source == "release_input.yaml"
 
 

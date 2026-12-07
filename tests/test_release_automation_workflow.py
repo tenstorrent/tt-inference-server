@@ -247,7 +247,7 @@ def _resolve_inputs(
     (work / ".github" / "workflows" / "models-ci-config.json").write_text(
         json.dumps(CI_CONFIG)
     )
-    (work / "release_input.yaml").write_text(
+    (work / "scripts" / "release" / "release_input.yaml").write_text(
         yaml.safe_dump(
             {
                 "schema": "tt-inference-server/release-input/1",
@@ -263,7 +263,7 @@ def _resolve_inputs(
             import sys
             sys.path.insert(0, {str(REPO_ROOT)!r})
             from scripts.release.release_input import main
-            sys.exit(main([sys.argv[1], "--release-input", "release_input.yaml",
+            sys.exit(main([sys.argv[1], "--release-input", "scripts/release/release_input.yaml",
                            "--ci-config", ".github/workflows/models-ci-config.json", *sys.argv[2:]]))
             """
         )
@@ -921,7 +921,7 @@ def test_post_release_branch_gets_the_whole_configuration_and_keeps_the_empty_li
     # main: another image than the released one, the old version, the empty list.
     config.write_text(_config_text(NEWER_AGENTIC_IMAGE, {"on-main": {}}))
     (origin / "VERSION").write_text("0.27.0\n")
-    (origin / "release_input.yaml").write_text(EMPTY_LIST)
+    (origin / "scripts" / "release" / "release_input.yaml").write_text(EMPTY_LIST)
     (origin / "scripts" / "release" / "create_post_release_pr.py").write_text(
         "# main\n"
     )
@@ -933,7 +933,9 @@ def test_post_release_branch_gets_the_whole_configuration_and_keeps_the_empty_li
     released_config = _config_text(AGENTIC_IMAGE, {"released-on-stable": {}})
     config.write_text(released_config)
     (origin / "VERSION").write_text("0.28.0\n")
-    (origin / "release_input.yaml").write_text(EMPTY_LIST.replace('""', '"0.28.0"'))
+    (origin / "scripts" / "release" / "release_input.yaml").write_text(
+        EMPTY_LIST.replace('""', '"0.28.0"')
+    )
     (origin / "scripts" / "release" / "create_post_release_pr.py").write_text(
         "# stable\n"
     )
@@ -968,7 +970,9 @@ def test_post_release_branch_gets_the_whole_configuration_and_keeps_the_empty_li
     assert carried.read_text() == released_config
     assert json.loads(carried.read_text())["agentic_image"] == AGENTIC_IMAGE
     # Not carried: the list. main keeps the empty one.
-    assert (work / "release_input.yaml").read_text() == EMPTY_LIST
+    assert (
+        work / "scripts" / "release" / "release_input.yaml"
+    ).read_text() == EMPTY_LIST
 
 
 # --- guards that run before anything is published --------------------------------------------

@@ -7,8 +7,8 @@
 
 ``.github/workflows/models-ci-config.json`` marks the release *candidates* (rows with
 a ``release`` flag). tt-shield's Release run tests every one of them and never reads
-this file. ``release_input.yaml`` at the repository root names the candidates one
-release actually ships; only the Release Automation reads it.
+this file. ``release_input.yaml``, in this folder, names the candidates one release
+actually ships; only the Release Automation reads it.
 
 An entry is released only when it is in both files. The match uses four values:
 model, engine, implementation and device (``ReleaseCombo``). An entry without an
@@ -63,7 +63,7 @@ from scripts.release.model_spec_resolver import (  # noqa: E402
 from workflows.workflow_types import DeviceTypes, InferenceEngine  # noqa: E402
 
 SCHEMA_ID = "tt-inference-server/release-input/1"
-DEFAULT_RELEASE_INPUT = REPO_ROOT / "release_input.yaml"
+DEFAULT_RELEASE_INPUT = REPO_ROOT / "scripts" / "release" / "release_input.yaml"
 DEFAULT_CI_CONFIG = REPO_ROOT / ".github" / "workflows" / "models-ci-config.json"
 
 # The image family of rows served from the agentic-models image. The other families

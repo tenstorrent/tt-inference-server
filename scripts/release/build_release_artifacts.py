@@ -62,9 +62,10 @@ run id and version:
         --version v0.15.0 \
         --output-dir .
 
-With ``--release-input release_input.yaml`` the scope is only the release entries
-that file lists (the Release Automation always passes it): a release candidate that
-is not listed needs no bundle, so a failed test of one does not stop the release.
+With ``--release-input scripts/release/release_input.yaml`` the scope is only the
+release entries that file lists (the Release Automation always passes it): a release
+candidate that is not listed needs no bundle, so a failed test of one does not stop
+the release.
 
 Override the scope with one or more --model flags (e.g. to rebuild a single
 model, or to package models that are not in the release list):

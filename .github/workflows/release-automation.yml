@@ -5,9 +5,10 @@ run-name: ${{ inputs.version && format('Release automation v{0}', inputs.version
 # ---------------------------------------------------------------------------
 # Automates the release pipeline (dispatch-only). In order:
 #   - Guard: only the sanctioned release branch may run.
-#   - Read release_input.yaml: the release ships the entries it lists, each matched
-#     against a release flag in models-ci-config.json. Stops on an empty list, a list
-#     left from another version, or an entry that matches no release candidate.
+#   - Read scripts/release/release_input.yaml: the release ships the entries it
+#     lists, each matched against a release flag in models-ci-config.json. Stops on
+#     an empty list, a list left from another version, or an entry that matches no
+#     release candidate.
 #   - Validate inputs: version == VERSION file; tt-metal-commit present when the
 #     release ships a model built from this repository and vllm-commit when it
 #     ships a built vLLM model; both match the tt-shield run. For an entry served
@@ -214,7 +215,7 @@ jobs:
           echo "Release image families: ${RELEASE_FAMS:-<none>}"
           # The steps after the post-release branch switch run on a checkout of main,
           # whose list is empty, so every step reads this copy.
-          cp release_input.yaml "${RUNNER_TEMP}/release_input.yaml"
+          cp scripts/release/release_input.yaml "${RUNNER_TEMP}/release_input.yaml"
 
           # If this release ships any vLLM model built here, vllm-commit is mandatory:
           # an empty value would pin an empty vllm_commit in prod and produce a
