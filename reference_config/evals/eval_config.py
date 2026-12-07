@@ -15541,7 +15541,16 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             if t.workflow_venv_type == WorkflowVenvType.EVALS_AGENTIC
         ],
     ),
-    "qwen4-35b-a3b-qb2-1m": EvalConfig(hf_model_repo="Qwen/Qwen4-35B-A3B", tasks=[]),
+    # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,
+    # e.g. 109/113 = wasmi-trap-coredumps alone, which outgrows 262K); a Shield release of it stays benchmarks only.
+    "qwen4-35b-a3b-qb2-1m": EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            t
+            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
+            if _qwen4_deepswe_shard() and t.workflow_venv_type == WorkflowVenvType.EVALS_AGENTIC
+        ],
+    ),
 }
 
 
