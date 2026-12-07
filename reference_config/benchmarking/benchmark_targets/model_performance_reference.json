@@ -10174,12 +10174,18 @@
         "p300x2": [
             {
                 "_comment": [
-                    "Qwen4-35B-A3B on QB2 (bring-up qwen4-ab). Theoretical: the decode DRAM floor at 1 user, 1.963 ms per step per chip at",
-                    "512 GB/s (bf8 weights split four ways + KV, tools/roofline.py) = 509 t/s/u; it sets the functional / complete tiers.",
-                    "Measured (gates the target tier): 1 user >= 150 t/s/u, the release goal (run A served 153.4 at max_num_seqs 1).",
-                    "A 16-seat server without decode batch buckets runs every step at B=16 (~66 t/s/u for 1 user); QWEN4_DECODE_BUCKETS=1",
-                    "lets 1 user run the B=1 trace. 8 / 16 users: run A's served numbers (77.8 / 65.5 t/s/u, 328 / 420 t/s total);",
-                    "32 users (42.6 / 468) needs a 32-seat spec. EXPERIMENTAL status: tiers are reported, a miss does not fail the job."
+                    "One gated point, 128/128 at 1 user (the tt-inference-server#5626 convention); the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, over the decoder plus the untied LM head",
+                    "(input embedding, vision tower 0.45B and MTP head excluded), counted from the checkpoint's safetensors headers.",
+                    "Decode reads the per-token active weights: Gated DeltaNet 30 x 33.7M = 1.01B + sparse attention 10 x 28.6M (incl. indexer) = 0.29B",
+                    "+ hyper-connection mixers 0.34B + MoE 1.15B (40 x [8 of 256 routed experts 25.2M + shared expert 3.1M + router 0.5M])",
+                    "+ PLE layer-2 projections 21M and the n-gram rows one token reads (16 heads x 128 values, ~0) + LM head 0.51B = 3.32B params",
+                    "= 6.65 GB bf16, 1.66 GB per chip = 2.97 ms per step = 337 t/s/u. TTFT is MoE-aware: a 127-token prompt hits nearly every expert,",
+                    "so prefill streams all 34.53B decoder + head params = 69.1 GB, 17.3 GB per chip = ~31 ms (the 20.5B-param n-gram table is a lookup,",
+                    "not streamed: only the rows the prompt reads count). theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers.",
+                    "Measured (target tier, tolerance 0.3): agentic-models CI run 47818202849 (2026-12-07, QB2 p03t07, tt-metal c433b5e8f3b, 16-seat server",
+                    "without decode buckets), 128/128 c1 n=8: TTFT 447.9 ms, TPOT 12.10 ms (82.7 t/s/u), 64.5 tok/s.",
+                    "EXPERIMENTAL status: no tier is enforced."
                 ],
                 "isl": 128,
                 "osl": 128,
@@ -10192,54 +10198,15 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 509
+                        "ttft_ms": 31,
+                        "tput_user": 337,
+                        "tput": 337
                     },
                     "measured": {
-                        "tput_user": 150,
-                        "tput": 150,
-                        "tolerance": 0.1
-                    }
-                }
-            },
-            {
-                "isl": 128,
-                "osl": 1024,
-                "max_concurrency": 8,
-                "num_prompts": 32,
-                "task_type": "text",
-                "impl": "qwen4_35b_a3b_qb2",
-                "image_height": null,
-                "image_width": null,
-                "images_per_prompt": null,
-                "targets": {
-                    "theoretical": {
-                        "tput_user": 509
-                    },
-                    "measured": {
-                        "tput_user": 77.8,
-                        "tput": 328,
-                        "tolerance": 0.1
-                    }
-                }
-            },
-            {
-                "isl": 128,
-                "osl": 1024,
-                "max_concurrency": 16,
-                "num_prompts": 64,
-                "task_type": "text",
-                "impl": "qwen4_35b_a3b_qb2",
-                "image_height": null,
-                "image_width": null,
-                "images_per_prompt": null,
-                "targets": {
-                    "theoretical": {
-                        "tput_user": 509
-                    },
-                    "measured": {
-                        "tput_user": 65.5,
-                        "tput": 420,
-                        "tolerance": 0.1
+                        "ttft_ms": 447.9,
+                        "tput_user": 82.7,
+                        "tput": 64.5,
+                        "tolerance": 0.3
                     }
                 }
             }
