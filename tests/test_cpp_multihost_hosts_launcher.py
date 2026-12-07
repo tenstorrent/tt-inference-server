@@ -30,7 +30,9 @@ def _run(**env):
 def _command(result):
     """The dry-run line as the words tt-run would get."""
     (line,) = [
-        l for l in result.stderr.splitlines() if l.startswith("multihost (dry run):")
+        entry
+        for entry in result.stderr.splitlines()
+        if entry.startswith("multihost (dry run):")
     ]
     return shlex.split(line.removeprefix("multihost (dry run):"))
 
@@ -64,7 +66,9 @@ def test_another_number_of_hosts_needs_a_descriptor():
 
 
 def test_the_descriptor_can_be_chosen():
-    result = _run(TT_VIDEO_MULTIHOST_HOSTS="a,b", TT_VIDEO_MULTIHOST_MGD="/x/two.textproto")
+    result = _run(
+        TT_VIDEO_MULTIHOST_HOSTS="a,b", TT_VIDEO_MULTIHOST_MGD="/x/two.textproto"
+    )
 
     assert result.returncode == 0, result.stderr
     command = _command(result)
@@ -81,7 +85,9 @@ def test_the_interface_and_extra_mpi_arguments_reach_tt_run():
 
     command = _command(result)
     assert command[command.index("--tcp-interface") + 1] == "ens5f0np0"
-    assert command[command.index("--mpi-args") + 1] == "--prefix /opt/openmpi --tag-output"
+    assert (
+        command[command.index("--mpi-args") + 1] == "--prefix /opt/openmpi --tag-output"
+    )
 
 
 def test_without_an_interface_tt_run_picks_its_own():
@@ -115,7 +121,11 @@ def test_a_secret_is_handed_over_only_when_it_is_named():
 
     plain = _command(_run(TT_VIDEO_MULTIHOST_HOSTS=HOSTS, **secret))[-1]
     named = _command(
-        _run(TT_VIDEO_MULTIHOST_HOSTS=HOSTS, TT_VIDEO_MULTIHOST_ENV="OPENAI_API_KEY", **secret)
+        _run(
+            TT_VIDEO_MULTIHOST_HOSTS=HOSTS,
+            TT_VIDEO_MULTIHOST_ENV="OPENAI_API_KEY",
+            **secret,
+        )
     )[-1]
 
     assert "s3cret" not in plain and "hf_x" not in plain
