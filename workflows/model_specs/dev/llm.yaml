@@ -8607,7 +8607,8 @@ templates:
   impl: qwen4_35b_a3b_qb2
   inference_engine: VLLM
   # ~114 GB checkpoint (incl. the 41 GB n-gram table) + ~115 GB of weight caches
-  min_disk_gb: 260
+  # checkpoint 114 GB (incl. the 41 GB n-gram table) + weight caches: decode 38, prefill 36, n-gram shards 39, QSA 0.7
+  min_disk_gb: 235
   min_ram_gb: 128
   model_type: LLM
   supported_modalities:
