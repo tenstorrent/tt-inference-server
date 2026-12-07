@@ -10183,8 +10183,9 @@
                     "= 6.65 GB bf16, 1.66 GB per chip = 2.97 ms per step = 337 t/s/u. TTFT is MoE-aware: a 127-token prompt hits nearly every expert,",
                     "so prefill streams all 34.53B decoder + head params = 69.1 GB, 17.3 GB per chip = ~31 ms (the 20.5B-param n-gram table is a lookup,",
                     "not streamed: only the rows the prompt reads count). theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers.",
-                    "Measured (target tier, tolerance 0.3): agentic-models CI run 47818202849 (2026-12-07, QB2 p03t07, tt-metal c433b5e8f3b, 16-seat server",
-                    "without decode buckets), 128/128 c1 n=8: TTFT 447.9 ms, TPOT 12.10 ms (82.7 t/s/u), 64.5 tok/s.",
+                    "Measured (target tier, tolerance 0.3): agentic-models CI run 47847381192 (2026-12-07, QB2 p03t02, tt-metal 19dab245412, 16-seat 262K",
+                    "server without decode buckets), 128/128 c1 n=8: TTFT 480.5 ms, TPOT 12.10 ms (82.6 t/s/u), 63.5 tok/s",
+                    "(run 47818202849 on c433b5e8f3b: 447.9 ms, 82.7 t/s/u, 64.5 tok/s).",
                     "EXPERIMENTAL status: no tier is enforced."
                 ],
                 "isl": 128,
@@ -10203,9 +10204,9 @@
                         "tput": 337
                     },
                     "measured": {
-                        "ttft_ms": 447.9,
-                        "tput_user": 82.7,
-                        "tput": 64.5,
+                        "ttft_ms": 480.5,
+                        "tput_user": 82.6,
+                        "tput": 63.5,
                         "tolerance": 0.3
                     }
                 }
