@@ -638,6 +638,170 @@ class TestServerCommandBootRetry:
         assert "server reported fatal health error (worker 0 is dead)" in result.error
 
 
+def _media_server_log(workers, *lines):
+    lines = (f"INFO - Workers to start: {workers}", *lines)
+    return "".join(f"2026-01-01 00:00:00,000 - {line}\n" for line in lines)
+
+
+_INIT_FAILED = "ERROR - Worker {} device init failed: [Errno 13] Permission denied: 'd'"
+_READY = "INFO - Worker {} reported ready"
+
+
+def _model_not_ready(*args, **kwargs):
+    """The media server's /health answer both while warming up and once dead."""
+    import io
+    import urllib.error
+
+    raise urllib.error.HTTPError(
+        "http://127.0.0.1:8000/health",
+        405,
+        "Method Not Allowed",
+        {},
+        io.BytesIO(b'{"detail":"Model is not ready"}'),
+    )
+
+
+class TestFailedWorkerInitDuringStartup:
+    """A media server keeps running, and answering "not ready", after every device
+    worker failed its init; nothing restarts a worker before the first one is ready."""
+
+    def _payload(self, tmp_path, log):
+        log_path = tmp_path / "server.log"
+        log_path.write_text(log)
+        return {
+            "process": SimpleNamespace(poll=lambda: None),
+            "service_port": "8000",
+            "docker_log_file_path": str(log_path),
+        }
+
+    def test_all_workers_failed_init_fails_without_waiting_for_timeout(
+        self, monkeypatch, tmp_path
+    ):
+        import urllib.request
+        import workflow_module.commands as commands
+
+        monkeypatch.setenv("TT_SERVER_BOOT_ATTEMPTS", "2")
+        # Colour codes as the server's console logger writes them to a terminal.
+        log = _media_server_log(
+            1,
+            "INFO - Starting worker 0",
+            "\x1b[31m" + _INIT_FAILED.format(0) + "\x1b[0m",
+            "WARNING - Worker 0 error count is : 1",
+            "ERROR - Error in worker -1: [Errno 13] Permission denied: 'd'",
+        )
+        attempts = []
+
+        def running_docker(*args, **kwargs):
+            attempts.append(1)
+            return self._payload(tmp_path, log)
+
+        _install_fake_launchers(monkeypatch, docker=running_docker)
+        monkeypatch.setattr(urllib.request, "urlopen", _model_not_ready)
+        monkeypatch.setattr(commands, "_teardown_server", lambda *args: None)
+        monkeypatch.setattr(
+            "time.sleep",
+            lambda seconds: pytest.fail(
+                "failed worker init must not sleep until timeout"
+            ),
+        )
+        spec = ServerLaunchSpec(
+            mode=ServerMode.DOCKER,
+            model_spec="ms",
+            runtime_config="rc",
+            setup_config="sc",
+            json_fpath="/j.json",
+        )
+
+        result = ServerCommand(spec).execute()
+
+        assert result.return_code == 1
+        assert len(attempts) == 2
+        assert result.error.endswith(
+            "all 1 device worker(s) failed to initialize "
+            "(worker 0: [Errno 13] Permission denied: 'd')"
+        )
+
+    def test_every_worker_of_several_failed_init(self, tmp_path):
+        from workflow_module.commands import _scan_log_for_failed_worker_init
+
+        log = _media_server_log(2, _INIT_FAILED.format("0,1"), _INIT_FAILED.format(2))
+
+        reason = _scan_log_for_failed_worker_init(self._payload(tmp_path, log))
+
+        assert reason.startswith("all 2 device worker(s) failed to initialize")
+
+    @pytest.mark.parametrize(
+        "log",
+        [
+            pytest.param(
+                _media_server_log(1, "INFO - Starting worker 0"), id="warming_up"
+            ),
+            pytest.param(
+                _media_server_log(2, _INIT_FAILED.format(0)),
+                id="another_worker_still_warming_up",
+            ),
+            pytest.param(
+                _media_server_log(2, _INIT_FAILED.format(0), _INIT_FAILED.format(0)),
+                id="same_worker_failed_twice",
+            ),
+            # Once a worker is ready the server's health monitor restarts failed ones.
+            pytest.param(
+                _media_server_log(2, _READY.format(1), *[_INIT_FAILED.format(0)] * 2),
+                id="one_worker_ready",
+            ),
+            pytest.param(
+                _media_server_log(1, _READY.format(0), _INIT_FAILED.format(0)),
+                id="restarted_after_ready",
+            ),
+            pytest.param(
+                _INIT_FAILED.format(0) + "\n" + _media_server_log(1),
+                id="failure_of_an_earlier_worker_set",
+            ),
+            pytest.param(_INIT_FAILED.format(0) + "\n", id="worker_count_unknown"),
+        ],
+    )
+    def test_no_false_alarm_while_a_worker_may_still_come_up(self, tmp_path, log):
+        from workflow_module.commands import _scan_log_for_failed_worker_init
+
+        assert _scan_log_for_failed_worker_init(self._payload(tmp_path, log)) is None
+
+    def test_wait_goes_on_while_another_worker_is_still_warming_up(
+        self, monkeypatch, tmp_path
+    ):
+        import urllib.request
+        from workflow_module.commands import _wait_until_ready
+
+        monkeypatch.setenv("TT_SERVER_BOOT_ATTEMPTS", "2")
+        payload = self._payload(tmp_path, _media_server_log(2, _INIT_FAILED.format(0)))
+        sleeps = []
+
+        class Ready:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def health(*args, **kwargs):
+            if len(sleeps) < 3:
+                _model_not_ready()
+            return Ready()
+
+        monkeypatch.setattr(urllib.request, "urlopen", health)
+        monkeypatch.setattr("time.sleep", sleeps.append)
+        spec = ServerLaunchSpec(
+            mode=ServerMode.DOCKER,
+            model_spec="ms",
+            runtime_config="rc",
+            setup_config="sc",
+        )
+
+        assert _wait_until_ready(spec, payload) is None
+        assert sleeps == [5, 5, 5]
+
+
 def _llm_spec(*, version="0.16.0", tensor_cache_timeout=5400.0, engine="vLLM"):
     return SimpleNamespace(
         version=version,
