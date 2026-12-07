@@ -155,6 +155,16 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
     "Kimi-K3.1-Pro": [
         (1018880 - 4096, 128),  # 1M
     ],
+    # Qwen4-35B-A3B on QB2 (1M native window): long decode at small and medium context (the per-user speed goal),
+    # and the long-context points at 1 user. Each is filtered by the spec's max_context, so the 256K / 512K / 1M
+    # rows run only on a spec that serves them (1,048,576 - 128 output - 128 for the chat template).
+    "Qwen4-35B-A3B": [
+        (4096, 1024),
+        (32768, 1024),
+        (262144 - 256, 128),  # 256K
+        (524288 - 256, 128),  # 512K
+        (1048576 - 256, 128),  # 1M
+    ],
 }
 # Longest input a model's endpoint accepts when that is below its max_context,
 # keyed by model_name. A sweep point with a longer input is left out.

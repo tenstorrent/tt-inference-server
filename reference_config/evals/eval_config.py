@@ -12903,6 +12903,109 @@ _eval_config_list = [
             ),
         ],
     ),
+    # Qwen/Qwen4-35B-A3B on QB2 (bring-up qwen4-ab: run A's release plus 8-bit KV and long context).
+    # GPQA Diamond: the bring-up's own GPQA-198 setup (thinking on, reasoning_effort high via the server's default
+    # chat-template kwargs, T 1.0 / top_p 0.95 / top_k 20, up to 64536 new tokens, 16 at once); no CI_NIGHTLY limit,
+    # so a --ci-mode run (the QB2 workflow's default) scores all 198. Bring-up run A: 172/198 = 86.9% (card 86.9).
+    # DeepSWE v1.1: MiMo-V2.6-Flash-MOPD's nightly 4 tasks (Go, Python, TypeScript, Rust) in --ci-mode, mini-swe-agent
+    # (2.4.6, the bring-up's own harness version), task containers without network (agent reaches only the server);
+    # no max_tokens (vLLM rejects prompt + max_tokens > max_model_len). wasmi-trap-coredumps peaks near 220K context.
+    EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=86.9,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (Benchmark Results image, GPQA panel)",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 65536,
+                    "timeout": 21600,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 64536,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
+                task_name="deepswe",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # DeepSWE v1.1 panel of the card's chart; no harness or effort stated.
+                    published_score=61.8,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    dataset="datacurve/deep-swe",
+                    agent="mini-swe-agent",
+                    allow_agent_endpoint=True,
+                    environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    n_concurrent_trials=4,
+                    n_attempts=1,
+                    n_tasks=None,
+                    # None keeps each task's own 3h agent timeout.
+                    agent_timeout_sec=None,
+                    # Long thinking calls; the 600 s default cuts them.
+                    llm_timeout_sec=60 * 60,
+                    agent_kwargs={
+                        "version": "2.4.6",
+                        "config": {
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 0.95,
+                                    "presence_penalty": 0.0,
+                                    "extra_body": {
+                                        "top_k": 20,
+                                        "min_p": 0.0,
+                                        "repetition_penalty": 1.0,
+                                        "chat_template_kwargs": {
+                                            "reasoning_effort": "high",
+                                            "preserve_thinking": True,
+                                        },
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    task_names_map={
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "abs-module-cache-flags",
+                            "httpx-streaming-json-iteration",
+                            "ts-pattern-match-each",
+                            "wasmi-trap-coredumps",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
+            ),
+        ],
+    ),
     EvalConfig(
         hf_model_repo="Qwen/Qwen3.8-27B",
         tasks=[
