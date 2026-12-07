@@ -79,6 +79,7 @@
       "zai-org/GLM-5.3",
       "XiaomiMiMo/MiMo-V2.6-Flash-RL",
       "XiaomiMiMo/MiMo-V2.6-Flash-MOPD",
+      "tencent/Hy4-flash",
       "deepcogito/cogito-v1-preview-llama-3B",
       "arcee-ai/Arcee-Spark",
       "Qwen/Qwen2.5-7B-Instruct",
@@ -686,6 +687,16 @@
       "id_name": "mimo-v2.6-flash-mopd",
       "weights": [
         "XiaomiMiMo/MiMo-V2.6-Flash-MOPD"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "super_cluster"
+      ]
+    },
+    "hy4_flash": {
+      "id_name": "hy4-flash",
+      "weights": [
+        "tencent/Hy4-flash"
       ],
       "category": "LLM",
       "compatible_devices": [

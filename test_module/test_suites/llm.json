@@ -317,6 +317,27 @@
     },
     {
       "models": [
+        "hy4_flash"
+      ],
+      "devices": [
+        "super_cluster"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance through the dynamo frontend (thinking off per request)",
+          "_comment": "Hy4-flash on the Blaze d-gen P/D deployment (nine users). The checks read message.content with small token budgets; Hy4's chat template skips thinking only when reasoning_effort is no_think (its other value, high, is the default, and the template ignores enable_thinking), so each request sets it. The tool-call schema checks the other super_cluster models run need a Hy4-flash GPU reference threshold first (Hy4-preview's does not carry over).",
+          "test_config": {
+            "chat_template_kwargs": {
+              "reasoning_effort": "no_think"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "glm_5_3"
       ],
       "devices": [

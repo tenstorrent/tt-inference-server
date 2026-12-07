@@ -6121,6 +6121,82 @@ _eval_config_list = [
             ),
         ],
     ),
+    # =========================================================================
+    # Hy4-flash - GPQA-Diamond for the Blaze d-gen P/D deployment on exabox
+    # (tt-orchestration charts/ttop-pmix-disaggregated-dgen/values/
+    # values.hy4-flash.yaml, agentic-models main f0a1e251), resolved through the
+    # SUPER_CLUSTER spec in workflows/model_specs/dev/llm.yaml and run against
+    # the dynamo frontend with --server-url. The task settings are
+    # MiMo-V2.6-Flash-MOPD's (the same 1,044,480-token window, the same Dynamo
+    # frontend) with Hy4's own sampling and stop token.
+    #   - Thinking is on by default: Hy4's chat template reads reasoning_effort
+    #     ("high" unless a request says "no_think"), and the dgen-worker's hy_v4
+    #     reasoning parser moves the thinking out of the final message as
+    #     reasoning_content (capture_reasoning keeps it in the sample logs).
+    #   - Sampling is the model card's recommendation (temperature=0.9,
+    #     top_p=1.0, also in generation_config.json). It only takes effect on a
+    #     build with agentic-models' 2026-12-01 device sampling: earlier builds
+    #     decoded every request greedily, whatever it asked.
+    #   - until is the model's end-of-turn token, <｜hy_end:opensource｜> (its EOS,
+    #     id 120025; fullwidth bars, U+FF5C, hence the escapes): the Dynamo
+    #     frontend rejects an empty stop list, and generation still ends at the
+    #     model's EOS.
+    #   - No reference score: the Hy4-flash card's benchmark table has no
+    #     GPQA-Diamond score and there is no GPU reference run yet, so the score
+    #     is informational.
+    # =========================================================================
+    EvalConfig(
+        hf_model_repo="tencent/Hy4-flash",
+        tasks=[
+            EvalTask(
+                # R1-style zero-shot reasoning GPQA Diamond: the model reasons
+                # then emits a final answer; the task's extractor scores
+                # exact_match,none.
+                task_name="r1_gpqa_diamond",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                # Chat endpoint so the server applies Hy4's chat template and
+                # the hy_v4 reasoning parser.
+                use_chat_api=True,
+                # Thinking is on, so the answer can arrive in reasoning_content.
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="Hy4-flash model card (tencent/Hy4-flash) lists no GPQA-Diamond score",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref="no GPU reference run yet",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 1044480,
+                    # A request may stream max_gen_toks (400K) of reasoning.
+                    # MiMo's CI streams at 400K were cut short at 7200 s and
+                    # lm_eval failed the task, so allow 4 h.
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 400 * 1024,
+                    # <｜hy_end:opensource｜>, spelled with the fullwidth bar
+                    # (U+FF5C) the tokenizer uses.
+                    "until": ["<｜hy_end:opensource｜>"],
+                    "do_sample": "true",
+                    "temperature": 0.9,
+                    "top_p": 1.0,
+                    "stream": "true",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
     EvalConfig(
         hf_model_repo="Qwen/QwQ-32B",
         tasks=[

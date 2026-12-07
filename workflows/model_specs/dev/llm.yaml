@@ -4000,6 +4000,56 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# Hy4-flash on the Blaze d-gen P/D deployment on exabox (decode: agentic-models' Reload ring on tt-blaze, one galaxy per
+# decode group; prefill: agentic-models' tt-metal runner, one galaxy; chart values in tt-orchestration
+# charts/ttop-pmix-disaggregated-dgen/values/values.hy4-flash.yaml, the port of agentic-models'
+# deploy/charts/pd/values-hy4-flash-1p1d.yaml at main f0a1e251, tt-d-gen 50af33e3). Remote-served like the entries
+# above: evaluated against the dynamo frontend via `--server-url`; the device entry only lets the model resolve through
+# MODEL_SPECS / EVAL_CONFIGS (r1_gpqa_diamond) and the benchmark sweep.
+# Nine users: the 1P3D with three slots on each of three decodes, each user with the whole window; max_context is the
+# chart's global.model.maxSeqLen (1,044,480: 1M less one 4096-token prefill chunk). The prefill keeps three slots
+# whatever the users: a fourth runs out of DRAM at 1M (agentic-models 2026-12-03). tt-shield's Run tests does not pass
+# the catalog leaf's limits (only the deploy chains do), so this spec decides what the evals, the sweep and AgentX
+# send; for the 1P3D with one user per decode set max_concurrency 3 (and the AgentX lanes to match).
+# The parsers are the dgen-workers' (hy_v4 for reasoning and for tool calls). The default tt-d-gen images refuse hy_v4,
+# so a run that parses reasoning or tool calls needs agentic-models' patched frontend and worker images until
+# tenstorrent/tt-d-gen#2974 lands. Thinking is on by default (the chat template's reasoning_effort is "high";
+# "no_think" turns it off per request).
+- weights:
+    - tencent/Hy4-flash
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 9
+      max_context: 1044480  # 1020 * 1024
+      default_impl: true
+      # Spec-test checks the tt-d-gen worker refuses by design: it answers each with 400 "request asks for behaviour this
+      # worker does not implement: <option>" (measured on MiMo-V2.6-Flash-RL, tt-shield run 46395184335, 2026-11-30).
+      # Hy4-flash runs the same dgen-worker as MiMo-MOPD (50af33e3), so the same three are waived one by one and the
+      # other six parameter checks still block. Not yet measured on Hy4-flash; a waiver only demotes a failing check.
+      known_issues:
+      - workflow_type: SPEC_TESTS
+        task_name: test_logprobs
+        reason: 'The tt-d-gen worker does not implement per-token logprobs: 400 "request asks for behaviour this
+          worker does not implement: logprobs (per-token logprobs)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_n
+        reason: 'The tt-d-gen worker does not implement more than one answer per request: 400 "request asks for
+          behaviour this worker does not implement: n (more than one sequence per request)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_penalties
+        reason: 'The tt-d-gen worker does not implement frequency_penalty, presence_penalty or repetition_penalty:
+          each of the 9 cases gets 400 "request asks for behaviour this worker does not implement: <penalty>".'
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    tencent/Hy4-flash:
+      remote_api_model: tencent/Hy4-flash
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+
 - weights:
     - moonshotai/Kimi-K2.7-Code
   impl: blaze

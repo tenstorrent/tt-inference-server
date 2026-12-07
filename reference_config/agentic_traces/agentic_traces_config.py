@@ -504,6 +504,21 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # Hy4-flash on SUPER_CLUSTER (dev catalog, the Blaze d-gen 1P3D). Full (1M) dataset: the spec's 1,044,480-token window
+    # is derived into the run, so no request exceeds it. concurrency 9 = one lane per user (max_concurrency 9, three on
+    # each decode); the prefill keeps only three slots whatever the users (agentic-models 2026-12-03), fewer than the
+    # lanes, so watch the cache-hit numbers; AGENTX_CONCURRENCY overrides. The InferenceX pin of the other models.
+    AgenticTracesConfig(
+        model_id="id_blaze_Hy4-flash_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=_agentx_concurrency(9),
+            ),
+        ),
+    ),
     # Gemma-4 31B on SUPER_CLUSTER (dev catalog). InferenceX agentx replay
     # only; no SwarmOne scenario is recorded for this model. Same InferenceX
     # pin as Kimi above so numbers stay comparable across the two models.

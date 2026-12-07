@@ -140,6 +140,14 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
         (524288 - 128, 128),  # 512K
         (1044480 - 128 - 128, 128),  # the window, less 128 tokens for the chat template
     ],
+    # Hy4-flash (Blaze d-gen P/D on exabox, a 1,044,480-token window): the 512K point and one that fills the window once
+    # the chat template is added (1,044,224 + 128, with 128 tokens left for the template, which adds 21 to a single user
+    # message), measured at 1 user and at every user the deployment serves. The standard sweep stops at 128K;
+    # SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS adds 192K, 240K and 1M (1,024,000).
+    "Hy4-flash": [
+        (524288 - 128, 128),  # 512K
+        (1044480 - 128 - 128, 128),  # the window, less 128 tokens for the chat template
+    ],
     # 512K-context autoport: extend the sweep to its full window.
     "K2-Horizon-7B": [
         # Decode across a page-table capacity bucket (4096 -> 8192 at 32 users,
