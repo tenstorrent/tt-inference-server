@@ -8664,3 +8664,5 @@ templates:
       tool_call_parser_name: qwen3_coder
       # tiktoken tokenizer (tokenization_qwen4.py); the tokenizers-format copy is tokenizer-compat/tokenizer.json
       checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
+      # the checkpoint's AutoTokenizer is remote code (tokenization_qwen4.py, tiktoken): benchmark clients need it
+      tokenizer_trust_remote_code: true
