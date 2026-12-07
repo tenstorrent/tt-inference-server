@@ -12807,6 +12807,46 @@ _eval_config_list = [
             ),
         ],
     ),
+    # Qwen/Qwen4-35B-A3B, bring-up run A (QB2): GPQA Diamond only, set up as the bring-up's own GPQA-198 run
+    # (16 at once, max_model_len 65536, up to 64536 new tokens, T 1.0 / top_p 0.95 / top_k 20, reasoning_effort high
+    # via the server's default chat-template kwargs). Bring-up score 172/198 = 86.9% with its own harness.
+    EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=86.9,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (Benchmark Results image, GPQA panel)",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 65536,
+                    "timeout": 21600,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 64536,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 10,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
     EvalConfig(
         hf_model_repo="Qwen/Qwen3.8-27B",
         tasks=[

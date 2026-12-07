@@ -467,6 +467,15 @@ kolibri_1_qb2_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/autoports/aleph_alpha_kolibri_1_bf16",
 )
+# Qwen/Qwen4-35B-A3B TP4 autoport, bring-up run A (tt-model-bringup kit v3.2, 4-6 Dec 2026). The code_path
+# exists only on a tt-metal branch (mvasiljevic/qwen4-35b-a3b-run-a; -run-a-ci adds env-configurable cache roots
+# and builds missing weight caches at server start), not on main.
+qwen4_35b_a3b_qb2_run_a_impl = ImplSpec(
+    impl_id="qwen4_35b_a3b_qb2_run_a",
+    impl_name="qwen4-35b-a3b-qb2-run-a",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/autoports/qwen_qwen4_35b_a3b",
+)
 # tenstorrent/agentic-models main at the merge of tenstorrent/agentic-models#300, the first
 # commit that holds all seven QB2 packages these impls serve (source links use it, not the
 # spec's tt_metal_commit, which names a tt-metal commit).
@@ -633,6 +642,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "granite42_30b_qb2": granite42_30b_qb2_impl,
     "qwen38_27b_qb2": qwen38_27b_qb2_impl,
     "kolibri_1_qb2": kolibri_1_qb2_impl,
+    "qwen4_35b_a3b_qb2_run_a": qwen4_35b_a3b_qb2_run_a_impl,
     "k2_horizon_7b_qb2": k2_horizon_7b_qb2_impl,
     "k2_horizon_mova_qb2": k2_horizon_mova_qb2_impl,
     "qwen36_35b_a3b_qb2": qwen36_35b_a3b_qb2_impl,

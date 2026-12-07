@@ -8571,3 +8571,70 @@ templates:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
       tool_call_parser_name: glm47
+
+# Qwen/Qwen4-35B-A3B on QB2 (P300X2, 1x4 mesh), bring-up run A (tt-model-bringup kit v3.2, 4-6 Dec 2026): one fused
+# program per decode layer, b1 4K 6.03 ms, served B=16 65.5 tok/s per user, GPQA-198 86.9% (card 86.9) at
+# max_model_len 65536 / 16 users. Model code: tt-metal branch mvasiljevic/qwen4-35b-a3b-run-a-ci
+# (models/autoports/qwen_qwen4_35b_a3b). The checkpoint's qwen4_moe config type needs a transformers config
+# registration in every vLLM process (the bring-up's qwen4_vllm_shim, a vllm.general_plugins entry point).
+# QWEN4_BUILD_CACHES=1: the first start builds ~115 GB of weight caches under TT_CACHE_PATH from the checkpoint
+# (decode weights ~40 GB, prefill ~36 GB, PLE n-gram table ~39 GB; ~20 min on the bring-up host), later starts load
+# them. Settings are the bring-up's GPQA-198 server (tools/serve_run.sh, profile qwen4) at max_model_len 65536.
+- weights:
+    - Qwen/Qwen4-35B-A3B
+  impl: qwen4_35b_a3b_qb2_run_a
+  inference_engine: VLLM
+  # ~114 GB checkpoint (incl. the 41 GB n-gram table) + ~115 GB of weight caches
+  min_disk_gb: 260
+  min_ram_gb: 128
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 65536
+      default_impl: true
+      tensor_cache_timeout: 10800.0
+      env_vars:
+        MESH_DEVICE: P300x2
+        TT_MODEL_CLASS_OVERRIDES: "Qwen4TTForCausalLM=models.autoports.qwen_qwen4_35b_a3b.tt.generator_vllm:Qwen4TTForCausalLM"
+        TT_MESH_GRAPH_DESC_PATH: "../../tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qb2_1x4_ring_mgd.textproto"
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        QWEN4_BACKEND: real
+        QWEN4_BUILD_CACHES: "1"
+        QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
+      vllm_args:
+        revision: 849378c8db0d4537b7c6731738147378729d8920
+        tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
+        trust-remote-code: true
+        hf-overrides: '{"architectures":["Qwen4TTForCausalLM"]}'
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "65536"
+        # the bring-up ran vllm serve's default chunked-prefill budget
+        max_num_batched_tokens: "2048"
+        enable-prefix-caching: true
+        async-scheduling: true
+        # <= 32 keeps default-sampling requests on the device sampler (card top_k 20)
+        override_generation_config: '{"top_k": 20}'
+        enable-prompt-tokens-details: true
+        # The checkpoint's tiktoken tokenizer carries no jinja template; tokenizer-compat/ renders the same text.
+        chat-template: /home/container_app_user/cache_root/weights/hub/models--Qwen--Qwen4-35B-A3B/snapshots/849378c8db0d4537b7c6731738147378729d8920/tokenizer-compat/chat_template.jinja
+        default-chat-template-kwargs: '{"reasoning_effort": "high", "preserve_thinking": true}'
+        reasoning_parser: qwen3
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+      override_tt_config:
+        sample_on_device_mode: all
+        trace_mode: decode_only
+        trace_region_size: 268435456
+        fabric_config: FABRIC_2D_TORUS_X
+        worker_l1_size: 1326176
+        l1_small_size: 24576
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
