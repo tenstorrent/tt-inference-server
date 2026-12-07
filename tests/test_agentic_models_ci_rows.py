@@ -18,7 +18,6 @@ from scripts.release.agentic_models import (
     IMAGE_SOURCE_KEY,
     AgenticImage,
     agentic_image_from_ci_config,
-    carry_image_line,
     check_agentic_rows,
     parse_agentic_image,
 )
@@ -317,98 +316,6 @@ def test_config_without_any_agentic_models_row_needs_no_image(dev_specs):
     """`stable` before the seven models reach it: no mark, no line, nothing to report."""
     config = {"models": {"meta-llama/Llama-3.1-8B-Instruct": _row(devices=("N150",))}}
     assert check_agentic_rows(config, dev_specs) == []
-
-
-# --- the image line on the post-release branch --------------------------------------------------
-# The Release Automation cuts that branch from main and copies stable's
-# models-ci-config.json onto it. main's image line can be newer than stable's (the
-# image the next tt-shield run tests), so the copy must not take it back to the released image.
-
-NEWER_IMAGE = f"{AGENTIC_IMAGE_REPOSITORY}:0.26.1-{'5' * 40}-abc1234-99"
-
-
-def _config_text(
-    image=None,
-    models='"m": {"inference_engine": "vLLM", "ci": {"nightly": {"devices": ["N150"]}}}',
-):
-    line = f'    "{AGENTIC_IMAGE_KEY}": "{image}",\n' if image else ""
-    return "{\n" + line + '    "models": {\n        ' + models + "\n    }\n}\n"
-
-
-def test_carried_config_keeps_the_image_line_of_main():
-    from_stable = _config_text(
-        IMAGE,
-        models='"released": {"inference_engine": "vLLM", "ci": {"release": {"devices": ["N150"]}}}',
-    )
-    carried = carry_image_line(
-        main_config=_config_text(NEWER_IMAGE), carried_config=from_stable
-    )
-
-    assert carried == from_stable.replace(IMAGE, NEWER_IMAGE)
-    assert json.loads(carried)["models"] == json.loads(from_stable)["models"]
-
-
-def test_carried_config_without_a_line_gets_the_line_of_main():
-    carried = carry_image_line(
-        main_config=_config_text(NEWER_IMAGE), carried_config=_config_text()
-    )
-    assert carried == _config_text(NEWER_IMAGE)
-
-
-def test_same_line_on_both_branches_changes_nothing():
-    text = _config_text(IMAGE)
-    assert carry_image_line(main_config=text, carried_config=text) == text
-
-
-def test_main_without_a_line_leaves_the_carried_config_alone():
-    from_stable = _config_text(IMAGE)
-    assert (
-        carry_image_line(main_config=_config_text(), carried_config=from_stable)
-        == from_stable
-    )
-
-
-def test_only_the_image_line_differs_in_the_real_config():
-    text = CI_CONFIG.read_text()
-    carried = carry_image_line(
-        main_config=_config_text(NEWER_IMAGE), carried_config=text
-    )
-    changed = [
-        (a, b) for a, b in zip(text.splitlines(), carried.splitlines()) if a != b
-    ]
-    assert len(text.splitlines()) == len(carried.splitlines())
-    assert len(changed) == 1 and NEWER_IMAGE in changed[0][1]
-
-
-def test_line_of_main_that_is_not_an_exact_tag_is_refused():
-    with pytest.raises(ValueError, match="exact tag"):
-        carry_image_line(
-            main_config=_config_text(f"{AGENTIC_IMAGE_REPOSITORY}:stable"),
-            carried_config=_config_text(IMAGE),
-        )
-
-
-def test_cli_rewrites_the_carried_file(tmp_path, capsys):
-    main_file = tmp_path / "main.json"
-    carried_file = tmp_path / "carried.json"
-    main_file.write_text(_config_text(NEWER_IMAGE))
-    carried_file.write_text(_config_text(IMAGE))
-
-    assert (
-        cli(
-            [
-                "carry-image-line",
-                "--main-config",
-                str(main_file),
-                "--into",
-                str(carried_file),
-            ]
-        )
-        == 0
-    )
-
-    assert carried_file.read_text() == _config_text(NEWER_IMAGE)
-    assert NEWER_IMAGE in capsys.readouterr().out
 
 
 def test_cli_without_a_command_checks_the_repository_config(capsys):

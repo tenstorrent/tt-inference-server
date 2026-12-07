@@ -59,7 +59,7 @@ on:
         required: false
         type: string
       vllm-commit:
-        description: "vLLM commit SHA (needed for LLM models)"
+        description: "vLLM commit SHA (needed when release_input.yaml lists a vLLM model built from this repository; leave empty for agentic-models entries only)"
         required: false
         type: string
       tag-suffix:
@@ -290,10 +290,9 @@ jobs:
           fi
 
       # ----- The last steps of this job work on a branch cut from main: they run
-      #       main's release scripts with this release's list, and keep main's
-      #       agentic_image line in the configuration carried there. By then the
-      #       images are published. Both are checked here, on copies, where a
-      #       problem still costs nothing.
+      #       main's release scripts with this release's list. By then the images
+      #       are published. So it is checked here, where a problem still costs
+      #       nothing, that main has those scripts and knows their flags.
       - name: "Guard: main can finish this release"
         run: |
           set -euo pipefail
@@ -316,12 +315,6 @@ jobs:
             echo "::error::promote_dev_spec_to_prod.py on main does not know${unknown}. The post-release branch is cut from main and runs main's promotion with it, after the images are published. Bring that change to main first."
             exit 1
           fi
-          echo "Checking, on a copy, that main's agentic_image line can be kept in the carried configuration:"
-          git show FETCH_HEAD:.github/workflows/models-ci-config.json > "${RUNNER_TEMP}/models-ci-config.json.main"
-          cp .github/workflows/models-ci-config.json "${RUNNER_TEMP}/models-ci-config.json.check"
-          python3 scripts/release/agentic_models.py carry-image-line \
-            --main-config "${RUNNER_TEMP}/models-ci-config.json.main" \
-            --into "${RUNNER_TEMP}/models-ci-config.json.check"
 
       # ----- Cross-check the hand-typed commits against what the tt-shield run
       #       actually built, BEFORE any promote/commit/tag/publish. Fails fast on
@@ -1000,10 +993,11 @@ jobs:
       # ----- Post-release branch off main. Branches from origin/main, carries this branch's VERSION
       #       + models-ci-config.json onto it, RE-RUNS the same four generators
       #       there, then commits everything in ONE commit and pushes.
-      #       Two things do not travel to main: release_input.yaml (main keeps its
-      #       empty list; the steps read the copy in RELEASE_INPUT) and the
-      #       agentic_image line (main's can name a newer image than the released
-      #       one: the image the next tt-shield run tests).
+      #       The configuration travels whole, the agentic_image line included: after
+      #       the pull request main names the image this release published, and a
+      #       line that differed on main is a changed line in that pull request.
+      #       release_input.yaml does not travel: main keeps its empty list, and the
+      #       steps read the copy in RELEASE_INPUT.
       - name: "Post-release: branch from main + carry VERSION/config"
         env:
           SRC_REF: ${{ github.ref_name }}
@@ -1024,12 +1018,6 @@ jobs:
 
           # Branch off the latest main, then overlay the carried files.
           git fetch origin main
-          # The carried configuration keeps main's agentic_image line. Done here,
-          # before the checkout, with this branch's script.
-          git show FETCH_HEAD:.github/workflows/models-ci-config.json > "${RUNNER_TEMP}/models-ci-config.json.main"
-          python3 scripts/release/agentic_models.py carry-image-line \
-            --main-config "${RUNNER_TEMP}/models-ci-config.json.main" \
-            --into "${RUNNER_TEMP}/models-ci-config.json.carry"
           git checkout -b "${NEW_BRANCH}" FETCH_HEAD
           cp "${RUNNER_TEMP}/VERSION.carry" VERSION
           cp "${RUNNER_TEMP}/models-ci-config.json.carry" .github/workflows/models-ci-config.json
@@ -1038,8 +1026,8 @@ jobs:
         run: |
           python -m pip install -r requirements-dev.txt
           # The same list, the same agentic-models image and the same code commit
-          # of that image as the release itself: the configuration on this branch
-          # can name a newer image.
+          # of that image as the release itself. They are handed over, not read
+          # from this branch: its release_input.yaml is main's empty list.
           python3 scripts/release/promote_dev_spec_to_prod.py \
             --version "${RELEASE_VERSION}" \
             --release-input "${RELEASE_INPUT}" \

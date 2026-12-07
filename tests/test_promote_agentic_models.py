@@ -528,7 +528,7 @@ def test_agentic_entry_requires_a_pinned_image(repo):
 
 
 def test_released_image_can_be_named_when_the_config_line_has_moved_on(repo):
-    """The post-release branch is cut from main, whose line can name a newer image."""
+    """A named image wins over the line: the release hands over the image it tested."""
     tmp_path, dev_dir, prod_dir = repo
 
     promote(

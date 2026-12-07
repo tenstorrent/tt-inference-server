@@ -261,43 +261,6 @@ def check_agentic_rows(ci_config: dict, specs: Iterable[ModelSpec]) -> List[str]
     return errors
 
 
-_IMAGE_LINE_RE = re.compile(rf'("{AGENTIC_IMAGE_KEY}"\s*:\s*)"[^"\n]*"')
-
-
-def carry_image_line(*, main_config: str, carried_config: str) -> str:
-    """Keep main's ``agentic_image`` line in a models-ci-config.json carried from stable.
-
-    The Release Automation cuts the post-release branch from main and copies the
-    release branch's configuration onto it. The image line is the one value that
-    does not travel back: main's can name a newer image than the released one,
-    the image the next tt-shield run tests. Text in, text out, so every other line
-    stays as the release branch has it. A main without the line leaves the text alone.
-    """
-    main_document = json.loads(main_config)
-    if AGENTIC_IMAGE_KEY not in main_document:
-        return carried_config
-    reference = parse_agentic_image(main_document[AGENTIC_IMAGE_KEY]).reference
-
-    if AGENTIC_IMAGE_KEY in json.loads(carried_config):
-        text, count = _IMAGE_LINE_RE.subn(
-            lambda match: f'{match.group(1)}"{reference}"', carried_config, count=1
-        )
-    else:
-        # The first line of the object, as the repository's file has it.
-        text, count = re.subn(
-            r"\A\{\n",
-            f'{{\n    "{AGENTIC_IMAGE_KEY}": "{reference}",\n',
-            carried_config,
-            count=1,
-        )
-    expected = {**json.loads(carried_config), AGENTIC_IMAGE_KEY: reference}
-    if count != 1 or json.loads(text) != expected:
-        raise ValueError(
-            f"could not set the {AGENTIC_IMAGE_KEY} line in the carried configuration"
-        )
-    return text
-
-
 def _model_specs(catalogue: dict) -> dict:
     """The nested entries of a generated ``model_spec.json``: model > device > engine > impl."""
     specs = catalogue.get("model_specs") if isinstance(catalogue, dict) else None
@@ -446,18 +409,6 @@ def _check() -> int:
     return 0
 
 
-def _carry_image_line(args) -> int:
-    before = args.into.read_text()
-    after = carry_image_line(
-        main_config=args.main_config.read_text(), carried_config=before
-    )
-    args.into.write_text(after)
-    kept = json.loads(after).get(AGENTIC_IMAGE_KEY, "none")
-    state = "unchanged" if after == before else "restored from main"
-    print(f"{AGENTIC_IMAGE_KEY} on the post-release branch: {kept} ({state})")
-    return 0
-
-
 def _image_catalogue(args) -> int:
     own = image_catalogue(json.loads(args.catalogue.read_text()), args.image)
     args.out.write_text(json.dumps(own, indent=2))
@@ -502,18 +453,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         "Without a command: check the repository's configuration against the catalog."
     )
     commands = parser.add_subparsers(dest="command")
-    carry = commands.add_parser(
-        "carry-image-line",
-        help="Keep main's agentic_image line in a configuration carried from stable",
-    )
-    carry.add_argument(
-        "--main-config", type=Path, required=True, help="models-ci-config.json of main"
-    )
-    carry.add_argument(
-        "--into", type=Path, required=True, help="The carried file, rewritten in place"
-    )
-    carry.set_defaults(run=_carry_image_line)
-
     own = commands.add_parser(
         "image-catalogue",
         help="Write the entries of a generated model_spec.json that name one image",

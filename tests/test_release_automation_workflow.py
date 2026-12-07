@@ -12,12 +12,12 @@ input list and the agentic-models image:
 * the list decides the image families and which commits must be typed;
 * the agentic-models image is copied by the digest the tt-shield run tested, to
   its own release name, and gets the catalogue layer as one file;
-* the post-release branch keeps main's empty list and main's image line.
+* the post-release branch gets the configuration of the release branch whole, the
+  image line included, and keeps main's empty list.
 """
 
 import json
 import os
-import shutil
 import stat
 import subprocess
 import tarfile
@@ -173,6 +173,16 @@ def test_tt_metal_commit_is_typed_only_when_a_built_model_is_released():
     assert inputs["tt-shield-run-id"]["required"] == "true"
 
 
+def test_form_says_which_release_needs_the_vllm_commit():
+    """An entry served from the agentic-models image is an LLM model that needs none."""
+    description = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["on"][
+        "workflow_dispatch"
+    ]["inputs"]["vllm-commit"]["description"]
+    assert "needed for LLM models" not in description
+    assert "vLLM model built from this repository" in description
+    assert "leave empty for agentic-models entries only" in description
+
+
 def test_no_step_reads_the_release_scope_from_the_ci_config_on_its_own():
     """The two one-liners that listed every release row are gone: the list decides."""
     text = WORKFLOW.read_text()
@@ -200,7 +210,7 @@ def test_every_release_script_gets_the_list(script, calls):
 
 
 def test_both_promotions_name_the_released_agentic_models_image():
-    """The second one runs on a checkout of main, whose line can name a newer image."""
+    """The second one must pin what the first one pinned: the image is handed to both."""
     runs = [
         s["run"]
         for s in _steps()
@@ -893,7 +903,12 @@ def _config_text(image, models):
     )
 
 
-def test_post_release_branch_keeps_the_empty_list_and_the_image_line_of_main(tmp_path):
+def test_post_release_branch_gets_the_whole_configuration_and_keeps_the_empty_list_of_main(
+    tmp_path,
+):
+    """The configuration travels to main as one file, the image line included: main
+    then names the image the release published, and a line that differed on main
+    is a changed line in the post-release pull request."""
     EMPTY_LIST = (
         'schema: tt-inference-server/release-input/1\nversion: ""\nmodels: []\n'
     )
@@ -903,7 +918,7 @@ def test_post_release_branch_keeps_the_empty_list_and_the_image_line_of_main(tmp
     config.parent.mkdir(parents=True)
     _git(origin, "init", "-q", "-b", "main")
 
-    # main: a newer image than the released one, the old version, the empty list.
+    # main: another image than the released one, the old version, the empty list.
     config.write_text(_config_text(NEWER_AGENTIC_IMAGE, {"on-main": {}}))
     (origin / "VERSION").write_text("0.27.0\n")
     (origin / "release_input.yaml").write_text(EMPTY_LIST)
@@ -915,7 +930,8 @@ def test_post_release_branch_keeps_the_empty_list_and_the_image_line_of_main(tmp
 
     # stable: the released image, the bumped version, the filled list.
     _git(origin, "checkout", "-q", "-b", "stable")
-    config.write_text(_config_text(AGENTIC_IMAGE, {"released-on-stable": {}}))
+    released_config = _config_text(AGENTIC_IMAGE, {"released-on-stable": {}})
+    config.write_text(released_config)
     (origin / "VERSION").write_text("0.28.0\n")
     (origin / "release_input.yaml").write_text(EMPTY_LIST.replace('""', '"0.28.0"'))
     (origin / "scripts" / "release" / "create_post_release_pr.py").write_text(
@@ -923,13 +939,10 @@ def test_post_release_branch_keeps_the_empty_list_and_the_image_line_of_main(tmp
     )
     _git(origin, "commit", "-q", "-am", "stable")
 
+    # The clone holds no release script but the pull request one: the step copies
+    # files and calls none.
     work = tmp_path / "work"
     _git(tmp_path, "clone", "-q", "--branch", "stable", origin.as_uri(), str(work))
-    # The real helper of the release branch, reached through the path the step calls.
-    shutil.copy(
-        REPO_ROOT / "scripts" / "release" / "agentic_models.py",
-        work / "scripts" / "release" / "agentic_models.py",
-    )
     runner_temp = tmp_path / "runner_temp"
     runner_temp.mkdir()
     github_env = tmp_path / "github_env"
@@ -943,21 +956,17 @@ def test_post_release_branch_keeps_the_empty_list_and_the_image_line_of_main(tmp
             "POST_RELEASE_SUFFIX": "",
             "RUNNER_TEMP": str(runner_temp),
             "GITHUB_ENV": str(github_env),
-            "PYTHONPATH": str(REPO_ROOT),
         },
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _git(work, "rev-parse", "--abbrev-ref", "HEAD") == "post-release-v0.28.0"
     assert _key_values(github_env)["POST_RELEASE_BRANCH"] == "post-release-v0.28.0"
-    # Carried from stable: the version and the configuration ...
+    # Carried from stable: the version and the configuration, byte for byte.
     assert (work / "VERSION").read_text() == "0.28.0\n"
-    carried = json.loads(
-        (work / ".github" / "workflows" / "models-ci-config.json").read_text()
-    )
-    assert carried["models"] == {"released-on-stable": {}}
-    # ... except the image line, which stays main's.
-    assert carried["agentic_image"] == NEWER_AGENTIC_IMAGE
+    carried = work / ".github" / "workflows" / "models-ci-config.json"
+    assert carried.read_text() == released_config
+    assert json.loads(carried.read_text())["agentic_image"] == AGENTIC_IMAGE
     # Not carried: the list. main keeps the empty one.
     assert (work / "release_input.yaml").read_text() == EMPTY_LIST
 
@@ -1010,8 +1019,6 @@ def _main_guard(
 
     _git(origin, "checkout", "-q", "-b", "stable")
     config.write_text(_config_text(AGENTIC_IMAGE, {"released-on-stable": {}}))
-    # The real helper of the release branch, at the path the step calls.
-    _real_script(origin, "agentic_models.py")
     _git(origin, "add", ".")
     _git(origin, "commit", "-q", "-m", "stable")
 
@@ -1026,13 +1033,9 @@ def _main_guard(
 def test_main_that_has_the_release_scripts_lets_the_release_start(tmp_path):
     result, work = _main_guard(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    # A check on copies: the checkout is as it was.
+    # The guard only reads main: the checkout is as it was.
     assert _git(work, "rev-parse", "--abbrev-ref", "HEAD") == "stable"
     assert _git(work, "status", "--porcelain") == ""
-    carried = json.loads(
-        (work / ".github" / "workflows" / "models-ci-config.json").read_text()
-    )
-    assert carried["agentic_image"] == AGENTIC_IMAGE
 
 
 def test_main_without_the_release_scripts_stops_the_release_at_the_start(tmp_path):
@@ -1056,12 +1059,13 @@ def test_main_whose_promotion_lacks_a_flag_stops_the_release_at_the_start(
     assert "::error::" in result.stdout and unknown in result.stdout
 
 
-def test_image_line_of_main_that_cannot_be_kept_stops_the_release_at_the_start(
-    tmp_path,
-):
+def test_guard_asks_nothing_of_the_image_line_of_main(tmp_path):
+    """The post-release branch gets the configuration of the release branch whole,
+    so whatever main's line says is replaced and cannot stop a release."""
     result, _ = _main_guard(tmp_path, main_image=f"{AGENTIC_REPOSITORY}:latest")
-    assert result.returncode != 0
-    assert "::error::" in result.stderr and "exact tag" in result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    # It does not even take a copy of main's configuration.
+    assert list((tmp_path / "runner_temp").iterdir()) == []
 
 
 def _user_guard(tmp_path, uid):
