@@ -12904,8 +12904,9 @@ _eval_config_list = [
         ],
     ),
     # Qwen/Qwen4-35B-A3B on QB2 (bring-up qwen4-ab: run A's release plus 8-bit KV and long context).
-    # GPQA Diamond: the bring-up's own GPQA-198 setup (thinking on, reasoning_effort high via the server's default
-    # chat-template kwargs, T 1.0 / top_p 0.95 / top_k 20, up to 64536 new tokens, 16 at once); no CI_NIGHTLY limit,
+    # GPQA Diamond: the bring-up's GPQA-198 setup (thinking on, reasoning_effort high via the server's default
+    # chat-template kwargs, T 1.0 / top_p 0.95 / top_k 20, 16 at once) with up to 131072 new tokens (run A used 64536
+    # and cut 8 of 198 answers there); no CI_NIGHTLY limit,
     # so a --ci-mode run (the QB2 workflow's default) scores all 198. Bring-up run A: 172/198 = 86.9% (card 86.9).
     # DeepSWE v1.1: MiMo-V2.6-Flash-MOPD's nightly 4 tasks (Go, Python, TypeScript, Rust) in --ci-mode, mini-swe-agent
     # (2.4.6, the bring-up's own harness version), task containers without network (agent reaches only the server);
@@ -12931,12 +12932,12 @@ _eval_config_list = [
                 # requests go untokenized, so lm_eval needs no tokenizer.
                 tokenizer_backend="None",
                 model_kwargs={
-                    "max_length": 65536,
+                    "max_length": 172032,
                     "timeout": 21600,
                 },
                 gen_kwargs={
                     "stream": "false",
-                    "max_gen_toks": 64536,
+                    "max_gen_toks": 131072,
                     "until": [],
                     "do_sample": "true",
                     "temperature": 1.0,
