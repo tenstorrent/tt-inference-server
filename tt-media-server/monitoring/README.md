@@ -207,6 +207,24 @@ at a glance: `tt_tts_last_vocode_age_seconds` rising while
 `tt_worker_last_output_age_seconds` stays flat is a vocoder stall; both rising
 together points upstream at token generation.
 
+**Scheduler admission and pacing.** `tt_tts_scheduler_*{worker_id}` is the
+engine scheduler's own view, copied from `TtsScheduler::stats()` about every
+100 ms. Engines without that method publish nothing and these series are
+absent. Unless the engine runs with `TTS_STATS=1`, only the queue sizes,
+underruns, misses and stall time move. Useful reads:
+
+```promql
+# SpeechLM pages per second, and how full decode pages are (of 8 rows)
+rate(tt_tts_scheduler_prefill_pages_total[1m]) + rate(tt_tts_scheduler_decode_pages_total[1m])
+rate(tt_tts_scheduler_decode_page_rows_total[1m]) / rate(tt_tts_scheduler_decode_pages_total[1m])
+# where first-chunk time goes: prefill, admission gate, first audio
+rate(tt_tts_scheduler_prefill_seconds_total[1m]) / rate(tt_tts_scheduler_prefills_total[1m])
+rate(tt_tts_scheduler_gate_wait_seconds_total[1m]) / rate(tt_tts_scheduler_first_chunks_admitted_total[1m])
+rate(tt_tts_scheduler_first_audio_seconds_total[1m]) / rate(tt_tts_scheduler_first_audios_total[1m])
+# live streams against the realtime admission limit
+tt_tts_scheduler_live_streams / tt_tts_scheduler_realtime_limit_streams
+```
+
 Per-replica granularity comes from the scrape `instance` label. All of these are
 published by the TTS worker process into its worker-metrics shared-memory slot
 (`MetricsLayout::TTS_RUNNER`, see
