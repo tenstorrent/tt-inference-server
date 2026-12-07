@@ -8738,6 +8738,85 @@ templates:
       tokenizer_trust_remote_code: true
       # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
       eval_config_variant: qwen4-35b-a3b-qb2-agentic
+# Qwen/Qwen4-35B-A3B 32-seat showcase profile (--impl qwen4-35b-a3b-qb2-32): the same model code and caches as
+# qwen4-35b-a3b-qb2, 32 seats at 64K with decode batch buckets up to 32, prefix caching on. Benchmarks only (the PR's
+# 1 / 8 / 16 / 32-user table and peak total throughput, IMPL_BENCHMARK_SWEEPS); not a release profile, not in
+# models-ci-config.
+- weights:
+    - Qwen/Qwen4-35B-A3B
+  impl: qwen4_35b_a3b_qb2_32
+  inference_engine: VLLM
+  # ~114 GB checkpoint (incl. the 41 GB n-gram table) + ~115 GB of weight caches
+  # checkpoint 114 GB (incl. the 41 GB n-gram table) + weight caches: decode 38, prefill ~4 (routed experts read from
+  # the decode banks), QSA 0.7; the n-gram table is read from the checkpoint at load (QWEN4_PLE_SOURCE=ckpt)
+  min_disk_gb: 165
+  min_ram_gb: 96  # p03t02 had 109 GB available; the server peaks well below that
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 32
+      max_context: 65536
+      # KV pool 32 x 16K = 524288 tokens (PENDING the buckets agent's local B 32 fit: DRAM and the B 32 stack).
+      # QSA batch-sum: at 64K the B 2-7 stacks hold at most 7 x 65536 = 458752 tokens < ~622080 (23 cores), and
+      # 524288 + 32 x 7 + 1 blocks (~754688 tokens) is below the B 8-32 stacks' ~1.47M on 59 cores.
+      max_tokens_all_users_override: 524288
+      default_impl: false
+      tensor_cache_timeout: 10800.0
+      env_vars:
+        MESH_DEVICE: P300x2
+        TT_MODEL_CLASS_OVERRIDES: "Qwen4TTForCausalLM=models.autoports.qwen_qwen4_35b_a3b.tt.generator_vllm:Qwen4TTForCausalLM"
+        TT_MESH_GRAPH_DESC_PATH: "../../tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qb2_1x4_ring_mgd.textproto"
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        QWEN4_BACKEND: real
+        QWEN4_BUILD_CACHES: "1"
+        QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
+        QWEN4_PLE_SOURCE: ckpt
+        QWEN4_KV_POOL_TOKENS: "524288"  # see max_tokens_all_users_override
+        QWEN4_DECODE_BUCKETS: auto  # 1, 2, 4, 8, 16 and 32
+        QWEN4_BUCKET_AUTO_MAX: "32"  # the adapter default 16 gives one B 32 bucket
+        QWEN4_DECODE_ASYNC_READ: "1"  # default on since qwen4-ab fb7174cfaed
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
+      vllm_args:
+        revision: 849378c8db0d4537b7c6731738147378729d8920
+        tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
+        trust-remote-code: true
+        hf-overrides: '{"architectures":["Qwen4TTForCausalLM"]}'
+        block_size: "32"
+        max_num_seqs: "32"
+        max_model_len: "65536"
+        max_num_batched_tokens: "8192"
+        enable-prefix-caching: true
+        async-scheduling: true
+        # <= 32 keeps default-sampling requests on the device sampler (card top_k 20)
+        override_generation_config: '{"top_k": 20}'
+        enable-prompt-tokens-details: true
+        # The checkpoint's tiktoken tokenizer carries no jinja template; tokenizer-compat/ renders the same text.
+        chat-template: /home/container_app_user/cache_root/weights/hub/models--Qwen--Qwen4-35B-A3B/snapshots/849378c8db0d4537b7c6731738147378729d8920/tokenizer-compat/chat_template.jinja
+        default-chat-template-kwargs: '{"reasoning_effort": "high", "preserve_thinking": true}'
+        reasoning_parser: qwen3
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+      override_tt_config:
+        sample_on_device_mode: all
+        trace_mode: decode_only
+        trace_region_size: 268435456
+        fabric_config: FABRIC_2D_TORUS_X
+        worker_l1_size: 1326176
+        l1_small_size: 24576
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+      # tiktoken tokenizer (tokenization_qwen4.py); the tokenizers-format copy is tokenizer-compat/tokenizer.json
+      checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
+      # the checkpoint's AutoTokenizer is remote code (tokenization_qwen4.py, tiktoken): benchmark clients need it
+      tokenizer_trust_remote_code: true
+      # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
+      eval_config_variant: qwen4-35b-a3b-qb2-32
 # Qwen/Qwen4-35B-A3B 1M profile (--impl qwen4-35b-a3b-qb2-1m): the same model code and caches as qwen4-35b-a3b-qb2,
 # one 1M-token sequence, 8-bit n-gram table. The 16-seat 262K profile serves every other row and the evals; this one
 # serves the 512K and 1M benchmark rows (one 1M prefill would stall a shared server for ~30 min).

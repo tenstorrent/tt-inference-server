@@ -15550,6 +15550,15 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     ),
     # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,
     # e.g. 109/113 = wasmi-trap-coredumps alone, which outgrows 262K); a Shield release of it stays benchmarks only.
+    # The 32-seat showcase profile: benchmarks only (QWEN4_EVAL_TASKS still picks tasks for a one-off eval run).
+    "qwen4-35b-a3b-qb2-32": EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            t
+            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
+            if t.task_name in _qwen4_eval_tasks([])
+        ],
+    ),
     "qwen4-35b-a3b-qb2-1m": EvalConfig(
         hf_model_repo="Qwen/Qwen4-35B-A3B",
         tasks=[

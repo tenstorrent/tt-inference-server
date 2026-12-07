@@ -47,6 +47,7 @@ QWEN4 = "Qwen/Qwen4-35B-A3B"
 QWEN4_VARIANTS = {
     "qwen4_35b_a3b_qb2": (QWEN4, "qwen4-35b-a3b-qb2"),
     "qwen4_35b_a3b_qb2_agentic": (QWEN4, "qwen4-35b-a3b-qb2-agentic"),
+    "qwen4_35b_a3b_qb2_32": (QWEN4, "qwen4-35b-a3b-qb2-32"),
     "qwen4_35b_a3b_qb2_1m": (QWEN4, "qwen4-35b-a3b-qb2-1m"),
 }
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
@@ -177,6 +178,7 @@ def test_qwen4_profiles_split_the_shared_tasks():
         "qwen4-35b-a3b-qb2": ["r1_gpqa_diamond"],
         "qwen4-35b-a3b-qb2-agentic": ["deepswe"],
         "qwen4-35b-a3b-qb2-1m": [],
+        "qwen4-35b-a3b-qb2-32": [],
     }
     assert sorted(sum(split.values(), [])) == sorted(shared)
 

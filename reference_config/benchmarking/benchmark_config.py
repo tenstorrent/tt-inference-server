@@ -167,6 +167,16 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
         (1048576 - 1152, 1024),  # 1M
     ],
 }
+# Impl-scoped sweeps that replace the standard pairs and concurrencies, keyed by impl_name: (pairs, concurrencies).
+# Each pair runs at every listed concurrency its ISL/OSL fits in the KV pool, plus the largest that fits.
+IMPL_BENCHMARK_SWEEPS = {
+    # Qwen4-35B-A3B 32-seat showcase profile (not a release profile): 1 / 8 / 16 / 32 users; 128/1024 at 32 users
+    # (4 x 32 prompts) is the peak total throughput row.
+    "qwen4-35b-a3b-qb2-32": (
+        [(128, 128), (128, 1024), (1024, 1024), (2048, 128), (4096, 1024), (8192, 1024), (32768, 1024)],
+        [1, 8, 16, 32],
+    ),
+}
 # Longest input a model's endpoint accepts when that is below its max_context,
 # keyed by model_name. A sweep point with a longer input is left out.
 MODEL_MAX_ISL = {
@@ -676,6 +686,8 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
         )
 
     vllm_benchmark_venv = select_vllm_benchmark_venv(model_spec)
+    impl = getattr(model_spec, "impl", None)
+    impl_sweep = IMPL_BENCHMARK_SWEEPS.get(getattr(impl, "impl_name", None))
 
     # Apply capping to each perf reference entry (including vision tokens for VLM models).
     # BENCHMARK_MAX_CONCURRENCY never lowers a row, because its targets belong to
@@ -743,6 +755,25 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
         elif model_spec.model_type == ModelType.AUDIO:
             benchmark_task_runs = BenchmarkTaskAudio(
                 param_map={device: [BenchmarkTaskParams()]}
+            )
+        elif impl_sweep is not None:
+            sweep_pairs, sweep_concurrencies = impl_sweep
+            benchmark_task_runs = BenchmarkTask(
+                param_map={
+                    device: expand_concurrency_sweep_params(
+                        [
+                            BenchmarkTaskParams(isl=isl, osl=osl, max_concurrency=1, num_prompts=1)
+                            for isl, osl in sweep_pairs
+                            if isl + osl <= max_context and isl <= max_isl
+                        ],
+                        max_context=max_context,
+                        max_tokens_all_users=max_tokens_all_users,
+                        model_max_concurrency=model_max_concurrency,
+                        model_name=model_spec.model_name,
+                        candidate_concurrencies=sweep_concurrencies,
+                    )
+                },
+                workflow_venv_type=vllm_benchmark_venv,
             )
         else:
             benchmark_task_runs = BenchmarkTask(
