@@ -10325,5 +10325,80 @@
                 }
             }
         ]
+    },
+    "Qwen/Qwen4-35B-A3B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "Qwen4-35B-A3B on QB2 (bring-up qwen4-ab). Theoretical: the decode DRAM floor at 1 user, 1.963 ms per step per chip at",
+                    "512 GB/s (bf8 weights split four ways + KV, tools/roofline.py) = 509 t/s/u; it sets the functional / complete tiers.",
+                    "Measured (gates the target tier): 1 user >= 150 t/s/u, the release goal (run A served 153.4 at max_num_seqs 1).",
+                    "A 16-seat server without decode batch buckets runs every step at B=16 (~66 t/s/u for 1 user); QWEN4_DECODE_BUCKETS=1",
+                    "lets 1 user run the B=1 trace. 8 / 16 users: run A's served numbers (77.8 / 65.5 t/s/u, 328 / 420 t/s total);",
+                    "32 users (42.6 / 468) needs a 32-seat spec. EXPERIMENTAL status: tiers are reported, a miss does not fail the job."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "qwen4_35b_a3b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "tput_user": 509
+                    },
+                    "measured": {
+                        "tput_user": 150,
+                        "tput": 150,
+                        "tolerance": 0.1
+                    }
+                }
+            },
+            {
+                "isl": 128,
+                "osl": 1024,
+                "max_concurrency": 8,
+                "num_prompts": 32,
+                "task_type": "text",
+                "impl": "qwen4_35b_a3b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "tput_user": 509
+                    },
+                    "measured": {
+                        "tput_user": 77.8,
+                        "tput": 328,
+                        "tolerance": 0.1
+                    }
+                }
+            },
+            {
+                "isl": 128,
+                "osl": 1024,
+                "max_concurrency": 16,
+                "num_prompts": 64,
+                "task_type": "text",
+                "impl": "qwen4_35b_a3b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "tput_user": 509
+                    },
+                    "measured": {
+                        "tput_user": 65.5,
+                        "tput": 420,
+                        "tolerance": 0.1
+                    }
+                }
+            }
+        ]
     }
 }
