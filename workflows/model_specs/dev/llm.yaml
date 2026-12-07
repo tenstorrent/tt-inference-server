@@ -4274,6 +4274,23 @@ templates:
       reasoning_parser_name: ergo
       tool_call_parser_name: ergo
 
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md):
+# 8xH200 TP8+EP serving Amazon-FMR/Ergo (MXFP4 experts, the vLLM recipe default)
+# with DSpark spec decode, under the served name Amazon-FMR/Ergo-bf16 so the
+# Ergo EvalConfig applies unchanged.
+- weights:
+    - Amazon-FMR/Ergo-bf16
+  impl: tt_transformers
+  inference_engine: VLLM
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32  # H200 run; the SUPER_CLUSTER spec uses 3
+      max_context: 1048576  # recipe --max-model-len
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+
 - weights:
     - Qwen/Qwen3.5-27B
   impl: qwen36_blackhole  # the same model structure as 3.6
