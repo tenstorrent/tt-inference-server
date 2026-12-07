@@ -1146,6 +1146,7 @@ if(ENABLE_BLAZE)
         src/runtime/runners/blaze_runner/blaze_tts_runner.cpp
         src/runtime/worker/single_process_worker_metrics.cpp
         src/runtime/worker/worker_metrics_shm.cpp
+        src/runtime/worker/tts_worker_metrics_renderer.cpp
         src/metrics/metrics.cpp
     )
     # prometheus-cpp: the TTS conditioning metrics assert on ServerMetrics'

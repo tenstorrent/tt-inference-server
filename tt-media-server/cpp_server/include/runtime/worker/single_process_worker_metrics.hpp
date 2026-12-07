@@ -108,6 +108,10 @@ class SingleProcessWorkerMetrics {
                       uint64_t chunks);
   void publishAudioSampleRate(uint32_t sampleRateHz);
 
+  // publishSchedulerStats — the engine scheduler's stats snapshot, stored
+  //                  cell by cell, then the publish time.
+  void publishSchedulerStats(const tts::SchedulerStats& stats);
+
   // ----- low-level layout-agnostic writers ----------------------------------
   void scratchStoreU64(size_t idx, uint64_t value);
   void scratchAddU64(size_t idx, uint64_t delta);

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "domain/tts/tts_types.hpp"
+#include "runtime/worker/tts_metrics_layout.hpp"
 
 namespace tt::runners::blaze::tts_scheduler {
 
@@ -102,6 +103,14 @@ class ITtsScheduler {
   virtual bool tryPopAudio(AudioOutput& output) = 0;
   virtual bool enqueueVoiceEncode(VoiceEncodeRequest request) = 0;
   virtual bool tryPopVoiceEncodeResult(VoiceEncodeResult& result) = 0;
+
+  /** Copies the scheduler's admission and pacing stats into `out`. Returns
+   *  false when it has none (mocks, engines built before
+   *  TtsScheduler::stats()); that does not change while it runs. */
+  virtual bool readStats(tt::worker::tts::SchedulerStats& out) const {
+    (void)out;
+    return false;
+  }
 };
 
 }  // namespace tt::runners::blaze::tts_scheduler

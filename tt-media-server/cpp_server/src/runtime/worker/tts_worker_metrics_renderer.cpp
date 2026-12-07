@@ -3,6 +3,7 @@
 
 #include "runtime/worker/tts_worker_metrics_renderer.hpp"
 
+#include <array>
 #include <string>
 
 #include "config/settings.hpp"
@@ -10,9 +11,116 @@
 #include "runtime/worker/worker_metrics_clock.hpp"
 
 namespace tt::worker {
+namespace {
+
+using Stat = tts::SchedulerStat;
+
+struct SchedulerSeries {
+  Stat stat;
+  const char* name;
+  const char* help;
+  double divisor;  // of the shm value: 1e6 turns microseconds into seconds
+};
+
+constexpr double US = 1e6;
+
+// Gauges first, then cumulative counters (exported as gauges, like the
+// _total series above). Unless the engine runs with TTS_STATS=1 only the
+// queue sizes, underruns, misses and stall time move.
+constexpr std::array<SchedulerSeries, tts::SCHEDULER_STAT_COUNT>
+    SCHEDULER_SERIES{{
+        {Stat::LiveStreams, "tt_tts_scheduler_live_streams",
+         "Streams whose first chunk was admitted and that have not finished",
+         1.0},
+        {Stat::RealtimeLimitMilli, "tt_tts_scheduler_realtime_limit_streams",
+         "Realtime admission limit on live streams, 0 when it is off", 1e3},
+        {Stat::MeanPerCodeUs, "tt_tts_scheduler_per_code_seconds",
+         "Mean measured wall time per audio code of the live streams", US},
+        {Stat::DecoderEstUs, "tt_tts_scheduler_decoder_estimate_seconds",
+         "Estimated time from shipping a chunk's codes to its audio", US},
+        {Stat::PrefillQueue, "tt_tts_scheduler_prefill_queue",
+         "Requests waiting for prefill", 1.0},
+        {Stat::FirstChunkWaiting, "tt_tts_scheduler_first_chunk_waiting",
+         "Prefilled requests waiting for admission", 1.0},
+        {Stat::FirstChunkReady, "tt_tts_scheduler_first_chunk_ready",
+         "Admitted first chunks waiting for a free slot", 1.0},
+        {Stat::ActiveChunks, "tt_tts_scheduler_active_chunks",
+         "Chunks being generated", 1.0},
+        {Stat::PagesInFlight, "tt_tts_scheduler_pages_in_flight",
+         "SpeechLM pages sent and not yet read back", 1.0},
+        {Stat::DecoderQueue, "tt_tts_scheduler_decoder_queue",
+         "Code chunks waiting for the audio decoder", 1.0},
+        {Stat::PrefillPages, "tt_tts_scheduler_prefill_pages_total",
+         "SpeechLM prefill pages sent", 1.0},
+        {Stat::DecodePages, "tt_tts_scheduler_decode_pages_total",
+         "SpeechLM decode pages sent", 1.0},
+        {Stat::DecodePageRows, "tt_tts_scheduler_decode_page_rows_total",
+         "Live rows carried by decode pages; divided by decode pages it is "
+         "the page occupancy",
+         1.0},
+        {Stat::FirstChunksAdmitted,
+         "tt_tts_scheduler_first_chunks_admitted_total",
+         "First chunks admitted", 1.0},
+        {Stat::GateWaitUs, "tt_tts_scheduler_gate_wait_seconds_total",
+         "Time first chunks waited from prefill done to admission", US},
+        {Stat::SlotWaitUs, "tt_tts_scheduler_slot_wait_seconds_total",
+         "Time admitted first chunks waited for a free slot", US},
+        {Stat::PrefillsDone, "tt_tts_scheduler_prefills_total",
+         "Requests whose prefill finished", 1.0},
+        {Stat::PrefillUs, "tt_tts_scheduler_prefill_seconds_total",
+         "Time from submit to prefill done, queueing included", US},
+        {Stat::FirstChunksSlotted,
+         "tt_tts_scheduler_first_chunks_slotted_total",
+         "First chunks that got a slot after the realtime admission wait", 1.0},
+        {Stat::GateClosedMaxLiveUs,
+         "tt_tts_scheduler_gate_closed_max_live_seconds_total",
+         "Time admission stayed closed on the live-stream cap while a request "
+         "waited",
+         US},
+        {Stat::GateClosedUnmeasuredUs,
+         "tt_tts_scheduler_gate_closed_unmeasured_seconds_total",
+         "Time admission stayed closed for lack of a per-code measurement "
+         "while a request waited",
+         US},
+        {Stat::GateClosedRealtimeUs,
+         "tt_tts_scheduler_gate_closed_realtime_seconds_total",
+         "Time admission stayed closed on the realtime limit while a request "
+         "waited",
+         US},
+        {Stat::DecoderChunks, "tt_tts_scheduler_decoder_chunks_total",
+         "Chunks back from the audio decoder", 1.0},
+        {Stat::DecoderUs, "tt_tts_scheduler_decoder_seconds_total",
+         "Time from shipping a chunk's codes to its audio being ready", US},
+        {Stat::FirstAudios, "tt_tts_scheduler_first_audios_total",
+         "Requests whose first audio was ready", 1.0},
+        {Stat::FirstAudioUs, "tt_tts_scheduler_first_audio_seconds_total",
+         "Time from submit to first audio", US},
+        {Stat::PacingUnderruns, "tt_tts_scheduler_pacing_underruns_total",
+         "Times the scheduler skipped a stream's sleep between chunks "
+         "because it was too slow to stay ahead of playback",
+         1.0},
+        {Stat::RealtimeMisses, "tt_tts_scheduler_realtime_misses_total",
+         "Chunks whose audio was ready after the listener had played "
+         "everything sent before it (decoder output, network not included)",
+         1.0},
+        {Stat::StallUs, "tt_tts_scheduler_stall_seconds_total",
+         "Silence those late chunks caused", US},
+    }};
+
+constexpr bool seriesInStatOrder() {
+  for (size_t i = 0; i < SCHEDULER_SERIES.size(); ++i) {
+    if (static_cast<size_t>(SCHEDULER_SERIES[i].stat) != i) return false;
+  }
+  return true;
+}
+static_assert(seriesInStatOrder(),
+              "SCHEDULER_SERIES must list every SchedulerStat in order");
+
+}  // namespace
 
 void TtsWorkerMetricsRenderer::prebuildGauges(prometheus::Registry& registry,
                                               int workerId) {
+  registry_ = &registry;
   if (alive_family_ == nullptr) {
     alive_family_ = &prometheus::BuildGauge()
                          .Name("tt_worker_alive")
@@ -152,6 +260,36 @@ void TtsWorkerMetricsRenderer::render(const WorkerMetricsShm& shm, int workerId,
         shm.loadScratch(slot, tts::audioFramesIdx(bucket))));
     g.vocoder_chunks[i]->Set(static_cast<double>(
         shm.loadScratch(slot, tts::vocoderChunksIdx(bucket))));
+  }
+
+  renderSchedulerStats(shm, workerId, g);
+}
+
+void TtsWorkerMetricsRenderer::renderSchedulerStats(const WorkerMetricsShm& shm,
+                                                    int workerId,
+                                                    WorkerGauges& g) {
+  const size_t slot = static_cast<size_t>(workerId);
+  if (shm.loadScratch(slot, tts::SCRATCH_SCHEDULER_STATS_EPOCH_MS) == 0) {
+    return;
+  }
+  if (g.scheduler[0] == nullptr) {
+    if (registry_ == nullptr) return;
+    for (size_t i = 0; i < SCHEDULER_SERIES.size(); ++i) {
+      if (scheduler_families_[i] == nullptr) {
+        scheduler_families_[i] = &prometheus::BuildGauge()
+                                      .Name(SCHEDULER_SERIES[i].name)
+                                      .Help(SCHEDULER_SERIES[i].help)
+                                      .Register(*registry_);
+      }
+      g.scheduler[i] = &scheduler_families_[i]->Add(
+          {{"worker_id", std::to_string(workerId)}});
+    }
+  }
+  for (size_t i = 0; i < SCHEDULER_SERIES.size(); ++i) {
+    const uint64_t value = shm.loadScratch(
+        slot, tts::schedulerStatIdx(static_cast<tts::SchedulerStat>(i)));
+    g.scheduler[i]->Set(static_cast<double>(value) /
+                        SCHEDULER_SERIES[i].divisor);
   }
 }
 
