@@ -8761,8 +8761,8 @@ templates:
       # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
       eval_config_variant: qwen4-35b-a3b-qb2-agentic
 # Qwen/Qwen4-35B-A3B 1M profile (--impl qwen4-35b-a3b-qb2-1m): the same model code and caches as qwen4-35b-a3b-qb2,
-# one 1M-token sequence, 8-bit n-gram table. The 16-seat 262K profile serves every other row and the evals; this one
-# serves the 512K and 1M benchmark rows (one 1M prefill would stall a shared server for ~30 min).
+# one 1M-token sequence, 8-bit n-gram table. A showcase profile, not the release (8 seats at 512K): the 1M benchmark
+# rows at 1 user (one 1M prefill would stall a shared server for ~30 min); not in models-ci-config.
 - weights:
     - Qwen/Qwen4-35B-A3B
   impl: qwen4_35b_a3b_qb2_1m
@@ -8779,8 +8779,10 @@ templates:
     - device: P300X2
       max_concurrency: 1
       max_context: 1048576
-      # one 1M sequence; QWEN4_KV_POOL_TOKENS follows long1m's measured 1@1048576 (ple_bfp8) pool once it lands
-      max_tokens_all_users_override: 1048576
+      # one 1M sequence: pool 1052672 (1028 blocks) as the 8-seat 1M fit bk_1m_fit8p (p05t02, PLE bfp8, KV_LATE: DRAM
+      # peak 33.676 of 33.949 GB, 8 vLLM blocks on top); at 1 seat CI's prefix caching adds 1 x 7 + 1 = 8 blocks, the
+      # same, and 7 fewer seats of state. PLACEHOLDER until a 1-seat CI-plugin measurement.
+      max_tokens_all_users_override: 1052672
       default_impl: false
       tensor_cache_timeout: 10800.0
       env_vars:
@@ -8793,6 +8795,8 @@ templates:
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
         QWEN4_PLE_SOURCE: ckpt
         QWEN4_PLE_FMT: bfp8  # 8-bit n-gram table: frees the DRAM a 1M KV needs
+        QWEN4_KV_POOL_TOKENS: "1052672"  # see max_tokens_all_users_override
+        QSA_PF_KV_LATE: "1"  # long-context prefill K/V written late (1M fit)
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
