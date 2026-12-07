@@ -10352,7 +10352,7 @@
                 "max_concurrency": 1,
                 "num_prompts": 8,
                 "task_type": "text",
-                "impl": "qwen4_35b_a3b_qb2",
+                "impl": "qwen4_35b_a3b_qb2_agentic",
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
