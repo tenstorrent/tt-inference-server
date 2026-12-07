@@ -8610,6 +8610,8 @@ templates:
         QWEN4_BUILD_CACHES: "1"
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
         QWEN4_PLE_SOURCE: ckpt
+        # decode batch buckets: a B=1 stack beside the max_num_seqs one, so 1 user runs the B=1 trace (doc/AB_buckets.md)
+        QWEN4_DECODE_BUCKETS: "1"
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
         tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
