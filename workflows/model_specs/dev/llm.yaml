@@ -8586,8 +8586,9 @@ templates:
   impl: qwen4_35b_a3b_qb2
   inference_engine: VLLM
   # ~114 GB checkpoint (incl. the 41 GB n-gram table) + ~115 GB of weight caches
-  # checkpoint 114 GB (incl. the 41 GB n-gram table) + weight caches: decode 38, prefill 36, n-gram shards 39, QSA 0.7
-  min_disk_gb: 235
+  # checkpoint 114 GB (incl. the 41 GB n-gram table) + weight caches: decode 38, prefill ~4 (routed experts read from
+  # the decode banks), QSA 0.7; the n-gram table is read from the checkpoint at load (QWEN4_PLE_SOURCE=ckpt)
+  min_disk_gb: 165
   min_ram_gb: 128
   model_type: LLM
   supported_modalities:
@@ -8608,6 +8609,7 @@ templates:
         QWEN4_BACKEND: real
         QWEN4_BUILD_CACHES: "1"
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
+        QWEN4_PLE_SOURCE: ckpt
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
         tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
