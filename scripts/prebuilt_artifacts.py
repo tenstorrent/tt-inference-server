@@ -14,6 +14,7 @@ one such start this tool packages both, so later starts load them instead:
     release-file                                       one JSON file that names both
     model-info                                         what CI takes from the model's spec
     image-info                                         what an image with baked kernels was built for
+    build                                              all of the above for one model, around two server starts
 
 What the tool has to know of a model is in its model spec (workflows/model_specs/),
 under metadata.prebuilt_artifacts:
@@ -39,7 +40,8 @@ build-image labels the image with the model, the device, the commits and the
 weights when it is given them; image-info reads that back, so a later job needs
 the image reference alone. model-info --spec-out also writes the spec that
 --spec-json of the other commands reads, for a capture run that run.py did not
-start, and with --host-volume the host folders of the weights.
+start, and with --host-volume the host folders of the weights. build runs the
+capture start, the upload, the bake, a check start and the push as one command.
 
 Run it from the repo root: python3 scripts/prebuilt_artifacts.py <command> --help
 tt-weights upload needs huggingface_hub and takes the token from HF_TOKEN.
@@ -50,6 +52,7 @@ prebuilt kernels and weights".
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import functools
 import glob
@@ -63,6 +66,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -140,6 +144,27 @@ MESH_SHAPE = re.compile(r"mesh(\d+x\d+)_")
 SPEC_METADATA_KEY = "prebuilt_artifacts"
 # The weights repo of a model is named after the repo of its original checkpoint.
 WEIGHTS_REPO_SUFFIX = "-tt-weights"
+
+# build starts the server with run.py, which reads its secrets from this file
+# and gives it to the container as --env-file.
+RUN_PY = project_root / "run.py"
+DOTENV = project_root / ".env"
+SERVER_SECRETS = ("JWT_SECRET", "HF_TOKEN")
+# Token of the weights upload, apart from HF_TOKEN, the read token of the server.
+UPLOAD_TOKEN_ENV = "HF_TT_WEIGHTS_TOKEN"
+# What both starts set in the server. The capture start also sets what a
+# deployment runs with and the baked image then sets itself: TT_METAL_INSPECTOR
+# is part of the kernel build key.
+SERVER_ENV = {"TORCH_HOME": "/tmp/torch-cache"}
+CAPTURE_ENV = {"TT_METAL_INSPECTOR": "0"}
+# Env of a server image that names the tt-metal commit it was built from.
+TT_METAL_SHA_ENV = "TT_METAL_COMMIT_SHA_OR_TAG"
+SERVER_CONTAINER = "tt-inference-server"
+# Registry host of the baked image until it is pushed. It never resolves, so
+# run.py's pull of the image fails and no registry can hold it.
+LOCAL_ONLY_REGISTRY = "local-only.invalid"
+PUSH_ATTEMPTS, PUSH_RETRY_SECONDS = 5, 60
+WEIGHTS_REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def utc_now() -> str:
@@ -1328,6 +1353,471 @@ def write_model_info(args) -> None:
         step(f"model spec: {args.spec_out}")
 
 
+def tagged_repository(image: str) -> str:
+    """Repository of an image reference; an error unless the reference ends in a tag."""
+    repository, _, tag = image.rpartition(":")
+    if not repository or not tag or "/" in tag or "@" in image:
+        raise CliError(f"'{image}' is not an image reference with a tag")
+    return repository
+
+
+def local_only_name(image: str) -> str:
+    """The path and tag of an image on the registry host that never resolves.
+
+    run.py reads the version of the model's volume folder from the tag.
+    """
+    host, _, path = image.partition("/")
+    if not path or not ("." in host or ":" in host or host == "localhost"):
+        path = image
+    return f"{LOCAL_ONLY_REGISTRY}/{path}"
+
+
+def unbaked_image_env(image: str) -> dict:
+    """Env of the image a build starts from, which is pulled when docker does not hold it.
+
+    The local tag can be on a baked image the registry never got, so the tag is
+    pulled once before such an image is refused: a second bake would add a
+    second copy of the kernels.
+    """
+    try:
+        env = image_env(image)
+    except CliError:
+        try:
+            docker(["pull", image])
+        except CliError as error:
+            raise CliError(
+                f"{image} is not a local image and cannot be pulled"
+            ) from error
+        env = image_env(image)
+    if KERNEL_CACHE_ENV in env:
+        with contextlib.suppress(CliError):
+            docker(["pull", image])
+        env = image_env(image)
+    if KERNEL_CACHE_ENV in env:
+        raise CliError(
+            f"{image} already holds a baked kernel cache, also after a pull of "
+            "its tag; start from the image as built"
+        )
+    return env
+
+
+def checkout_head() -> str:
+    result = subprocess.run(
+        ["git", "-C", str(project_root), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise CliError(f"git rev-parse HEAD failed in {project_root}")
+    return result.stdout.strip()
+
+
+def server_containers() -> list[str]:
+    names = docker(
+        ["ps", "--filter", f"name={SERVER_CONTAINER}", "--format", "{{.Names}}"],
+        capture=True,
+    )
+    return names.split()
+
+
+@contextlib.contextmanager
+def environment(**values):
+    """Set environment variables for a block; their former values come back after it."""
+    former = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in former.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def checked_build(args, work: Path, upload_token: str) -> argparse.Namespace:
+    """What a build needs to know before it starts a server; an error for a build that cannot finish."""
+    for image in (args.base_image, args.push_as or args.base_image):
+        tagged_repository(image)
+    repo = "" if args.tt_weights_repo == "none" else args.tt_weights_repo
+    if repo and repo != "auto" and not WEIGHTS_REPO_ID.fullmatch(repo):
+        raise CliError(
+            "--tt-weights-repo is auto, none (image only) or a Hugging Face repo "
+            f"id (ORG/NAME), got '{repo}'"
+        )
+    if repo == "auto" and not args.tt_weights_org:
+        raise CliError("--tt-weights-repo auto needs the org in --tt-weights-org")
+    unset = [name for name in SERVER_SECRETS if not os.environ.get(name)]
+    if unset:
+        raise CliError(
+            f"{' and '.join(unset)} must be in the environment: run.py gives "
+            "them to the server"
+        )
+    if repo and not upload_token:
+        raise CliError(
+            f"publishing the converted weights needs the upload token in "
+            f"{UPLOAD_TOKEN_ENV}; --tt-weights-repo none bakes the image only"
+        )
+    if DOTENV.exists():
+        raise CliError(
+            f"{DOTENV} exists; build writes that file for its server starts and "
+            "removes it, so move it away first"
+        )
+    try:
+        docker(["buildx", "version"], capture=True)
+    except CliError as error:
+        raise CliError("the bake needs the docker buildx plugin") from error
+    running = server_containers()
+    if running:
+        raise CliError(
+            f"a server container is already running: {', '.join(running)}; build "
+            "starts the server itself"
+        )
+    tt_metal_sha = unbaked_image_env(args.base_image).get(TT_METAL_SHA_ENV, "")
+    if not re.fullmatch(r"[0-9a-f]{40}", tt_metal_sha):
+        raise CliError(
+            f"{args.base_image} is not built from an exact tt-metal commit: its "
+            f"{TT_METAL_SHA_ENV} is '{tt_metal_sha}'"
+        )
+    # --dev-mode mounts the checkout's server code over the image's, and the
+    # checkout's tools describe the image: both have to be one commit.
+    server_sha = checkout_head()
+    given = args.server_sha
+    if not re.fullmatch(r"[0-9a-f]{7,40}", given) or not server_sha.startswith(given):
+        raise CliError(
+            f"--server-sha {given} is not the commit of this checkout, {server_sha}"
+        )
+    model_info = work / "model_info.json"
+    write_model_info(
+        argparse.Namespace(
+            model=args.model,
+            device=args.device,
+            dev_mode=args.dev_mode,
+            host_volume=None,
+            override_docker_image=None,
+            out=model_info,
+            spec_out=None,
+        )
+    )
+    info = read_json(model_info)
+    if repo == "auto":
+        repo = f"{args.tt_weights_org}/{info['weights_repo_name']}"
+    if repo:
+        # Now, not after the capture: the upload needs huggingface_hub.
+        with environment(HF_TOKEN=upload_token):
+            hugging_face_api()
+    step(
+        f"checks: {args.base_image} is tt-metal {tt_metal_sha[:8]}, the server is "
+        f"{server_sha[:8]}, weights repo {repo or 'none'}"
+    )
+    return argparse.Namespace(
+        info=info,
+        weights_repo=repo,
+        tt_metal_sha=tt_metal_sha,
+        server_sha=server_sha,
+        local_image=local_only_name(args.base_image),
+        push_as=args.push_as or args.base_image,
+    )
+
+
+def start_server(args, image: str, options: list[str], server_env: dict) -> tuple:
+    """Start the server from an image with run.py and stop it once it is ready.
+
+    run.py returns when /health answers and leaves the server running. Returns
+    what docker inspect says of the container, the seconds from docker run to
+    ready, and the server logs and the runtime model specs the start wrote.
+    """
+    from workflows.utils import get_default_workflow_root_log_dir
+
+    logs = get_default_workflow_root_log_dir()
+    secrets = {name: os.environ[name] for name in SERVER_SECRETS}
+    lines = [f"{name}={value}\n" for name, value in {**secrets, **server_env}.items()]
+    DOTENV.unlink(missing_ok=True)
+    with open(os.open(DOTENV, os.O_WRONLY | os.O_CREAT, 0o600), "w") as dotenv:
+        dotenv.writelines(lines)
+
+    def written(pattern: str) -> set:
+        return set(logs.glob(pattern))
+
+    patterns = ("docker_server/*.log", "runtime_model_specs/*.json")
+    before = [written(pattern) for pattern in patterns]
+    command = [sys.executable, str(RUN_PY), "--model", args.model]
+    command += ["--workflow", "server", "--device", args.device, "--docker-server"]
+    command += ["--dev-mode"] * args.dev_mode + ["--ci-mode"] * args.ci_mode
+    if args.device_id:
+        command += ["--device-id", args.device_id]
+    command += ["--override-docker-image", image]
+    command += ["--host-volume", str(args.host_volume), *options]
+    # run.py waits for /health only when it may retry the start.
+    run_env = {
+        **os.environ,
+        "AUTOMATIC_HOST_SETUP": "1",
+        "TT_SERVER_BOOT_ATTEMPTS": "2",
+    }
+    for name in ("no_proxy", "NO_PROXY"):
+        run_env[name] = f"localhost,127.0.0.1,{os.environ.get(name, '')}"
+    exit_code = subprocess.run(command, cwd=project_root, env=run_env).returncode
+    ready = time.time()
+
+    # A failed start can leave its server running, and the next one needs the devices.
+    names = server_containers()
+    inspected = json.loads(docker(["inspect", *names], capture=True)) if names else []
+    for name in names:
+        docker(["stop", name], capture=True)
+    if exit_code:
+        raise CliError(
+            f"run.py exited with {exit_code}: no server came up from {image}"
+        )
+    if len(names) != 1:
+        raise CliError(
+            "expected one running server container after the start, got: "
+            + (", ".join(names) or "none")
+        )
+    started = re.sub(r"\.\d+", "", inspected[0]["State"]["StartedAt"])
+    started = datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ")
+    seconds = round(ready - started.replace(tzinfo=timezone.utc).timestamp())
+    new = [sorted(written(pattern) - old) for pattern, old in zip(patterns, before)]
+    if not all(new):
+        raise CliError(f"the start left no server log or runtime model spec in {logs}")
+    return inspected[0], seconds, *new
+
+
+def joined_log(server_logs: list, target: Path) -> Path:
+    """One file with the logs of every attempt of a start: a retried start writes several."""
+    with open(target, "wb") as joined:
+        for server_log in server_logs:
+            joined.write(server_log.read_bytes())
+    return target
+
+
+def host_folder(inspected: dict, container_folder: str) -> Path:
+    """Host side of a folder of a container, through its mounts; an error unless it is a directory."""
+    sources = {
+        mount["Destination"]: mount["Source"] for mount in inspected.get("Mounts", [])
+    }
+    inside = [
+        destination
+        for destination in sources
+        if container_folder.startswith(destination.rstrip("/") + "/")
+    ]
+    if inside:
+        destination = max(inside, key=len)
+        folder = Path(sources[destination] + container_folder[len(destination) :])
+        if folder.is_dir():
+            return folder
+    raise CliError(
+        f"{container_folder} of the server is no directory on the host volume"
+    )
+
+
+def take_ownership(image: str, folder: Path) -> None:
+    """Give this user a folder the server user of a container wrote.
+
+    A root container of the image runs chown with only that folder mounted, so
+    no sudo is needed on the host.
+    """
+    owner = f"{os.getuid()}:{os.getgid()}"
+    command = ["run", "--rm", "--network", "none", "--user", "0:0"]
+    command += ["--entrypoint", "chown", "--volume", f"{folder}:/captured", image]
+    docker([*command, "-hR", owner, "/captured"], capture=True)
+
+
+def push_image(image_id: str, reference: str) -> str:
+    """Tag an image, push it and return the digest docker recorded for its repository.
+
+    A push that fails takes the tag off the image again: with the tag on it, a
+    later job would take the local image for the one in the registry.
+    """
+    repository = tagged_repository(reference)
+    docker(["tag", image_id, reference])
+    for attempt in range(1, PUSH_ATTEMPTS + 1):
+        step(f"push: {reference}, attempt {attempt} of {PUSH_ATTEMPTS}")
+        try:
+            docker(["push", reference])
+            break
+        except CliError as error:
+            if attempt < PUSH_ATTEMPTS:
+                time.sleep(PUSH_RETRY_SECONDS)
+                continue
+            with contextlib.suppress(CliError):
+                docker(["image", "rm", reference], capture=True)
+            raise CliError(
+                f"docker push {reference} failed {PUSH_ATTEMPTS} times"
+            ) from error
+    recorded = docker(
+        ["image", "inspect", "--format", "{{json .RepoDigests}}", reference],
+        capture=True,
+    )
+    digests = [
+        entry.partition("@")[2]
+        for entry in json.loads(recorded) or []
+        if entry.startswith(f"{repository}@")
+    ]
+    if len(digests) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", digests[0]):
+        raise CliError(
+            f"docker recorded no digest of {repository} for {reference} after "
+            f"the push, got {digests}"
+        )
+    return digests[0]
+
+
+def run_build(args, plan, work: Path, upload_token: str) -> None:
+    """The stages of a build after its checks; plan.cache and plan.baked tell what to clean up."""
+    info, base_image, out_dir = plan.info, args.base_image, args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # The server user in the container writes here, whatever its uid is on the host.
+    cache = work / "kernel_cache"
+    cache.mkdir()
+    cache.chmod(0o777)
+    plan.cache = cache
+    step(f"capture: starting the server from {base_image}")
+    capture, _, server_logs, specs = start_server(
+        args,
+        base_image,
+        ["--kernel-cache-dir", str(cache)],
+        {**SERVER_ENV, **CAPTURE_ENV},
+    )
+    take_ownership(base_image, cache)
+    plan.cache = None
+    capture_log = joined_log(server_logs, work / "capture_server.log")
+    # run.py pulled the image for the start, so it is checked again.
+    if KERNEL_CACHE_ENV in image_env(base_image):
+        raise CliError(
+            f"{base_image}, as the capture start pulled it, already holds a baked "
+            "kernel cache: another job pushed it under this tag. Nothing was baked"
+        )
+    kernel_manifest = out_dir / "kernel_cache_manifest.json"
+    try:
+        kernel_cache_manifest(
+            argparse.Namespace(
+                cache_dir=cache,
+                server_log=capture_log,
+                base_image=base_image,
+                env_file=DOTENV,
+                spec_json=specs[-1],
+                out=kernel_manifest,
+            )
+        )
+    except CliError as error:
+        reason = str(error).rstrip(".")
+        raise CliError(
+            f"{reason}. Nothing was baked: {base_image} stays as built"
+        ) from error
+
+    # Before the bake, so the image can name the weights it was built with.
+    weights_manifest = None
+    if plan.weights_repo:
+        upload = argparse.Namespace(
+            cache_dir=host_folder(capture, info["converted_weights_dir"]),
+            original_dir=host_folder(capture, info["original_dir"]),
+            variant=info["variant"],
+            server_log=capture_log,
+            spec_json=specs[-1],
+            repo=plan.weights_repo,
+            tt_metal_sha=plan.tt_metal_sha,
+            server_sha=plan.server_sha,
+            source_revision=None,
+            replace_shared=False,
+            manifest_out=out_dir / "tt_weights_manifest.json",
+        )
+        with environment(HF_TOKEN=upload_token, HF_XET_HIGH_PERFORMANCE="1"):
+            upload_tt_weights(upload)
+        weights_manifest = upload.manifest_out
+
+    plan.baked = True
+    build_kernel_cache_image(
+        argparse.Namespace(
+            base_image=base_image,
+            cache_dir=cache,
+            manifest=kernel_manifest,
+            tag=plan.local_image,
+            weights_manifest=weights_manifest,
+            model=info["model"],
+            device=info["device"],
+            tt_metal_sha=plan.tt_metal_sha,
+            server_sha=plan.server_sha,
+        )
+    )
+    image_id = docker(
+        ["image", "inspect", "--format", "{{.Id}}", plan.local_image], capture=True
+    )
+
+    # As in a deployment that sets nothing: the kernel build key comes from the image alone.
+    step(f"check: starting the server from {plan.local_image}")
+    check, warm_ready_seconds, server_logs, _ = start_server(
+        args, plan.local_image, [], SERVER_ENV
+    )
+    if check["Image"] != image_id:
+        raise CliError(
+            f"the check start ran another image than the one built as "
+            f"{plan.local_image}; nothing was pushed"
+        )
+    check_log_file = joined_log(server_logs, work / "check_server.log")
+    if check_log(argparse.Namespace(server_log=check_log_file)):
+        raise CliError(
+            "the server compiled kernels when it started from the baked image, "
+            "listed above; nothing was pushed"
+        )
+    step(f"ready: {warm_ready_seconds} s after docker run, with nothing compiled")
+
+    digest = push_image(image_id, plan.push_as)
+    kernel = read_kernel_manifest(kernel_manifest, base_image)
+    weights = weights_manifest and read_json(weights_manifest)
+    counts = ("build_keys", "kernel_hash_dirs", "files", "bytes")
+    record = out_dir / "build_record.json"
+    write_json(
+        record,
+        {
+            "schema_version": SCHEMA_VERSION,
+            "created_utc": utc_now(),
+            "model": info["model"],
+            "device": info["device"],
+            "image": {"reference": plan.push_as, "digest": digest},
+            "tt_metal_sha": plan.tt_metal_sha,
+            "server_sha": plan.server_sha,
+            "tt_weights": weights
+            and {key: weights[key] for key in (*PUBLISHED_WEIGHTS_FIELDS, "uploaded")},
+            "kernel_cache": {key: kernel[key] for key in counts},
+            "warm_ready_seconds": warm_ready_seconds,
+            "run_url": args.run_url,
+        },
+    )
+    step(f"build record: {record}")
+    step(f"image: {tagged_repository(plan.push_as)}@{digest}")
+    published = f"{weights['repo']} at tag {weights['tag']}" if weights else None
+    step(f"weights: {published or 'not published'}")
+
+
+def build_prebuilt(args) -> None:
+    """Make the image with baked kernels and, when asked for, publish the weights, on this host.
+
+    The server starts twice: from the base image, to capture what a cold start
+    compiles and converts, and from the baked image, to check that it compiles
+    nothing. Only an image that passed that check is pushed. Only the upload
+    sees the upload token: it is taken out of the environment first.
+    """
+    upload_token = os.environ.pop(UPLOAD_TOKEN_ENV, "")
+    work = Path(tempfile.mkdtemp(prefix="prebuilt-build-"))
+    try:
+        plan = checked_build(args, work, upload_token)
+        plan.cache, plan.baked = None, False
+        try:
+            run_build(args, plan, work, upload_token)
+        finally:
+            # The file holds the secrets of the server.
+            DOTENV.unlink(missing_ok=True)
+            if plan.cache:
+                # So that the folder can be removed.
+                with contextlib.suppress(CliError):
+                    take_ownership(args.base_image, plan.cache)
+            if plan.baked:
+                with contextlib.suppress(CliError):
+                    docker(["image", "rm", plan.local_image], capture=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Package the compiled kernels and converted weights of a cold "
@@ -1674,6 +2164,88 @@ def build_parser() -> argparse.ArgumentParser:
         help="folder to copy the kernel manifest and, when the image names "
         "weights, the weights manifest to, for release-file. They are copied from "
         "a container that is created and removed, never started",
+    )
+
+    build = command(
+        commands,
+        "build",
+        build_prebuilt,
+        "make the image with baked kernels, and the weights, in one run",
+        f"On a host with the device: starts the server from the base image with "
+        f"run.py to capture the kernels it compiles and the weights it converts, "
+        f"publishes the weights when a repo is given (tt-weights upload), bakes "
+        f"the kernels into the image with labels that name the model, the "
+        f"commits and the weights (kernel-cache manifest and build-image), "
+        f"starts the server from the baked image to check that it compiles "
+        f"nothing (check-log), then pushes that image and writes "
+        f"build_record.json, the kernel manifest and the weights manifest to "
+        f"--out-dir. It stops with one line at the first failure, and nothing "
+        f"is pushed before the check start passed. Refused before any start: no "
+        f"docker buildx, a base image that cannot be pulled, holds a baked "
+        f"kernel cache or has no 40-character {TT_METAL_SHA_ENV}, another "
+        f"--server-sha than the checkout, a model model-info refuses, a "
+        f"running server container, an existing .env in the repo root. The "
+        f"environment gives {' and '.join(SERVER_SECRETS)} for the server, "
+        f"written to that .env for the two starts and removed after them, and "
+        f"{UPLOAD_TOKEN_ENV} for the upload, which run.py and the server never "
+        f"get. Needs PyYAML, and huggingface_hub for the upload.",
+    )
+    build.add_argument(
+        "--model", required=True, help="model, as run.py --model takes it"
+    )
+    build.add_argument(
+        "--device", required=True, help="device type, as run.py --device takes it"
+    )
+    build.add_argument(
+        "--dev-mode",
+        action="store_true",
+        help="start the server with run.py --dev-mode: the dev catalog and the "
+        "server code of the checkout",
+    )
+    build.add_argument(
+        "--ci-mode", action="store_true", help="start the server with run.py --ci-mode"
+    )
+    build.add_argument(
+        "--base-image",
+        required=True,
+        help="server image to capture in and bake into, with a tag; pulled when "
+        "docker does not hold it",
+    )
+    build.add_argument(
+        "--server-sha",
+        required=True,
+        help="tt-inference-server commit the base image was built from, 7 to 40 "
+        "characters; the checkout has to be at it",
+    )
+    build.add_argument(
+        "--host-volume",
+        type=path_argument,
+        required=True,
+        help="host folder run.py gets as --host-volume; the original checkpoint "
+        "and the converted weights go there",
+    )
+    build.add_argument(
+        "--tt-weights-repo",
+        required=True,
+        help="private Hugging Face repo to publish the converted weights to, as "
+        "ORG/NAME; auto for the repo model-info names in --tt-weights-org; none "
+        "to bake the image only",
+    )
+    build.add_argument("--tt-weights-org", help="org of the repo of auto")
+    build.add_argument(
+        "--out-dir",
+        type=path_argument,
+        required=True,
+        help="folder for build_record.json and the two manifests",
+    )
+    build.add_argument(
+        "--push-as",
+        help="reference to push the baked image as; without it the reference of "
+        "the base image, which the baked image then replaces in the registry",
+    )
+    build.add_argument("--device-id", help="device id, as run.py --device-id takes it")
+    build.add_argument(
+        "--run-url", help="URL of the CI run; written to the build record"
     )
     return parser
 
