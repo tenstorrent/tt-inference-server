@@ -8779,9 +8779,11 @@ templates:
     - device: P300X2
       max_concurrency: 1
       max_context: 1048576
-      # one 1M sequence: pool 1052672 (1028 blocks) as the 8-seat 1M fit bk_1m_fit8p (p05t02, PLE bfp8, KV_LATE: DRAM
-      # peak 33.676 of 33.949 GB, 8 vLLM blocks on top); at 1 seat CI's prefix caching adds 1 x 7 + 1 = 8 blocks, the
-      # same, and 7 fewer seats of state. PLACEHOLDER until a 1-seat CI-plugin measurement.
+      # one 1M sequence: pool 1052672 (1028 blocks), measured by long1m (PLE bfp8, KV_LATE: 0.27 GB per chip headroom;
+      # qwen4-ab 44eac2ab6ad). A 1.03M prompt's TTFT is ~28 min: the benchmark client's per-point timeout is
+      # max(2 h, planned) (llm_module/config.py DriverContext.per_run_timeout_s, sweep_point_timeout_s) and vllm bench
+      # serve's request timeout 6 h, both above the 45 min it needs; prefill is chunked (8192 tokens per step), so
+      # VLLM_RPC_TIMEOUT (15 min) does not cover a whole prefill.
       max_tokens_all_users_override: 1052672
       default_impl: false
       tensor_cache_timeout: 10800.0
@@ -8796,7 +8798,8 @@ templates:
         QWEN4_PLE_SOURCE: ckpt
         QWEN4_PLE_FMT: bfp8  # 8-bit n-gram table: frees the DRAM a 1M KV needs
         QWEN4_KV_POOL_TOKENS: "1052672"  # see max_tokens_all_users_override
-        QSA_PF_KV_LATE: "1"  # long-context prefill K/V written late (1M fit)
+        QSA_PF_KV_LATE: "1"  # long-context prefill K/V written late: opt-in in qwen4-ab 44eac2ab6ad (until its 262K gate)
+        QSA_PF_SDPA_PRESCALE: "1"  # default on since qwen4-ab 44eac2ab6ad; explicit, harmless
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
