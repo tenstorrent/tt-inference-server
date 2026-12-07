@@ -8584,9 +8584,9 @@ templates:
     - Qwen/Qwen4-35B-A3B
   impl: qwen4_35b_a3b_qb2_run_a
   inference_engine: VLLM
-  # 113.7 GB checkpoint (incl. the 41 GB n-gram table) + ~115 GB of weight caches. RAM: the server holds no
+  # 113.7 GB checkpoint (incl. the 41 GB n-gram table) + ~82 GB of weight caches (prefill without its expert copy). RAM: the server holds no
   # weights on the host (the n-gram table is on the device; caches are read by mmap / per layer).
-  min_disk_gb: 240
+  min_disk_gb: 200
   min_ram_gb: 96
   model_type: LLM
   supported_modalities:
