@@ -105,6 +105,7 @@ void BlazeTtsRunner::run() {
 }
 
 void BlazeTtsRunner::step() {
+  publishSchedulerStats();
   drainPendingTerminalMessages();
   if (!pendingTerminalMessages.empty()) {
     drainSchedulerResponses();
@@ -130,6 +131,21 @@ void BlazeTtsRunner::step() {
     lastOutputTime = std::chrono::steady_clock::now();
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+void BlazeTtsRunner::publishSchedulerStats() {
+  // The engine refreshes its gauges about every 100 ms.
+  constexpr auto SCHEDULER_STATS_PERIOD = std::chrono::milliseconds(100);
+  if (!schedulerHasStats) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now < nextSchedulerStats) return;
+  nextSchedulerStats = now + SCHEDULER_STATS_PERIOD;
+  if (!scheduler->readStats(schedulerStats)) {
+    schedulerHasStats = false;
+    return;
+  }
+  tt::worker::SingleProcessWorkerMetrics::instance().publishSchedulerStats(
+      schedulerStats);
 }
 
 void BlazeTtsRunner::drainPendingTerminalMessages() {
