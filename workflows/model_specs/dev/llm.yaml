@@ -8611,6 +8611,12 @@ templates:
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
         QWEN4_PLE_SOURCE: ckpt
         QWEN4_KV_POOL_TOKENS: "589824"
+        # decode batch buckets up to max_num_seqs 16, plain B 1 / 2 stacks (QWEN4_BUCKET_INVARIANT_MIN 4), async token
+        # read: the model's defaults since qwen4-ab 9d51fb51e89, spelled out so the served config is in the spec
+        QWEN4_DECODE_BUCKETS: auto
+        QWEN4_BUCKET_AUTO_MAX: "16"
+        QWEN4_BUCKET_INVARIANT_MIN: "4"
+        QWEN4_DECODE_ASYNC_READ: "1"
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
@@ -8687,7 +8693,7 @@ templates:
         QWEN4_PLE_SOURCE: ckpt
         QWEN4_KV_POOL_TOKENS: "589824"  # PLACEHOLDER, see max_tokens_all_users_override
         QWEN4_DECODE_BUCKETS: auto  # decode batch buckets (needs the buckets-series image)
-        QWEN4_DECODE_ASYNC_READ: "1"  # default on in the new commits; explicit for the older image
+        QWEN4_DECODE_ASYNC_READ: "1"  # default on since qwen4-ab fb7174cfaed
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
