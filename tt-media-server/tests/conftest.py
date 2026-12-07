@@ -2,7 +2,9 @@
 
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 import inspect
+import math
 import re
 import sys
 import types
@@ -325,16 +327,25 @@ for submodule, mock in submodules.items():
 def _install_ttml_stubs():
     """Import shims for ttml, which only ships in images built with tt-train.
 
-    They keep the contract of ttml.jobs (tt-metal's tt-train/sources/ttml/ttml/jobs/job.py)
-    without a device. A TrainingJob runs one config after another: ``setup`` binds
-    its JobCallbacks to itself and builds the run, ``train`` runs it once, and
-    ``cleanup`` forgets it but keeps the callbacks. A failure in ``setup`` or
-    ``train`` goes to every JobCallback's ``on_setup_error`` / ``on_train_error``
-    and is re-raised. ``_build`` opens nothing: it gives the job its
-    ``total_steps`` and a trainer whose ``train`` does nothing, which tests
-    replace to fire the hooks as ttml's SFTTrainer does.
+    They keep the contract of ttml.training (tt-metal's
+    tt-train/sources/ttml/ttml/training/) without a device. A
+    Training runs one config after another: ``setup`` loads the plug-ins and
+    builds the run, ``train`` runs it once, and ``cleanup`` forgets it but keeps
+    the callbacks. A failure in ``setup`` or ``train`` goes to every
+    TrainingCallback's ``on_setup_error`` / ``on_train_error`` and is
+    re-raised. ``_build`` opens nothing: it gives the run a trainer whose
+    ``train`` does nothing, which tests replace to fire the hooks as ttml's
+    SFTTrainer does. The trainer has the run's ``step``, ``epoch``
+    (STEPS_PER_EPOCH steps an epoch) and ``config.max_steps``.
 
-    Callbacks subclass JobCallback at import time, so it is a real class.
+    Callbacks subclass TrainingCallback at import time, so it is a real
+    class. ``load_plugins`` loads nothing and records each call in
+    ``PLUGINS_LOADED``; ``registered_components`` names ttml's built-in ones.
+
+    Presets (``ttml.training.presets``) are ``StubPreset``s in a registry that
+    holds, to begin with, a LoRA and a full one for Llama 3.1 8B Instruct on p150;
+    ``apply_preset`` lays a job over one and checks the job's model, method and
+    size against it, as ttml's does.
     """
 
     class StubTrainerCallback:
@@ -364,13 +375,8 @@ def _install_ttml_stubs():
         def on_train_end(self, trainer):
             pass
 
-    class StubJobCallback(StubTrainerCallback):
-        job = None
-
-        def bind_job(self, job):
-            self.job = job
-
-        def on_setup_error(self, job, exception):
+    class StubTrainingCallback(StubTrainerCallback):
+        def on_setup_error(self, training, exception):
             pass
 
         def on_train_error(self, trainer, exception):
@@ -379,14 +385,140 @@ def _install_ttml_stubs():
     class StubTrainer:
         """What the callbacks read of ttml's SFTTrainer."""
 
-        def __init__(self):
+        def __init__(self, max_steps=None, steps_per_epoch=10):
             self.step = 0
             self.train_dataloader = None
+            self.config = types.SimpleNamespace(max_steps=max_steps)
+            self._steps_per_epoch = steps_per_epoch
+
+        @property
+        def epoch(self):
+            """The epoch of the data the last step trained on."""
+            return max(0, self.step - 1) // self._steps_per_epoch
 
         def train(self):
             pass
 
-    class StubTrainingJob:
+    plugins_loaded = []
+
+    def load_plugins(modules=()):
+        plugins_loaded.append(list(modules))
+        return []
+
+    def registered_components():
+        return {
+            "model.provider": ["hf"],
+            "data.provider": ["alpaca", "custom", "sst2"],
+            "loss.type": [],
+            "optimizer.type": ["AdamW"],
+        }
+
+    class PluginError(ImportError):
+        pass
+
+    class StubPreset:
+        def __init__(
+            self,
+            name,
+            models,
+            device_type,
+            method,
+            mesh_shape=(1, 1),
+            max_sequence_length=2048,
+            max_tokens_per_device=65536,
+            device_config=None,
+        ):
+            self.name = name
+            self.models = tuple(models)
+            self.device_type = device_type
+            self.method = method
+            self.limits = types.SimpleNamespace(
+                max_sequence_length=max_sequence_length,
+                max_tokens_per_device=max_tokens_per_device,
+            )
+            self.config = {
+                "device_config": device_config or {"mesh_shape": list(mesh_shape)},
+                "transformer_config": {"runner_type": "memory_efficient"},
+            }
+            self.source = "tests/conftest.py"
+
+    presets_registry = {}
+
+    def register_preset(preset):
+        if preset.name in presets_registry:
+            raise ValueError(f"a preset named {preset.name!r} is already registered")
+        presets_registry[preset.name] = preset
+        return preset
+
+    def presets():
+        return [presets_registry[name] for name in sorted(presets_registry)]
+
+    def get_preset(name):
+        try:
+            return presets_registry[name]
+        except KeyError:
+            raise ValueError(
+                f"no preset named {name!r}; registered: {sorted(presets_registry)}"
+            ) from None
+
+    def find_presets(model, device_type, method):
+        return [
+            p
+            for p in presets()
+            if model in p.models
+            and p.device_type == device_type.lower()
+            and p.method == method
+        ]
+
+    def apply_preset(preset, job):
+        preset = get_preset(preset) if isinstance(preset, str) else preset
+        config = copy.deepcopy(dict(job))
+        for block, fragment in preset.config.items():
+            held = config.setdefault(block, {})
+            clash = sorted(
+                held if block == "device_config" else set(held) & set(fragment)
+            )
+            if clash:
+                raise ValueError(
+                    f"the preset {preset.name!r} sets {block} {clash}: the job may not"
+                )
+            held.update(copy.deepcopy(fragment))
+        training = config["training_config"]
+        name = f"the preset {preset.name!r}"
+        if training.get("model_source") not in preset.models:
+            raise ValueError(
+                f"{name} trains {list(preset.models)}, not {training.get('model_source')!r}"
+            )
+        method = "lora" if training.get("sft_config", {}).get("lora") else "full"
+        if method != preset.method:
+            raise ValueError(
+                f"{name} is for {preset.method} training, and the job's is {method}"
+            )
+        length = config.get("transformer_config", {}).get("max_sequence_length", 128)
+        if length > preset.limits.max_sequence_length:
+            raise ValueError(
+                f"transformer_config.max_sequence_length {length} is past "
+                f"{name}'s {preset.limits.max_sequence_length}"
+            )
+        device = config["device_config"]
+        devices = (
+            math.prod(device["mesh_shape"])
+            if device.get("enable_ddp") or device.get("enable_fsdp")
+            else 1
+        )
+        tokens = math.ceil(training.get("batch_size", 64) / devices) * length
+        if tokens > preset.limits.max_tokens_per_device:
+            raise ValueError(
+                f"{tokens} tokens a device: past {name}'s "
+                f"{preset.limits.max_tokens_per_device}"
+            )
+        return config
+
+    model = "meta-llama/Llama-3.1-8B-Instruct"
+    register_preset(StubPreset("llama-3.1-8b/p150-lora", [model], "p150", "lora"))
+    register_preset(StubPreset("llama-3.1-8b/p150-full", [model], "p150", "full"))
+
+    class StubTraining:
         STEPS_PER_EPOCH = 10
 
         def __init__(self, callbacks=(), dataset=None):
@@ -398,19 +530,11 @@ def _install_ttml_stubs():
             self.config = None
             self.trainer = None
             self.total_steps = None
-            self.steps_per_epoch = None
             self._trained = False
-
-        @property
-        def epoch(self):
-            if self.trainer is None or not self.steps_per_epoch:
-                return 0
-            last = max(0, self.total_steps - 1)
-            return min(self.trainer.step, last) // self.steps_per_epoch
 
         def _fire(self, hook, *args):
             for callback in self.callbacks:
-                if isinstance(callback, StubJobCallback):
+                if isinstance(callback, StubTrainingCallback):
                     try:
                         getattr(callback, hook)(*args)
                     except Exception:
@@ -420,28 +544,24 @@ def _install_ttml_stubs():
             try:
                 if self.config is not None:
                     self.cleanup()
+                load_plugins()
                 self.config = dict(config)
-                for callback in self.callbacks:
-                    if isinstance(callback, StubJobCallback):
-                        callback.bind_job(self)
                 self._build(self.config)
             except BaseException as exception:
                 self._fire("on_setup_error", self, exception)
                 raise
 
         def _build(self, config):
-            run = config["run"]
-            self.steps_per_epoch = self.STEPS_PER_EPOCH
+            training = config["training_config"]
             self.total_steps = (
-                run.get("max_steps") or run["epochs"] * self.steps_per_epoch
+                training.get("max_steps")
+                or training["num_epochs"] * self.STEPS_PER_EPOCH
             )
-            self.trainer = StubTrainer()
+            self.trainer = StubTrainer(self.total_steps, self.STEPS_PER_EPOCH)
 
         def train(self):
             if self.trainer is None:
-                raise RuntimeError(
-                    "TrainingJob.setup(config) must succeed before train()"
-                )
+                raise RuntimeError("Training.setup(config) must succeed before train()")
             if self._trained:
                 raise RuntimeError(
                     "train() runs once per setup(); call setup(config) again"
@@ -467,13 +587,35 @@ def _install_ttml_stubs():
         if parent:
             setattr(sys.modules[parent], child, stub)
 
+    metal_env_releases = []
     module("ttml")
     module("ttml.trainers", TrainerCallback=StubTrainerCallback)
-    module("ttml.jobs", JobCallback=StubJobCallback, TrainingJob=StubTrainingJob)
+    module("ttml.core")
+    module(
+        "ttml.core.distributed",
+        release_metal_env=lambda: metal_env_releases.append(True),
+        RELEASES=metal_env_releases,
+    )
+    module(
+        "ttml.training",
+        Training=StubTraining,
+        TrainingCallback=StubTrainingCallback,
+        PluginError=PluginError,
+        load_plugins=load_plugins,
+        registered_components=registered_components,
+        PLUGINS_LOADED=plugins_loaded,
+        StubPreset=StubPreset,
+        register_preset=register_preset,
+        presets=presets,
+        get_preset=get_preset,
+        find_presets=find_presets,
+        apply_preset=apply_preset,
+        PRESETS=presets_registry,
+    )
 
 
 try:
-    import ttml.jobs  # noqa: F401
+    import ttml.training  # noqa: F401
 except ImportError:
     _install_ttml_stubs()
 

@@ -19,7 +19,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # default commit sha, override with --build-arg TT_METAL_COMMIT_SHA_OR_TAG=<sha>
 ARG TT_METAL_COMMIT_SHA_OR_TAG=915d9e67ad572b97fbaf5339bd3e518db6dc05e3
 # --build-arg BUILD_TT_TRAIN=true also builds tt-train (ttml) for the
-# ttml-training-lora runner, which needs a tt-metal commit with ttml.jobs.
+# ttml-training-lora runner, which needs a tt-metal commit with ttml.training.
 ARG BUILD_TT_TRAIN=false
 
 # make build commit SHA available in the image for reference and debugging
@@ -140,7 +140,7 @@ RUN git clone --depth 1 https://github.com/tenstorrent-metal/tt-metal.git ${TT_M
     # ttml is its Python package in tt-train/sources/ttml plus the _ttml extension in
     # the build tree. create_venv.sh ran before the build, so it could not add the
     # extension's path; the find_spec check fails the build if either is missing.
-    # The import of ttml.jobs is checked after the server
+    # The import of ttml.training is checked after the server
     # requirements are installed, before the merge venv is built.
     && if [ "${BUILD_TT_TRAIN}" = "true" ]; then \
          site_packages=$(${PYTHON_ENV_DIR}/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])') \
@@ -228,12 +228,21 @@ RUN /bin/bash -c "python3 -m venv ${AUDIO_VENV_DIR} \
 # UV_PYTHON_INSTALL_DIR keeps that interpreter under TT_METAL_HOME, so the merge venv's
 # symlinks still resolve after the runtime stage copies HOME_DIR.
 # Must run before the cleanup step, which deletes server/scripts.
-# The first command imports ttml.jobs, which the runner imports, in
-# the main venv now that its last install is done. os._exit skips ttml's atexit
-# hook, which opens the device to close it and can block without one.
+# --build-arg TTML_PLUGIN_PACKAGES="<pip requirements>" first installs ttml.training
+# plug-in packages into the main venv: a model bring-up's own models, data, losses,
+# optimizers and training presets, which the runner loads through their
+# "ttml.training.plugins" entry points; requests then name the components, and the
+# presets say how its models train on the board. The next command imports
+# ttml.training, which the runner imports, and loads the plug-ins, failing the build
+# on a broken one, in the main venv now that its last install is done. os._exit skips ttml's
+# atexit hook, which opens the device to close it and can block without one.
+ARG TTML_PLUGIN_PACKAGES=""
 ENV ADAPTER_MERGE_VENV_DIR=${TT_METAL_HOME}/merge-venv
 RUN if [ "${BUILD_TT_TRAIN}" = "true" ]; then \
-      ${PYTHON_ENV_DIR}/bin/python -c 'import os, ttml.jobs; os._exit(0)' \
+      if [ -n "${TTML_PLUGIN_PACKAGES}" ]; then \
+        /bin/bash -c "source ${PYTHON_ENV_DIR}/bin/activate && uv pip install --no-cache-dir ${TTML_PLUGIN_PACKAGES}"; \
+      fi \
+      && ${PYTHON_ENV_DIR}/bin/python -c 'import os, ttml.training as f; print("ttml.training plug-ins:", f.load_plugins(), "presets:", [p.name for p in f.presets()]); os._exit(0)' \
       && uv="${PYTHON_ENV_DIR}/bin/uv" \
       && "${uv}" python install 3.12 \
       && "$("${uv}" python find --managed-python 3.12)" "${TT_METAL_HOME}/server/scripts/build_merge_venv.py" \

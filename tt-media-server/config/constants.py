@@ -589,6 +589,8 @@ class JobTypes(Enum):
     VIDEO = "video"
     TRAINING = "training"
     ADAPTER_MERGE = "adapter_merge"
+    # A full fine-tune's checkpoint exported as a HuggingFace model directory.
+    MODEL_EXPORT = "model_export"
 
 
 class DatasetLoaders(Enum):
@@ -617,8 +619,12 @@ class TrainingOptimizers(Enum):
 
 
 TRAINING_STORE_ADAPTERS_DIR = "adapters/"
+# A full fine-tune's checkpoints: the dcp state of every weight (ttml's "tt" format).
+TRAINING_STORE_CHECKPOINTS_DIR = "checkpoints/"
 TRAINING_STORE_MERGED_MODELS_DIR = "merged_models/"
 TRAINING_STORE_JOB_DATABASE_FILENAME = "jobs.db"
+# The training presets the runner trains with, which it writes at warmup for the catalog.
+TRAINING_STORE_PRESETS_FILENAME = "training_presets.json"
 
 
 # Root for LoRA adapters / merged models. Precedence, not redundancy — keep both:
@@ -635,8 +641,26 @@ def adapters_root() -> str:
     return os.path.join(_training_store_root(), TRAINING_STORE_ADAPTERS_DIR)
 
 
+def checkpoints_root() -> str:
+    return os.path.join(_training_store_root(), TRAINING_STORE_CHECKPOINTS_DIR)
+
+
 def merged_models_root() -> str:
     return os.path.join(_training_store_root(), TRAINING_STORE_MERGED_MODELS_DIR)
+
+
+def training_presets_path() -> str:
+    return os.path.join(_training_store_root(), TRAINING_STORE_PRESETS_FILENAME)
+
+
+def training_model_id(name: str) -> str:
+    """The HuggingFace id of the training model TRAINING_MODEL names: a ModelNames value
+    (Llama-3.1-8B-Instruct) is its SupportedModels id, and any other name is a
+    HuggingFace id that a training preset covers (ttml.training.presets)."""
+    try:
+        return SupportedModels[ModelNames(name).name].value
+    except (ValueError, KeyError):
+        return name
 
 
 def job_database_path() -> str:
@@ -1867,12 +1891,17 @@ ModelConfigs = {
 
 # The training runner downloads its own weights: ttml fetches them into
 # $HF_HOME/hub on first load, so a startup download would only add an unused copy.
-# The runner is single-chip, so multi-chip boards train on chip 0 only.
-for device in [DeviceTypes.P150, DeviceTypes.P300, DeviceTypes.P300X2]:
+# One worker takes all of a board's chips; the training preset of a job picks the
+# mesh it trains on (one chip, or several: an FSDP or tensor-parallel preset).
+for device, device_ids, mesh_shape in [
+    (DeviceTypes.P150, DeviceIds.DEVICE_IDS_1, (1, 1)),
+    (DeviceTypes.P300, DeviceIds.DEVICE_IDS_2_GROUP, (1, 2)),
+    (DeviceTypes.P300X2, DeviceIds.DEVICE_IDS_4_GROUP, (1, 4)),
+]:
     ModelConfigs[(ModelRunners.TTML_TRAINING_LORA, device)] = {
-        "device_mesh_shape": (1, 1),
+        "device_mesh_shape": mesh_shape,
         "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_1.value,
+        "device_ids": device_ids.value,
         "max_batch_size": 1,
         "download_weights_from_service": False,
     }

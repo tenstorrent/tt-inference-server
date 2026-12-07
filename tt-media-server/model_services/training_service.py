@@ -14,32 +14,37 @@ from multiprocessing import Manager
 from model_services.base_job_service import BaseJobService
 from config.constants import (
     JobTypes,
-    ModelNames,
-    SupportedModels,
     adapters_root,
+    checkpoints_root,
     merged_models_root,
+    training_model_id,
 )
 from config.settings import get_settings
 from domain.adapter_merge_request import AdapterMergeRequest
 from domain.training_request import TrainingRequest
 from typing import Optional
 from utils.adapter_merge_utils import run_merge_subprocess
+from utils.model_export_utils import run_export_subprocess
 
 
 MERGE_INFO_FILE_NAME = "merge_info.json"
+# A LoRA checkpoint holds the PEFT adapter; a full fine-tune's, the dcp state of every weight.
+ADAPTER_CONFIG_FILE_NAME = "adapter_config.json"
+CHECKPOINT_STATE_DIR_NAME = "state"
 
 
 class TrainingService(BaseJobService):
     def __init__(self):
         self.settings = get_settings()
         self._manager = Manager()
-        self._model_name = ModelNames(self.settings.training_model).value
+        self._model_name = self.settings.training_model
         # Base model HF repo id backing the configured training model; used when
         # merging LoRA adapters back into the base weights.
-        self._base_model_hf_repo_id = SupportedModels[
-            ModelNames(self.settings.training_model).name
-        ].value
+        self._base_model_hf_repo_id = training_model_id(self.settings.training_model)
         self._adapter_merge_lock = asyncio.Lock()
+        # Exports run apart from merges: an export imports ttml, which waits for the
+        # chips while a training job holds them, and a merge needs none.
+        self._model_export_lock = asyncio.Lock()
         super().__init__()
 
     def _get_request_processing_timeout(self) -> Optional[float]:
@@ -52,9 +57,11 @@ class TrainingService(BaseJobService):
         org_id: Optional[str] = None,
     ) -> dict:
         request.device_type = self.settings.device
-        adapter_path = os.path.join(adapters_root(), request._task_id)
-        os.makedirs(adapter_path, exist_ok=True)
-        request._output_model_path = adapter_path
+        # A LoRA run's adapters, or a full fine-tune's checkpoints (model.lora null).
+        root = adapters_root() if request.model.lora is not None else checkpoints_root()
+        output_path = os.path.join(root, request._task_id)
+        os.makedirs(output_path, exist_ok=True)
+        request._output_model_path = output_path
         self.logger.info(f"Generated output path: {request._output_model_path}")
 
         request._start_event = self._manager.Event()
@@ -127,22 +134,94 @@ class TrainingService(BaseJobService):
             return checkpoint_path
         return None
 
-    async def create_adapter_merge_job(
+    async def create_checkpoint_export_job(
         self, request: AdapterMergeRequest, org_id: Optional[str] = None
     ) -> dict:
-        adapter_path = self.get_checkpoint_download_path(
+        """Prepare a checkpoint for inference: a LoRA checkpoint's adapter is merged
+        into the base model, and a full fine-tune's checkpoint is exported as a
+        HuggingFace model directory. Either way the result is a model directory
+        under the merged-models root, which the inference container serves."""
+        checkpoint_path = self.get_checkpoint_download_path(
             request.source_job_id, request.checkpoint_id, org_id=org_id
         )
-        if not adapter_path:
+        if not checkpoint_path:
             raise ValueError(
                 f"Checkpoint '{request.checkpoint_id}' not found for job "
                 f"'{request.source_job_id}'"
             )
-
-        merged_model_dir_name = re.sub(
-            r"[^a-zA-Z0-9_.-]", "-", f"{self._model_name}-{request._task_id}"
+        # A full fine-tune's checkpoint is its state alone; anything else is a LoRA
+        # checkpoint's adapter (with the state too when it was saved to resume
+        # from), which the merge reads and checks.
+        is_adapter = os.path.isfile(
+            os.path.join(checkpoint_path, ADAPTER_CONFIG_FILE_NAME)
         )
-        output_dir = os.path.join(merged_models_root(), merged_model_dir_name)
+        if not is_adapter and os.path.isdir(
+            os.path.join(checkpoint_path, CHECKPOINT_STATE_DIR_NAME)
+        ):
+            return await self._create_model_export_job(request, checkpoint_path, org_id)
+        return await self._create_merge_job(request, checkpoint_path, org_id)
+
+    async def create_adapter_merge_job(
+        self, request: AdapterMergeRequest, org_id: Optional[str] = None
+    ) -> dict:
+        """The endpoint ``/merge`` names: the same as ``create_checkpoint_export_job``."""
+        return await self.create_checkpoint_export_job(request, org_id=org_id)
+
+    def _output_dir(self, request: AdapterMergeRequest) -> str:
+        name = re.sub(r"[^a-zA-Z0-9_.-]", "-", f"{self._model_name}-{request._task_id}")
+        return os.path.join(merged_models_root(), name)
+
+    async def _create_model_export_job(
+        self, request: AdapterMergeRequest, checkpoint_path: str, org_id: Optional[str]
+    ) -> dict:
+        output_dir = self._output_dir(request)
+        request._adapter_path = checkpoint_path
+        request._output_model_path = output_dir
+        self.logger.info(
+            f"Creating model export job {request._task_id}: "
+            f"checkpoint={checkpoint_path}, output={output_dir}"
+        )
+        return await self._job_manager.create_job(
+            job_id=request._task_id,
+            job_type=JobTypes.MODEL_EXPORT,
+            model=self._base_model_hf_repo_id,
+            request=request,
+            task_function=self.run_model_export,
+            result_path=output_dir,
+            org_id=org_id,
+        )
+
+    async def run_model_export(self, request: AdapterMergeRequest) -> str:
+        """Export a full fine-tune's checkpoint as a HuggingFace model directory with
+        ttml (``python -m ttml.training.export``), in a subprocess of the image's
+        main environment, with no device. Its import of ttml waits for the chips
+        while a training job holds them. One export runs at a time."""
+        async with self._model_export_lock:
+            self.logger.info(f"Starting model export for job {request._task_id}")
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(
+                    None,
+                    functools.partial(
+                        run_export_subprocess,
+                        request._adapter_path,
+                        request._output_model_path,
+                    ),
+                )
+            except Exception:
+                self._safe_rmtree_under_root(request._output_model_path)
+                raise
+            self._write_merge_info(request)
+            self.logger.info(
+                f"Completed model export for job {request._task_id}: "
+                f"{request._output_model_path}"
+            )
+            return request._output_model_path
+
+    async def _create_merge_job(
+        self, request: AdapterMergeRequest, adapter_path: str, org_id: Optional[str]
+    ) -> dict:
+        output_dir = self._output_dir(request)
         request._adapter_path = adapter_path
         request._output_model_path = output_dir
 

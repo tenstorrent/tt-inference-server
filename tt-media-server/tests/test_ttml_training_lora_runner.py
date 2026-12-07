@@ -3,7 +3,6 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,17 +21,40 @@ MODEL_ID = ModelNames.LLAMA_3_1_8B_INSTRUCT.value
 HF_REPO_ID = SupportedModels.LLAMA_3_1_8B_INSTRUCT.value
 
 
-def _settings(mesh_shape=(1, 1)):
+def _settings(mesh_shape=(1, 1), training_presets=None):
     settings = MagicMock()
     settings.device = "p150"
     settings.device_mesh_shape = mesh_shape
     settings.model_runner = ModelRunners.TTML_TRAINING_LORA.value
     settings.training_model = MODEL_ID
+    settings.training_presets = training_presets
+    settings.training_full_keep_checkpoints = 2
     settings.use_dynamic_batcher = False
     return settings
 
 
-def _build_runner(settings):
+@pytest.fixture(autouse=True)
+def _store_and_presets(tmp_path, monkeypatch):
+    """The training store in a temporary directory (warmup writes the presets there),
+    and the registered presets as the test found them, afterwards."""
+    import ttml.training
+
+    monkeypatch.setenv("TRAINING_STORE_ROOT", str(tmp_path))
+    saved = dict(ttml.training.PRESETS)
+    yield
+    ttml.training.PRESETS.clear()
+    ttml.training.PRESETS.update(saved)
+
+
+def _preset(name, method, **fields):
+    import ttml.training
+
+    return ttml.training.register_preset(
+        ttml.training.StubPreset(name, [HF_REPO_ID], "p150", method, **fields)
+    )
+
+
+def _build_runner(settings, device_id="0"):
     with patch(
         "tt_model_runners.base_device_runner.get_settings", return_value=settings
     ), patch("tt_model_runners.base_device_runner.setup_runner_environment"):
@@ -40,7 +62,7 @@ def _build_runner(settings):
             TtmlTrainingLoraRunner,
         )
 
-        runner = TtmlTrainingLoraRunner("0")
+        runner = TtmlTrainingLoraRunner(device_id)
 
     # Swapped in before warmup, since the callbacks capture it there. The
     # runner logs with `extra=`, which conftest's shared MockLogger rejects.
@@ -61,42 +83,45 @@ def _request(**overrides):
 
 @pytest.fixture
 def runner():
-    return _build_runner(_settings())
+    runner = _build_runner(_settings())
+    # As warmup picks them: the jobs' configs are laid over them.
+    runner._presets = runner._select_presets()
+    return runner
 
 
-def _fire(job, trainer, hook, *args):
-    """Call *hook* on every callback of *job*, as ttml's SFTTrainer does."""
-    for callback in job.callbacks:
+def _fire(training, trainer, hook, *args):
+    """Call *hook* on every callback of *training*, as ttml's SFTTrainer does."""
+    for callback in training.callbacks:
         getattr(callback, hook)(trainer, *args)
 
 
-def _scripted(job, script):
-    """Run *script(job, trainer)* as the trainer's training loop, in place of the device."""
-    original = type(job)._build
+def _scripted(training, script):
+    """Run *script(training, trainer)* as the trainer's training loop, in place of the device."""
+    original = type(training)._build
 
     def build(self, config):
         original(self, config)
         self.trainer.train = lambda: script(self, self.trainer)
 
-    return patch.object(type(job), "_build", build)
+    return patch.object(type(training), "_build", build)
 
 
 def _one_step(loss, lr=1e-4, save=False):
-    """One optimizer step, as SFTTrainer reports it (and the job's save of it)."""
+    """One optimizer step, as SFTTrainer reports it (and the save of it)."""
 
-    def script(job, trainer):
-        _fire(job, trainer, "on_train_begin")
+    def script(training, trainer):
+        _fire(training, trainer, "on_train_begin")
         trainer.step = 1
-        _fire(job, trainer, "on_step_end", 1, loss, lr)
+        _fire(training, trainer, "on_step_end", 1, loss, lr)
         if save:
-            _fire(job, trainer, "on_save", 1, "/tmp/job/ckpt-step-1")
-        _fire(job, trainer, "on_train_end")
+            _fire(training, trainer, "on_save", 1, "/tmp/job/ckpt-step-1")
+        _fire(training, trainer, "on_train_end")
 
     return script
 
 
 def _raising(exception):
-    def script(job, trainer):
+    def script(training, trainer):
         raise exception
 
     return script
@@ -114,13 +139,13 @@ def _info_messages(logger):
     return [call.args[0] for call in logger.info.call_args_list]
 
 
-def _fake_job(total_steps=10, epoch=0):
-    return SimpleNamespace(total_steps=total_steps, epoch=epoch)
-
-
-def _fake_trainer(step=0, train_batches=None):
+def _fake_trainer(step=0, train_batches=None, epoch=0, max_steps=10):
+    """What the callbacks read of ttml's SFTTrainer: the step, the epoch of the
+    data it last trained on, the run's length and the train data."""
     trainer = MagicMock()
     trainer.step = step
+    trainer.epoch = epoch
+    trainer.config.max_steps = max_steps
     if train_batches is None:
         trainer.train_dataloader.__len__.side_effect = TypeError()
     else:
@@ -154,28 +179,122 @@ class TestRegistration:
 
 class TestWarmup:
     @pytest.mark.asyncio
-    async def test_builds_the_job_and_its_callbacks(self, runner):
+    async def test_builds_the_training_and_its_callbacks(self, runner):
         assert await runner.warmup() is True
         # The control callback must run last so the metrics and checkpoint
         # callbacks still see the step it stops on.
-        assert runner._job.callbacks == [
+        assert runner._training.callbacks == [
             runner._metrics_callback,
             runner._checkpoint_callback,
             runner._control_callback,
         ]
         # Weights and the device are opened by the first job, not at warmup.
-        assert runner._job.config is None
-        assert runner._job.trainer is None
+        assert runner._training.config is None
+        assert runner._training.trainer is None
 
     @pytest.mark.asyncio
-    async def test_rejects_multichip(self):
-        runner = _build_runner(_settings(mesh_shape=(1, 2)))
-        with pytest.raises(NotImplementedError, match="single-chip"):
+    async def test_loads_the_plugins_and_logs_what_requests_may_name(self, runner):
+        import ttml.training
+
+        with patch(
+            "tt_model_runners.training_runners.ttml_training_lora_runner.load_plugins",
+            return_value=["my_bringup.ttml_plugin"],
+        ) as load_plugins:
             await runner.warmup()
 
+        load_plugins.assert_called_once_with()
+        [logged] = [m for m in _info_messages(runner.logger) if "plug-ins" in m]
+        assert logged == (
+            "ttml.training plug-ins: ['my_bringup.ttml_plugin']; presets: "
+            "{'lora': 'llama-3.1-8b/p150-lora', 'full': 'llama-3.1-8b/p150-full'}; "
+            f"requests may name {ttml.training.registered_components()}"
+        )
 
-class TestJobConfig:
-    def test_maps_request_fields(self, runner):
+    @pytest.mark.asyncio
+    async def test_a_plugin_that_fails_to_load_fails_warmup(self, runner):
+        import ttml.training
+
+        broken = ttml.training.PluginError("the plug-in 'my_bringup' failed to load")
+        with patch(
+            "tt_model_runners.training_runners.ttml_training_lora_runner.load_plugins",
+            side_effect=broken,
+        ):
+            with pytest.raises(ImportError, match="'my_bringup' failed to load"):
+                await runner.warmup()
+
+    @pytest.mark.asyncio
+    async def test_picks_the_preset_of_each_method_and_writes_them_for_the_catalog(
+        self, tmp_path
+    ):
+        import json
+
+        runner = _build_runner(_settings())
+        await runner.warmup()
+        assert {m: p.name for m, p in runner._presets.items()} == {
+            "lora": "llama-3.1-8b/p150-lora",
+            "full": "llama-3.1-8b/p150-full",
+        }
+        written = json.loads((tmp_path / "training_presets.json").read_text())
+        assert [(p["name"], p["method"], p["model"]) for p in written] == [
+            ("llama-3.1-8b/p150-full", "full", HF_REPO_ID),
+            ("llama-3.1-8b/p150-lora", "lora", HF_REPO_ID),
+        ]
+        assert written[0]["max_sequence_length"] == 2048
+
+    def test_training_presets_names_them(self):
+        _preset("mine/p150-lora", "lora", max_sequence_length=512)
+        runner = _build_runner(_settings(training_presets=" mine/p150-lora "))
+        assert {m: p.name for m, p in runner._select_presets().items()} == {
+            "lora": "mine/p150-lora"
+        }
+
+    @pytest.mark.parametrize(
+        "names, message",
+        [
+            ("nope", "no preset named 'nope'"),
+            (
+                "llama-3.1-8b/p150-lora,mine/p150-lora",
+                "names two lora presets",
+            ),
+        ],
+    )
+    def test_training_presets_must_name_registered_presets_one_per_method(
+        self, names, message
+    ):
+        _preset("mine/p150-lora", "lora")
+        runner = _build_runner(_settings(training_presets=names))
+        with pytest.raises(ValueError, match=message):
+            runner._select_presets()
+
+    def test_two_presets_of_a_method_need_training_presets(self):
+        _preset("mine/p150-lora", "lora")
+        runner = _build_runner(_settings())
+        with pytest.raises(ValueError, match="set TRAINING_PRESETS to one of"):
+            runner._select_presets()
+
+    def test_a_model_no_preset_covers_fails_warmup(self):
+        settings = _settings()
+        settings.training_model = "org/unknown-model"
+        runner = _build_runner(settings)
+        with pytest.raises(
+            ValueError, match="no training preset trains org/unknown-model"
+        ):
+            runner._select_presets()
+
+    def test_a_preset_needs_no_more_chips_than_the_worker_has(self):
+        import ttml.training
+
+        ttml.training.PRESETS.clear()
+        _preset("wide/p150-full", "full", mesh_shape=(1, 4))
+        with pytest.raises(
+            ValueError, match="trains on 4 chips, and this worker has 2"
+        ):
+            _build_runner(_settings(), device_id="0,1")._select_presets()
+        assert _build_runner(_settings(), device_id="0,1,2,3")._select_presets()
+
+
+class TestTrainingConfig:
+    def test_maps_request_fields_onto_the_preset(self, runner):
         request = _request(
             model={"lora": {"r": 16, "alpha": 32}},
             optimizer={"lr": 1e-4, "weight_decay": 0.0},
@@ -188,80 +307,143 @@ class TestJobConfig:
             checkpoint={"save_strategy": {"type": "step", "frequency": 40}},
         )
 
-        assert runner._job_config(request) == {
-            "strategy": "sft",
-            "model": {
-                "name": HF_REPO_ID,
-                "max_sequence_length": 256,
-                "lora": {
-                    "r": 16,
-                    "alpha": 32,
-                    "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
+        assert runner._training_config(request) == {
+            "training_config": {
+                "model_source": HF_REPO_ID,
+                "seed": 23,
+                "batch_size": 8,
+                "validation_batch_size": 8,
+                "num_epochs": 3,
+                "gradient_accumulation_steps": 4,
+                "eval_every": 20,
+                "optimizer": {"type": "AdamW", "lr": 1e-4, "weight_decay": 0.0},
+                "checkpoint_dir": "/tmp/job",
+                "model_save_interval": 40,
+                "sft_config": {
+                    "model": {"provider": "hf", "options": {}},
+                    "data": {"provider": "sst2", "options": {}},
+                    "eval_on_start": True,
+                    "eval_on_end": True,
+                    "lora": {
+                        "r": 16,
+                        "alpha": 32,
+                        "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
+                    },
+                    "checkpoint": {
+                        "format": "peft",
+                        "save_last": True,
+                        "base_model_name_or_path": HF_REPO_ID,
+                    },
                 },
             },
-            "device": {"mesh_shape": [1, 1]},
-            "data": {"provider": "sst2", "options": {}, "batch_size": 8},
-            "optimizer": {"type": "AdamW", "lr": 1e-4, "weight_decay": 0.0},
-            "run": {
-                "epochs": 3,
-                "gradient_accumulation_steps": 4,
-                "seed": 23,
-                "eval_interval": 20,
-                "eval_on_start": True,
-                "eval_on_end": True,
+            # The preset's own.
+            "transformer_config": {
+                "max_sequence_length": 256,
+                "runner_type": "memory_efficient",
             },
-            "checkpoint": {
-                "output_dir": "/tmp/job",
-                "every": 40,
-                "save_last": True,
-                "format": "peft",
-                "base_model_name_or_path": HF_REPO_ID,
-            },
+            "device_config": {"mesh_shape": [1, 1]},
         }
 
+    def test_a_full_fine_tune_trains_every_weight_and_keeps_its_last_checkpoints(
+        self, runner
+    ):
+        config = runner._training_config(
+            _request(
+                model={"lora": None},
+                checkpoint={"save_strategy": {"type": "step", "frequency": 100}},
+            )
+        )
+        sft = config["training_config"]["sft_config"]
+        assert "lora" not in sft
+        assert sft["checkpoint"] == {"format": "tt", "save_last": True, "keep_last": 2}
+
     def test_optimizer_defaults_to_adamw(self, runner):
-        assert runner._job_config(_request())["optimizer"]["type"] == "AdamW"
+        config = runner._training_config(_request())
+        assert config["training_config"]["optimizer"]["type"] == "AdamW"
 
     def test_names_the_optimizer_as_ttml_does(self, runner):
-        config = runner._job_config(_request(optimizer={"type": "ADAMW"}))
-        assert config["optimizer"]["type"] == "AdamW"
+        config = runner._training_config(_request(optimizer={"type": "ADAMW"}))
+        assert config["training_config"]["optimizer"]["type"] == "AdamW"
 
     def test_seed_defaults_to_zero(self, runner):
-        assert runner._job_config(_request())["run"]["seed"] == 0
+        assert runner._training_config(_request())["training_config"]["seed"] == 0
 
     def test_weight_decay_defaults_to_adamws_own(self, runner):
-        assert runner._job_config(_request())["optimizer"]["weight_decay"] == 0.01
+        optimizer = runner._training_config(_request())["training_config"]["optimizer"]
+        assert optimizer["weight_decay"] == 0.01
 
     def test_no_save_writes_no_checkpoints(self, runner):
-        config = runner._job_config(
+        config = runner._training_config(
             _request(checkpoint={"save_strategy": {"type": "none"}})
         )
-        assert config["checkpoint"] is None
+        assert "checkpoint" not in config["training_config"]["sft_config"]
+        assert "checkpoint_dir" not in config["training_config"]
 
-    def test_passes_a_step_limit_to_the_job(self, runner):
-        config = runner._job_config(
+    def test_passes_a_step_limit(self, runner):
+        config = runner._training_config(
             _request(stopping_criteria={"type": "step", "limit": 15})
         )
-        assert config["run"]["max_steps"] == 15
-        assert "epochs" not in config["run"]
+        assert config["training_config"]["max_steps"] == 15
+        assert "num_epochs" not in config["training_config"]
 
     def test_never_validates_without_a_validation_frequency(self, runner):
-        run = runner._job_config(_request())["run"]
-        assert (run["eval_interval"], run["eval_on_start"], run["eval_on_end"]) == (
-            0,
-            False,
-            False,
-        )
+        config = runner._training_config(_request())
+        sft = config["training_config"]["sft_config"]
+        assert (
+            config["training_config"]["eval_every"],
+            sft["eval_on_start"],
+            sft["eval_on_end"],
+        ) == (0, False, False)
 
     def test_built_in_datasets_carry_no_options(self, runner):
-        assert runner._job_config(_request())["data"]["options"] == {}
+        sft = runner._training_config(_request())["training_config"]["sft_config"]
+        assert sft["data"]["options"] == {}
 
-    def test_names_the_dataset_provider_in_lower_case(self, runner):
-        config = runner._job_config(_request(dataset={"id": "SST2"}))
-        assert config["data"]["provider"] == "sst2"
+    def test_names_a_built_in_dataset_provider_in_lower_case(self, runner):
+        config = runner._training_config(_request(dataset={"id": "SST2"}))
+        assert config["training_config"]["sft_config"]["data"]["provider"] == "sst2"
+
+    def test_names_a_plugins_dataset_provider_as_given_with_its_options(self, runner):
+        config = runner._training_config(
+            _request(dataset={"id": "MyReviews", "options": {"split": "2026-11"}})
+        )
+        data = config["training_config"]["sft_config"]["data"]
+        assert data == {"provider": "MyReviews", "options": {"split": "2026-11"}}
+
+    def test_passes_an_optimizer_type_with_its_options(self, runner):
+        config = runner._training_config(
+            _request(optimizer={"type": "Lion", "options": {"betas": [0.9, 0.99]}})
+        )
+        assert config["training_config"]["optimizer"] == {
+            "type": "Lion",
+            "lr": 2e-5,
+            "weight_decay": 0.01,
+            "betas": [0.9, 0.99],
+        }
+
+    def test_trains_with_ttmls_own_loss_by_default(self, runner):
+        sft = runner._training_config(_request())["training_config"]["sft_config"]
+        assert "loss" not in sft
+
+    def test_names_a_loss_with_its_options(self, runner):
+        config = runner._training_config(
+            _request(loss={"type": "label_smoothing", "options": {"epsilon": 0.1}})
+        )
+        assert config["training_config"]["sft_config"]["loss"] == {
+            "type": "label_smoothing",
+            "options": {"epsilon": 0.1},
+        }
+
+    def test_names_the_models_provider_with_its_options(self, runner):
+        config = runner._training_config(
+            _request(model={"provider": "store", "options": {"root": "/models"}})
+        )
+        sft = config["training_config"]["sft_config"]
+        assert sft["model"] == {"provider": "store", "options": {"root": "/models"}}
+        assert config["training_config"]["model_source"] == HF_REPO_ID
 
     def test_maps_a_custom_dataset(self, runner):
-        config = runner._job_config(
+        config = runner._training_config(
             _request(
                 dataset={
                     "id": "custom",
@@ -279,8 +461,9 @@ class TestJobConfig:
             )
         )
 
-        assert config["data"]["provider"] == "custom"
-        assert config["data"]["options"] == {
+        data = config["training_config"]["sft_config"]["data"]
+        assert data["provider"] == "custom"
+        assert data["options"] == {
             "train_path": "/datasets/train.jsonl",
             "validation_path": "/datasets/val.jsonl",
             "file_type": "jsonl",
@@ -289,7 +472,7 @@ class TestJobConfig:
         }
 
     def test_a_custom_dataset_may_omit_all_but_the_train_path(self, runner):
-        config = runner._job_config(
+        config = runner._training_config(
             _request(
                 dataset={
                     "id": "custom",
@@ -299,12 +482,12 @@ class TestJobConfig:
         )
 
         # The template's fields are read from same-named columns without a mapping.
-        assert config["data"]["options"] == {
+        assert config["training_config"]["sft_config"]["data"]["options"] == {
             "train_path": "/datasets/train.json",
             "file_type": "json",
             "template": "alpaca",
         }
-        assert config["run"]["eval_interval"] == 0
+        assert config["training_config"]["eval_every"] == 0
 
 
 class TestValidate:
@@ -315,9 +498,23 @@ class TestValidate:
         with pytest.raises(ValueError, match="does not match"):
             runner._validate(_request(device_type="p300"))
 
-    def test_rejects_full_fine_tuning(self, runner):
-        with pytest.raises(ValueError, match="Full fine-tuning is not supported"):
+    def test_accepts_full_fine_tuning_with_a_full_preset(self, runner):
+        runner._validate(_request(model={"lora": None}))
+
+    def test_rejects_a_method_no_preset_covers(self):
+        import ttml.training
+
+        del ttml.training.PRESETS["llama-3.1-8b/p150-full"]
+        runner = _build_runner(_settings())
+        runner._presets = runner._select_presets()
+        with pytest.raises(ValueError, match=r"with \['lora'\] only, not full"):
             runner._validate(_request(model={"lora": None}))
+
+    def test_rejects_a_job_past_the_presets_limits(self, runner):
+        with pytest.raises(ValueError, match="max_sequence_length 4096 is past"):
+            runner._validate(_request(max_length=4096))
+        with pytest.raises(ValueError, match="tokens a device: past"):
+            runner._validate(_request(max_length=2048, batch_size=64))
 
     def test_rejects_another_task_type(self, runner):
         with pytest.raises(ValueError, match="task_type must be 'CAUSAL_LM'"):
@@ -327,15 +524,17 @@ class TestValidate:
         with pytest.raises(ValueError, match="dtype must be 'bfloat16'"):
             runner._validate(_request(dtype="float32"))
 
-    def test_rejects_an_unknown_optimizer(self, runner):
-        with pytest.raises(
-            ValueError, match=r"optimizer.type must be one of \['adamw'\]"
-        ):
-            runner._validate(_request(optimizer={"type": "sgd"}))
-
-    def test_rejects_an_unknown_dataset(self, runner):
-        with pytest.raises(ValueError, match="dataset.id must be one of"):
-            runner._validate(_request(dataset={"id": "nonexistent"}))
+    def test_leaves_the_component_names_to_ttml(self, runner):
+        # ttml.training knows its plug-ins' names, and checks them before it
+        # opens the device.
+        runner._validate(
+            _request(
+                dataset={"id": "MyReviews"},
+                optimizer={"type": "Lion"},
+                loss={"type": "label_smoothing"},
+                model={"provider": "store"},
+            )
+        )
 
     @pytest.mark.parametrize("dataset_id", ["SST2", "Alpaca"])
     def test_matches_dataset_ids_case_insensitively(self, runner, dataset_id):
@@ -393,6 +592,24 @@ class TestTrainingRequest:
                     "custom_options": {"train_dataset_path": "/datasets/train.json"},
                 }
             )
+
+    def test_a_custom_dataset_takes_custom_options_not_options(self):
+        with pytest.raises(ValidationError, match="takes custom_options, not options"):
+            _request(
+                dataset={
+                    "id": "custom",
+                    "custom_options": {"train_dataset_path": "/datasets/train.json"},
+                    "options": {"split": "a"},
+                }
+            )
+
+    def test_optimizer_options_do_not_repeat_its_fields(self):
+        with pytest.raises(ValidationError, match=r"repeats \['lr'\]"):
+            _request(optimizer={"options": {"lr": 1e-3}})
+
+    def test_a_loss_names_its_type(self):
+        with pytest.raises(ValidationError, match="type"):
+            _request(loss={"options": {"epsilon": 0.1}})
 
     def test_validation_frequency_zero_is_allowed(self):
         request = _request(metrics={"validation": {"frequency": 0}})
@@ -503,8 +720,9 @@ class TestRun:
 
         assert runner.run([request]) == ["/tmp/job"]
         assert runner._control_callback._request is request
-        # The job is left ready for the next one.
-        assert runner._job.config is None and runner._job.trainer is None
+        # Training is left ready for the next job.
+        assert runner._training.config is None
+        assert runner._training.trainer is None
 
     @pytest.mark.asyncio
     async def test_records_a_step_and_the_checkpoint_the_job_saves(self, runner):
@@ -515,7 +733,7 @@ class TestRun:
             checkpoint={"save_strategy": {"type": "step", "frequency": 1}},
         )
 
-        with _scripted(runner._job, _one_step(2.0, lr=1e-4, save=True)):
+        with _scripted(runner._training, _one_step(2.0, lr=1e-4, save=True)):
             runner.run([request])
 
         [metric] = request._training_metrics
@@ -538,11 +756,11 @@ class TestRun:
         await runner.warmup()
         boom = RuntimeError("device fell over")
 
-        with _scripted(runner._job, _raising(boom)):
+        with _scripted(runner._training, _raising(boom)):
             with pytest.raises(RuntimeError, match="device fell over"):
                 runner.run([_request()])
 
-        # The job already notified the callbacks, so the runner must not again.
+        # Training already notified the callbacks, so the runner must not again.
         assert _job_failures(runner) == ["Job failed at step 0: device fell over"]
 
     @pytest.mark.asyncio
@@ -551,7 +769,9 @@ class TestRun:
 
         await runner.warmup()
 
-        with _scripted(runner._job, _raising(StopTraining("Job cancelled at step 2"))):
+        with _scripted(
+            runner._training, _raising(StopTraining("Job cancelled at step 2"))
+        ):
             assert runner.run([_request()]) == ["/tmp/job"]
 
         assert _job_failures(runner) == []
@@ -563,12 +783,12 @@ class TestRun:
         request._cancel_event = MagicMock()
         request._cancel_event.is_set.side_effect = [False, True]
 
-        def script(job, trainer):
-            _fire(job, trainer, "on_train_begin")
-            _fire(job, trainer, "on_after_backward", None)
+        def script(training, trainer):
+            _fire(training, trainer, "on_train_begin")
+            _fire(training, trainer, "on_after_backward", None)
             raise AssertionError("the job went on after it was cancelled")
 
-        with _scripted(runner._job, script):
+        with _scripted(runner._training, script):
             assert runner.run([request]) == ["/tmp/job"]
 
         assert runner._control_callback.stop_reason.startswith(
@@ -581,7 +801,7 @@ class TestRun:
         await runner.warmup()
         boom = RuntimeError("dataset missing")
 
-        with patch.object(type(runner._job), "_build", side_effect=boom):
+        with patch.object(type(runner._training), "_build", side_effect=boom):
             with pytest.raises(RuntimeError, match="dataset missing"):
                 runner.run([_request()])
 
@@ -592,7 +812,7 @@ class TestRun:
         await runner.warmup()
         boom = RuntimeError("download failed")
 
-        with patch.object(type(runner._job), "_build", side_effect=boom):
+        with patch.object(type(runner._training), "_build", side_effect=boom):
             with pytest.raises(RuntimeError, match="download failed"):
                 runner.run([_request()])
 
@@ -613,7 +833,7 @@ class TestRun:
             metrics={"train": {"frequency": 5}, "validation": {"frequency": frequency}}
         )
 
-        with _scripted(runner._job, _one_step(2.0)):
+        with _scripted(runner._training, _one_step(2.0)):
             runner.run([request])
 
         announced = [m for m in _info_messages(runner.logger) if "First" in m]
@@ -626,7 +846,7 @@ class TestRun:
     async def test_logs_an_invalid_request_as_raised(self, runner):
         await runner.warmup()
 
-        with patch.object(type(runner._job), "_build") as build:
+        with patch.object(type(runner._training), "_build") as build:
             with pytest.raises(ValueError, match="does not match") as raised:
                 runner.run([_request(device_type="p300")])
 
@@ -642,7 +862,7 @@ class TestRun:
     ):
         await runner.warmup()
 
-        with patch.object(type(runner._job), "_build") as build:
+        with patch.object(type(runner._training), "_build") as build:
             with pytest.raises(ValueError, match="dtype must be 'bfloat16'"):
                 runner.run([_request(dtype="float32")])
 
@@ -652,26 +872,57 @@ class TestRun:
     async def test_cleans_up_after_failure(self, runner):
         await runner.warmup()
 
-        with _scripted(runner._job, _raising(RuntimeError("boom"))):
+        with _scripted(runner._training, _raising(RuntimeError("boom"))):
             with pytest.raises(RuntimeError):
                 runner.run([_request()])
 
-        assert runner._job.config is None and runner._job.trainer is None
+        assert runner._training.config is None
+        assert runner._training.trainer is None
+
+
+class TestReleasesTheChips:
+    """Between jobs the worker lets go of the chips, so a model export (another
+    process) can open them."""
+
+    @pytest.mark.asyncio
+    async def test_after_warmup_and_after_each_job_failed_or_not(self, runner):
+        import ttml.core.distributed as distributed
+
+        before = len(distributed.RELEASES)
+        await runner.warmup()
+        assert len(distributed.RELEASES) == before + 1
+        runner.run([_request()])
+        assert len(distributed.RELEASES) == before + 2
+        with _scripted(runner._training, _raising(RuntimeError("boom"))):
+            with pytest.raises(RuntimeError):
+                runner.run([_request()])
+        assert len(distributed.RELEASES) == before + 3
+
+    @pytest.mark.asyncio
+    async def test_a_release_that_fails_is_logged(self, runner):
+        with patch(
+            "ttml.core.distributed.release_metal_env",
+            side_effect=RuntimeError("live device tensors"),
+        ):
+            await runner.warmup()
+        runner.logger.warning.assert_any_call(
+            "Device 0: could not release the chips: live device tensors"
+        )
 
 
 class TestCleanup:
     @pytest.mark.asyncio
     async def test_cleanup_drops_the_run_and_keeps_callbacks(self, runner):
         await runner.warmup()
-        job = runner._job
-        job.setup(runner._job_config(_request()))
-        assert job.trainer is not None
+        training = runner._training
+        training.setup(runner._training_config(_request()))
+        assert training.trainer is not None
 
-        job.cleanup()
+        training.cleanup()
 
-        assert job.trainer is None and job.config is None
+        assert training.trainer is None and training.config is None
         # Callbacks are owned by the runner and outlive every job.
-        assert job.callbacks == [
+        assert training.callbacks == [
             runner._metrics_callback,
             runner._checkpoint_callback,
             runner._control_callback,
@@ -684,14 +935,13 @@ class TestJobControlCallback:
 
         callback = JobControlCallback(MagicMock())
         callback.bind(request)
-        callback.bind_job(_fake_job())
         return callback
 
-    def test_is_a_ttml_job_callback(self):
-        import ttml.jobs
+    def test_is_a_ttml_training_callback(self):
+        import ttml.training
         from tt_model_runners.training_runners.callbacks import JobCallback
 
-        assert issubclass(JobCallback, ttml.jobs.JobCallback)
+        assert issubclass(JobCallback, ttml.training.TrainingCallback)
 
     def test_does_not_stop_a_running_job(self):
         # The job's own step limit ends the run, not this callback.
@@ -784,7 +1034,7 @@ class TestJobControlCallback:
         request._cancel_event = None
         callback = self._callback(request)
 
-        callback.on_setup_error(_fake_job(), RuntimeError("no weights"))
+        callback.on_setup_error(MagicMock(), RuntimeError("no weights"))
         error_messages = [
             call.args[0] for call in callback._logger.error.call_args_list
         ]
@@ -793,12 +1043,11 @@ class TestJobControlCallback:
 
 
 class TestJobMetricsCallback:
-    def _callback(self, request, total_steps=10, epoch=0):
+    def _callback(self, request):
         from tt_model_runners.training_runners.callbacks import JobMetricsCallback
 
         callback = JobMetricsCallback(MagicMock())
         callback.bind(request)
-        callback.bind_job(_fake_job(total_steps=total_steps, epoch=epoch))
         return callback
 
     def test_records_the_step_loss_and_learning_rate(self):
@@ -831,8 +1080,8 @@ class TestJobMetricsCallback:
 
     def test_records_the_last_step_of_a_shorter_window(self):
         request = _request(metrics={"train": {"frequency": 2}})
-        callback = self._callback(request, total_steps=3)
-        trainer = _fake_trainer()
+        callback = self._callback(request)
+        trainer = _fake_trainer(max_steps=3)
 
         for step, loss in enumerate((1.0, 3.0, 5.0), start=1):
             _end_step(callback, trainer, step, loss=loss)
@@ -870,9 +1119,9 @@ class TestJobMetricsCallback:
             stopping_criteria={"type": "epoch", "limit": 3},
             checkpoint={"save_strategy": {"type": "none"}},
         )
-        callback = self._callback(request, epoch=1)
+        callback = self._callback(request)
 
-        _end_step(callback, _fake_trainer(), 12)
+        _end_step(callback, _fake_trainer(epoch=1), 12)
 
         assert _info_messages(callback._logger)[0] == "Epoch 2/3 | Step 12"
         assert request._training_metrics[0]["epoch"] == 2
@@ -989,19 +1238,16 @@ class TestJobMetricsCallback:
 
 
 class TestAdapterCheckpointCallback:
-    def _callback(self, request, epoch=0):
+    def _callback(self, request):
         from tt_model_runners.training_runners.callbacks import (
             AdapterCheckpointCallback,
             JobMetricsCallback,
         )
 
-        job = _fake_job(epoch=epoch)
         metrics = JobMetricsCallback(MagicMock())
         metrics.bind(request)
-        metrics.bind_job(job)
         callback = AdapterCheckpointCallback(MagicMock(), metrics)
         callback.bind(request)
-        callback.bind_job(job)
         return callback, metrics
 
     def test_records_each_checkpoint_the_job_saves(self):
@@ -1035,13 +1281,13 @@ class TestAdapterCheckpointCallback:
 
     def test_reports_epochs_from_one_like_the_metrics(self):
         request = _request()
-        callback, _ = self._callback(request, epoch=2)
+        callback, _ = self._callback(request)
 
-        callback.on_save(_fake_trainer(step=30), 30, "/tmp/job/ckpt-step-30")
+        callback.on_save(_fake_trainer(step=30, epoch=2), 30, "/tmp/job/ckpt-step-30")
 
         assert request._training_checkpoints[0]["epoch"] == 3
 
-    def test_leaves_saving_to_the_job(self):
+    def test_leaves_saving_to_ttml(self):
         from tt_model_runners.training_runners.callbacks import (
             AdapterCheckpointCallback,
         )

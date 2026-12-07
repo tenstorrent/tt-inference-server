@@ -972,7 +972,9 @@ The TT Inference Server can be configured using environment variables or by modi
 | `MODEL_SERVICE` | `None` | Specifies which model service implementation to use for inference. If not set, the default service for the selected model runner will be used |
 | `MODEL_WEIGHTS_PATH` | `""` | Path to the main model weights. Used if `HF_HOME` is not set. |
 | `PREPROCESSING_MODEL_WEIGHTS_PATH` | `""` | Path to preprocessing model weights (e.g., for audio preprocessing). Used if `HF_HOME` is not set. |
-| `TRAINING_MODEL` | `None` | HuggingFace model ID used by the fine-tuning catalog when `MODEL_SERVICE=training` |
+| `TRAINING_MODEL` | `None` | The model the training server trains (`MODEL_SERVICE=training`): a model name of the server, or a HuggingFace model ID that a ttml.training preset covers on the device |
+| `TRAINING_PRESETS` | `None` | The ttml.training presets the training runner trains with, comma-separated, at most one per method (`lora`, `full`); unset, the one preset per method that covers `TRAINING_MODEL` on the device |
+| `TRAINING_FULL_KEEP_CHECKPOINTS` | `2` | How many of a full fine-tune's checkpoints a job keeps (0 keeps every one) |
 | `CHAT_TEMPLATE_KWARGS` | `{}` | Extra kwargs passed to `tokenizer.apply_chat_template` for chat completions (e.g. Qwen3 thinking mode flags) |
 | `SDXL_IMAGE_RESOLUTION` | `(1024, 1024)` | Output resolution for SDXL text-to-image. Must be one of the values in `SDXL_VALID_IMAGE_RESOLUTIONS` |
 | `TRACE_REGION_SIZE` | `34541598` | Memory size allocated for model tracing operations (in bytes) |
