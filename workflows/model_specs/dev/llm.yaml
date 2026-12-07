@@ -8649,6 +8649,8 @@ templates:
       checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
       # the checkpoint's AutoTokenizer is remote code (tokenization_qwen4.py, tiktoken): benchmark clients need it
       tokenizer_trust_remote_code: true
+      # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
+      eval_config_variant: qwen4-35b-a3b-qb2
 # Qwen/Qwen4-35B-A3B agentic profile (--impl qwen4-35b-a3b-qb2-agentic): the same model code and caches as
 # qwen4-35b-a3b-qb2, 8 seats at 262K with decode batch buckets and async token read, prefix caching on. Serves
 # DeepSWE (MiMo's nightly 4 at 4 trials at once; DeepSWE-113 shards at 8). Needs the CI image with the buckets series,
@@ -8724,6 +8726,8 @@ templates:
       checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
       # the checkpoint's AutoTokenizer is remote code (tokenization_qwen4.py, tiktoken): benchmark clients need it
       tokenizer_trust_remote_code: true
+      # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
+      eval_config_variant: qwen4-35b-a3b-qb2-agentic
 # Qwen/Qwen4-35B-A3B 1M profile (--impl qwen4-35b-a3b-qb2-1m): the same model code and caches as qwen4-35b-a3b-qb2,
 # one 1M-token sequence, 8-bit n-gram table. The 16-seat 262K profile serves every other row and the evals; this one
 # serves the 512K and 1M benchmark rows (one 1M prefill would stall a shared server for ~30 min).
@@ -8795,3 +8799,5 @@ templates:
       checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
       # the checkpoint's AutoTokenizer is remote code (tokenization_qwen4.py, tiktoken): benchmark clients need it
       tokenizer_trust_remote_code: true
+      # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
+      eval_config_variant: qwen4-35b-a3b-qb2-1m

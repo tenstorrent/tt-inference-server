@@ -664,6 +664,43 @@
                 }
             }
         },
+        "Qwen/Qwen4-35B-A3B": {
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen4-35b-a3b-qb2",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300X2"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen4-35b-a3b-qb2-agentic",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300X2"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen4-35b-a3b-qb2-1m",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300X2"
+                            ]
+                        }
+                    }
+                }
+            ]
+        },
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": {
             "inference_engine": "vLLM",
             "impl": "nemotron35-lightning-qb2",
