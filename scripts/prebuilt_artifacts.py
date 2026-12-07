@@ -13,6 +13,7 @@ one such start this tool packages both, so later starts load them instead:
                                                        shared by the variants of the model
     release-file                                       one JSON file that names both
     model-info                                         what CI takes from the model's spec
+    image-info                                         what an image with baked kernels was built for
 
 What the tool has to know of a model is in its model spec (workflows/model_specs/),
 under metadata.prebuilt_artifacts:
@@ -34,6 +35,9 @@ resolves a catalog model on a device as run.py does, fails when its spec has no
 metadata.prebuilt_artifacts and else writes the variant name, the name of the
 weights repo and the container folders of the converted weights and the
 original checkpoint; it loads the catalog, which needs PyYAML as run.py does.
+build-image labels the image with the model, the device, the commits and the
+weights when it is given them; image-info reads that back, so a later job needs
+the image reference alone.
 
 Run it from the repo root: python3 scripts/prebuilt_artifacts.py <command> --help
 tt-weights upload needs huggingface_hub and takes the token from HF_TOKEN.
@@ -87,9 +91,12 @@ from scripts.tt_weights_download import (
     variant_argument,
 )
 from workflows.kernel_cache import (
+    IMAGE_LABELS,
     KERNEL_CACHE_CONTAINER_DIR,
     KERNEL_CACHE_ENV,
     KERNEL_CACHE_MANIFEST_CONTAINER_PATH,
+    WEIGHTS_IMAGE_LABELS,
+    WEIGHTS_MANIFEST_CONTAINER_PATH,
 )
 
 # Environment variables of tt-metal and the media server that change tt-metal's
@@ -124,6 +131,8 @@ KERNEL_MANIFEST_FIELDS = (
 
 # tt-weights upload writes to this branch of the weights repo and tags the result.
 WEIGHTS_BRANCH = "main"
+# What --manifest-out of tt-weights upload adds to a manifest: the published version.
+PUBLISHED_WEIGHTS_FIELDS = ("repo", "variant", "tag", "commit")
 MESH_SHAPE = re.compile(r"mesh(\d+x\d+)_")
 # Key of a model spec's metadata that holds what this tool has to know of the model.
 SPEC_METADATA_KEY = "prebuilt_artifacts"
@@ -215,6 +224,14 @@ def image_env(image: str) -> dict:
         )
     )
     return dict(entry.split("=", 1) for entry in entries or [] if "=" in entry)
+
+
+def image_labels(image: str) -> dict:
+    labels = docker(
+        ["image", "inspect", "--format", "{{json .Config.Labels}}", image],
+        capture=True,
+    )
+    return json.loads(labels) or {}
 
 
 def env_file_values(path: Path, recorded: list[str]) -> dict:
@@ -339,15 +356,15 @@ def spec_extra_files(path: Path) -> list[str]:
     return files
 
 
-def read_kernel_manifest(path: Path, base_image: str) -> dict:
+def read_kernel_manifest(path: Path, base_image: str | None) -> dict:
     """The kernel manifest at path; an error when it describes another base image.
 
-    Its kernel_cache_path has to be the path Dockerfile.kernel-cache puts the
-    cache at. build_key_env maps the variables the capture run recorded to
-    their values, None for an unset one.
+    Without a base image, any is taken. Its kernel_cache_path has to be the
+    path Dockerfile.kernel-cache puts the cache at. build_key_env maps the
+    variables the capture run recorded to their values, None for an unset one.
     """
     manifest = manifest_fields(read_json(path), KERNEL_MANIFEST_FIELDS, path)
-    if manifest["base_image"] != base_image:
+    if base_image is not None and manifest["base_image"] != base_image:
         raise CliError(
             f"the kernel manifest {path} was made for base image "
             f"{manifest['base_image']}, not {base_image}"
@@ -461,13 +478,20 @@ def kernel_cache_manifest(args) -> None:
     step(f"manifest: {out}")
 
 
-def render_kernel_cache_dockerfile(build_key_env: dict) -> str:
+def render_kernel_cache_dockerfile(
+    build_key_env: dict, weights_manifest: str | None = None
+) -> str:
     """Dockerfile.kernel-cache plus the variables a kernel manifest records, in its order.
 
     A deployment that sets none of them then starts with the values the cache was
-    compiled for, and hits it.
+    compiled for, and hits it. A staged weights manifest is copied next to the
+    kernel manifest.
     """
     lines = [KERNEL_CACHE_DOCKERFILE.read_text(encoding="utf-8").rstrip("\n"), ""]
+    if weights_manifest:
+        lines.append(
+            f"COPY --chmod=644 {weights_manifest} {WEIGHTS_MANIFEST_CONTAINER_PATH}"
+        )
     for name, value in build_key_env.items():
         if value is None:
             continue
@@ -478,9 +502,41 @@ def render_kernel_cache_dockerfile(build_key_env: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def labels_of_the_image(args) -> dict:
+    """Labels build-image sets: none for a call that names nothing of the image.
+
+    The model, the device and the two commits are given together. A weights
+    manifest needs them and adds the repo, variant and tag it names.
+    """
+    identity = {field: getattr(args, field) for field in IMAGE_LABELS}
+    if args.weights_manifest is None and set(identity.values()) == {None}:
+        return {}
+    missing = [
+        f"--{field.replace('_', '-')}"
+        for field, value in identity.items()
+        if not (value or "").strip()
+    ]
+    if missing:
+        raise CliError(
+            "an image that names what it was built for needs --model, --device, "
+            f"--tt-metal-sha and --server-sha; missing or empty: {', '.join(missing)}"
+        )
+    labels = {IMAGE_LABELS[field]: value for field, value in identity.items()}
+    if args.weights_manifest:
+        weights = manifest_fields(
+            read_json(args.weights_manifest),
+            PUBLISHED_WEIGHTS_FIELDS,
+            args.weights_manifest,
+        )
+        for field, label in WEIGHTS_IMAGE_LABELS.items():
+            labels[label] = weights[field]
+    return labels
+
+
 def build_kernel_cache_image(args) -> None:
     base_image, cache_dir, tag = args.base_image, args.cache_dir, args.tag
     manifest = read_kernel_manifest(args.manifest, base_image)
+    labels = labels_of_the_image(args)
     files = kernel_cache_files(cache_dir)
     size = sum(file_size for _, file_size in files)
     missing = [
@@ -503,13 +559,20 @@ def build_kernel_cache_image(args) -> None:
             shutil.copyfile(source, target, follow_symlinks=False)
         shutil.copyfile(args.manifest, context / "kernel_cache_manifest.json")
         shutil.copyfile(DOWNLOAD_SCRIPT, context / DOWNLOAD_SCRIPT.name)
+        weights_manifest = None
+        if args.weights_manifest:
+            weights_manifest = PurePosixPath(WEIGHTS_MANIFEST_CONTAINER_PATH).name
+            shutil.copyfile(args.weights_manifest, context / weights_manifest)
         dockerfile = context / "Dockerfile"
         dockerfile.write_text(
-            render_kernel_cache_dockerfile(manifest["build_key_env"]), encoding="utf-8"
+            render_kernel_cache_dockerfile(manifest["build_key_env"], weights_manifest),
+            encoding="utf-8",
         )
         step(f"stage: {len(files)} files, {gigabytes(size)} in {context}")
 
         step(f"build: {tag} from {base_image}")
+        for label, value in labels.items():
+            step(f"label: {label}={value}")
         docker(
             [
                 "build",
@@ -517,6 +580,11 @@ def build_kernel_cache_image(args) -> None:
                 f"BASE_IMAGE={base_image}",
                 "--tag",
                 tag,
+                *(
+                    argument
+                    for label, value in labels.items()
+                    for argument in ("--label", f"{label}={value}")
+                ),
                 "--file",
                 str(dockerfile),
                 str(context),
@@ -525,6 +593,75 @@ def build_kernel_cache_image(args) -> None:
         )
     image_id = docker(["image", "inspect", "--format", "{{.Id}}", tag], capture=True)
     step(f"image-id: {image_id}")
+
+
+def copy_from_image(image: str, sources: list[str], folder: Path) -> list[Path]:
+    """Copy files of an image into a folder, under their names.
+
+    The container they are read from is created and removed, never started.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    targets = [folder / PurePosixPath(source).name for source in sources]
+    container = docker(["create", image], capture=True)
+    try:
+        for source, target in zip(sources, targets):
+            docker(["cp", f"{container}:{source}", str(target)], capture=True)
+    finally:
+        docker(["rm", container], capture=True)
+    return targets
+
+
+def write_image_info(args) -> None:
+    """What a local image says it was built for, and with --extract-dir its manifests."""
+    image = args.image
+    cache_path = image_env(image).get(KERNEL_CACHE_ENV)
+    if cache_path != KERNEL_CACHE_CONTAINER_DIR:
+        raise CliError(
+            f"{image} holds no baked kernel cache: its {KERNEL_CACHE_ENV} is "
+            f"{cache_path or 'not set'}, not {KERNEL_CACHE_CONTAINER_DIR}"
+        )
+    labels = image_labels(image)
+    weights = {
+        field: labels.get(label) for field, label in WEIGHTS_IMAGE_LABELS.items()
+    }
+    wanted = [*IMAGE_LABELS.values()]
+    if any(weights.values()):
+        wanted += WEIGHTS_IMAGE_LABELS.values()
+    missing = [label for label in wanted if not labels.get(label)]
+    if missing:
+        raise CliError(
+            f"{image} does not name what it was built for: it has no label "
+            f"{', '.join(missing)}. kernel-cache build-image sets them when it "
+            "gets --model, --device, --tt-metal-sha and --server-sha."
+        )
+    info = {
+        "image": image,
+        **{field: labels[label] for field, label in IMAGE_LABELS.items()},
+        "tt_weights": weights if any(weights.values()) else None,
+        "kernel_cache_path": cache_path,
+        "kernel_manifest": None,
+        "weights_manifest": None,
+    }
+    if args.extract_dir:
+        sources = [KERNEL_CACHE_MANIFEST_CONTAINER_PATH]
+        if info["tt_weights"]:
+            sources.append(WEIGHTS_MANIFEST_CONTAINER_PATH)
+        copied = copy_from_image(image, sources, args.extract_dir)
+        read_kernel_manifest(copied[0], None)
+        info["kernel_manifest"] = str(copied[0])
+        if info["tt_weights"]:
+            held = manifest_fields(
+                read_json(copied[1]), PUBLISHED_WEIGHTS_FIELDS, copied[1]
+            )
+            if any(held[field] != value for field, value in weights.items()):
+                raise CliError(
+                    f"the labels of {image} name other weights than its weights "
+                    f"manifest, copied to {copied[1]}"
+                )
+            info["weights_manifest"] = str(copied[1])
+        step(f"extract: {len(copied)} manifest(s) to {args.extract_dir}")
+    write_json(args.out, info)
+    step(f"image info: {args.out}")
 
 
 def check_log(args) -> int:
@@ -1051,7 +1188,7 @@ def write_release_file(args) -> None:
     if args.weights_manifest:
         tt_weights = manifest_fields(
             read_json(args.weights_manifest),
-            ("repo", "variant", "tag", "commit"),
+            PUBLISHED_WEIGHTS_FIELDS,
             args.weights_manifest,
         )
 
@@ -1225,7 +1362,9 @@ def build_parser() -> argparse.ArgumentParser:
         "add a captured kernel cache to the image it came from",
         "Builds the image locally, without compiler logs and temporary files, and "
         "prints 'image-id: <id>'. It stages a copy of the cache in TMPDIR, which "
-        "needs room for it.",
+        "needs room for it. With --model, --device, --tt-metal-sha and "
+        "--server-sha, given together, the image names what it was built for in "
+        "labels that image-info reads.",
     )
     build_image.add_argument(
         "--base-image",
@@ -1245,6 +1384,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="output of kernel-cache manifest; it is copied into the image",
     )
     build_image.add_argument("--tag", required=True, help="tag of the image to build")
+    build_image.add_argument(
+        "--weights-manifest",
+        type=path_argument,
+        help="output of tt-weights upload for the weights of the capture run; it "
+        f"is copied into the image as {WEIGHTS_MANIFEST_CONTAINER_PATH} and its "
+        "repo, variant and tag become labels. Needs the four options below",
+    )
+    build_image.add_argument("--model", help="model name, for the label of the image")
+    build_image.add_argument(
+        "--device", help="device type the kernels were compiled on, for the label"
+    )
+    build_image.add_argument(
+        "--tt-metal-sha", help="tt-metal commit of the image, for the label"
+    )
+    build_image.add_argument(
+        "--server-sha", help="tt-inference-server commit of the image, for the label"
+    )
 
     check = command(
         kernel_cache,
@@ -1365,8 +1521,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     release.add_argument(
         "--base-image",
-        required=True,
-        help="image the kernel cache was captured in; the kernel manifest must name it",
+        help="image the kernel cache was captured in; the kernel manifest must "
+        "name it. Leave it out for a manifest that image-info copied out of --image",
     )
     release.add_argument(
         "--image", required=True, help="reference of the image with the kernel cache"
@@ -1380,13 +1536,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--kernel-manifest",
         type=path_argument,
         required=True,
-        help="output of kernel-cache manifest",
+        help="output of kernel-cache manifest, or its copy from image-info",
     )
     release.add_argument(
         "--weights-manifest",
         type=path_argument,
-        help="output of tt-weights upload; without it the release file names the "
-        "image only",
+        help="output of tt-weights upload, or its copy from image-info; without "
+        "it the release file names the image only",
     )
     release.add_argument(
         "--tt-metal-sha", required=True, help="tt-metal commit of the image"
@@ -1442,6 +1598,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     info.add_argument(
         "--out", type=path_argument, required=True, help="JSON file to write"
+    )
+
+    image_info = command(
+        commands,
+        "image-info",
+        write_image_info,
+        "write what an image with a baked kernel cache was built for",
+        f"Reads the labels kernel-cache build-image set on a local image and "
+        f"writes a JSON file with image, model, device, tt_metal_sha, server_sha, "
+        f"tt_weights (repo, variant and tag, or null), kernel_cache_path, and "
+        f"kernel_manifest and weights_manifest (the files --extract-dir copied, "
+        f"else null). Exits 1 with one line when the {KERNEL_CACHE_ENV} of the "
+        f"image is not {KERNEL_CACHE_CONTAINER_DIR}, when a label is missing, and "
+        f"when the labels and the weights manifest name other weights.",
+    )
+    image_info.add_argument(
+        "--image", required=True, help="reference of an image docker holds locally"
+    )
+    image_info.add_argument(
+        "--out", type=path_argument, required=True, help="JSON file to write"
+    )
+    image_info.add_argument(
+        "--extract-dir",
+        type=path_argument,
+        help="folder to copy the kernel manifest and, when the image names "
+        "weights, the weights manifest to, for release-file. They are copied from "
+        "a container that is created and removed, never started",
     )
     return parser
 

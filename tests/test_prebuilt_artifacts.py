@@ -7,6 +7,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from scripts.prebuilt_artifacts import BUILD_KEY_ENV_VARS, KERNEL_CACHE_DOCKERFI
 from workflows.kernel_cache import (
     KERNEL_CACHE_CONTAINER_DIR,
     KERNEL_CACHE_MANIFEST_CONTAINER_PATH,
+    WEIGHTS_MANIFEST_CONTAINER_PATH,
 )
 from workflows.model_spec import (
     MODEL_SPEC_CATALOG_FILES,
@@ -56,11 +58,14 @@ def matches(path, patterns):
 class FakeDocker:
     """Stands in for subprocess.run: answers image inspect and keeps the build context.
 
-    The docker command named in `failing` exits 1.
+    A build makes the one image the later commands see: its labels, the files
+    its Dockerfile copies and its ENV lines. The docker command named in
+    `failing` exits 1.
     """
 
     def __init__(self):
         self.image_env, self.commands, self.build_context = [], [], None
+        self.image_labels, self.image_files = {}, {}
         self.failing = None
 
     def __call__(self, command, capture_output=False, text=False, env=None):
@@ -70,9 +75,31 @@ class FakeDocker:
         stdout = "sha256:1111\n"
         if "{{json .Config.Env}}" in command:
             stdout = json.dumps(self.image_env)
+        elif "{{json .Config.Labels}}" in command:
+            stdout = json.dumps(self.image_labels or None)
         elif command[1] == "build":
             self.build_context = tree(Path(command[-1]))
+            self._build(command)
+        elif command[1] == "create":
+            stdout = "c0ffee\n"
+        elif command[1] == "cp":
+            source = command[2].partition(":")[2]
+            if source not in self.image_files:
+                return SimpleNamespace(returncode=1, stdout="", stderr="no such file\n")
+            Path(command[3]).write_bytes(self.image_files[source])
         return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    def _build(self, command):
+        labels = [
+            value for flag, value in zip(command, command[1:]) if flag == "--label"
+        ]
+        self.image_labels = dict(label.split("=", 1) for label in labels)
+        for line in self.build_context["Dockerfile"].decode().splitlines():
+            words = shlex.split(line, comments=True)
+            if words[:1] == ["COPY"] and words[-2] in self.build_context:
+                self.image_files[words[-1]] = self.build_context[words[-2]]
+            elif words[:1] == ["ENV"]:
+                self.image_env.append(words[1])
 
 
 class FakeHub:
@@ -2030,3 +2057,254 @@ def test_release_hash_changes_only_with_what_is_deployed(
 
     assert second["created_utc"] != first["created_utc"]
     assert (second["release_hash"] == first["release_hash"]) is same_hash
+
+
+BAKED_IMAGE = "registry.example/media-server:1.0-aaa-bbb-1-kernels"
+IDENTITY = {
+    name: RELEASE_OPTIONS[name]
+    for name in ("--model", "--device", "--tt-metal-sha", "--server-sha")
+}
+LABELS = {
+    "com.tenstorrent.prebuilt.model": "example-model",
+    "com.tenstorrent.prebuilt.device": "galaxy",
+    "com.tenstorrent.prebuilt.tt-metal-sha": "aaa",
+    "com.tenstorrent.prebuilt.server-sha": "bbb",
+}
+WEIGHTS_LABELS = {
+    "com.tenstorrent.prebuilt.weights-repo": WEIGHTS_REPO,
+    "com.tenstorrent.prebuilt.weights-variant": VARIANT,
+    "com.tenstorrent.prebuilt.weights-tag": "t",
+}
+WEIGHTS_MANIFEST = {"schema_version": 1, **WEIGHTS}
+
+
+def bake(kernel_cache, tmp_path, options=IDENTITY, weights=WEIGHTS_MANIFEST):
+    """Exit code of a build-image of BAKED_IMAGE with these options and this weights manifest."""
+    argv = build_image_argv(kernel_cache, tmp_path, tag=BAKED_IMAGE)
+    for name, value in options.items():
+        argv += [name, value]
+    if weights:
+        weights_manifest = tmp_path / "out.json"
+        weights_manifest.write_text(json.dumps(weights))
+        argv += ["--weights-manifest", str(weights_manifest)]
+    return main(argv)
+
+
+@pytest.mark.parametrize(
+    "weights", [WEIGHTS_MANIFEST, None], ids=["with-weights", "image-only"]
+)
+def test_build_image_labels_the_image_with_what_it_was_built_for(
+    docker, kernel_cache, tmp_path, weights
+):
+    assert bake(kernel_cache, tmp_path, weights=weights) == 0
+
+    assert docker.image_labels == {**LABELS, **(WEIGHTS_LABELS if weights else {})}
+    staged = docker.build_context.get("tt_weights_manifest.json")
+    assert (staged and json.loads(staged)) == weights
+    in_image = Path(WEIGHTS_MANIFEST_CONTAINER_PATH)
+    assert in_image.parent == Path(KERNEL_CACHE_MANIFEST_CONTAINER_PATH).parent
+    copy_line = f"COPY --chmod=644 tt_weights_manifest.json {in_image}"
+    dockerfile = docker.build_context["Dockerfile"].decode().splitlines()
+    assert (copy_line in dockerfile) is bool(weights)
+
+
+def test_build_image_without_the_new_options_builds_as_before(
+    docker, kernel_cache, tmp_path, capsys
+):
+    assert main(build_image_argv(kernel_cache, tmp_path)) == 0
+
+    build = docker.commands[0]
+    assert build[6] == "--file" and len(build) == 9
+    assert (docker.image_labels, "label" in capsys.readouterr().out) == ({}, False)
+
+
+BUILD_IMAGE_REFUSED = {
+    "one-of-the-four": (
+        {"--model": "example-model"},
+        None,
+        "missing or empty: --device, --tt-metal-sha, --server-sha\n",
+    ),
+    "an-empty-value": (
+        {**IDENTITY, "--device": " "},
+        None,
+        "missing or empty: --device\n",
+    ),
+    "weights-alone": (
+        {},
+        WEIGHTS_MANIFEST,
+        "missing or empty: --model, --device, --tt-metal-sha, --server-sha\n",
+    ),
+    "weights-of-no-published-version": (
+        IDENTITY,
+        {"schema_version": 1, "repo": WEIGHTS_REPO, "variant": VARIANT},
+        "is not a manifest this command reads: no tag, commit\n",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "options, weights, error",
+    BUILD_IMAGE_REFUSED.values(),
+    ids=BUILD_IMAGE_REFUSED.keys(),
+)
+def test_build_image_refuses_a_part_of_the_identity(
+    docker, kernel_cache, tmp_path, capsys, options, weights, error
+):
+    assert bake(kernel_cache, tmp_path, options, weights) == 1
+
+    assert capsys.readouterr().err.endswith(error)
+    assert docker.commands == []
+
+
+def image_info(tmp_path, extract=True):
+    """Exit code of image-info for BAKED_IMAGE and the JSON it wrote, None when it wrote none."""
+    out = tmp_path / "image_info.json"
+    argv = ["image-info", "--image", BAKED_IMAGE, "--out", str(out)]
+    if extract:
+        argv += ["--extract-dir", str(tmp_path / "from_image")]
+    return main(argv), json.loads(out.read_text()) if out.exists() else None
+
+
+@pytest.mark.parametrize(
+    "weights", [WEIGHTS_MANIFEST, None], ids=["with-weights", "image-only"]
+)
+def test_image_info_reads_back_what_build_image_was_given(
+    docker, kernel_cache, tmp_path, weights
+):
+    assert bake(kernel_cache, tmp_path, weights=weights) == 0
+    docker.commands.clear()
+
+    exit_code, info = image_info(tmp_path)
+
+    folder = tmp_path / "from_image"
+    copied = [folder / "kernel_cache_manifest.json"]
+    copied += [folder / "tt_weights_manifest.json"] if weights else []
+    assert exit_code == 0
+    assert info == {
+        "image": BAKED_IMAGE,
+        "model": "example-model",
+        "device": "galaxy",
+        "tt_metal_sha": "aaa",
+        "server_sha": "bbb",
+        "tt_weights": weights
+        and {"repo": WEIGHTS_REPO, "variant": VARIANT, "tag": "t"},
+        "kernel_cache_path": KERNEL_CACHE_CONTAINER_DIR,
+        "kernel_manifest": str(copied[0]),
+        "weights_manifest": str(copied[1]) if weights else None,
+    }
+    assert [json.loads(path.read_text()) for path in copied] == [
+        KERNEL_MANIFEST,
+        *([weights] if weights else []),
+    ]
+    assert sorted(folder.iterdir()) == copied
+    in_image = [KERNEL_CACHE_MANIFEST_CONTAINER_PATH, WEIGHTS_MANIFEST_CONTAINER_PATH]
+    assert docker.commands[2:] == [
+        ["docker", "create", BAKED_IMAGE],
+        *(
+            ["docker", "cp", f"c0ffee:{source}", str(target)]
+            for source, target in zip(in_image, copied)
+        ),
+        ["docker", "rm", "c0ffee"],
+    ]
+
+
+def test_image_info_without_an_extract_dir_creates_no_container(
+    docker, kernel_cache, tmp_path
+):
+    assert bake(kernel_cache, tmp_path) == 0
+    docker.commands.clear()
+
+    exit_code, info = image_info(tmp_path, extract=False)
+
+    assert (exit_code, info["tt_weights"]["tag"]) == (0, "t")
+    assert (info["kernel_manifest"], info["weights_manifest"]) == (None, None)
+    assert [command[1] for command in docker.commands] == ["image", "image"]
+
+
+IMAGES_REFUSED = {
+    "no-kernel-cache": (
+        lambda docker: docker.image_env.clear(),
+        "holds no baked kernel cache: its TT_METAL_CACHE is not set, not "
+        f"{KERNEL_CACHE_CONTAINER_DIR}\n",
+    ),
+    "kernel-cache-at-another-path": (
+        lambda docker: docker.image_env.append("TT_METAL_CACHE=/tmp/kernels"),
+        "holds no baked kernel cache: its TT_METAL_CACHE is /tmp/kernels, not "
+        f"{KERNEL_CACHE_CONTAINER_DIR}\n",
+    ),
+    "built-without-the-identity": (
+        lambda docker: docker.image_labels.clear(),
+        f"it has no label {', '.join(LABELS)}. kernel-cache build-image sets "
+        "them when it gets --model, --device, --tt-metal-sha and --server-sha.\n",
+    ),
+    "a-weights-label-missing": (
+        lambda docker: docker.image_labels.pop("com.tenstorrent.prebuilt.weights-tag"),
+        "it has no label com.tenstorrent.prebuilt.weights-tag. kernel-cache "
+        "build-image sets them when it gets --model, --device, --tt-metal-sha "
+        "and --server-sha.\n",
+    ),
+    "labels-of-other-weights": (
+        lambda docker: docker.image_labels.update(
+            {"com.tenstorrent.prebuilt.weights-tag": "u"}
+        ),
+        "name other weights than its weights manifest, copied to "
+        "{folder}/tt_weights_manifest.json\n",
+    ),
+    "no-weights-manifest-in-the-image": (
+        lambda docker: docker.image_files.pop(WEIGHTS_MANIFEST_CONTAINER_PATH),
+        f"docker cp c0ffee:{WEIGHTS_MANIFEST_CONTAINER_PATH} "
+        "{folder}/tt_weights_manifest.json failed: no such file\n",
+    ),
+    "another-file-as-kernel-manifest": (
+        lambda docker: docker.image_files.update(
+            {KERNEL_CACHE_MANIFEST_CONTAINER_PATH: b"{}"}
+        ),
+        "{folder}/kernel_cache_manifest.json is not a manifest this command "
+        "reads: no base_image, kernel_cache_path, build_keys, kernel_hash_dirs, "
+        "files, bytes, build_key_env\n",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "change, error", IMAGES_REFUSED.values(), ids=IMAGES_REFUSED.keys()
+)
+def test_image_info_refuses_an_image_that_does_not_describe_itself(
+    docker, kernel_cache, tmp_path, capsys, change, error
+):
+    assert bake(kernel_cache, tmp_path) == 0
+    change(docker)
+    docker.commands.clear()
+
+    exit_code, info = image_info(tmp_path)
+
+    assert (exit_code, info) == (1, None)
+    error = error.format(folder=tmp_path / "from_image")
+    assert capsys.readouterr().err.endswith(error)
+    created = ["docker", "create", BAKED_IMAGE] in docker.commands
+    assert (docker.commands[-1] == ["docker", "rm", "c0ffee"]) is created
+
+
+def test_release_file_takes_the_manifests_image_info_copied(
+    docker, kernel_cache, tmp_path, capsys
+):
+    """A job that got the image reference alone names no base image."""
+    assert bake(kernel_cache, tmp_path) == 0
+    _, info = image_info(tmp_path)
+    out = tmp_path / "from_image" / "release.json"
+    argv = ["release-file", "--image", BAKED_IMAGE, "--image-digest", "sha256:2222"]
+    argv += ["--kernel-manifest", info["kernel_manifest"]]
+    argv += ["--weights-manifest", info["weights_manifest"], "--out", str(out)]
+    for name in ("model", "device", "tt_metal_sha", "server_sha"):
+        argv += [f"--{name.replace('_', '-')}", info[name]]
+
+    assert main(argv) == 0
+    assert main(argv + ["--base-image", BAKED_IMAGE]) == 1
+
+    assert BAKED_IMAGE != BASE_IMAGE
+    refused = f"was made for base image {BASE_IMAGE}, not {BAKED_IMAGE}\n"
+    assert capsys.readouterr().err.endswith(refused)
+    release = json.loads(out.read_text())
+    assert release["tt_weights"] == WEIGHTS
+    in_one_job = write_release(tmp_path, {"--image": BAKED_IMAGE})
+    assert release["release_hash"] == in_one_job["release_hash"]
