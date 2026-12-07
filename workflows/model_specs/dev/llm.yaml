@@ -8641,3 +8641,7 @@ templates:
     Qwen/Qwen4-35B-A3B:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
+      # tiktoken tokenizer (tiktoken.model + tokenization_qwen4.py): no tokenizer.json at the top level
+      checkpoint_tokenizer: tokenizer_config.json
+      hf_required_globs:
+        - tokenizer-compat/chat_template.jinja

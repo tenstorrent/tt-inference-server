@@ -361,7 +361,9 @@ class HostSetupManager:
                 shards = set(index["weight_map"].values())
                 if not shards:
                     raise ValueError("checkpoint index has no weight shards")
-                for filename in shards | {"config.json", "tokenizer.json"}:
+                # checkpoint_tokenizer: a checkpoint whose tokenizer is not tokenizer.json (e.g. tiktoken)
+                tokenizer = self.model_spec.metadata.get("checkpoint_tokenizer", "tokenizer.json")
+                for filename in shards | {"config.json", tokenizer}:
                     path = host_weights_dir / filename
                     with path.open("rb") as handle:
                         if not handle.read(1):
