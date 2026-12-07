@@ -483,6 +483,14 @@ qwen4_35b_a3b_qb2_1m_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/autoports/qwen_qwen4_35b_a3b",
 )
+# The agentic profile of the same code: 8 seats at 262K with decode batch buckets (dev/llm.yaml); selected with
+# --impl qwen4-35b-a3b-qb2-agentic.
+qwen4_35b_a3b_qb2_agentic_impl = ImplSpec(
+    impl_id="qwen4_35b_a3b_qb2_agentic",
+    impl_name="qwen4-35b-a3b-qb2-agentic",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/autoports/qwen_qwen4_35b_a3b",
+)
 # tenstorrent/agentic-models main at the merge of tenstorrent/agentic-models#300, the first
 # commit that holds all seven QB2 packages these impls serve (source links use it, not the
 # spec's tt_metal_commit, which names a tt-metal commit).
@@ -651,6 +659,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "kolibri_1_qb2": kolibri_1_qb2_impl,
     "qwen4_35b_a3b_qb2": qwen4_35b_a3b_qb2_impl,
     "qwen4_35b_a3b_qb2_1m": qwen4_35b_a3b_qb2_1m_impl,
+    "qwen4_35b_a3b_qb2_agentic": qwen4_35b_a3b_qb2_agentic_impl,
     "k2_horizon_7b_qb2": k2_horizon_7b_qb2_impl,
     "k2_horizon_mova_qb2": k2_horizon_mova_qb2_impl,
     "qwen36_35b_a3b_qb2": qwen36_35b_a3b_qb2_impl,
