@@ -8610,7 +8610,7 @@ templates:
   # checkpoint 114 GB (incl. the 41 GB n-gram table) + weight caches: decode 38, prefill ~4 (routed experts read from
   # the decode banks), QSA 0.7; the n-gram table is read from the checkpoint at load (QWEN4_PLE_SOURCE=ckpt)
   min_disk_gb: 165
-  min_ram_gb: 128
+  min_ram_gb: 96  # p03t02 had 109 GB available; the server peaks well below that
   model_type: LLM
   supported_modalities:
     - text
