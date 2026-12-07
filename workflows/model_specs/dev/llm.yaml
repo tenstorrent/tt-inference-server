@@ -8600,8 +8600,8 @@ templates:
 # transformers config registration in every vLLM process (agentic-models' qwen4_vllm_shim, a vllm.general_plugins
 # entry point in the image). QWEN4_BUILD_CACHES=1: the first start builds ~115 GB of weight caches under TT_CACHE_PATH
 # from the checkpoint (decode ~40 GB, prefill ~36 GB, n-gram table ~39 GB); later starts on the same volume load them.
-# max_context 172032 is run A's served ceiling (QSA prefill selection scratch); raised once the long-context build
-# lands (MODEL_EXTRA_ISL_OSL_PAIRS then adds the 256K / 512K / 1M benchmark rows at 1 user).
+# max_context 262144 (served 262K start, qwen4-ab >= 590012d5fea; MODEL_EXTRA_ISL_OSL_PAIRS adds the 256K row at 1 user;
+# 512K / 1M need a separate 1-seat spec).
 - weights:
     - Qwen/Qwen4-35B-A3B
   impl: qwen4_35b_a3b_qb2
@@ -8617,9 +8617,9 @@ templates:
   device_model_specs:
     - device: P300X2
       max_concurrency: 16
-      max_context: 172032
-      # run A's measured KV pool at max_num_seqs 16 (tools/dram_measured.json)
-      max_tokens_all_users_override: 567296
+      max_context: 262144
+      # KV pool sized by QWEN4_KV_POOL_TOKENS (served 262K start, qwen4-ab >= 590012d5fea)
+      max_tokens_all_users_override: 589824
       default_impl: true
       tensor_cache_timeout: 10800.0
       env_vars:
@@ -8631,6 +8631,7 @@ templates:
         QWEN4_BUILD_CACHES: "1"
         QWEN4_CACHE_IN_TT_CACHE_PATH: "1"
         QWEN4_PLE_SOURCE: ckpt
+        QWEN4_KV_POOL_TOKENS: "589824"
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # 262K / 1M prefill chunks exceed the 5 s default watchdog
       vllm_args:
         revision: 849378c8db0d4537b7c6731738147378729d8920
@@ -8639,9 +8640,8 @@ templates:
         hf-overrides: '{"architectures":["Qwen4TTForCausalLM"]}'
         block_size: "32"
         max_num_seqs: "16"
-        max_model_len: "172032"
-        # the bring-up ran vllm serve's default chunked-prefill budget
-        max_num_batched_tokens: "2048"
+        max_model_len: "262144"
+        max_num_batched_tokens: "8192"
         enable-prefix-caching: true
         async-scheduling: true
         # <= 32 keeps default-sampling requests on the device sampler (card top_k 20)
