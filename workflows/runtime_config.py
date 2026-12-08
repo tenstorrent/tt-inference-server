@@ -48,6 +48,9 @@ class RuntimeConfig:
 
     # Dev / override
     dev_mode: bool = False
+    # With dev_mode: the container keeps the server code of its image (the host
+    # source dirs are not mounted over it); see run.py --no-source-mounts.
+    no_source_mounts: bool = False
     no_auth: bool = False
     print_docker_cmd: bool = False
     override_docker_image: Optional[str] = None
@@ -178,6 +181,7 @@ class RuntimeConfig:
             bind_host=args.bind_host,
             server_url=args.server_url,
             dev_mode=args.dev_mode,
+            no_source_mounts=getattr(args, "no_source_mounts", False),
             no_auth=args.no_auth,
             print_docker_cmd=args.print_docker_cmd,
             override_docker_image=args.override_docker_image,

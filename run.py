@@ -247,6 +247,17 @@ def parse_arguments():
         ),
     )
     parser.add_argument(
+        "--no-source-mounts",
+        action="store_true",
+        help=(
+            "With --dev-mode and --docker-server: do not bind-mount the host "
+            "source dirs, so the container runs the server code of its image. "
+            "The spec is still resolved from the dev catalog and forwarded. For "
+            "an image that is tested as it will be published, one that was not "
+            "built from this checkout."
+        ),
+    )
+    parser.add_argument(
         "--override-docker-image",
         type=str,
         help="Override the Docker image used by --docker-server, ignoring the model config",
@@ -1062,6 +1073,9 @@ def format_cli_args_summary(runtime_config):
         "",
         "Optional args:",
         f"  dev_mode:                   {runtime_config.dev_mode}",
+        f"  no_source_mounts:           {runtime_config.no_source_mounts}"
+        if runtime_config.no_source_mounts
+        else None,
         f"  docker_server:              {runtime_config.docker_server}",
         f"  local_server:               {runtime_config.local_server}",
         f"  no_auth:                    {runtime_config.no_auth}",
