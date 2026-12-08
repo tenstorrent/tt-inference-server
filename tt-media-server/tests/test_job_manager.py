@@ -1420,9 +1420,9 @@ class TestJobManager:
         )
         await asyncio.sleep(0.1)
 
-        assert job_manager.get_job_metadata("training-job")[
-            "adapter_merge_job_ids"
-        ] == ["merge-job"]
+        assert job_manager.get_job_metadata("training-job")["export_job_ids"] == [
+            "merge-job"
+        ]
 
         with patch(
             "utils.job_manager.adapters_root", return_value=str(adapters_dir)
@@ -1449,7 +1449,7 @@ class TestJobManager:
             job_type=JobTypes.TRAINING.value,
             model="test-model",
             status=JobStatus.COMPLETED,
-            adapter_merge_job_ids={"merge-job"},
+            export_job_ids={"merge-job"},
         )
         merge_job = Job(
             id="merge-job",
@@ -1478,7 +1478,7 @@ class TestJobManager:
             model="test-model",
             org_id="org-a",
             status=JobStatus.COMPLETED,
-            adapter_merge_job_ids={"merge-job"},
+            export_job_ids={"merge-job"},
         )
         merge_job = Job(
             id="merge-job",
@@ -1507,7 +1507,7 @@ class TestJobManager:
             job_type=JobTypes.TRAINING.value,
             model="test-model",
             status=JobStatus.COMPLETED,
-            adapter_merge_job_ids={"merge-a", "merge-b"},
+            export_job_ids={"merge-a", "merge-b"},
         )
         merge_a = Job(
             id="merge-a",
@@ -1537,9 +1537,9 @@ class TestJobManager:
 
         assert job_manager.get_job_metadata("merge-a") is None
         assert job_manager.get_job_metadata("merge-b") is not None
-        assert job_manager.get_job_metadata("training-job")[
-            "adapter_merge_job_ids"
-        ] == ["merge-b"]
+        assert job_manager.get_job_metadata("training-job")["export_job_ids"] == [
+            "merge-b"
+        ]
         assert job_manager._deleting_job_ids == set()
 
     @pytest.mark.asyncio
@@ -1549,7 +1549,7 @@ class TestJobManager:
             job_type=JobTypes.TRAINING.value,
             model="test-model",
             status=JobStatus.COMPLETED,
-            adapter_merge_job_ids={"merge-job"},
+            export_job_ids={"merge-job"},
         )
         merge_job = Job(
             id="merge-job",
@@ -1564,9 +1564,188 @@ class TestJobManager:
 
         assert await job_manager.delete_job("merge-job") is True
 
-        assert (
-            job_manager.get_job_metadata("training-job")["adapter_merge_job_ids"] == []
+        assert job_manager.get_job_metadata("training-job")["export_job_ids"] == []
+
+    @pytest.mark.asyncio
+    async def test_manual_delete_removes_a_full_fine_tunes_checkpoints(
+        self, job_manager, mock_request, tmp_path
+    ):
+        # A full fine-tune (model.lora null) writes under the checkpoints root.
+        checkpoints_dir = tmp_path / "checkpoints"
+        result_dir = checkpoints_dir / "full-job"
+        (result_dir / "ckpt-step-10" / "state").mkdir(parents=True)
+
+        async def task_func(req):
+            return str(result_dir)
+
+        await job_manager.create_job(
+            job_id="full-job",
+            job_type=JobTypes.TRAINING,
+            model="test-model",
+            request=mock_request,
+            task_function=task_func,
+            result_path=str(result_dir),
         )
+        await asyncio.sleep(0.1)
+
+        with patch(
+            "utils.job_manager.checkpoints_root", return_value=str(checkpoints_dir)
+        ):
+            assert await job_manager.delete_job("full-job") is True
+
+        assert not result_dir.exists()
+        assert job_manager.get_job_metadata("full-job") is None
+        if job_manager.db:
+            assert job_manager.db.get_job_by_id("full-job") is None
+
+    @pytest.mark.asyncio
+    async def test_a_model_export_is_kept_and_deleted_like_an_adapter_merge(
+        self, job_manager, mock_request, tmp_path
+    ):
+        """A full fine-tune's export: linked to its training job, kept by the
+        cleanup, and deleted with its model directory, alone or with its job."""
+        checkpoints_dir = tmp_path / "checkpoints"
+        training_dir = checkpoints_dir / "full-job"
+        training_dir.mkdir(parents=True)
+        merged_models_dir = tmp_path / "merged-models"
+        export_dirs = [merged_models_dir / name for name in ("export-a", "export-b")]
+        for export_dir in export_dirs:
+            export_dir.mkdir(parents=True)
+
+        async def training_task(req):
+            return str(training_dir)
+
+        await job_manager.create_job(
+            job_id="full-job",
+            job_type=JobTypes.TRAINING,
+            model="test-model",
+            request=mock_request,
+            task_function=training_task,
+            result_path=str(training_dir),
+        )
+        await asyncio.sleep(0.1)
+        for export_dir in export_dirs:
+
+            async def export_task(req, export_dir=export_dir):
+                return str(export_dir)
+
+            await job_manager.create_job(
+                job_id=export_dir.name,
+                job_type=JobTypes.MODEL_EXPORT,
+                model="test-model",
+                request=AdapterMergeRequest(
+                    source_job_id="full-job", checkpoint_id="ckpt-step-10"
+                ),
+                task_function=export_task,
+                result_path=str(export_dir),
+            )
+        await asyncio.sleep(0.1)
+        assert job_manager.get_job_metadata("full-job")["export_job_ids"] == [
+            "export-a",
+            "export-b",
+        ]
+
+        with job_manager._jobs_lock:
+            for export_dir in export_dirs:
+                job_manager._jobs[export_dir.name].completed_at = int(time.time()) - 10
+        job_manager._cleanup_old_jobs()
+        for export_dir in export_dirs:
+            assert job_manager.get_job_metadata(export_dir.name) is not None
+            assert export_dir.exists()
+
+        with patch(
+            "utils.job_manager.checkpoints_root", return_value=str(checkpoints_dir)
+        ), patch(
+            "utils.job_manager.merged_models_root",
+            return_value=str(merged_models_dir),
+        ):
+            assert await job_manager.delete_job("export-a") is True
+            assert job_manager.get_job_metadata("full-job")["export_job_ids"] == [
+                "export-b"
+            ]
+            assert await job_manager.delete_job("full-job") is True
+
+        assert not training_dir.exists()
+        for export_dir in export_dirs:
+            assert not export_dir.exists()
+            assert job_manager.get_job_metadata(export_dir.name) is None
+            if job_manager.db:
+                assert job_manager.db.get_job_by_id(export_dir.name) is None
+
+    @pytest.mark.asyncio
+    async def test_a_model_export_needs_its_training_job(
+        self, job_manager, mock_request
+    ):
+        def export(source_job_id):
+            request = AdapterMergeRequest(
+                source_job_id=source_job_id, checkpoint_id="ckpt-step-10"
+            )
+            return job_manager.create_job(
+                job_id="export-job",
+                job_type=JobTypes.MODEL_EXPORT,
+                model="test-model",
+                request=request,
+                task_function=None,
+            )
+
+        with pytest.raises(ValueError, match="must provide source_job_id"):
+            await job_manager.create_job(
+                job_id="export-job",
+                job_type=JobTypes.MODEL_EXPORT,
+                model="test-model",
+                request=mock_request,
+                task_function=None,
+            )
+        with pytest.raises(ValueError, match="'missing' not found"):
+            await export("missing")
+
+        training_job = Job(
+            id="full-job",
+            job_type=JobTypes.TRAINING.value,
+            model="test-model",
+            status=JobStatus.COMPLETED,
+        )
+        with job_manager._jobs_lock:
+            job_manager._jobs[training_job.id] = training_job
+            job_manager._deleting_job_ids.add(training_job.id)
+        with pytest.raises(ValueError, match="'full-job' is being deleted"):
+            await export("full-job")
+        assert job_manager.get_job_metadata("export-job") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "status, unfinished",
+        [
+            (JobStatus.QUEUED, True),
+            (JobStatus.IN_PROGRESS, True),
+            (JobStatus.CANCELLING, True),
+            (JobStatus.COMPLETED, False),
+            (JobStatus.FAILED, False),
+            (JobStatus.CANCELLED, False),
+        ],
+    )
+    async def test_has_unfinished_jobs_of_any_organization(
+        self, job_manager, status, unfinished
+    ):
+        training_job = Job(
+            id="training-job",
+            job_type=JobTypes.TRAINING.value,
+            model="test-model",
+            org_id="another-org",
+            status=status,
+        )
+        export_job = Job(
+            id="export-job",
+            job_type=JobTypes.MODEL_EXPORT.value,
+            model="test-model",
+            status=JobStatus.IN_PROGRESS,
+        )
+        with job_manager._jobs_lock:
+            job_manager._jobs[training_job.id] = training_job
+            job_manager._jobs[export_job.id] = export_job
+
+        assert job_manager.has_unfinished_jobs(JobTypes.TRAINING) is unfinished
+        assert job_manager.has_unfinished_jobs(JobTypes.MODEL_EXPORT) is True
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("job_manager", [True], indirect=True)
@@ -2292,7 +2471,35 @@ class TestJobManager:
             try:
                 assert restored_manager.get_job_metadata(
                     "training-job", org_id="org-a"
-                )["adapter_merge_job_ids"] == ["merge-job"]
+                )["export_job_ids"] == ["merge-job"]
+            finally:
+                await restored_manager.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("job_manager", [True], indirect=True)
+    async def test_restore_rebuilds_model_export_relationship(self, job_manager):
+        db_path = job_manager.db.db_path
+        job_manager.db.insert_job(
+            "full-job", JobTypes.TRAINING.value, "test-model", {}, "completed", 1000
+        )
+        job_manager.db.insert_job(
+            "export-job",
+            JobTypes.MODEL_EXPORT.value,
+            "test-model",
+            {"source_job_id": "full-job", "checkpoint_id": "ckpt-step-10"},
+            "completed",
+            1001,
+        )
+
+        with patch("utils.job_manager.get_settings") as mock_settings, patch(
+            "utils.job_manager.job_database_path", return_value=str(db_path)
+        ):
+            mock_settings.return_value.enable_job_persistence = True
+            restored_manager = JobManager()
+            try:
+                assert restored_manager.get_job_metadata("full-job")[
+                    "export_job_ids"
+                ] == ["export-job"]
             finally:
                 await restored_manager.shutdown()
 

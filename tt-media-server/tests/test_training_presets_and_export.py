@@ -39,6 +39,8 @@ def merge_service(tmp_path, monkeypatch):
     settings.training_model = ModelNames.LLAMA_3_1_8B.value
     settings.download_weights_from_service = False
     fake_jm = FakeJobManager(checkpoints=[], result_path=None)
+    # No training job is queued or running, unless a test says so.
+    fake_jm.has_unfinished_jobs = lambda job_type: False
     with ExitStack() as stack:
         for target in (
             "model_services.training_service.Manager",
@@ -147,9 +149,12 @@ class TestCheckpointExport:
             (directory / "state").mkdir()
         return directory
 
-    def _wire(self, service, fake_jm, tmp_path, job):
+    def _wire(self, service, fake_jm, tmp_path, job, training=False):
         fake_jm._checkpoints = [{"id": "ckpt-step-100"}]
         fake_jm._result_path = str(tmp_path / job)
+        fake_jm.has_unfinished_jobs = lambda job_type: (
+            training and job_type == JobTypes.TRAINING
+        )
         created = []
 
         async def create_job(**kwargs):
@@ -183,21 +188,87 @@ class TestCheckpointExport:
     @pytest.mark.parametrize(
         "state", [False, True], ids=["adapter", "adapter_and_state"]
     )
-    async def test_a_lora_checkpoint_is_merged_through_either_name(
+    async def test_a_lora_checkpoints_export_is_a_merge(
         self, merge_service, tmp_path, state
     ):
         from domain.adapter_merge_request import AdapterMergeRequest
 
         service, fake_jm = merge_service
-        self._checkpoint(tmp_path, "lora-1", adapter=True, state=state)
+        checkpoint = self._checkpoint(tmp_path, "lora-1", adapter=True, state=state)
         created = self._wire(service, fake_jm, tmp_path, "lora-1")
+        request = AdapterMergeRequest(
+            source_job_id="lora-1", checkpoint_id="ckpt-step-100"
+        )
+        await service.create_checkpoint_export_job(request)
+
+        [job] = created
+        assert job["job_type"] == JobTypes.MODEL_EXPORT
+        assert job["task_function"] == service.run_adapter_merge
+        assert request._adapter_path == str(checkpoint)
+
+    @pytest.mark.asyncio
+    async def test_an_export_is_refused_while_a_training_job_is_unfinished(
+        self, merge_service, tmp_path
+    ):
+        """An export waits for the chips a training job holds, so it isn't queued
+        behind one; a merge needs no chips and is."""
+        from domain.adapter_merge_request import AdapterMergeRequest
+        from fastapi import HTTPException
+
+        service, fake_jm = merge_service
+        self._checkpoint(tmp_path, "full-1", state=True)
+        created = self._wire(service, fake_jm, tmp_path, "full-1", training=True)
+        with pytest.raises(HTTPException) as refused:
+            await service.create_checkpoint_export_job(
+                AdapterMergeRequest(
+                    source_job_id="full-1", checkpoint_id="ckpt-step-100"
+                )
+            )
+        assert refused.value.status_code == 409
+        assert "training job is queued or running" in refused.value.detail
+        assert created == []
+
+        self._checkpoint(tmp_path, "lora-1", adapter=True)
+        created = self._wire(service, fake_jm, tmp_path, "lora-1", training=True)
         await service.create_checkpoint_export_job(
             AdapterMergeRequest(source_job_id="lora-1", checkpoint_id="ckpt-step-100")
         )
-        await service.create_adapter_merge_job(
-            AdapterMergeRequest(source_job_id="lora-1", checkpoint_id="ckpt-step-100")
+        assert [job["task_function"] for job in created] == [service.run_adapter_merge]
+
+    @pytest.mark.asyncio
+    async def test_an_export_fails_if_training_started_while_it_waited(
+        self, merge_service, tmp_path
+    ):
+        from domain.adapter_merge_request import AdapterMergeRequest
+        from utils.job_manager import JobFailure
+
+        service, fake_jm = merge_service
+        fake_jm.has_unfinished_jobs = lambda job_type: job_type == JobTypes.TRAINING
+        request = AdapterMergeRequest(
+            source_job_id="full-1", checkpoint_id="ckpt-step-100"
         )
-        assert [job["job_type"] for job in created] == [JobTypes.ADAPTER_MERGE] * 2
+        request._adapter_path = str(tmp_path / "full-1" / "ckpt-step-100")
+        request._output_model_path = str(tmp_path / "merged_models" / "model-x")
+
+        with patch("model_services.training_service.run_export_subprocess") as run:
+            with pytest.raises(JobFailure, match="did not start") as failed:
+                await service.run_model_export(request)
+        assert failed.value.code == "training_in_progress"
+        run.assert_not_called()
+
+    def test_lists_only_the_checkpoints_still_on_disk(self, merge_service, tmp_path):
+        """A full fine-tune keeps its last few checkpoints and deletes the older
+        ones; the job recorded every one it saved."""
+        service, fake_jm = merge_service
+        for step in (10, 15):
+            (tmp_path / "full-1" / f"ckpt-step-{step}" / "state").mkdir(parents=True)
+        fake_jm._checkpoints = [{"id": f"ckpt-step-{step}"} for step in (5, 10, 15)]
+        fake_jm._result_path = str(tmp_path / "full-1")
+
+        listed = service.get_job_checkpoints("full-1")
+
+        assert [ckpt["id"] for ckpt in listed] == ["ckpt-step-10", "ckpt-step-15"]
+        assert service.get_checkpoint_download_path("full-1", "ckpt-step-5") is None
 
     @pytest.mark.asyncio
     async def test_the_export_writes_its_info_or_leaves_nothing(
@@ -244,12 +315,12 @@ class TestCheckpointExport:
                 await service.run_model_export(failed)
         assert not os.path.exists(failed._output_model_path)
 
-    def test_the_endpoint_answers_to_export_and_merge(self):
+    def test_export_is_the_one_endpoint(self):
         from open_ai_api.fine_tuning import router
 
         paths = {route.path for route in router.routes}
         assert "/jobs/{job_id}/checkpoints/{checkpoint_id}/export" in paths
-        assert "/jobs/{job_id}/checkpoints/{checkpoint_id}/merge" in paths
+        assert "/jobs/{job_id}/checkpoints/{checkpoint_id}/merge" not in paths
 
 
 class TestExportSubprocess:

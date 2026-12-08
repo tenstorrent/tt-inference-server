@@ -266,6 +266,33 @@ class TestWarmup:
         with pytest.raises(ValueError, match=message):
             runner._select_presets()
 
+    def test_a_local_copy_of_a_model_is_covered_by_the_presets_hf_config(
+        self, tmp_path
+    ):
+        """TRAINING_MODEL may be a local directory: a preset whose hf_config its
+        config.json has covers it, named by TRAINING_PRESETS or found."""
+        import json
+
+        copy = tmp_path / "llama-copy"
+        copy.mkdir()
+        (copy / "config.json").write_text(
+            json.dumps({"model_type": "llama", "hidden_size": 4096, "vocab_size": 9})
+        )
+        hf_config = {"model_type": "llama", "hidden_size": 4096}
+        _preset("mine/p150-lora", "lora", hf_config=hf_config)
+        settings = _settings(training_presets="mine/p150-lora")
+        settings.training_model = str(copy)
+        runner = _build_runner(settings)
+        assert runner._select_presets()["lora"].name == "mine/p150-lora"
+        settings.training_presets = None
+        assert {m: p.name for m, p in runner._select_presets().items()} == {
+            "lora": "mine/p150-lora"
+        }
+        (copy / "config.json").write_text(json.dumps({"model_type": "llama"}))
+        settings.training_presets = "mine/p150-lora"
+        with pytest.raises(ValueError, match="TRAINING_PRESETS names 'mine/p150-lora'"):
+            runner._select_presets()
+
     def test_two_presets_of_a_method_need_training_presets(self):
         _preset("mine/p150-lora", "lora")
         runner = _build_runner(_settings())
@@ -476,15 +503,15 @@ class TestTrainingConfig:
             _request(
                 dataset={
                     "id": "custom",
-                    "custom_options": {"train_dataset_path": "/datasets/train.json"},
+                    "custom_options": {"train_dataset_path": "/datasets/train.csv"},
                 }
             )
         )
 
-        # The template's fields are read from same-named columns without a mapping.
+        # The template's fields are read from same-named columns without a mapping,
+        # and the file's type from its extension: ttml's default, with no file_type.
         assert config["training_config"]["sft_config"]["data"]["options"] == {
-            "train_path": "/datasets/train.json",
-            "file_type": "json",
+            "train_path": "/datasets/train.csv",
             "template": "alpaca",
         }
         assert config["training_config"]["eval_every"] == 0

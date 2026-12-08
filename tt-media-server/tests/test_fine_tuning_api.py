@@ -2,10 +2,12 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+import io
+import zipfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from open_ai_api.fine_tuning import router
 from resolver.service_resolver import service_resolver
@@ -64,6 +66,15 @@ class TestSubmitCustomDatasetJob:
         assert custom_options.file_type == "json"
         assert custom_options.template == "alpaca"
         assert request.metrics.validation.frequency == 0
+
+    def test_leaves_an_unset_file_type_to_the_files_extension(
+        self, submit, mock_service
+    ):
+        response = submit({"train_dataset_path": "/datasets/train.csv"})
+
+        assert response.status_code == 201
+        request = mock_service.create_job.call_args.args[1]
+        assert request.dataset.custom_options.file_type is None
 
     def test_rejects_validation_without_a_val_path(self, submit):
         response = submit(
@@ -164,3 +175,50 @@ class TestDeleteJob:
 
         assert response.status_code == 204
         mock_service.delete_job.assert_called_once_with("merge-1", org_id="test-org")
+
+
+class TestDownloadCheckpoint:
+    def _download(self, client, mock_service, checkpoint):
+        mock_service.get_checkpoint_download_path.return_value = str(checkpoint)
+        return client.get(f"/jobs/job-1/checkpoints/{checkpoint.name}")
+
+    def test_zips_a_lora_checkpoints_adapter(self, client, mock_service, tmp_path):
+        checkpoint = tmp_path / "ckpt-step-10"
+        checkpoint.mkdir()
+        (checkpoint / "adapter_config.json").write_text("{}")
+
+        response = self._download(client, mock_service, checkpoint)
+
+        assert response.status_code == 200
+        archive = zipfile.ZipFile(io.BytesIO(response.content))
+        assert archive.namelist() == ["adapter_config.json"]
+
+    def test_refuses_a_full_fine_tunes_checkpoint(self, client, mock_service, tmp_path):
+        checkpoint = tmp_path / "ckpt-step-10"
+        (checkpoint / "state").mkdir(parents=True)
+
+        response = self._download(client, mock_service, checkpoint)
+
+        assert response.status_code == 400
+        assert "/checkpoints/ckpt-step-10/export" in response.json()["detail"]
+
+
+class TestExportCheckpoint:
+    def test_keeps_the_status_of_a_refusal(self, client, mock_service):
+        mock_service.create_checkpoint_export_job = AsyncMock(
+            side_effect=HTTPException(409, "a training job is queued or running")
+        )
+
+        response = client.post("/jobs/job-1/checkpoints/ckpt-step-10/export")
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == "a training job is queued or running"
+
+    def test_a_missing_checkpoint_is_not_found(self, client, mock_service):
+        mock_service.create_checkpoint_export_job = AsyncMock(
+            side_effect=ValueError("Checkpoint 'ckpt-step-10' not found")
+        )
+
+        response = client.post("/jobs/job-1/checkpoints/ckpt-step-10/export")
+
+        assert response.status_code == 404

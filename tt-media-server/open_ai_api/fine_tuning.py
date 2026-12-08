@@ -12,6 +12,7 @@ from domain.training_request import TrainingRequest
 from fastapi import APIRouter, Depends, HTTPException, Security
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from model_services.base_job_service import BaseJobService
+from model_services.training_service import holds_model_state
 from resolver.service_resolver import service_resolver
 from security.api_key_checker import get_api_key
 from security.org_id_checker import get_org_id
@@ -241,13 +242,16 @@ async def download_checkpoint(
     org_id: str = Depends(get_org_id),
 ):
     """
-    Download a checkpoint as a zip archive.
+    Download a LoRA checkpoint's adapter as a zip archive. A full fine-tune's
+    checkpoint, the state of every weight, isn't offered: export it as a model
+    with POST .../checkpoints/{checkpoint_id}/export.
 
     Returns:
         StreamingResponse: Zip file containing the checkpoint adapter weights.
 
     Raises:
-        HTTPException: If job or checkpoint not found.
+        HTTPException: If job or checkpoint not found, or the checkpoint is a full
+            fine-tune's.
     """
     try:
         checkpoint_path = service.get_checkpoint_download_path(
@@ -258,6 +262,14 @@ async def download_checkpoint(
     if not checkpoint_path:
         raise HTTPException(
             404, "Checkpoint not found or no longer available for download"
+        )
+    # Gigabytes, which the archive below would hold in memory.
+    if holds_model_state(checkpoint_path):
+        raise HTTPException(
+            400,
+            f"Checkpoint '{checkpoint_id}' is a full fine-tune's state of every "
+            "weight, not an adapter, and isn't offered for download: export it "
+            f"as a model with POST .../checkpoints/{checkpoint_id}/export",
         )
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -277,7 +289,6 @@ async def download_checkpoint(
 
 
 @router.post("/jobs/{job_id}/checkpoints/{checkpoint_id}/export")
-@router.post("/jobs/{job_id}/checkpoints/{checkpoint_id}/merge")
 async def export_checkpoint(
     job_id: str,
     checkpoint_id: str,
@@ -286,16 +297,20 @@ async def export_checkpoint(
     org_id: str = Depends(get_org_id),
 ):
     """
-    Prepare a checkpoint for inference: a LoRA checkpoint's adapter is merged into
-    its base model, and a full fine-tune's checkpoint is exported as a HuggingFace
-    model directory. Either is a full model checkpoint that the inference container
-    serves. ``/merge`` is the same endpoint, under its earlier name.
+    Prepare a checkpoint for inference with a model_export job: a LoRA checkpoint's
+    adapter is merged into its base model, and a full fine-tune's checkpoint is
+    exported. Either way the result is a HuggingFace model directory, which the
+    inference container serves. The training job lists its exports in
+    ``export_job_ids``.
 
     Poll the returned job via GET /jobs/{job_id}; on completion its result_path
     points at the model directory.
 
+    A full fine-tune's export waits for the chips, so it is refused with a 409
+    while a training job is queued or running; request it again once none is.
+
     Returns:
-        JSONResponse: The merge or export job object with job ID and metadata.
+        JSONResponse: The export job object with job ID and metadata.
 
     Raises:
         HTTPException: If the checkpoint is not found or the job cannot start.
@@ -306,6 +321,8 @@ async def export_checkpoint(
     )
     try:
         job_data = await service.create_checkpoint_export_job(request, org_id=org_id)
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

@@ -10,9 +10,9 @@ A full fine-tune saves ttml's "tt" checkpoints: the dcp state of every weight.
 run would have saved, on the host with no device, finding the model the run trained
 in the state's header (and loading the ttml.training plug-ins installed in the image,
 for a model one of them provides). It runs in the image's main environment, which has
-ttml, as a subprocess: importing ttml takes the chips' lock, so an export started
-during a training job begins once the job ends and the training worker releases the
-chips (which it does between jobs).
+ttml, as a subprocess: importing ttml takes the chips' lock, which the training worker
+holds during a job and releases between jobs, so the training service runs an export
+only while no training job is queued or running.
 """
 
 import os

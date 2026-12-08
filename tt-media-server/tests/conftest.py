@@ -4,7 +4,9 @@
 
 import copy
 import inspect
+import json
 import math
+import os
 import re
 import sys
 import types
@@ -471,6 +473,7 @@ def _install_ttml_stubs():
             max_sequence_length=2048,
             max_tokens_per_device=65536,
             device_config=None,
+            hf_config=None,
         ):
             self.name = name
             self.models = tuple(models)
@@ -485,6 +488,22 @@ def _install_ttml_stubs():
                 "transformer_config": {"runner_type": "memory_efficient"},
             }
             self.source = "tests/conftest.py"
+            self.hf_config = hf_config
+
+        def covers(self, model):
+            """ttml's Preset.covers: a name in models, or a local directory whose
+            config.json has every value hf_config lists."""
+            if model in self.models:
+                return True
+            config_json = os.path.join(str(model), "config.json")
+            if self.hf_config is None or not os.path.isfile(config_json):
+                return False
+            with open(config_json) as f:
+                config = json.load(f)
+            return all(
+                key in config and config[key] == value
+                for key, value in self.hf_config.items()
+            )
 
     presets_registry = {}
 
@@ -509,9 +528,9 @@ def _install_ttml_stubs():
         return [
             p
             for p in presets()
-            if model in p.models
-            and p.device_type == device_type.lower()
+            if p.device_type == device_type.lower()
             and p.method == method
+            and p.covers(model)
         ]
 
     def apply_preset(preset, job):
@@ -529,7 +548,7 @@ def _install_ttml_stubs():
             held.update(copy.deepcopy(fragment))
         training = config["training_config"]
         name = f"the preset {preset.name!r}"
-        if training.get("model_source") not in preset.models:
+        if not preset.covers(training.get("model_source")):
             raise ValueError(
                 f"{name} trains {list(preset.models)}, not {training.get('model_source')!r}"
             )

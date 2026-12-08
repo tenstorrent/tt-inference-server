@@ -50,8 +50,8 @@ class ModelOptions(_Options):
 
 
 class CustomDatasetOptions(_Options):
-    # Anything `datasets.load_dataset` reads ("json", "csv", ...); "jsonl" is read as "json".
-    file_type: str = "json"
+    # "json", "jsonl", "csv" or "parquet"; unset, ttml reads the train file's extension.
+    file_type: Optional[str] = None
     train_dataset_path: str = Field(min_length=1)
     # No validation when unset.
     val_dataset_path: Optional[str] = None

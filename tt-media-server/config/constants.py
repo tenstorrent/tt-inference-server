@@ -614,8 +614,12 @@ class JobTypes(Enum):
     VIDEO = "video"
     GENERATION = "generation"
     TRAINING = "training"
+    # Earlier servers' job merging a LoRA checkpoint, now a model_export job;
+    # their stored records still load and delete.
     ADAPTER_MERGE = "adapter_merge"
-    # A full fine-tune's checkpoint exported as a HuggingFace model directory.
+    # A training checkpoint prepared for inference as a HuggingFace model
+    # directory: a LoRA adapter merged into its base model, or a full
+    # fine-tune's state exported.
     MODEL_EXPORT = "model_export"
 
 

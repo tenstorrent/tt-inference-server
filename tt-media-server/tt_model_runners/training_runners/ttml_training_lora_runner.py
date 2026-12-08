@@ -129,7 +129,9 @@ class TtmlTrainingLoraRunner(BaseDeviceRunner):
         ]
         for name in names:
             preset = get_preset(name)
-            if self.model_name not in preset.models or preset.device_type != device:
+            # covers: a hub id the preset names, or a local directory whose
+            # config.json has its hf_config, as find_presets matches them.
+            if not preset.covers(self.model_name) or preset.device_type != device:
                 raise ValueError(
                     f"TRAINING_PRESETS names {name!r}, which trains {list(preset.models)} "
                     f"on {preset.device_type}, not {self.model_name} on {device}"
@@ -381,9 +383,11 @@ class TtmlTrainingLoraRunner(BaseDeviceRunner):
             return dict(request.dataset.options)
         options = {
             "train_path": custom.train_dataset_path,
-            "file_type": custom.file_type,
             "template": custom.template,
         }
+        # Unset, ttml reads the type from the train file's extension.
+        if custom.file_type is not None:
+            options["file_type"] = custom.file_type
         if custom.val_dataset_path is not None:
             options["validation_path"] = custom.val_dataset_path
         if custom.column_mapping is not None:
