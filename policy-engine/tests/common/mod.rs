@@ -434,18 +434,6 @@ async fn mock_handle(
         return Ok(resp);
     }
 
-    // A job store in the shape of the media server's: submit gives an id,
-    // `/v1/jobs/{id}` the record and `/content/0` the output.
-    if let Some(rest) = path.strip_prefix("/v1/jobs/") {
-        return Ok(match rest.split_once('/') {
-            Some((_, "content/0")) => text_response(200, "IMAGE"),
-            _ => json_response(
-                200,
-                serde_json::json!({"id": rest, "status": "completed", "created_at": 1}),
-            ),
-        });
-    }
-
     let mut resp = json_response(
         200,
         serde_json::json!({
@@ -453,7 +441,6 @@ async fn mock_handle(
             "method": recorded.method.as_str(),
             "target": recorded.target,
             "body_len": recorded.body.len(),
-            "id": "upstream-job-1",
         }),
     );
     resp.headers_mut()

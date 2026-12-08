@@ -538,7 +538,7 @@ impl Engine {
                 for s in &policy.response {
                     if let ResponseBodyMode::Chunks {
                         preserves_length: keeps,
-                    } = s.stage.response_body(&rctx)
+                    } = s.stage.response_body()
                     {
                         preserves_length &= keeps;
                         chunk_stages.push(ChunkStage {
