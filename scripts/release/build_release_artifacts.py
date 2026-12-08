@@ -62,6 +62,11 @@ run id and version:
         --version v0.15.0 \
         --output-dir .
 
+With ``--release-input scripts/release/release_input.yaml`` the scope is only the
+release entries that file lists (the Release Automation always passes it): a release
+candidate that is not listed needs no bundle, so a failed test of one does not stop
+the release.
+
 Override the scope with one or more --model flags (e.g. to rebuild a single
 model, or to package models that are not in the release list):
 
@@ -72,7 +77,7 @@ model, or to package models that are not in the release list):
         --model whisper-large-v3=p150,p300x2 \
         --output-dir .
 
-Other flags: --repo, --ci-config, --output-dir, --keep-temp, and --strict
+Other flags: --repo, --ci-config, --release-input, --output-dir, --keep-temp, and --strict
 (turn the internal device-token check from a warning into a hard error).
 """
 
@@ -93,9 +98,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.release.model_spec_resolver import (  # noqa: E402
-    collect_release_combos,
     load_dev_model_spec_sources,
     resolve_release_combos,
+)
+from scripts.release.release_input import (  # noqa: E402
+    collect_release_scope,
+    load_release_input,
 )
 from scripts.release.release_scope import extract_bundle_identity  # noqa: E402
 from utils.model_naming import (  # noqa: E402
@@ -150,8 +158,10 @@ DEFAULT_VERSION = "v0.15.0"
 DEFAULT_RUN_ID = "26592936143"
 
 
-def resolve_configured_scope(ci_config: dict, dev_dir: Path):
+def resolve_configured_scope(ci_config: dict, dev_dir: Path, release_input=None):
     """Release scope from the CI config's ``release`` entries.
+
+    ``release_input`` (a ``ReleaseInput``) keeps only the entries it lists.
 
     Returns ``(targets, expected, kinds)``:
 
@@ -164,7 +174,7 @@ def resolve_configured_scope(ci_config: dict, dev_dir: Path):
     """
     # resolve_release_combos() rejects two selectors resolving to one identity.
     resolved = resolve_release_combos(
-        collect_release_combos(ci_config),
+        collect_release_scope(ci_config, release_input),
         load_dev_model_spec_sources(dev_dir),
     )
     expected = {}
@@ -671,6 +681,12 @@ def main() -> None:
         f"(default: {DEFAULT_CI_CONFIG}). Ignored when --model is given.",
     )
     ap.add_argument(
+        "--release-input",
+        default=None,
+        help="release_input.yaml: package only the release entries it lists "
+        "(default: every release entry of --ci-config). Ignored when --model is given.",
+    )
+    ap.add_argument(
         "--dev-dir",
         default=str(DEFAULT_DEV_DIR),
         help="Dev catalog used to resolve exact config identities",
@@ -728,6 +744,11 @@ def main() -> None:
             targets, expected_identities, model_kinds = resolve_configured_scope(
                 ci_config,
                 Path(args.dev_dir).expanduser(),
+                release_input=(
+                    load_release_input(Path(args.release_input).expanduser())
+                    if args.release_input
+                    else None
+                ),
             )
         except ValueError as exc:
             sys.exit(f"ERROR: {exc}")

@@ -136,6 +136,7 @@ See [Host Storage Options](../workflows/README.md#host-storage-options) in the w
 | Option                   | Description                                                                                      |
 |--------------------------|--------------------------------------------------------------------------------------------------|
 | `--dev-mode`             | Enable developer mode: bind mounts source code into Docker container for live editing.          |
+| `--no-source-mounts`     | With `--dev-mode`: keep the server code of the image (no source bind mounts).                   |
 | `--override-docker-image`| Override the Docker image used by `--docker-server`.                                            |
 | `--device-id`            | Tenstorrent device IDs, comma-separated PCI indices (e.g. `0` or `0,1,2`).                    |
 | `--override-tt-config`   | Override TT config as JSON string (e.g., `'{"data_parallel": 16}'`).                          |

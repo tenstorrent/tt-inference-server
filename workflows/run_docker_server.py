@@ -773,7 +773,12 @@ def generate_docker_run_command(
             "No runtime model spec JSON path provided while in dev mode, using default model spec."
         )
 
-    if runtime_config.dev_mode:
+    if runtime_config.dev_mode and runtime_config.no_source_mounts:
+        logger.info(
+            "Dev mode without source mounts: the container runs the server code "
+            "of its image."
+        )
+    elif runtime_config.dev_mode:
         # fmt: off
         docker_command += [
             "--mount", f"type=bind,src={repo_root_path}/reference_config,dst={user_home_path}/app/reference_config",
