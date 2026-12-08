@@ -90,6 +90,7 @@ class Scheduler:
         self.startup_time = None
         self.first_ready_time = None
         self.init_errors = {}
+        self.startup_timeout_logged = False
         self.listener_running = True
         self.device_warmup_listener_running = True
         self.workers_to_open = []
@@ -168,19 +169,37 @@ class Scheduler:
         """Startup state for /health and /tt-liveness.
 
         startup_seconds runs from the start of the workers to the first ready
-        worker, or to now while none is ready.
+        worker, or to now while none is ready. The startup also counts as failed
+        while none was ready within startup_timeout_seconds, when that is set.
         """
         seconds = 0.0
         if self.startup_time is not None:
             seconds = (self.first_ready_time or time.time()) - self.startup_time
+        failed, error = self.startup_failed, self.startup_error
+        if not failed:
+            error = self._startup_timeout_error(seconds)
+            failed = error is not None
         state = {
             "ever_ready": self.ever_ready,
-            "startup_failed": self.startup_failed,
+            "startup_failed": failed,
             "startup_seconds": round(seconds, 1),
         }
-        if self.startup_failed:
-            state["startup_error"] = self.startup_error[:STARTUP_ERROR_MAX_CHARS]
+        if failed:
+            state["startup_error"] = error[:STARTUP_ERROR_MAX_CHARS]
         return state
+
+    def _startup_timeout_error(self, seconds: float) -> str | None:
+        """Error text once no worker was ready within startup_timeout_seconds."""
+        timeout = self.settings.startup_timeout_seconds
+        if timeout <= 0 or self.ever_ready or seconds <= timeout:
+            return None
+        if not self.startup_timeout_logged:
+            self.startup_timeout_logged = True
+            self.logger.error(
+                f"No device worker was ready after {timeout} seconds "
+                "(startup_timeout_seconds); reporting the startup as failed."
+            )
+        return f"not ready after {timeout} seconds (startup_timeout_seconds)"
 
     def _record_init_failure(self, worker_id, error) -> None:
         """Mark the startup failed once every worker failed init and none was ready.

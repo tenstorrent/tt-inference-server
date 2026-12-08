@@ -963,6 +963,7 @@ class TestSchedulerStartupState:
         settings.queue_for_multiprocessing = "default"
         settings.reset_device_command = "true"
         settings.reset_device_sleep_time = 0
+        settings.startup_timeout_seconds = 0
         with patch(
             "model_services.scheduler.get_settings", return_value=settings
         ), patch("model_services.scheduler.TTLogger", return_value=mock_logger):
@@ -1119,6 +1120,82 @@ class TestSchedulerStartupState:
         error = scheduler.get_startup_state()["startup_error"]
 
         assert error == "x" * STARTUP_ERROR_MAX_CHARS
+
+    _TIMED_OUT = "not ready after 600 seconds (startup_timeout_seconds)"
+
+    def _state_at(self, scheduler, seconds):
+        """The startup state ``seconds`` after the workers were started."""
+        scheduler.startup_time = 1000.0
+        with patch("model_services.scheduler.time") as clock:
+            clock.time.return_value = 1000.0 + seconds
+            return scheduler.get_startup_state()
+
+    def _timeout_lines(self):
+        return [
+            str(call)
+            for call in mock_logger.error.call_args_list
+            if "startup_timeout_seconds" in str(call)
+        ]
+
+    def test_without_a_timeout_a_long_startup_is_not_failed(self, scheduler):
+        assert self._state_at(scheduler, 6000) == {
+            "ever_ready": False,
+            "startup_failed": False,
+            "startup_seconds": 6000.0,
+        }
+        assert not self._timeout_lines()
+
+    def test_startup_fails_once_the_timeout_has_passed(self, scheduler):
+        scheduler.settings.startup_timeout_seconds = 600
+
+        for seconds in (601, 700, 800):
+            state = self._state_at(scheduler, seconds)
+            assert state["startup_failed"] is True
+            assert state["ever_ready"] is False
+            assert state["startup_error"] == self._TIMED_OUT
+
+        lines = self._timeout_lines()
+        assert len(lines) == 1
+        assert "No device worker was ready after 600 seconds" in lines[0]
+
+    def test_startup_not_failed_before_the_timeout(self, scheduler):
+        scheduler.settings.startup_timeout_seconds = 600
+
+        assert scheduler.get_startup_state() == self._NOT_STARTED
+        assert self._state_at(scheduler, 600)["startup_failed"] is False
+        assert not self._timeout_lines()
+
+    @pytest.mark.parametrize("ready_after", [300.0, 900.0])
+    def test_timeout_never_applies_once_a_worker_was_ready(
+        self, scheduler, ready_after
+    ):
+        scheduler.settings.startup_timeout_seconds = 600
+        scheduler.is_ready = scheduler.ever_ready = True
+        scheduler.first_ready_time = 1000.0 + ready_after
+
+        assert self._state_at(scheduler, 6000) == {
+            "ever_ready": True,
+            "startup_failed": False,
+            "startup_seconds": ready_after,
+        }
+        assert not self._timeout_lines()
+
+    @pytest.mark.parametrize("timed_out_first", [False, True])
+    def test_reported_init_failure_wins_over_the_timeout(
+        self, scheduler, timed_out_first
+    ):
+        scheduler.settings.startup_timeout_seconds = 600
+        if timed_out_first:
+            assert self._state_at(scheduler, 700)["startup_error"] == self._TIMED_OUT
+        scheduler._record_init_failure("0", "no device")
+        scheduler._record_init_failure("1", "no device")
+
+        state = self._state_at(scheduler, 700)
+
+        assert state["startup_failed"] is True
+        assert state["startup_error"] == "no device"
+        assert len(self._startup_failed_lines()) == 1
+        assert len(self._timeout_lines()) == (1 if timed_out_first else 0)
 
 
 class _JobExited(BaseException):

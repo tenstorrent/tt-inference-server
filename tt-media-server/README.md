@@ -127,6 +127,8 @@ curl -X POST 'http://127.0.0.1:8000/tt-reset-device?device_id=0'
 curl 'http://127.0.0.1:8000/metrics'
 ```
 
+`STARTUP_TIMEOUT_SECONDS` (default `0`, no limit): when set, `/health` reports a failed startup (503, `startup_failed: true`) if no worker was ready that many seconds after the workers were started.
+
 # Installation instructions
 
 To just run a server build a docker file and run it.
