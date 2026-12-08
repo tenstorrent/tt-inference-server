@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
@@ -96,14 +95,6 @@ _FATAL_STARTUP_MARKERS = (
     "Configured service reported fatal worker error",
 )
 
-# tt-media-server's scheduler and device workers log these. A worker whose init or
-# warmup raised exits, and the scheduler restarts workers only once the first one
-# is ready. So when every worker failed and none was ready, the server stays up
-# and answers "not ready" for good.
-_WORKERS_TO_START_RE = re.compile(r"Workers to start: (\d+)")
-_WORKER_INIT_FAILED_RE = re.compile(r"Worker (\S+) device init failed: ([^\x1b\r\n]*)")
-_WORKER_READY_RE = re.compile(r"Worker \S+ reported ready")
-
 
 def _server_boot_attempts() -> int:
     """How many times to try bringing the server up.
@@ -179,6 +170,8 @@ _RESUMABLE_DOWNLOAD_MIN_VERSION = (0, 19, 0)
 
 
 def _parse_version(version: Any) -> Optional[tuple]:
+    import re
+
     match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", str(version or ""))
     if not match:
         return None
@@ -232,20 +225,14 @@ def _server_log_path(payload: Any) -> Optional[Path]:
     return path if path.exists() else None
 
 
-def _read_server_log(payload: Any) -> Optional[str]:
+def _scan_log_for_markers(payload: Any, markers: Sequence[str]) -> Optional[str]:
+    """Return the first marker from ``markers`` found in the server log, if any."""
     log_path = _server_log_path(payload)
     if not log_path:
         return None
     try:
-        return log_path.read_text(errors="ignore")
+        text = log_path.read_text(errors="ignore")
     except OSError:
-        return None
-
-
-def _scan_log_for_markers(payload: Any, markers: Sequence[str]) -> Optional[str]:
-    """Return the first marker from ``markers`` found in the server log, if any."""
-    text = _read_server_log(payload)
-    if text is None:
         return None
     for marker in markers:
         if marker in text:
@@ -261,31 +248,6 @@ def _scan_log_for_hang(payload: Any) -> Optional[str]:
 def _scan_log_for_fatal_startup_error(payload: Any) -> Optional[str]:
     """Return a fatal worker/warmup failure marker found in the server log, if any."""
     return _scan_log_for_markers(payload, _FATAL_STARTUP_MARKERS)
-
-
-def _scan_log_for_failed_worker_init(payload: Any) -> Optional[str]:
-    """Return a reason when every device worker failed init and none became ready."""
-    text = _read_server_log(payload)
-    if text is None:
-        return None
-    started = None
-    for started in _WORKERS_TO_START_RE.finditer(text):
-        pass
-    if started is None:
-        return None
-    # A full restart of the workers logs the count again; only that set counts.
-    text = text[started.end() :]
-    if _WORKER_READY_RE.search(text):
-        return None
-    failed = dict(m.groups() for m in _WORKER_INIT_FAILED_RE.finditer(text))
-    worker_count = int(started.group(1))
-    if not failed or len(failed) < worker_count:
-        return None
-    worker_id, error = next(iter(failed.items()))
-    return (
-        f"all {worker_count} device worker(s) failed to initialize "
-        f"(worker {worker_id}: {error.strip()[:200]})"
-    )
 
 
 def _fatal_health_error(exc: Any) -> Optional[str]:
@@ -306,7 +268,9 @@ def _fatal_health_error(exc: Any) -> Optional[str]:
         return None
     error = str(data.get("error") or "")
     if "is dead" in error or error == "no workers are alive":
-        return error
+        # tt-media-server adds the first worker's init error when its startup failed.
+        reason = str(data.get("startup_error") or "").strip()
+        return f"{error}: {reason[:200]}" if reason else error
     return None
 
 
@@ -409,10 +373,6 @@ def _wait_until_ready(spec: ServerLaunchSpec, payload: Any) -> Optional[str]:
         fatal_marker = _scan_log_for_fatal_startup_error(payload)
         if fatal_marker:
             return f"worker warmup failed during startup ({fatal_marker!r})"
-
-        failed_init = _scan_log_for_failed_worker_init(payload)
-        if failed_init:
-            return failed_init
 
         time.sleep(5)
 
