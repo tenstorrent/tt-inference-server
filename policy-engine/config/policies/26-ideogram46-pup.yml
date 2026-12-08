@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Prompt upsampling (PUP) for Ideogram 4.6, steered by `pup` as for FLUX.3 klein.
+#
+# On by default. A client turns it off with `"pup": false` or
+# `"pup": {"enabled": false}`, and makes it mandatory with
+# `"pup": {"required": true}` (503 if the upsampler is down, 422 if it cannot
+# apply). A prompt that is already a JSON caption is sent as written.
+# Ideogram's own switch, `magic_prompt`, is a 400 here: `pup` is the only one,
+# and the media server always gets `magic_prompt: "off"` so it never rewrites
+# the prompt a second time. Reference images and `aspect_ratio` go to the
+# upsampler (the text-to-image caption depends on the aspect ratio).
+# The response gains `original_prompt`, `upsampled_prompt` and `pup`.
+name: ideogram46-pup
+description: Upsample Ideogram 4.6 prompts with PUP.
+priority: 110
+match:
+  method: POST
+  path: /v1/generations/ideogram-ai/ideogram-4.6
+  content_type: json
+request:
+  - stage: pup
+    with: &pup
+      url: ${IDEOGRAM_PUP_URL:-http://ideogram-pup:8100/v1/ideogram46/upsample}
+      forward_fields: [/aspect_ratio]
+      skip_if_json: true
+      reject_fields: [/magic_prompt]
+      set_upstream: { /magic_prompt: "off" }
+      # Text to image is two upsampler calls (brief, then caption).
+      timeout: 60s
+response:
+  - stage: pup
+    with: *pup

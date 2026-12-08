@@ -374,3 +374,80 @@ async fn required_and_refused_by_pup_is_a_422_not_a_503() {
     );
     assert_eq!(h.mock.state.upstream_requests().len(), 0);
 }
+
+// Settings that adapt the stage to another model's API (Ideogram 4.6 uses all four).
+
+const ADAPT: &str = r#", forward_fields: [/aspect_ratio], skip_if_json: true, reject_fields: [/magic_prompt], set_upstream: { /magic_prompt: "off" }"#;
+
+#[tokio::test]
+async fn forward_fields_reach_pup_and_set_upstream_reaches_the_model() {
+    let h = Harness::with_policies(&policy(ADAPT)).await;
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","aspect_ratio":"16:9"}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        h.mock.state.last_pup().json(),
+        json!({"prompt": "a red fox", "aspect_ratio": "16:9"})
+    );
+    assert_eq!(
+        h.mock.state.last_upstream().json(),
+        json!({"prompt": "UPSAMPLED[a red fox]", "aspect_ratio": "16:9", "magic_prompt": "off"})
+    );
+    assert_eq!(resp.json()["pup"]["applied"], true);
+}
+
+#[tokio::test]
+async fn set_upstream_applies_when_pup_is_off() {
+    let h = Harness::with_policies(&policy(ADAPT)).await;
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","pup":false}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert_eq!(
+        h.mock.state.last_upstream().json(),
+        json!({"prompt": "a red fox", "magic_prompt": "off"})
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_field_is_a_400_before_anything_runs() {
+    let h = Harness::with_policies(&policy(ADAPT)).await;
+    let resp = h
+        .post_json(PATH, r#"{"prompt":"a red fox","magic_prompt":"on"}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.json()["error"]["message"],
+        "`magic_prompt` is not accepted here; use `pup` to turn prompt upsampling on or off"
+    );
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_json_prompt_is_sent_as_written() {
+    let h = Harness::with_policies(&policy(ADAPT)).await;
+    let caption = r#"{"high_level_description":"a red fox"}"#;
+    let resp = h
+        .post_json(PATH, &json!({"prompt": caption}).to_string())
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert_eq!(h.mock.state.last_upstream().json()["prompt"], caption);
+    assert_eq!(
+        resp.json()["pup"],
+        json!({"applied": false, "reason": "prompt is already structured"})
+    );
+    assert_eq!(resp.header("x-policy-pup"), Some("skipped"));
+
+    let resp = h
+        .post_json(
+            PATH,
+            &json!({"prompt": caption, "pup": {"required": true}}).to_string(),
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+}
