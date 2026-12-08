@@ -14,6 +14,7 @@ from scripts.release.create_post_release_pr import (
     create_pr,
     fetch_run_jobs,
     jobs_that_ran,
+    release_candidate_models,
     render_body,
     render_table,
     resolve_galaxy_sw_versions,
@@ -339,6 +340,134 @@ def test_longer_impl_outside_release_scope_is_not_linked():
         ),
     }
     assert _qb2_rows([job])[0]["ci_url"] is None
+
+
+# --- a release that lists only some of the candidates ----------------------------------
+# tt-shield's Release run has a job for every release candidate of the config. A
+# release ships the entries release_input.yaml lists, which can be fewer.
+
+SHORT = ("meta-llama/Llama-3.1-8B", "N150", "vLLM", "tt_transformers")
+SIBLING_JOBS = [
+    {"id": 1, "name": "_ / vLLM / run-release-meta-llama__Llama-3.1-8B-n150-n150"},
+    {
+        "id": 2,
+        "name": "_ / vLLM / run-release-meta-llama__Llama-3.1-8B-Instruct-n150-n150",
+    },
+]
+
+
+def _short_rows(**kwargs):
+    scope = [SimpleNamespace(identity=SHORT)]
+    prod = {
+        SHORT: ProdLeaf(SHORT, ProdPin("1.2.3", "metal", "vllm", None), "FUNCTIONAL")
+    }
+    return build_rows(
+        scope, prod, {}, SIBLING_JOBS, "repo/name", "123", "1.2.3", **kwargs
+    )
+
+
+def test_listed_model_is_told_from_an_unlisted_candidate_whose_name_starts_with_it():
+    """Llama-3.1-8B is listed, Llama-3.1-8B-Instruct is a candidate that is not.
+
+    The job of the longer name also reads as a job of the shorter one, unless the
+    longer model is named as a rival. The rivals are every candidate of the
+    config, so the listed row links to its own job.
+    """
+    rows = _short_rows(rival_models=["meta-llama/Llama-3.1-8B-Instruct"])
+    assert rows[0]["ci_job_id"] == 1
+
+
+def test_without_the_other_candidates_the_two_jobs_cannot_be_told_apart():
+    """Why the callers pass them: this is what stopped a release after its images
+    were published, when the rivals were only the listed entries."""
+    with pytest.raises(ValueError, match="Multiple CI jobs match"):
+        _short_rows()
+
+
+def test_release_candidate_models_are_every_model_with_a_release_flag():
+    release = {"release": {"devices": ["N150"]}}
+    nightly = {"nightly": {"devices": ["N150"]}}
+    config = {
+        "models": {
+            "meta-llama/Llama-3.1-8B": {"inference_engine": "vLLM", "ci": release},
+            "meta-llama/Llama-3.1-8B-Instruct": {
+                "implementations": [
+                    {"inference_engine": "vLLM", "ci": {**release, **nightly}},
+                    {
+                        "inference_engine": "vLLM",
+                        "impl": "llama31-8b-qb2",
+                        "ci": nightly,
+                    },
+                ]
+            },
+            "Qwen/Qwen3-32B": {"inference_engine": "vLLM", "ci": nightly},
+        }
+    }
+    assert release_candidate_models(config) == [
+        "meta-llama/Llama-3.1-8B",
+        "meta-llama/Llama-3.1-8B-Instruct",
+    ]
+    assert release_candidate_models({}) == []
+
+
+def test_post_release_pr_gives_the_table_every_candidate_of_the_config(
+    monkeypatch, tmp_path, capsys
+):
+    """The command the workflow runs after the images are published."""
+    import sys
+
+    from scripts.release import create_post_release_pr as cprp
+
+    seen = {}
+
+    def fake_build_rows(*args, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    ci_config = tmp_path / "ci.json"
+    ci_config.write_text(
+        json.dumps(
+            {
+                "models": {
+                    name: {
+                        "inference_engine": "vLLM",
+                        "ci": {"release": {"devices": ["N150"]}},
+                    }
+                    for name in (
+                        "meta-llama/Llama-3.1-8B",
+                        "meta-llama/Llama-3.1-8B-Instruct",
+                    )
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(cprp, "resolve_token", lambda explicit: None)
+    monkeypatch.setattr(cprp, "resolve_release_scope", lambda *a: [])
+    monkeypatch.setattr(cprp, "load_prod_leaves", lambda *a: {})
+    monkeypatch.setattr(cprp, "load_prod_leaves_from_ref", lambda *a: {})
+    monkeypatch.setattr(cprp, "build_rows", fake_build_rows)
+    monkeypatch.setattr(cprp, "current_branch", lambda: "post-release-v1.2.3")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "create_post_release_pr.py",
+            "--version",
+            "1.2.3",
+            "--tt-shield-run-id",
+            "1",
+            "--ci-config",
+            str(ci_config),
+            "--dry-run",
+        ],
+    )
+
+    cprp.main()
+
+    assert seen["rival_models"] == [
+        "meta-llama/Llama-3.1-8B",
+        "meta-llama/Llama-3.1-8B-Instruct",
+    ]
 
 
 def test_galaxy_sw_versions_read_the_first_galaxy_row_that_has_a_job(monkeypatch):

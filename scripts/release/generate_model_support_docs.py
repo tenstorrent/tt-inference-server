@@ -699,6 +699,7 @@ def generate_model_page_group_page(
                         target_template.vllm_commit,
                         inference_engine=target_template.inference_engine,
                         multihost=is_multihost,
+                        impl=target_template.impl,
                     )
                 )
                 lines.append("**docker run command**")
@@ -746,6 +747,7 @@ def generate_model_page_group_page(
                 target_template.vllm_commit,
                 inference_engine=target_template.inference_engine,
                 multihost=device.is_multihost(),
+                impl=target_template.impl,
             )
 
         # Model Parameters table
@@ -775,7 +777,8 @@ def generate_model_page_group_page(
 
         # Code link
         code_revision = target_template.impl.source_revision(
-            target_template.tt_metal_commit
+            target_template.tt_metal_commit,
+            getattr(target_template, "code_revision", None),
         )
         code_link = f"{target_template.impl.repo_url}/tree/{code_revision}/{target_template.impl.code_path}"
         lines.append(
@@ -811,6 +814,7 @@ def generate_model_page_group_page(
                         alternate.vllm_commit,
                         inference_engine=alternate.inference_engine,
                         multihost=device.is_multihost(),
+                        impl=alternate.impl,
                     )
                 )
                 values = [
