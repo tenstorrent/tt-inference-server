@@ -8571,3 +8571,208 @@ templates:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
       tool_call_parser_name: glm47
+- weights:
+  - Qwen/Qwen4-35B-A3B
+  impl: qwen4_mtp_b4
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+  - text
+  device_model_specs:
+  - device: P300X2
+    max_concurrency: 4
+    max_context: 8192
+    default_impl: false
+    env_vars:
+      PYTHONPATH: <TT_METAL_CHECKOUT>
+      EXTRA_MODELS_DIR: <TT_METAL_CHECKOUT>/models/demos/blackhole
+      TT_VLLM_BUILTIN_MODELS: '0'
+      VLLM_PLUGINS: tt,tt_model_registry
+      MESH_DEVICE: (1,4)
+      ARCH_NAME: blackhole
+      QWEN4_WEIGHTS_ROOT: <QWEN4_CONVERTED_WEIGHTS>
+      VLLM_ENGINE_READY_TIMEOUT_S: '3600'
+      TT_MODEL_CLASS_OVERRIDES: Qwen4MoeForConditionalGeneration=models.demos.blackhole.qwen4_35b_a3b.ttnn.server.adapter:Qwen4MTPForCausalLM
+      VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS: '60'
+      QWEN4_PF_SDPA_CHUNK: '64'
+      QWEN4_PF_MASK_CHUNKS: 64,64
+      QWEN4_PF_WIDTH_BUCKETS: 128,256,512,1024,2048,4096
+      QWEN4_GDN_SNAPOUT: '1'
+      QWEN4_GDN_COMMIT: '1'
+      QWEN4_GDN_DEPTH_IN_ITEMS: '1'
+      QWEN4_GDN_OUTLINE: '2'
+      QWEN4_GDN_TAPS_PACKED: '1'
+      QWEN4_QSA_TAILFUSE: '1'
+      QWEN4_HC_GATE_ROWS: '1'
+      QWEN4_MF_DEAD_FOLD: '1'
+      QWEN4_V2_READ0: '8'
+      QWEN4_HC_ABSORB: '1'
+      QWEN4_HC_R_L1: '1'
+      QWEN4_V2_ABSORB: '1'
+      QWEN4_QSA_LIVE_LANES: '1'
+      QWEN4_QSA_KSPLIT: '1'
+      QWEN4_QSA_KSPLIT_X: '50'
+      QWEN4_MOE_STREAM: '1'
+      QWEN4_GDN_FILL_UNROLL: '1'
+      QWEN4_PLE_TAP_L1: '1'
+      QWEN4_VERDICT_ADVANCE: '0'
+    vllm_args:
+      model: <QWEN4_MODEL_DIR>
+      trust_remote_code: true
+      served_model_name: Qwen/Qwen4-35B-A3B
+      max_model_len: 8192
+      max_num_seqs: 4
+      max_num_batched_tokens: 8192
+      no_enable_prefix_caching: true
+      no_enable_chunked_prefill: true
+      block_size: 64
+      override_generation_config: '{"temperature": 0}'
+      chat_template: <QWEN4_MODEL_DIR>/tokenizer-compat/chat_template.jinja
+      tool_call_parser: qwen3_coder
+      enable_auto_tool_choice: true
+      reasoning_parser: qwen3
+      speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 1}'
+      additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all"}}'
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  uses_tensor_model_cache: false
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+- weights:
+  - Qwen/Qwen4-35B-A3B
+  impl: qwen4_mtp_b8
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+  - text
+  device_model_specs:
+  - device: P300X2
+    max_concurrency: 8
+    max_context: 8192
+    default_impl: true
+    env_vars:
+      PYTHONPATH: <TT_METAL_CHECKOUT>
+      EXTRA_MODELS_DIR: <TT_METAL_CHECKOUT>/models/demos/blackhole
+      TT_VLLM_BUILTIN_MODELS: '0'
+      VLLM_PLUGINS: tt,tt_model_registry
+      MESH_DEVICE: (1,4)
+      ARCH_NAME: blackhole
+      QWEN4_WEIGHTS_ROOT: <QWEN4_CONVERTED_WEIGHTS>
+      VLLM_ENGINE_READY_TIMEOUT_S: '3600'
+      TT_MODEL_CLASS_OVERRIDES: Qwen4MoeForConditionalGeneration=models.demos.blackhole.qwen4_35b_a3b.ttnn.server.adapter:Qwen4MTPForCausalLM
+      VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS: '60'
+      QWEN4_PF_SDPA_CHUNK: '64'
+      QWEN4_PF_MASK_CHUNKS: 64,64
+      QWEN4_PF_WIDTH_BUCKETS: 128,256,512,1024,2048,4096
+      QWEN4_GDN_SNAPOUT: '1'
+      QWEN4_GDN_COMMIT: '1'
+      QWEN4_GDN_DEPTH_IN_ITEMS: '1'
+      QWEN4_GDN_OUTLINE: '2'
+      QWEN4_GDN_TAPS_PACKED: '1'
+      QWEN4_QSA_TAILFUSE: '1'
+      QWEN4_HC_GATE_ROWS: '1'
+      QWEN4_MF_DEAD_FOLD: '1'
+      QWEN4_V2_READ0: '8'
+      QWEN4_HC_ABSORB: '1'
+      QWEN4_HC_R_L1: '1'
+      QWEN4_V2_ABSORB: '1'
+      QWEN4_QSA_LIVE_LANES: '1'
+      QWEN4_QSA_KSPLIT: '0'
+      QWEN4_MOE_STREAM: '0'
+      QWEN4_GDN_FILL_UNROLL: '1'
+      QWEN4_PLE_TAP_L1: '1'
+      QWEN4_VERDICT_ADVANCE: '0'
+    vllm_args:
+      model: <QWEN4_MODEL_DIR>
+      trust_remote_code: true
+      served_model_name: Qwen/Qwen4-35B-A3B
+      max_model_len: 8192
+      max_num_seqs: 8
+      max_num_batched_tokens: 8192
+      no_enable_prefix_caching: true
+      no_enable_chunked_prefill: true
+      block_size: 64
+      override_generation_config: '{"temperature": 0}'
+      chat_template: <QWEN4_MODEL_DIR>/tokenizer-compat/chat_template.jinja
+      tool_call_parser: qwen3_coder
+      enable_auto_tool_choice: true
+      reasoning_parser: qwen3
+      speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 1}'
+      additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all"}}'
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  uses_tensor_model_cache: false
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+- weights:
+  - Qwen/Qwen4-35B-A3B
+  impl: qwen4_mtp_b16
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+  - text
+  device_model_specs:
+  - device: P300X2
+    max_concurrency: 16
+    max_context: 8192
+    default_impl: false
+    env_vars:
+      PYTHONPATH: <TT_METAL_CHECKOUT>
+      EXTRA_MODELS_DIR: <TT_METAL_CHECKOUT>/models/demos/blackhole
+      TT_VLLM_BUILTIN_MODELS: '0'
+      VLLM_PLUGINS: tt,tt_model_registry
+      MESH_DEVICE: (1,4)
+      ARCH_NAME: blackhole
+      QWEN4_WEIGHTS_ROOT: <QWEN4_CONVERTED_WEIGHTS>
+      VLLM_ENGINE_READY_TIMEOUT_S: '3600'
+      TT_MODEL_CLASS_OVERRIDES: Qwen4MoeForConditionalGeneration=models.demos.blackhole.qwen4_35b_a3b.ttnn.server.adapter:Qwen4MTPForCausalLM
+      VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS: '60'
+      QWEN4_PF_SDPA_CHUNK: '64'
+      QWEN4_PF_MASK_CHUNKS: 64,64
+      QWEN4_PF_WIDTH_BUCKETS: 128,256,512,1024,2048,4096
+      QWEN4_GDN_SNAPOUT: '1'
+      QWEN4_GDN_COMMIT: '1'
+      QWEN4_GDN_DEPTH_IN_ITEMS: '1'
+      QWEN4_GDN_OUTLINE: '2'
+      QWEN4_GDN_TAPS_PACKED: '1'
+      QWEN4_QSA_TAILFUSE: '1'
+      QWEN4_HC_GATE_ROWS: '1'
+      QWEN4_MF_DEAD_FOLD: '1'
+      QWEN4_V2_READ0: '8'
+      QWEN4_HC_ABSORB: '1'
+      QWEN4_HC_R_L1: '1'
+      QWEN4_V2_ABSORB: '1'
+      QWEN4_QSA_LIVE_LANES: '1'
+      QWEN4_QSA_KSPLIT: '0'
+      QWEN4_MOE_STREAM: '0'
+      QWEN4_GDN_FILL_UNROLL: '0'
+      QWEN4_PLE_TAP_L1: '1'
+      QWEN4_VERDICT_ADVANCE: '0'
+    vllm_args:
+      model: <QWEN4_MODEL_DIR>
+      trust_remote_code: true
+      served_model_name: Qwen/Qwen4-35B-A3B
+      max_model_len: 8192
+      max_num_seqs: 16
+      max_num_batched_tokens: 8192
+      no_enable_prefix_caching: true
+      no_enable_chunked_prefill: true
+      block_size: 64
+      override_generation_config: '{"temperature": 0}'
+      chat_template: <QWEN4_MODEL_DIR>/tokenizer-compat/chat_template.jinja
+      tool_call_parser: qwen3_coder
+      enable_auto_tool_choice: true
+      reasoning_parser: qwen3
+      speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 1}'
+      additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all"}}'
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  uses_tensor_model_cache: false
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
