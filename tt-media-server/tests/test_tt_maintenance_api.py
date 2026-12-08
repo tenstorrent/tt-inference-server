@@ -11,11 +11,24 @@ from fastapi.testclient import TestClient
 from open_ai_api.tt_maintenance_api import router
 from resolver.service_resolver import service_resolver
 
+# Scheduler startup states, as Scheduler.get_startup_state returns them.
+_LOADING = {"ever_ready": False, "startup_failed": False, "startup_seconds": 42.0}
+_STARTUP_FAILED = {
+    "ever_ready": False,
+    "startup_failed": True,
+    "startup_seconds": 12.0,
+    "error": "no workers are alive",
+    "startup_error": "no device",
+}
+_READY = {"ever_ready": True, "startup_failed": False, "startup_seconds": 600.0}
+_NOT_READY = HTTPException(405, "Model is not ready")
+
 
 @pytest.fixture
 def mock_service():
     """Create a mock service for testing"""
     service = Mock()
+    service.scheduler.get_startup_state = Mock(return_value=_READY)
     service.check_is_model_ready = Mock(
         return_value={
             "model_ready": True,
@@ -111,22 +124,11 @@ class TestLivenessEndpoint:
         assert "Liveness check failed" in response.json()["detail"]
 
 
-_NOT_READY = HTTPException(405, "Model is not ready")
-_LOADING = {"ever_ready": False, "startup_failed": False, "startup_seconds": 42.0}
-_STARTUP_FAILED = {
-    "ever_ready": False,
-    "startup_failed": True,
-    "startup_seconds": 12.0,
-    "startup_error": "no device",
-}
-_READY = {"ever_ready": True, "startup_failed": False, "startup_seconds": 600.0}
-
-
 class TestStartupState:
     """/health and /tt-liveness report the scheduler's startup state"""
 
     def _service_answers(self, mock_service, state, error=None):
-        mock_service.scheduler.get_startup_state = Mock(return_value=state)
+        mock_service.scheduler.get_startup_state.return_value = state
         if error is not None:
             mock_service.check_is_model_ready.side_effect = error
 
@@ -150,7 +152,6 @@ class TestStartupState:
         assert response.json() == {
             "detail": "Model startup failed",
             "status": "unhealthy",
-            "error": "no workers are alive",
             **_STARTUP_FAILED,
         }
 
@@ -165,16 +166,12 @@ class TestStartupState:
         assert response.json() == {"detail": "Model is not ready", **_STARTUP_FAILED}
 
     def test_ready_health_stays_empty(self, test_client, mock_service):
-        self._service_answers(mock_service, _READY)
-
         response = test_client.get("/health")
 
         assert response.status_code == 200
         assert response.json() == {}
 
     def test_ready_liveness_adds_the_state(self, test_client, mock_service):
-        self._service_answers(mock_service, _READY)
-
         response = test_client.get("/tt-liveness")
 
         assert response.status_code == 200
@@ -195,30 +192,13 @@ class TestStartupState:
         assert response.status_code == 503
         assert response.json() == {"detail": no_workers.detail, **_READY}
 
-    @pytest.mark.parametrize("path", ["/health", "/tt-liveness"])
-    def test_service_without_startup_state_answers_as_before(
-        self, test_client, mock_service, path
-    ):
-        mock_service.check_is_model_ready.side_effect = _NOT_READY
-
-        response = test_client.get(path)
-
-        assert response.status_code == 405
-        assert response.json() == {"detail": "Model is not ready"}
-
 
 class TestHealthWithSchedulerState:
-    """/health with a real Scheduler behind it: settings -> startup state -> route"""
+    """/health with a real Scheduler behind the route"""
 
-    _LOADING_ANSWER = {
-        "detail": "Model is not ready",
-        "ever_ready": False,
-        "startup_failed": False,
-    }
     _FAILED_ANSWER = {
         "detail": "Model startup failed",
         "status": "unhealthy",
-        "error": "no workers are alive",
         "ever_ready": False,
         "startup_failed": True,
     }
@@ -253,7 +233,7 @@ class TestHealthWithSchedulerState:
         """/health ``seconds`` after the workers were started."""
         scheduler.startup_time = 1000.0
         with patch.object(scheduler_module, "time") as clock:
-            clock.time.return_value = 1000.0 + seconds
+            clock.monotonic.return_value = 1000.0 + seconds
             return test_client.get("/health")
 
     def test_timeout_exceeded_answers_startup_failed(self, test_client, scheduler):
@@ -265,27 +245,8 @@ class TestHealthWithSchedulerState:
         assert response.json() == {
             **self._FAILED_ANSWER,
             "startup_seconds": 601.0,
+            "error": "startup timed out",
             "startup_error": "not ready after 600 seconds (startup_timeout_seconds)",
-        }
-
-    @pytest.mark.parametrize(
-        "timeout, seconds",
-        [
-            pytest.param(600, 599, id="timeout_not_exceeded"),
-            pytest.param(0, 6000, id="timeout_off"),
-        ],
-    )
-    def test_loading_answer_without_an_exceeded_timeout(
-        self, test_client, scheduler, timeout, seconds
-    ):
-        scheduler.settings.startup_timeout_seconds = timeout
-
-        response = self._health_after(test_client, scheduler, seconds)
-
-        assert response.status_code == 405
-        assert response.json() == {
-            **self._LOADING_ANSWER,
-            "startup_seconds": float(seconds),
         }
 
     def test_worker_killed_during_startup_answers_startup_failed(
@@ -299,6 +260,7 @@ class TestHealthWithSchedulerState:
         assert response.json() == {
             **self._FAILED_ANSWER,
             "startup_seconds": 30.0,
+            "error": "no workers are alive",
             "startup_error": "worker 0 was killed by signal 9 (SIGKILL)",
         }
 
