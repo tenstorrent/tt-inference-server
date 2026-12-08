@@ -92,5 +92,9 @@ GENERATION_MODELS: Mapping[str, GenerationModel] = _GenerationModels(
             "domain.ideogram4_request",
             "IDEOGRAM_4",
         ),
+        ModelRunners.TT_IDEOGRAM_4_6.value: (
+            "domain.ideogram46_request",
+            "IDEOGRAM_4_6",
+        ),
     }
 )

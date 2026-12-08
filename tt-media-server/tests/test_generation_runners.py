@@ -20,6 +20,7 @@ from domain.flux3_image_klein_request import Flux3ImageKleinRequest
 from domain.flux2_klein_4b_request import Flux2klein4bRequest
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.ideogram4_request import Ideogram4Request
+from domain.ideogram46_request import Ideogram46Request
 from domain.minimax_h3_request import (
     MiniMaxH3FL2VARequest,
     MiniMaxH3Ref2VARequest,
@@ -1164,3 +1165,43 @@ def test_ideogram_pipeline_gets_the_weights_path_as_is(monkeypatch):
     runner.create_pipeline()
     kwargs = pipeline.Ideogram4Pipeline.create_pipeline.call_args.kwargs
     assert kwargs["weights_dir"] == "ideogram-ai/ideogram-4-fp8"
+
+
+@pytest.mark.parametrize("with_images", [False, True])
+def test_ideogram46_runs_eager_and_edits_only_with_images(with_images):
+    runner = _runner("TTIdeogram46Runner")
+    files = {"images": [_png(8, 16), _png(16, 8)]} if with_images else {}
+    request = _resolved(Ideogram46Request(prompt="a cat"), 1360, 768, files)
+    runner.run([request])
+    (call,) = runner.pipeline.calls
+    assert call["prompts"] == ["a cat"]
+    assert (call["width"], call["height"], call["seed"]) == (1360, 768, 5)
+    assert call["traced"] is False and "preset" not in call
+    if with_images:
+        assert [image.size for image in call["reference_images"]] == [(8, 16), (16, 8)]
+    else:
+        assert call["reference_images"] is None
+
+
+def test_ideogram46_pipeline_warms_itself_up(monkeypatch):
+    pipeline = ModuleType("pipeline")
+    pipeline.Ideogram46Pipeline = Mock()
+    monkeypatch.setitem(sys.modules, "ideogram_tt.pipeline", pipeline)
+    runner = _runner("TTIdeogram46Runner")
+    runner.ttnn_device = Mock()
+    runner.create_pipeline()
+    create = pipeline.Ideogram46Pipeline.create_pipeline
+    assert create.call_args.args == ()
+    assert create.call_args.kwargs == {"mesh_device": runner.ttnn_device}
+    assert runner.warmup_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("mesh_shape", "fabric"), [((4, 8), "FABRIC_1D_RING"), ((2, 4), "FABRIC_1D")]
+)
+def test_ideogram46_runs_eager_without_a_trace_region(mesh_shape, fabric):
+    runner = _runner("TTIdeogram46Runner")
+    runner.settings.device_mesh_shape = mesh_shape
+    params = runner.get_pipeline_device_params()
+    assert params["fabric_config"] is getattr(runners.ttnn.FabricConfig, fabric)
+    assert params["l1_small_size"] == 32768 and "trace_region_size" not in params

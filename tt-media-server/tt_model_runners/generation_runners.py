@@ -43,6 +43,7 @@ from domain.flux3_image_klein_request import (
 from domain.flux2_klein_4b_request import KLEIN_STEPS, Flux2klein4bRequest
 from domain.generation_request import GenerationRequest
 from domain.ideogram4_request import IDEOGRAM_PRESETS, Ideogram4Request
+from domain.ideogram46_request import Ideogram46Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.minimax_h3_request import _MiniMaxH3Request
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
@@ -1020,6 +1021,47 @@ class TTIdeogram4Runner(_GenerationRunner):
             width=request._width,
             height=request._height,
             traced=True,
+            on_event=recorder,
+        )
+        if recorder is not None:
+            recorder.flush(images)
+        return images
+
+
+class TTIdeogram46Runner(_GenerationRunner):
+    def create_pipeline(self):
+        from ideogram_tt.pipeline import Ideogram46Pipeline
+
+        try:
+            return Ideogram46Pipeline.create_pipeline(mesh_device=self.ttnn_device)
+        except Exception as e:
+            log_exception_chain(
+                self.logger, self.device_id, "Ideogram 4.6 pipeline creation failed", e
+            )
+            raise
+
+    def get_pipeline_device_params(self):
+        # Eager only, so no trace region.
+        fabric = ttnn.FabricConfig.FABRIC_1D
+        if tuple(self.settings.device_mesh_shape) == (4, 8):
+            fabric = ttnn.FabricConfig.FABRIC_1D_RING
+        return {"fabric_config": fabric, "l1_small_size": 32768}
+
+    def warmup_requests(self) -> list[GenerationRequest]:
+        # The pipeline warms every program when it is created.
+        return []
+
+    @_inference_timer
+    def run(self, requests: list[Ideogram46Request]):
+        request = requests[0]
+        recorder = self._image_stage_recorder()
+        images = self.pipeline(
+            prompts=[request._prompt],
+            reference_images=self._images(request, "images") or None,
+            seed=request._seed,
+            width=request._width,
+            height=request._height,
+            traced=False,
             on_event=recorder,
         )
         if recorder is not None:

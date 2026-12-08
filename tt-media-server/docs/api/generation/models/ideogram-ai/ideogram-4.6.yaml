@@ -1,0 +1,124 @@
+openapi: 3.1.0
+info:
+  title: Ideogram 4.6 generation API (tt-media-server)
+  version: 0.1.0
+  description: |
+    What a `ideogram-ai/ideogram-4.6` deployment serves: its submit endpoint and
+    the common `/v1/jobs` API. Shared schemas, responses and auth live
+    in `common.yaml`, which also describes the API as a whole.
+security:
+  - Bearer: []
+paths:
+  /v1/generations/ideogram-ai/ideogram-4.6:
+    post:
+      operationId: submitIdeogram46
+      tags: [Ideogram 4.6]
+      summary: Submit an Ideogram 4.6 job
+      description: |
+        Text to image, or editing when `images` is given.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Ideogram46Request"
+            examples:
+              text_to_image:
+                summary: Text to image
+                value:
+                  prompt: a neon sign reading "OPEN LATE" on a brick wall at night
+                  aspect_ratio: "16:9"
+                  size: 2K
+              edit:
+                summary: Edit a reference image, at its own size
+                value:
+                  prompt: make the sign read "CLOSED"
+                  images: ["https://example.com/sign.png"]
+                  aspect_ratio: adaptive
+      responses:
+        "202":
+          $ref: "../../common.yaml#/components/responses/Submitted"
+        "400":
+          $ref: "../../common.yaml#/components/responses/MediaUrlNotAllowed"
+        "401":
+          $ref: "../../common.yaml#/components/responses/Unauthorized"
+        "404":
+          $ref: "../../common.yaml#/components/responses/NotServed"
+        "413":
+          $ref: "../../common.yaml#/components/responses/MediaTooLarge"
+        "422":
+          $ref: "../../common.yaml#/components/responses/Invalid"
+        "429":
+          $ref: "../../common.yaml#/components/responses/QueueFull"
+        "503":
+          $ref: "../../common.yaml#/components/responses/Unavailable"
+
+  /v1/jobs:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs
+  /v1/jobs/{job_id}:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D
+  /v1/jobs/{job_id}/content/{index}:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D~1content~1%7Bindex%7D
+  /v1/jobs/{job_id}/cancel:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D~1cancel
+components:
+  securitySchemes:
+    Bearer:
+      $ref: "../../common.yaml#/components/securitySchemes/Bearer"
+  schemas:
+    Ideogram46Request:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          description: |
+            What to generate: plain words, or a JSON caption in the format
+            Ideogram 4.6 was trained on. Sent to the model as is. A JSON caption
+            the model's caption verifier rejects is a 422. At most 2048 tokens as
+            the model reads it; a longer prompt fails the job.
+        images:
+          type: array
+          items:
+            $ref: "../../common.yaml#/components/schemas/Media"
+          description: |
+            Reference images to edit or draw from. Omitted = text to image.
+            Each is resized to at most 4096×4096, and together they share the
+            model's reference token budget; the server checks both at submit.
+        count:
+          type: integer
+          minimum: 1
+          maximum: 1
+          default: 1
+          description: |
+            Number of images. Only 1 for now; kept so more can be allowed later
+            without a schema change.
+        aspect_ratio:
+          type: string
+          enum: [adaptive, "1:1", "16:9", "9:16", "3:2", "2:3"]
+          default: "1:1"
+          description: |
+            Output shape. `adaptive` means the first reference image's size,
+            snapped to a 32-pixel grid; it needs `images` (422 otherwise). Each
+            output reports its exact size.
+        size:
+          type: string
+          enum: [1K, 2K]
+          default: 1K
+          description: |
+            Size tier. With `aspect_ratio`, it fixes the output size; ignored
+            with `adaptive`:
+
+            | `aspect_ratio` | `1K`      | `2K`      |
+            | -------------- | --------- | --------- |
+            | `1:1`          | 1024×1024 | 2048×2048 |
+            | `16:9`         | 1360×768  | 2048×1152 |
+            | `9:16`         | 768×1360  | 1152×2048 |
+            | `3:2`          | 1248×832  | 2048×1360 |
+            | `2:3`          | 832×1248  | 1360×2048 |
+        format:
+          $ref: "../../common.yaml#/components/schemas/ImageFormat"
+        seed:
+          $ref: "../../common.yaml#/components/schemas/Seed"

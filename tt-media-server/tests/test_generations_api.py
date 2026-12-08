@@ -31,6 +31,7 @@ from domain.flux3_image_klein_request import Flux3ImageKleinRequest
 from domain.flux2_klein_4b_request import Flux2klein4bRequest
 from domain.generation_request import MEDIA_MAX_BYTES
 from domain.ideogram4_request import Ideogram4Request
+from domain.ideogram46_request import Ideogram46Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.generation_models import GENERATION_MODELS
 from domain.minimax_h3_request import (
@@ -47,7 +48,12 @@ from utils.media_probe import ReferenceMediaProbe, media_format_error
 from utils.prompt_enhancer import UNAVAILABLE, PromptEnhancementError
 from utils.video_manager import VideoManager
 
-from tests.fake_tt_metal_policy import H3_POLICY, IDEOGRAM_POLICY, WAN_POLICY
+from tests.fake_tt_metal_policy import (
+    H3_POLICY,
+    IDEOGRAM46_POLICY,
+    IDEOGRAM_POLICY,
+    WAN_POLICY,
+)
 
 requires_tt_metal_policy = pytest.mark.requires_tt_metal_policy
 
@@ -97,6 +103,7 @@ def _spec_param(runner, model):
             MiniMaxH3Ref2VARequest,
             MiniMaxH3T2VARequest,
             Ideogram4Request,
+            Ideogram46Request,
         ),
     )
     marks = [requires_tt_metal_policy] if quotes_tt_metal else []
@@ -2752,3 +2759,103 @@ async def test_ideogram_rejects_an_unserved_size(
         "unsupported size 2048x1152; this deployment serves [(2048, 2048)]"
     )
     assert device.requests == [] and (await client.get("/v1/jobs")).json() == []
+
+
+# --- Ideogram 4.6 ----------------------------------------------------------------
+
+_IDEOGRAM46 = ("tt-ideogram-4.6", "/v1/generations/ideogram-ai/ideogram-4.6")
+
+
+async def test_ideogram46_is_1k_square_by_default(generations_app):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(_IDEOGRAM46[1], json={"prompt": "a lighthouse"})
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (output,) = job["outputs"]
+    assert (output["width"], output["height"]) == (1024, 1024)
+    (request,) = device.requests
+    assert request._prompt == "a lighthouse"
+
+
+async def test_ideogram46_adaptive_needs_images(generations_app):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1], json={"prompt": "x", "aspect_ratio": "adaptive"}
+    )
+    assert response.status_code == 422, response.text
+    assert "aspect_ratio adaptive needs images" in response.text
+    assert device.requests == []
+
+
+@requires_tt_metal_policy
+async def test_ideogram46_malformed_caption_is_422_on_prompt(generations_app):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1],
+        json={"prompt": '{"high_level_description": "A golden retriever",'},
+    )
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "prompt"]
+    assert "caption verifier flagged the prompt" in error["msg"]
+    assert device.requests == []
+
+
+@requires_tt_metal_policy
+async def test_ideogram46_adaptive_follows_the_snapped_reference(generations_app):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1],
+        json={
+            "prompt": "add a hat",
+            "images": [_data_uri(1000, 700)],
+            "aspect_ratio": "adaptive",
+        },
+    )
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (request,) = device.requests
+    assert request._image_sizes == {"images": [(1000, 700)]}
+    (output,) = job["outputs"]
+    snapped = importlib.import_module(IDEOGRAM46_POLICY).snap_reference_size
+    assert (output["width"], output["height"]) == snapped((1000, 700))
+
+
+@requires_tt_metal_policy
+def test_ideogram46_references_over_the_token_budget_are_reported_against_images():
+    request = _with_image_sizes(
+        Ideogram46Request(prompt="x", images=["https://x/a.png"] * 2),
+        images=[(4096, 4096)] * 2,
+    )
+    ((field, index, message),) = request.media_errors()
+    assert (field, index) == ("images", None)
+    assert "max_reference_tokens" in message
+
+
+@requires_tt_metal_policy
+@pytest.mark.parametrize("size, fits", [((2048, 2048), True), ((2080, 2048), False)])
+def test_ideogram46_takes_any_number_of_images_within_the_token_budget(size, fits):
+    request = _with_image_sizes(
+        Ideogram46Request(prompt="x", images=["https://x/a.png"] * 5),
+        images=[size] * 5,
+    )
+    errors = request.media_errors()
+    if fits:
+        assert errors == []
+    else:
+        ((field, index, _),) = errors
+        assert (field, index) == ("images", None)
+
+
+@pytest.mark.parametrize(
+    "field", [{"structured_prompt": "{}"}, {"rendering_speed": "turbo"}]
+)
+async def test_ideogram46_has_no_ideogram4_fields(generations_app, field):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(_IDEOGRAM46[1], json={"prompt": "x", **field})
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", *field]
+    assert device.requests == []

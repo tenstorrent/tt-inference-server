@@ -43,6 +43,9 @@ AVAILABLE_RUNNERS = {
     ModelRunners.TT_IDEOGRAM_4: lambda wid: __import__(
         "tt_model_runners.generation_runners", fromlist=["TTIdeogram4Runner"]
     ).TTIdeogram4Runner(wid),
+    ModelRunners.TT_IDEOGRAM_4_6: lambda wid: __import__(
+        "tt_model_runners.generation_runners", fromlist=["TTIdeogram46Runner"]
+    ).TTIdeogram46Runner(wid),
     ModelRunners.TT_QWEN_IMAGE: lambda wid: __import__(
         "tt_model_runners.dit_runners", fromlist=["TTQwenImageRunner"]
     ).TTQwenImageRunner(wid),

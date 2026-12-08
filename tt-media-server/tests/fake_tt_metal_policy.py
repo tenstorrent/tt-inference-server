@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 """Placeholders for tt-metal's Wan, MiniMax-H3 and Ideogram 4 policy modules,
-so the request modules load where tt-metal isn't installed.
+and the Ideogram 4.6 port's, so the request modules load where tt-metal or
+the port isn't installed.
 
 These are not tt-metal's values: they only have to be valid. Every check
 accepts everything. No test may assert on them; tests that depend on the
@@ -16,6 +17,7 @@ from types import ModuleType
 WAN_POLICY = "models.tt_dit.pipelines.wan.policy"
 H3_POLICY = "models.tt_dit.pipelines.minimax_h3.policy"
 IDEOGRAM_POLICY = "models.tt_dit.pipelines.ideogram4.policy"
+IDEOGRAM46_POLICY = "ideogram_tt.policy"
 
 
 def _wan_policy() -> ModuleType:
@@ -93,9 +95,34 @@ def _ideogram_policy() -> ModuleType:
     return module
 
 
+def _ideogram46_policy() -> ModuleType:
+    module = ModuleType(IDEOGRAM46_POLICY)
+    values = {
+        "IDEOGRAM46_OUTPUT_PIXELS_PER_SIDE": 16,
+        "IDEOGRAM46_REFERENCE_TOKEN_PIXELS": 32,
+        "IDEOGRAM46_MIN_IMAGE_SIDE": 32,
+        "IDEOGRAM46_MAX_IMAGE_SIDE": 64,
+        "IDEOGRAM46_MAX_IMAGE_PIXELS": 64 * 64,
+        "IDEOGRAM46_MAX_ASPECT_RATIO": 2.0,
+        "IDEOGRAM46_MAX_REFERENCE_PIXELS": 64 * 64,
+        "IDEOGRAM46_MAX_REFERENCE_TOKENS": 4,
+        "IDEOGRAM46_MAX_TEXT_TOKENS": 64,
+    }
+    for name, value in values.items():
+        setattr(module, name, value)
+    module.snap_reference_size = lambda size: size
+    module.validate_size = lambda *, width, height: None
+    module.validate_reference_sizes = lambda sizes: list(sizes)
+    module.validate_prompt = lambda prompt, count_text_tokens: None
+    module.validate_caption = lambda prompt, *, raise_on_issues=True: None
+    module.validate_request = lambda *args, **kwargs: None
+    return module
+
+
 def placeholder_policies() -> dict[str, ModuleType]:
     return {
         WAN_POLICY: _wan_policy(),
         H3_POLICY: _h3_policy(),
         IDEOGRAM_POLICY: _ideogram_policy(),
+        IDEOGRAM46_POLICY: _ideogram46_policy(),
     }

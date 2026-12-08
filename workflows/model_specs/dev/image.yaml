@@ -534,6 +534,26 @@ templates:
         reason: 'The server serves only 1:1, 16:9, 9:16 and 2:3, so the API''s 3:2 is refused with 422.'
   status: FUNCTIONAL
 
+# Ideogram 4.6 through the generations API (TTIdeogram46Runner), on the private
+# ideogram_tt port, eager only. The pipeline reads its weights from
+# IDEOGRAM46_WEIGHTS.
+- weights:
+    - ideogram-ai/Ideogram-4.6-dev
+  impl: tt_transformers
+  min_disk_gb: 40
+  min_ram_gb: 64
+  model_type: IMAGE
+  inference_engine: MEDIA
+  hf_weights_repo: ideogram-ai/Ideogram-4.6-dev
+  env_vars:
+    IDEOGRAM46_WEIGHTS: /home/container_app_user/cache_root/weights/Ideogram-4.6-dev
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
 - weights:
     - Tongyi-MAI/Z-Image-Turbo
   impl: tt_transformers
