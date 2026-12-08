@@ -50,6 +50,12 @@ def _qwen4_deepswe_shard() -> list:
     start = (k - 1) * size + min(k - 1, extra)
     return names[start : start + size + (1 if k <= extra else 0)]
 
+def _qwen4_deepswe_list() -> bool:
+    """True for a task-id list (xhigh branch); False for k/n shards and the release (no spec)."""
+    spec = os.environ.get("QWEN4_DEEPSWE_SHARD", "").strip()
+    return bool(spec) and "/" not in spec
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -6068,7 +6074,7 @@ _eval_config_list = [
                 # streaming parser raises KeyError 'message' on every response.
                 gen_kwargs={
                     "stream": "false",
-                    "reasoning_effort": "xhigh" if _qwen4_deepswe_shard() else "high",  # xhigh branch: task-list runs at the leaderboard effort
+                    "reasoning_effort": "high",
                     "max_gen_toks": 64 * 1024,
                     # Never empty: the Dynamo frontend rejects `stop: []` with 400
                     # "Stop sequences array cannot be empty" (vLLM accepted it).
@@ -12903,7 +12909,7 @@ _eval_config_list = [
                     environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
                     verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
                     # MiMo's nightly 4 at 4 trials at once; a DeepSWE-113 shard at 8
-                    n_concurrent_trials=3 if _qwen4_deepswe_shard() else 4,  # xhigh branch: 3 at once for a task list
+                    n_concurrent_trials=3 if _qwen4_deepswe_list() else (8 if _qwen4_deepswe_shard() else 4),  # xhigh branch: 3 at once for a task list
                     n_attempts=1,
                     n_tasks=None,
                     task_names=_qwen4_deepswe_shard(),
@@ -12924,7 +12930,7 @@ _eval_config_list = [
                                         "min_p": 0.0,
                                         "repetition_penalty": 1.0,
                                         "chat_template_kwargs": {
-                                            "reasoning_effort": "high",
+                                            "reasoning_effort": "xhigh" if _qwen4_deepswe_list() else "high",  # xhigh branch: task-list runs only
                                             "preserve_thinking": True,
                                         },
                                     },
