@@ -533,8 +533,21 @@ def test_image_that_runs_as_another_user_stops_the_release(tmp_path, capsys):
     assert "1001" in error and "CONTAINER_APP_UID=1000" in error
 
 
-def test_image_whose_history_does_not_say_goes_on(tmp_path, capsys):
-    """Only a user id the history states can stop a release; a missing one cannot."""
-    assert _check_image_user(tmp_path, {"history": []}) == 0
-    captured = capsys.readouterr()
-    assert "does not say" in captured.out and "::error::" not in captured.err
+@pytest.mark.parametrize(
+    "image_config",
+    [
+        {"history": []},
+        # No id given: the system picks one (1001 on Ubuntu 24.04, whose user ubuntu
+        # has 1000), and the history does not say which.
+        _history("RUN /bin/sh -c useradd -m container_app_user # buildkit"),
+    ],
+)
+def test_image_whose_history_does_not_say_stops_the_release(
+    tmp_path, capsys, image_config
+):
+    """The layer would give the home folder to user id 1000 without knowing whether
+    the server runs as that user, and no later step of the release looks at it."""
+    assert _check_image_user(tmp_path, image_config) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("::error::")
+    assert "does not say" in error and "useradd -u 1000" in error

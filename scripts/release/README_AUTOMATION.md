@@ -175,7 +175,7 @@ The run summary also names the tt-inference-server commit whose `vllm-tt-metal/s
 Logs in to `ghcr.io` and copies each release-scoped image from the tt-shield registry to the tt-inference-server release registry (only the image families this release actually ships, as listed in `release_input.yaml`).
 Before the copy it checks two things about the agentic-models image, in a dry run too:
 - It can read the image: the package `agentic-models/vllm-server` must give this repository read access.
-- The image runs as user id 1000 (step "Guard: the agentic-models image runs as user id 1000"). The catalogue layer of 4.13 is owned by user id 1000. With another id the home folder in the published image would no longer belong to the user the server runs as. The id is read from the image's build history (`crane config`, no layer is pulled). The run stops when the history states another id; when the history does not state one, the run goes on.
+- The image runs as user id 1000 (step "Guard: the agentic-models image runs as user id 1000"). The catalogue layer of 4.13 is owned by user id 1000. With another id the home folder in the published image would no longer belong to the user the server runs as. The id is read from the image's build history (`crane config`, no layer is pulled). The run stops when the history states another id, and also when it states none (for example `useradd -m container_app_user` without `-u`, where the system picks the id): the layer would then give the home folder to user id 1000 without knowing whether the server runs as that user, and no later step looks at it.
 
 ### 4.13 Re-bake the catalogue into the vLLM image
 `crane copy` only re-labels; the source image was built before this release promoted its specs, so its embedded `model_spec.json` is the previous catalogue. This step appends the freshly-promoted catalogue as a new top layer so the published vLLM image serves **this** release's specs (avoids "No model spec found"). vLLM only — media/forge bake no catalogue.
@@ -285,7 +285,7 @@ tt-shield reads both: marked rows leave the vLLM matrix, run on the pinned image
 
 Two conditions for an image that is released:
 - The package `agentic-models/vllm-server` must give this repository read access (package settings, "Manage Actions access").
-- It must run as user id 1000 (`CONTAINER_APP_UID=1000`, the default of its Dockerfile). The release adds the catalogue file to the image as a layer owned by that id (4.12, 4.13).
+- It must run as user id 1000 (`CONTAINER_APP_UID=1000`, the default of its Dockerfile), and its build history must say so: the Dockerfile creates the user with the id given, `useradd -u ${CONTAINER_APP_UID} … container_app_user`. The release adds the catalogue file to the image as a layer owned by that id (4.12, 4.13).
 
 The first release with such an entry creates the package `tt-inference-server/agentic-models-vllm-server`. A new package does not get the visibility of the other release packages by itself: set it right after that release, or the image cannot be pulled by the people the release is for.
 

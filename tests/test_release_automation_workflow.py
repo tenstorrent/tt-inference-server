@@ -1285,25 +1285,19 @@ def test_guard_asks_nothing_of_the_image_line_of_main(tmp_path):
     assert list((tmp_path / "runner_temp").iterdir()) == []
 
 
-def _user_guard(tmp_path, uid):
+def _user_guard(tmp_path, uid=1000, created_by=None):
     work = tmp_path / "work"
     _real_script(work, "agentic_models.py")
     # The image configuration as `crane config` prints it; BuildKit records the
     # build argument the useradd command of the agentic-models Dockerfile saw.
-    config = tmp_path / "image_config.json"
-    config.write_text(
-        json.dumps(
-            {
-                "history": [
-                    {
-                        "created_by": f"RUN |1 CONTAINER_APP_UID={uid} /bin/sh -c "
-                        "useradd -u ${CONTAINER_APP_UID} -s /bin/bash -m "
-                        "-d /home/container_app_user container_app_user # buildkit"
-                    }
-                ]
-            }
+    if created_by is None:
+        created_by = (
+            f"RUN |1 CONTAINER_APP_UID={uid} /bin/sh -c "
+            "useradd -u ${CONTAINER_APP_UID} -s /bin/bash -m "
+            "-d /home/container_app_user container_app_user # buildkit"
         )
-    )
+    config = tmp_path / "image_config.json"
+    config.write_text(json.dumps({"history": [{"created_by": created_by}]}))
     calls = tmp_path / "crane_calls"
     bin_dir = _fake_bin(tmp_path, crane=f'echo "$*" >> "{calls}"\ncat "{config}"\n')
     runner_temp = tmp_path / "runner_temp"
@@ -1331,6 +1325,17 @@ def test_image_built_with_another_user_stops_before_anything_is_published(tmp_pa
     result, _ = _user_guard(tmp_path, 1001)
     assert result.returncode != 0
     assert "::error::" in result.stderr and "1001" in result.stderr
+
+
+def test_image_whose_history_does_not_state_the_user_stops_before_anything_is_published(
+    tmp_path,
+):
+    """useradd without -u: the system picks the id, and the history does not say which."""
+    result, _ = _user_guard(
+        tmp_path, created_by="RUN /bin/sh -c useradd -m container_app_user # buildkit"
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stderr and "does not say" in result.stderr
 
 
 # --- validation against the tt-shield run -------------------------------------------------

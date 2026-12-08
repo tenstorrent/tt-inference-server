@@ -502,12 +502,18 @@ def _check_image_catalogue(args) -> int:
 
 def _check_image_user(args) -> int:
     uid = container_user_id(json.loads(args.config.read_text()))
+    # Unknown stops as well: the layer would give the home folder to user id 1000
+    # without knowing whether the server runs as that user, and no later step of
+    # the release looks at it (the tt-shield run tested the image without the layer).
     if uid is None:
-        print(
-            f"The build history of the image does not say which id {CONTAINER_APP_USER} "
-            f"has; the catalogue layer is written for {CONTAINER_APP_UID}."
+        raise ValueError(
+            f"the build history of the agentic-models image does not say which user id "
+            f"{CONTAINER_APP_USER} has. The release adds the catalogue file as a layer "
+            f"owned by user id {CONTAINER_APP_UID}; with another id the server would lose "
+            f"write access to its home folder. Build the image with the id given "
+            f"explicitly, useradd -u {CONTAINER_APP_UID} ... {CONTAINER_APP_USER} (the "
+            f"history records it), or teach container_user_id the form this image uses."
         )
-        return 0
     if uid != CONTAINER_APP_UID:
         raise ValueError(
             f"the agentic-models image was built with {CONTAINER_APP_USER} as user id "
