@@ -25,7 +25,6 @@ from workflows.kernel_cache import (
 )
 from workflows.model_spec import (
     MODEL_SPEC_CATALOG_FILES,
-    ModelSpec,
     get_model_spec_map,
     load_templates_from_yaml,
 )
@@ -1406,50 +1405,6 @@ def test_model_info_reads_the_dev_catalog_with_dev_mode(tmp_path, options, catal
 
     assert result.returncode == 1
     assert result.stderr.endswith(f"in '{catalog}' catalog\n")
-
-
-def test_model_info_writes_the_spec_the_other_commands_read(
-    docker, kernel_cache, tmp_path, monkeypatch
-):
-    """A capture run that run.py did not start has no runtime spec JSON; this is one."""
-    described = {
-        "kernel_build_env": list(MODEL_VARIABLES),
-        "original_files": ["model_index.json"],
-    }
-    adapter = {"repo": "example-org/adapters", "local_subdir": "adapters"}
-    adapter["filename"] = "adapter.safetensors"
-    entry = catalog_entry(
-        MODEL,
-        hf_weights_repo="Example-Org/Example-Model",
-        env_vars={"TT_DIT_CACHE_DIR": CONTAINER_CACHE, **SET_VARIABLES},
-        metadata={
-            MODEL: {"prebuilt_artifacts": described, "hf_extra_files": [adapter]}
-        },
-    )
-    path = tmp_path / "catalog.yaml"
-    path.write_text(json.dumps({"templates": [entry]}))
-    use_catalog(monkeypatch, load_templates_from_yaml(path, env="dev"))
-    spec_json = tmp_path / "model_spec.json"
-
-    assert main(model_info_argv(tmp_path, "--spec-out", str(spec_json))) == 0
-
-    assert prebuilt_artifacts.spec_prebuilt_artifacts(spec_json) == described
-    extra_files = prebuilt_artifacts.spec_extra_files(spec_json)
-    assert extra_files == ["adapters/adapter.safetensors"]
-    env_vars = prebuilt_artifacts.spec_env_values(spec_json)
-    of_the_entry = {"TT_DIT_CACHE_DIR": CONTAINER_CACHE, **SET_VARIABLES}
-    assert env_vars.items() >= of_the_entry.items()
-    spec = ModelSpec.from_json(spec_json)
-    assert (spec.hf_weights_repo, spec.env_vars) == (
-        "Example-Org/Example-Model",
-        env_vars,
-    )
-    argv, out = manifest_argv(kernel_cache, tmp_path, compiled=2)
-    assert main(argv + ["--spec-json", str(spec_json)]) == 0
-    assert json.loads(out.read_text())["build_key_env"] == {
-        **dict.fromkeys(RECORDED_VARIABLES),
-        **SET_VARIABLES,
-    }
 
 
 def test_model_info_names_the_host_folders_of_a_host_volume(tmp_path, made_up_catalog):

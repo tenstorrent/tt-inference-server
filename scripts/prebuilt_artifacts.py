@@ -38,10 +38,9 @@ weights repo and the container folders of the converted weights and the
 original checkpoint; it loads the catalog, which needs PyYAML as run.py does.
 build-image labels the image with the model, the device, the commits and the
 weights when it is given them; image-info reads that back, so a later job needs
-the image reference alone. model-info --spec-out also writes the spec that
---spec-json of the other commands reads, for a capture run that run.py did not
-start, and with --host-volume the host folders of the weights. build runs the
-capture start, the upload, the bake, a check start and the push as one command.
+the image reference alone. model-info --host-volume also names the host folders
+of the weights. build runs the capture start, the upload, the bake, a check
+start and the push as one command.
 
 Run it from the repo root: python3 scripts/prebuilt_artifacts.py <command> --help
 tt-weights upload needs huggingface_hub and takes the token from HF_TOKEN.
@@ -1348,9 +1347,6 @@ def write_model_info(args) -> None:
             )
     write_json(args.out, info)
     step(f"model info: {args.out}")
-    if args.spec_out:
-        write_json(args.spec_out, spec.get_serialized_dict())
-        step(f"model spec: {args.spec_out}")
 
 
 def tagged_repository(image: str) -> str:
@@ -1501,7 +1497,6 @@ def checked_build(args, work: Path, upload_token: str) -> argparse.Namespace:
             host_volume=None,
             override_docker_image=None,
             out=model_info,
-            spec_out=None,
         )
     )
     info = read_json(model_info)
@@ -2146,13 +2141,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--override-docker-image",
         help="image run.py gets as --override-docker-image; the version in its "
         "tag is in the name of the model's folder on the host volume",
-    )
-    info.add_argument(
-        "--spec-out",
-        type=path_argument,
-        help="also write the model spec itself, as run.py writes it for a run "
-        "without overrides: what --spec-json of kernel-cache manifest and "
-        "tt-weights upload read, for a capture run that run.py did not start",
     )
 
     image_info = command(
