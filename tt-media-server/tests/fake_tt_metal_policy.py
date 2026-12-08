@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 """Placeholders for tt-metal's Wan, MiniMax-H3 and Ideogram 4 policy modules,
-and the Ideogram 4.6 port's, so the request modules load where tt-metal or
-the port isn't installed.
+and the Ideogram 4.6 port's policy and tokenizer, so the request modules load
+where tt-metal, the port or its weights aren't installed.
 
 These are not tt-metal's values: they only have to be valid. Every check
 accepts everything. No test may assert on them; tests that depend on the
@@ -18,6 +18,7 @@ WAN_POLICY = "models.tt_dit.pipelines.wan.policy"
 H3_POLICY = "models.tt_dit.pipelines.minimax_h3.policy"
 IDEOGRAM_POLICY = "models.tt_dit.pipelines.ideogram4.policy"
 IDEOGRAM46_POLICY = "ideogram_tt.policy"
+IDEOGRAM46_TOKENIZER = "ideogram_tt.tokenizer"
 
 
 def _wan_policy() -> ModuleType:
@@ -125,10 +126,22 @@ def _ideogram46_policy() -> ModuleType:
     return module
 
 
+def ideogram46_tokenizer() -> ModuleType:
+    """Counts the prompt's words, with no tokenizer to load."""
+    module = ModuleType(IDEOGRAM46_TOKENIZER)
+    module.WEIGHTS_ENV = "IDEOGRAM46_WEIGHTS"
+    module.load_tokenizer = lambda weights_dir: None
+    module.count_text_tokens = lambda tokenizer, prompt, *, edit=False: len(
+        prompt.split()
+    )
+    return module
+
+
 def placeholder_policies() -> dict[str, ModuleType]:
     return {
         WAN_POLICY: _wan_policy(),
         H3_POLICY: _h3_policy(),
         IDEOGRAM_POLICY: _ideogram_policy(),
         IDEOGRAM46_POLICY: _ideogram46_policy(),
+        IDEOGRAM46_TOKENIZER: ideogram46_tokenizer(),
     }

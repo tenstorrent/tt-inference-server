@@ -215,6 +215,11 @@ class GenerationRequest(BaseRequest):
         listed, so the runner can compile and trace them before serving."""
         raise NotImplementedError
 
+    @classmethod
+    def check_deployment(cls) -> None:
+        """Raise when the deployment lacks what the model's requests need, so
+        the server fails at startup rather than on the first request."""
+
     def needs_prompt_enhancement(self) -> bool:
         """Whether the model's prompt comes from the prompt enhancer rather
         than ``model_prompt``."""

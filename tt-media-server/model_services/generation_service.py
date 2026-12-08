@@ -177,10 +177,13 @@ class GenerationService(BaseJobService):
 
     def __init__(self):
         # Before the workers start: a model whose prompt enhancer is on but has
-        # no API key fails at startup rather than on its first request.
+        # no API key, or whose deployment lacks what its requests need, fails
+        # at startup rather than on its first request.
         model = GENERATION_MODELS.get(settings.model_runner)
-        if model is not None and model.request.PROMPT_ENHANCER is not None:
-            get_prompt_enhancer(model.request.PROMPT_ENHANCER)
+        if model is not None:
+            if model.request.PROMPT_ENHANCER is not None:
+                get_prompt_enhancer(model.request.PROMPT_ENHANCER)
+            model.request.check_deployment()
         super().__init__()
 
     async def submit(self, request: GenerationRequest, model_id: str) -> dict:

@@ -391,9 +391,9 @@ components:
           minLength: 1
           title: Prompt
           description: 'What to generate: plain words, or a JSON caption in the format Ideogram
-            4.6 was trained on. Sent to the model as is. A JSON caption the model''s caption
-            verifier rejects is a 422. At most 2048 tokens as the model reads it; a longer
-            prompt fails the job.'
+            4.6 was trained on. A JSON caption is sent to the model as is, and one the model''s
+            caption verifier rejects is a 422; plain words may be rewritten first, see `magic_prompt`.
+            At most 2048 tokens as the model reads it; a longer prompt is a 422.'
         images:
           items:
             $ref: '#/components/schemas/Media'
@@ -468,9 +468,10 @@ components:
             rewrites, and a deployment that doesn't run the prompt enhancer answers it with
             422. `off` sends `prompt` to the model as written. `auto` rewrites when the deployment
             runs the enhancer and `prompt` is not a JSON caption, and sends it as written
-            otherwise. Each output reports the prompt the model got as its `prompt`. The enhancer
-            isn't seeded, so to reproduce an output, send its reported `prompt` with `magic_prompt`
-            `off`.
+            otherwise. The rewritten prompt is held to the same 2048-token limit; one over
+            it fails the job. Each output reports the prompt the model got as its `prompt`.
+            The enhancer isn't seeded, so to reproduce an output, send its reported `prompt`
+            with `magic_prompt` `off`.
           default: auto
       additionalProperties: false
       type: object

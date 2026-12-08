@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import inspect
+import os
 import re
 import sys
 import types
@@ -43,10 +44,12 @@ _TT_METAL_POLICY_MODULES = (
     "models.tt_dit.pipelines.minimax_h3.packing_ref2va",
     "models.tt_dit.pipelines.ideogram4.policy",
     "ideogram_tt.policy",
+    "ideogram_tt.tokenizer",
 )
 _modules_before_tt_metal = set(sys.modules)
 try:
     import ideogram_tt.policy  # noqa: F401
+    import ideogram_tt.tokenizer  # noqa: F401
     import models.tt_dit.pipelines.ideogram4.policy  # noqa: F401
     import models.tt_dit.pipelines.minimax_h3.policy  # noqa: F401
     import models.tt_dit.pipelines.wan.policy  # noqa: F401
@@ -60,6 +63,30 @@ else:
     from tests.fake_tt_metal_policy import placeholder_policies
 
     _tt_metal_policies = placeholder_policies()
+# The Ideogram 4.6 tokenizer, for real where the port and its weights are
+# installed; the placeholder counts words and needs only the variable set.
+IDEOGRAM46_TOKENIZER_IS_REAL = TT_METAL_POLICY_IS_REAL and os.path.isdir(
+    os.path.join(os.environ.get("IDEOGRAM46_WEIGHTS", ""), "tokenizer")
+)
+if IDEOGRAM46_TOKENIZER_IS_REAL:
+    # The chat template and the tokenizer's lazy imports run on first use, and
+    # transformers is mocked below, so first use happens here, in both modes.
+    _real_tokenizer = sys.modules["ideogram_tt.tokenizer"]
+    _real_load_tokenizer = _real_tokenizer.load_tokenizer
+    _weights_dir = os.environ["IDEOGRAM46_WEIGHTS"]
+    _loaded_tokenizer = _real_load_tokenizer(_weights_dir)
+    _real_tokenizer.count_text_tokens(_loaded_tokenizer, "", edit=False)
+    _real_tokenizer.count_text_tokens(_loaded_tokenizer, "", edit=True)
+    _real_tokenizer.load_tokenizer = lambda weights_dir: (
+        _loaded_tokenizer
+        if weights_dir == _weights_dir
+        else _real_load_tokenizer(weights_dir)
+    )
+else:
+    from tests.fake_tt_metal_policy import ideogram46_tokenizer
+
+    _tt_metal_policies["ideogram_tt.tokenizer"] = ideogram46_tokenizer()
+    os.environ.setdefault("IDEOGRAM46_WEIGHTS", "placeholder")
 
 # tt-metal's FLUX.3 pipeline where importable, for the constants drift test
 _TT_METAL_FLUX3_MODULES = (

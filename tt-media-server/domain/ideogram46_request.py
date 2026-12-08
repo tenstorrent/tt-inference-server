@@ -2,7 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+import functools
 import json
+import os
 from typing import Any, Literal, Optional
 
 from domain.generation_request import (
@@ -18,9 +20,11 @@ from ideogram_tt.policy import (
     CaptionVerifier,
     snap_reference_size,
     validate_caption,
+    validate_prompt,
     validate_reference_sizes,
     validate_size,
 )
+from ideogram_tt.tokenizer import WEIGHTS_ENV, count_text_tokens, load_tokenizer
 from pydantic import Field, field_validator, model_validator
 
 Ideogram46Ratio = Literal["adaptive", "1:1", "16:9", "9:16", "3:2", "2:3"]
@@ -45,6 +49,18 @@ IDEOGRAM46_SIZES: dict[str, dict[str, tuple[int, int]]] = {
 }
 
 _CAPTION_KEYS = CaptionVerifier()
+
+_load_tokenizer = functools.cache(load_tokenizer)
+
+
+def _tokenizer():
+    weights_dir = os.environ.get(WEIGHTS_ENV)
+    if not weights_dir:
+        raise RuntimeError(
+            f"Ideogram 4.6 counts prompt tokens with the tokenizer of its "
+            f"weights; set {WEIGHTS_ENV} to the weights folder"
+        )
+    return _load_tokenizer(weights_dir)
 
 
 def _model_caption(caption: dict) -> dict:
@@ -109,10 +125,11 @@ class Ideogram46Request(GenerationRequest):
         min_length=1,
         description=(
             "What to generate: plain words, or a JSON caption in the format "
-            "Ideogram 4.6 was trained on. Sent to the model as is. A JSON caption "
-            "the model's caption verifier rejects is a 422. At most "
+            "Ideogram 4.6 was trained on. A JSON caption is sent to the model as "
+            "is, and one the model's caption verifier rejects is a 422; plain "
+            "words may be rewritten first, see `magic_prompt`. At most "
             f"{IDEOGRAM46_MAX_TEXT_TOKENS} tokens as the model reads it; a longer "
-            "prompt fails the job."
+            "prompt is a 422."
         ),
     )
     images: list[Media] = Field(
@@ -158,10 +175,11 @@ class Ideogram46Request(GenerationRequest):
             "doesn't run the prompt enhancer answers it with 422. `off` sends "
             "`prompt` to the model as written. `auto` rewrites when the "
             "deployment runs the enhancer and `prompt` is not a JSON caption, and "
-            "sends it as written otherwise. Each output reports the prompt the "
-            "model got as its `prompt`. The enhancer isn't seeded, so to "
-            "reproduce an output, send its reported `prompt` with `magic_prompt` "
-            "`off`."
+            "sends it as written otherwise. The rewritten prompt is held to the "
+            f"same {IDEOGRAM46_MAX_TEXT_TOKENS}-token limit; one over it fails the "
+            "job. Each output reports the prompt the model got as its `prompt`. "
+            "The enhancer isn't seeded, so to reproduce an output, send its "
+            "reported `prompt` with `magic_prompt` `off`."
         ),
     )
 
@@ -192,7 +210,22 @@ class Ideogram46Request(GenerationRequest):
             validate_size(width=width, height=height)
         except ValueError as e:
             return [("aspect_ratio", None, str(e))]
+        try:
+            self._check_prompt_length(self.prompt)
+        except ValueError as e:
+            return [("prompt", None, str(e))]
         return []
+
+    def _check_prompt_length(self, prompt: str) -> None:
+        tokenizer = _tokenizer()
+        edit = bool(self.images)
+        validate_prompt(
+            prompt, lambda text: count_text_tokens(tokenizer, text, edit=edit)
+        )
+
+    @classmethod
+    def check_deployment(cls) -> None:
+        _tokenizer()
 
     @classmethod
     def warmup_sizes(cls) -> list[tuple[int, int]]:
@@ -228,6 +261,7 @@ class Ideogram46Request(GenerationRequest):
         if not isinstance(caption, str):
             raise ValueError("the prompt enhancer returned no caption")
         validate_caption(caption)
+        self._check_prompt_length(caption)
         return caption
 
 

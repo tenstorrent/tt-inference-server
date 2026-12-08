@@ -12,6 +12,7 @@ import base64
 import importlib
 import importlib.util
 import json
+import os
 import pathlib
 import tempfile
 import threading
@@ -3054,3 +3055,124 @@ def test_ideogram46_starts_without_a_key_by_default(monkeypatch):
 def test_ideogram46_with_the_enhancer_on_refuses_to_start_without_a_key(monkeypatch):
     with pytest.raises(ValueError, match="IDEOGRAM_API_KEY"):
         _ideogram_service_at_startup(monkeypatch, "ideogram-api", "tt-ideogram-4.6")
+
+
+# The real tokenizer counts 8 tokens of chat template and 1 per "word" for a
+# text-to-image prompt, 3 fewer for an edit prompt.
+_IDEOGRAM46_TOKENIZER = pytest.mark.skipif(
+    not os.path.isdir(
+        os.path.join(os.environ.get("IDEOGRAM46_WEIGHTS", ""), "tokenizer")
+    ),
+    reason="needs $IDEOGRAM46_WEIGHTS/tokenizer",
+)
+
+
+def _words(count: int) -> str:
+    return " ".join(["word"] * count)
+
+
+@requires_tt_metal_policy
+async def test_ideogram46_prompt_over_the_token_limit_is_422_at_submit(
+    generations_app, monkeypatch
+):
+    enhancer = _FakeEnhancer()
+    _use_enhancer(monkeypatch, enhancer)
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(_IDEOGRAM46[1], json={"prompt": _words(2049)})
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "prompt"]
+    assert "over the 2048-token limit" in error["msg"]
+    assert enhancer.calls == []
+    assert device.requests == [] and (await client.get("/v1/jobs")).json() == []
+
+
+async def test_ideogram46_prompt_under_the_token_limit_is_accepted(generations_app):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1], json={"prompt": _words(2000), "magic_prompt": "off"}
+    )
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    assert device.requests[0]._prompt == _words(2000)
+
+
+@requires_tt_metal_policy
+async def test_ideogram46_edit_prompt_is_counted_as_an_edit(
+    generations_app, monkeypatch
+):
+    from domain import ideogram46_request
+
+    edits = []
+    count = ideogram46_request.count_text_tokens
+
+    def counting(tokenizer, prompt, *, edit=False):
+        edits.append(edit)
+        return count(tokenizer, prompt, edit=edit)
+
+    monkeypatch.setattr(ideogram46_request, "count_text_tokens", counting)
+    client, _ = generations_app(_IDEOGRAM46[0])
+    text = await client.post(
+        _IDEOGRAM46[1], json={"prompt": "a lighthouse", "magic_prompt": "off"}
+    )
+    assert text.status_code == 202, text.text
+    assert edits == [False]
+    edit = await client.post(
+        _IDEOGRAM46[1],
+        json={
+            "prompt": "add a hat",
+            "images": [_data_uri(1000, 700)],
+            "aspect_ratio": "adaptive",
+            "magic_prompt": "off",
+        },
+    )
+    assert edit.status_code == 202, edit.text
+    assert edits == [False, True]
+
+
+@requires_tt_metal_policy
+@_IDEOGRAM46_TOKENIZER
+async def test_ideogram46_prompt_is_counted_as_the_model_reads_it(generations_app):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(_IDEOGRAM46[1], json={"prompt": _words(2041)})
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "prompt"]
+    assert error["msg"] == "prompt is 2049 tokens, over the 2048-token limit"
+    edit = await client.post(
+        _IDEOGRAM46[1],
+        json={
+            "prompt": _words(2041),
+            "images": [_data_uri(1000, 700)],
+            "aspect_ratio": "adaptive",
+        },
+    )
+    assert edit.status_code == 202, edit.text
+    job = await _wait_final(client, edit.json()["id"])
+    assert job["status"] == "completed", job
+    assert len(device.requests) == 1
+
+
+@requires_tt_metal_policy
+def test_ideogram46_enhanced_caption_over_the_token_limit_is_unusable():
+    request = Ideogram46Request(prompt="x")
+    assert request.prompt_from_enhancer(_words(2000)) == _words(2000)
+    with pytest.raises(ValueError, match="over the 2048-token limit"):
+        request.prompt_from_enhancer(_words(2049))
+
+
+def test_ideogram46_refuses_to_start_without_its_weights(monkeypatch):
+    monkeypatch.delenv("IDEOGRAM46_WEIGHTS", raising=False)
+    with pytest.raises(RuntimeError, match="set IDEOGRAM46_WEIGHTS"):
+        _ideogram_service_at_startup(monkeypatch, "none", "tt-ideogram-4.6")
+
+
+@requires_tt_metal_policy
+@_IDEOGRAM46_TOKENIZER
+def test_ideogram46_refuses_to_start_with_weights_without_a_tokenizer(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("IDEOGRAM46_WEIGHTS", str(tmp_path))
+    with pytest.raises(FileNotFoundError, match="no tokenizer folder"):
+        _ideogram_service_at_startup(monkeypatch, "none", "tt-ideogram-4.6")
