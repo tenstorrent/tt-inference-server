@@ -152,6 +152,9 @@ class GenerationRequest(BaseRequest):
     # The prompt enhancer that turns the request's plain prompt into the
     # model's prompt, by name (utils.prompt_enhancer); None for none.
     PROMPT_ENHANCER: ClassVar[Optional[str]] = None
+    # What a request that needs the enhancer should send instead, on a
+    # deployment that doesn't run it.
+    ENHANCER_OFF_HINT: ClassVar[str] = ""
 
     _images: dict[str, list[Image.Image]] = PrivateAttr(default_factory=dict)
     # (width, height) of each input image, after EXIF orientation.
@@ -216,6 +219,11 @@ class GenerationRequest(BaseRequest):
         """Whether the model's prompt comes from the prompt enhancer rather
         than ``model_prompt``."""
         return False
+
+    def wants_prompt_enhancement(self) -> bool:
+        """Whether the model's prompt comes from the prompt enhancer when the
+        deployment runs one."""
+        return self.needs_prompt_enhancement()
 
     def model_prompt(self) -> str:
         """The prompt as the model gets it."""

@@ -216,10 +216,8 @@ class GenerationService(BaseJobService):
                 [
                     {
                         "loc": ("body", "prompt"),
-                        "msg": (
-                            "This deployment doesn't run the prompt enhancer; "
-                            "send structured_prompt instead"
-                        ),
+                        "msg": "This deployment doesn't run the prompt enhancer; "
+                        + request.ENHANCER_OFF_HINT,
                         "type": "value_error",
                     }
                 ]
@@ -480,7 +478,10 @@ class GenerationService(BaseJobService):
     async def pre_process(self, request: GenerationRequest) -> GenerationRequest:
         # The job is still queued here and no worker can claim it yet, so the
         # prompt enhancer's call never holds a device.
-        if request.needs_prompt_enhancement():
+        if (
+            request.wants_prompt_enhancement()
+            and get_prompt_enhancer(request.PROMPT_ENHANCER) is not None
+        ):
             request._prompt = await self._enhanced_prompt(request)
         else:
             request._prompt = request.model_prompt()

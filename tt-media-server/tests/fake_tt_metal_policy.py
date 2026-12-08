@@ -12,7 +12,7 @@ model's values are marked `requires_tt_metal_policy` and skipped here.
 """
 
 from dataclasses import dataclass
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 WAN_POLICY = "models.tt_dit.pipelines.wan.policy"
 H3_POLICY = "models.tt_dit.pipelines.minimax_h3.policy"
@@ -115,6 +115,12 @@ def _ideogram46_policy() -> ModuleType:
     module.validate_reference_sizes = lambda sizes: list(sizes)
     module.validate_prompt = lambda prompt, count_text_tokens: None
     module.validate_caption = lambda prompt, *, raise_on_issues=True: None
+    module.CaptionVerifier = lambda: SimpleNamespace(
+        element_key_order_text=(),
+        element_key_order_obj=(),
+        instruction_caption_key_order=(),
+        instruction_entry_key_order=(),
+    )
     module.validate_request = lambda *args, **kwargs: None
     return module
 

@@ -150,10 +150,10 @@ class Settings(BaseSettings):
     media_url_timeout_seconds: float = 300.0
     media_url_max_redirects: int = 5
 
-    # Prompt enhancer for Ideogram 4. "ideogram-api" sends each plain `prompt` to
-    # Ideogram's hosted magic-prompt API, which needs a key, and gets back a
-    # structured caption. "none" serves `structured_prompt` only; a request
-    # with `prompt` is then a 422.
+    # Prompt enhancer for Ideogram 4 and 4.6. "ideogram-api" sends each prompt
+    # to enhance (an Ideogram 4 `prompt`, an Ideogram 4.6 one with
+    # `magic_prompt`) to Ideogram's hosted magic-prompt API, which needs a key,
+    # and gets back a caption. With "none", such a request is a 422.
     ideogram_prompt_enhancer: Literal["ideogram-api", "none"] = "none"
     # Never logged or stored with a job.
     ideogram_api_key: SecretStr = SecretStr("")

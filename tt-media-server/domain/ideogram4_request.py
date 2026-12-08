@@ -267,6 +267,7 @@ class Ideogram4Request(GenerationRequest):
 
     OUTPUT_TYPE = "image"
     PROMPT_ENHANCER = "ideogram"
+    ENHANCER_OFF_HINT = "send structured_prompt instead"
 
     prompt: Union[Annotated[str, Field(min_length=1)], SkipJsonSchema[None]] = Field(
         default=None,

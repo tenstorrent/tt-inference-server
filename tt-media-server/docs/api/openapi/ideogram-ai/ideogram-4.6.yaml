@@ -455,6 +455,23 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Seed'
           - type: 'null'
+        magic_prompt:
+          type: string
+          enum:
+          - auto
+          - 'on'
+          - 'off'
+          title: Magic Prompt
+          description: Rewrite `prompt` with a prompt enhancer (an LLM) before generating,
+            adding detail on composition, style, lighting and any text, for the output's aspect
+            ratio. Only the text goes to the enhancer, not the reference `images`. `on` always
+            rewrites, and a deployment that doesn't run the prompt enhancer answers it with
+            422. `off` sends `prompt` to the model as written. `auto` rewrites when the deployment
+            runs the enhancer and `prompt` is not a JSON caption, and sends it as written
+            otherwise. Each output reports the prompt the model got as its `prompt`. The enhancer
+            isn't seeded, so to reproduce an output, send its reported `prompt` with `magic_prompt`
+            `off`.
+          default: auto
       additionalProperties: false
       type: object
       required:

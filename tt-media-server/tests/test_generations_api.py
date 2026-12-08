@@ -2684,8 +2684,10 @@ async def test_an_explicit_null_is_422(generations_app, body):
     assert not device.requests
 
 
-def _ideogram_service_at_startup(monkeypatch, enhancer: str):
-    """GenerationService() for Ideogram 4 with no API key, up to the point
+def _ideogram_service_at_startup(
+    monkeypatch, enhancer: str, runner: str = "tt-ideogram-4"
+):
+    """GenerationService() for ``runner`` with no API key, up to the point
     its workers would start.
 
     ``Settings`` comes from ``utils.prompt_enhancer``, not ``config.settings``:
@@ -2696,7 +2698,7 @@ def _ideogram_service_at_startup(monkeypatch, enhancer: str):
     from utils.prompt_enhancer import Settings
 
     monkeypatch.setattr(generation_service.BaseJobService, "__init__", lambda _: None)
-    monkeypatch.setattr(generation_service.settings, "model_runner", "tt-ideogram-4")
+    monkeypatch.setattr(generation_service.settings, "model_runner", runner)
     monkeypatch.setattr("utils.prompt_enhancer._enhancer", None)
     monkeypatch.setattr(
         "utils.prompt_enhancer.get_settings",
@@ -2859,3 +2861,196 @@ async def test_ideogram46_has_no_ideogram4_fields(generations_app, field):
     (error,) = response.json()["detail"]
     assert error["loc"] == ["body", *field]
     assert device.requests == []
+
+
+_IDEOGRAM46_CAPTION = (
+    '{"high_level_description":"A sign.",'
+    '"compositional_deconstruction":{"background":"a wall",'
+    '"elements":[{"type":"text","text":"OPEN","desc":"neon"}]}}'
+)
+
+
+def test_ideogram46_magic_prompt_is_auto_by_default():
+    assert Ideogram46Request(prompt="x").magic_prompt == "auto"
+
+
+@pytest.mark.parametrize("magic_prompt", ["true", True, "ON"])
+async def test_ideogram46_magic_prompt_takes_only_auto_on_off(
+    generations_app, magic_prompt
+):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1], json={"prompt": "x", "magic_prompt": magic_prompt}
+    )
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "magic_prompt"]
+    assert device.requests == []
+
+
+@pytest.mark.parametrize(
+    ("magic_prompt", "prompt", "needs", "wants"),
+    [
+        ("auto", "a lighthouse", False, True),
+        ("auto", _IDEOGRAM46_CAPTION, False, False),
+        ("on", "a lighthouse", True, True),
+        ("on", _IDEOGRAM46_CAPTION, True, True),
+        ("off", "a lighthouse", False, False),
+    ],
+)
+def test_ideogram46_prompt_enhancement_follows_magic_prompt(
+    magic_prompt, prompt, needs, wants
+):
+    request = Ideogram46Request(prompt=prompt, magic_prompt=magic_prompt)
+    assert request.needs_prompt_enhancement() is needs
+    assert request.wants_prompt_enhancement() is wants
+
+
+def test_ideogram46_enhancer_arguments():
+    request = Ideogram46Request(prompt="a lighthouse", aspect_ratio="16:9")
+    assert request.enhancer_arguments() == ("a lighthouse", "16:9")
+    request = Ideogram46Request(
+        prompt="add a hat", images=["https://x/a.png"], aspect_ratio="adaptive"
+    )
+    request._width, request._height = 992, 704
+    assert request.enhancer_arguments() == ("add a hat", "992:704")
+
+
+_IDEOGRAM46_T2I_CAPTION = {
+    "aspect_ratio": "16:9",
+    "high_level_description": "A café sign.",
+    "compositional_deconstruction": {
+        "background": "a wall",
+        "elements": [
+            {
+                "desc": "neon",
+                "type": "text",
+                "text": "CAFÉ",
+                "bbox": [1, 2, 3, 4],
+                "glow": "soft",
+            }
+        ],
+    },
+}
+_IDEOGRAM46_T2I_PROMPT = (
+    '{"high_level_description":"A café sign.",'
+    '"compositional_deconstruction":{"background":"a wall",'
+    '"elements":[{"type":"text","text":"CAFÉ","desc":"neon","glow":"soft"}]}}'
+)
+
+
+@requires_tt_metal_policy
+@pytest.mark.parametrize(
+    ("caption", "expected"),
+    [
+        ("a lighthouse enhanced", "a lighthouse enhanced"),
+        (_IDEOGRAM46_T2I_CAPTION, _IDEOGRAM46_T2I_PROMPT),
+        (json.dumps(_IDEOGRAM46_T2I_CAPTION), _IDEOGRAM46_T2I_PROMPT),
+        (
+            {
+                "target_canvas": {"aspect_ratio": "1:1"},
+                "instruction_caption": {
+                    "content_change_instructions": [
+                        {"desc": "a red hat", "type": "add", "size": "small"}
+                    ],
+                    "notes": "x",
+                    "high_level_instruction": "Add a hat.",
+                },
+            },
+            '{"instruction_caption":{"high_level_instruction":"Add a hat.",'
+            '"content_change_instructions":[{"type":"add","desc":"a red hat"}]}}',
+        ),
+    ],
+    ids=["str", "text-to-image", "text-to-image-json-str", "edit"],
+)
+def test_ideogram46_prompt_from_enhancer(monkeypatch, caption, expected):
+    monkeypatch.setattr("domain.ideogram46_request.validate_caption", lambda _: None)
+    assert Ideogram46Request(prompt="x").prompt_from_enhancer(caption) == expected
+
+
+@requires_tt_metal_policy
+def test_ideogram46_enhanced_caption_passes_the_verifier():
+    caption = {
+        "aspect_ratio": "1:1",
+        "high_level_description": "A sign.",
+        "compositional_deconstruction": {
+            "background": "a wall",
+            "elements": [
+                {"type": "text", "bbox": [1, 2, 3, 4], "text": "OPEN", "desc": "neon"}
+            ],
+        },
+    }
+    request = Ideogram46Request(prompt="x")
+    assert request.prompt_from_enhancer(caption) == _IDEOGRAM46_CAPTION
+    del caption["compositional_deconstruction"]
+    with pytest.raises(ValueError, match="caption verifier"):
+        request.prompt_from_enhancer(caption)
+
+
+@pytest.mark.parametrize("caption", [None, ["a lighthouse"]])
+def test_ideogram46_enhancer_without_a_caption_is_unusable(caption):
+    with pytest.raises(ValueError, match="no caption"):
+        Ideogram46Request(prompt="x").prompt_from_enhancer(caption)
+
+
+@pytest.mark.parametrize(
+    ("fields", "enhanced"),
+    [
+        ({"prompt": "a lighthouse"}, True),
+        ({"prompt": "a lighthouse", "magic_prompt": "on"}, True),
+        ({"prompt": "a lighthouse", "magic_prompt": "off"}, False),
+        ({"prompt": _IDEOGRAM46_CAPTION}, False),
+    ],
+    ids=["auto", "on", "off", "auto-caption"],
+)
+async def test_ideogram46_magic_prompt_is_enhanced_before_the_device(
+    generations_app, monkeypatch, fields, enhanced
+):
+    enhancer = _FakeEnhancer(fields["prompt"] + " enhanced")
+    _use_enhancer(monkeypatch, enhancer)
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1], json={**fields, "aspect_ratio": "16:9"}
+    )
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    prompt = fields["prompt"]
+    expected = prompt + " enhanced" if enhanced else prompt
+    assert enhancer.calls == ([(prompt, "16:9")] if enhanced else [])
+    assert device.requests[0]._prompt == expected
+    (output,) = job["outputs"]
+    assert output["prompt"] == expected
+
+
+async def test_ideogram46_without_an_enhancer_auto_is_as_written_and_on_is_422(
+    generations_app, monkeypatch
+):
+    _use_enhancer(monkeypatch, None)
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1], json={"prompt": "a lighthouse", "magic_prompt": "on"}
+    )
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "prompt"]
+    assert error["msg"].endswith("; send magic_prompt auto or off")
+    ok = await client.post(_IDEOGRAM46[1], json={"prompt": "a lighthouse"})
+    assert ok.status_code == 202, ok.text
+    job = await _wait_final(client, ok.json()["id"])
+    assert job["status"] == "completed", job
+    assert device.requests[0]._prompt == "a lighthouse"
+    (output,) = job["outputs"]
+    assert output["prompt"] == "a lighthouse"
+
+
+def test_ideogram46_starts_without_a_key_by_default(monkeypatch):
+    from utils.prompt_enhancer import Settings
+
+    default = Settings.model_fields["ideogram_prompt_enhancer"].default
+    assert _ideogram_service_at_startup(monkeypatch, default, "tt-ideogram-4.6")
+
+
+def test_ideogram46_with_the_enhancer_on_refuses_to_start_without_a_key(monkeypatch):
+    with pytest.raises(ValueError, match="IDEOGRAM_API_KEY"):
+        _ideogram_service_at_startup(monkeypatch, "ideogram-api", "tt-ideogram-4.6")

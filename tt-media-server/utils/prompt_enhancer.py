@@ -47,7 +47,7 @@ class PromptEnhancer(Protocol):
 
 
 class IdeogramMagicPrompt:
-    """Ideogram's hosted magic-prompt API for Ideogram 4.
+    """Ideogram's hosted magic-prompt API for Ideogram 4 and 4.6.
 
     ``POST {url}`` with ``{"text_prompt", "aspect_ratio": "WxH"}`` returns
     ``{"json_prompt": {...}, "aspect_ratio": ...}``. Timeouts, 429 and 5xx are
@@ -67,8 +67,8 @@ class IdeogramMagicPrompt:
     ) -> None:
         if not api_key:
             raise ValueError(
-                "The Ideogram 4 prompt enhancer needs IDEOGRAM_API_KEY; set it, or "
-                "set IDEOGRAM_PROMPT_ENHANCER=none to serve structured_prompt only"
+                "The Ideogram prompt enhancer needs IDEOGRAM_API_KEY; set it, or "
+                "set IDEOGRAM_PROMPT_ENHANCER=none to turn it off"
             )
         self._api_key = api_key
         self._url = url
@@ -175,7 +175,7 @@ _enhancer: Optional[IdeogramMagicPrompt] = None
 def get_ideogram_prompt_enhancer(
     settings: Optional[Settings] = None,
 ) -> Optional[PromptEnhancer]:
-    """The deployment's Ideogram 4 enhancer, or None when it is turned off.
+    """The deployment's Ideogram 4 and 4.6 enhancer, or None when it is turned off.
 
     Raises ValueError when it is on but has no API key, so a misconfigured
     deployment fails at startup rather than on its first request.

@@ -2,7 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-from typing import Literal, Optional
+import json
+from typing import Any, Literal, Optional
 
 from domain.generation_request import (
     Count,
@@ -14,6 +15,7 @@ from domain.generation_request import (
 )
 from ideogram_tt.policy import (
     IDEOGRAM46_MAX_TEXT_TOKENS,
+    CaptionVerifier,
     snap_reference_size,
     validate_caption,
     validate_reference_sizes,
@@ -42,11 +44,66 @@ IDEOGRAM46_SIZES: dict[str, dict[str, tuple[int, int]]] = {
     },
 }
 
+_CAPTION_KEYS = CaptionVerifier()
+
+
+def _model_caption(caption: dict) -> dict:
+    """The enhancer's caption in the form the model was trained on, as the
+    reference magic prompt writes it: an edit caption is its
+    `instruction_caption` alone; a text-to-image caption loses `aspect_ratio`
+    and the elements' `bbox`. Keys follow the caption verifier's order."""
+    if "instruction_caption" in caption:
+        instruction = caption["instruction_caption"]
+        if not isinstance(instruction, dict):
+            raise ValueError("the prompt enhancer returned no instruction_caption")
+        ordered = {}
+        for key in _CAPTION_KEYS.instruction_caption_key_order:
+            if key not in instruction:
+                continue
+            value = instruction[key]
+            if isinstance(value, list):
+                value = [
+                    {
+                        k: entry[k]
+                        for k in _CAPTION_KEYS.instruction_entry_key_order
+                        if k in entry
+                    }
+                    if isinstance(entry, dict)
+                    else entry
+                    for entry in value
+                ]
+            ordered[key] = value
+        return {"instruction_caption": ordered}
+    caption = {k: v for k, v in caption.items() if k != "aspect_ratio"}
+    composition = caption.get("compositional_deconstruction")
+    elements = composition.get("elements") if isinstance(composition, dict) else None
+    if isinstance(elements, list):
+        known = [
+            *_CAPTION_KEYS.element_key_order_text,
+            *_CAPTION_KEYS.element_key_order_obj,
+        ]
+        caption["compositional_deconstruction"] = {
+            **composition,
+            "elements": [
+                {
+                    k: element[k]
+                    for k in [*known, *element]
+                    if k in element and k != "bbox"
+                }
+                if isinstance(element, dict)
+                else element
+                for element in elements
+            ],
+        }
+    return caption
+
 
 class Ideogram46Request(GenerationRequest):
     OUTPUT_TYPE = "image"
     MEDIA_FIELDS = ("images",)
     RUNNER_DECODES_IMAGES = True
+    PROMPT_ENHANCER = "ideogram"
+    ENHANCER_OFF_HINT = "send magic_prompt auto or off"
 
     prompt: str = Field(
         min_length=1,
@@ -91,6 +148,22 @@ class Ideogram46Request(GenerationRequest):
     )
     format: ImageFormat = "png"
     seed: Optional[Seed] = None
+    magic_prompt: Literal["auto", "on", "off"] = Field(
+        default="auto",
+        description=(
+            "Rewrite `prompt` with a prompt enhancer (an LLM) before generating, "
+            "adding detail on composition, style, lighting and any text, for the "
+            "output's aspect ratio. Only the text goes to the enhancer, not the "
+            "reference `images`. `on` always rewrites, and a deployment that "
+            "doesn't run the prompt enhancer answers it with 422. `off` sends "
+            "`prompt` to the model as written. `auto` rewrites when the "
+            "deployment runs the enhancer and `prompt` is not a JSON caption, and "
+            "sends it as written otherwise. Each output reports the prompt the "
+            "model got as its `prompt`. The enhancer isn't seeded, so to "
+            "reproduce an output, send its reported `prompt` with `magic_prompt` "
+            "`off`."
+        ),
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -124,6 +197,38 @@ class Ideogram46Request(GenerationRequest):
     @classmethod
     def warmup_sizes(cls) -> list[tuple[int, int]]:
         return []
+
+    def needs_prompt_enhancement(self) -> bool:
+        return self.magic_prompt == "on"
+
+    def wants_prompt_enhancement(self) -> bool:
+        return self.magic_prompt == "on" or (
+            self.magic_prompt == "auto" and not self.prompt.lstrip().startswith("{")
+        )
+
+    def enhancer_arguments(self) -> tuple[str, str]:
+        """(prompt, aspect ratio "W:H") for the prompt enhancer; `adaptive` is
+        the output size."""
+        if self.aspect_ratio == "adaptive":
+            return self.prompt, f"{self._width}:{self._height}"
+        return self.prompt, self.aspect_ratio
+
+    def prompt_from_enhancer(self, caption: Any) -> str:
+        if isinstance(caption, str) and caption.lstrip().startswith("{"):
+            try:
+                parsed = json.loads(caption)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                caption = parsed
+        if isinstance(caption, dict):
+            caption = json.dumps(
+                _model_caption(caption), ensure_ascii=False, separators=(",", ":")
+            )
+        if not isinstance(caption, str):
+            raise ValueError("the prompt enhancer returned no caption")
+        validate_caption(caption)
+        return caption
 
 
 IDEOGRAM_4_6 = GenerationModel(
