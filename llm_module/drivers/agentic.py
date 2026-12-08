@@ -262,6 +262,8 @@ def build_harbor_config(
         timeout_multiplier=cfg.timeout_multiplier,
         agent_timeout_sec=cfg.agent_timeout_sec,
         agent_setup_timeout_multiplier=cfg.agent_setup_timeout_multiplier,
+        retry_max_retries=getattr(cfg, "retry_max_retries", 0),
+        retry_include_exceptions=list(getattr(cfg, "retry_include_exceptions", [])),
         task_names=resolve_task_names(task, runtime_config),
         exclude_task_names=cfg.exclude_task_names,
         quiet=cfg.quiet,
