@@ -27,9 +27,10 @@ class JobError(BaseModel):
             "preferably to another runner.\n"
             "- `server_restart`: the server restarted while the job was queued "
             "or running. Safe to resubmit.\n"
-            "- `prompt_enhancement_error`: the prompt enhancer failed or "
-            "returned an unusable caption (models with an enhancer, e.g. "
-            "Ideogram 4 with `prompt`). Usually safe to resubmit."
+            "- `prompt_enhancement_error`: the prompt enhancer (Ideogram 4 with "
+            "`prompt`, Ideogram 4.6 with `magic_prompt`) failed, or returned a "
+            "caption the request can't use, such as an Ideogram 4.6 caption "
+            "over the 2048-token limit. Usually safe to resubmit."
         )
     )
     message: str = Field(description="Human-readable.")
@@ -65,7 +66,9 @@ class _OutputBase(BaseModel):
     prompt: str = Field(
         description=(
             "The prompt as the model received it. For Ideogram 4, the "
-            "`structured_prompt` caption as compact JSON, in the model's key order."
+            "`structured_prompt` caption as compact JSON, in the model's key order. "
+            "For Ideogram 4.6, the rewritten caption as compact JSON when the "
+            "enhancer ran, else `prompt` as sent."
         )
     )
     width: int

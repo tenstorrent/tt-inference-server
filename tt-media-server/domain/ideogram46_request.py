@@ -177,9 +177,10 @@ class Ideogram46Request(GenerationRequest):
             "deployment runs the enhancer and `prompt` is not a JSON caption, and "
             "sends it as written otherwise. The rewritten prompt is held to the "
             f"same {IDEOGRAM46_MAX_TEXT_TOKENS}-token limit; one over it fails the "
-            "job. Each output reports the prompt the model got as its `prompt`. "
-            "The enhancer isn't seeded, so to reproduce an output, send its "
-            "reported `prompt` with `magic_prompt` `off`."
+            "job with `prompt_enhancement_error`. Each output reports the prompt "
+            "the model got as its `prompt`. The enhancer isn't seeded, so to "
+            "reproduce an output, send its reported `prompt` with `magic_prompt` "
+            "`off`."
         ),
     )
 
@@ -270,7 +271,15 @@ IDEOGRAM_4_6 = GenerationModel(
     request=Ideogram46Request,
     title="Ideogram 4.6",
     summary="Submit an Ideogram 4.6 job",
-    description="Text to image, or editing when `images` is given.",
+    description=(
+        "Text to image, or editing when `images` is given. At submit the server "
+        "checks `prompt` with the caption verifier and the "
+        f"{IDEOGRAM46_MAX_TEXT_TOKENS}-token limit, the reference image sizes "
+        "and their shared reference budget, and that `adaptive` comes with "
+        "`images`; a request that fails a check is a 422. Once a job is queued, "
+        "the only step before the device that can still fail it is the prompt "
+        "enhancer, with `prompt_enhancement_error`."
+    ),
     example={
         "prompt": 'a neon sign reading "OPEN LATE" on a brick wall at night',
         "aspect_ratio": "16:9",
