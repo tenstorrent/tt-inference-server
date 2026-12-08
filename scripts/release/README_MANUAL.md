@@ -225,6 +225,12 @@ python3 scripts/release/agentic_models.py image-catalogue --catalogue model_spec
   --image ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:<version>-<tt-metal commit>-<vLLM commit> \
   --out model_spec.own.json
 ```
+Then check that the file starts what the release publishes on the image (an `::error::` line means it does not; a `::warning::` line names an entry that needs `--impl`):
+```bash
+python3 scripts/release/agentic_models.py check-image-catalogue --catalogue model_spec.own.json \
+  --published release_model_spec.json \
+  --image ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:<version>-<tt-metal commit>-<vLLM commit>
+```
 ## Step 2: Re-bake the model catalogue into the copied image
 
  crane copy re-labels; it does not rebuild. The tt-shield image was built before promotion, so its baked /home/container_app_user/model_specs/model_spec.json is the prod catalogue from the previous release. Any model or device promoted in this release will be missing from it — the container crashes (No model spec found) or silently serves the old config. This affected v0.17.0 through v0.20.0.

@@ -804,6 +804,12 @@ jobs:
 
           # Sets CATALOGUE to the file that goes into the image $1. $2 says which
           # entries it holds: "all", or "own" for only those that name the image.
+          # Then checks the file against what the release publishes on the image:
+          # every released entry that names it must be in the file, and the image,
+          # told a model and a device, must start that entry or another one of its
+          # own (that one only warns: it starts with --impl). Checked here, before
+          # anything is appended and in a dry run too; the verification below
+          # checks the file the image really carries once more.
           CATALOGUE=""
           catalogue_for() {
             build_catalogue
@@ -813,6 +819,8 @@ jobs:
               python3 scripts/release/agentic_models.py image-catalogue \
                 --catalogue model_spec.json --image "$1" --out "${CATALOGUE}"
             fi
+            python3 scripts/release/agentic_models.py check-image-catalogue \
+              --catalogue "${CATALOGUE}" --published release_model_spec.json --image "$1"
           }
 
           # $1 = published image, $2 = its source (for the rollback line), $3 = its
@@ -889,8 +897,9 @@ jobs:
           rebake "${DST_AGENTIC}" "${SRC_AGENTIC}" "agentic-models" own
 
       # ----- The gate: fail the release if the published image cannot resolve
-      #       every spec that points at it. Catches both known causes above and
-      #       any future one.
+      #       every spec that points at it, or would start another image's
+      #       implementation for one. Catches both known causes above and any
+      #       future one.
       - name: "Verify published vLLM image resolves every spec pinned to it"
         # Dry run publishes nothing, and an existing image with this tag is not ours to verify.
         if: env.DRY_RUN != 'true'
@@ -962,23 +971,22 @@ jobs:
               if baked["release_version"] != expected:
                   sys.exit(f"::error::{dst} bakes catalogue v{baked['release_version']}, expected v{expected}")
 
-              catalog = baked["model_specs"]
-              published = json.load(open("release_model_spec.json"))["model_specs"]
-
-              missing = []
-              for hf, devices in published.items():
-                  for dev, engines in devices.items():
-                      for spec in (s for impls in engines.values() for s in impls.values()):
-                          if spec.get("docker_image") != dst:
-                              continue
-                          if hf not in catalog or dev not in catalog[hf]:
-                              missing.append(f"{hf} [{dev}]")
-
-              for entry in missing:
-                  print(f"::error::{entry} is pinned to {dst} but absent from its baked catalogue")
-              if missing:
-                  sys.exit(f"{len(missing)} spec(s) unresolvable inside the published image")
-              print(f"OK - {dst}: catalogue v{baked['release_version']}, every spec pinned to this image resolves")
+              # The check the re-bake ran before the file went in, now on the file
+              # the image carries: every released entry that names the image is in
+              # it (model, device, engine, implementation), and the image starts
+              # that entry or another one of its own. The re-bake gave the warnings.
+              carried = os.path.join(os.environ["RUNNER_TEMP"], "catalogue_in_image.json")
+              with open(carried, "w") as f:
+                  json.dump(baked, f)
+              sys.stdout.flush()
+              check = subprocess.run([
+                  sys.executable, "scripts/release/agentic_models.py", "check-image-catalogue",
+                  "--catalogue", carried, "--published", "release_model_spec.json",
+                  "--image", dst, "--errors-only",
+              ])
+              if check.returncode:
+                  sys.exit(f"the catalogue inside {dst} does not start what the release publishes on it")
+              print(f"OK - {dst}: catalogue v{baked['release_version']}, every spec pinned to this image is in it and starts")
 
           for image in os.environ["IMAGES"].split():
               verify(image)

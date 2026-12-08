@@ -11,6 +11,10 @@ catalogue, as a new layer. Two things about that layer are decided here:
   server in it, told a model and a device, starts the implementation the release
   tested on it and not the default one of another image;
 * who owns the layer: user id 1000, so the image must run as that user.
+
+The file of each published image is checked before it goes in and again when it
+is read back: every released entry that names the image is in it, and the image
+starts that entry or another implementation of its own.
 """
 
 import ast
@@ -151,18 +155,83 @@ def test_document_that_is_not_a_catalogue_is_an_error(document):
         am.image_catalogue(document, AGENTIC_IMAGE)
 
 
-# --- entries the server does not start by default ----------------------------------------------
+# --- what the image starts ---------------------------------------------------------------------
+
+# The image of an earlier release: the default entry of a model and device can name it.
+OLDER_VLLM_IMAGE = (
+    "ghcr.io/tenstorrent/tt-inference-server/"
+    "vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.17.0-8c48a10-f52987a"
+)
 
 
-def test_every_entry_of_the_image_catalogue_starts_by_default():
+def _check(catalogue, image, published=CATALOGUE):
+    return am.check_image_catalogue(catalogue, published, image)
+
+
+def test_file_of_each_image_starts_what_the_release_publishes_on_it():
+    """The agentic-models image gets its own entries, the other image the whole catalogue."""
     own = am.image_catalogue(CATALOGUE, AGENTIC_IMAGE)
-    assert am.entries_not_started_by_default(own) == []
+    assert _check(own, AGENTIC_IMAGE) == ([], [])
+    assert _check(CATALOGUE, VLLM_IMAGE) == ([], [])
+    # What the server's own lookup starts in each.
+    assert _started(own, GEMMA, "P300X2") == "gemma4-12b-qb2"
+    assert _started(CATALOGUE, GEMMA, "P300X2") == "tt-transformers"
 
 
-def test_second_implementation_of_a_model_and_device_is_named():
-    (problem,) = am.entries_not_started_by_default(CATALOGUE)
-    assert problem.startswith(f"{GEMMA} on P300X2: impl gemma4-12b-qb2")
-    assert "--impl gemma4-12b-qb2" in problem and "tt-transformers" in problem
+def test_file_without_the_released_implementation_is_an_error():
+    """The case of the review: the file of the agentic-models image has gemma-4-12B-it
+    on P300X2, but only with tt-transformers. Model and device alone looked fine."""
+    wrong = copy.deepcopy(am.image_catalogue(CATALOGUE, AGENTIC_IMAGE))
+    wrong["model_specs"][GEMMA]["P300X2"]["vLLM"] = {
+        "tt_transformers": _leaf("tt-transformers", VLLM_IMAGE, True)
+    }
+    errors, warnings = _check(wrong, AGENTIC_IMAGE)
+    (error,) = errors
+    assert error.startswith(f"{GEMMA} on P300X2: vLLM implementation gemma4-12b-qb2")
+    assert "starts tt-transformers" in error
+    assert warnings == []
+
+
+def test_whole_catalogue_in_the_agentic_models_image_is_an_error():
+    """The entry is there, but the image would start the default of the other image."""
+    errors, _ = _check(CATALOGUE, AGENTIC_IMAGE)
+    (error,) = errors
+    assert error.startswith(f"{GEMMA} on P300X2: the image starts tt-transformers")
+    assert VLLM_IMAGE in error and "gemma4-12b-qb2" in error
+
+
+def test_model_and_device_the_file_does_not_have_are_an_error():
+    own = copy.deepcopy(am.image_catalogue(CATALOGUE, AGENTIC_IMAGE))
+    del own["model_specs"][K2]
+    (error,) = _check(own, AGENTIC_IMAGE)[0]
+    assert error.startswith(f"{K2} on P300X2: vLLM implementation k2-horizon-mova-qb2")
+    assert "no entry for this model and device" in error
+
+
+def test_second_implementation_of_the_same_image_only_warns():
+    """Released today: llama31-8b-qb2 on P300X2 (0.24.0) starts only with --impl, the
+    image starts tt-transformers, an entry of an earlier release of the same image. A
+    stop would block such a release; the release notes have to say --impl instead."""
+    released = {
+        "release_version": "0.28.0",
+        "model_specs": {
+            LLAMA: {
+                "P300X2": {
+                    "vLLM": {
+                        "tt_transformers": _leaf(
+                            "tt-transformers", OLDER_VLLM_IMAGE, True
+                        ),
+                        "llama31_8b_qb2": _leaf("llama31-8b-qb2", VLLM_IMAGE, False),
+                    }
+                }
+            }
+        },
+    }
+    errors, warnings = am.check_image_catalogue(released, released, VLLM_IMAGE)
+    assert errors == []
+    (warning,) = warnings
+    assert warning.startswith(f"{LLAMA} on P300X2: impl llama31-8b-qb2")
+    assert "--impl llama31-8b-qb2" in warning and "starts tt-transformers" in warning
 
 
 def test_first_entry_is_the_one_started_when_none_is_the_default():
@@ -180,8 +249,10 @@ def test_first_entry_is_the_one_started_when_none_is_the_default():
         }
     }
     assert _started(catalogue, GEMMA, "P300X2") == "first"
-    (problem,) = am.entries_not_started_by_default(catalogue)
-    assert "impl second" in problem and "starts first" in problem
+    errors, warnings = am.check_image_catalogue(catalogue, catalogue, AGENTIC_IMAGE)
+    assert errors == []
+    (warning,) = warnings
+    assert "impl second" in warning and "starts first" in warning
 
 
 # --- the user of the image -----------------------------------------------------------------
@@ -366,44 +437,60 @@ def test_image_catalogue_command_writes_the_file_of_the_image(tmp_path, capsys):
     assert json.loads(catalogue.read_text()) == CATALOGUE
 
 
-def test_image_catalogue_command_warns_about_an_entry_that_needs_impl(tmp_path, capsys):
-    """Not a stop: the image built from this repository ships such entries today."""
-    catalogue = tmp_path / "model_spec.json"
-    catalogue.write_text(json.dumps(CATALOGUE))
-    code = am.main(
+def _check_image_catalogue(tmp_path, catalogue, image, *flags, published=CATALOGUE):
+    file = tmp_path / "catalogue.json"
+    file.write_text(json.dumps(catalogue))
+    release = tmp_path / "release_model_spec.json"
+    release.write_text(json.dumps(published))
+    return am.main(
         [
-            "image-catalogue",
+            "check-image-catalogue",
             "--catalogue",
-            str(catalogue),
+            str(file),
+            "--published",
+            str(release),
             "--image",
-            VLLM_IMAGE,
-            "--out",
-            str(tmp_path / "out.json"),
+            image,
+            *flags,
         ]
     )
-    assert code == 0
-    assert "::warning::" not in capsys.readouterr().out, (
-        "the image built here holds one implementation per model and device in this example"
-    )
 
+
+def test_check_image_catalogue_command_passes_the_file_of_each_image(tmp_path, capsys):
+    own = am.image_catalogue(CATALOGUE, AGENTIC_IMAGE)
+    assert _check_image_catalogue(tmp_path, own, AGENTIC_IMAGE) == 0
+    assert _check_image_catalogue(tmp_path, CATALOGUE, VLLM_IMAGE) == 0
+    out = capsys.readouterr().out
+    assert "::error::" not in out and "::warning::" not in out
+
+
+def test_check_image_catalogue_command_stops_on_a_file_that_starts_another_image(
+    tmp_path, capsys
+):
+    assert _check_image_catalogue(tmp_path, CATALOGUE, AGENTIC_IMAGE) == 1
+    assert f"::error::{GEMMA} on P300X2" in capsys.readouterr().out
+
+
+def test_check_image_catalogue_command_warns_about_an_entry_that_needs_impl(
+    tmp_path, capsys
+):
+    """Not a stop: the image built from this repository ships such entries today."""
     both = copy.deepcopy(CATALOGUE)
     both["model_specs"][GEMMA]["P300X2"]["vLLM"]["tt_transformers"]["docker_image"] = (
         AGENTIC_IMAGE
     )
-    catalogue.write_text(json.dumps(both))
-    code = am.main(
-        [
-            "image-catalogue",
-            "--catalogue",
-            str(catalogue),
-            "--image",
-            AGENTIC_IMAGE,
-            "--out",
-            str(tmp_path / "out.json"),
-        ]
-    )
+    own = am.image_catalogue(both, AGENTIC_IMAGE)
+    code = _check_image_catalogue(tmp_path, own, AGENTIC_IMAGE, published=both)
     assert code == 0
     assert "::warning::" in capsys.readouterr().out
+
+    # The verification checks the file again once it is in the image; the warning
+    # was given when the file was made.
+    code = _check_image_catalogue(
+        tmp_path, own, AGENTIC_IMAGE, "--errors-only", published=both
+    )
+    assert code == 0
+    assert "::warning::" not in capsys.readouterr().out
 
 
 def test_image_catalogue_command_stops_when_no_entry_names_the_image(tmp_path, capsys):

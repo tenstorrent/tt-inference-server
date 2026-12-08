@@ -28,8 +28,10 @@ Check a config by hand (the pull-request workflow runs the same)::
     python3 scripts/release/agentic_models.py
 
 The Release Automation also uses this module for the image it publishes: which
-entries its catalogue file holds (``image-catalogue``) and which user owns the
-folder that file goes into (``check-image-user``).
+entries its catalogue file holds (``image-catalogue``), whether the file of each
+published image starts what the release publishes on it
+(``check-image-catalogue``), and which user owns the folder that file goes into
+(``check-image-user``).
 """
 
 from __future__ import annotations
@@ -300,40 +302,93 @@ def _impl_name(spec: dict) -> str:
     return (spec.get("impl") or {}).get("impl_name") or "(no impl name)"
 
 
-def entries_not_started_by_default(catalogue: dict) -> List[str]:
-    """Entries the server does not pick when it is told the model and the device only.
+def _started_entry(engines: dict) -> Optional[dict]:
+    """The entry the server starts when it is told the model and the device only.
 
+    ``engines`` is one model and device of a catalogue: engine > impl > entry.
     Mirrors ``find_default_impl`` of vllm-tt-metal/src/run_vllm_api_server.py with
-    no ``--impl``: the entry flagged ``default_impl`` of that model and device, or
-    the first one when none is flagged. Any other entry of the same model and
-    device starts only with ``--impl <name>``, which ``run.py`` does not pass.
+    no ``--impl``: the entry flagged ``default_impl``, or the first one when none
+    is flagged, in the order it walks (every engine, every impl in it). Any other
+    entry starts only with ``--impl <name>``, which ``run.py`` does not pass.
     """
-    problems = []
-    for hf_model_repo, devices in _model_specs(catalogue).items():
-        for device, engines in devices.items():
-            # The order find_default_impl walks: every engine, every impl in it.
-            leaves = [spec for impls in engines.values() for spec in impls.values()]
-            if len(leaves) > 1:
-                problems.extend(_not_started(hf_model_repo, device, leaves))
-    return problems
-
-
-def _not_started(hf_model_repo: str, device: str, leaves: List[dict]) -> List[str]:
-    chosen = next(
+    leaves = [spec for impls in engines.values() for spec in impls.values()]
+    return next(
         (
             leaf
             for leaf in leaves
             if (leaf.get("device_model_spec") or {}).get("default_impl")
         ),
-        leaves[0],
+        leaves[0] if leaves else None,
     )
-    return [
-        f"{hf_model_repo} on {device}: impl {_impl_name(leaf)} starts only with "
-        f"'--impl {_impl_name(leaf)}'; the image starts {_impl_name(chosen)} for "
-        f"this model and device"
-        for leaf in leaves
-        if leaf is not chosen
-    ]
+
+
+def _repository(image) -> str:
+    """An image reference without its tag or digest: the package that serves it."""
+    reference = str(image or "").split("@", 1)[0]
+    name, colon, tag = reference.rpartition(":")
+    return name if colon and "/" not in tag else reference
+
+
+def check_image_catalogue(
+    catalogue: dict, published: dict, image: str
+) -> Tuple[List[str], List[str]]:
+    """Whether the catalogue file of a published image starts what the release says.
+
+    ``published`` is the catalogue the release publishes (``release_model_spec.json``),
+    ``catalogue`` the file in, or about to go into, ``image``. For every released
+    entry that names the image, the file must hold that exact entry (model, device,
+    engine, implementation), and the entry the image starts for that model and
+    device must be one this image serves. One of another image is the case
+    ``image_catalogue`` exists for: with the whole catalogue, the agentic-models
+    image would start tt-transformers for gemma-4-12B-it on P300X2.
+
+    Returns (errors, warnings). Another implementation of the same image is only a
+    warning: it starts with ``--impl <name>``, and the image built from this
+    repository ships such entries today (llama31-8b-qb2 on P300X2), so the release
+    notes have to say it.
+    """
+    in_file = _model_specs(catalogue)
+    errors: List[str] = []
+    warnings: List[str] = []
+    for hf_model_repo, devices in _model_specs(published).items():
+        for device, engines in devices.items():
+            for engine, impls in engines.items():
+                for impl_id, released in impls.items():
+                    if released.get("docker_image") != image:
+                        continue
+                    name = _impl_name(released)
+                    where = f"{hf_model_repo} on {device}"
+                    found = (in_file.get(hf_model_repo) or {}).get(device) or {}
+                    started = _started_entry(found)
+                    entry = (found.get(engine) or {}).get(impl_id)
+                    if started is None:
+                        errors.append(
+                            f"{where}: {engine} implementation {name} is released on "
+                            f"{image}, but the image's catalogue has no entry for this "
+                            f"model and device"
+                        )
+                    elif entry is None:
+                        errors.append(
+                            f"{where}: {engine} implementation {name} is released on "
+                            f"{image}, but the image's catalogue does not have it; the "
+                            f"image starts {_impl_name(started)} for this model and device"
+                        )
+                    elif started is entry:
+                        continue
+                    elif _repository(started.get("docker_image")) != _repository(image):
+                        errors.append(
+                            f"{where}: the image starts {_impl_name(started)} for this "
+                            f"model and device, an implementation of "
+                            f"{started.get('docker_image')}, not {name}, which the "
+                            f"release publishes on {image}"
+                        )
+                    else:
+                        warnings.append(
+                            f"{where}: impl {name} starts only with '--impl {name}'; "
+                            f"the image starts {_impl_name(started)} for this model "
+                            f"and device"
+                        )
+    return errors, warnings
 
 
 _ASSIGNMENT_RE = re.compile(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=(\S+)")
@@ -419,11 +474,29 @@ def _image_catalogue(args) -> int:
         for impls in engines.values()
     )
     print(f"catalogue of {args.image}: {entries} entr{'y' if entries == 1 else 'ies'}")
+    return 0
+
+
+def _check_image_catalogue(args) -> int:
+    errors, warnings = check_image_catalogue(
+        json.loads(args.catalogue.read_text()),
+        json.loads(args.published.read_text()),
+        args.image,
+    )
     # Not a stop: an entry like this is released today as well (a second
     # implementation in the image built from this repository). Said out loud so
     # that the release notes can tell a customer to pass --impl.
-    for problem in entries_not_started_by_default(own):
-        print(f"::warning::{problem}")
+    if not args.errors_only:
+        for warning in warnings:
+            print(f"::warning::{warning}")
+    for error in errors:
+        print(f"::error::{error}")
+    if errors:
+        return 1
+    print(
+        f"catalogue of {args.image}: every released entry that names the image is in "
+        f"it, and the image starts it or another implementation of its own"
+    )
     return 0
 
 
@@ -465,6 +538,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--out", type=Path, required=True, help="Where to write the result"
     )
     own.set_defaults(run=_image_catalogue)
+
+    check = commands.add_parser(
+        "check-image-catalogue",
+        help="Stop when the catalogue file of an image does not start what the release "
+        "publishes on it",
+    )
+    check.add_argument(
+        "--catalogue", type=Path, required=True, help="The catalogue file of the image"
+    )
+    check.add_argument(
+        "--published",
+        type=Path,
+        required=True,
+        help="The catalogue the release publishes (release_model_spec.json)",
+    )
+    check.add_argument("--image", required=True, help="The published image")
+    check.add_argument(
+        "--errors-only",
+        action="store_true",
+        help="Leave out the warnings: given when the file was made",
+    )
+    check.set_defaults(run=_check_image_catalogue)
 
     user = commands.add_parser(
         "check-image-user",

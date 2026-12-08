@@ -15,10 +15,14 @@ input list and the agentic-models image:
   other;
 * the agentic-models image is copied by the digest the tt-shield run tested, to
   its own release name, and gets the catalogue layer as one file;
+* the catalogue file of each image is checked before it goes in (a dry run too)
+  and once more when it is read back: every released entry that names the image
+  is in it, and the image starts that entry or another implementation of its own;
 * the post-release branch gets the configuration of the release branch whole, the
   image line included, and keeps main's empty list.
 """
 
+import io
 import json
 import os
 import stat
@@ -687,7 +691,9 @@ def _real_script(work, name):
     )
 
 
-def _rebake(tmp_path, *, manifest, dry_run="false", catalogue=None, **env):
+def _rebake(
+    tmp_path, *, manifest, dry_run="false", catalogue=None, published=None, **env
+):
     """Run the re-bake with a registry stand-in; returns (result, crane calls, layers by image)."""
     work = tmp_path / "work"
     (work / "scripts").mkdir(parents=True)
@@ -697,6 +703,11 @@ def _rebake(tmp_path, *, manifest, dry_run="false", catalogue=None, **env):
     generated = tmp_path / "generated.json"
     generated.write_text(
         json.dumps(GENERATED_CATALOGUE if catalogue is None else catalogue)
+    )
+    # What the release publishes (step 2). The same catalogue unless a test says
+    # otherwise: both files are written from the same promoted specs.
+    (work / "release_model_spec.json").write_text(
+        generated.read_text() if published is None else json.dumps(published)
     )
     (work / "scripts" / "build_docker_images.py").write_text(
         "import shutil\n"
@@ -842,6 +853,32 @@ def test_catalogue_without_an_entry_for_the_agentic_models_image_stops_the_step(
     assert AGENTIC_RELEASE_IMAGE.replace("/", "_").replace(":", "_") not in layers
 
 
+@pytest.mark.parametrize("dry_run", ["true", "false"])
+def test_file_that_lacks_a_released_entry_of_the_image_stops_the_step(
+    tmp_path, dry_run
+):
+    """Checked before the file goes into the image, so a dry run finds it too. Here
+    the release publishes a second entry on the agentic-models image that its file
+    does not hold."""
+    k2 = "IFM/K2-Horizon-MoVA-36B-A4B"
+    published = json.loads(json.dumps(GENERATED_CATALOGUE))
+    published["model_specs"][k2] = {
+        "P300X2": {
+            "vLLM": {
+                "k2_horizon_mova_qb2": _catalogue_leaf(
+                    "k2-horizon-mova-qb2", AGENTIC_RELEASE_IMAGE, True
+                )
+            }
+        }
+    }
+    result, crane_calls, layers = _rebake(
+        tmp_path, manifest=INDEX, dry_run=dry_run, published=published
+    )
+    assert result.returncode != 0
+    assert f"::error::{k2} on P300X2" in result.stdout
+    assert AGENTIC_RELEASE_IMAGE.replace("/", "_").replace(":", "_") not in layers
+
+
 @pytest.mark.parametrize("image", [VLLM_RELEASE, AGENTIC_RELEASE_IMAGE])
 def test_published_image_that_cannot_be_read_stops_the_release(tmp_path, image):
     """A release name is set only for an image the copy step published, so it must be
@@ -902,6 +939,124 @@ exit 64
         "DST_AGENTIC": AGENTIC_RELEASE_IMAGE,
     }
     return _bash(_script(VERIFY_STEP), tmp_path, {**base, **env}, bin_dir)
+
+
+def _gzipped_layer(catalogue):
+    """A layer as the registry serves it: a gzipped tar with the catalogue file."""
+    raw = json.dumps(catalogue).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as layer:
+        member = tarfile.TarInfo(CATALOGUE_PATH)
+        member.size = len(raw)
+        layer.addfile(member, io.BytesIO(raw))
+    return buffer.getvalue()
+
+
+def _verify_files(tmp_path, carried, published=GENERATED_CATALOGUE):
+    """Run the verification against a registry whose images carry `carried`
+    (image -> the catalogue file in its top layer)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _real_script(work, "agentic_models.py")
+    (work / "release_model_spec.json").write_text(json.dumps(published))
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    layer_digest = "sha256:" + "e" * 64
+    for image, catalogue in carried.items():
+        manifest = {
+            "schemaVersion": 2,
+            "layers": [{"digest": layer_digest, "size": 900}],
+        }
+        key = image.replace("/", "_").replace(":", "_")
+        (registry / f"{key}.manifest").write_text(json.dumps(manifest))
+        blob = f"{image.rsplit(':', 1)[0]}@{layer_digest}"
+        key = blob.replace("/", "_").replace(":", "_").replace("@", "_")
+        (registry / f"{key}.blob").write_bytes(_gzipped_layer(catalogue))
+    bin_dir = _fake_bin(
+        tmp_path,
+        crane=f"""key=$(echo "$2" | tr '/:@' '___')
+case "$1" in
+  manifest) cat "{registry}/$key.manifest" ;;
+  blob) cat "{registry}/$key.blob" ;;
+  *) exit 64 ;;
+esac
+""",
+    )
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    env = {
+        "RELEASE_VERSION": "0.28.0",
+        "RUNNER_TEMP": str(runner_temp),
+        "DST_VLLM": VLLM_RELEASE if VLLM_RELEASE in carried else "None",
+        "DST_AGENTIC": (
+            AGENTIC_RELEASE_IMAGE if AGENTIC_RELEASE_IMAGE in carried else "None"
+        ),
+    }
+    return _bash(_script(VERIFY_STEP), work, env, bin_dir)
+
+
+# The file the re-bake gives the agentic-models image: only its own entry.
+OWN_CATALOGUE = {
+    "release_version": "0.28.0",
+    "model_specs": {
+        GEMMA: {
+            "P300X2": {
+                "vLLM": {
+                    "gemma4_12b_qb2": _catalogue_leaf(
+                        "gemma4-12b-qb2", AGENTIC_RELEASE_IMAGE, False
+                    )
+                }
+            }
+        }
+    },
+}
+
+
+def test_verification_passes_images_that_start_what_the_release_publishes(tmp_path):
+    result = _verify_files(
+        tmp_path,
+        {VLLM_RELEASE: GENERATED_CATALOGUE, AGENTIC_RELEASE_IMAGE: OWN_CATALOGUE},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK - {VLLM_RELEASE}" in result.stdout
+    assert f"OK - {AGENTIC_RELEASE_IMAGE}" in result.stdout
+    # The re-bake gave the warnings already; the verification gives errors only.
+    assert "::warning::" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "carried",
+    [
+        # The case of the review: gemma-4-12B-it on P300X2, with tt-transformers only.
+        {
+            "release_version": "0.28.0",
+            "model_specs": {
+                GEMMA: {
+                    "P300X2": {
+                        "vLLM": {
+                            "tt_transformers": _catalogue_leaf(
+                                "tt-transformers", VLLM_RELEASE, True
+                            )
+                        }
+                    }
+                }
+            },
+        },
+        # The whole catalogue: gemma4-12b-qb2 is in it, but the default is tt-transformers.
+        GENERATED_CATALOGUE,
+    ],
+    ids=["other-implementation-only", "whole-catalogue"],
+)
+def test_verification_stops_an_image_that_would_start_another_implementation(
+    tmp_path, carried
+):
+    """The model and the device are in both files, which was all the gate checked. The
+    agentic-models image would start tt-transformers, not gemma4-12b-qb2."""
+    result = _verify_files(tmp_path, {AGENTIC_RELEASE_IMAGE: carried})
+    assert result.returncode != 0
+    assert f"::error::{GEMMA} on P300X2" in result.stdout
+    assert "tt-transformers" in result.stdout
+    assert f"OK - {AGENTIC_RELEASE_IMAGE}" not in result.stdout
 
 
 @pytest.mark.parametrize(
