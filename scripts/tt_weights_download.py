@@ -17,10 +17,6 @@ destination that the same revision completed needs neither: it checks the
 destination against the record saved there, converted files by name and size
 plus the completeness marker, original files by sha256.
 
-With --check the script fetches nothing: it makes that check and also fails on
-a file in the cache destination that no record lists. Run after a server start,
-it tells whether the start converted weights instead of loading the fetched ones.
-
 The kernel-cache image carries this file alone, so it imports nothing of the
 repo, and huggingface_hub only for a download. scripts/prebuilt_artifacts.py
 imports the layout of the weights repo and the Hub helpers from here.
@@ -293,10 +289,15 @@ def hub_reason(repo, revision, variant, dest_cache, dest_original) -> str | None
 def unrecorded_files(dest_cache: Path) -> dict:
     """{directory: file count} of the files in a cache destination that no saved record lists.
 
-    Weights that a server start converts are such files: they go to a cache
-    directory that no download fetched, or to a folder inside a fetched one.
-    A record that cannot be read lists nothing.
+    Converted weights that a server start writes are such files: they go to a
+    cache directory that no download fetched, or to a folder inside a fetched
+    one. A record that cannot be read lists nothing. A folder that cannot be
+    listed is an error: the server writes as another user than the one who checks.
     """
+
+    def unreadable(error: OSError):
+        raise CliError(f"cannot read {error.filename}: {error.strerror}")
+
     recorded = set()
     for record in (dest_cache / TT_WEIGHTS_RECORDS).glob("*.json"):
         try:
@@ -307,7 +308,7 @@ def unrecorded_files(dest_cache: Path) -> dict:
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
     unrecorded = {}
-    for folder, folders, names in os.walk(dest_cache):
+    for folder, folders, names in os.walk(dest_cache, onerror=unreadable):
         folder = Path(folder)
         if folder == dest_cache:
             folders[:] = set(folders) - {TT_WEIGHTS_RECORDS, TT_WEIGHTS_STAGING}
@@ -550,9 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
         "Needs huggingface_hub and the token in HF_TOKEN, except on a destination "
         "that a run for the same revision completed: that one is checked against "
         "the record saved in it, without the Hub (converted files by name and "
-        "size plus the completeness marker, original files by sha256). With "
-        "--check nothing is fetched: exit code 1 and a list of what differs "
-        "unless the destination is as the download left it."
+        "size plus the completeness marker, original files by sha256)."
     )
     parser.add_argument(
         "--repo",
@@ -590,11 +589,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="fetch nothing: exit 0 when the destination is complete by the "
-        "record of the revision and --dest-cache holds no file outside the "
-        "records saved in it, else 1 with what differs. After a server start "
-        "this shows that the start converted no weights. Needs neither the Hub "
-        "nor a token",
+        help="fetch nothing: exit 0 when the destination is as the download of "
+        "the revision left it, else 1 with what differs. It is as left when it "
+        "passes the check against the saved record (converted files by name and "
+        "size plus the completeness marker, original files by sha256) and "
+        "--dest-cache holds no file that no record lists. After a server start "
+        "this shows that the start wrote no converted weights. Use one "
+        "destination per variant: the download of another variant into the same "
+        "folder removes the record of this one, whose files then count as not "
+        "recorded until its download runs again. Needs neither the Hub nor a token",
     )
     return parser
 

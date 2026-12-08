@@ -2075,7 +2075,23 @@ def test_check_fails_on_a_fetched_file_that_changed_and_repairs_nothing(
     assert output[0].startswith("not as recorded: ") and output[0].endswith(reason)
 
 
-def test_check_takes_the_files_of_every_variant_the_destination_records(
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
+def test_check_fails_on_a_folder_it_cannot_list(downloaded, capsys):
+    """The server user wrote it; what it holds cannot be counted."""
+    written = {f"{VAE}/conv.weight.tensorbin": b"new", f"{VAE}/cache_dict.json": b""}
+    locked = write_files(downloaded / "tt_dit_cache", written) / VAE
+    locked.chmod(0)
+    try:
+        assert download(downloaded, options=["--check"]) == 1
+    finally:
+        locked.chmod(0o755)
+
+    assert (
+        capsys.readouterr().err == f"error: cannot read {locked}: Permission denied\n"
+    )
+
+
+def test_check_needs_the_record_of_every_variant_in_the_destination(
     hub, cache_dir, tmp_path, capsys
 ):
     assert main(upload_argv(cache_dir, SIBLING)) == 0
