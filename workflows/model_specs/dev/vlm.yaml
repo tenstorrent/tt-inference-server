@@ -569,6 +569,8 @@ templates:
       QWEN4_GDN_FILL_UNROLL: '1'
       QWEN4_PLE_TAP_L1: '1'
       QWEN4_VERDICT_ADVANCE: '0'
+      TT_METAL_KERNEL_PATH: <TT_METAL_CHECKOUT>
+      DISABLE_METAL_OP_TIMEOUT: '1'
     vllm_args:
       model: <QWEN4_MODEL_DIR>
       trust_remote_code: true
