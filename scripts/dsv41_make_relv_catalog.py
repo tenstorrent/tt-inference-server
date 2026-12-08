@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Derive the DeepSeek-V4.1-Flash opt-stack catalog from the rel8 catalog: the kept decode levers become the defaults of the release entries.
+
+usage: dsv41_make_relv_catalog.py <rel8 catalog> <levers.json> <out model_spec.json> [--check]
+
+levers.json: {"entries": {<entry name>: {<env key>: <value>, ...}, ...}, "note": <one line>}
+Each listed key is set in the entry's env_vars and in device_model_spec.env_vars: the server's launcher merges both and applies them over the
+container env, so a customer launch needs no -e flag. metadata.opt of each changed entry carries the note. Nothing else in the catalog changes.
+An env value under /home/container_app_user/tt-inference-server/ names a file of this repo baked into the image; it must exist here.
+--check: regenerates and compares with <out>, and asserts that the only differences to the rel8 catalog are the listed keys and metadata.opt.
+"""
+import copy
+import json
+import os
+import sys
+
+MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
+TTIS_IN_IMAGE = "/home/container_app_user/tt-inference-server/"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def vllm(d):
+    return d["model_specs"][MODEL]["BLACKHOLE_GALAXY"]["vLLM"]
+
+
+def env_blocks(e):
+    return e["env_vars"], e["device_model_spec"]["env_vars"]
+
+
+def build(rel8_path, levers):
+    d = json.load(open(rel8_path))
+    v = vllm(d)
+    for name, env in levers["entries"].items():
+        assert name in v, f"{name} is not an entry of {rel8_path}"
+        for blk in env_blocks(v[name]):
+            for k, x in env.items():
+                assert isinstance(x, str), f"{name}: {k} must be a string"
+                blk[k] = x
+        v[name]["metadata"] = dict(v[name].get("metadata") or {}, opt=levers["note"])
+    return d
+
+
+def check(rel8_path, levers, out, d):
+    o = json.load(open(out))
+    assert o == d, f"{out} is not the regeneration of {rel8_path} + the levers"
+    base = json.load(open(rel8_path))
+    a, b = copy.deepcopy(base), copy.deepcopy(o)
+    for name, env in levers["entries"].items():
+        ea, eb = vllm(a)[name], vllm(b)[name]
+        for ba, bb in zip(env_blocks(ea), env_blocks(eb)):
+            changed = {k for k in set(ba) | set(bb) if ba.get(k) != bb.get(k)}
+            assert changed <= set(env), f"{name}: unexpected env change {sorted(changed - set(env))}"
+            assert all(bb[k] == x for k, x in env.items()), f"{name}: a lever value is not applied"
+            for k in env:
+                ba.pop(k, None)
+                bb.pop(k, None)
+        eb["metadata"].pop("opt")
+    assert a == b, "the catalog differs from the rel8 catalog outside the lever keys and metadata.opt"
+    for name, env in levers["entries"].items():
+        for k, x in env.items():
+            if x.startswith(TTIS_IN_IMAGE):
+                assert os.path.isfile(os.path.join(REPO, x[len(TTIS_IN_IMAGE):])), f"{name}: {k}={x} is not a file of this repo"
+    n = {name: len(env) for name, env in levers["entries"].items()}
+    print(f"RELV_CATALOG_OK {out}: lever keys per entry {n}")
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--check"]
+    rel8_path, levers_path, out = args
+    levers = json.load(open(levers_path))
+    d = build(rel8_path, levers)
+    if "--check" in sys.argv:
+        check(rel8_path, levers, out, d)
+    else:
+        with open(out, "w") as f:
+            json.dump(d, f, indent=1)
+            f.write("\n")
+        check(rel8_path, levers, out, d)
+
+
+if __name__ == "__main__":
+    main()
