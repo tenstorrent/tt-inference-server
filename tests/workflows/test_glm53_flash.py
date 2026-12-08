@@ -100,6 +100,21 @@ def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
         assert env["GLM53_SPEC_SAMPLED"] == env["GLM53_DEVICE_GRAMMAR"] == "1"
         assert "GLM53_STACK_NARROW_WIDTHS" in env
         assert dms.override_tt_config["sample_on_device_mode"]
+    # image input runs on the stack's multimodal class (generator_vllm_stack.declare_multimodal_class): the default 1M
+    # profile (speculating image requests) and the 128K one; it needs the class override for the checkpoint's
+    # architecture, the embedding table's extra rows (GLM53_STACK_MM) and vLLM's image limits with video refused (the
+    # adapter encodes images only), and leaves the feature cache to the adapter
+    images = "image" in _spec(impl_id).supported_modalities
+    assert images == (impl_id in ("glm53_flash_1m", "glm53_flash_128k_mm"))
+    overrides = dict(kv.split("=") for kv in env["TT_MODEL_CLASS_OVERRIDES"].split(","))
+    mm_class = overrides["Glm5NextForConditionalGeneration"].endswith(
+        ":GLM53StackForConditionalGeneration"
+    )
+    assert mm_class == images == (env.get("GLM53_STACK_MM") == "1")
+    if images:
+        limits = json.loads(dms.vllm_args["limit-mm-per-prompt"])
+        assert limits["image"] > 0 and limits["video"] == 0
+        assert int(dms.vllm_args["mm-processor-cache-gb"]) == 0
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)
