@@ -87,7 +87,7 @@ def device_worker(
         if not device_runner:
             return
     except Exception as e:
-        error_queue.put((worker_id, -1, str(e)))
+        error_queue.put((worker_id, -1, str(e) or type(e).__name__))
         return
 
     logger.info(f"Worker {worker_id} started with device runner: {device_runner}")
