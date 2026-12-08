@@ -98,14 +98,16 @@ jobs:
               continue
             fi
 
-            # One layer is read for real: the start of the last one.
+            # One layer is read for real: the start of the largest one (the last layers of an
+            # image are often tiny or empty, which proves little).
             amd64="$(jq -r 'if .manifests then ([.manifests[] | select(.platform.architecture == "amd64")][0].digest // "") else "" end' "${RUNNER_TEMP}/manifest.json")"
             crane manifest "${repository}@${amd64:-${digest}}" > "${RUNNER_TEMP}/image.json"
             layers="$(jq '.layers | length' "${RUNNER_TEMP}/image.json")"
-            layer="$(jq -r '.layers[-1].digest' "${RUNNER_TEMP}/image.json")"
-            bytes="$(crane blob "${repository}@${layer}" 2> "${RUNNER_TEMP}/blob.err" | head -c 65536 | wc -c)"
+            layer="$(jq -r '.layers | max_by(.size) | .digest' "${RUNNER_TEMP}/image.json")"
+            size="$(jq -r '.layers | max_by(.size) | .size' "${RUNNER_TEMP}/image.json")"
+            bytes="$(crane blob "${repository}@${layer}" 2> "${RUNNER_TEMP}/blob.err" | head -c 1048576 | wc -c)"
             if [ "${bytes}" -gt 0 ]; then
-              echo "with token    : layer blob readable (${layers} layers, read the first ${bytes} bytes of ${layer:0:19})"
+              echo "with token    : layer blob readable (${layers} layers; the largest, ${layer:0:19}, is $((size / 1048576)) MiB; read its first ${bytes} bytes)"
             else
               echo "with token    : layer blob NOT readable: $(head -n 1 "${RUNNER_TEMP}/blob.err")"
               failures=$((failures + 1))
