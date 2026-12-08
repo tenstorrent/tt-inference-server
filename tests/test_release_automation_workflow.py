@@ -10,6 +10,9 @@ for the registry and the release scripts. They cover what changed with the relea
 input list and the agentic-models image:
 
 * the list decides the image families and which commits must be typed;
+* only a family the list ships gets a release name, so the copy, the catalogue
+  layer and the verification act on the images this release publishes and on no
+  other;
 * the agentic-models image is copied by the digest the tt-shield run tested, to
   its own release name, and gets the catalogue layer as one file;
 * the post-release branch gets the configuration of the release branch whole, the
@@ -50,6 +53,13 @@ VLLM_DEV = (
 VLLM_RELEASE = (
     "ghcr.io/tenstorrent/tt-inference-server/"
     "vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.28.0-aaaaaaaaaaaa-bbbbbbb"
+)
+# Stand-ins for the media and forge images a tt-shield run builds.
+MEDIA_DEV = "ghcr.io/tenstorrent/tt-shield/tt-media-inference-server-dev:0.27.0-1"
+FORGE_DEV = "ghcr.io/tenstorrent/tt-shield/tt-media-inference-server-forge-dev:0.27.0-1"
+MEDIA_RELEASE = "ghcr.io/tenstorrent/tt-media-inference-server:0.28.0-aaaaaaaaaaaa"
+FORGE_RELEASE = (
+    "ghcr.io/tenstorrent/tt-media-inference-server-forge:0.28.0-aaaaaaaaaaaa"
 )
 
 GEMMA = "google/gemma-4-12B-it"
@@ -398,6 +408,7 @@ def _run_map_images(tmp_path, **env):
     summary = tmp_path / "summary"
     base = {
         "RELEASE_VERSION": "0.28.0",
+        "RELEASE_FAMS": "vllm",
         "TT_METAL_COMMIT": "a" * 40,
         "VLLM_COMMIT": "b" * 7,
         "AGENTIC_IMAGE": "",
@@ -427,6 +438,7 @@ def _map_images(tmp_path, **env):
 def test_agentic_models_image_is_copied_by_digest_to_its_release_name(tmp_path):
     out = _map_images(
         tmp_path,
+        RELEASE_FAMS="agentic vllm",
         AGENTIC_IMAGE=AGENTIC_IMAGE,
         AGENTIC_RELEASE_IMAGE=AGENTIC_RELEASE_IMAGE,
         SRC_AGENTIC=AGENTIC_IMAGE,
@@ -448,6 +460,7 @@ def test_image_the_run_tested_is_not_published_when_the_release_lists_no_such_en
 def test_agentic_only_release_publishes_no_built_image(tmp_path):
     out = _map_images(
         tmp_path,
+        RELEASE_FAMS="agentic",
         TT_METAL_COMMIT="",
         VLLM_COMMIT="",
         AGENTIC_IMAGE=AGENTIC_IMAGE,
@@ -457,6 +470,35 @@ def test_agentic_only_release_publishes_no_built_image(tmp_path):
     )
     assert out["vllm_dest"] == "None"
     assert out["agentic_dest"] == AGENTIC_RELEASE_IMAGE
+
+
+@pytest.mark.parametrize(
+    "families, named",
+    [
+        ("vllm", {"vllm"}),
+        ("media", {"media"}),
+        ("forge media vllm", {"forge", "media", "vllm"}),
+        # Commits typed, but the list ships no built family: no built image.
+        ("agentic", set()),
+    ],
+)
+def test_built_image_gets_a_release_name_only_when_the_list_ships_its_family(
+    tmp_path, families, named
+):
+    """The copy, the catalogue layer and the verification act on these names. A name
+    for a family the list does not ship let the layer go to an image this release
+    does not publish: the one an earlier, failed run of the same version copied."""
+    out = _map_images(
+        tmp_path, RELEASE_FAMS=families, SRC_MEDIA=MEDIA_DEV, SRC_FORGE=FORGE_DEV
+    )
+    release_names = {
+        "vllm": VLLM_RELEASE,
+        "media": MEDIA_RELEASE,
+        "forge": FORGE_RELEASE,
+    }
+    for family, release_name in release_names.items():
+        expected = release_name if family in named else "None"
+        assert out[f"{family}_dest"] == expected, family
 
 
 @pytest.mark.parametrize(
@@ -800,28 +842,44 @@ def test_catalogue_without_an_entry_for_the_agentic_models_image_stops_the_step(
     assert AGENTIC_RELEASE_IMAGE.replace("/", "_").replace(":", "_") not in layers
 
 
-def test_vllm_image_that_is_not_in_the_registry_is_skipped_as_before(tmp_path):
-    """Its release name is built whenever the run built a vLLM image, also for a
-    release that ships no vLLM model and so copied none."""
+@pytest.mark.parametrize("image", [VLLM_RELEASE, AGENTIC_RELEASE_IMAGE])
+def test_published_image_that_cannot_be_read_stops_the_release(tmp_path, image):
+    """A release name is set only for an image the copy step published, so it must be
+    there. Skipping would release the image with the catalogue it was built with:
+    the previous release's in the vLLM image, none in the agentic-models image."""
     result, crane_calls, layers = _rebake(
-        tmp_path, manifest=INDEX, FAKE_CRANE_UNREADABLE=VLLM_RELEASE
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"::warning::{VLLM_RELEASE} not in the registry" in result.stdout
-    assert list(layers) == [AGENTIC_RELEASE_IMAGE.replace("/", "_").replace(":", "_")]
-
-
-def test_agentic_models_image_that_cannot_be_read_stops_the_release(tmp_path):
-    """Its release name is set only when the copy ran, so it must be there. Skipping
-    would release an image without a catalogue: it could start no model."""
-    result, crane_calls, layers = _rebake(
-        tmp_path, manifest=INDEX, FAKE_CRANE_UNREADABLE=AGENTIC_RELEASE_IMAGE
+        tmp_path, manifest=INDEX, FAKE_CRANE_UNREADABLE=image
     )
     assert result.returncode != 0
-    assert "::error::" in result.stdout and AGENTIC_RELEASE_IMAGE in result.stdout
-    assert not [
-        c for c in crane_calls if c.startswith("append") and AGENTIC_RELEASE_IMAGE in c
-    ]
+    assert "::error::" in result.stdout and image in result.stdout
+    assert not [c for c in crane_calls if c.startswith("append") and image in c]
+
+
+def test_retry_whose_list_ships_no_vllm_model_leaves_the_vllm_image_alone(tmp_path):
+    """Run 1 of 0.28.0 copied and re-baked the vLLM image, then failed before the tag.
+    Run 2, same version and commits, lists a media model only. Run 1's vLLM image is
+    still in the registry under the same name: run 2 neither changes nor reads it."""
+    (tmp_path / "map").mkdir()
+    plan = _map_images(tmp_path / "map", RELEASE_FAMS="media", SRC_MEDIA=MEDIA_DEV)
+    images = {
+        "DST_VLLM": plan["vllm_dest"],
+        "SRC_VLLM": plan["vllm_source"],
+        "DST_AGENTIC": plan["agentic_dest"],
+        "SRC_AGENTIC": plan["agentic_source"],
+    }
+
+    # The registry answers for every name, run 1's vLLM image included.
+    (tmp_path / "rebake").mkdir()
+    result, crane_calls, layers = _rebake(tmp_path / "rebake", manifest=INDEX, **images)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert crane_calls == [] and layers == {}
+    assert "No vLLM image published this release" in result.stdout
+
+    (tmp_path / "verify").mkdir()
+    result = _verify(tmp_path / "verify", "", **images)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "nothing to verify" in result.stdout
+    assert not (tmp_path / "verify" / "crane_calls").exists()
 
 
 VERIFY_STEP = "Verify published vLLM image resolves every spec pinned to it"
@@ -846,20 +904,20 @@ exit 64
     return _bash(_script(VERIFY_STEP), tmp_path, {**base, **env}, bin_dir)
 
 
-def test_verification_skips_a_vllm_image_that_is_not_in_the_registry_as_before(
-    tmp_path,
-):
-    result = _verify(tmp_path, VLLM_RELEASE, DST_AGENTIC="None")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "nothing to verify" in result.stdout
-
-
-def test_verification_never_skips_the_agentic_models_image(tmp_path):
-    """A release that lists an agentic-models entry published this image. If it
-    cannot be read, the release has an image nobody checked."""
-    result = _verify(tmp_path, f"{VLLM_RELEASE} {AGENTIC_RELEASE_IMAGE}")
+@pytest.mark.parametrize(
+    "published",
+    [
+        {"DST_VLLM": VLLM_RELEASE, "DST_AGENTIC": "None"},
+        {"DST_VLLM": "None", "DST_AGENTIC": AGENTIC_RELEASE_IMAGE},
+    ],
+)
+def test_verification_never_skips_a_published_image(tmp_path, published):
+    """A release name is set only for an image this release published. If it cannot
+    be read, the release has an image nobody checked."""
+    image = next(name for name in published.values() if name != "None")
+    result = _verify(tmp_path, image, **published)
     assert result.returncode != 0
-    assert "::error::" in result.stdout and AGENTIC_RELEASE_IMAGE in result.stdout
+    assert "::error::" in result.stdout and image in result.stdout
     assert "nothing to verify" not in result.stdout
 
 

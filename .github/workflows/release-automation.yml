@@ -558,13 +558,16 @@ jobs:
           [ "$SRC_VLLM" = "None" ] && DST_VLLM="None"
           [ "$SRC_MEDIA" = "None" ] && DST_MEDIA="None"
           [ "$SRC_FORGE" = "None" ] && DST_FORGE="None"
-          # A release of agentic-models entries only types no commit, so there is
-          # no tag to publish a built image under, and none is published.
-          if [ -z "${TT_METAL_COMMIT}" ]; then
-            DST_VLLM="None"
-            DST_MEDIA="None"
-            DST_FORGE="None"
-          fi
+          # A family the release does not ship gets no release name either. The
+          # copy, the catalogue layer and the verification all act on these names,
+          # so none of them touches an image this release does not publish, such
+          # as the one an earlier, failed run of the same version copied. A release
+          # of agentic-models entries only ships no built family (and types no
+          # commit). The agentic-models name below follows the same rule.
+          in_release() { for f in $RELEASE_FAMS; do [ "$f" = "$1" ] && return 0; done; return 1; }
+          in_release vllm || DST_VLLM="None"
+          in_release media || DST_MEDIA="None"
+          in_release forge || DST_FORGE="None"
 
           # The agentic-models image, only when the release lists an entry served
           # from it (AGENTIC_IMAGE is set then, and the run was checked to have
@@ -813,10 +816,9 @@ jobs:
           }
 
           # $1 = published image, $2 = its source (for the rollback line), $3 = its
-          # name in messages, $4 = the entries of its catalogue: "all" or "own",
-          # $5 = what to do when the registry does not have the image: "skip" or "stop".
+          # name in messages, $4 = the entries of its catalogue: "all" or "own".
           rebake() {
-            local DST="$1" SRC="$2" LABEL="$3" ENTRIES="$4" UNREADABLE="$5"
+            local DST="$1" SRC="$2" LABEL="$3" ENTRIES="$4"
             if [ -z "${DST}" ] || [ "${DST}" = "None" ]; then
               echo "No ${LABEL} image published this release - nothing to re-bake."
               return 0
@@ -826,13 +828,12 @@ jobs:
               echo "Dry run: catalogue v${BAKED_VER} built; would append it to ${DST}."
               return 0
             fi
+            # A release name is set only for an image the copy step published, so
+            # the image has to be there. Skipping would release it with the
+            # catalogue it was built with: the previous release's, or none.
             if ! crane manifest "${DST}" >/dev/null 2>&1; then
-              if [ "${UNREADABLE}" = "stop" ]; then
-                echo "::error::${DST} cannot be read from the registry right after it was copied there. It has no catalogue yet and cannot start a model, so the release stops. Nothing is tagged; start the run again."
-                exit 1
-              fi
-              echo "::warning::${DST} not in the registry - skipping re-bake."
-              return 0
+              echo "::error::${DST} cannot be read from the registry right after it was copied there, so this release's catalogue cannot be added to it. The release stops; nothing is tagged. Start the run again."
+              exit 1
             fi
 
             local REPO="${DST%%:*}"
@@ -884,12 +885,8 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          # The vLLM release name is built whenever the run built a vLLM image, also
-          # for a release that ships no vLLM model and copied none: not in the
-          # registry is a normal case, skipped as before. The agentic-models release
-          # name is set only when its copy ran, so that image has to be there.
-          rebake "${DST_VLLM}" "${SRC_VLLM}" "vLLM" all skip
-          rebake "${DST_AGENTIC}" "${SRC_AGENTIC}" "agentic-models" own stop
+          rebake "${DST_VLLM}" "${SRC_VLLM}" "vLLM" all
+          rebake "${DST_AGENTIC}" "${SRC_AGENTIC}" "agentic-models" own
 
       # ----- The gate: fail the release if the published image cannot resolve
       #       every spec that points at it. Catches both known causes above and
@@ -909,15 +906,11 @@ jobs:
             if [ -z "${dst}" ] || [ "${dst}" = "None" ]; then
               continue
             fi
+            # As in the re-bake: a name stands only for an image this release
+            # published, so one that cannot be read is never skipped.
             if ! crane manifest "${dst}" >/dev/null 2>&1; then
-              # As in the re-bake: only the vLLM name can stand for an image that
-              # this release did not publish.
-              if [ "${dst}" = "${DST_AGENTIC}" ]; then
-                echo "::error::${dst} cannot be read from the registry, so it cannot be verified. The release stops; nothing is tagged. Start the run again."
-                exit 1
-              fi
-              echo "::warning::${dst} not in the registry - skipping verification."
-              continue
+              echo "::error::${dst} cannot be read from the registry, so it cannot be verified. The release stops; nothing is tagged. Start the run again."
+              exit 1
             fi
             IMAGES="${IMAGES} ${dst}"
           done
