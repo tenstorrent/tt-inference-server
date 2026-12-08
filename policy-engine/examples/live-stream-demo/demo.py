@@ -428,6 +428,7 @@ route:
 {f"    job_path: {a.job_path}" if a.job_path else ""}
 {f"    download_path: {a.download_path}" if a.download_path else ""}
 {f"    chain_frames: true{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if a.chain_frames else ""}
+{f"    anchor_clip_seconds: {a.anchor_clip_seconds}{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if a.anchor_clip_seconds else ""}
 {f"    first_frame_path: {a.first_frame_path}" if a.first_frame_path else ""}
 {"    first_frame_as_image_prompt: true" if a.first_frame_image_prompt else ""}
 """)
@@ -471,6 +472,14 @@ def parse_args(argv=None):
         "Leave aspect_ratio out of --video-params: H3 follows the frame",
     )
     p.add_argument(
+        "--anchor-clip-seconds",
+        type=int,
+        default=0,
+        help="render one stream's clips on all renderers at once, each between two keyframes; "
+        "scout clips of this length (at least 4 for H3) supply the keyframes. "
+        "Needs --first-frame-image-prompt; replaces --chain-frames",
+    )
+    p.add_argument(
         "--first-frame-path",
         help="job-creating path for clips that start from a frame, e.g. /v1/videos/generations/i2v",
     )
@@ -480,7 +489,7 @@ def parse_args(argv=None):
         help="send the frame as image_prompts (C++ media server) instead of first_frame",
     )
     p.add_argument(
-        "--ffmpeg", default="ffmpeg", help="ffmpeg binary for --chain-frames"
+        "--ffmpeg", default="ffmpeg", help="ffmpeg binary for --chain-frames and --anchor-clip-seconds"
     )
     p.add_argument(
         "--queue-depth",

@@ -360,3 +360,78 @@ async fn chained_clips_start_from_the_last_frame_one_at_a_time() {
     assert_eq!(created[1]["first_frame"], "data:image/jpeg;base64,RlJBTUU=");
     assert_eq!(status(&h, &id).await["last_error"], Value::Null);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn anchor_clips_render_in_parallel_between_two_keyframes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = dir.path().join("ffmpeg");
+    std::fs::write(
+        &ffmpeg,
+        "#!/bin/sh\nfor a; do out=$a; done\nprintf FRAME > \"$out\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let extra = format!(
+        "queue_depth: 6
+        anchor_clip_seconds: 4
+        first_frame_path: /mockvideo/generations/i2v
+        first_frame_as_image_prompt: true
+        video_params: {{duration: 10}}
+        ffmpeg: {}
+        job_path: /mockvideo/generations/{{id}}
+        download_path: /mockvideo/generations/{{id}}/download",
+        ffmpeg.display()
+    );
+    let h = start(&extra, 150).await;
+    let id = create(&h).await;
+    wait_for("three clips", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 3
+    })
+    .await;
+
+    assert_eq!(
+        h.mock.state.peak_jobs.load(Ordering::SeqCst),
+        2,
+        "two renderers work on one session at once"
+    );
+    let posts: Vec<Value> = h
+        .mock
+        .state
+        .upstream_requests()
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.target.starts_with("/mockvideo/generations"))
+        .map(|r| r.json())
+        .collect();
+    let (scouts, clips): (Vec<_>, Vec<_>) = posts.iter().partition(|b| b["duration"] == 4);
+    assert!(scouts.len() >= 2 && clips.len() >= 3);
+    assert!(
+        scouts[0].get("image_prompts").is_none(),
+        "the first scout has nothing to start from"
+    );
+    assert_eq!(scouts[1]["image_prompts"][0]["frame_pos"], 0);
+    assert_eq!(clips[0]["duration"], 10);
+    // The opening clip only has an end frame; later ones have both.
+    assert_eq!(clips[0]["image_prompts"].as_array().unwrap().len(), 1);
+    assert_eq!(clips[0]["image_prompts"][0]["frame_pos"], -1);
+    assert_eq!(clips[1]["image_prompts"][0]["frame_pos"], 0);
+    assert_eq!(clips[1]["image_prompts"][1]["frame_pos"], -1);
+    assert_eq!(status(&h, &id).await["last_error"], Value::Null);
+}
+
+#[tokio::test]
+#[should_panic(expected = "first_frame_as_image_prompt")]
+async fn anchor_clips_need_image_prompts() {
+    start("anchor_clip_seconds: 4", 10).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "replaces `chain_frames`")]
+async fn anchor_clips_exclude_chain_frames() {
+    start(
+        "anchor_clip_seconds: 4\n        first_frame_as_image_prompt: true\n        chain_frames: true",
+        10,
+    )
+    .await;
+}

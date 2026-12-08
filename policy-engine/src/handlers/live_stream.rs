@@ -91,6 +91,12 @@ struct Settings {
     /// Send the frame as `image_prompts: [{image, frame_pos: 0}]` with raw base64,
     /// the shape of the C++ media server, instead of a `first_frame` data URI.
     first_frame_as_image_prompt: bool,
+    /// Render a session's clips in parallel, each between two keyframes (its
+    /// first and last frame). A scout clip of this many seconds, run one after
+    /// another, supplies the keyframes: its last frame ends one clip and starts
+    /// the next. Replaces `chain_frames`; needs `first_frame_as_image_prompt`,
+    /// since only `image_prompts` carry a last keyframe.
+    anchor_clip_seconds: Option<u32>,
     /// ffmpeg binary that takes the last frame (used with `chain_frames`).
     ffmpeg: String,
     /// Merged into every generation request (size, steps, seed, ...).
@@ -124,6 +130,7 @@ impl Default for Settings {
             chain_frames: false,
             first_frame_path: None,
             first_frame_as_image_prompt: false,
+            anchor_clip_seconds: None,
             ffmpeg: "ffmpeg".into(),
             video_params: Default::default(),
             clip_seconds: 10,
@@ -161,6 +168,14 @@ struct Clip {
     ready_at: Instant,
 }
 
+/// A clip waiting for a renderer: its prompt and the frames it starts and ends on.
+struct FinalClip {
+    seq: u64,
+    prompt: String,
+    first: Option<String>,
+    last: String,
+}
+
 #[derive(Default)]
 struct State {
     next_seq: u64,
@@ -172,6 +187,8 @@ struct State {
     failed: u64,
     chat: VecDeque<String>,
     beats: VecDeque<String>,
+    /// With `anchor_clip_seconds`: clips whose keyframes are known, in sequence order.
+    finals: VecDeque<FinalClip>,
     last_error: Option<String>,
     last_seen: Option<Instant>,
 }
@@ -216,6 +233,9 @@ struct Session {
     /// With `chain_frames`: held for a whole clip; the last frame of the
     /// previous clip as a data URI.
     chain: tokio::sync::Mutex<Option<String>>,
+    /// With `anchor_clip_seconds`: held while a scout clip renders; the last
+    /// frame of the newest scout clip as a data URI.
+    scout: tokio::sync::Mutex<Option<String>>,
     wake: Notify,
     stop: watch::Sender<bool>,
     stop_reason: Mutex<Option<String>>,
@@ -283,6 +303,21 @@ impl LiveStreamHandler {
         );
         anyhow::ensure!(s.queue_depth >= 1, "`queue_depth` must be at least 1");
         anyhow::ensure!(s.max_sessions >= 1, "`max_sessions` must be at least 1");
+        if let Some(n) = s.anchor_clip_seconds {
+            anyhow::ensure!(n >= 1, "`anchor_clip_seconds` must be at least 1");
+            anyhow::ensure!(
+                s.upstreams.len() >= 2,
+                "`anchor_clip_seconds` needs at least two renderers; with one, the scout clips only add work"
+            );
+            anyhow::ensure!(
+                !s.chain_frames,
+                "`anchor_clip_seconds` replaces `chain_frames`; set one"
+            );
+            anyhow::ensure!(
+                s.first_frame_as_image_prompt,
+                "`anchor_clip_seconds` needs `first_frame_as_image_prompt`"
+            );
+        }
         anyhow::ensure!(
             s.generate_path.starts_with('/'),
             "`generate_path` must start with '/'"
@@ -395,6 +430,7 @@ impl LiveStreamHandler {
             }),
             planner: tokio::sync::Mutex::new(()),
             chain: tokio::sync::Mutex::new(None),
+            scout: tokio::sync::Mutex::new(None),
             wake: Notify::new(),
             stop,
             stop_reason: Mutex::new(None),
@@ -403,11 +439,11 @@ impl LiveStreamHandler {
         {
             let mut tasks = session.tasks.lock().unwrap_or_else(|e| e.into_inner());
             for i in 0..self.cfg.renderers.len() {
-                tasks.push(tokio::spawn(renderer_loop(
-                    self.cfg.clone(),
-                    session.clone(),
-                    i,
-                )));
+                let (cfg, session) = (self.cfg.clone(), session.clone());
+                tasks.push(match cfg.s.anchor_clip_seconds {
+                    Some(secs) => tokio::spawn(anchor_loop(cfg, session, i, secs)),
+                    None => tokio::spawn(renderer_loop(cfg, session, i)),
+                });
             }
         }
         let out = json!({
@@ -674,39 +710,11 @@ async fn renderer_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize) {
 
         let first_frame = chain.as_deref().and_then(|f| f.as_deref());
         let outcome = tokio::select! {
-            r = render(&cfg, idx, &prompt, first_frame) => r,
+            r = render(&cfg, idx, &prompt, Keyframes { first: first_frame, last: None }, None) => r,
             _ = stop.changed() => Err("stream ended".to_string()),
         };
         let finished = outcome.as_ref().ok().cloned();
-        let backoff = {
-            let mut st = s.lock();
-            st.inflight.remove(&seq);
-            match outcome {
-                Ok(job) => {
-                    failures = 0;
-                    st.produced += 1;
-                    st.ready.insert(
-                        seq,
-                        Clip {
-                            seq,
-                            renderer: idx,
-                            job,
-                            prompt,
-                            ready_at: Instant::now(),
-                        },
-                    );
-                    None
-                }
-                Err(e) => {
-                    st.failed += 1;
-                    st.last_error = Some(e);
-                    st.normalise();
-                    failures += 1;
-                    // Back off so a dead renderer does not turn into a hot loop.
-                    Some(Duration::from_secs(1 << failures.min(4)))
-                }
-            }
-        };
+        let backoff = finish(&s, seq, idx, prompt, outcome, &mut failures);
         if let (Some(guard), Some(job)) = (chain.as_mut(), finished) {
             // On failure the next clip reuses the older frame: same character,
             // only the continuity is lost.
@@ -722,6 +730,148 @@ async fn renderer_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize) {
             }
         }
     }
+}
+
+/// Record a finished clip or its failure. Returns how long to back off, so a
+/// dead renderer does not turn into a hot loop.
+fn finish(
+    s: &Session,
+    seq: u64,
+    idx: usize,
+    prompt: String,
+    outcome: Result<String, String>,
+    failures: &mut u32,
+) -> Option<Duration> {
+    let mut st = s.lock();
+    st.inflight.remove(&seq);
+    match outcome {
+        Ok(job) => {
+            *failures = 0;
+            st.produced += 1;
+            st.ready.insert(
+                seq,
+                Clip {
+                    seq,
+                    renderer: idx,
+                    job,
+                    prompt,
+                    ready_at: Instant::now(),
+                },
+            );
+            None
+        }
+        Err(e) => {
+            st.failed += 1;
+            st.last_error = Some(e);
+            st.normalise();
+            *failures += 1;
+            Some(Duration::from_secs(1 << (*failures).min(4)))
+        }
+    }
+}
+
+/// `anchor_clip_seconds` mode. A renderer first tries to take the scout chain,
+/// the one step every clip waits for; otherwise it renders the next clip whose
+/// keyframes are known. So one renderer scouts while the others render clips.
+async fn anchor_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize, scout_secs: u32) {
+    let mut stop = s.stop.subscribe();
+    let mut failures = 0u32;
+    while !s.stopped() {
+        housekeeping(&cfg, &s);
+        let turn = match scout_turn(&cfg, &s, idx, scout_secs, &mut failures, &mut stop).await {
+            None => final_turn(&cfg, &s, idx, &mut failures, &mut stop).await,
+            done => done,
+        };
+        match turn {
+            None => {
+                tokio::select! {
+                    _ = s.wake.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    _ = stop.changed() => {}
+                }
+            }
+            Some(Some(wait)) => {
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = stop.changed() => {}
+                }
+            }
+            Some(None) => {}
+        }
+    }
+}
+
+/// Plan the next clip and render its scout. `None`: nothing to do (another
+/// renderer holds the scout chain, or the queue is full). `Some(backoff)`: a
+/// turn ran.
+async fn scout_turn(
+    cfg: &Config,
+    s: &Session,
+    idx: usize,
+    secs: u32,
+    failures: &mut u32,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<Option<Duration>> {
+    let mut anchor = s.scout.try_lock().ok()?;
+    let (seq, prompt) = {
+        let _turn = s.planner.lock().await;
+        if s.lock().occupied() >= cfg.s.queue_depth {
+            return None;
+        }
+        let seq = {
+            let mut st = s.lock();
+            let seq = st.next_seq;
+            st.next_seq += 1;
+            st.inflight.insert(seq);
+            seq
+        };
+        (seq, plan(cfg, s).await)
+    };
+    let first = anchor.clone();
+    let outcome = tokio::select! {
+        r = render(cfg, idx, &prompt, Keyframes { first: first.as_deref(), last: None }, Some(secs)) => r,
+        _ = stop.changed() => Err("stream ended".to_string()),
+    };
+    let frame = match outcome {
+        Ok(job) => last_frame(cfg, idx, &job).await,
+        Err(e) => Err(e),
+    };
+    match frame {
+        Ok(last) => {
+            *failures = 0;
+            *anchor = Some(last.clone());
+            s.lock().finals.push_back(FinalClip {
+                seq,
+                prompt,
+                first,
+                last,
+            });
+            s.wake.notify_waiters();
+            Some(None)
+        }
+        // The scout chain keeps its older frame; the clip's slot is lost.
+        Err(e) => Some(finish(s, seq, idx, prompt, Err(e), failures)),
+    }
+}
+
+/// Render the next clip that has both keyframes.
+async fn final_turn(
+    cfg: &Config,
+    s: &Session,
+    idx: usize,
+    failures: &mut u32,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<Option<Duration>> {
+    let clip = s.lock().finals.pop_front()?;
+    let keys = Keyframes {
+        first: clip.first.as_deref(),
+        last: Some(clip.last.as_str()),
+    };
+    let outcome = tokio::select! {
+        r = render(cfg, idx, &clip.prompt, keys, None) => r,
+        _ = stop.changed() => Err("stream ended".to_string()),
+    };
+    Some(finish(s, clip.seq, idx, clip.prompt, outcome, failures))
 }
 
 /// Drop clips nobody consumed and end sessions nobody uses.
@@ -810,31 +960,47 @@ async fn plan(cfg: &Config, s: &Session) -> String {
     prompt
 }
 
+/// The frames a clip starts and ends on, as data URIs.
+#[derive(Clone, Copy)]
+struct Keyframes<'a> {
+    first: Option<&'a str>,
+    last: Option<&'a str>,
+}
+
 /// Submit one job and wait for it. Returns the job id of the finished clip.
+/// `seconds` overrides the clip length in `video_params`.
 async fn render(
     cfg: &Config,
     idx: usize,
     prompt: &str,
-    first_frame: Option<&str>,
+    keys: Keyframes<'_>,
+    seconds: Option<u32>,
 ) -> Result<String, String> {
     let up = &cfg.renderers[idx];
     let bearer = cfg.bearer.as_ref();
     let mut body = cfg.s.video_params.clone();
     body.insert("prompt".into(), Value::String(prompt.to_string()));
+    if let Some(n) = seconds {
+        body.insert("duration".into(), json!(n));
+    }
     let mut path = cfg.s.generate_path.as_str();
-    if let Some(f) = first_frame {
+    if keys.first.is_some() || keys.last.is_some() {
         if let Some(p) = cfg.s.first_frame_path.as_deref() {
             path = p;
         }
         if cfg.s.first_frame_as_image_prompt {
-            let raw = f.split_once("base64,").map_or(f, |(_, b)| b);
-            body.insert(
-                "image_prompts".into(),
-                json!([{"image": raw, "frame_pos": 0}]),
-            );
+            let raw = |f: &str| f.split_once("base64,").map_or(f, |(_, b)| b).to_string();
+            let mut prompts = Vec::new();
+            if let Some(f) = keys.first {
+                prompts.push(json!({"image": raw(f), "frame_pos": 0}));
+            }
+            if let Some(f) = keys.last {
+                prompts.push(json!({"image": raw(f), "frame_pos": -1}));
+            }
+            body.insert("image_prompts".into(), Value::Array(prompts));
             // The keyframe fixes the size; the server refuses both.
             body.remove("aspect_ratio");
-        } else {
+        } else if let Some(f) = keys.first {
             body.insert("first_frame".into(), Value::String(f.to_string()));
         }
     }
