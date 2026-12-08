@@ -8,9 +8,9 @@ paths:
       summary: Submit an Ideogram 4.6 job
       description: Text to image, or editing when `images` is given. At submit the server
         checks `prompt` with the caption verifier and the 2048-token limit, the reference
-        image sizes and their shared reference budget, and that `adaptive` comes with `images`;
-        a request that fails a check is a 422. Once a job is queued, the only step before
-        the device that can still fail it is the prompt enhancer, with `prompt_enhancement_error`.
+        image sizes and their shared reference budget, and the output size; a request that
+        fails a check is a 422. Once a job is queued, the only step before the device that
+        can still fail it is the prompt enhancer, with `prompt_enhancement_error`.
       operationId: submit_v1_generations_ideogram_ai_ideogram_4_6_post
       requestBody:
         content:
@@ -415,43 +415,50 @@ components:
             without a schema change.
           default: 1
         aspect_ratio:
-          type: string
-          enum:
-          - adaptive
-          - '1:1'
-          - '16:9'
-          - '9:16'
-          - '3:2'
-          - '2:3'
+          anyOf:
+          - type: string
+            enum:
+            - '1:1'
+            - '16:9'
+            - '9:16'
+            - '3:2'
+            - '2:3'
+          - type: 'null'
           title: Aspect Ratio
-          description: Output shape. `adaptive` means the first reference image's size, snapped
-            to a 32-pixel grid; it needs `images` (422 otherwise). Each output reports its
-            exact size.
-          default: '1:1'
+          description: 'Output shape for the `1K`, `2K` and `4K` tiers of `size`, and for
+            `1K` when `size` is omitted. Omitted, it is `1:1`, unless `size` is omitted too
+            and `images` is given: then the output is the first reference image''s exact size.
+            Not allowed with an exact size (422).'
         size:
-          type: string
-          enum:
-          - 1K
-          - 2K
+          anyOf:
+          - type: string
+            pattern: ^(1K|2K|4K|[0-9]+x[0-9]+)$
+          - type: 'null'
           title: Size
-          description: 'Size tier. With `aspect_ratio`, it fixes the output size; ignored
-            with `adaptive`:
+          description: 'Output size, a size tier or an exact size. `1K`, `2K` or `4K` is a
+            size tier, shaped by `aspect_ratio`:
 
 
-            | `aspect_ratio` | `1K`      | `2K`      |
+            | `aspect_ratio` | `1K`      | `2K`      | `4K`      |
 
-            | -------------- | --------- | --------- |
+            | -------------- | --------- | --------- | --------- |
 
-            | `1:1`          | 1024×1024 | 2048×2048 |
+            | `1:1`          | 1024×1024 | 2048×2048 | 4096×4096 |
 
-            | `16:9`         | 1360×768  | 2048×1152 |
+            | `16:9`         | 1360×768  | 2048×1152 | 4096×2304 |
 
-            | `9:16`         | 768×1360  | 1152×2048 |
+            | `9:16`         | 768×1360  | 1152×2048 | 2304×4096 |
 
-            | `3:2`          | 1248×832  | 2048×1360 |
+            | `3:2`          | 1248×832  | 2048×1360 | 4096×2720 |
 
-            | `2:3`          | 832×1248  | 1360×2048 |'
-          default: 1K
+            | `2:3`          | 832×1248  | 1360×2048 | 2720×4096 |
+
+
+            `WxH`, e.g. `1536x1024`, is exactly that size: each side a multiple of 16 and
+            at least 256, at most 4096×4096 pixels in total and an aspect ratio within 6:1;
+            any other size is a 422. Omitted, it is `1K`, unless `aspect_ratio` is omitted
+            too and `images` is given: then the output is the first reference image''s exact
+            size. Each output reports its exact size.'
         format:
           $ref: '#/components/schemas/ImageFormat'
           default: png

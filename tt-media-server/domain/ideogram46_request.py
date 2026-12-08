@@ -6,8 +6,10 @@ import base64
 import functools
 import io
 import json
+import math
 import os
-from typing import Any, Literal, Optional
+import re
+from typing import Annotated, Any, Literal, Optional
 
 from domain.generation_request import (
     Count,
@@ -28,10 +30,15 @@ from ideogram_tt.policy import (
 )
 from ideogram_tt.tokenizer import WEIGHTS_ENV, count_text_tokens, load_tokenizer
 from PIL import Image
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
-Ideogram46Ratio = Literal["adaptive", "1:1", "16:9", "9:16", "3:2", "2:3"]
-Ideogram46Size = Literal["1K", "2K"]
+Ideogram46Ratio = Literal["1:1", "16:9", "9:16", "3:2", "2:3"]
 
 # (width, height) per size tier and ratio, every side a multiple of 16.
 IDEOGRAM46_SIZES: dict[str, dict[str, tuple[int, int]]] = {
@@ -49,7 +56,51 @@ IDEOGRAM46_SIZES: dict[str, dict[str, tuple[int, int]]] = {
         "3:2": (2048, 1360),
         "2:3": (1360, 2048),
     },
+    "4K": {
+        "1:1": (4096, 4096),
+        "16:9": (4096, 2304),
+        "9:16": (2304, 4096),
+        "3:2": (4096, 2720),
+        "2:3": (2720, 4096),
+    },
 }
+
+_EXACT_SIZE = re.compile(r"([0-9]+)x([0-9]+)")
+_MAX_ASPECT_QUOTIENT = 6
+
+
+def _exact_size(size: str) -> tuple[int, int] | None:
+    match = _EXACT_SIZE.fullmatch(size)
+    return (int(match[1]), int(match[2])) if match else None
+
+
+def _valid_size(size: str) -> str:
+    exact = _exact_size(size)
+    if exact is None:
+        if size not in IDEOGRAM46_SIZES:
+            raise ValueError("size must be 1K, 2K, 4K or an exact WxH, e.g. 1536x1024")
+    else:
+        validate_size(width=exact[0], height=exact[1])
+    return size
+
+
+Ideogram46Size = Annotated[
+    str,
+    AfterValidator(_valid_size),
+    WithJsonSchema({"type": "string", "pattern": "^(1K|2K|4K|[0-9]+x[0-9]+)$"}),
+]
+
+
+def _lowest_terms_aspect(width: int, height: int) -> str:
+    """`width:height` reduced by their gcd and clamped to 1:6..6:1, as the
+    reference magic prompt's `lowest_terms_aspect`."""
+    if width > _MAX_ASPECT_QUOTIENT * height:
+        return f"{_MAX_ASPECT_QUOTIENT}:1"
+    if height > _MAX_ASPECT_QUOTIENT * width:
+        return f"1:{_MAX_ASPECT_QUOTIENT}"
+    divisor = math.gcd(width, height)
+    return f"{width // divisor}:{height // divisor}"
+
 
 _CAPTION_KEYS = CaptionVerifier()
 
@@ -151,26 +202,33 @@ class Ideogram46Request(GenerationRequest):
         ),
     )
     count: Count = 1
-    aspect_ratio: Ideogram46Ratio = Field(
-        default="1:1",
+    aspect_ratio: Optional[Ideogram46Ratio] = Field(
+        default=None,
         description=(
-            "Output shape. `adaptive` means the first reference image's size, "
-            "snapped to a 32-pixel grid; it needs `images` (422 otherwise). Each "
-            "output reports its exact size."
+            "Output shape for the `1K`, `2K` and `4K` tiers of `size`, and for "
+            "`1K` when `size` is omitted. Omitted, it is `1:1`, unless `size` is "
+            "omitted too and `images` is given: then the output is the first "
+            "reference image's exact size. Not allowed with an exact size (422)."
         ),
     )
-    size: Ideogram46Size = Field(
-        default="1K",
+    size: Optional[Ideogram46Size] = Field(
+        default=None,
         description=(
-            "Size tier. With `aspect_ratio`, it fixes the output size; ignored "
-            "with `adaptive`:\n\n"
-            "| `aspect_ratio` | `1K`      | `2K`      |\n"
-            "| -------------- | --------- | --------- |\n"
-            "| `1:1`          | 1024×1024 | 2048×2048 |\n"
-            "| `16:9`         | 1360×768  | 2048×1152 |\n"
-            "| `9:16`         | 768×1360  | 1152×2048 |\n"
-            "| `3:2`          | 1248×832  | 2048×1360 |\n"
-            "| `2:3`          | 832×1248  | 1360×2048 |"
+            "Output size, a size tier or an exact size. `1K`, `2K` or `4K` is a size "
+            "tier, shaped by `aspect_ratio`:\n\n"
+            "| `aspect_ratio` | `1K`      | `2K`      | `4K`      |\n"
+            "| -------------- | --------- | --------- | --------- |\n"
+            "| `1:1`          | 1024×1024 | 2048×2048 | 4096×4096 |\n"
+            "| `16:9`         | 1360×768  | 2048×1152 | 4096×2304 |\n"
+            "| `9:16`         | 768×1360  | 1152×2048 | 2304×4096 |\n"
+            "| `3:2`          | 1248×832  | 2048×1360 | 4096×2720 |\n"
+            "| `2:3`          | 832×1248  | 1360×2048 | 2720×4096 |\n\n"
+            "`WxH`, e.g. `1536x1024`, is exactly that size: each side a multiple "
+            "of 16 and at least 256, at most 4096×4096 pixels in total and an "
+            "aspect ratio within 6:1; any other size is a 422. Omitted, it is "
+            "`1K`, unless `aspect_ratio` is omitted too and `images` is given: "
+            "then the output is the first reference image's exact size. Each "
+            "output reports its exact size."
         ),
     )
     format: ImageFormat = "png"
@@ -201,26 +259,40 @@ class Ideogram46Request(GenerationRequest):
         return prompt
 
     @model_validator(mode="after")
-    def _adaptive_needs_images(self):
-        if self.aspect_ratio == "adaptive" and not self.images:
-            raise ValueError("aspect_ratio adaptive needs images")
+    def _size_fits_aspect_ratio(self):
+        if _exact_size(self.size or "") is not None and self.aspect_ratio is not None:
+            raise ValueError(
+                f"aspect_ratio is not allowed with size {self.size}; "
+                "it shapes only the 1K, 2K and 4K tiers"
+            )
         return self
 
+    def follows_reference(self) -> bool:
+        return self.size is None and self.aspect_ratio is None and bool(self.images)
+
     def output_size(self) -> tuple[int, int]:
-        if self.aspect_ratio == "adaptive":
-            return snap_reference_size(self._image_sizes["images"][0])
-        return IDEOGRAM46_SIZES[self.size][self.aspect_ratio]
+        if self.follows_reference():
+            return self._image_sizes["images"][0]
+        exact = _exact_size(self.size or "")
+        if exact is not None:
+            return exact
+        return IDEOGRAM46_SIZES[self.size or "1K"][self.aspect_ratio or "1:1"]
 
     def media_errors(self) -> list[tuple[str, int | None, str]]:
         try:
             validate_reference_sizes(self._image_sizes.get("images", []))
         except ValueError as e:
             return [("images", None, str(e))]
-        width, height = self.output_size()
+        if self.follows_reference():
+            field = "images"
+            width, height = snap_reference_size(self._image_sizes["images"][0])
+        else:
+            field = "size"
+            width, height = self.output_size()
         try:
             validate_size(width=width, height=height)
         except ValueError as e:
-            return [("aspect_ratio", None, str(e))]
+            return [(field, None, str(e))]
         try:
             self._check_prompt_length(self.prompt)
         except ValueError as e:
@@ -253,14 +325,22 @@ class Ideogram46Request(GenerationRequest):
     def enhancer_arguments(self) -> tuple[str, str, list[str]]:
         """(prompt, aspect ratio, reference images) for the prompt enhancer.
 
-        `adaptive` stays `adaptive`: the magic-prompt service takes it from the
-        first reference. Each image is sent as a data URI of the bytes the
-        server fetched and checked, whether it was submitted inline or as a
-        URL."""
+        A tier sends its `aspect_ratio`, `1:1` when omitted; an exact size
+        sends its ratio in lowest terms, as the reference code does; an output
+        that follows the first reference sends `adaptive`: the magic-prompt
+        service takes the ratio from that reference. Each image is sent as a
+        data URI of the bytes the server fetched and checked, whether it was
+        submitted inline or as a URL."""
         images = [
             _data_uri(self._files["images"][index]) for index in range(len(self.images))
         ]
-        return self.prompt, self.aspect_ratio, images
+        if self.follows_reference():
+            aspect_ratio = "adaptive"
+        elif (exact := _exact_size(self.size or "")) is not None:
+            aspect_ratio = _lowest_terms_aspect(*exact)
+        else:
+            aspect_ratio = self.aspect_ratio or "1:1"
+        return self.prompt, aspect_ratio, images
 
     def prompt_from_enhancer(self, caption: Any) -> str:
         if isinstance(caption, str) and caption.lstrip().startswith("{"):
@@ -290,10 +370,10 @@ IDEOGRAM_4_6 = GenerationModel(
         "Text to image, or editing when `images` is given. At submit the server "
         "checks `prompt` with the caption verifier and the "
         f"{IDEOGRAM46_MAX_TEXT_TOKENS}-token limit, the reference image sizes "
-        "and their shared reference budget, and that `adaptive` comes with "
-        "`images`; a request that fails a check is a 422. Once a job is queued, "
-        "the only step before the device that can still fail it is the prompt "
-        "enhancer, with `prompt_enhancement_error`."
+        "and their shared reference budget, and the output size; a request "
+        "that fails a check is a 422. "
+        "Once a job is queued, the only step before the device that can still "
+        "fail it is the prompt enhancer, with `prompt_enhancement_error`."
     ),
     example={
         "prompt": 'a neon sign reading "OPEN LATE" on a brick wall at night',

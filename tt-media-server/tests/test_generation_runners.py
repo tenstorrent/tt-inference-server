@@ -1183,6 +1183,28 @@ def test_ideogram46_runs_eager_and_edits_only_with_images(with_images):
         assert call["reference_images"] is None
 
 
+@pytest.mark.parametrize(
+    ("fields", "size"),
+    [
+        ({}, (None, None)),
+        ({"aspect_ratio": "16:9"}, (1360, 768)),
+        ({"size": "1K"}, (1024, 1024)),
+        ({"size": "1536x1024"}, (1536, 1024)),
+    ],
+)
+def test_ideogram46_size_is_left_to_the_pipeline_only_to_follow_the_reference(
+    fields, size
+):
+    runner = _runner("TTIdeogram46Runner")
+    request = Ideogram46Request(prompt="a cat", images=["https://x/a.png"], **fields)
+    request._image_sizes = {"images": [(1136, 456)]}
+    request = _resolved(request, *request.output_size(), {"images": [_png(1136, 456)]})
+    runner.run([request])
+    (call,) = runner.pipeline.calls
+    assert (call["width"], call["height"]) == size
+    assert [image.size for image in call["reference_images"]] == [(1136, 456)]
+
+
 def test_ideogram46_pipeline_warms_itself_up(monkeypatch):
     pipeline = ModuleType("pipeline")
     pipeline.Ideogram46Pipeline = Mock()

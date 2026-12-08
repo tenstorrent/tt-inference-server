@@ -1055,12 +1055,15 @@ class TTIdeogram46Runner(_GenerationRunner):
     def run(self, requests: list[Ideogram46Request]):
         request = requests[0]
         recorder = self._image_stage_recorder()
+        # Without a size the pipeline returns the reference's exact size, with
+        # the pixels the edit did not change snapped back.
+        follows_reference = request.follows_reference()
         images = self.pipeline(
             prompts=[request._prompt],
             reference_images=self._images(request, "images") or None,
             seed=request._seed,
-            width=request._width,
-            height=request._height,
+            width=None if follows_reference else request._width,
+            height=None if follows_reference else request._height,
             traced=False,
             on_event=recorder,
         )

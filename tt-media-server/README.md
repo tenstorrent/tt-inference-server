@@ -1123,7 +1123,7 @@ IDEOGRAM_MAGIC_PROMPT_URL=https://api.ideogram.ai/v1/ideogram-v4/magic-prompt ID
   MODEL=ideogram-4 DEVICE=<DEVICE> uvicorn main:app --lifespan on --port 8000
 ```
 
-Ideogram 4.6 speaks a magic-prompt service (`POST {"prompt", "aspect_ratio", "images"}` returning `{"caption"}`): an edit's reference `images` are sent with the text, and `adaptive` is sent as `adaptive`. The enhancer is chosen per request with `magic_prompt`: `auto` (the default) enhances `prompt` when the deployment runs the enhancer and `prompt` is not already a JSON caption, and sends it as written otherwise; `on` always enhances it, and is a 422 with the enhancer off; `off` sends it as written.
+Ideogram 4.6 speaks a magic-prompt service (`POST {"prompt", "aspect_ratio", "images"}` returning `{"caption"}`): an edit's reference `images` are sent with the text; a size tier sends its `aspect_ratio`, an exact `size` its ratio in lowest terms (`1536x1024` as `3:2`), and an edit with neither `size` nor `aspect_ratio`, whose output is the first reference's size, sends `adaptive`. The enhancer is chosen per request with `magic_prompt`: `auto` (the default) enhances `prompt` when the deployment runs the enhancer and `prompt` is not already a JSON caption, and sends it as written otherwise; `on` always enhances it, and is a 422 with the enhancer off; `off` sends it as written.
 
 ```bash
 IDEOGRAM_MAGIC_PROMPT_URL=http://<magic-prompt-host>:8100/v1/ideogram46/upsample \

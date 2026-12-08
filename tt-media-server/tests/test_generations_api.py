@@ -51,7 +51,6 @@ from utils.video_manager import VideoManager
 
 from tests.fake_tt_metal_policy import (
     H3_POLICY,
-    IDEOGRAM46_POLICY,
     IDEOGRAM_POLICY,
     WAN_POLICY,
 )
@@ -2788,15 +2787,94 @@ async def test_ideogram46_is_1k_square_by_default(generations_app):
     assert (output["width"], output["height"]) == (1024, 1024)
     (request,) = device.requests
     assert request._prompt == "a lighthouse"
+    assert not request.follows_reference()
+    assert (request._width, request._height) == (1024, 1024)
 
 
-async def test_ideogram46_adaptive_needs_images(generations_app):
+@pytest.mark.parametrize(
+    ("fields", "size"),
+    [
+        ({"size": "1K"}, (1024, 1024)),
+        ({"aspect_ratio": "16:9"}, (1360, 768)),
+        ({"size": "2K", "aspect_ratio": "2:3"}, (1360, 2048)),
+        ({"size": "2K"}, (2048, 2048)),
+        ({"size": "4K", "aspect_ratio": "1:1"}, (4096, 4096)),
+        ({"size": "4K", "aspect_ratio": "16:9"}, (4096, 2304)),
+        ({"size": "4K", "aspect_ratio": "9:16"}, (2304, 4096)),
+        ({"size": "4K", "aspect_ratio": "3:2"}, (4096, 2720)),
+        ({"size": "4K", "aspect_ratio": "2:3"}, (2720, 4096)),
+        ({"size": "4K"}, (4096, 4096)),
+    ],
+)
+def test_ideogram46_tier_size_follows_the_table(fields, size):
+    assert Ideogram46Request(prompt="x", **fields).output_size() == size
+
+
+async def test_ideogram46_exact_size_reaches_the_runner(generations_app):
     client, device = generations_app(_IDEOGRAM46[0])
     response = await client.post(
-        _IDEOGRAM46[1], json={"prompt": "x", "aspect_ratio": "adaptive"}
+        _IDEOGRAM46[1], json={"prompt": "a lighthouse", "size": "1536x1024"}
+    )
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (output,) = job["outputs"]
+    assert (output["width"], output["height"]) == (1536, 1024)
+    (request,) = device.requests
+    assert (request._width, request._height) == (1536, 1024)
+
+
+@requires_tt_metal_policy
+@pytest.mark.parametrize("size", ["3840x2160", "1600x400"])
+def test_ideogram46_exact_size_within_the_policy_is_accepted(size):
+    request = Ideogram46Request(prompt="x", size=size)
+    assert request.output_size() == tuple(map(int, size.split("x")))
+    assert request.media_errors() == []
+
+
+@requires_tt_metal_policy
+@pytest.mark.parametrize(
+    ("size", "message"),
+    [
+        ("1500x1000", "multiples of 16"),
+        ("192x192", "the output image"),
+        ("4096x4112", "the output image"),
+        ("2560x400", "the output image"),
+    ],
+)
+async def test_ideogram46_exact_size_outside_the_policy_is_422_on_size(
+    generations_app, size, message
+):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(_IDEOGRAM46[1], json={"prompt": "x", "size": size})
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "size"]
+    assert message in error["msg"]
+    assert device.requests == [] and (await client.get("/v1/jobs")).json() == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "loc"),
+    [
+        ({"size": "1536x1024", "aspect_ratio": "3:2"}, ["body"]),
+        ({"size": "adaptive"}, ["body", "size"]),
+        ({"aspect_ratio": "adaptive"}, ["body", "aspect_ratio"]),
+        ({"size": "3K"}, ["body", "size"]),
+        ({"size": "1536X1024"}, ["body", "size"]),
+    ],
+)
+async def test_ideogram46_size_and_aspect_ratio_that_do_not_fit_are_422(
+    generations_app, fields, loc
+):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1],
+        json={"prompt": "x", "images": [_data_uri(1136, 456)], **fields},
     )
     assert response.status_code == 422, response.text
-    assert "aspect_ratio adaptive needs images" in response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == loc
     assert device.requests == []
 
 
@@ -2815,24 +2893,45 @@ async def test_ideogram46_malformed_caption_is_422_on_prompt(generations_app):
 
 
 @requires_tt_metal_policy
-async def test_ideogram46_adaptive_follows_the_snapped_reference(generations_app):
+async def test_ideogram46_edit_without_a_size_is_the_references_exact_size(
+    generations_app,
+):
     client, device = generations_app(_IDEOGRAM46[0])
     response = await client.post(
         _IDEOGRAM46[1],
-        json={
-            "prompt": "add a hat",
-            "images": [_data_uri(1000, 700)],
-            "aspect_ratio": "adaptive",
-        },
+        json={"prompt": "add a hat", "images": [_data_uri(1136, 456)]},
     )
     assert response.status_code == 202, response.text
     job = await _wait_final(client, response.json()["id"])
     assert job["status"] == "completed", job
     (request,) = device.requests
-    assert request._image_sizes == {"images": [(1000, 700)]}
+    assert request.follows_reference()
+    assert (request._width, request._height) == (1136, 456)
     (output,) = job["outputs"]
-    snapped = importlib.import_module(IDEOGRAM46_POLICY).snap_reference_size
-    assert (output["width"], output["height"]) == snapped((1000, 700))
+    assert (output["width"], output["height"]) == (1136, 456)
+
+
+@requires_tt_metal_policy
+@pytest.mark.parametrize(
+    ("fields", "size"),
+    [({"aspect_ratio": "16:9"}, (1360, 768)), ({"size": "1536x1024"}, (1536, 1024))],
+)
+async def test_ideogram46_edit_with_a_size_or_aspect_ratio_is_that_size(
+    generations_app, fields, size
+):
+    client, device = generations_app(_IDEOGRAM46[0])
+    response = await client.post(
+        _IDEOGRAM46[1],
+        json={"prompt": "add a hat", "images": [_data_uri(1136, 456)], **fields},
+    )
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (request,) = device.requests
+    assert not request.follows_reference()
+    assert (request._width, request._height) == size
+    (output,) = job["outputs"]
+    assert (output["width"], output["height"]) == size
 
 
 @requires_tt_metal_policy
@@ -2920,11 +3019,24 @@ def test_ideogram46_enhancer_arguments():
     request = Ideogram46Request(prompt="a lighthouse", aspect_ratio="16:9")
     assert request.enhancer_arguments() == ("a lighthouse", "16:9", [])
     uri = _data_uri(32, 32)
-    request = Ideogram46Request(
-        prompt="add a hat", images=["https://x/a.png"], aspect_ratio="adaptive"
-    )
+    request = Ideogram46Request(prompt="add a hat", images=["https://x/a.png"])
     request._files = {"images": [base64.b64decode(uri.split(",")[1])]}
     assert request.enhancer_arguments() == ("add a hat", "adaptive", [uri])
+
+
+@pytest.mark.parametrize(
+    ("fields", "aspect_ratio"),
+    [
+        ({}, "1:1"),
+        ({"size": "4K", "aspect_ratio": "9:16"}, "9:16"),
+        ({"size": "1536x1024"}, "3:2"),
+        ({"size": "1600x400"}, "4:1"),
+        ({"size": "1920x1088"}, "30:17"),
+    ],
+)
+def test_ideogram46_enhancer_gets_the_outputs_aspect_ratio(fields, aspect_ratio):
+    request = Ideogram46Request(prompt="a lighthouse", **fields)
+    assert request.enhancer_arguments() == ("a lighthouse", aspect_ratio, [])
 
 
 def test_ideogram46_enhancer_gets_every_image_as_its_loaded_data_uri():
@@ -3047,9 +3159,12 @@ async def test_ideogram46_magic_prompt_is_enhanced_before_the_device(
 
 
 @requires_tt_metal_policy
-@pytest.mark.parametrize("aspect_ratio", ["adaptive", "3:2"])
+@pytest.mark.parametrize(
+    ("fields", "aspect_ratio"),
+    [({}, "adaptive"), ({"aspect_ratio": "3:2"}, "3:2")],
+)
 async def test_ideogram46_edit_hands_the_enhancer_its_images(
-    generations_app, monkeypatch, aspect_ratio
+    generations_app, monkeypatch, fields, aspect_ratio
 ):
     enhancer = _FakeEnhancer("add a hat enhanced", "a lighthouse enhanced")
     _use_enhancer(monkeypatch, enhancer)
@@ -3066,7 +3181,7 @@ async def test_ideogram46_edit_hands_the_enhancer_its_images(
         json={
             "prompt": "add a hat",
             "images": [*images, "https://example.com/c.png"],
-            "aspect_ratio": aspect_ratio,
+            **fields,
             "magic_prompt": "on",
         },
     )
@@ -3190,7 +3305,6 @@ async def test_ideogram46_edit_prompt_is_counted_as_an_edit(
         json={
             "prompt": "add a hat",
             "images": [_data_uri(1000, 700)],
-            "aspect_ratio": "adaptive",
             "magic_prompt": "off",
         },
     )
@@ -3212,7 +3326,6 @@ async def test_ideogram46_prompt_is_counted_as_the_model_reads_it(generations_ap
         json={
             "prompt": _words(2041),
             "images": [_data_uri(1000, 700)],
-            "aspect_ratio": "adaptive",
         },
     )
     assert edit.status_code == 202, edit.text

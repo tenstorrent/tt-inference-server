@@ -17,8 +17,8 @@ paths:
       description: |
         Text to image, or editing when `images` is given. At submit the server
         checks `prompt` with the caption verifier and the 2048-token limit, the
-        reference image sizes and their shared reference budget, and that
-        `adaptive` comes with `images`; a request that fails a check is a 422.
+        reference image sizes and their shared reference budget, and the output
+        size; a request that fails a check is a 422.
         Once a job is queued, the only step before the device that can still
         fail it is the prompt enhancer, with `prompt_enhancement_error`.
       requestBody:
@@ -34,12 +34,16 @@ paths:
                   prompt: a neon sign reading "OPEN LATE" on a brick wall at night
                   aspect_ratio: "16:9"
                   size: 2K
+              exact_size:
+                summary: Text to image at an exact size
+                value:
+                  prompt: a panoramic banner of a mountain range at sunset
+                  size: 1600x400
               edit:
                 summary: Edit a reference image, at its own size
                 value:
                   prompt: make the sign read "CLOSED"
                   images: ["https://example.com/sign.png"]
-                  aspect_ratio: adaptive
               magic_prompt:
                 summary: Text to image with the prompt enhancer
                 value:
@@ -109,27 +113,33 @@ components:
             without a schema change.
         aspect_ratio:
           type: string
-          enum: [adaptive, "1:1", "16:9", "9:16", "3:2", "2:3"]
-          default: "1:1"
+          enum: ["1:1", "16:9", "9:16", "3:2", "2:3"]
           description: |
-            Output shape. `adaptive` means the first reference image's size,
-            snapped to a 32-pixel grid; it needs `images` (422 otherwise). Each
-            output reports its exact size.
+            Output shape for the `1K`, `2K` and `4K` tiers of `size`, and for
+            `1K` when `size` is omitted. Omitted, it is `1:1`, unless `size` is
+            omitted too and `images` is given: then the output is the first
+            reference image's exact size. Not allowed with an exact size (422).
         size:
           type: string
-          enum: [1K, 2K]
-          default: 1K
+          pattern: "^(1K|2K|4K|[0-9]+x[0-9]+)$"
           description: |
-            Size tier. With `aspect_ratio`, it fixes the output size; ignored
-            with `adaptive`:
+            Output size, a size tier or an exact size. `1K`, `2K` or `4K` is a
+            size tier, shaped by `aspect_ratio`:
 
-            | `aspect_ratio` | `1K`      | `2K`      |
-            | -------------- | --------- | --------- |
-            | `1:1`          | 1024×1024 | 2048×2048 |
-            | `16:9`         | 1360×768  | 2048×1152 |
-            | `9:16`         | 768×1360  | 1152×2048 |
-            | `3:2`          | 1248×832  | 2048×1360 |
-            | `2:3`          | 832×1248  | 1360×2048 |
+            | `aspect_ratio` | `1K`      | `2K`      | `4K`      |
+            | -------------- | --------- | --------- | --------- |
+            | `1:1`          | 1024×1024 | 2048×2048 | 4096×4096 |
+            | `16:9`         | 1360×768  | 2048×1152 | 4096×2304 |
+            | `9:16`         | 768×1360  | 1152×2048 | 2304×4096 |
+            | `3:2`          | 1248×832  | 2048×1360 | 4096×2720 |
+            | `2:3`          | 832×1248  | 1360×2048 | 2720×4096 |
+
+            `WxH`, e.g. `1536x1024`, is exactly that size: each side a multiple
+            of 16 and at least 256, at most 4096×4096 pixels in total and an
+            aspect ratio within 6:1; any other size is a 422. Omitted, it is
+            `1K`, unless `aspect_ratio` is omitted too and `images` is given:
+            then the output is the first reference image's exact size. Each
+            output reports its exact size.
         format:
           $ref: "../../common.yaml#/components/schemas/ImageFormat"
         seed:
