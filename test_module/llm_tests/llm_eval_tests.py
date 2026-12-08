@@ -774,7 +774,8 @@ def _apply_samples_subset_count(task, runtime_config, sample_counts: dict) -> di
 
 # The pinned lm-eval API adapters log a request that failed after its retries
 # as this response text, which the task then scores as an (always wrong)
-# answer.
+# answer. The lmms-eval TT client (tt_lmms_plugins.responses) uses the same
+# marker.
 INFERENCE_ERROR_MARKER = "__INFERENCE_ERROR__"
 
 
@@ -787,7 +788,9 @@ def count_inference_errors(result_files: List[str]) -> tuple[int, int]:
     errored = logged = 0
     seen: set = set()
     for result_file in result_files:
-        for sample_file in sorted(Path(result_file).parent.glob("samples_*.jsonl")):
+        # lm-eval writes samples_<task>_<time>.jsonl, lmms-eval
+        # <time>_samples_<task>.jsonl.
+        for sample_file in sorted(Path(result_file).parent.glob("*samples_*.jsonl")):
             if sample_file in seen:
                 continue
             seen.add(sample_file)

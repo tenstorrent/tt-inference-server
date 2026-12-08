@@ -24,7 +24,11 @@ changes, each marked "TT":
   whose prompts differ in length scores each reply against another document;
 - a reply served from the response cache (``--cache_mode resume``) keeps the
   per-request payload and response lists aligned; upstream appends only the
-  response, so every later request in the chunk is read at the wrong index.
+  response, so every later request in the chunk is read at the wrong index;
+- a request that fails all its retries returns ``INFERENCE_ERROR_MARKER``
+  text instead of upstream's "", so the report grades the run incomplete rather
+  than scoring the failure as a wrong answer; a genuinely empty completion is
+  still "". Failed replies are never written to the response cache.
 Everything else (collation, retries, the response cache) is the pinned
 upstream code, kept line for line so a pin bump is a diff against upstream.
 """
@@ -41,7 +45,12 @@ from PIL import Image
 from tqdm import tqdm
 
 from tt_lmms_plugins.audio_parts import audio_content_part, is_audio_visual
-from tt_lmms_plugins.responses import parse_enable_thinking, thread_cap
+from tt_lmms_plugins.responses import (
+    INFERENCE_ERROR_MARKER,
+    inference_error_text,
+    parse_enable_thinking,
+    thread_cap,
+)
 from tt_lmms_plugins.responses import response_text as tt_response_text
 from tt_lmms_plugins.search import LIMIT_REACHED, find_request, run_request
 
@@ -243,11 +252,12 @@ class OpenAICompatibleTT(OpenAICompatible):
                             eval_logger.error(
                                 f"All {self.max_retries} attempts failed. Last error: {error_msg}"
                             )
-                            return "", i
+                            # TT: an explicit marker, not "" (an empty answer).
+                            return inference_error_text(e), i
                         else:
                             time.sleep(self.timeout)
 
-                return "", i
+                return inference_error_text(None), i
 
             tasks_to_run = [
                 (payload, i)
@@ -270,7 +280,10 @@ class OpenAICompatibleTT(OpenAICompatible):
 
             if self.continual_mode is True:
                 for doc_uuid, response_text in zip(batch_doc_uuids, batch_responses):
-                    if response_text is not None:
+                    # TT: a failed request is retried on resume, not replayed.
+                    if response_text is not None and not response_text.startswith(
+                        INFERENCE_ERROR_MARKER
+                    ):
                         self.response_cache[doc_uuid] = response_text
                 with open(self.response_persistent_file, "w") as f:
                     json.dump(self.response_cache, f)

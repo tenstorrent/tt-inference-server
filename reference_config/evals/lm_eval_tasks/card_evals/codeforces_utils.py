@@ -9,8 +9,11 @@ with open-r1's ready-made C++17 prompt. A solution is judged like open-r1's
 pass_fail mode: it must pass every official test plus open-r1's generated
 tests, compared token-wise or with the problem's generated checker (a Python
 program printing 1 for an accepted output). Judging compiles with the host's
-g++ and runs the binary on this host under time and memory limits, so the
-EvalTask must set allow_code_execution.
+g++ and runs the binary on this host under time, memory and output-size
+limits, so the EvalTask must set allow_code_execution. Compiled programs and
+checkers get a scrubbed environment (no host credentials) and, where the host
+allows unprivileged namespaces, no network and an empty home directory (see
+_isolation). Output that is not UTF-8 fails the submission.
 
 ``codeforces_elo`` is the maximum-likelihood rating R under Codeforces'
 problem-rating model, where a contestant rated R solves a problem rated r with
@@ -20,6 +23,7 @@ Gemma 4 card's Codeforces ELO is computed, so this is the closest public
 protocol, not a reproduction of it.
 """
 
+import logging
 import os
 import random
 import re
@@ -46,6 +50,14 @@ MEMORY_LIMIT_FACTOR = 2
 RATING_BUCKETS = (1200, 1600, 2000, 2400)
 SHUFFLE_SEED = 1234
 ELO_RANGE = (0.0, 4000.0)
+# Any file a judged program or checker writes, its stdout included, is capped
+# here (RLIMIT_FSIZE): a runaway writer is killed instead of filling memory or
+# disk. Codeforces outputs are a few MB at most.
+OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024
+CHECKER_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
+_SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+logger = logging.getLogger(__name__)
 
 _CODE_BLOCK = re.compile(r"```([\w+#-]*)[ \t]*\n(.*?)```", re.DOTALL)
 _CPP_TAGS = {"cpp", "c++", "cc", "cxx", "c"}
@@ -117,6 +129,7 @@ def _limit_resources(memory_bytes: int, cpu_seconds: int):
         (resource.RLIMIT_AS, (memory_bytes, memory_bytes)),
         (resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1)),
         (resource.RLIMIT_STACK, (memory_bytes, memory_bytes)),
+        (resource.RLIMIT_FSIZE, (OUTPUT_LIMIT_BYTES, OUTPUT_LIMIT_BYTES)),
     )
 
     def _apply():
@@ -129,6 +142,110 @@ def _limit_resources(memory_bytes: int, cpu_seconds: int):
     return _apply
 
 
+def _sandbox_env(workdir: str, compiler_dir: str = "") -> dict:
+    """The whole environment of a judged program, checker or compile: no host
+    variable (HF_TOKEN, API keys, cloud credentials) is passed through."""
+    path = f"{compiler_dir}:{_SYSTEM_PATH}" if compiler_dir else _SYSTEM_PATH
+    return {
+        "PATH": path,
+        "HOME": workdir,
+        "TMPDIR": workdir,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+
+def _under(path: str, root: str) -> bool:
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _works(prefix) -> bool:
+    try:
+        probe = subprocess.run(
+            [*prefix, "true"],
+            capture_output=True,
+            timeout=10,
+            env={"PATH": _SYSTEM_PATH},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
+@lru_cache(maxsize=None)
+def _isolation(hide_home: bool):
+    """Command prefix that runs a judged program in new user, network and
+    mount namespaces: no network, and (``hide_home``) an empty tmpfs over the
+    host user's home, where token and credential files live. Probed once;
+    a host that refuses unprivileged namespaces (e.g. Docker's default seccomp
+    profile) gets the weaker prefix that works, down to none, with a warning."""
+    unshare = shutil.which("unshare", path=_SYSTEM_PATH)
+    home = os.path.expanduser("~")
+    candidates = []
+    if unshare:
+        base = [unshare, "--user", "--map-root-user", "--net"]
+        if (
+            hide_home
+            and os.path.isdir(home)
+            and not _under(tempfile.gettempdir(), home)
+        ):
+            # sh mounts the tmpfs inside the new mount namespace, then execs the
+            # program; nothing changes outside it.
+            mount_home = 'mount -t tmpfs -o size=1m tmpfs "$0" && exec "$@"'
+            candidates.append(
+                (*base, "--mount", "--", "/bin/sh", "-c", mount_home, home)
+            )
+        candidates.append((*base, "--"))
+    for prefix in candidates:
+        if _works(prefix):
+            return prefix
+    logger.warning(
+        "codeforces_elo: unprivileged namespaces are unavailable, so judged "
+        "programs run with the host's network and filesystem access (the "
+        "environment is still scrubbed)"
+    )
+    return ()
+
+
+def _checker_python() -> str:
+    # Generated checkers use the standard library only. The system interpreter
+    # lives outside the home directory, so the checker can run with it hidden.
+    return shutil.which("python3", path=_SYSTEM_PATH) or sys.executable
+
+
+def _run_judged(cmd, workdir, preexec, timeout, stdin_bytes=None, compiler_dir=""):
+    """Run ``cmd`` isolated; (returncode, stdout bytes), or None on timeout.
+    stdout goes to a file under RLIMIT_FSIZE, so it is bounded."""
+    stdout_path = os.path.join(workdir, "stdout.bin")
+    hide_home = not _under(cmd[0], os.path.expanduser("~"))
+    with open(stdout_path, "wb") as stdout:
+        try:
+            run = subprocess.run(
+                [*_isolation(hide_home), *cmd],
+                cwd=workdir,
+                input=stdin_bytes,
+                stdin=None if stdin_bytes is not None else subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=subprocess.DEVNULL,
+                env=_sandbox_env(workdir, compiler_dir),
+                timeout=timeout,
+                preexec_fn=preexec,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+    with open(stdout_path, "rb") as f:
+        return run.returncode, f.read()
+
+
+def _decode(data: bytes):
+    """UTF-8 text, or None: output that is not UTF-8 fails the submission."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 def _outputs_match(workdir, test_input, expected, actual, checker) -> bool:
     if not checker:
         return actual.split() == expected.split()
@@ -137,24 +254,27 @@ def _outputs_match(workdir, test_input, expected, actual, checker) -> bool:
         ("correct_output.txt", expected),
         ("solution_output.txt", actual),
     ):
-        with open(os.path.join(workdir, name), "w") as f:
+        with open(os.path.join(workdir, name), "w", encoding="utf-8") as f:
             f.write(text)
+    result = _run_judged(
+        [
+            _checker_python(),
+            "-I",
+            "checker.py",
+            "input.txt",
+            "correct_output.txt",
+            "solution_output.txt",
+        ],
+        workdir,
+        _limit_resources(CHECKER_MEMORY_BYTES, CHECKER_TIMEOUT_SEC),
+        CHECKER_TIMEOUT_SEC,
+    )
+    if result is None:
+        return False
+    stdout = _decode(result[1])
     try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                "checker.py",
-                "input.txt",
-                "correct_output.txt",
-                "solution_output.txt",
-            ],
-            cwd=workdir,
-            capture_output=True,
-            text=True,
-            timeout=CHECKER_TIMEOUT_SEC,
-        )
-        verdict = float(result.stdout.split()[-1])
-    except (subprocess.TimeoutExpired, ValueError, IndexError):
+        verdict = float(stdout.split()[-1])
+    except (AttributeError, ValueError, IndexError):
         return False
     # Checkers print 0-1 (or 0-100); only a full score accepts the output.
     return abs(verdict - 1.0) < 1e-6 or abs(verdict - 100.0) < 1e-6
@@ -172,7 +292,7 @@ def judge(doc, response: str) -> bool:
         raise RuntimeError("codeforces_elo needs g++ on the eval host")
 
     with tempfile.TemporaryDirectory(prefix="codeforces_") as workdir:
-        with open(os.path.join(workdir, "main.cpp"), "w") as f:
+        with open(os.path.join(workdir, "main.cpp"), "w", encoding="utf-8") as f:
             f.write(code)
         try:
             build = subprocess.run(
@@ -180,13 +300,14 @@ def judge(doc, response: str) -> bool:
                 cwd=workdir,
                 capture_output=True,
                 timeout=COMPILE_TIMEOUT_SEC,
+                env=_sandbox_env(workdir, os.path.dirname(compiler)),
             )
         except subprocess.TimeoutExpired:
             return False
         if build.returncode != 0:
             return False
         if doc["generated_checker"]:
-            with open(os.path.join(workdir, "checker.py"), "w") as f:
+            with open(os.path.join(workdir, "checker.py"), "w", encoding="utf-8") as f:
                 f.write(doc["generated_checker"])
 
         time_limit = float(doc["time_limit"] or 1.0) * TIME_LIMIT_MULTIPLIER
@@ -194,31 +315,34 @@ def judge(doc, response: str) -> bool:
         memory_bytes *= 1024 * 1024
         limits = _limit_resources(memory_bytes, int(time_limit) + 1)
         file_mode = doc["input_mode"] == "file"
+        output_path = os.path.join(workdir, "output.txt")
         for test in tests:
             if file_mode:
-                with open(os.path.join(workdir, "input.txt"), "w") as f:
+                with open(
+                    os.path.join(workdir, "input.txt"), "w", encoding="utf-8"
+                ) as f:
                     f.write(test["input"])
-            try:
-                run = subprocess.run(
-                    [os.path.join(workdir, "main")],
-                    cwd=workdir,
-                    input=None if file_mode else test["input"],
-                    capture_output=True,
-                    text=True,
-                    timeout=time_limit + 1.0,
-                    preexec_fn=limits,
-                )
-            except subprocess.TimeoutExpired:
+                # A previous test's output must not stand in for this one's.
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+            run = _run_judged(
+                [os.path.join(workdir, "main")],
+                workdir,
+                limits,
+                time_limit + 1.0,
+                stdin_bytes=None if file_mode else test["input"].encode("utf-8"),
+            )
+            if run is None or run[0] != 0:
                 return False
-            if run.returncode != 0:
-                return False
-            actual = run.stdout
+            output = run[1]
             if file_mode:
-                output_path = os.path.join(workdir, "output.txt")
                 if not os.path.exists(output_path):
                     return False
-                with open(output_path) as f:
-                    actual = f.read()
+                with open(output_path, "rb") as f:
+                    output = f.read()
+            actual = _decode(output)
+            if actual is None:
+                return False
             if not _outputs_match(
                 workdir,
                 test["input"],

@@ -3,6 +3,11 @@
 """Response handling for the TT chat client (no lmms-eval import, unit-testable)."""
 
 DEFAULT_THREADS = 32
+# The reply text of a request that failed all its retries. It must match
+# test_module.llm_tests.llm_eval_tests.INFERENCE_ERROR_MARKER (this package
+# runs in the eval venv, so it cannot import it): the report counts samples
+# whose response carries it and grades the run incomplete.
+INFERENCE_ERROR_MARKER = "__INFERENCE_ERROR__"
 
 
 def response_text(response) -> str:
@@ -17,6 +22,14 @@ def response_text(response) -> str:
     except (AttributeError, IndexError):
         return ""
     return text if isinstance(text, str) else ""
+
+
+def inference_error_text(error) -> str:
+    """The reply for a request whose retries are exhausted: the marker plus
+    the last error, so the failure is never read as an empty answer."""
+    if error is None:
+        return f"{INFERENCE_ERROR_MARKER}: no attempt was made"
+    return f"{INFERENCE_ERROR_MARKER}: {type(error).__name__}: {error}"
 
 
 def thread_cap(n_tasks: int, num_concurrent=None) -> int:

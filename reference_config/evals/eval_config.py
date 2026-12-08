@@ -12401,7 +12401,10 @@ _eval_config_list = [
                     gpu_reference_score=87.1,
                     gpu_reference_score_ref="run.py --workflow evals mmmlu_cot 5% seeded sample (first 702 of 14042 per language in the shuffled order, n=9828, 87.13 +/- 0.33), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-07",
                     mode_reference_scores={
-                        mode: ModeReferenceScore(score=86.0, ref="first 25 per language (n=350) of the same H200 run")
+                        mode: ModeReferenceScore(
+                            score=86.0,
+                            ref="first 25 per language (n=350) of the same H200 run",
+                        )
                         for mode in (EvalLimitMode.CI_NIGHTLY, EvalLimitMode.CI_LONG)
                     },
                     score_func=score_task_single_key,
