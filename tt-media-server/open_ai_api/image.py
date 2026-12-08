@@ -5,14 +5,38 @@
 from config.constants import ModelRunners
 from config.settings import settings
 from domain.image_edit_request import ImageEditRequest
-from domain.image_generate_request import ImageGenerateRequest
+from domain.image_generate_request import BaseImageRequest, ImageGenerateRequest
+from domain.ideogram46_sync_request import (
+    Ideogram46ImageEditRequest,
+    Ideogram46ImageGenerateRequest,
+    Ideogram46ImageToImageRequest,
+)
 from domain.image_to_image_request import ImageToImageRequest
+import asyncio
+import base64
 import json
 import os
+import time
+from pathlib import Path
+from typing import Awaitable, Callable, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Security, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Security,
+    UploadFile,
+)
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from model_services.base_service import BaseService
+from model_services.generation_service import GenerationService, read_manifest
+from pydantic import ValidationError
 from resolver.service_resolver import service_resolver
 from security.api_key_checker import get_api_key
 
@@ -254,6 +278,260 @@ async def lora_status(
         ready = False
     return JSONResponse(content={"active": active, "model_ready": ready})
 
+
+# ------------------------------- Ideogram 4.6 -------------------------------
+# Synchronous /generations, /image-to-image and /edits (without a mask) for
+# clients that wait for the image (Console), as FLUX.3 Image klein serves them.
+# Each request is one ordinary Ideogram 4.6 job, queued with the
+# /v1/generations jobs and rendered one at a time, waited for here and returned
+# inline, then deleted. A wait that times out, or a client that leaves, stops
+# only the wait: the job carries on and stays at GET /v1/jobs/{id}.
+
+# Well under Console's 120 s request timeout.
+SYNC_WAIT_SECONDS = 90.0
+_SYNC_POLL_SECONDS = 0.05
+# The image API's field each Ideogram 4.6 field is filled from, for the errors.
+_IDEOGRAM46_ERROR_FIELDS = {
+    "images": "image",
+    "aspect_ratio": "width",
+    "size": "width",
+    "format": "image_return_format",
+}
+
+
+def _ideogram46():
+    """(Ideogram46Request, IDEOGRAM46_SIZES, model id); imported on first use,
+    as GENERATION_MODELS does: the module needs the ideogram_tt package."""
+    from domain.ideogram46_request import (
+        IDEOGRAM_4_6,
+        IDEOGRAM46_SIZES,
+        Ideogram46Request,
+    )
+
+    return Ideogram46Request, IDEOGRAM46_SIZES, IDEOGRAM_4_6.id
+
+
+def _ideogram46_errors(error: ValidationError) -> RequestValidationError:
+    errors = error.errors(include_url=False, include_context=False, include_input=False)
+    return RequestValidationError(
+        [
+            {
+                **e,
+                # A model-level error is the output size's.
+                "loc": ("body", _IDEOGRAM46_ERROR_FIELDS.get(e["loc"][0], e["loc"][0]))
+                if e["loc"]
+                else ("body", "width"),
+            }
+            for e in errors
+        ]
+    )
+
+
+def _ideogram46_request(request: BaseImageRequest, image: Optional[str]):
+    """The Ideogram 4.6 job for an image API request; 422 for what it can't
+    make. width x height picks the size tier and aspect ratio; without them, an
+    edit keeps its reference's shape (`adaptive`) and text to image is 1K
+    square."""
+    Ideogram46Request, sizes, _ = _ideogram46()
+    image_format = (request.image_return_format or "JPEG").lower()
+    fields = {"prompt": request.prompt, "format": image_format, "seed": request.seed}
+    if request.magic_prompt is not None:
+        fields["magic_prompt"] = request.magic_prompt
+    if request.width is not None:
+        shape = (request.width, request.height)
+        keys = [
+            (size, ratio)
+            for size, ratios in sizes.items()
+            for ratio, served in ratios.items()
+            if served == shape
+        ]
+        if not keys:
+            served = ", ".join(
+                f"{w}x{h}" for ratios in sizes.values() for w, h in ratios.values()
+            )
+            raise RequestValidationError(
+                [
+                    {
+                        "loc": ("body", "width"),
+                        "msg": f"{shape[0]}x{shape[1]} is not served; Ideogram 4.6 "
+                        f"serves {served}",
+                        "type": "value_error",
+                    }
+                ]
+            )
+        fields["size"], fields["aspect_ratio"] = keys[0]
+    elif image is not None:
+        fields["aspect_ratio"] = "adaptive"
+    if image is not None and not image.startswith(("https://", "http://")):
+        # As ImageManager.base64_to_pil_image takes it for Kontext and SDXL:
+        # bare base64 or a data URL, its padding restored. Ideogram 4.6 takes a
+        # data URI; the decoder reads the format from the bytes.
+        prefix, _, data = image.rpartition(",")
+        image = (
+            (prefix or "data:image/png;base64") + "," + data + "=" * (-len(data) % 4)
+        )
+    if image is not None:
+        fields["images"] = [image]
+    try:
+        return Ideogram46Request(**fields)
+    except ValidationError as e:
+        raise _ideogram46_errors(e)
+
+
+async def _wait_for_job(
+    service: GenerationService,
+    job_id: str,
+    disconnected: Callable[[], Awaitable[bool]],
+) -> dict:
+    """The job once it ends; 504 after SYNC_WAIT_SECONDS or when the client
+    leaves. The job itself is left to finish."""
+    deadline = time.monotonic() + SYNC_WAIT_SECONDS
+    while True:
+        metadata = service.get_job_metadata(job_id)
+        if metadata is None:
+            raise HTTPException(status_code=500, detail=f"Job {job_id} is gone")
+        if metadata["status"] in ("completed", "failed", "cancelled"):
+            return metadata
+        gone = await disconnected()
+        if gone or time.monotonic() > deadline:
+            reason = (
+                "client disconnected"
+                if gone
+                else f"not done within {SYNC_WAIT_SECONDS:g} s"
+            )
+            raise HTTPException(
+                status_code=504,
+                detail=f"Job {job_id} {reason}; it carries on: GET /v1/jobs/{job_id}",
+            )
+        await asyncio.sleep(_SYNC_POLL_SECONDS)
+
+
+def _read_image(result_path: str) -> str:
+    (output,) = read_manifest(result_path)
+    return base64.b64encode((Path(result_path) / output["file"]).read_bytes()).decode()
+
+
+async def _ideogram46_render(
+    service: GenerationService, http_request: Request, request
+) -> JSONResponse:
+    started = time.monotonic()
+    try:
+        job = await service.submit(request, _ideogram46()[2])
+    except RequestValidationError as e:
+        # A reference refused at submit is the image API's `image`.
+        raise RequestValidationError(
+            [
+                {**error, "loc": ("body", "image")}
+                if tuple(error["loc"][:2]) == ("body", "images")
+                else error
+                for error in e.errors()
+            ]
+        )
+    metadata = await _wait_for_job(service, job["id"], http_request.is_disconnected)
+    if metadata["status"] == "failed":
+        raise HTTPException(status_code=500, detail=metadata["error"]["message"])
+    if metadata["status"] == "cancelled":
+        raise HTTPException(status_code=409, detail=f"Job {job['id']} was cancelled")
+    try:
+        image = await asyncio.to_thread(
+            _read_image, service.get_job_result_path(job["id"])
+        )
+    finally:
+        await service.delete_job(job["id"])
+    return JSONResponse(
+        content={
+            "images": [image],
+            "generation_time": round(time.monotonic() - started, 2),
+        }
+    )
+
+
+class _SyncImageRoute(APIRoute):
+    """Answers a 422 without each error's `input`, which FastAPI echoes: for an
+    image or a mask, megabytes back to the client."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def route_handler(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as e:
+                errors = [
+                    {key: value for key, value in error.items() if key != "input"}
+                    for error in e.errors()
+                ]
+                return JSONResponse(
+                    status_code=422, content={"detail": jsonable_encoder(errors)}
+                )
+
+        return route_handler
+
+
+ideogram46_router = APIRouter(route_class=_SyncImageRoute)
+
+
+@ideogram46_router.post("/generations")
+async def ideogram46_generate_image(
+    http_request: Request,
+    image_generate_request: Ideogram46ImageGenerateRequest,
+    service: GenerationService = Depends(service_resolver),
+    api_key: str = Security(get_api_key),
+):
+    """Text to image with Ideogram 4.6; waits for the image."""
+    try:
+        request = _ideogram46_request(image_generate_request, image=None)
+        return await _ideogram46_render(service, http_request, request)
+    except (HTTPException, RequestValidationError):
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@ideogram46_router.post("/image-to-image")
+async def ideogram46_image_to_image(
+    http_request: Request,
+    image_to_image_request: Ideogram46ImageToImageRequest,
+    service: GenerationService = Depends(service_resolver),
+    api_key: str = Security(get_api_key),
+):
+    """Edit `image` with Ideogram 4.6; waits for the image. A mask is refused
+    (422)."""
+    try:
+        request = _ideogram46_request(
+            image_to_image_request, image=image_to_image_request.image
+        )
+        return await _ideogram46_render(service, http_request, request)
+    except (HTTPException, RequestValidationError):
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@ideogram46_router.post("/edits")
+async def ideogram46_edit_image(
+    http_request: Request,
+    image_edit_request: Ideogram46ImageEditRequest,
+    service: GenerationService = Depends(service_resolver),
+    api_key: str = Security(get_api_key),
+):
+    """As /image-to-image; a mask is refused (422)."""
+    try:
+        request = _ideogram46_request(
+            image_edit_request, image=image_edit_request.image
+        )
+        return await _ideogram46_render(service, http_request, request)
+    except (HTTPException, RequestValidationError):
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Mounted beside the generations API: only Ideogram 4.6's deployment serves
+# images there.
+generation_router = APIRouter()
+if settings.model_runner == ModelRunners.TT_IDEOGRAM_4_6.value:
+    generation_router.include_router(ideogram46_router)
 
 router = APIRouter()
 

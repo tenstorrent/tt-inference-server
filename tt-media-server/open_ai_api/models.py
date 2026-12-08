@@ -8,6 +8,7 @@ from config.constants import ModelRunners, ModelServices
 from config.settings import settings
 from domain.base_request import BaseRequest
 from domain.generation_models import GENERATION_MODELS
+from domain.ideogram46_sync_request import Ideogram46ImageRequest
 from domain.image_edit_request import ImageEditRequest
 from domain.image_generate_request import BaseImageRequest, ImageGenerateRequest
 from domain.image_to_image_request import ImageToImageRequest
@@ -64,6 +65,13 @@ def list_models():
     elif settings.model_service == ModelServices.GENERATION.value:
         model = GENERATION_MODELS[settings.model_runner]
         model_entry["id"] = model.id
-        model_entry["schema"] = model.request.model_json_schema()
+        # Ideogram 4.6's clients (Console) find its features here and call the
+        # synchronous /v1/images routes; /openapi.json has /v1/generations too.
+        request = (
+            Ideogram46ImageRequest
+            if settings.model_runner == ModelRunners.TT_IDEOGRAM_4_6.value
+            else model.request
+        )
+        model_entry["schema"] = request.model_json_schema()
 
     return {"object": "list", "data": [model_entry]}
