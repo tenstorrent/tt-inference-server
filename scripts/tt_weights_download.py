@@ -103,15 +103,15 @@ def manifest_fields(data, names: tuple, source) -> dict:
     return {name: data[name] for name in names}
 
 
-def hugging_face_api():
-    """Hub client; huggingface_hub reads the token from HF_TOKEN itself."""
-    if not os.environ.get("HF_TOKEN"):
+def hugging_face_api(token: str | None = None):
+    """Hub client of a token; without one huggingface_hub reads HF_TOKEN itself."""
+    if not (token or os.environ.get("HF_TOKEN")):
         raise CliError("HF_TOKEN is not set")
     try:
         from huggingface_hub import HfApi
     except ImportError as error:
         raise CliError("huggingface_hub is not installed") from error
-    return HfApi()
+    return HfApi(token=token)
 
 
 def file_hash(path: Path, digest=None) -> str:

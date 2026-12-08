@@ -9,8 +9,10 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -117,6 +119,9 @@ class FakeHub:
     def files(self, revision=None):
         commit = self.tags.get(revision, revision)
         return self.commits[int(commit) if str(commit).isdigit() else -1]
+
+    def whoami(self):
+        return {"name": "example-user"}
 
     def create_repo(self, repo_id, private, exist_ok):
         self.private = private if self.private is None else self.private
@@ -234,8 +239,13 @@ def kernel_cache(tmp_path):
     return write_files(tmp_path / "cache", {**IMAGE_FILES, **NOT_IMAGE_FILES})
 
 
+def compile_lines(kernels):
+    """What tt-metal logs for each of these kernels when it compiles them."""
+    return [f"info | compiled k_{i}/{i}/ in 9 ms" for i in kernels]
+
+
 def write_server_log(path, compiled):
-    lines = [f"info | compiled k_{i}/{i}/ in 9 ms" for i in range(compiled)]
+    lines = compile_lines(range(compiled))
     path.write_text("\n".join(["info | opening mesh", *lines, "info | ready"]))
     return path
 
@@ -648,7 +658,7 @@ def upload_argv(cache_dir, variant=VARIANT, tt_metal_sha="a" * 40, server_sha="b
 def empty_hub(monkeypatch):
     hub = FakeHub()
     for script in (prebuilt_artifacts, tt_weights_download):
-        monkeypatch.setattr(script, "hugging_face_api", lambda: hub)
+        monkeypatch.setattr(script, "hugging_face_api", lambda token=None: hub)
     return hub
 
 
@@ -2461,39 +2471,45 @@ def test_release_file_takes_the_manifests_image_info_copied(
 
 HEAD, TT_METAL_SHA = "b" * 40, "a" * 40
 LOCAL_IMAGE = "local-only.invalid/media-server:1.0-aaa-bbb-1"
+RELEASED = "registry.example/released/media-server:1.0"
 DIGEST = "sha256:" + "d" * 64
 SERVER_SECRETS = {"JWT_SECRET": "jwt_secret", "HF_TOKEN": "hf_read_secret"}
 UPLOAD_TOKEN = "hf_write_secret"
 PUBLISHED_REPO = "example-org/Example-Model-tt-weights"
 PUBLISHED_TAG = f"{VARIANT}_src-c0ffee12_mesh4x8_ttm-aaaaaaaa"
+# The model's folder of the host volume, as run.py names it for the tag of BASE_IMAGE.
+VOLUME_FOLDER = "volume/volume_id_tt_transformers-Example-Model-One-v1.0.0"
+# The clock of a build, and the seconds from docker run to ready of its two starts.
+NOW, CAPTURE_SECONDS, CHECK_SECONDS = 1_000_001_000, 900, 300
 
 
 class FakeHost(FakeDocker):
     """FakeDocker with what build runs around the bake: git, run.py and the server container.
 
-    run.py starts the image it is given as one container that mounts the
-    volume, and writes a server log, a runtime model spec and, into the kernel
-    cache folder it is given, the captured files. `compiled` is the number of
-    kernels a start from an image compiles, `exit_codes` what run.py returns
-    for one. The base image is in the registry and, with `local`, in docker.
+    Images have an id per reference: a build makes one for its --tag. run.py
+    starts the image it is given as one container and writes a runtime model
+    spec, the captured files into the kernel cache folder it is given, and two
+    server logs, as a start that was retried does: the first holds the first
+    of the `compiled` kernels of the image, or all of them for a baked image.
+    `exit_codes` is what run.py returns for an image. `leaks` lists the
+    commands that could see the upload token in the environment.
     """
 
     def __init__(self, root):
         super().__init__()
         self.root, self.starts, self.running, self.pushed = root, [], {}, []
         self.image_env = [f"TT_METAL_COMMIT_SHA_OR_TAG={TT_METAL_SHA}"]
-        self.local, self.baked_by_another_job = True, False
-        self.push_failures, self.digest, self.repo_digests, self.sleeps = (
-            0,
-            DIGEST,
-            [],
-            [],
-        )
+        self.image_ids, self.registry_env = {BASE_IMAGE: "sha256:base"}, None
+        self.local, self.baked_by_another_job, self.leaks = True, False, []
+        self.push_failures, self.digest, self.repo_digests = 0, DIGEST, []
         self.compiled, self.exit_codes = {BASE_IMAGE: 2, LOCAL_IMAGE: 0}, {}
-        self.started_image = {BASE_IMAGE: "sha256:base", LOCAL_IMAGE: "sha256:1111"}
-        self.mounted = "/home/container_app_user/cache_root"
+        self.containers, self.writes_logs, self.sleeps = 1, True, []
+        self.started_as = {}
 
     def __call__(self, command, capture_output=False, text=False, env=None, cwd=None):
+        seen = os.environ if env is None else env
+        if "HF_TT_WEIGHTS_TOKEN" in seen or UPLOAD_TOKEN in seen.values():
+            self.leaks.append(command)
         if command[0] == "git":
             return SimpleNamespace(returncode=0, stdout=f"{HEAD}\n", stderr="")
         if command[0] != "docker":
@@ -2505,16 +2521,27 @@ class FakeHost(FakeDocker):
             refused = True
         elif verb == "pull":
             self.local = True
+            self.image_env = self.registry_env or self.image_env
         elif verb == "ps":
             stdout = "\n".join(self.running)
         elif verb == "inspect":
             stdout = json.dumps([self.running[name] for name in command[2:]])
         elif verb == "stop":
             del self.running[command[2]]
+        elif verb == "build":
+            tag = command[command.index("--tag") + 1]
+            self.image_ids[tag] = f"sha256:baked-as-{tag}"
+        elif verb == "tag":
+            self.image_ids[command[3]] = command[2]
+        elif "{{.Id}}" in command:
+            stdout, refused = (
+                self.image_ids.get(command[-1]),
+                command[-1] not in self.image_ids,
+            )
         elif verb == "push" and self.push_failures:
             self.push_failures, refused = self.push_failures - 1, True
         elif verb == "push":
-            self.pushed.append(command[2])
+            self.pushed.append((command[2], self.image_ids[command[2]]))
             if self.digest:
                 repository = command[2].rpartition(":")[0]
                 self.repo_digests.append(f"{repository}@{self.digest}")
@@ -2530,31 +2557,39 @@ class FakeHost(FakeDocker):
     def run_py(self, command, env):
         option = dict(zip(command, command[1:])).get
         image, cache = option("--override-docker-image"), option("--kernel-cache-dir")
-        dotenv = prebuilt_artifacts.DOTENV.read_text()
-        start = SimpleNamespace(command=command, env=env, dotenv=dotenv, image=image)
+        dotenv = prebuilt_artifacts.DOTENV
+        start = SimpleNamespace(command=command, env=env, image=image)
+        start.dotenv, start.dotenv_mode = dotenv.read_text(), dotenv.stat().st_mode
         self.starts.append(start)
-        number = len(self.starts)
-        compiled = range(self.compiled[image])
-        lines = [f"info | compiled k_{i}/{i}/ in 9 ms" for i in compiled]
-        lines.append(f"INFO | loading cache at '{CONTAINER_CACHE}/{SHARED}'.")
-        lines.append(f"INFO | Writing cache to '{CONTAINER_CACHE}/{OWN[VARIANT]}'.")
+        number, compiled = len(self.starts), self.compiled[image]
+        in_first = compiled if cache is None else min(compiled, 1)
+        loads = [f"INFO | loading cache at '{CONTAINER_CACHE}/{SHARED}'."]
+        loads.append(f"INFO | Writing cache to '{CONTAINER_CACHE}/{OWN[VARIANT]}'.")
+        attempts = [
+            compile_lines(range(in_first)) + ["info | the first attempt stalled"],
+            compile_lines(range(in_first, compiled)) + loads,
+        ]
         written = {
-            f"docker_server/media_{number}_server.log": "\n".join(lines).encode(),
-            f"runtime_model_specs/runtime_model_spec_{number}.json": model_spec(
-                VARIANT
-            ),
+            f"docker_server/media_{number}{letter}_server.log": "\n".join(
+                lines
+            ).encode()
+            for letter, lines in zip("ab", attempts)
         }
-        write_files(self.root / "workflow_logs", written)
+        spec = f"runtime_model_specs/runtime_model_spec_{number}.json"
+        written[spec] = model_spec(VARIANT)
+        if self.writes_logs:
+            write_files(self.root / "workflow_logs", written)
         if cache:
             write_files(Path(cache), {**IMAGE_FILES, **NOT_IMAGE_FILES})
         if self.baked_by_another_job:
             self.image_env.append("TT_METAL_CACHE=/kernels")
-        volume = {"Source": str(self.root / "volume"), "Destination": self.mounted}
-        self.running[f"tt-inference-server-{number}"] = {
-            "Image": self.started_image[image],
-            "State": {"StartedAt": "2001-09-09T01:46:40.123456789Z"},
-            "Mounts": [volume],
-        }
+        started = NOW - (CAPTURE_SECONDS if cache else CHECK_SECONDS)
+        started = datetime.fromtimestamp(started, timezone.utc)
+        for index in range(self.containers):
+            self.running[f"tt-inference-server-{number}-{index}"] = {
+                "Image": self.started_as.get(image, self.image_ids[image]),
+                "State": {"StartedAt": f"{started:%Y-%m-%dT%H:%M:%S}.123456789Z"},
+            }
         return SimpleNamespace(returncode=self.exit_codes.get(image, 0))
 
 
@@ -2562,20 +2597,33 @@ class FakeHost(FakeDocker):
 def host(tmp_path, monkeypatch, made_up_catalog, empty_hub, cache_dir):
     """A host a build runs on: docker, a checkout, run.py, the secrets and a volume the server filled.
 
-    The clock stands 300 s after the start of every server container.
+    `tokens` lists the token of every Hub client the build made.
     """
     fake = FakeHost(tmp_path)
-    fake.hub = empty_hub
+    fake.hub, fake.tokens = empty_hub, []
+
+    def hub_client(token=None):
+        fake.tokens.append(token)
+        return empty_hub
+
+    monkeypatch.setattr(prebuilt_artifacts, "hugging_face_api", hub_client)
     monkeypatch.setattr(prebuilt_artifacts.subprocess, "run", fake)
-    monkeypatch.setattr(prebuilt_artifacts.time, "time", lambda: 1_000_000_300.0)
+    monkeypatch.setattr(prebuilt_artifacts.time, "time", lambda: float(NOW))
     monkeypatch.setattr(prebuilt_artifacts.time, "sleep", fake.sleeps.append)
     (tmp_path / "checkout").mkdir()
     monkeypatch.setattr(prebuilt_artifacts, "DOTENV", tmp_path / "checkout" / ".env")
     monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
+    # model-info sets it for --dev-mode; set here, it is unset again after the test.
+    monkeypatch.setenv("MODEL_SPECS_ENV", "dev")
     for name, value in SERVER_SECRETS.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("HF_TT_WEIGHTS_TOKEN", UPLOAD_TOKEN)
-    write_checkpoint(cache_dir.parent / "weights" / "Example-Model-One", VARIANT)
+    # build sets it for the upload; set and unset here, it is unset again after the test.
+    monkeypatch.setenv("HF_XET_HIGH_PERFORMANCE", "0")
+    monkeypatch.delenv("HF_XET_HIGH_PERFORMANCE")
+    folder = tmp_path / VOLUME_FOLDER
+    shutil.copytree(cache_dir, folder / "tt_dit_cache")
+    write_checkpoint(folder / "weights" / "Example-Model-One", VARIANT)
     return fake
 
 
@@ -2605,50 +2653,50 @@ def verbs(host):
     return [command[1] for command in host.commands]
 
 
-def kernel_cache_of_the_capture(host):
-    command = host.starts[0].command
-    return Path(command[command.index("--kernel-cache-dir") + 1])
+def run_py_command(tmp_path, image, *options):
+    """The run.py command of a start of build_argv from an image."""
+    command = [sys.executable, str(prebuilt_artifacts.RUN_PY), "--model", MODEL]
+    command += ["--workflow", "server", "--device", DEVICE, "--docker-server"]
+    command += ["--dev-mode", *options, "--override-docker-image", image]
+    return command + ["--host-volume", str(tmp_path / "volume")]
 
 
-def assert_nothing_is_left(host):
-    """No secrets file, no running server, no captured folder, and no start that saw the upload token."""
+def assert_nothing_is_left(host, tmp_path):
+    """No secrets file, no running server, no work folder, and no process that saw the upload token."""
+    work = tmp_path.resolve() / "out" / "work"
     assert not prebuilt_artifacts.DOTENV.exists() and host.running == {}
+    assert not work.exists() and host.leaks == []
     if host.starts:
-        cache = kernel_cache_of_the_capture(host)
-        chown = ["--entrypoint", "chown", "--volume", f"{cache}:/captured", BASE_IMAGE]
-        owner = f"{os.getuid()}:{os.getgid()}"
-        assert [*chown, "-hR", owner, "/captured"] in [c[7:] for c in host.commands]
-        assert not cache.parent.exists()
+        chown = ["docker", "run", "--rm", "--network", "none", "--user", "0:0"]
+        chown += ["--entrypoint", "chown", "--volume", f"{work}/kernel_cache:/captured"]
+        chown += [BASE_IMAGE, "-hR", f"{os.getuid()}:{os.getgid()}", "/captured"]
+        assert chown in host.commands
     for start in host.starts:
-        assert "HF_TT_WEIGHTS_TOKEN" not in start.env
-        assert UPLOAD_TOKEN not in [*start.env.values(), start.dotenv]
+        assert UPLOAD_TOKEN not in start.dotenv
+        assert stat.S_IMODE(start.dotenv_mode) == 0o600
         assert start.env["HF_TOKEN"] == SERVER_SECRETS["HF_TOKEN"]
     assert os.environ["HF_TOKEN"] == SERVER_SECRETS["HF_TOKEN"]
+    assert "HF_TT_WEIGHTS_TOKEN" not in os.environ
+
+
+def build_out(tmp_path):
+    """The files of --out-dir after a build, parsed, by name."""
+    files = sorted((tmp_path / "out").iterdir())
+    return {path.name: json.loads(path.read_text()) for path in files}
 
 
 def test_build_publishes_the_weights_then_bakes_checks_and_pushes_the_image(
-    host, tmp_path, monkeypatch, capsys
+    host, tmp_path, capsys
 ):
-    tokens = []
-
-    def hub_of_the_upload():
-        tokens.append(os.environ["HF_TOKEN"])
-        return host.hub
-
-    monkeypatch.setattr(prebuilt_artifacts, "hugging_face_api", hub_of_the_upload)
-
     assert main(build_argv(tmp_path)) == 0
 
-    out = tmp_path / "out"
+    out = build_out(tmp_path)
     record, kernel, weights = (
-        json.loads((out / name).read_text())
-        for name in (
-            "build_record.json",
-            "kernel_cache_manifest.json",
-            "tt_weights_manifest.json",
-        )
+        out.pop("build_record.json"),
+        out.pop("kernel_cache_manifest.json"),
+        out.pop("tt_weights_manifest.json"),
     )
-    assert record.pop("created_utc").endswith("Z")
+    assert out == {} and record.pop("created_utc").endswith("Z")
     published = {"repo": PUBLISHED_REPO, "variant": VARIANT, "tag": PUBLISHED_TAG}
     assert record == {
         "schema_version": 1,
@@ -2664,26 +2712,22 @@ def test_build_publishes_the_weights_then_bakes_checks_and_pushes_the_image(
             "files": 3,
             "bytes": 14,
         },
-        "warm_ready_seconds": 300,
+        "warm_ready_seconds": CHECK_SECONDS,
         "run_url": "https://ci.example/run/1",
     }
-    assert set(host.hub.tags) == {PUBLISHED_TAG}
+    assert set(host.hub.tags) == {PUBLISHED_TAG} and host.tokens == [UPLOAD_TOKEN]
+    # The kernels of both attempts of the capture start, and what its .env set.
+    assert kernel["compiled_kernels_in_log"] == 2
     assert kernel["build_key_env"]["TT_METAL_INSPECTOR"] == "0"
 
     capture, check = host.starts
-    run_py = [sys.executable, str(prebuilt_artifacts.RUN_PY), "--model", MODEL]
-    run_py += ["--workflow", "server", "--device", DEVICE, "--docker-server"]
-    run_py += ["--dev-mode", "--override-docker-image"]
-    volume = ["--host-volume", str(tmp_path / "volume")]
-    cache = str(kernel_cache_of_the_capture(host))
-    assert capture.command == [
-        *run_py,
-        BASE_IMAGE,
-        *volume,
-        "--kernel-cache-dir",
-        cache,
+    cache = str(tmp_path.resolve() / "out" / "work" / "kernel_cache")
+    captured = run_py_command(tmp_path, BASE_IMAGE)
+    assert capture.command == [*captured, "--kernel-cache-dir", cache]
+    assert check.command == [
+        *run_py_command(tmp_path, LOCAL_IMAGE),
+        "--no-source-mounts",
     ]
-    assert check.command == [*run_py, LOCAL_IMAGE, *volume]
     secrets = "JWT_SECRET=jwt_secret\nHF_TOKEN=hf_read_secret\n"
     assert (
         capture.dotenv
@@ -2710,11 +2754,10 @@ def test_build_publishes_the_weights_then_bakes_checks_and_pushes_the_image(
         + ["ps", "inspect", "stop"]
         + ["tag", "push", "image", "image"]
     )
-    assert ["docker", "tag", "sha256:1111", BASE_IMAGE] in host.commands
-    assert host.pushed == [BASE_IMAGE]
+    # What was pushed is the image the bake made under the local-only name.
+    assert host.pushed == [(BASE_IMAGE, f"sha256:baked-as-{LOCAL_IMAGE}")]
     assert host.commands[-1] == ["docker", "image", "rm", LOCAL_IMAGE]
-    assert tokens == [UPLOAD_TOKEN, UPLOAD_TOKEN]
-    assert_nothing_is_left(host)
+    assert_nothing_is_left(host, tmp_path)
     assert capsys.readouterr().out.endswith(
         f"weights: {PUBLISHED_REPO} at tag {PUBLISHED_TAG}\n"
         f"image: registry.example/media-server@{DIGEST}\n"
@@ -2726,28 +2769,28 @@ def test_build_without_a_weights_repo_bakes_and_pushes_the_image_only(
 ):
     """It needs no upload token; it pulls a base image docker does not hold and retries the push."""
     monkeypatch.delenv("HF_TT_WEIGHTS_TOKEN")
-    monkeypatch.setattr(prebuilt_artifacts, "hugging_face_api", NoHub)
     host.local, host.push_failures = False, 2
-    released = "registry.example/released/media-server:1.0"
-    argv = build_argv(tmp_path, tt_weights_repo="none", tt_weights_org=None)
+    argv = build_argv(tmp_path, tt_weights_repo="none", server_sha=HEAD[:7])
 
-    assert main(argv + ["--push-as", released, "--ci-mode", "--device-id", "3"]) == 0
+    assert main(argv + ["--push-as", RELEASED, "--ci-mode", "--device-id", "3"]) == 0
 
-    out = tmp_path / "out"
-    record = json.loads((out / "build_record.json").read_text())
-    assert record["tt_weights"] is None and host.hub.head == "0"
-    pushed = {"reference": released, "digest": DIGEST, "pushed": True}
+    out = build_out(tmp_path)
+    assert sorted(out) == ["build_record.json", "kernel_cache_manifest.json"]
+    record = out["build_record.json"]
+    assert (record["tt_weights"], record["server_sha"]) == (None, HEAD)
+    pushed = {"reference": RELEASED, "digest": DIGEST, "pushed": True}
     assert record["image"] == pushed
-    assert sorted(path.name for path in out.iterdir()) == [
-        "build_record.json",
-        "kernel_cache_manifest.json",
-    ]
-    assert len(host.image_labels) == 4
+    assert (host.tokens, host.hub.head, len(host.image_labels)) == ([], "0", 4)
     assert ["docker", "pull", BASE_IMAGE] in host.commands
-    for start in host.starts:
-        assert start.command[9:13] == ["--dev-mode", "--ci-mode", "--device-id", "3"]
-    assert (host.pushed, host.sleeps) == ([released], [60, 60])
-    assert_nothing_is_left(host)
+    options = ["--ci-mode", "--device-id", "3"]
+    cache = str(tmp_path.resolve() / "out" / "work" / "kernel_cache")
+    assert [start.command for start in host.starts] == [
+        run_py_command(tmp_path, BASE_IMAGE, *options) + ["--kernel-cache-dir", cache],
+        run_py_command(tmp_path, LOCAL_IMAGE, *options) + ["--no-source-mounts"],
+    ]
+    assert [reference for reference, _ in host.pushed] == [RELEASED]
+    assert host.sleeps == [60, 60]
+    assert_nothing_is_left(host, tmp_path)
     assert capsys.readouterr().out.endswith(
         "weights: not published\n"
         "image: registry.example/released/media-server@" + DIGEST + "\n"
@@ -2758,18 +2801,54 @@ def test_build_with_no_push_keeps_the_checked_image_local(host, tmp_path, capsys
     """A trial on a machine that cannot write to the registry."""
     argv = build_argv(tmp_path, tt_weights_repo="none", no_push=True)
 
+    assert main(argv + ["--push-as", RELEASED]) == 0
+
+    record = build_out(tmp_path)["build_record.json"]
+    kept = {"reference": RELEASED, "digest": None, "pushed": False}
+    assert (record["image"], record["warm_ready_seconds"]) == (kept, CHECK_SECONDS)
+    assert verbs(host)[-2:] == ["tag", "image"] and "push" not in verbs(host)
+    assert host.image_ids[RELEASED] == f"sha256:baked-as-{LOCAL_IMAGE}"
+    assert host.image_ids[BASE_IMAGE] == "sha256:base" and host.hub.head == "0"
+    assert_nothing_is_left(host, tmp_path)
+    assert capsys.readouterr().out.endswith(
+        f"weights: not published\nimage: {RELEASED}, kept local and not pushed\n"
+    )
+
+
+def test_build_takes_the_image_as_built_when_the_local_tag_is_on_a_baked_one(
+    host, tmp_path
+):
+    """An earlier build tagged its baked image and did not push it; the registry holds the image as built."""
+    host.registry_env = list(host.image_env)
+    host.image_env = [*host.image_env, "TT_METAL_CACHE=/kernels"]
+
+    assert main(build_argv(tmp_path, tt_weights_repo="none")) == 0
+
+    assert verbs(host)[:4] == ["buildx", "ps", "image", "pull"]
+
+
+def test_build_passes_the_options_of_the_upload(
+    host, cache_dir, tmp_path, monkeypatch, capsys
+):
+    """The upload names them in its refusals: a build has to take them."""
+    assert main(upload_argv(cache_dir, SIBLING)) == 0
+    shared = (
+        tmp_path / VOLUME_FOLDER / "tt_dit_cache" / SHARED / "embed.weight.tensorbin"
+    )
+    shared.write_bytes(b"converted by another tt-metal commit")
+    before = (host.hub.head, dict(host.hub.tags))
+
+    assert main(build_argv(tmp_path)) == 1
+
+    assert "--replace-shared replaces them" in capsys.readouterr().err
+    assert (host.hub.head, host.hub.tags) == before and "build" not in verbs(host)
+    monkeypatch.setenv("HF_TT_WEIGHTS_TOKEN", UPLOAD_TOKEN)
+    argv = build_argv(tmp_path, replace_shared=True, source_revision="f" * 9)
     assert main(argv) == 0
 
-    record = json.loads((tmp_path / "out" / "build_record.json").read_text())
-    kept = {"reference": BASE_IMAGE, "digest": None, "pushed": False}
-    assert (record["image"], record["warm_ready_seconds"]) == (kept, 300)
-    assert verbs(host)[-5:] == ["ps", "inspect", "stop", "tag", "image"]
-    assert host.commands[-2] == ["docker", "tag", "sha256:1111", BASE_IMAGE]
-    assert "push" not in verbs(host) and host.hub.head == "0"
-    assert_nothing_is_left(host)
-    assert capsys.readouterr().out.endswith(
-        f"weights: not published\nimage: {BASE_IMAGE}, kept local and not pushed\n"
-    )
+    tag = f"{VARIANT}_src-ffffffff_mesh4x8_ttm-aaaaaaaa"
+    assert build_out(tmp_path)["build_record.json"]["tt_weights"]["tag"] == tag
+    assert f"manifests/{SIBLING}.json" not in host.hub.files()
 
 
 def set_host(**attributes):
@@ -2784,6 +2863,13 @@ def as_built(host, monkeypatch):
     pass
 
 
+def token_the_hub_refuses(host, monkeypatch):
+    def whoami():
+        raise ValueError("401 Unauthorized\nInvalid user token.")
+
+    host.hub.whoami = whoami
+
+
 BUILDS_REFUSED = {
     "no-buildx": (
         set_host(failing="buildx"),
@@ -2794,11 +2880,6 @@ BUILDS_REFUSED = {
         set_host(local=False, failing="pull"),
         {},
         f"{BASE_IMAGE} is not a local image and cannot be pulled",
-    ),
-    "base-image-already-baked": (
-        lambda host, monkeypatch: host.image_env.append("TT_METAL_CACHE=/kernels"),
-        {},
-        f"{BASE_IMAGE} already holds a baked kernel cache, also after a pull",
     ),
     "base-image-of-a-tt-metal-tag": (
         set_host(image_env=["TT_METAL_COMMIT_SHA_OR_TAG=v1.2.3"]),
@@ -2821,6 +2902,11 @@ BUILDS_REFUSED = {
         {"server_sha": "c" * 40},
         f"--server-sha {'c' * 40} is not the commit of this checkout, {HEAD}",
     ),
+    "server-sha-of-six-characters": (
+        as_built,
+        {"server_sha": HEAD[:6]},
+        f"--server-sha {HEAD[:6]} is not the commit of this checkout, {HEAD}",
+    ),
     "model-without-the-metadata": (
         as_built,
         {"model": MODEL_TWO},
@@ -2831,20 +2917,37 @@ BUILDS_REFUSED = {
         {},
         "needs the upload token in HF_TT_WEIGHTS_TOKEN",
     ),
+    "upload-token-the-hub-refuses": (
+        token_the_hub_refuses,
+        {},
+        "the Hub does not take the upload token in HF_TT_WEIGHTS_TOKEN: "
+        "401 Unauthorized\n",
+    ),
     "weights-repo-that-is-no-repo-id": (
         as_built,
         {"tt_weights_repo": "weights"},
         "a Hugging Face repo id (ORG/NAME), got 'weights'",
     ),
-    "no-push-with-a-weights-repo": (
+    "auto-with-an-org-that-gives-no-repo-id": (
         as_built,
-        {"no_push": True},
-        "--no-push goes with --tt-weights-repo none only",
+        {"tt_weights_org": "an org/of two"},
+        "give the repo 'an org/of two/Example-Model-tt-weights', which is no "
+        "Hugging Face repo id (ORG/NAME)",
     ),
     "auto-without-an-org": (
         as_built,
         {"tt_weights_org": None},
         "--tt-weights-repo auto needs the org in --tt-weights-org",
+    ),
+    "no-push-with-a-weights-repo": (
+        as_built,
+        {"no_push": True, "push_as": RELEASED},
+        "--no-push goes with --tt-weights-repo none only",
+    ),
+    "no-push-without-push-as": (
+        as_built,
+        {"no_push": True, "tt_weights_repo": "none"},
+        "--no-push needs --push-as, the reference the checked image gets",
     ),
     "no-secret-for-the-server": (
         unset("JWT_SECRET"),
@@ -2874,8 +2977,30 @@ def test_build_refuses_before_it_starts_a_server(
     assert message.startswith("error: ") and message.count("\n") == 1
     assert error in message
     assert (host.starts, host.pushed, host.running) == ([], [], running)
-    assert host.hub.head == "0" and "stop" not in verbs(host)
+    assert host.hub.head == "0" and "stop" not in verbs(host) and host.leaks == []
     assert not prebuilt_artifacts.DOTENV.exists() and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "pull_fails, said",
+    [
+        (False, "also after a pull of its tag"),
+        (True, "and its tag could not be pulled"),
+    ],
+    ids=["baked-in-the-registry-too", "pull-failed"],
+)
+def test_build_pulls_the_tag_before_it_refuses_a_baked_base_image(
+    host, tmp_path, capsys, pull_fails, said
+):
+    host.image_env.append("TT_METAL_CACHE=/kernels")
+    host.failing = "pull" if pull_fails else None
+
+    assert main(build_argv(tmp_path)) == 1
+
+    refused = f"error: {BASE_IMAGE} already holds a baked kernel cache, {said}; "
+    assert capsys.readouterr().err.startswith(refused)
+    assert verbs(host) == ["buildx", "ps", "image", "pull", "image"]
+    assert host.starts == []
 
 
 def test_build_leaves_an_env_file_it_did_not_write(host, tmp_path, capsys):
@@ -2888,56 +3013,104 @@ def test_build_leaves_an_env_file_it_did_not_write(host, tmp_path, capsys):
     assert (host.starts, host.commands) == ([], [])
 
 
+def test_build_leaves_the_work_folder_of_a_build_that_was_killed(
+    host, tmp_path, capsys
+):
+    """It is in --out-dir, where the caller finds it; its files can belong to the server user."""
+    left = write_files(tmp_path / "out" / "work", {"kernel_cache/k.elf": b"elf"})
+
+    assert main(build_argv(tmp_path)) == 1
+
+    refused = f"error: {left.resolve()} exists: a build that did not end left it"
+    assert capsys.readouterr().err.startswith(refused)
+    assert tree(left) == {"kernel_cache/k.elf": b"elf"}
+    assert (host.starts, host.commands) == ([], [])
+
+
 def compiles(image, kernels):
     return lambda host, monkeypatch: host.compiled.update({image: kernels})
 
 
+def without_the_converted_weights(host, monkeypatch):
+    shutil.rmtree(host.root / VOLUME_FOLDER / "tt_dit_cache")
+
+
+CONVERTED_WEIGHTS = f"{VOLUME_FOLDER}/tt_dit_cache"
 # Per failing stage: the change, the error, the docker command that must not
-# have run after it, and what was pushed.
+# have run after it, what was pushed and whether the weights were published.
 BUILD_STAGES_FAILING = {
     "capture-start": (
         set_host(exit_codes={BASE_IMAGE: 1}),
         f"run.py exited with 1: no server came up from {BASE_IMAGE}",
         "build",
         [],
+        False,
+    ),
+    "capture-start-of-no-container": (
+        set_host(containers=0),
+        "expected one running server container after the start, got: none",
+        "build",
+        [],
+        False,
+    ),
+    "capture-start-of-two-containers": (
+        set_host(containers=2),
+        "expected one running server container after the start, got: "
+        "tt-inference-server-1-0, tt-inference-server-1-1",
+        "build",
+        [],
+        False,
+    ),
+    "capture-start-without-a-log": (
+        set_host(writes_logs=False),
+        "the start left no server log or runtime model spec in",
+        "build",
+        [],
+        False,
     ),
     "capture-without-a-compiled-kernel": (
         compiles(BASE_IMAGE, 0),
         f"from a warm one. Nothing was baked: {BASE_IMAGE} stays as built",
         "build",
         [],
+        False,
     ),
     "base-image-baked-by-another-job-meanwhile": (
         set_host(baked_by_another_job=True),
         "another job pushed it under this tag. Nothing was baked",
         "build",
         [],
+        False,
     ),
     "weights-not-on-the-volume": (
-        set_host(mounted="/home/container_app_user/elsewhere"),
-        f"{CONTAINER_CACHE} of the server is no directory on the host volume",
+        without_the_converted_weights,
+        f"{CONVERTED_WEIGHTS} is not a directory",
         "build",
         [],
+        False,
     ),
     "upload-refused": (
         lambda host, monkeypatch: setattr(host.hub, "private", False),
         "exists and is not private",
         "build",
         [],
+        False,
     ),
-    "bake": (set_host(failing="build"), "docker build failed", "push", []),
+    "bake": (set_host(failing="build"), "docker build failed", "push", [], True),
     "check-start": (
         set_host(exit_codes={LOCAL_IMAGE: 1}),
         f"run.py exited with 1: no server came up from {LOCAL_IMAGE}",
         "push",
         [],
+        True,
     ),
     "check-start-of-another-image": (
-        lambda host, monkeypatch: host.started_image.update({LOCAL_IMAGE: "sha256:2"}),
+        set_host(started_as={LOCAL_IMAGE: "sha256:another"}),
         "the check start ran another image than the one built as "
         f"{LOCAL_IMAGE}; nothing was pushed",
         "push",
         [],
+        True,
     ),
     "check-start-that-compiled-kernels": (
         compiles(LOCAL_IMAGE, 3),
@@ -2945,12 +3118,14 @@ BUILD_STAGES_FAILING = {
         "listed above; nothing was pushed",
         "push",
         [],
+        True,
     ),
     "push": (
         set_host(failing="push"),
         f"docker push {BASE_IMAGE} failed 5 times",
         None,
         [],
+        True,
     ),
     "push-that-recorded-no-digest": (
         set_host(digest=None),
@@ -2958,17 +3133,25 @@ BUILD_STAGES_FAILING = {
         f"{BASE_IMAGE} after the push, got []",
         None,
         [BASE_IMAGE],
+        True,
+    ),
+    "push-that-recorded-another-kind-of-digest": (
+        set_host(digest="sha512:" + "d" * 128),
+        f"after the push, got ['sha512:{'d' * 128}']",
+        None,
+        [BASE_IMAGE],
+        True,
     ),
 }
 
 
 @pytest.mark.parametrize(
-    "change, error, not_run, pushed",
+    "change, error, not_run, pushed, published",
     BUILD_STAGES_FAILING.values(),
     ids=BUILD_STAGES_FAILING.keys(),
 )
 def test_build_stops_at_the_stage_that_fails(
-    host, tmp_path, monkeypatch, capsys, change, error, not_run, pushed
+    host, tmp_path, monkeypatch, capsys, change, error, not_run, pushed, published
 ):
     change(host, monkeypatch)
 
@@ -2977,8 +3160,16 @@ def test_build_stops_at_the_stage_that_fails(
     output = capsys.readouterr()
     assert output.err.startswith("error: ") and output.err.count("\n") == 1
     assert error in output.err
-    assert not_run not in verbs(host) and host.pushed == pushed
-    assert not (tmp_path / "out" / "build_record.json").exists()
+    assert not_run not in verbs(host)
+    assert [reference for reference, _ in host.pushed] == pushed
+    assert "build_record.json" not in build_out(tmp_path)
+    # The weights are published before the bake, and the last line says so.
+    closing = (
+        f"weights: already published, {PUBLISHED_REPO} at tag {PUBLISHED_TAG}; "
+        "the next build finds them there"
+    )
+    assert set(host.hub.tags) == ({PUBLISHED_TAG} if published else set())
+    assert (output.out.splitlines()[-1] == closing) is published
     if "build" in verbs(host):
         assert host.commands[-1] == ["docker", "image", "rm", LOCAL_IMAGE]
     if host.failing == "push":
@@ -2986,4 +3177,55 @@ def test_build_stops_at_the_stage_that_fails(
         assert ["docker", "image", "rm", BASE_IMAGE] in host.commands
     if "compiled kernels" in error:
         assert "compiled kernels: 3; first 3:\nk_0/0\n" in output.out
-    assert_nothing_is_left(host)
+    assert_nothing_is_left(host, tmp_path)
+
+
+def test_build_after_a_failed_bake_finds_the_weights_published(
+    host, tmp_path, monkeypatch
+):
+    host.failing = "build"
+    assert main(build_argv(tmp_path)) == 1
+    published = (host.hub.head, dict(host.hub.tags))
+    host.failing = None
+    monkeypatch.setenv("HF_TT_WEIGHTS_TOKEN", UPLOAD_TOKEN)
+
+    assert main(build_argv(tmp_path)) == 0
+
+    weights = build_out(tmp_path)["build_record.json"]["tt_weights"]
+    assert (weights["tag"], weights["uploaded"]) == (PUBLISHED_TAG, False)
+    assert (weights["commit"], host.hub.tags) == published
+
+
+@pytest.mark.parametrize("image", [BASE_IMAGE, LOCAL_IMAGE], ids=["capture", "check"])
+def test_build_prints_the_end_of_the_server_log_of_a_start_that_failed(
+    host, tmp_path, capsys, image
+):
+    """Of the newest log: the reason is there, and run.py prints only where the file is."""
+    host.compiled[image], host.exit_codes = 100, {image: 1}
+
+    assert main(build_argv(tmp_path)) == 1
+
+    number = 1 if image == BASE_IMAGE else 2
+    newest = (
+        tmp_path / "workflow_logs" / "docker_server" / f"media_{number}b_server.log"
+    )
+    lines = newest.read_text().splitlines()
+    shown, output = lines[-60:], capsys.readouterr().out
+    assert f"last {len(shown)} lines of {newest}:\n" + "\n".join(shown) + "\n" in output
+    # Only the capture start writes its kernels to the log of its last attempt.
+    assert (len(lines) > 60) is (image == BASE_IMAGE)
+    assert len(lines) <= 60 or lines[-61] not in output
+
+
+@pytest.mark.parametrize(
+    "image, name",
+    [
+        ("registry.example/media-server:1.0", "local-only.invalid/media-server:1.0"),
+        ("localhost:5000/org/server:1.0", "local-only.invalid/org/server:1.0"),
+        ("org/server:1.0", "local-only.invalid/org/server:1.0"),
+        ("server:1.0", "local-only.invalid/server:1.0"),
+    ],
+)
+def test_the_local_only_name_keeps_the_path_and_tag_of_an_image(image, name):
+    """Of the first part only when it is a registry host: run.py reads the version from the tag."""
+    assert prebuilt_artifacts.local_only_name(image) == name
