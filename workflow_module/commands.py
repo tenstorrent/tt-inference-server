@@ -251,7 +251,8 @@ def _scan_log_for_fatal_startup_error(payload: Any) -> Optional[str]:
 
 
 def _fatal_health_error(exc: Any) -> Optional[str]:
-    """Extract a terminal worker failure from an HTTP error response body, if present."""
+    """Reason from an HTTP error body that says the server will not become ready:
+    a failed startup (``startup_failed``) or a dead worker; None otherwise."""
     import json
 
     read = getattr(exc, "read", None)
@@ -267,10 +268,11 @@ def _fatal_health_error(exc: Any) -> Optional[str]:
     if not isinstance(data, Mapping):
         return None
     error = str(data.get("error") or "")
+    if data.get("startup_failed") is True:
+        reason = " ".join(str(data.get("startup_error") or "").split())
+        return reason or error or "startup failed"
     if "is dead" in error or error == "no workers are alive":
-        # tt-media-server adds the first worker's init error when its startup failed.
-        reason = str(data.get("startup_error") or "").strip()
-        return f"{error}: {reason[:200]}" if reason else error
+        return error
     return None
 
 

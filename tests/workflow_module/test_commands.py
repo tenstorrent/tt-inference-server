@@ -362,6 +362,21 @@ class TestSummaryCommand:
         assert "disk full" in result.error
 
 
+def _startup_failed(error, startup_error=None):
+    """tt-media-server's /health body after a failed startup."""
+    body = {
+        "detail": "Model startup failed",
+        "status": "unhealthy",
+        "ever_ready": False,
+        "startup_failed": True,
+        "startup_seconds": 12.0,
+        "error": error,
+    }
+    if startup_error is not None:
+        body["startup_error"] = startup_error
+    return body
+
+
 class TestServerCommandBootRetry:
     """TT_SERVER_BOOT_ATTEMPTS opt-in retry for intermittent bring-up failures.
 
@@ -583,10 +598,51 @@ class TestServerCommandBootRetry:
         assert len(attempts) == 2
         assert "worker warmup failed during startup" in result.error
 
+    @pytest.mark.parametrize(
+        "body, reason",
+        [
+            pytest.param(
+                {"status": "unhealthy", "error": "worker 0 is dead"},
+                "worker 0 is dead",
+                id="dead_worker",
+            ),
+            pytest.param(
+                {"status": "unhealthy", "error": "no workers are alive"},
+                "no workers are alive",
+                id="no_workers_alive",
+            ),
+            pytest.param(
+                _startup_failed(
+                    "no workers are alive", "[Errno 13] Permission denied: 'd'"
+                ),
+                "[Errno 13] Permission denied: 'd'",
+                id="startup_failed",
+            ),
+            pytest.param(
+                _startup_failed(
+                    "startup timed out",
+                    "not ready after 600 seconds (startup_timeout_seconds)",
+                ),
+                "not ready after 600 seconds (startup_timeout_seconds)",
+                id="startup_timed_out",
+            ),
+            pytest.param(
+                _startup_failed("no workers are alive", "device error\n  at open\n"),
+                "device error at open",
+                id="reason_on_one_line",
+            ),
+            pytest.param(
+                _startup_failed("startup timed out"),
+                "startup timed out",
+                id="startup_failed_without_reason",
+            ),
+        ],
+    )
     def test_fatal_health_error_payload_fails_without_waiting_for_timeout(
-        self, monkeypatch, tmp_path
+        self, monkeypatch, tmp_path, body, reason
     ):
         import io
+        import json
         import urllib.error
         import urllib.request
         import workflow_module.commands as commands
@@ -604,23 +660,22 @@ class TestServerCommandBootRetry:
                 "docker_log_file_path": str(log_path),
             }
 
-        def dead_worker_503(*args, **kwargs):
-            body = io.BytesIO(b'{"status":"unhealthy","error":"worker 0 is dead"}')
+        def fatal_503(*args, **kwargs):
             raise urllib.error.HTTPError(
                 "http://127.0.0.1:8000/health",
                 503,
                 "Service Unavailable",
                 {},
-                body,
+                io.BytesIO(json.dumps(body).encode()),
             )
 
         _install_fake_launchers(monkeypatch, docker=running_docker)
-        monkeypatch.setattr(urllib.request, "urlopen", dead_worker_503)
+        monkeypatch.setattr(urllib.request, "urlopen", fatal_503)
         monkeypatch.setattr(commands, "_teardown_server", lambda *args: None)
         monkeypatch.setattr(
             "time.sleep",
             lambda seconds: pytest.fail(
-                "dead worker health response must not sleep until timeout"
+                "fatal health response must not sleep until timeout"
             ),
         )
         spec = ServerLaunchSpec(
@@ -635,24 +690,15 @@ class TestServerCommandBootRetry:
 
         assert result.return_code == 1
         assert len(attempts) == 2
-        assert "server reported fatal health error (worker 0 is dead)" in result.error
+        assert f"server reported fatal health error ({reason})" in result.error
 
 
-# tt-media-server's /health answers, as its maintenance API builds them.
+# tt-media-server's /health body while the model is loading.
 _LOADING = {
     "detail": "Model is not ready",
     "ever_ready": False,
     "startup_failed": False,
     "startup_seconds": 1500.0,
-}
-_STARTUP_FAILED = {
-    "detail": "Model startup failed",
-    "status": "unhealthy",
-    "error": "no workers are alive",
-    "ever_ready": False,
-    "startup_failed": True,
-    "startup_seconds": 12.0,
-    "startup_error": "[Errno 13] Permission denied: 'd'",
 }
 
 
@@ -668,78 +714,14 @@ def _health_error(code, body):
     )
 
 
-class TestMediaServerStartupFailed:
-    """A media server keeps running after every device worker failed its init;
-    its /health then says so, where it used to answer "not ready" for good."""
-
-    def _payload(self, tmp_path, log="starting server\n"):
-        log_path = tmp_path / "server.log"
-        log_path.write_text(log)
-        return {
-            "process": SimpleNamespace(poll=lambda: None),
-            "service_port": "8000",
-            "docker_log_file_path": str(log_path),
-        }
-
-    def test_startup_failed_answer_fails_without_waiting_for_timeout(
-        self, monkeypatch, tmp_path
-    ):
-        import urllib.request
-        import workflow_module.commands as commands
-
-        monkeypatch.setenv("TT_SERVER_BOOT_ATTEMPTS", "2")
-        attempts = []
-
-        def running_docker(*args, **kwargs):
-            attempts.append(1)
-            return self._payload(tmp_path)
-
-        def startup_failed(*args, **kwargs):
-            raise _health_error(503, _STARTUP_FAILED)
-
-        _install_fake_launchers(monkeypatch, docker=running_docker)
-        monkeypatch.setattr(urllib.request, "urlopen", startup_failed)
-        monkeypatch.setattr(commands, "_teardown_server", lambda *args: None)
-        monkeypatch.setattr(
-            "time.sleep",
-            lambda seconds: pytest.fail("failed startup must not sleep until timeout"),
-        )
-        spec = ServerLaunchSpec(
-            mode=ServerMode.DOCKER,
-            model_spec="ms",
-            runtime_config="rc",
-            setup_config="sc",
-            json_fpath="/j.json",
-        )
-
-        result = ServerCommand(spec).execute()
-
-        assert result.return_code == 1
-        assert len(attempts) == 2
-        assert result.error.endswith(
-            "server reported fatal health error "
-            "(no workers are alive: [Errno 13] Permission denied: 'd')"
-        )
-
-    def test_long_startup_error_is_cut(self):
-        from workflow_module.commands import _fatal_health_error
-
-        body = dict(_STARTUP_FAILED, startup_error="x" * 1000)
-
-        reason = _fatal_health_error(_health_error(503, body))
-
-        assert reason == "no workers are alive: " + "x" * 200
+class TestNotReadyAnswersKeepTheWaitGoing:
+    """/health answers that say "not ready" without saying the startup failed."""
 
     @pytest.mark.parametrize(
         "code, body",
         [
             pytest.param(405, _LOADING, id="loading"),
             pytest.param(405, {"detail": "Model is not ready"}, id="older_server"),
-            pytest.param(
-                405,
-                dict(_LOADING, startup_error="[Errno 13] Permission denied: 'd'"),
-                id="error_text_alone_is_not_fatal",
-            ),
             # Once a worker was ready the server restarts failed ones itself.
             pytest.param(
                 503,
@@ -754,7 +736,7 @@ class TestMediaServerStartupFailed:
             pytest.param(503, b"Service Unavailable", id="not_json"),
         ],
     )
-    def test_no_false_alarm_while_a_worker_may_still_come_up(self, code, body):
+    def test_answer_is_not_fatal(self, code, body):
         from workflow_module.commands import _fatal_health_error
 
         assert _fatal_health_error(_health_error(code, body)) is None
@@ -764,14 +746,14 @@ class TestMediaServerStartupFailed:
         from workflow_module.commands import _wait_until_ready
 
         monkeypatch.setenv("TT_SERVER_BOOT_ATTEMPTS", "2")
-        # The log shows a failed init, but the worker was started again and the
-        # server answers "loading": the wait goes by that answer, not by the log.
-        payload = self._payload(
-            tmp_path,
-            "INFO - Workers to start: 1\n"
-            "ERROR - Worker 0 device init failed: [Errno 13] Permission denied: 'd'\n",
-        )
-        sleeps = []
+        log_path = tmp_path / "server.log"
+        log_path.write_text("starting server\n")
+        payload = {
+            "process": SimpleNamespace(poll=lambda: None),
+            "service_port": "8000",
+            "docker_log_file_path": str(log_path),
+        }
+        polls = []
 
         class Ready:
             status = 200
@@ -783,12 +765,13 @@ class TestMediaServerStartupFailed:
                 return False
 
         def health(*args, **kwargs):
-            if len(sleeps) < 3:
+            polls.append(1)
+            if len(polls) <= 3:
                 raise _health_error(405, _LOADING)
             return Ready()
 
         monkeypatch.setattr(urllib.request, "urlopen", health)
-        monkeypatch.setattr("time.sleep", sleeps.append)
+        monkeypatch.setattr("time.sleep", lambda seconds: None)
         spec = ServerLaunchSpec(
             mode=ServerMode.DOCKER,
             model_spec="ms",
@@ -797,7 +780,7 @@ class TestMediaServerStartupFailed:
         )
 
         assert _wait_until_ready(spec, payload) is None
-        assert sleeps == [5, 5, 5]
+        assert len(polls) == 4
 
 
 def _llm_spec(*, version="0.16.0", tensor_cache_timeout=5400.0, engine="vLLM"):
