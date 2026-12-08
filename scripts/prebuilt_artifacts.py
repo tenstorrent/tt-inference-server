@@ -577,6 +577,12 @@ def build_kernel_cache_image(args) -> None:
             + (f" and has no {', '.join(missing)}" if missing else "")
             + f"; the manifest says {manifest['files']} files, {manifest['bytes']} bytes"
         )
+    # The image would hold the kernels twice and keep the labels of the first bake.
+    if KERNEL_CACHE_ENV in image_env(base_image):
+        raise CliError(
+            f"{base_image} already holds a baked kernel cache; bake into the "
+            "image as built"
+        )
     with tempfile.TemporaryDirectory(prefix="kernel-cache-image-") as context:
         context = Path(context)
         for source, _ in files:
@@ -1900,7 +1906,8 @@ def build_parser() -> argparse.ArgumentParser:
     build_image.add_argument(
         "--base-image",
         required=True,
-        help="image the cache was captured in; the manifest must name it",
+        help="image the cache was captured in; the manifest must name it, and it "
+        "must not hold a baked kernel cache already",
     )
     build_image.add_argument(
         "--cache-dir",

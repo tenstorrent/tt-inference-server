@@ -339,8 +339,10 @@ def test_build_image_stages_cache_files_and_bakes_set_variables(
 ):
     assert main(build_image_argv(kernel_cache, tmp_path)) == 0
 
-    assert "image-id: sha256:1111\n" in capsys.readouterr().out
-    assert [command[1] for command in docker.commands] == ["build", "image"]
+    output = capsys.readouterr().out
+    assert "image-id: sha256:1111\n" in output and "label" not in output
+    assert [command[1] for command in docker.commands] == ["image", "build", "image"]
+    assert "--label" not in docker.commands[1] and docker.image_labels == {}
     staged = dict(docker.build_context)
     dockerfile = staged.pop("Dockerfile").decode()
     assert json.loads(staged.pop("kernel_cache_manifest.json")) == KERNEL_MANIFEST
@@ -391,7 +393,7 @@ def test_build_image_builds_from_the_base_image_under_the_given_tag(
 ):
     assert main(build_image_argv(kernel_cache, tmp_path, tag=tag)) == 0
 
-    build, inspect = docker.commands
+    _, build, inspect = docker.commands
     assert build[2:6] == ["--build-arg", f"BASE_IMAGE={BASE_IMAGE}", "--tag", tag]
     assert inspect[-1] == tag
 
@@ -484,6 +486,19 @@ def test_build_image_refuses_another_manifest(
 
     assert error in capsys.readouterr().err
     assert docker.commands == []
+
+
+def test_build_image_refuses_a_base_image_that_holds_a_baked_kernel_cache(
+    docker, kernel_cache, tmp_path, capsys
+):
+    """Its labels and manifests would pass for those of the second bake."""
+    docker.image_env = ["PATH=/usr/bin", f"TT_METAL_CACHE={KERNEL_CACHE_CONTAINER_DIR}"]
+
+    assert main(build_image_argv(kernel_cache, tmp_path)) == 1
+
+    error = f"error: {BASE_IMAGE} already holds a baked kernel cache"
+    assert capsys.readouterr().err.startswith(error)
+    assert [command[1] for command in docker.commands] == ["image"]
 
 
 @pytest.mark.parametrize("compiled, exit_code", [(0, 0), (25, 1)])
@@ -2237,16 +2252,6 @@ def test_build_image_labels_the_image_with_what_it_was_built_for(
     assert (copy_line in dockerfile) is bool(weights)
 
 
-def test_build_image_without_the_new_options_builds_as_before(
-    docker, kernel_cache, tmp_path, capsys
-):
-    assert main(build_image_argv(kernel_cache, tmp_path)) == 0
-
-    build = docker.commands[0]
-    assert build[6] == "--file" and len(build) == 9
-    assert (docker.image_labels, "label" in capsys.readouterr().out) == ({}, False)
-
-
 BUILD_IMAGE_REFUSED = {
     "one-of-the-four": (
         {"--model": "example-model"},
@@ -2686,7 +2691,7 @@ def test_build_publishes_the_weights_then_bakes_checks_and_pushes_the_image(
     assert verbs(host) == (
         ["buildx", "ps", "image"]
         + ["ps", "inspect", "stop", "run", "image", "image"]
-        + ["build", "image", "image"]
+        + ["image", "build", "image", "image"]
         + ["ps", "inspect", "stop"]
         + ["tag", "push", "image", "image"]
     )
