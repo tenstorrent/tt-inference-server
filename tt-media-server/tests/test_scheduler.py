@@ -939,10 +939,18 @@ class TestSchedulerErrorListener:
         assert "boom" in str(item)
 
 
+def _worker_process(exitcode=None):
+    """A fake worker process: alive, or ended with ``exitcode``."""
+    process = Mock(spec=Process)
+    process.is_alive.return_value = exitcode is None
+    process.exitcode = exitcode
+    return process
+
+
 class TestSchedulerStartupState:
     """The scheduler reports when a startup can no longer succeed: every worker
-    failed its init, none was ready, and workers are restarted only after the
-    first one is ready."""
+    failed its init or its process ended, none was ready, and workers are
+    restarted only after the first one is ready."""
 
     _NOT_STARTED = {
         "ever_ready": False,
@@ -968,10 +976,19 @@ class TestSchedulerStartupState:
             "model_services.scheduler.get_settings", return_value=settings
         ), patch("model_services.scheduler.TTLogger", return_value=mock_logger):
             scheduler = Scheduler()
-        scheduler.worker_info = {
-            worker_id: {"error_count": 0, "is_ready": False} for worker_id in "01"
-        }
+        self._started(scheduler, None, None)
         return scheduler
+
+    def _started(self, scheduler, *exitcodes):
+        """Workers started so far, in order; None for one that is still alive."""
+        scheduler.worker_info = {
+            str(worker_id): {
+                "error_count": 0,
+                "is_ready": False,
+                "process": _worker_process(exitcode),
+            }
+            for worker_id, exitcode in enumerate(exitcodes)
+        }
 
     def _errors(self, scheduler, *errors):
         scheduler.error_queue.get = Mock(side_effect=[*errors, ("0", None, None)])
@@ -1120,6 +1137,119 @@ class TestSchedulerStartupState:
         error = scheduler.get_startup_state()["startup_error"]
 
         assert error == "x" * STARTUP_ERROR_MAX_CHARS
+
+    def _exit_lines(self):
+        return [
+            str(call)
+            for call in mock_logger.error.call_args_list
+            if "failed during startup" in str(call)
+        ]
+
+    @pytest.mark.parametrize(
+        "exitcode, error",
+        [
+            (-9, "worker 0 was killed by signal 9 (SIGKILL)"),
+            (-11, "worker 0 was killed by signal 11 (SIGSEGV)"),
+            (-250, "worker 0 was killed by signal 250"),
+            (1, "worker 0 ended with exit code 1"),
+            (0, "worker 0 exited before it was ready"),
+        ],
+    )
+    def test_single_worker_that_ended_without_reporting_fails_the_startup(
+        self, scheduler, exitcode, error
+    ):
+        scheduler.worker_count = 1
+        self._started(scheduler, exitcode)
+
+        for _ in range(3):
+            state = scheduler.get_startup_state()
+            assert state["startup_failed"] is True
+            assert state["ever_ready"] is False
+            assert state["startup_error"] == error
+
+        lines = self._exit_lines()
+        assert len(lines) == 1
+        assert "All 1 device worker(s) failed during startup" in lines[0]
+        assert error in lines[0]
+
+    def test_every_worker_ended_fails_the_startup_with_the_first_error(self, scheduler):
+        self._started(scheduler, -9, 1)
+
+        state = scheduler.get_startup_state()
+
+        assert state["startup_failed"] is True
+        assert state["startup_error"] == "worker 0 was killed by signal 9 (SIGKILL)"
+        assert len(self._exit_lines()) == 1
+
+    @pytest.mark.parametrize(
+        "exitcodes",
+        [
+            pytest.param((-9, None), id="another_worker_alive"),
+            pytest.param((-9,), id="another_worker_not_started_yet"),
+        ],
+    )
+    def test_startup_not_failed_while_another_worker_may_come_up(
+        self, scheduler, exitcodes
+    ):
+        self._started(scheduler, *exitcodes)
+
+        assert scheduler.get_startup_state()["startup_failed"] is False
+        assert not self._exit_lines()
+
+    def test_worker_that_reported_and_then_exited_counts_once(self, scheduler):
+        self._started(scheduler, 0, None)
+        scheduler._record_init_failure("0", "no device")
+
+        assert scheduler.get_startup_state()["startup_failed"] is False
+
+    @pytest.mark.parametrize("reporting_worker", ["0", "1"])
+    def test_reported_init_failure_keeps_its_text(self, scheduler, reporting_worker):
+        # Both processes are gone; one of them reported its init failure first.
+        self._started(scheduler, 0 if reporting_worker == "0" else -9, 0)
+        scheduler._record_init_failure(reporting_worker, "no device")
+
+        state = scheduler.get_startup_state()
+
+        assert state["startup_failed"] is True
+        assert state["startup_error"] == "no device"
+
+    def test_late_init_failure_report_replaces_the_exit_text(self, scheduler):
+        scheduler.worker_count = 1
+        self._started(scheduler, 0)
+        exited = "worker 0 exited before it was ready"
+        assert scheduler.get_startup_state()["startup_error"] == exited
+
+        scheduler._record_init_failure("0", "no device")
+
+        assert scheduler.get_startup_state()["startup_error"] == "no device"
+
+    def test_worker_death_after_ready_leaves_the_startup_state(self, scheduler):
+        # The health monitor owns this case.
+        scheduler.is_ready = scheduler.ever_ready = True
+        self._started(scheduler, -9, -9)
+
+        state = scheduler.get_startup_state()
+
+        assert state["startup_failed"] is False
+        assert "startup_error" not in state
+        assert not self._exit_lines()
+
+    @patch("model_services.scheduler.Process")
+    def test_restarted_worker_clears_a_startup_failed_by_exits(
+        self, process_cls, scheduler
+    ):
+        self._started(scheduler, -9, -9)
+        assert scheduler.get_startup_state()["startup_failed"] is True
+
+        process_cls.return_value = _worker_process()
+        scheduler._start_worker("0", queue_index=0)
+
+        assert scheduler.get_startup_state()["startup_failed"] is False
+
+        scheduler.worker_info["0"]["process"] = _worker_process(-9)
+
+        assert scheduler.get_startup_state()["startup_failed"] is True
+        assert len(self._exit_lines()) == 2
 
     _TIMED_OUT = "not ready after 600 seconds (startup_timeout_seconds)"
 

@@ -4,6 +4,7 @@
 
 import asyncio
 import os
+import signal
 import time
 from multiprocessing import Event as ProcessEvent
 from multiprocessing import Lock as ProcessLock
@@ -90,6 +91,7 @@ class Scheduler:
         self.startup_time = None
         self.first_ready_time = None
         self.init_errors = {}
+        self.startup_exit_logged = False
         self.startup_timeout_logged = False
         self.listener_running = True
         self.device_warmup_listener_running = True
@@ -170,14 +172,16 @@ class Scheduler:
 
         startup_seconds runs from the start of the workers to the first ready
         worker, or to now while none is ready. The startup also counts as failed
-        while none was ready within startup_timeout_seconds, when that is set.
+        once every worker failed init or its process ended (see
+        _worker_exit_error), and while none was ready within
+        startup_timeout_seconds, when that is set.
         """
         seconds = 0.0
         if self.startup_time is not None:
             seconds = (self.first_ready_time or time.time()) - self.startup_time
         failed, error = self.startup_failed, self.startup_error
         if not failed:
-            error = self._startup_timeout_error(seconds)
+            error = self._worker_exit_error() or self._startup_timeout_error(seconds)
             failed = error is not None
         state = {
             "ever_ready": self.ever_ready,
@@ -187,6 +191,44 @@ class Scheduler:
         if failed:
             state["startup_error"] = error[:STARTUP_ERROR_MAX_CHARS]
         return state
+
+    def _worker_exit_error(self) -> str | None:
+        """Error text once every worker failed and none was ready, counting a
+        worker whose process ended without reporting (crash, kill).
+
+        Report only: nothing is restarted. A reported init failure keeps its
+        own text and comes first.
+        """
+        if self.ever_ready:
+            return None
+        failures = dict(self.init_errors)
+        for worker_id, info in list(self.worker_info.items()):
+            process = info["process"]
+            if worker_id not in failures and not process.is_alive():
+                failures[worker_id] = self._exit_reason(worker_id, process.exitcode)
+        if len(failures) < self.worker_count:
+            return None
+        error = next(iter(failures.values()))
+        if not self.startup_exit_logged:
+            self.startup_exit_logged = True
+            self.logger.error(
+                f"All {self.worker_count} device worker(s) failed during startup; "
+                f"the server will not become ready. First error: {error}"
+            )
+        return error
+
+    @staticmethod
+    def _exit_reason(worker_id: str, exitcode: int | None) -> str:
+        """How a worker process ended before it was ready."""
+        if not exitcode:
+            return f"worker {worker_id} exited before it was ready"
+        if exitcode > 0:
+            return f"worker {worker_id} ended with exit code {exitcode}"
+        try:
+            name = f" ({signal.Signals(-exitcode).name})"
+        except ValueError:
+            name = ""
+        return f"worker {worker_id} was killed by signal {-exitcode}{name}"
 
     def _startup_timeout_error(self, seconds: float) -> str | None:
         """Error text once no worker was ready within startup_timeout_seconds."""
@@ -290,6 +332,7 @@ class Scheduler:
         self.init_errors.pop(worker_id, None)
         self.startup_failed = False
         self.startup_error = None
+        self.startup_exit_logged = False
 
         # Use existing queue index when restarting; otherwise assign by order
         if queue_index is not None:

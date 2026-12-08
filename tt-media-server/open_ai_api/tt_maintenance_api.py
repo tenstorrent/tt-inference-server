@@ -74,8 +74,8 @@ def health(service: BaseService = Depends(service_resolver)) -> dict[str, Any]:
         HTTPException: If service is unavailable or model is not ready.
             Service-raised HTTPExceptions are forwarded unchanged, with the
             scheduler's startup state added to the body. Once the startup
-            failed (every worker failed init, none was ready) the answer is
-            503 with the "error" cpp_server's /health gives for no live worker.
+            failed (see Scheduler.get_startup_state) the answer is 503 with
+            the "error" cpp_server's /health gives for no live worker.
     """
     try:
         status = service.check_is_model_ready()
