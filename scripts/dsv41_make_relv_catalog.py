@@ -3,13 +3,15 @@
 
 usage: dsv41_make_relv_catalog.py <rel8 catalog> <levers.json> <out model_spec.json> [--check]
 
-levers.json: {"entries": {<entry name>: {<env key>: <value>, ...}, ...}, "note": <one line>}
+levers.json: {"entries": {<entry name>: {<env key>: <value>, ...}, ...}, "note": <one line>, "files": {<repo path>: <sha256>, ...}}
 Each listed key is set in the entry's env_vars and in device_model_spec.env_vars: the server's launcher merges both and applies them over the
 container env, so a customer launch needs no -e flag. metadata.opt of each changed entry carries the note. Nothing else in the catalog changes.
-An env value under /home/container_app_user/tt-inference-server/ names a file of this repo baked into the image; it must exist here.
+An env value under /home/container_app_user/tt-inference-server/ names a file of this repo baked into the image (e.g. the MoE replica table): it
+must be listed in "files" with its sha256, and the file here must have that sha256.
 --check: regenerates and compares with <out>, and asserts that the only differences to the rel8 catalog are the listed keys and metadata.opt.
 """
 import copy
+import hashlib
 import json
 import os
 import sys
@@ -56,12 +58,19 @@ def check(rel8_path, levers, out, d):
                 bb.pop(k, None)
         eb["metadata"].pop("opt")
     assert a == b, "the catalog differs from the rel8 catalog outside the lever keys and metadata.opt"
+    files = levers.get("files", {})
     for name, env in levers["entries"].items():
         for k, x in env.items():
             if x.startswith(TTIS_IN_IMAGE):
-                assert os.path.isfile(os.path.join(REPO, x[len(TTIS_IN_IMAGE):])), f"{name}: {k}={x} is not a file of this repo"
+                rel = x[len(TTIS_IN_IMAGE):]
+                assert os.path.isfile(os.path.join(REPO, rel)), f"{name}: {k}={x} is not a file of this repo"
+                assert rel in files, f"{name}: {k}={x} has no sha256 in levers.json files"
+    for rel, sha in files.items():
+        with open(os.path.join(REPO, rel), "rb") as f:
+            got = hashlib.sha256(f.read()).hexdigest()
+        assert got == sha, f"{rel}: sha256 {got}, levers.json pins {sha}"
     n = {name: len(env) for name, env in levers["entries"].items()}
-    print(f"RELV_CATALOG_OK {out}: lever keys per entry {n}")
+    print(f"RELV_CATALOG_OK {out}: lever keys per entry {n}; pinned files {len(files)}")
 
 
 def main():
