@@ -669,7 +669,8 @@ def write_image_info(args) -> None:
     info = {
         "image": image,
         **{field: labels[label] for field, label in IMAGE_LABELS.items()},
-        "tt_weights": weights if any(weights.values()) else None,
+        # The commit is in the weights manifest only, which --extract-dir reads.
+        "tt_weights": {**weights, "commit": None} if any(weights.values()) else None,
         "kernel_cache_path": cache_path,
         "kernel_manifest": None,
         "weights_manifest": None,
@@ -690,6 +691,7 @@ def write_image_info(args) -> None:
                     f"the labels of {image} name other weights than its weights "
                     f"manifest, copied to {copied[1]}"
                 )
+            info["tt_weights"]["commit"] = held["commit"]
             info["weights_manifest"] = str(copied[1])
         step(f"extract: {len(copied)} manifest(s) to {args.extract_dir}")
     write_json(args.out, info)
@@ -2157,7 +2159,8 @@ def build_parser() -> argparse.ArgumentParser:
         "write what an image with a baked kernel cache was built for",
         f"Reads the labels kernel-cache build-image set on a local image and "
         f"writes a JSON file with image, model, device, tt_metal_sha, server_sha, "
-        f"tt_weights (repo, variant and tag, or null), kernel_cache_path, and "
+        f"tt_weights (repo, variant, tag and commit, or null; the commit is null "
+        f"without --extract-dir), kernel_cache_path, and "
         f"kernel_manifest and weights_manifest (the files --extract-dir copied, "
         f"else null). Exits 1 with one line when the {KERNEL_CACHE_ENV} of the "
         f"image is not {KERNEL_CACHE_CONTAINER_DIR}, when a label is missing, and "

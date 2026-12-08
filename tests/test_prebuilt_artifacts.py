@@ -2320,8 +2320,7 @@ def test_image_info_reads_back_what_build_image_was_given(
         "device": "galaxy",
         "tt_metal_sha": "aaa",
         "server_sha": "bbb",
-        "tt_weights": weights
-        and {"repo": WEIGHTS_REPO, "variant": VARIANT, "tag": "t"},
+        "tt_weights": weights and WEIGHTS,
         "kernel_cache_path": KERNEL_CACHE_CONTAINER_DIR,
         "kernel_manifest": str(copied[0]),
         "weights_manifest": str(copied[1]) if weights else None,
@@ -2350,7 +2349,7 @@ def test_image_info_without_an_extract_dir_creates_no_container(
 
     exit_code, info = image_info(tmp_path, extract=False)
 
-    assert (exit_code, info["tt_weights"]["tag"]) == (0, "t")
+    assert (exit_code, info["tt_weights"]) == (0, {**WEIGHTS, "commit": None})
     assert (info["kernel_manifest"], info["weights_manifest"]) == (None, None)
     assert [command[1] for command in docker.commands] == ["image", "image"]
 
