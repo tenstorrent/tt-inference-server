@@ -68,7 +68,7 @@ def _settings_stub():
     a real value for the load keeps this file independent of collection order.
     """
     settings = SimpleNamespace(
-        model_runner="sp_runner",
+        model_runner="tt-wan2.2",
         model_service="video",
         device_mesh_shape=(1, 1),
         enable_telemetry=False,
@@ -355,3 +355,34 @@ class TestResolutionLabel:
     def test_no_resolution_means_no_fallback_label(self):
         assert dit_runners._resolution_label(None) is None
         assert dit_runners._resolution_label(SimpleNamespace()) is None
+
+
+class TestWan22I2VPipelineCache:
+    """WAN22_I2V_DBCACHE=0 builds the I2V pipeline without its DBCache (the
+    residual buffers do not fit the DRAM of a T3K); unset keeps the default."""
+
+    @staticmethod
+    def _create(monkeypatch, value):
+        pipeline_cls = Mock()
+        monkeypatch.setattr(dit_runners, "WanPipelineI2V", pipeline_cls)
+        if value is None:
+            monkeypatch.delenv("WAN22_I2V_DBCACHE", raising=False)
+        else:
+            monkeypatch.setenv("WAN22_I2V_DBCACHE", value)
+        runner = build_runner("TTWan22I2VRunner", "tt-wan2.2-i2v")
+        runner.ttnn_device = Mock()
+        runner.create_pipeline()
+        return pipeline_cls.create_pipeline.call_args.kwargs
+
+    def test_zero_turns_the_cache_off(self, monkeypatch):
+        kwargs = self._create(monkeypatch, "0")
+        assert kwargs["config_overrides"] == {"cache_config": None}
+
+    @pytest.mark.parametrize("value", [None, "1", ""])
+    def test_anything_else_keeps_the_pipeline_default(self, monkeypatch, value):
+        kwargs = self._create(monkeypatch, value)
+        assert "config_overrides" not in kwargs
+
+    def test_size_arguments_are_passed_either_way(self, monkeypatch):
+        kwargs = self._create(monkeypatch, "0")
+        assert (kwargs["height"], kwargs["width"]) == (480, 832)

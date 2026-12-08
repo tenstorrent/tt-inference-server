@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Same toolchain as the tt-dynamo fork so the engine's core can later be
+# embedded in the Dynamo frontend without a compiler mismatch.
+[toolchain]
+channel = "1.96.1"
+components = ["rustfmt", "clippy"]

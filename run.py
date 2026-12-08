@@ -247,6 +247,17 @@ def parse_arguments():
         ),
     )
     parser.add_argument(
+        "--no-source-mounts",
+        action="store_true",
+        help=(
+            "With --dev-mode and --docker-server: do not bind-mount the host "
+            "source dirs, so the container runs the server code of its image. "
+            "The spec is still resolved from the dev catalog and forwarded. For "
+            "an image that is tested as it will be published, one that was not "
+            "built from this checkout."
+        ),
+    )
+    parser.add_argument(
         "--override-docker-image",
         type=str,
         help="Override the Docker image used by --docker-server, ignoring the model config",
@@ -442,6 +453,16 @@ def parse_arguments():
             "Required with --impl quetzal for Docker and local servers; Docker "
             "mounts it read-only at the model spec's QUETZAL_PACKAGE_ROOT."
         ),
+    )
+    parser.add_argument(
+        "--kernel-cache-dir",
+        type=str,
+        default=None,
+        help="Host directory bind-mounted read-write as the container's tt-metal "
+        "kernel cache (TT_METAL_CACHE), so the kernels compiled in this run can "
+        "be baked into an image. Created if missing. Requires --docker-server. "
+        "Models served by the cpp server set their own TT_METAL_CACHE, so the "
+        "folder stays empty for them.",
     )
     parser.add_argument(
         "--custom-weights",
@@ -804,6 +825,15 @@ def parse_arguments():
                 "--custom-weights cannot be combined with --runtime-model-spec-json; "
                 "the runtime spec JSON is used as-is and already fixes the model identity."
             )
+    if args.kernel_cache_dir:
+        if not args.docker_server:
+            parser.error("--kernel-cache-dir requires --docker-server.")
+        args.kernel_cache_dir = str(Path(args.kernel_cache_dir).expanduser().resolve())
+        if "," in args.kernel_cache_dir:
+            parser.error(
+                f"--kernel-cache-dir resolves to {args.kernel_cache_dir}, which "
+                "contains a comma; docker --mount separates its fields with commas."
+            )
     args.engine = (
         InferenceEngine.from_string(args.engine).value if args.engine else None
     )
@@ -1062,6 +1092,9 @@ def format_cli_args_summary(runtime_config):
         "",
         "Optional args:",
         f"  dev_mode:                   {runtime_config.dev_mode}",
+        f"  no_source_mounts:           {runtime_config.no_source_mounts}"
+        if runtime_config.no_source_mounts
+        else None,
         f"  docker_server:              {runtime_config.docker_server}",
         f"  local_server:               {runtime_config.local_server}",
         f"  no_auth:                    {runtime_config.no_auth}",
@@ -1087,6 +1120,9 @@ def format_cli_args_summary(runtime_config):
         f"  host_hf_cache:              {runtime_config.host_hf_cache}",
         f"  host_weights_dir:           {runtime_config.host_weights_dir}",
         f"  quetzal_package_root:       {runtime_config.quetzal_package_root}",
+        f"  kernel_cache_dir:           {runtime_config.kernel_cache_dir}"
+        if runtime_config.kernel_cache_dir
+        else None,
         f"  custom_weights:             {runtime_config.custom_weights}"
         if runtime_config.custom_weights
         else None,

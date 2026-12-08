@@ -127,6 +127,7 @@ When using `--docker-server`, these options control how model weights and caches
 | `--host-volume`     | None for Docker, repo `persistent_volume/` for local when omitted | Host directory for persistent cache/log/tensor storage. |
 | `--host-hf-cache`   | None                   | Host HuggingFace cache directory to reuse for model weights. Bare `--host-hf-cache` defaults to `HOST_HF_HOME`, then `HF_HOME`, then `~/.cache/huggingface`. |
 | `--host-weights-dir` | None                  | Host directory with pre-downloaded model weights. |
+| `--kernel-cache-dir` | None                  | Host directory mounted read-write as the tt-metal kernel cache (`TT_METAL_CACHE`), to capture the kernels a run compiles for `scripts/prebuilt_artifacts.py`. Docker only, single host; stays empty for cpp server models. |
 | `--image-user`      | `1000`                 | UID passed to `docker run --user`. Docker only; `--local-server` ignores this flag and runs as the invoking host user. Must match the UID the image was built with. Default release images use UID `1000`. Only override when using a custom image built with a different UID. |
 
 See [Host Storage Options](../workflows/README.md#host-storage-options) in the workflows reference for detailed descriptions of each strategy and file permission requirements.
@@ -136,6 +137,7 @@ See [Host Storage Options](../workflows/README.md#host-storage-options) in the w
 | Option                   | Description                                                                                      |
 |--------------------------|--------------------------------------------------------------------------------------------------|
 | `--dev-mode`             | Enable developer mode: bind mounts source code into Docker container for live editing.          |
+| `--no-source-mounts`     | With `--dev-mode`: keep the server code of the image (no source bind mounts).                   |
 | `--override-docker-image`| Override the Docker image used by `--docker-server`.                                            |
 | `--device-id`            | Tenstorrent device IDs, comma-separated PCI indices (e.g. `0` or `0,1,2`).                    |
 | `--override-tt-config`   | Override TT config as JSON string (e.g., `'{"data_parallel": 16}'`).                          |

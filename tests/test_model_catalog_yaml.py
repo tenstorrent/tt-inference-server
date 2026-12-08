@@ -563,7 +563,7 @@ def test_minimax_h3_lightx2v_dev_spec_serves_the_lightx2v_runner(
     assert env["MINIMAX_H3_LORA_PATH"] == (
         f"{weights_dir}/{adapter['local_subdir']}/{adapter['filename']}"
     )
-    # The runner pins steps and shifts to the adapter; an env override would desync them.
+    # The pipeline defaults steps and shifts to the adapter; an env override would desync them.
     for pinned in (
         "MINIMAX_H3_NUM_INFERENCE_STEPS",
         "MINIMAX_H3_VIDEO_SHIFT",
@@ -577,6 +577,15 @@ def test_minimax_h3_lightx2v_dev_spec_serves_the_lightx2v_runner(
     assert {"FL2VA/*", "Ref2VA/*", f"{skipped}/*"} <= set(excludes)
     assert f"{served}/*" not in excludes
     assert f"{served}/config.json" in spec.metadata["hf_required_globs"]
+
+    # A start with converted weights reads the config of the served transformer only, and
+    # the kernel variables the spec names are ones it sets.
+    prebuilt = spec.metadata["prebuilt_artifacts"]
+    assert f"{served}/config.json" in prebuilt["original_files"]
+    assert not any(skipped in path.split("/") for path in prebuilt["original_files"])
+    assert prebuilt["original_folders"][0] == served
+    assert skipped not in prebuilt["original_folders"]
+    assert set(prebuilt["kernel_build_env"]) <= set(env)
 
 
 def test_device_profile_can_narrow_the_template_modalities():

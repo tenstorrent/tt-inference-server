@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Video prompt enhancement. Two policies (note the `---`) because text-to-video
+# and image-to-video want different rewrites: the second describes motion only,
+# since the image already shows the scene.
+#
+# `content_type: json` is what keeps multipart uploads (/i2v/upload) streaming
+# straight through: only requests this policy matches are ever buffered.
+#
+# Not matched on purpose: /generations/ref2va (reference-driven; opt in by
+# adding it here) and anything whose body has no `prompt` (the stage skips those).
+#
+# The media server also serves these endpoints under a deprecated `/video`
+# prefix, backed by the same handlers. Both spellings are listed: a policy only
+# sees the path it is given, so a client on the old path would otherwise skip
+# enhancement without anyone noticing.
+name: video-t2v-enhance
+description: Rewrite text-to-video prompts. Covers the media server and the Dynamo /v1/videos shape.
+priority: 100
+match:
+  method: POST
+  path:
+    - /v1/videos/generations   # tt-media-server (async job API)
+    - /video/generations       # tt-media-server, deprecated alias of the line above
+    - /v1/videos               # Dynamo frontend (OpenAI-style videos API); routed by 30-dynamo-routes.yml
+  content_type: json
+request:
+  - stage: prompt_enhancer
+    with:
+      llm: enhancer
+      style: video
+      max_words: 120
+      skip_above_words: 150    # already-rich prompts are left alone
+      cache: { max_bytes: 64MiB, ttl: 1h }
+---
+name: video-i2v-enhance
+description: Rewrite image-to-video prompts so they describe motion, not the (already visible) scene.
+priority: 100
+match:
+  method: POST
+  path:
+    - /v1/videos/generations/i2v
+    - /video/generations/i2v   # deprecated alias
+  content_type: json
+request:
+  - stage: prompt_enhancer
+    with:
+      llm: enhancer
+      style: video_i2v
+      max_words: 100

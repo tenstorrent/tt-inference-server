@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import List, Tuple
 
 from utils.pinned_artifacts import get_pinned_revision
+from utils.submesh_engines import (
+    SUBMESH_ENGINE_HOST_ENV,
+    submesh_engine_count,
+    submesh_engine_port,
+)
+from workflows.kernel_cache import KERNEL_CACHE_CONTAINER_DIR, KERNEL_CACHE_ENV
 from workflows.log_setup import clean_log_file
 from workflows.multihost_orchestrator import (
     MultiHostOrchestrator,
@@ -26,6 +32,7 @@ from workflows.multihost_orchestrator import (
     is_multihost_deployment,
     setup_multihost_config,
 )
+from workflows.prompt_upsampler import prompt_upsampler_env_vars
 from workflows.quetzal_package import (
     quetzal_package_env,
     resolve_quetzal_package_mount,
@@ -270,6 +277,19 @@ def _media_server_dev_mounts(repo_root_path, user_home_path, model_spec) -> List
             f"type=bind,src={entry},dst={dst_root}/{entry.name}",
         ]
     return mounts
+
+
+def get_dev_mode_media_server_env_vars(runtime_config):
+    """Media server environment that only --dev-mode runs (local and CI) get.
+
+    The server fetches no image URLs until a deployment allows some hosts, so
+    on its defaults the spec tests never reach its fetch (422) or
+    private-address (400) checks. Dev runs allow any public host; private,
+    loopback and metadata addresses stay blocked. Prod runs keep the defaults.
+    """
+    if not runtime_config.dev_mode:
+        return {}
+    return {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
 
 
 def get_media_server_docker_env_vars(model_spec):
@@ -629,6 +649,7 @@ def generate_docker_run_command(
         "--mount", "type=bind,src=/dev/hugepages-1G,dst=/dev/hugepages-1G",
     ]
 
+    submesh_engines = 0
     if model_spec.inference_engine in (
         InferenceEngine.MEDIA.value,
         InferenceEngine.FORGE.value,
@@ -644,6 +665,14 @@ def generate_docker_run_command(
             "--publish",
             f"{runtime_config.bind_host}:{runtime_config.service_port}:{runtime_config.service_port}",
         ]
+        # Submesh engines (utils.submesh_engines): vllm-router on service_port does not proxy the engines' /metrics,
+        # so each engine port is published on the host's loopback only, for the metric scrapes.
+        submesh_engines = (
+            submesh_engine_count(model_spec.device_model_spec.vllm_args) or 0
+        )
+        for index in range(submesh_engines):
+            engine_port = submesh_engine_port(runtime_config.service_port, index)
+            docker_command += ["--publish", f"127.0.0.1:{engine_port}:{engine_port}"]
 
     # setup_config-dependent mounts (cache_root volume)
     if setup_config:
@@ -686,11 +715,19 @@ def generate_docker_run_command(
                 f"dst={auxiliary.runtime_root},readonly",
             ])
 
+    if runtime_config.kernel_cache_dir:
+        docker_command.extend([
+            "--mount", f"type=bind,src={runtime_config.kernel_cache_dir},dst={KERNEL_CACHE_CONTAINER_DIR}",
+        ])
+
     if runtime_config.interactive:
         docker_command.append("-itd")
     # fmt: on
 
     docker_env_vars = {}
+    if submesh_engines:
+        # A published port reaches the container's address, not its loopback: the engines bind all its interfaces.
+        docker_env_vars[SUBMESH_ENGINE_HOST_ENV] = "0.0.0.0"
     if quetzal_package_mount:
         docker_env_vars.update(
             quetzal_package_env(quetzal_package_mount, local_server=False)
@@ -725,6 +762,12 @@ def generate_docker_run_command(
         # effect. Runtime-derived values below override these.
         docker_env_vars.update({k: str(v) for k, v in model_spec.env_vars.items()})
         docker_env_vars.update(get_media_server_docker_env_vars(model_spec))
+        # A spec's own env_vars win over the dev-mode defaults.
+        for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
+            docker_env_vars.setdefault(key, value)
+        # Whether prompts are upsampled: the run's choice, which its evals read
+        # too (workflows/prompt_upsampler.py), so it wins over the spec.
+        docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))
         if (
             _is_cpp_media_spec(model_spec)
             and model_spec.model_name in _CPP_SDXL_RUNNER_BY_MODEL_NAME
@@ -773,7 +816,15 @@ def generate_docker_run_command(
             "No runtime model spec JSON path provided while in dev mode, using default model spec."
         )
 
-    if runtime_config.dev_mode:
+    if runtime_config.kernel_cache_dir:
+        docker_env_vars[KERNEL_CACHE_ENV] = KERNEL_CACHE_CONTAINER_DIR
+
+    if runtime_config.dev_mode and runtime_config.no_source_mounts:
+        logger.info(
+            "Dev mode without source mounts: the container runs the server code "
+            "of its image."
+        )
+    elif runtime_config.dev_mode:
         # fmt: off
         docker_command += [
             "--mount", f"type=bind,src={repo_root_path}/reference_config,dst={user_home_path}/app/reference_config",

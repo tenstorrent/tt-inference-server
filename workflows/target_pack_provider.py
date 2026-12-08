@@ -32,6 +32,12 @@ class TenstorrentTargetPack(TargetPack):
 
         return EVAL_CONFIGS.get(hf_model_repo)
 
+    def eval_config_for_spec(self, model_spec: Any) -> Optional[Any]:
+        """The eval config for this profile: its ``eval_config_variant``, else the repo's."""
+        from reference_config.evals.eval_config import resolve_eval_config
+
+        return resolve_eval_config(model_spec.hf_model_repo, model_spec)
+
     def resolve_eval_reference(self, score: Any, limit_mode: Any) -> Mapping[str, Any]:
         from reference_config.evals.eval_config import resolve_eval_reference
 
@@ -64,6 +70,15 @@ class TenstorrentTargetPack(TargetPack):
         )
 
         return select_smoke_test_benchmark_config(config, device)
+
+    def concurrency_sweep_benchmark_config(
+        self, config: Any, model_spec: Any, device: Any
+    ) -> Any:
+        from reference_config.benchmarking.benchmark_config import (
+            apply_concurrency_sweeps,
+        )
+
+        return apply_concurrency_sweeps(config, model_spec, device)
 
     # --- agentic traces ---
     def agentic_traces_config(self, model_spec: Any) -> Optional[Any]:

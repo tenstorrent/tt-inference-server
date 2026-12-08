@@ -836,6 +836,27 @@
             }
         ]
     },
+    "propritery/tts-2": {
+        "quad_galaxy": [
+            {
+                "max_concurrency": 16,
+                "num_prompts": 8,
+                "task_type": "tts",
+                "targets": {
+                    "theoretical": {
+                        "fc_p50_ms": 100,
+                        "fc_p95_ms": 125,
+                        "sc_p50_ms": 300,
+                        "sc_p95_ms": 300,
+                        "tc_p50_ms": 600,
+                        "tc_p95_ms": 600,
+                        "c4_p50_ms": 960,
+                        "c4_p95_ms": 960
+                    }
+                }
+            }
+        ]
+    },
     "google/gemma-2-27b-it": {
         "galaxy": [
             {
@@ -5916,6 +5937,776 @@
             }
         ]
     },
+    "Qwen/Qwen-Image-Edit-2511": {
+        "blackhole_galaxy": [
+            {
+                "_comment": "Requirement with DBCache step caching (F1B0, threshold 0.12, 8 warmup steps, at most 3 cached in a row): one H200 (the only cache-dit column; no multi-GPU one), FlashAttention 3: 1 input image edited to 1024x1024 (40 steps, true CFG) in 11.04 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 1,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 11040,
+                        "end_to_end_latency_ms": 11040,
+                        "tput_user": 0.0906
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F1B0, threshold 0.12, 8 warmup steps, at most 3 cached in a row): one H200 (the only cache-dit column; no multi-GPU one), FlashAttention 3: 2 input images edited to 1024x1024 (40 steps, true CFG) in 18.88 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 2,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 18880,
+                        "end_to_end_latency_ms": 18880,
+                        "tput_user": 0.053
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F1B0, threshold 0.12, 8 warmup steps, at most 3 cached in a row): one H200 (the only cache-dit column; no multi-GPU one), FlashAttention 3: 3 input images edited to 1024x1024 (40 steps, true CFG) in 26.61 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 3,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 26610,
+                        "end_to_end_latency_ms": 26610,
+                        "tput_user": 0.0376
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, no cache-dit, FlashAttention 3: 1 input image edited to 1024x1024 (40 steps, true CFG) in 11.32 s end to end, median of 3. The benchmark sends that many inputs; tput_user is images per second.",
+                "num_images": 1,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 11320,
+                        "end_to_end_latency_ms": 11320,
+                        "tput_user": 0.0883
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, no cache-dit, FlashAttention 3: 2 input images edited to 1024x1024 (40 steps, true CFG) in 13.4 s end to end, median of 3. The benchmark sends that many inputs; tput_user is images per second.",
+                "num_images": 2,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 13400,
+                        "end_to_end_latency_ms": 13400,
+                        "tput_user": 0.0746
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, no cache-dit, FlashAttention 3: 3 input images edited to 1024x1024 (40 steps, true CFG) in 14.06 s end to end, median of 3. The benchmark sends that many inputs; tput_user is images per second.",
+                "num_images": 3,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 14060,
+                        "end_to_end_latency_ms": 14060,
+                        "tput_user": 0.0711
+                    }
+                }
+            }
+        ]
+    },
+    "ideogram-ai/ideogram-4": {
+        "blackhole_galaxy": [
+            {
+                "_comment": "Requirement: one H200 (the only GPU reference; no multi-GPU one), Ideogram's code, fp8 weights with bf16 math, compiled, cuDNN attention, no cache-dit: one 2048x2048 image at V4_DEFAULT_20 (20 steps, CFG) in 50.46 s end to end, median of 3. tput_user is images per second.",
+                "preset": "V4_DEFAULT_20",
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 20,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 50460,
+                        "end_to_end_latency_ms": 50460,
+                        "tput_user": 0.0198
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU reference; no multi-GPU one), Ideogram's code, fp8 weights with bf16 math, compiled, cuDNN attention, no cache-dit: one 2048x2048 image at V4_QUALITY_48 (48 steps, CFG) in 119.35 s end to end, median of 3. tput_user is images per second.",
+                "preset": "V4_QUALITY_48",
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 48,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 119350,
+                        "end_to_end_latency_ms": 119350,
+                        "tput_user": 0.0084
+                    }
+                }
+            }
+        ]
+    },
+    "black-forest-labs/FLUX.2-klein-4B": {
+        "blackhole_galaxy": [
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 1024x1024 with no input image, 4 steps, no CFG, prompt padded to 512 tokens, in 0.35 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 0,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 350,
+                        "end_to_end_latency_ms": 350,
+                        "tput_user": 2.8571
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 1024x1024 with 1 input image, 4 steps, no CFG, prompt padded to 512 tokens, in 0.7 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 1,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 700,
+                        "end_to_end_latency_ms": 700,
+                        "tput_user": 1.4286
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 1024x1024 with 2 input images, 4 steps, no CFG, prompt padded to 512 tokens, in 1.11 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 2,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1110,
+                        "end_to_end_latency_ms": 1110,
+                        "tput_user": 0.9009
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 1024x1024 with 3 input images, 4 steps, no CFG, prompt padded to 512 tokens, in 1.59 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 3,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1590,
+                        "end_to_end_latency_ms": 1590,
+                        "tput_user": 0.6289
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 2048x2048 with no input image, 4 steps, no CFG, prompt padded to 512 tokens, in 1.69 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 0,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1690,
+                        "end_to_end_latency_ms": 1690,
+                        "tput_user": 0.5917
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 2048x2048 with 1 input image, 4 steps, no CFG, prompt padded to 512 tokens, in 2.19 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 1,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2190,
+                        "end_to_end_latency_ms": 2190,
+                        "tput_user": 0.4566
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 2048x2048 with 2 input images, 4 steps, no CFG, prompt padded to 512 tokens, in 2.8 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 2,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2800,
+                        "end_to_end_latency_ms": 2800,
+                        "tput_user": 0.3571
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: one H200 (the only GPU column covering every configuration; no multi-GPU one), FlashAttention 3, no cache-dit (the 4 steps fall inside its warmup): 2048x2048 with 3 input images, 4 steps, no CFG, prompt padded to 512 tokens, in 3.48 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 3,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 4,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 3480,
+                        "end_to_end_latency_ms": 3480,
+                        "tput_user": 0.2874
+                    }
+                }
+            }
+        ]
+    },
+    "black-forest-labs/flux-3-image-klein": {
+        "blackhole_galaxy": [
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 1024x1024 with no input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 1.04 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 0,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1040,
+                        "end_to_end_latency_ms": 1040,
+                        "tput_user": 0.9615
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 1024x1024 with 1 input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 1.91 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 1,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1910,
+                        "end_to_end_latency_ms": 1910,
+                        "tput_user": 0.5236
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 1024x1024 with 2 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 2.95 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 2,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2950,
+                        "end_to_end_latency_ms": 2950,
+                        "tput_user": 0.339
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 1024x1024 with 4 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 5.5 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 4,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 5500,
+                        "end_to_end_latency_ms": 5500,
+                        "tput_user": 0.1818
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 1024x1024 with 10 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 18.34 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 10,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 18340,
+                        "end_to_end_latency_ms": 18340,
+                        "tput_user": 0.0545
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 2048x2048 with no input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 5.47 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 0,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 5470,
+                        "end_to_end_latency_ms": 5470,
+                        "tput_user": 0.1828
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 2048x2048 with 1 input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 6.26 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 1,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 6260,
+                        "end_to_end_latency_ms": 6260,
+                        "tput_user": 0.1597
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 2048x2048 with 2 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 8.14 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 2,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 8140,
+                        "end_to_end_latency_ms": 8140,
+                        "tput_user": 0.1229
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 2048x2048 with 4 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 11.66 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 4,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 11660,
+                        "end_to_end_latency_ms": 11660,
+                        "tput_user": 0.0858
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 2048x2048 with 10 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 26.49 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 10,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 26490,
+                        "end_to_end_latency_ms": 26490,
+                        "tput_user": 0.0378
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 4096x4096 with no input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 46.87 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 0,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 46870,
+                        "end_to_end_latency_ms": 46870,
+                        "tput_user": 0.0213
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 4096x4096 with 1 input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 47.12 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 1,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 47120,
+                        "end_to_end_latency_ms": 47120,
+                        "tput_user": 0.0212
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 4096x4096 with 2 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 52.22 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 2,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 52220,
+                        "end_to_end_latency_ms": 52220,
+                        "tput_user": 0.0191
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 4096x4096 with 4 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 55.55 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 4,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 55550,
+                        "end_to_end_latency_ms": 55550,
+                        "tput_user": 0.018
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (F4B0, threshold 0.30): one H200 (the H100 cache-dit column is empty; no multi-GPU one), BF16, FlashAttention 3: 4096x4096 with 10 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled, in 84.03 s end to end, median of 3. Applies to a deployment whose spec declares the cache on; listed before the uncached entries, which apply to any deployment.",
+                "dbcache": true,
+                "num_images": 10,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 84030,
+                        "end_to_end_latency_ms": 84030,
+                        "tput_user": 0.0119
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 1024x1024 with no input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 1.23 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 0,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1230,
+                        "end_to_end_latency_ms": 1230,
+                        "tput_user": 0.813
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 1024x1024 with 1 input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 1.63 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 1,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1630,
+                        "end_to_end_latency_ms": 1630,
+                        "tput_user": 0.6135
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 1024x1024 with 2 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 2.11 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 2,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2110,
+                        "end_to_end_latency_ms": 2110,
+                        "tput_user": 0.4739
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 1024x1024 with 4 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 2.63 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 4,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2630,
+                        "end_to_end_latency_ms": 2630,
+                        "tput_user": 0.3802
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 1024x1024 with 10 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 6.91 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 10,
+                "width": 1024,
+                "height": 1024,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 6910,
+                        "end_to_end_latency_ms": 6910,
+                        "tput_user": 0.1447
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 2048x2048 with no input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 1.81 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 0,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1810,
+                        "end_to_end_latency_ms": 1810,
+                        "tput_user": 0.5525
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 2048x2048 with 1 input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 2.24 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 1,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2240,
+                        "end_to_end_latency_ms": 2240,
+                        "tput_user": 0.4464
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 2048x2048 with 2 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 2.87 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 2,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2870,
+                        "end_to_end_latency_ms": 2870,
+                        "tput_user": 0.3484
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 2048x2048 with 4 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 4.1 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 4,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 4100,
+                        "end_to_end_latency_ms": 4100,
+                        "tput_user": 0.2439
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 2048x2048 with 10 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 9.42 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 10,
+                "width": 2048,
+                "height": 2048,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 9420,
+                        "end_to_end_latency_ms": 9420,
+                        "tput_user": 0.1062
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 4096x4096 with no input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 12.15 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 0,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 12150,
+                        "end_to_end_latency_ms": 12150,
+                        "tput_user": 0.0823
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 4096x4096 with 1 input image (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 12.94 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 1,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 12940,
+                        "end_to_end_latency_ms": 12940,
+                        "tput_user": 0.0773
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 4096x4096 with 2 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 14.13 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 2,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 14130,
+                        "end_to_end_latency_ms": 14130,
+                        "tput_user": 0.0708
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 4096x4096 with 4 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 16.02 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 4,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 16020,
+                        "end_to_end_latency_ms": 16020,
+                        "tput_user": 0.0624
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement: 8x H100 with Ulysses sequence parallelism, BF16, no cache-dit: 4096x4096 with 10 input images (each about 1 MP), 16 steps, no CFG, prompt already upsampled (the upsampler is not timed), in 23.3 s end to end, median of 3. tput_user is images per second.",
+                "num_images": 10,
+                "width": 4096,
+                "height": 4096,
+                "max_concurrency": 1,
+                "num_inference_steps": 16,
+                "task_type": "image",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 23300,
+                        "end_to_end_latency_ms": 23300,
+                        "tput_user": 0.0429
+                    }
+                }
+            }
+        ]
+    },
     "black-forest-labs/FLUX.1-dev": {
         "t3k": [
             {
@@ -6454,6 +7245,144 @@
         ]
     },
     "Wan-AI/Wan2.2-I2V-A14B-Diffusers": {
+        "blackhole_galaxy": [
+            {
+                "_comment": "Requirement without DBCache step caching (8x H200 uncached): one 5 s clip (81 frames at 16 fps) at 480p 16:9 (832x480) in 43.4 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 832,
+                "height": 480,
+                "dbcache": false,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 43400,
+                        "end_to_end_latency_ms": 43400,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement without DBCache step caching (8x H200 uncached): one 5 s clip (81 frames at 16 fps) at 480p 9:16 (480x832) in 43.4 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 480,
+                "height": 832,
+                "dbcache": false,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 43400,
+                        "end_to_end_latency_ms": 43400,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement without DBCache step caching (8x H200 uncached): one 5 s clip (81 frames at 16 fps) at 720p 16:9 (1280x720) in 144.3 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 1280,
+                "height": 720,
+                "dbcache": false,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 144300,
+                        "end_to_end_latency_ms": 144300,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement without DBCache step caching (8x H200 uncached): one 5 s clip (81 frames at 16 fps) at 720p 9:16 (720x1280) in 144.3 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 720,
+                "height": 1280,
+                "dbcache": false,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 144300,
+                        "end_to_end_latency_ms": 144300,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (8x H200, rdt 0.12 recipe): one 5 s clip (81 frames at 16 fps) at 480p 16:9 (832x480) in 25.4 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 832,
+                "height": 480,
+                "dbcache": true,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 25400,
+                        "end_to_end_latency_ms": 25400,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (8x H200, rdt 0.12 recipe): one 5 s clip (81 frames at 16 fps) at 480p 9:16 (480x832) in 25.4 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 480,
+                "height": 832,
+                "dbcache": true,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 25400,
+                        "end_to_end_latency_ms": 25400,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (8x H200, rdt 0.12 recipe): one 5 s clip (81 frames at 16 fps) at 720p 16:9 (1280x720) in 76.3 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 1280,
+                "height": 720,
+                "dbcache": true,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 76300,
+                        "end_to_end_latency_ms": 76300,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            },
+            {
+                "_comment": "Requirement with DBCache step caching (8x H200, rdt 0.12 recipe): one 5 s clip (81 frames at 16 fps) at 720p 9:16 (720x1280) in 76.3 s end to end; both orientations of a size share its target. The video benchmark requests each shape and reports clip wall time as ttft. tput_user is left null because the benchmark reports steps/s under that name.",
+                "width": 720,
+                "height": 1280,
+                "dbcache": true,
+                "max_concurrency": 1,
+                "num_inference_steps": 40,
+                "task_type": "video",
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 76300,
+                        "end_to_end_latency_ms": 76300,
+                        "inference_steps_per_second": null,
+                        "tput_user": null
+                    }
+                }
+            }
+        ],
         "t3k": [
             {
                 "max_concurrency": 1,
@@ -7126,40 +8055,42 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 30.2,
-                        "tput": 29.6
+                        "ttft_ms": 116.1,
+                        "tput_user": 50.89,
+                        "tput": 49.0
                     },
                     "measured": {
-                        "ttft_ms": 119.8,
-                        "tput_user": 30.2,
-                        "tput": 29.6,
+                        "ttft_ms": 116.1,
+                        "tput_user": 50.89,
+                        "tput": 49.0,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield on-dispatch benchmarks run 40155707983 (2026-10-25, BH-Quietbox-2, tt-metal 6f5b1fe42ba): prefix cache off per request (cache_salt), server warmed by the prefill ladder, no per-point warmups. Tolerance 0.2."
+                "_comment": "Gating point. Measured on the tt-shield benchmarks run 42174441742 (tt-metal 84a930059a9, GEMMA4_SPEC_SAMPLED_VERIFY on). Previous measured row (benchmarks run 40155707983, the entry with the knob off): ttft 119.8, tput_user 30.2, tput 29.6. Tolerance 0.2. TTFT floor: theoretical.ttft_ms = the best TTFT measured at this point (tt-shield benchmarks run 42174441742) (tt-inference-server#5538). Kept at the shield value on 2026-11-15: a QB2-shaped 4-chip block of the l2-35 Galaxy measures 38.0 tok/s/user at tt-metal eff6247ea08 and 31.3 at 84a930059a9 (the tree of the run above) at this first point after boot, where the adaptive policy decodes plain until its exploration budget fills; re-measure on a tt-shield QB2 run."
             },
             {
                 "isl": 128,
                 "osl": 128,
-                "max_concurrency": 32,
-                "num_prompts": 256,
+                "max_concurrency": 6,
+                "num_prompts": 48,
                 "task_type": "text",
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 27.44,
-                        "tput": 545.3
+                        "ttft_ms": 342.1,
+                        "tput_user": 30.78,
+                        "tput": 164.4
                     },
                     "measured": {
-                        "ttft_ms": 2882.8,
-                        "tput_user": 27.44,
-                        "tput": 545.3,
+                        "ttft_ms": 342.1,
+                        "tput_user": 30.78,
+                        "tput": 164.4,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield on-dispatch benchmarks run 40155707983 (2026-10-25, BH-Quietbox-2, tt-metal 6f5b1fe42ba): prefix cache off per request (cache_salt), server warmed by the prefill ladder, no per-point warmups. Tolerance 0.2."
+                "_comment": "Gating point at the entry's max users. Measured 2026-11-19 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 2048,
@@ -7172,17 +8103,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 28.94,
-                        "tput": 26.3
+                        "ttft_ms": 475.5,
+                        "tput_user": 34.16,
+                        "tput": 29.8
                     },
                     "measured": {
-                        "ttft_ms": 475.5,
-                        "tput_user": 28.94,
-                        "tput": 26.3,
+                        "ttft_ms": 601.4,
+                        "tput_user": 34.06,
+                        "tput": 29.6,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield on-dispatch benchmarks run 40155707983 (2026-10-25, BH-Quietbox-2, tt-metal 6f5b1fe42ba): prefix cache off per request (cache_salt), server warmed by the prefill ladder, no per-point warmups. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-15 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1, one entry at a time) at tt-metal eff6247ea08 (= tt-metal#64930 28e6569) and this catalog (ecdce9c); re-baseline from a tt-shield QB2 run when CI is back. Previous measured: ttft 584.7, tput_user 34.16, tput 29.8. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 8192,
@@ -7195,17 +8127,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 28.69,
-                        "tput": 18.5
+                        "ttft_ms": 2315.7,
+                        "tput_user": 34.49,
+                        "tput": 21.3
                     },
                     "measured": {
-                        "ttft_ms": 2491.0,
-                        "tput_user": 28.69,
-                        "tput": 18.5,
+                        "ttft_ms": 2315.7,
+                        "tput_user": 34.49,
+                        "tput": 21.3,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield on-dispatch benchmarks run 40155707983 (2026-10-25, BH-Quietbox-2, tt-metal 6f5b1fe42ba): prefix cache off per request (cache_salt), server warmed by the prefill ladder, no per-point warmups. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-15 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1, one entry at a time) at tt-metal eff6247ea08 (= tt-metal#64930 28e6569) and this catalog (ecdce9c); re-baseline from a tt-shield QB2 run when CI is back. Previous measured: ttft 2659.2, tput_user 30.33, tput 18.7. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 32768,
@@ -7218,17 +8151,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 27.76,
+                        "ttft_ms": 13058.1,
+                        "tput_user": 27.81,
                         "tput": 7.3
                     },
                     "measured": {
-                        "ttft_ms": 13058.1,
-                        "tput_user": 27.76,
-                        "tput": 7.3,
+                        "ttft_ms": 13510.6,
+                        "tput_user": 27.81,
+                        "tput": 7.1,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield on-dispatch benchmarks run 40155707983 (2026-10-25, BH-Quietbox-2, tt-metal 6f5b1fe42ba): prefix cache off per request (cache_salt), server warmed by the prefill ladder, no per-point warmups. Tolerance 0.2."
+                "_comment": "Gating point. Measured on the tt-shield benchmarks run 42174441742 (tt-metal 84a930059a9, GEMMA4_SPEC_SAMPLED_VERIFY on). Previous measured row (benchmarks run 40155707983, the entry with the knob off): ttft 13058.1, tput_user 27.76, tput 7.3. Tolerance 0.2. TTFT floor: theoretical.ttft_ms = the best TTFT measured at this point (this block's measured run) (tt-inference-server#5538). Kept at the shield value on 2026-11-15: the Galaxy block's 9803.6 ms rides the split-K prefill SDPA, which the QB2 runner's 130-core chips do not take for the 31B's 8 heads per chip (SdpaPrefillSplitK.pays)."
             },
             {
                 "isl": 128,
@@ -7241,9 +8175,9 @@
                 "images_per_prompt": 1,
                 "targets": {
                     "theoretical": {
-                        "ttft_ms": 119.8,
-                        "tput_user": 30.2,
-                        "tput": 29.6
+                        "ttft_ms": 116.1,
+                        "tput_user": 50.89,
+                        "tput": 49.0
                     }
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
@@ -7262,23 +8196,24 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 25.41,
-                        "tput": 25.0
+                        "ttft_ms": 109.8,
+                        "tput_user": 36.77,
+                        "tput": 35.6
                     },
                     "measured": {
-                        "ttft_ms": 136.4,
-                        "tput_user": 29.15,
-                        "tput": 28.5,
+                        "ttft_ms": 148.7,
+                        "tput_user": 36.77,
+                        "tput": 35.5,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_31b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 118.2, tput_user 25.41, tput 25.0. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-16 on l2-35 (Blackhole Galaxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) with GEMMA4_KV_PAIR_SHARD on (this catalog), at tt-metal 97177d684eb (tt-metal#64930: the pair-sharded KV with the pair-view prefill). Previous measured: ttft 143.2, tput_user 36.75, tput 35.6. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
                 "osl": 128,
-                "max_concurrency": 128,
-                "num_prompts": 1024,
+                "max_concurrency": 32,
+                "num_prompts": 256,
                 "task_type": "text",
                 "data_parallel": 4,
                 "image_height": null,
@@ -7286,17 +8221,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 18.73,
-                        "tput": 1804.4
+                        "ttft_ms": 390.8,
+                        "tput_user": 33.65,
+                        "tput": 926.9
                     },
                     "measured": {
-                        "ttft_ms": 2511.2,
-                        "tput_user": 23.92,
-                        "tput": 1520.0,
+                        "ttft_ms": 390.8,
+                        "tput_user": 32.69,
+                        "tput": 914.0,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_31b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 2285.9, tput_user 18.73, tput 1804.4. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-16 on l2-35 (Blackhole Galaxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) with GEMMA4_KV_PAIR_SHARD on (this catalog), at tt-metal 97177d684eb (tt-metal#64930: the pair-sharded KV with the pair-view prefill). Previous measured: ttft 450.8, tput_user 33.65, tput 926.9. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 2048,
@@ -7310,17 +8246,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 24.47,
-                        "tput": 22.3
+                        "ttft_ms": 445.8,
+                        "tput_user": 39.1,
+                        "tput": 34.5
                     },
                     "measured": {
-                        "ttft_ms": 1036.9,
-                        "tput_user": 27.47,
-                        "tput": 25.4,
+                        "ttft_ms": 445.8,
+                        "tput_user": 35.49,
+                        "tput": 31.8,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_31b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 546.7, tput_user 24.47, tput 22.3. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-16 on l2-35 (Blackhole Galaxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) with GEMMA4_KV_PAIR_SHARD on (this catalog), at tt-metal 97177d684eb (tt-metal#64930: the pair-sharded KV with the pair-view prefill). Previous measured: ttft 457.5, tput_user 39.1, tput 34.5. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 8192,
@@ -7334,17 +8271,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 23.5,
-                        "tput": 16.5
+                        "ttft_ms": 1524.9,
+                        "tput_user": 35.43,
+                        "tput": 25.0
                     },
                     "measured": {
-                        "ttft_ms": 2332.2,
-                        "tput_user": 28.17,
-                        "tput": 18.9,
+                        "ttft_ms": 1575.6,
+                        "tput_user": 35.41,
+                        "tput": 24.8,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_31b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 2351.0, tput_user 23.5, tput 16.5. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-16 on l2-35 (Blackhole Galaxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) with GEMMA4_KV_PAIR_SHARD on (this catalog), at tt-metal 97177d684eb (tt-metal#64930: the pair-sharded KV with the pair-view prefill). Previous measured: ttft 1524.9, tput_user 35.43, tput 25.0. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 32768,
@@ -7358,17 +8296,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 20.26,
-                        "tput": 7.5
+                        "ttft_ms": 6318.1,
+                        "tput_user": 35.25,
+                        "tput": 12.9
                     },
                     "measured": {
-                        "ttft_ms": 10333.4,
-                        "tput_user": 25.71,
-                        "tput": 9.4,
+                        "ttft_ms": 6671.5,
+                        "tput_user": 35.06,
+                        "tput": 12.4,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_31b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 10728.3, tput_user 20.26, tput 7.5. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-16 on l2-35 (Blackhole Galaxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) with GEMMA4_KV_PAIR_SHARD on (this catalog), at tt-metal 97177d684eb (tt-metal#64930: the pair-sharded KV with the pair-view prefill). Previous measured: ttft 6318.1, tput_user 35.25, tput 12.9. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
@@ -7382,9 +8321,9 @@
                 "images_per_prompt": 1,
                 "targets": {
                     "theoretical": {
-                        "ttft_ms": 118.2,
-                        "tput_user": 25.41,
-                        "tput": 25.0
+                        "ttft_ms": 109.8,
+                        "tput_user": 36.77,
+                        "tput": 35.6
                     }
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
@@ -7429,6 +8368,46 @@
             }
         ]
     },
+    "IFM/K2-Horizon-MoVA-36B-A4B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the K2-Horizon-7B and Muse-Glimmer entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention.",
+                    "Decode reads the per-token active weights: attention 1.64B + 8/100 routed experts 2.12B + 4/64 value experts",
+                    "0.47B + shared/dense/router 0.43B + untied LM head 0.64B = 5.30B params = 10.6 GB bf16, 2.65 GB per chip",
+                    "= 4.7 ms per step = 211 t/s/u. TTFT is MoE-aware rather than two decode steps: a 127-token prompt routes",
+                    "1016 picks over 100 experts (and 508 over 64 value experts), so prefill streams essentially every weight,",
+                    "36.8B params = 73.6 GB bf16, 18.4 GB per chip = ~33 ms; prefill emits the first token, so no extra step.",
+                    "theoretical only sets the functional (10%) and complete (50%) tiers.",
+                    "Measured: tt-shield benchmarks run 42017156688 (2026-11-05, bh-qb-ge, tt-metal a6b9cc84) gave TTFT 103.8 ms",
+                    "and TPOT 34.6 ms (28.9 t/s/u, 28.5 t/s) at 128/128 c1 n=8. Tolerance 0.2."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "k2_horizon_mova_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 33,
+                        "tput_user": 211,
+                        "tput": 211
+                    },
+                    "measured": {
+                        "ttft_ms": 103.8,
+                        "tput_user": 28.9,
+                        "tput": 28.5,
+                        "tolerance": 0.2
+                    }
+                }
+            }
+        ]
+    },
     "meta-models/Muse-Glimmer-30B": {
         "p300x2": [
             {
@@ -7466,6 +8445,207 @@
             }
         ]
     },
+    "Qwen/Qwen3.6-35B-A3B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the K2-Horizon-7B and Muse-Glimmer entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the untied LM head (input embedding, vision tower and MTP head excluded); config.json arithmetic:",
+                    "decode reads the per-token active weights: attention 1.28B (30 Gated DeltaNet layers x 33.7M + 10 gated full-attention x 27.3M)",
+                    "+ MoE 1.15B (40 layers x [8 of 256 routed experts 25.2M + shared expert 3.1M + router 0.5M]) + LM head 0.51B = 2.95B params",
+                    "= 5.89 GB bf16, 1.47 GB per chip = 2.6 ms per step = 380 t/s/u. TTFT is MoE-aware (the K2-Horizon-MoVA convention): a 127-token",
+                    "prompt makes 1016 picks over 256 experts per layer (~98% hit), so prefill streams every weight, 34.15B params = 68.3 GB bf16,",
+                    "17.1 GB per chip = ~31 ms; prefill emits the first token, so no extra step.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates acceptance (tolerance 0.3, the runner-spread cap of the Kolibri-1 and Muse-Glimmer entries).",
+                    "Measured: placeholder until tt-shield release run 45731816040 (in progress) reports; vllm bench serve at the agentic-models pins",
+                    "(QB2, 2026-11-25, two fresh instances): TTFT mean 207-213 ms, 43.1-44.6 t/s/u, 40.6-41.8 t/s; TTFT 210 ms, throughput the lower ends.",
+                    "Tier: FUNCTIONAL (43.1 t/s/u >= 38 functional, < 190 complete; TTFT 210 ms <= 310 functional, > 62 complete)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "qwen36_35b_a3b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 31,
+                        "tput_user": 380,
+                        "tput": 380
+                    },
+                    "measured": {
+                        "ttft_ms": 210,
+                        "tput_user": 43.1,
+                        "tput": 40.6,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
+    "ornith-ai/Ornith-1.5-9B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the K2-Horizon-7B and Muse-Glimmer entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the untied LM head (input embedding, vision tower and MTP head excluded); config.json arithmetic:",
+                    "attention 2.09B (24 Gated DeltaNet layers x 67.4M + 8 gated full-attention x 58.7M) + MLP 4.83B (32 x 151.0M) + LM head 1.02B",
+                    "= 7.94B params (HF total 9.65B incl. the 1.02B embedding table and 0.70B vision tower + MTP head) = 15.9 GB bf16, 3.97 GB per",
+                    "chip = 7.1 ms per step = 141 t/s/u; TTFT floor two step-times = 14 ms. The deployed BFP8 precision streams fewer bytes.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates acceptance (tolerance 0.3, the runner-spread cap of the Kolibri-1 and Muse-Glimmer entries).",
+                    "Measured: tt-shield release run 45719516469 (2026-11-26, BH-Quietbox-2) at 128/128 c1 n=8: TTFT 59.1 ms, TPOT 9.8 ms",
+                    "(102.2 t/s/u), 98.3 tok/s.",
+                    "Tier: COMPLETE on decode (102.2 >= 70.5 t/s/u); TTFT 59.1 ms is within functional (<= 140) but not complete (<= 28), so FUNCTIONAL overall."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "ornith15_9b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 14,
+                        "tput_user": 141,
+                        "tput": 141
+                    },
+                    "measured": {
+                        "ttft_ms": 59.1,
+                        "tput_user": 102.2,
+                        "tput": 98.3,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
+    "Qwen/Qwen3.6-27B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the K2-Horizon-7B and Muse-Glimmer entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the untied LM head (input embedding, vision tower and MTP head excluded); config.json arithmetic:",
+                    "attention 7.24B (48 Gated DeltaNet layers x 115.9M + 16 gated full-attention x 104.9M) + MLP 17.11B (64 x 267.4M) + LM head",
+                    "1.27B = 25.63B params (HF total 27.78B incl. the 1.27B embedding table and 0.89B vision tower + MTP head) = 51.3 GB bf16,",
+                    "12.8 GB per chip = 22.9 ms per step = 44 t/s/u; TTFT floor two step-times = 46 ms. The deployed BFP8 weights and MTP (K=3)",
+                    "put measured decode above this ceiling.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates acceptance (tolerance 0.3, the runner-spread cap of the Kolibri-1 and Muse-Glimmer entries).",
+                    "Measured: tt-shield release run 45729168002 (2026-11-26, BH-Quietbox-2; the job later failed on the runner, after the",
+                    "benchmarks) at 128/128 c1 n=8: TTFT 182.3 ms (mean of the 8 prompts' first tokens), TPOT 19.6 ms (50.9 t/s/u), 47.8 tok/s.",
+                    "Tier: COMPLETE on decode (50.9 >= 22 t/s/u); TTFT 182 ms is within functional (<= 460) but not complete (<= 92), so FUNCTIONAL overall."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "qwen36_27b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 46,
+                        "tput_user": 44,
+                        "tput": 44
+                    },
+                    "measured": {
+                        "ttft_ms": 182.3,
+                        "tput_user": 50.9,
+                        "tput": 47.8,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
+    "ornith-ai/Ornith-1.5-35B-A3B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the K2-Horizon-7B and Muse-Glimmer entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the untied LM head (input embedding, vision tower and MTP head excluded); config.json arithmetic:",
+                    "the same architecture as Qwen3.6-35B-A3B: 2.95B active params per token (attention 1.28B + MoE 1.15B + LM head 0.51B)",
+                    "= 5.89 GB bf16, 1.47 GB per chip = 2.6 ms per step = 380 t/s/u; TTFT streams all 34.15B params (68.3 GB, 17.1 GB per chip)",
+                    "= ~31 ms, as for Qwen3.6-35B-A3B.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates acceptance (tolerance 0.3, the runner-spread cap of the Kolibri-1 and Muse-Glimmer entries).",
+                    "Measured: tt-shield release run 45731830018 (2026-11-26, BH-Quietbox-2) at 128/128 c1 n=8: TTFT 92.3 ms, TPOT 81.2 ms",
+                    "(12.3 t/s/u), 12.3 tok/s. Decode is a fixed 32-row trace (~67-81 ms per step at any concurrency).",
+                    "Tier: BELOW FUNCTIONAL on decode (12.3 < 38 t/s/u); TTFT 92 ms is within functional (<= 310). Acceptance passes only on the",
+                    "measured block, as for Kolibri-1."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "ornith15_35b_a3b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 31,
+                        "tput_user": 380,
+                        "tput": 380
+                    },
+                    "measured": {
+                        "ttft_ms": 92.3,
+                        "tput_user": 12.3,
+                        "tput": 12.3,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the K2-Horizon-7B and Muse-Glimmer entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the untied LM head (input embedding, vision tower and MTP head excluded); config.json arithmetic:",
+                    "decode reads the per-token active weights: 23 Mamba-2 layers x 38.7M = 0.89B + 6 GQA attention layers x 23.4M = 0.14B + 23 MoE",
+                    "layers x 80.2M (6 of 128 routed relu2 experts 59.9M + shared expert 20.0M + router 0.3M) = 1.84B + LM head 0.35B = 3.23B params",
+                    "= 6.46 GB bf16, 1.61 GB per chip = 2.9 ms per step = 347 t/s/u. TTFT is MoE-aware (the K2-Horizon-MoVA convention): a 127-token",
+                    "prompt makes 762 picks over 128 experts per layer (~99.8% hit), so prefill streams every weight, 31.23B params = 62.5 GB bf16,",
+                    "15.6 GB per chip = ~28 ms; prefill emits the first token, so no extra step.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates acceptance (tolerance 0.3, the runner-spread cap of the Kolibri-1 and Muse-Glimmer entries).",
+                    "Measured: tt-shield release run 45742995602 (2026-11-26, BH-Quietbox-2) at 128/128 c1 n=8: TTFT 86.5 ms, TPOT 14.4 ms",
+                    "(69.4 t/s/u), 66.8 tok/s.",
+                    "Tier: FUNCTIONAL (69.4 t/s/u >= 34.7 functional, < 173.5 complete; TTFT 86.5 ms <= 280 functional, > 56 complete)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "nemotron35_lightning_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 28,
+                        "tput_user": 347,
+                        "tput": 347
+                    },
+                    "measured": {
+                        "ttft_ms": 86.5,
+                        "tput_user": 69.4,
+                        "tput": 66.8,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
     "google/gemma-4-26B-A4B-it": {
         "p300x2": [
             {
@@ -7488,7 +8668,7 @@
                 }
             },
             {
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40120766326 (tt-metal b6e3bd3e4a8). Tolerance 0.2.",
+                "_comment": "Gating point. Measured on the tt-shield benchmarks run 42156852264 (tt-metal 84a930059a9, GEMMA4_SPEC_SAMPLED_VERIFY on). Previous measured row (benchmarks run 40120766326, the plain entry with the knob off): ttft 71.9, tput_user 45.69, tput 44.9. Tolerance 0.2. TTFT floor: theoretical.ttft_ms = the best TTFT measured at this point (tt-shield release run 41350202054) (tt-inference-server#5538). Kept at the shield value on 2026-11-15: a QB2-shaped 4-chip block of the l2-35 Galaxy measures 49.4 tok/s/user at tt-metal eff6247ea08 and 54.2 at 84a930059a9 (the tree of the run above; same replay step, 2.3-2.4 vs 2.5-2.7 accepted tokens per step), so the block itself does not reproduce the QB2 runner; re-measure on a tt-shield QB2 run.",
                 "isl": 128,
                 "osl": 128,
                 "max_concurrency": 1,
@@ -7500,13 +8680,14 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 45.69,
-                        "tput": 44.9
+                        "ttft_ms": 69.6,
+                        "tput_user": 76.1,
+                        "tput": 71.8
                     },
                     "measured": {
-                        "ttft_ms": 71.9,
-                        "tput_user": 45.69,
-                        "tput": 44.9,
+                        "ttft_ms": 113.0,
+                        "tput_user": 76.1,
+                        "tput": 71.8,
                         "tolerance": 0.2
                     }
                 }
@@ -7514,8 +8695,8 @@
             {
                 "isl": 128,
                 "osl": 128,
-                "max_concurrency": 32,
-                "num_prompts": 256,
+                "max_concurrency": 8,
+                "num_prompts": 64,
                 "task_type": "text",
                 "impl": "tt_transformers",
                 "image_height": null,
@@ -7523,17 +8704,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 31.67,
-                        "tput": 835.0
+                        "ttft_ms": 277.7,
+                        "tput_user": 35.6,
+                        "tput": 256.6
                     },
                     "measured": {
-                        "ttft_ms": 891.1,
-                        "tput_user": 31.67,
-                        "tput": 835.0,
+                        "ttft_ms": 277.7,
+                        "tput_user": 35.6,
+                        "tput": 256.6,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40120766326 (tt-metal b6e3bd3e4a8). Tolerance 0.2."
+                "_comment": "Gating point at the entry's max users. Measured 2026-11-19 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 2048,
@@ -7547,17 +8729,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 44.59,
-                        "tput": 40.5
+                        "ttft_ms": 310.5,
+                        "tput_user": 73.33,
+                        "tput": 62.6
                     },
                     "measured": {
-                        "ttft_ms": 310.5,
-                        "tput_user": 44.59,
-                        "tput": 40.5,
+                        "ttft_ms": 313.7,
+                        "tput_user": 73.33,
+                        "tput": 62.6,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40120766326 (tt-metal b6e3bd3e4a8). Tolerance 0.2."
+                "_comment": "Gating point. Measured on the tt-shield benchmarks run 42156852264 (tt-metal 84a930059a9, GEMMA4_SPEC_SAMPLED_VERIFY on). Previous measured row (benchmarks run 40120766326, the plain entry with the knob off): ttft 310.5, tput_user 44.59, tput 40.5. Tolerance 0.2. TTFT floor: theoretical.ttft_ms = the best TTFT measured at this point (this block's measured run) (tt-inference-server#5538)."
             },
             {
                 "isl": 8192,
@@ -7571,17 +8754,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 44.41,
-                        "tput": 30.8
+                        "ttft_ms": 1243.2,
+                        "tput_user": 68.8,
+                        "tput": 41.4
                     },
                     "measured": {
-                        "ttft_ms": 1298.6,
-                        "tput_user": 44.41,
-                        "tput": 30.8,
+                        "ttft_ms": 1243.2,
+                        "tput_user": 68.8,
+                        "tput": 41.4,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40120766326 (tt-metal b6e3bd3e4a8). Tolerance 0.2."
+                "_comment": "Gating point. Measured on the tt-shield benchmarks run 42156852264 (tt-metal 84a930059a9, GEMMA4_SPEC_SAMPLED_VERIFY on). Previous measured row (benchmarks run 40120766326, the plain entry with the knob off): ttft 1298.6, tput_user 44.41, tput 30.8. Tolerance 0.2. TTFT floor: theoretical.ttft_ms = the best TTFT measured at this point (tt-shield benchmarks run 42156852264) (tt-inference-server#5538)."
             },
             {
                 "isl": 32768,
@@ -7595,17 +8779,18 @@
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 43.41,
-                        "tput": 14.3
+                        "ttft_ms": 5597.4,
+                        "tput_user": 46.0,
+                        "tput": 15.3
                     },
                     "measured": {
-                        "ttft_ms": 6028.1,
-                        "tput_user": 43.41,
-                        "tput": 14.3,
+                        "ttft_ms": 5597.4,
+                        "tput_user": 46.0,
+                        "tput": 15.3,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40120766326 (tt-metal b6e3bd3e4a8). Tolerance 0.2."
+                "_comment": "Gating point. Measured on the tt-shield benchmarks run 42156852264 (tt-metal 84a930059a9, GEMMA4_SPEC_SAMPLED_VERIFY on). Previous measured row (benchmarks run 40120766326, the plain entry with the knob off): ttft 6028.1, tput_user 43.41, tput 14.3. Tolerance 0.2. TTFT floor: theoretical.ttft_ms = the best TTFT measured at this point (tt-shield benchmarks run 42156852264) (tt-inference-server#5538)."
             },
             {
                 "isl": 128,
@@ -7619,9 +8804,9 @@
                 "images_per_prompt": 1,
                 "targets": {
                     "theoretical": {
-                        "ttft_ms": 71.9,
-                        "tput_user": 45.69,
-                        "tput": 44.9
+                        "ttft_ms": 69.6,
+                        "tput_user": 76.1,
+                        "tput": 71.8
                     }
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
@@ -7634,47 +8819,49 @@
                 "max_concurrency": 1,
                 "num_prompts": 8,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 37.04,
-                        "tput": 36.2
+                        "ttft_ms": 128.6,
+                        "tput_user": 56.95,
+                        "tput": 54.3
                     },
                     "measured": {
-                        "ttft_ms": 139.4,
-                        "tput_user": 38.26,
-                        "tput": 37.0,
+                        "ttft_ms": 128.6,
+                        "tput_user": 56.95,
+                        "tput": 54.3,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, one 32-chip lane engine, data_parallel_size 4 folded into lanes, the catalog entry's serving config incl. the MTP contract vision class with a lone-row K, 128/256/1024-token lane prefill frames and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template; per-point seed and cache_salt), run galaxy_26b_pad256_x; mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-26, plain lanes entry at eafd079cd3b): ttft 103.5, tput_user 37.04, tput 36.2; the c128 and 2K/8K TTFT are higher on this tree (the batched lane prefill pads the ~144-token prompt to 256 and the lone-row prefill carries the drafter), a tracked follow-up. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
                 "osl": 128,
-                "max_concurrency": 128,
-                "num_prompts": 1024,
+                "max_concurrency": 64,
+                "num_prompts": 512,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 31.88,
-                        "tput": 3165.6
+                        "ttft_ms": 300.7,
+                        "tput_user": 32.9,
+                        "tput": 1810.4
                     },
                     "measured": {
-                        "ttft_ms": 2760.3,
-                        "tput_user": 28.53,
-                        "tput": 2267.3,
+                        "ttft_ms": 300.7,
+                        "tput_user": 32.9,
+                        "tput": 1810.4,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, one 32-chip lane engine, data_parallel_size 4 folded into lanes, the catalog entry's serving config incl. the MTP contract vision class with a lone-row K, 128/256/1024-token lane prefill frames and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template; per-point seed and cache_salt), run galaxy_26b_pad256_x; mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-26, plain lanes entry at eafd079cd3b): ttft 1186.7, tput_user 31.88, tput 3165.6; the c128 and 2K/8K TTFT are higher on this tree (the batched lane prefill pads the ~144-token prompt to 256 and the lone-row prefill carries the drafter), a tracked follow-up. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 2048,
@@ -7682,23 +8869,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 4,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 36.05,
-                        "tput": 32.7
+                        "ttft_ms": 260.1,
+                        "tput_user": 61.81,
+                        "tput": 55.3
                     },
                     "measured": {
-                        "ttft_ms": 740.1,
-                        "tput_user": 36.23,
-                        "tput": 30.1,
+                        "ttft_ms": 260.1,
+                        "tput_user": 61.81,
+                        "tput": 55.3,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, one 32-chip lane engine, data_parallel_size 4 folded into lanes, the catalog entry's serving config incl. the MTP contract vision class with a lone-row K, 128/256/1024-token lane prefill frames and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template; per-point seed and cache_salt), run galaxy_26b_pad256_x; mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-26, plain lanes entry at eafd079cd3b): ttft 388.8, tput_user 36.05, tput 32.7; the c128 and 2K/8K TTFT are higher on this tree (the batched lane prefill pads the ~144-token prompt to 256 and the lone-row prefill carries the drafter), a tracked follow-up. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 8192,
@@ -7706,23 +8894,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 2,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 34.84,
-                        "tput": 26.7
+                        "ttft_ms": 964.3,
+                        "tput_user": 53.75,
+                        "tput": 38.5
                     },
                     "measured": {
-                        "ttft_ms": 1398.3,
-                        "tput_user": 34.95,
-                        "tput": 25.4,
+                        "ttft_ms": 964.3,
+                        "tput_user": 53.75,
+                        "tput": 38.5,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, one 32-chip lane engine, data_parallel_size 4 folded into lanes, the catalog entry's serving config incl. the MTP contract vision class with a lone-row K, 128/256/1024-token lane prefill frames and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template; per-point seed and cache_salt), run galaxy_26b_pad256_x; mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-26, plain lanes entry at eafd079cd3b): ttft 1142.1, tput_user 34.84, tput 26.7; the c128 and 2K/8K TTFT are higher on this tree (the batched lane prefill pads the ~144-token prompt to 256 and the lone-row prefill carries the drafter), a tracked follow-up. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 32768,
@@ -7730,23 +8919,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 1,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 30.56,
-                        "tput": 14.2
+                        "ttft_ms": 3767.8,
+                        "tput_user": 46.41,
+                        "tput": 19.7
                     },
                     "measured": {
-                        "ttft_ms": 4987.3,
-                        "tput_user": 29.99,
-                        "tput": 13.9,
+                        "ttft_ms": 3767.8,
+                        "tput_user": 46.41,
+                        "tput": 19.7,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, one 32-chip lane engine, data_parallel_size 4 folded into lanes, the catalog entry's serving config incl. the MTP contract vision class with a lone-row K, 128/256/1024-token lane prefill frames and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template; per-point seed and cache_salt), run galaxy_26b_pad256_x; mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-26, plain lanes entry at eafd079cd3b): ttft 4864.6, tput_user 30.56, tput 14.2; the c128 and 2K/8K TTFT are higher on this tree (the batched lane prefill pads the ~144-token prompt to 256 and the lone-row prefill carries the drafter), a tracked follow-up. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
@@ -7754,15 +8944,15 @@
                 "max_concurrency": 1,
                 "num_prompts": 8,
                 "task_type": "vlm",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": 896,
                 "image_width": 896,
                 "images_per_prompt": 1,
                 "targets": {
                     "theoretical": {
-                        "ttft_ms": 103.5,
-                        "tput_user": 37.04,
-                        "tput": 36.2
+                        "ttft_ms": 128.6,
+                        "tput_user": 56.95,
+                        "tput": 54.3
                     }
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point (shield run 40276183422) until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
@@ -7851,45 +9041,49 @@
                 "max_concurrency": 1,
                 "num_prompts": 8,
                 "task_type": "text",
+                "impl": "tt_transformers",
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 52.73,
-                        "tput": 51.6
+                        "ttft_ms": 67.2,
+                        "tput_user": 61.25,
+                        "tput": 59.8
                     },
                     "measured": {
-                        "ttft_ms": 70.1,
-                        "tput_user": 52.73,
-                        "tput": 51.6,
+                        "ttft_ms": 67.2,
+                        "tput_user": 61.25,
+                        "tput": 59.8,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40161260166 (tt-metal 6f5b1fe42ba). Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-15 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1, one entry at a time) at tt-metal eff6247ea08 (= tt-metal#64930 28e6569) and this catalog (ecdce9c); re-baseline from a tt-shield QB2 run when CI is back. Previous measured: ttft 67.2, tput_user 54.03, tput 52.9. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
                 "osl": 128,
-                "max_concurrency": 32,
-                "num_prompts": 256,
+                "max_concurrency": 8,
+                "num_prompts": 64,
                 "task_type": "text",
+                "impl": "tt_transformers",
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 47.89,
-                        "tput": 992.3
+                        "ttft_ms": 360.5,
+                        "tput_user": 56.26,
+                        "tput": 391.0
                     },
                     "measured": {
-                        "ttft_ms": 1475.0,
-                        "tput_user": 47.89,
-                        "tput": 992.3,
+                        "ttft_ms": 360.5,
+                        "tput_user": 56.26,
+                        "tput": 391.0,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40161260166 (tt-metal 6f5b1fe42ba). Tolerance 0.2."
+                "_comment": "Gating point at the entry's max users. Measured 2026-11-19 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 2048,
@@ -7897,22 +9091,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 4,
                 "task_type": "text",
+                "impl": "tt_transformers",
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 50.34,
-                        "tput": 45.8
+                        "ttft_ms": 259.9,
+                        "tput_user": 57.78,
+                        "tput": 52.1
                     },
                     "measured": {
-                        "ttft_ms": 270.6,
-                        "tput_user": 50.34,
-                        "tput": 45.8,
+                        "ttft_ms": 259.9,
+                        "tput_user": 57.78,
+                        "tput": 52.1,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40161260166 (tt-metal 6f5b1fe42ba). Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-15 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1, one entry at a time) at tt-metal eff6247ea08 (= tt-metal#64930 28e6569) and this catalog (ecdce9c); re-baseline from a tt-shield QB2 run when CI is back. Previous measured: ttft 292.9, tput_user 57.24, tput 51.0. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 8192,
@@ -7920,22 +9116,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 2,
                 "task_type": "text",
+                "impl": "tt_transformers",
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 49.81,
-                        "tput": 32.1
+                        "ttft_ms": 1009.0,
+                        "tput_user": 58.04,
+                        "tput": 40.0
                     },
                     "measured": {
-                        "ttft_ms": 1433.1,
-                        "tput_user": 49.81,
-                        "tput": 32.1,
+                        "ttft_ms": 1009.0,
+                        "tput_user": 58.04,
+                        "tput": 40.0,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40161260166 (tt-metal 6f5b1fe42ba). Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-15 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1, one entry at a time) at tt-metal eff6247ea08 (= tt-metal#64930 28e6569) and this catalog (ecdce9c); re-baseline from a tt-shield QB2 run when CI is back. Previous measured: ttft 1316.0, tput_user 47.54, tput 32.1. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 32768,
@@ -7943,22 +9141,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 1,
                 "task_type": "text",
+                "impl": "tt_transformers",
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 47.81,
-                        "tput": 13.2
+                        "ttft_ms": 4157.2,
+                        "tput_user": 55.76,
+                        "tput": 19.9
                     },
                     "measured": {
-                        "ttft_ms": 7037.6,
-                        "tput_user": 47.81,
-                        "tput": 13.2,
+                        "ttft_ms": 4157.2,
+                        "tput_user": 55.76,
+                        "tput": 19.9,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured on the tt-shield benchmarks run 40161260166 (tt-metal 6f5b1fe42ba). Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-15 on one 4-chip block of the l2-35 Blackhole Galaxy with the 2-channel QB2 mesh descriptor (local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1, one entry at a time) at tt-metal eff6247ea08 (= tt-metal#64930 28e6569) and this catalog (ecdce9c); re-baseline from a tt-shield QB2 run when CI is back. Previous measured: ttft 6175.7, tput_user 45.51, tput 14.3. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
@@ -7966,17 +9166,54 @@
                 "max_concurrency": 1,
                 "num_prompts": 8,
                 "task_type": "vlm",
+                "impl": "tt_transformers",
                 "image_height": 896,
                 "image_width": 896,
                 "images_per_prompt": 1,
                 "targets": {
                     "theoretical": {
-                        "ttft_ms": 70.1,
-                        "tput_user": 52.73,
-                        "tput": 51.6
+                        "ttft_ms": 67.2,
+                        "tput_user": 61.25,
+                        "tput": 59.8
                     }
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
+            },
+            {
+                "_comment": [
+                    "gemma4_12b_qb2 (agentic-models gemma_4_12b_it). One gated point, 128/128 at 1 user, like the K2-Horizon-7B and",
+                    "Muse-Glimmer-30B entries; the release sweep is reported ungated. The points above are the tt_transformers",
+                    "implementation's own.",
+                    "Theoretical: bf16 weight-streaming roofline, the convention of the other P300X2 entries. Decoder 10.90B + tied",
+                    "LM head 1.01B = 11.91B params = 23.8 GB bf16, 5.95 GB per chip on the 4-chip TP mesh at ~560 GB/s = 10.6 ms per",
+                    "step = 94 t/s/u; TTFT floor two step-times (~21 ms). The deployed BFP8/BFP4 precision streams fewer bytes, so",
+                    "the true ceiling is higher; theoretical only sets the functional (10%) and complete (50%) tiers.",
+                    "Measured: the worst of release runs 39881826134 / 40784172547 / 40917563431 (tt-agentic-bringup-qb2, bh-qb-ge,",
+                    "runners qb2-120-p05t02 / qb2-120-p05t05 / 120-qb2-p04t07): TTFT 36.4-36.7 ms, 67.8-79.7 t/s/u. Tolerance 0.2:",
+                    "decode differs by up to 15% between the runners."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "gemma4_12b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 21,
+                        "tput_user": 94,
+                        "tput": 94
+                    },
+                    "measured": {
+                        "ttft_ms": 36.8,
+                        "tput_user": 67.8,
+                        "tput": 67.0,
+                        "tolerance": 0.2
+                    }
+                }
             }
         ],
         "blackhole_galaxy": [
@@ -7986,47 +9223,49 @@
                 "max_concurrency": 1,
                 "num_prompts": 8,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 44.19,
-                        "tput": 43.4
+                        "ttft_ms": 126.1,
+                        "tput_user": 52.42,
+                        "tput": 50.2
                     },
                     "measured": {
-                        "ttft_ms": 85.1,
-                        "tput_user": 56.82,
-                        "tput": 55.2,
+                        "ttft_ms": 126.1,
+                        "tput_user": 52.42,
+                        "tput": 50.2,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_12b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 72.0, tput_user 44.19, tput 43.4. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
                 "osl": 128,
-                "max_concurrency": 128,
-                "num_prompts": 1024,
+                "max_concurrency": 64,
+                "num_prompts": 512,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 30.03,
-                        "tput": 2999.6
+                        "ttft_ms": 322.9,
+                        "tput_user": 47.89,
+                        "tput": 2708.1
                     },
                     "measured": {
-                        "ttft_ms": 1316.0,
-                        "tput_user": 42.37,
-                        "tput": 2790.0,
+                        "ttft_ms": 322.9,
+                        "tput_user": 47.89,
+                        "tput": 2708.1,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_12b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 1219.4, tput_user 30.03, tput 2999.6. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 2048,
@@ -8034,23 +9273,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 4,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 41.99,
-                        "tput": 38.5
+                        "ttft_ms": 282.9,
+                        "tput_user": 50.29,
+                        "tput": 45.6
                     },
                     "measured": {
-                        "ttft_ms": 573.9,
-                        "tput_user": 54.95,
-                        "tput": 49.0,
+                        "ttft_ms": 282.9,
+                        "tput_user": 50.29,
+                        "tput": 45.6,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_12b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 296.7, tput_user 41.99, tput 38.5. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 8192,
@@ -8058,23 +9298,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 2,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 39.75,
-                        "tput": 28.7
+                        "ttft_ms": 939.7,
+                        "tput_user": 49.99,
+                        "tput": 36.8
                     },
                     "measured": {
-                        "ttft_ms": 1351.0,
-                        "tput_user": 54.35,
-                        "tput": 36.0,
+                        "ttft_ms": 939.7,
+                        "tput_user": 49.99,
+                        "tput": 36.8,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_12b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 1261.2, tput_user 39.75, tput 28.7. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 32768,
@@ -8082,23 +9323,24 @@
                 "max_concurrency": 1,
                 "num_prompts": 1,
                 "task_type": "text",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": null,
                 "image_width": null,
                 "images_per_prompt": null,
                 "targets": {
                     "theoretical": {
-                        "tput_user": 32.68,
-                        "tput": 13.5
+                        "ttft_ms": 3918.5,
+                        "tput_user": 50.42,
+                        "tput": 19.9
                     },
                     "measured": {
-                        "ttft_ms": 5518.3,
-                        "tput_user": 51.55,
-                        "tput": 18.3,
+                        "ttft_ms": 3918.5,
+                        "tput_user": 50.42,
+                        "tput": 19.9,
                         "tolerance": 0.2
                     }
                 },
-                "_comment": "Gating point. Measured 2026-10-31 on a Blackhole Galaxy (bh-glx-exp-b03u14, DP=4, the catalog entry's serving config incl. the MTP contract class, dynamic-K table, fused (1,8) decode and the 256/512/1024 prefill padding policy) at tt-metal arg/gemma4_spec_default 9f8d2ca87ef with the release client construction (vllm bench serve, random dataset, openai-chat: a 128-token prompt is ~144 tokens after the chat template), run galaxy_12b_asship_x (the committed entry, per-point seed and cache_salt as the release client sends them: no prefix-cache hits between points); mean TTFT / 1000 over mean TPOT / output throughput. Previous shield-measured row (2026-10-08): ttft 5572.9, tput_user 32.68, tput 13.5. Tolerance 0.2."
+                "_comment": "Gating point. Measured 2026-11-19 on l2-35 (Blackhole Galaxy, 8 engines x 4 chips behind engine_proxy, local server, benchmarks workflow with ONLY_BENCHMARK_TARGETS=1) at tt-metal#64930 d1a83f2b742 and this catalog. Tolerance 0.2. theoretical = the best value measured at this point so far."
             },
             {
                 "isl": 128,
@@ -8106,15 +9348,15 @@
                 "max_concurrency": 1,
                 "num_prompts": 8,
                 "task_type": "vlm",
-                "data_parallel": 4,
+                "data_parallel": 8,
                 "image_height": 896,
                 "image_width": 896,
                 "images_per_prompt": 1,
                 "targets": {
                     "theoretical": {
-                        "ttft_ms": 72.0,
-                        "tput_user": 44.19,
-                        "tput": 43.4
+                        "ttft_ms": 126.1,
+                        "tput_user": 52.42,
+                        "tput": 50.2
                     }
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
@@ -8528,6 +9770,401 @@
                         "ttft_ms": 68,
                         "tput_user": 65,
                         "tput": 65
+                    }
+                }
+            }
+        ]
+    },
+    "zai-org/GLM-5.3-Flash": {
+        "blackhole_galaxy": [
+            {
+                "_comment": [
+                    "The persistent-stack profiles (tt-metal #64931). theoretical = a measured number of the row's profile as it is",
+                    "configured now, each cited in workflows/model_specs/dev/llm.yaml: served (vLLM) where one exists, else the 8x4 e2e",
+                    "or backend probe. tput_user = 1000 / TPOT (llm_module/target_checks.py); tput = users x tput_user unless a served",
+                    "aggregate exists. Rows with no source at the profile's current build keep their earlier e2e values (listed below).",
+                    "The measured tier is filled by a release run through the server.",
+                    "glm53_flash (8 users on the B 16 build, no narrow widths: a lone user decodes at the full-width step): decode 35.6",
+                    "tok/s per user = the B 16 x 1 M build plain at ISL 128 (8x4 e2e, tt-metal 782ac745e7d); 1 M x 8 = the 45-layer step",
+                    "32.38 ms at 8 distinct users, width 16 (backend probe, tt-metal 65ee95a6db4, 1 run; no TTFT source). Kept from the",
+                    "B 4 build (no B 16 source): the 8 K x 4, 128 K x 4, 1 M x 1 and 1 M x 4 rows and every TTFT. The B 4 build's served",
+                    "TPOT 20.6 ms (48.4 tok/s) does not apply to the B 16 build.",
+                    "glm53_flash_128k (16 users, B 16): decode = the served median ITL 37.5 ms at 128 x 16 (26.7 tok/s per user; a lone",
+                    "user decodes at the same step) and 38.3 ms at 8 K x 16 (26.1); 128 x 16 TTFT 1.2 s and 326 tok/s = the served",
+                    "packed-prefill run (GLM53_PF_PACKED 2048:8). Kept (no served source): the 128 x 1 and 8 K x 16 TTFTs, 130816 x 16.",
+                    "glm53_flash_1m: 1,040,000 / 896 x 1 = the served run (tt-metal 33279e5bbfa, greedy, speculation on): a cold 1 M",
+                    "prefill 229.5 s, 113.5 tok/s per user. Its 2 / 4 / 8-user points are not expressible as rows: their TTFTs were",
+                    "prefix-cache hits and their users decoded together, while the benchmark salts the prefix cache (cold prompts), so",
+                    "each later user's 229.5 s prefill runs beside the earlier users' decode.",
+                    "The glm53_flash_1m measured tier (the target gate, tolerance 0.2): two TIS release runs on 2026-11-19 (ci-nightly,",
+                    "tt-metal aa822f5df1e and 5cc6ac5624b, vllm-tt-plugin 97c8883), each metric the conservative value of the two (TTFT",
+                    "the larger, throughputs the smaller): concurrency-8 TTFT moved 25 % between them (queue order), TPOT up to 10 % (MTP",
+                    "acceptance on random prompts). Gated points: 128 / 128 x 1 and x 8 (the profile's max users), 2,048 x 1, 8,192 x 1,",
+                    "32,768 x 1 and 1,040,000 / 896 x 1. The 1 M row's tput is the request's output rate over its TTFT + decode (3.8",
+                    "tok/s), not users x tput_user: one cold 1 M request spends ~229 s of its ~235 s in the prefill."
+                ],
+                "impl": "glm53_flash",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 900,
+                        "tput_user": 35.6,
+                        "tput": 35.6
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 4,
+                "num_prompts": 32,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2500,
+                        "tput_user": 35.6,
+                        "tput": 142.4
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash",
+                "isl": 128,
+                "osl": 1024,
+                "max_concurrency": 4,
+                "num_prompts": 16,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2500,
+                        "tput_user": 35.6,
+                        "tput": 142.4
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash",
+                "isl": 8192,
+                "osl": 128,
+                "max_concurrency": 4,
+                "num_prompts": 8,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 9500,
+                        "tput_user": 36.7,
+                        "tput": 146.8
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash",
+                "isl": 131072,
+                "osl": 128,
+                "max_concurrency": 4,
+                "num_prompts": 4,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 146000,
+                        "tput_user": 36.0,
+                        "tput": 144.0
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash",
+                "isl": 1047612,
+                "osl": 160,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 345000,
+                        "tput_user": 35.4,
+                        "tput": 35.4
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash",
+                "isl": 1047612,
+                "osl": 160,
+                "max_concurrency": 4,
+                "num_prompts": 4,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1379000,
+                        "tput_user": 35.4,
+                        "tput": 141.6
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash",
+                "isl": 1047612,
+                "osl": 160,
+                "max_concurrency": 8,
+                "num_prompts": 8,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": null,
+                        "tput_user": 30.9,
+                        "tput": 247.2
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_128k",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2000,
+                        "tput_user": 26.7,
+                        "tput": 26.7
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_128k",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 16,
+                "num_prompts": 128,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1200,
+                        "tput_user": 26.7,
+                        "tput": 326.0
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_128k",
+                "isl": 128,
+                "osl": 1024,
+                "max_concurrency": 16,
+                "num_prompts": 64,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1200,
+                        "tput_user": 26.7,
+                        "tput": 427.2
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_128k",
+                "isl": 8192,
+                "osl": 128,
+                "max_concurrency": 16,
+                "num_prompts": 32,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 37500,
+                        "tput_user": 26.1,
+                        "tput": 417.6
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_128k",
+                "isl": 130816,
+                "osl": 128,
+                "max_concurrency": 16,
+                "num_prompts": 16,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 583000,
+                        "tput_user": 14.0,
+                        "tput": 224.0
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 1040000,
+                "osl": 896,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 229500,
+                        "tput_user": 113.5,
+                        "tput": 3.8
+                    },
+                    "measured": {
+                        "ttft_ms": 227561.1,
+                        "tput_user": 117.2,
+                        "tput": 3.8,
+                        "tolerance": 0.2
+                    }
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 241.5,
+                        "tput_user": 107.5,
+                        "tput": 90.0,
+                        "tolerance": 0.2
+                    }
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 8,
+                "num_prompts": 64,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 1009.3,
+                        "tput_user": 33.9,
+                        "tput": 222.9,
+                        "tolerance": 0.2
+                    }
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 2048,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 602.2,
+                        "tput_user": 95.9,
+                        "tput": 66.4,
+                        "tolerance": 0.2
+                    }
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 8192,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 2,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 1712.0,
+                        "tput_user": 101.6,
+                        "tput": 43.2,
+                        "tolerance": 0.2
+                    }
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 32768,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 6417.2,
+                        "tput_user": 91.0,
+                        "tput": 16.4,
+                        "tolerance": 0.2
                     }
                 }
             }

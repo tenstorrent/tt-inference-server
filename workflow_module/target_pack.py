@@ -48,6 +48,15 @@ class TargetPack(Protocol):
         """The model's eval config (``.tasks`` list), or None if not onboarded."""
         ...
 
+    def eval_config_for_spec(self, model_spec: Any) -> Optional[Any]:
+        """The eval config of this serving profile, or None if not onboarded.
+
+        A pack whose content varies per profile (two implementations of one
+        checkpoint) overrides this; by default it is the HF repo's config.
+        Callers go through :func:`eval_config_for_spec`, never this directly.
+        """
+        return self.eval_config(model_spec.hf_model_repo)
+
     def resolve_eval_reference(self, score: Any, limit_mode: Any) -> Mapping[str, Any]:
         """Reference score/tolerance for a task score under a limit mode."""
         ...
@@ -72,6 +81,12 @@ class TargetPack(Protocol):
 
     def smoke_test_benchmark_config(self, config: Any, device: Any) -> Any:
         """Narrow a benchmark config to its smoke-test shape for ``device``."""
+        ...
+
+    def concurrency_sweep_benchmark_config(
+        self, config: Any, model_spec: Any, device: Any
+    ) -> Any:
+        """Widen a benchmark config's concurrencies for ``--concurrency-sweeps``."""
         ...
 
     # --- agentic traces ---
@@ -145,3 +160,22 @@ def get_target_pack() -> TargetPack:
         logger.debug("No TargetPack registered; using Tenstorrent reference_config.")
         _target_pack = TenstorrentTargetPack()
     return _target_pack
+
+
+def eval_config_for_spec(
+    model_spec: Any, pack: Optional[TargetPack] = None
+) -> Optional[Any]:
+    """The eval config a run of ``model_spec`` uses, or None if not onboarded.
+
+    The one eval-config lookup of a run: context construction, venv
+    provisioning, the standard lm-eval path, the agentic path (which reads the
+    context) and setup validation all resolve here, so a run cannot provision
+    one profile's tasks and execute another's. ``pack`` defaults to the
+    registered pack; a pack without the per-profile hook (duck-typed packs)
+    resolves by HF repo.
+    """
+    pack = pack if pack is not None else get_target_pack()
+    for_spec = getattr(pack, "eval_config_for_spec", None)
+    if for_spec is not None:
+        return for_spec(model_spec)
+    return pack.eval_config(model_spec.hf_model_repo)

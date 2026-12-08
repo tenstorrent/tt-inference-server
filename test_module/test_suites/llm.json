@@ -295,6 +295,28 @@
     },
     {
       "models": [
+        "mimo_v2_6_flash_rl",
+        "mimo_v2_6_flash_mopd"
+      ],
+      "devices": [
+        "super_cluster"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance through the dynamo frontend (thinking off per request)",
+          "_comment": "MiMo-V2.6-Flash-RL on the Blaze d-gen P/D deployment (one slot). The checks read message.content with small token budgets; MiMo's chat template skips thinking only when enable_thinking is false, so each request sets it. The tool-call schema checks the other super_cluster models run need a GPU reference threshold first.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "glm_5_3"
       ],
       "devices": [
@@ -1180,6 +1202,38 @@
         {
           "enabled": true,
           "template": "VLLMParamConformanceTest"
+        }
+      ]
+    },
+    {
+      "devices": [
+        "p300x2"
+      ],
+      "impls": [
+        "qwen36_35b_a3b_qb2",
+        "ornith15_9b_qb2",
+        "qwen36_27b_qb2",
+        "ornith15_35b_a3b_qb2",
+        "nemotron35_lightning_qb2"
+      ],
+      "models": [
+        "Qwen/Qwen3.6-35B-A3B",
+        "ornith-ai/Ornith-1.5-9B",
+        "Qwen/Qwen3.6-27B",
+        "ornith-ai/Ornith-1.5-35B-A3B",
+        "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "The five QB2 agentic-models specs. Known failures are waived per model in the dev spec known_issues.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
         }
       ]
     }

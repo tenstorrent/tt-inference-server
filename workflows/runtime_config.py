@@ -48,6 +48,9 @@ class RuntimeConfig:
 
     # Dev / override
     dev_mode: bool = False
+    # With dev_mode: the container keeps the server code of its image (the host
+    # source dirs are not mounted over it); see run.py --no-source-mounts.
+    no_source_mounts: bool = False
     no_auth: bool = False
     print_docker_cmd: bool = False
     override_docker_image: Optional[str] = None
@@ -131,6 +134,8 @@ class RuntimeConfig:
     host_weights_dir: Optional[str] = None
     # Host path to the selected immutable Quetzal package directory.
     quetzal_package_root: Optional[str] = None
+    # Host directory mounted as the container's tt-metal kernel cache.
+    kernel_cache_dir: Optional[str] = None
     # Label giving custom weights a distinct identity; see derive_custom_weights_spec.
     custom_weights: Optional[str] = None
     image_user: str = "1000"
@@ -178,6 +183,7 @@ class RuntimeConfig:
             bind_host=args.bind_host,
             server_url=args.server_url,
             dev_mode=args.dev_mode,
+            no_source_mounts=getattr(args, "no_source_mounts", False),
             no_auth=args.no_auth,
             print_docker_cmd=args.print_docker_cmd,
             override_docker_image=args.override_docker_image,
@@ -234,6 +240,7 @@ class RuntimeConfig:
             host_hf_cache=args.host_hf_cache,
             host_weights_dir=args.host_weights_dir,
             quetzal_package_root=getattr(args, "quetzal_package_root", None),
+            kernel_cache_dir=getattr(args, "kernel_cache_dir", None),
             custom_weights=getattr(args, "custom_weights", None),
             image_user=args.image_user,
             skip_system_sw_validation=args.skip_system_sw_validation,

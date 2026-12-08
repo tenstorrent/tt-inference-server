@@ -50,6 +50,7 @@ git checkout -b stable
 
 Within the `models-ci-config.json` file, update which models and devices should belong to the upcoming release. 
 Remove all the entries from the release list, which are not going to be actually released.
+This is for a manual release that runs the scripts without `--release-input`: they then release every entry with a release flag. With `--release-input scripts/release/release_input.yaml`, as the automation runs them, the flags can stay and the file lists what the release ships (`README_AUTOMATION.md`, Steps 1 and 2).
 
 ## Step 2: update `VERSION` file
 
@@ -104,6 +105,8 @@ Script that will execute this promotion automatically is:
 `python3  scripts/release/promote_dev_spec_to_prod.py --version 0.17.0  --tt-metal-commit b4bd581 --vllm-commit 1234567`
 
 Script will take into account only models which are planned for the current release (have defined `release` job in `models-ci-config.json`)
+
+To promote only what a release lists, as the automation does, add `--release-input scripts/release/release_input.yaml` (see `README_AUTOMATION.md`, Step 2). The same option exists on `build_release_artifacts.py`, `create_post_release_pr.py` and `build_release_manifest.py`. An entry served from the agentic-models image takes its pins from the tag in the `agentic_image` line of `models-ci-config.json`, not from `--tt-metal-commit` / `--vllm-commit`. For its code link give `--agentic-code-revision <commit>`: the agentic-models commit the image was built from. The tt-shield job `resolve-agentic-models-image` prints it as `agentic-models-commit`. Without the option the link uses the revision `workflows/model_spec.py` names for the implementation, which can be older than the code in the image.
 
 Once the script is executed we need to verify which changes are being introduced into the production catalogue.
 
@@ -209,6 +212,24 @@ crane copy <src> <dst>
 # crane copy ghcr.io/tenstorrent/tt-shield/vllm-tt-metal-src-dev-ubuntu-22.04-amd64:0.13.0-80180b9d7d07ea9fcc99f723d4d46fe7a0b233bd-7678b70-76185610710  ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.14.0-80180b9-7678b70
 
 #crane copy ghcr.io/tenstorrent/tt-shield/tt-media-inference-server:0.13.0-80180b9d7d07ea9fcc99f723d4d46fe7a0b233bd-e799052-76185610891 ghcr.io/tenstorrent/tt-media-inference-server:0.14.0-80180b9
+```
+
+An entry served from the agentic-models image (`image_source: agentic-models` in `models-ci-config.json`) has its own image. tt-shield does not build it, so copy it by the digest the run tested, to its own release name. The digest is in the log of the tt-shield job `resolve-agentic-models-image` (`agentic-models-image-digest=`); the tt-metal and vLLM commits of the name are the ones in the tag of the `agentic_image` line (tt-metal cut to 12 characters):
+```bash
+crane copy ghcr.io/tenstorrent/agentic-models/vllm-server@sha256:<digest> \
+  ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:<version>-<tt-metal commit>-<vLLM commit>
+```
+This image needs the catalogue too (Step 2), with one difference: its file holds only the entries that name it. Make that file from the generated `model_spec.json` and pack it in place of the whole one, under the same name `model_spec.json` (step 6 below):
+```bash
+python3 scripts/release/agentic_models.py image-catalogue --catalogue model_spec.json \
+  --image ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:<version>-<tt-metal commit>-<vLLM commit> \
+  --out model_spec.own.json
+```
+Then check that the file starts what the release publishes on the image (an `::error::` line means it does not; a `::warning::` line names an entry that needs `--impl`):
+```bash
+python3 scripts/release/agentic_models.py check-image-catalogue --catalogue model_spec.own.json \
+  --published release_model_spec.json \
+  --image ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:<version>-<tt-metal commit>-<vLLM commit>
 ```
 ## Step 2: Re-bake the model catalogue into the copied image
 
@@ -440,6 +461,8 @@ already deflate zips, so recompressing them buys under 1%.
 
 This layout has been identical since v0.13.0. Do not change it without checking
 who consumes it.
+A `report_release_<model>_<device>.zip` in place of a bundle means that job's logs
+upload failed; it holds the job's report and model spec only (see the build's `WARNING`).
 
 > **Opening the package on macOS.** Off the Release page it is two archives deep and
 > double-clicking works. `release-automation.yml` also publishes it as the

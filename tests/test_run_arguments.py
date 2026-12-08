@@ -30,7 +30,9 @@ from workflows.validate_setup import (
 from workflows.device_utils import _get_tt_smi_board_type_counts, infer_default_device
 from workflows.model_spec import get_runtime_model_spec
 from workflows.run_docker_server import (
+    format_docker_command,
     generate_docker_run_command,
+    get_dev_mode_media_server_env_vars,
     get_media_server_docker_env_vars,
 )
 from workflows.runtime_config import RuntimeConfig
@@ -616,6 +618,44 @@ class TestModelSpecCliArgsCompatibility:
         assert args.tt_metal_home is None
         assert args.vllm_dir is None
 
+    def test_no_source_mounts_is_off_unless_asked(self, base_args):
+        """--dev-mode alone keeps mounting the checkout's source into the container."""
+        with patch("sys.argv", ["run.py"] + base_args + ["--dev-mode"]):
+            args = parse_arguments()
+        assert args.no_source_mounts is False
+        assert RuntimeConfig.from_args(args).no_source_mounts is False
+        # A caller that builds its own arguments and knows nothing of the switch.
+        older = argparse.Namespace(**vars(args))
+        del older.no_source_mounts
+        assert RuntimeConfig.from_args(older).no_source_mounts is False
+
+    def test_no_source_mounts_reaches_the_runtime_config(self, base_args):
+        """What CI passes for an image it did not build: the image is tested as it is."""
+        full_args = base_args + [
+            "--docker-server",
+            "--dev-mode",
+            "--override-docker-image",
+            "custom:latest",
+            "--no-source-mounts",
+        ]
+        with patch("sys.argv", ["run.py"] + full_args):
+            args = parse_arguments()
+        assert args.dev_mode is True
+        assert args.no_source_mounts is True
+        assert RuntimeConfig.from_args(args).no_source_mounts is True
+
+    def test_run_log_says_when_the_image_keeps_its_own_server_code(
+        self, mock_runtime_config
+    ):
+        """The summary at the top of a run's log is where a reader checks how it ran."""
+        from run import format_cli_args_summary
+
+        assert "no_source_mounts" not in format_cli_args_summary(mock_runtime_config)
+        mock_runtime_config.dev_mode = True
+        mock_runtime_config.no_source_mounts = True
+        summary = format_cli_args_summary(mock_runtime_config)
+        assert "  no_source_mounts:           True" in summary.splitlines()
+
     def test_tt_metal_home_parsing(self, base_args):
         """Test --tt-metal-home parsing."""
         full_args = base_args + ["--local-server", "--tt-metal-home", "/srv/tt-metal"]
@@ -727,6 +767,41 @@ class TestModelSpecCliArgsCompatibility:
             args = parse_arguments()
 
         assert args.quetzal_package_root == "/mnt/models/sha256-package"
+
+    def test_kernel_cache_dir_parsing(self, base_args, tmp_path):
+        """--kernel-cache-dir is off by default and stored as an absolute path."""
+        with patch("sys.argv", ["run.py"] + base_args + ["--docker-server"]):
+            args = parse_arguments()
+        assert args.kernel_cache_dir is None
+
+        cache_dir = tmp_path / "kernel_cache"
+        relative = os.path.relpath(cache_dir)
+        full_args = base_args + ["--docker-server", "--kernel-cache-dir", relative]
+        with patch("sys.argv", ["run.py"] + full_args):
+            args = parse_arguments()
+        assert args.kernel_cache_dir == str(cache_dir.resolve())
+
+    def test_kernel_cache_dir_requires_docker_server(self, base_args, capsys):
+        full_args = base_args + ["--kernel-cache-dir", "/tmp/kernel_cache"]
+        with patch("sys.argv", ["run.py"] + full_args):
+            with pytest.raises(SystemExit):
+                parse_arguments()
+        assert "--kernel-cache-dir requires --docker-server" in capsys.readouterr().err
+
+    def test_kernel_cache_dir_refuses_a_comma(
+        self, base_args, tmp_path, monkeypatch, capsys
+    ):
+        """A comma in the resolved path is refused, also one the current directory adds."""
+        folder = tmp_path / "a,b"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+        for value in (str(folder / "kernel_cache"), "kernel_cache"):
+            full_args = base_args + ["--docker-server", "--kernel-cache-dir", value]
+            with patch("sys.argv", ["run.py"] + full_args):
+                with pytest.raises(SystemExit):
+                    parse_arguments()
+            error = capsys.readouterr().err
+            assert "docker --mount separates its fields with commas" in error
 
     def test_service_port_defaults_to_443_for_https_server_url(self, base_args):
         """--server-url https://host without a port targets 443 by default."""
@@ -1023,6 +1098,23 @@ class TestRuntimeValidation:
         with patch.dict("workflows.validate_setup.MODEL_SPECS", {}):
             validate_runtime_args(mock_model_spec, mock_runtime_config)
 
+    def test_kernel_cache_dir_rejected_for_multihost_device(
+        self, mock_model_spec, mock_runtime_config
+    ):
+        """The multi-host launch path does not mount the kernel cache."""
+        mock_runtime_config.workflow = "server"
+        mock_runtime_config.docker_server = True
+        mock_runtime_config.kernel_cache_dir = "/tmp/kernel_cache"
+        with patch.dict(
+            "workflows.validate_setup.MODEL_SPECS",
+            {mock_model_spec.model_id: mock_model_spec},
+        ):
+            validate_runtime_args(mock_model_spec, mock_runtime_config)
+
+            mock_runtime_config.device = "dual_galaxy"
+            with pytest.raises(ValueError, match="--kernel-cache-dir is not supported"):
+                validate_runtime_args(mock_model_spec, mock_runtime_config)
+
 
 class TestOverrideArgsIntegration:
     """Test override arguments integration with model_spec apply_runtime_args."""
@@ -1130,6 +1222,28 @@ class TestOverrideArgsIntegration:
             assert env_var_found, (
                 f"RUNTIME_MODEL_SPEC_JSON_PATH not found in docker command: {docker_command}"
             )
+            assert "TT_SUBMESH_ENGINE_HOST=0.0.0.0" not in docker_command
+
+            # Submesh engines: each engine port is published on the host's loopback (vllm-router does not proxy
+            # their /metrics), and the engines bind all of the container's interfaces.
+            mock_model_spec.device_model_spec.vllm_args = {
+                "data_parallel_size": 2,
+                "data_parallel_external_lb": True,
+            }
+            docker_command, _ = generate_docker_run_command(
+                mock_model_spec, mock_runtime_config, mock_setup_config, json_fpath
+            )
+            published = [
+                docker_command[i + 1]
+                for i, arg in enumerate(docker_command)
+                if arg == "--publish"
+            ]
+            assert published == [
+                "0.0.0.0:8000:8000",
+                "127.0.0.1:8001:8001",
+                "127.0.0.1:8002:8002",
+            ]
+            assert "TT_SUBMESH_ENGINE_HOST=0.0.0.0" in docker_command
 
     def test_default_mode_uses_docker_volume_and_user(self, mock_setup_config):
         """Test default mode emits type=volume mount and --user 1000."""
@@ -1347,6 +1461,43 @@ class TestOverrideArgsIntegration:
                     assert not env_setting.startswith("TT_MODEL_SPEC_JSON_PATH=")
                     assert not env_setting.startswith("RUNTIME_MODEL_SPEC_JSON_PATH=")
 
+    def test_kernel_cache_dir_mounts_host_dir_as_tt_metal_cache(
+        self, mock_setup_config
+    ):
+        """--kernel-cache-dir adds a read-write bind mount and TT_METAL_CACHE; without it neither appears."""
+        mock_model_spec = self._make_mock_model_spec()
+        mock_runtime_config = self._make_mock_runtime_config()
+        container_dir = "/home/container_app_user/tt_metal_kernel_cache"
+        mount = f"type=bind,src=/host/kernel_cache,dst={container_dir}"
+        env_setting = f"TT_METAL_CACHE={container_dir}"
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.DeviceTypes"), patch(
+            "workflows.run_docker_server.short_uuid", return_value="test123"
+        ):
+            default_command, _ = generate_docker_run_command(
+                mock_model_spec, mock_runtime_config, mock_setup_config
+            )
+            mock_runtime_config.kernel_cache_dir = "/host/kernel_cache"
+            docker_command, _ = generate_docker_run_command(
+                mock_model_spec, mock_runtime_config, mock_setup_config
+            )
+
+        assert not any(
+            container_dir in arg or arg.startswith("TT_METAL_CACHE=")
+            for arg in default_command
+        )
+        image_index = docker_command.index("test:image")
+        mount_index = docker_command.index(mount)
+        env_index = docker_command.index(env_setting)
+        assert docker_command[mount_index - 1] == "--mount"
+        assert docker_command[env_index - 1] == "-e"
+        assert mount_index < image_index and env_index < image_index
+        printed_command = format_docker_command(docker_command)
+        assert f"--mount {mount}" in printed_command
+        assert f"-e {env_setting}" in printed_command
+
 
 class TestMediaServerDockerEnvVars:
     def test_single_runner_sdxl_uses_cpp_server(self):
@@ -1427,6 +1578,22 @@ class TestMediaServerDockerEnvVars:
 
         assert env_vars.get("SERVER_MODE") != "cpp"
         assert env_vars["HF_HOME"] == "/home/container_app_user/cache_root/huggingface"
+
+    @pytest.mark.parametrize("dev_mode", [True, False])
+    def test_only_dev_mode_fetches_media_urls_from_public_hosts(self, dev_mode):
+        runtime_config = RuntimeConfig(
+            model="Wan2.2-I2V-A14B-Diffusers",
+            workflow="spec_tests",
+            device="blackhole_galaxy",
+            dev_mode=dev_mode,
+        )
+
+        env_vars = get_dev_mode_media_server_env_vars(runtime_config)
+
+        if dev_mode:
+            assert env_vars == {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
+        else:
+            assert env_vars == {}
 
 
 class TestSecretsHandling:

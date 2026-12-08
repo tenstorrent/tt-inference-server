@@ -51,12 +51,25 @@ def generate_docker_tag(
         return f"{version}-{tt_metal_commit[:max_tag_len]}"
 
 
-def generate_code_link(
-    repo_url: str, tt_metal_commit: Optional[str], code_path: str
-) -> str:
-    if tt_metal_commit is None:
-        raise ValueError("Cannot generate code link: tt_metal_commit is None")
-    return f"{repo_url}/tree/{tt_metal_commit}/{code_path}"
+def generate_code_link(repo_url: str, revision: Optional[str], code_path: str) -> str:
+    """``code_path`` at ``revision`` of ``repo_url`` (see ``ImplSpec.source_revision``)."""
+    if revision is None:
+        raise ValueError("Cannot generate code link: revision is None")
+    return f"{repo_url}/tree/{revision}/{code_path}"
+
+
+# Implementations whose code lives in tenstorrent/agentic-models are served by the vLLM
+# server image that repository builds, not by the image built from this one. A release
+# publishes that image under its own package, so the two never share a name.
+AGENTIC_MODELS_REPO_URL = "https://github.com/tenstorrent/agentic-models"
+AGENTIC_MODELS_RELEASE_IMAGE = (
+    "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server"
+)
+
+
+def is_agentic_models_impl(impl: Optional["ImplSpec"]) -> bool:
+    """Whether an implementation's code lives in tenstorrent/agentic-models."""
+    return impl is not None and impl.repo_url == AGENTIC_MODELS_REPO_URL
 
 
 def generate_default_docker_link(
@@ -65,8 +78,16 @@ def generate_default_docker_link(
     vllm_commit: Optional[str],
     inference_engine: str = "",
     multihost: bool = False,
+    impl: Optional["ImplSpec"] = None,
 ) -> str:
     _default_docker_tag = generate_docker_tag(version, tt_metal_commit, vllm_commit)
+    if is_agentic_models_impl(impl):
+        if not vllm_commit:
+            raise ValueError(
+                "Cannot generate docker link: an agentic-models implementation is "
+                "served by a vLLM image, vllm_commit is required"
+            )
+        return f"{AGENTIC_MODELS_RELEASE_IMAGE}:{_default_docker_tag}"
     if vllm_commit is not None:
         if multihost:
             _default_docker_repo = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-multihost-ubuntu-22.04-amd64"
@@ -265,6 +286,20 @@ class ImplSpec:
     impl_name: str
     repo_url: str
     code_path: str
+    # The revision of repo_url that holds code_path. None: the spec's tt_metal_commit,
+    # right for an implementation in tt-metal; one in another repository sets its own.
+    code_revision: Optional[str] = None
+
+    def source_revision(
+        self, tt_metal_commit: Optional[str], released: Optional[str] = None
+    ) -> Optional[str]:
+        """The revision source links use.
+
+        ``released`` is the one a release recorded for an entry (a prod template's
+        ``code_revision``: the commit its image was built from). Else this
+        implementation's own ``code_revision``, else ``tt_metal_commit``.
+        """
+        return released or self.code_revision or tt_metal_commit
 
 
 tt_transformers_impl = ImplSpec(
@@ -314,6 +349,12 @@ speecht5_impl = ImplSpec(
     impl_name="speecht5-tts",
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/experimental/speecht5_tts",
+)
+tt_tts_impl = ImplSpec(
+    impl_id="tt_tts",
+    impl_name="tt-tts",
+    repo_url="https://github.com/tenstorrent/tt-inference-server",
+    code_path="tt-media-server/cpp_server",
 )
 qwen3_tts_impl = ImplSpec(
     impl_id="qwen3_tts",
@@ -455,6 +496,20 @@ kolibri_1_qb2_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/autoports/aleph_alpha_kolibri_1_bf16",
 )
+# tenstorrent/agentic-models main at the merge of tenstorrent/agentic-models#300, the first
+# commit that holds all seven QB2 packages these impls serve (source links use it, not the
+# spec's tt_metal_commit, which names a tt-metal commit).
+AGENTIC_MODELS_QB2_REVISION = "3d7200253f6f5415849d02f926513517ba8febb2"
+# google/gemma-4-12B-it TP4 on QB2 served from the tenstorrent/agentic-models package
+# gemma_4_12b_it (architecture TTGemma4_12BQB2ForCausalLM, registered from the package's
+# vllm_metadata.json through EXTRA_MODELS_DIR), produced by the tt-model-bringup pipeline.
+gemma4_12b_qb2_impl = ImplSpec(
+    impl_id="gemma4_12b_qb2",
+    impl_name="gemma4-12b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/gemma_4_12b_it/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
 # C++ Blaze media server. Remote SUPER_CLUSTER catalog entries use this.
 blaze_impl = ImplSpec(
     impl_id="blaze",
@@ -472,6 +527,61 @@ k2_horizon_7b_qb2_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/k2_horizon_7b_qb2",
 )
+# IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 on QB2 served from the tenstorrent/agentic-models package
+# k2_horizon_mova_36b_a4b (architecture TTK2HorizonMoVAQB2ForCausalLM, registered from the
+# package's vllm_metadata.json through EXTRA_MODELS_DIR), produced by the tt-model-bringup pipeline.
+k2_horizon_mova_qb2_impl = ImplSpec(
+    impl_id="k2_horizon_mova_qb2",
+    impl_name="k2-horizon-mova-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/k2_horizon_mova_36b_a4b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+
+# Five QB2 (P300X2, 1x4 mesh) tt-model-bringup ports served from tenstorrent/agentic-models
+# packages (src/agentic_models/models/<package>/vllm). Each registers through
+# TT_MODEL_CLASS_OVERRIDES on the checkpoint's own TT-prefixed architecture (dev/llm.yaml),
+# not EXTRA_MODELS_DIR.
+# Qwen/Qwen3.6-35B-A3B TP4/EP4
+qwen36_35b_a3b_qb2_impl = ImplSpec(
+    impl_id="qwen36_35b_a3b_qb2",
+    impl_name="qwen36-35b-a3b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen3_6_35b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# ornith-ai/Ornith-1.5-9B TP4
+ornith15_9b_qb2_impl = ImplSpec(
+    impl_id="ornith15_9b_qb2",
+    impl_name="ornith15-9b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/ornith_1_5_9b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# Qwen/Qwen3.6-27B TP4 (a separate code path from qwen36_blackhole)
+qwen36_27b_qb2_impl = ImplSpec(
+    impl_id="qwen36_27b_qb2",
+    impl_name="qwen36-27b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen3_6_27b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# ornith-ai/Ornith-1.5-35B-A3B TP4/EP4
+ornith15_35b_a3b_qb2_impl = ImplSpec(
+    impl_id="ornith15_35b_a3b_qb2",
+    impl_name="ornith15-35b-a3b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/ornith_1_5_35b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 TP4
+nemotron35_lightning_qb2_impl = ImplSpec(
+    impl_id="nemotron35_lightning_qb2",
+    impl_name="nemotron35-lightning-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nemotron_3_5_lightning_30b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
@@ -482,17 +592,90 @@ muse_glimmer_30b_qb2_impl = ImplSpec(
     code_path="models/demos/muse_glimmer_30b_qb2",
 )
 
+# --- GLM-5.3-Flash on the Blackhole Galaxy: six serving profiles, one code path ---
+#
+# Same profile pattern as above: every profile points at models/demos/glm53_flash
+# (the persistent stack, tt-metal PR #64931). Each fixes the stack's slot
+# geometry (decode slots x context per slot) and its decode features, which one
+# (model_name, device) spec cannot express (dev/llm.yaml has the details):
+#   glm53-flash (default)  1 M x 8 users on the B 16 build, plain decode
+#   glm53-flash-mtp        1 M x 4 users, the lone-user MTP speculative step
+#   glm53-flash-mtp-mu     1 M x 16 users, the multi-user MTP steps
+#   glm53-flash-1m         1 M x 8 users on the B 16 build: narrow width 4, exact
+#                          prefix snapshots + host tier, the multi-user MTP
+#                          steps, 4 device steps per verify
+#   glm53-flash-128k       128 K x 16 users, plain decode, packed short prefills
+#   glm53-flash-128k-mm    glm53-flash-128k with image input
+# Selectable via --impl <impl_name>.
+glm53_flash_impl = ImplSpec(
+    impl_id="glm53_flash",
+    impl_name="glm53-flash",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+glm53_flash_128k_impl = ImplSpec(
+    impl_id="glm53_flash_128k",
+    impl_name="glm53-flash-128k",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+# the 128 K profile with image input (the adapter's multimodal class): --impl glm53-flash-128k-mm
+glm53_flash_128k_mm_impl = ImplSpec(
+    impl_id="glm53_flash_128k_mm",
+    impl_name="glm53-flash-128k-mm",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+# the 1 M profile with the stack's MTP speculative step (a lone greedy request; synchronous scheduling)
+glm53_flash_mtp_impl = ImplSpec(
+    impl_id="glm53_flash_mtp",
+    impl_name="glm53-flash-mtp",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+
+# the B 16 1 M build with the multi-user MTP step (G users x (K + 1) verify rows in one launch; synchronous)
+glm53_flash_mtp_mu_impl = ImplSpec(
+    impl_id="glm53_flash_mtp_mu",
+    impl_name="glm53-flash-mtp-mu",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+
+# the 1 M agentic-loop profile: the B 16 1 M build with narrow width 4, exact prefix snapshots + the host tier, and the
+# sparse multi-user MTP steps (4 x 3, 8 x 1, a lone user's 1 x 3, and the 8-row halves 2 x 3 / 4 x 1 when the live
+# users all sit on one half; the MTP state in the snapshots; synchronous)
+glm53_flash_1m_impl = ImplSpec(
+    impl_id="glm53_flash_1m",
+    impl_name="glm53-flash-1m",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+
 _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "quetzal": quetzal_impl,
     "tt_transformers": tt_transformers_impl,
     "gemma4_dflash_contract": gemma4_dflash_contract_impl,
     "gemma4_31b_qb2": gemma4_31b_qb2_impl,
+    "gemma4_12b_qb2": gemma4_12b_qb2_impl,
     "gemma4_26b_a4b_qb2": gemma4_26b_a4b_qb2_impl,
     "granite42_30b_qb2": granite42_30b_qb2_impl,
     "qwen38_27b_qb2": qwen38_27b_qb2_impl,
     "kolibri_1_qb2": kolibri_1_qb2_impl,
     "k2_horizon_7b_qb2": k2_horizon_7b_qb2_impl,
+    "k2_horizon_mova_qb2": k2_horizon_mova_qb2_impl,
+    "qwen36_35b_a3b_qb2": qwen36_35b_a3b_qb2_impl,
+    "ornith15_9b_qb2": ornith15_9b_qb2_impl,
+    "qwen36_27b_qb2": qwen36_27b_qb2_impl,
+    "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
+    "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
+    "glm53_flash": glm53_flash_impl,
+    "glm53_flash_128k": glm53_flash_128k_impl,
+    "glm53_flash_128k_mm": glm53_flash_128k_mm_impl,
+    "glm53_flash_mtp": glm53_flash_mtp_impl,
+    "glm53_flash_mtp_mu": glm53_flash_mtp_mu_impl,
+    "glm53_flash_1m": glm53_flash_1m_impl,
     "llama3_70b_galaxy": llama3_70b_galaxy_impl,
     "llama31_8b_qb2": llama31_8b_qb2_impl,
     "qwen3_32b_galaxy": qwen3_32b_galaxy_impl,
@@ -500,6 +683,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "deepseek_r1_galaxy": deepseek_r1_galaxy_impl,
     "whisper": whisper_impl,
     "speecht5_tts": speecht5_impl,
+    "tt_tts": tt_tts_impl,
     "qwen3_tts": qwen3_tts_impl,
     "forge_vllm_plugin": forge_vllm_plugin_impl,
     "tt_vllm_plugin": tt_vllm_plugin_impl,
@@ -593,7 +777,17 @@ class DeviceModelSpec:
 
     def validate_data(self):
         """Validate that required specification is present."""
-        pass
+        # vllm_args.data_parallel_external_lb (vLLM's one server per DP rank behind an external load balancer): the
+        # launcher (vllm-tt-metal/src/run_vllm_api_server.py) runs data_parallel_size independent engines, one per
+        # device group it discovers as vllm-tt-plugin's standard DP does (a Galaxy's 1 x 8 rows for 4), behind
+        # vllm-router on the service port. vllm_args keep the whole server's data_parallel_size and each engine's
+        # max_num_seqs.
+        if self.vllm_args.get("data_parallel_external_lb"):
+            data_parallel_size = self.vllm_args.get("data_parallel_size")
+            assert isinstance(data_parallel_size, int) and data_parallel_size >= 2, (
+                "data_parallel_external_lb runs one engine per data-parallel rank: vllm_args.data_parallel_size "
+                f"must be at least 2 (got {data_parallel_size})"
+            )
 
     def _infer_data(self):
         """Infer missing data fields from other specification values."""
@@ -803,16 +997,19 @@ class ModelSpec:
                 self.vllm_commit,
                 inference_engine=self.inference_engine,
                 multihost=self.device_type.is_multihost(),
+                impl=self.impl,
             )
             object.__setattr__(self, "docker_image", _default_docker_link)
 
-        # Generate code link. Needs tt_metal_commit; skip when absent (dev specs).
-        if not self.code_link and self.tt_metal_commit is not None:
+        # Generate code link at the implementation's source revision (its own
+        # code_revision, else tt_metal_commit); skip when neither is set (dev specs).
+        code_revision = self.impl.source_revision(self.tt_metal_commit)
+        if not self.code_link and code_revision is not None:
             object.__setattr__(
                 self,
                 "code_link",
                 generate_code_link(
-                    self.impl.repo_url, self.tt_metal_commit, self.impl.code_path
+                    self.impl.repo_url, code_revision, self.impl.code_path
                 ),
             )
 
@@ -1256,6 +1453,10 @@ class ModelSpecTemplate:
                 device_model_spec_with_perf = replace(
                     device_model_spec, perf_reference=perf_reference
                 )
+                # A release can record the commit an entry's image was built from
+                # (prod only, see ProdModelSpecTemplate.code_revision). Its link names
+                # that commit; without one ModelSpec links as the implementation says.
+                released_revision = getattr(self, "code_revision", None)
                 spec = ModelSpec(
                     # Core identity
                     device_type=device_type,
@@ -1279,6 +1480,11 @@ class ModelSpecTemplate:
                     repacked=self.repacked,
                     version=getattr(self, "version", None),
                     docker_image=getattr(self, "docker_image", None),
+                    code_link=generate_code_link(
+                        self.impl.repo_url, released_revision, self.impl.code_path
+                    )
+                    if released_revision
+                    else None,
                     status=self.status,
                     override_tt_config=device_model_spec.override_tt_config,
                     supported_modalities=self.supported_modalities,
@@ -1307,6 +1513,12 @@ class ProdModelSpecTemplate(ModelSpecTemplate):
     tt_metal_commit: str
     version: str
     vllm_commit: Optional[str] = None
+    # The commit of impl.repo_url the released image was built from, when the
+    # release knows it. Written for an entry served from the agentic-models image:
+    # the image tag names the tt-metal and vLLM commits but not the agentic-models
+    # one, and the revision the implementation names (ImplSpec.code_revision) is
+    # typed once while the image moves on. Source links prefer this value.
+    code_revision: Optional[str] = None
 
 
 # Catalog data lives in workflows/model_specs/catalog.yaml.

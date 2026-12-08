@@ -35,6 +35,18 @@ from .image_generation_param_test import (
     ImageGenerationParamTest,
     run_image_generation_param,
 )
+from .image_generation_api_contract_test import (
+    ImageGenerationAPIContractTest,
+    run_image_generation_api_contract,
+)
+from .image_generation_api_param_test import (
+    ImageGenerationAPIParamTest,
+    run_image_generation_api_param,
+)
+from .image_generation_api_test import (
+    ImageGenerationAPITest,
+    run_image_generation_api,
+)
 from .img2img_generation_param_test import (
     Img2ImgGenerationParamTest,
     run_img2img_generation_param,
@@ -61,6 +73,10 @@ from .video_generation_param_test import (
     VideoGenerationParamTest,
     run_video_generation_param,
 )
+from .wan_i2v_create_contract_test import (
+    WanI2VCreateContractTest,
+    run_wan_i2v_create_contract,
+)
 
 
 __all__ = [
@@ -73,6 +89,9 @@ __all__ = [
     "CnnParamTest",
     "EmbeddingLoadTest",
     "EmbeddingParamTest",
+    "ImageGenerationAPIContractTest",
+    "ImageGenerationAPIParamTest",
+    "ImageGenerationAPITest",
     "ImageGenerationLoadTest",
     "ImageGenerationLoraLoadTest",
     "ImageGenerationParamTest",
@@ -88,6 +107,7 @@ __all__ = [
     "VideoGenerationI2VTest",
     "VideoGenerationLoadTest",
     "VideoGenerationParamTest",
+    "WanI2VCreateContractTest",
     "run_audio_transcription_load",
     "run_audio_transcription_load_dp2_chunk30",
     "run_audio_transcription_load_dp2_chunk5",
@@ -96,6 +116,9 @@ __all__ = [
     "run_cnn_param",
     "run_embedding_load",
     "run_embedding_param",
+    "run_image_generation_api",
+    "run_image_generation_api_contract",
+    "run_image_generation_api_param",
     "run_image_generation_load",
     "run_image_generation_lora_load",
     "run_image_generation_param",
@@ -107,4 +130,5 @@ __all__ = [
     "run_video_generation_i2v_param",
     "run_video_generation_load",
     "run_video_generation_param",
+    "run_wan_i2v_create_contract",
 ]

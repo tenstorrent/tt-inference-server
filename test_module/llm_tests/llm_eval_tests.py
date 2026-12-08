@@ -582,19 +582,18 @@ def _run_eval_task(
         tokenizer_path=tokenizer,
     )
     env = dict(os.environ)
-    if auth_token:
-        # lm-eval local-completions reads the bearer token from OPENAI_API_KEY.
-        env["OPENAI_API_KEY"] = auth_token
-    if task.workflow_venv_type == WorkflowVenvType.EVALS_VISION:
-        if getattr(task, "eval_class", None) == "openai_compatible_tt":
-            # Only tasks on the TT client load the plugin package
-            # (llm_module/lmms_plugins); other models' lmms-eval runs are untouched.
-            env = lmms_plugin_env(env)
-        # lmms-eval's OpenAI client refuses to construct without a key, even
-        # against a server that runs with --no-auth (the text path's lm-eval
-        # client does not care). "EMPTY" is the placeholder the agentic harness
-        # uses for the same reason; a real auth token above takes precedence.
-        env.setdefault("OPENAI_API_KEY", "EMPTY")
+    # lm-eval local-completions reads the bearer token from OPENAI_API_KEY. The
+    # OpenAI SDK client lmms-eval's openai_compatible model builds refuses to
+    # construct without a key, so a --no-auth server (no token) gets a
+    # placeholder the server never checks.
+    env["OPENAI_API_KEY"] = auth_token or "no-auth"
+    if (
+        task.workflow_venv_type == WorkflowVenvType.EVALS_VISION
+        and getattr(task, "eval_class", None) == "openai_compatible_tt"
+    ):
+        # Only tasks on the TT client load the plugin package
+        # (llm_module/lmms_plugins); other models' lmms-eval runs are untouched.
+        env = lmms_plugin_env(env)
     if getattr(task, "allow_code_execution", False):
         # HF evaluate's code_eval metric refuses to run without this. Scoped to
         # this subprocess only -- never os.environ, the image, or the workflow

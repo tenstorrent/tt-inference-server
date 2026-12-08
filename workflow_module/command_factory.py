@@ -10,6 +10,7 @@ import logging
 import os
 import shlex
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -94,9 +95,11 @@ def _workflow_command(
     )
 
 
-def _output_leaf(args: argparse.Namespace) -> str:
-    """Directory name for this run's output."""
-    return f"{slugify_model_id(args.model)}_{args.device}_{args.workflow}"
+def _output_leaf(args: argparse.Namespace, timestamp: Optional[str] = None) -> str:
+    """Directory name for this run's output, stamped with its start time so
+    reruns don't write into the same folder."""
+    timestamp = timestamp or datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    return f"{slugify_model_id(args.model)}_{args.device}_{args.workflow}_{timestamp}"
 
 
 def _build_repeated_commands(
@@ -186,7 +189,7 @@ def _build_context(
     output_path = Path(output_path)
     output_path.mkdir(parents=True, exist_ok=True)
 
-    eval_cfg = _resolve_eval_config(model_spec.hf_model_repo)
+    eval_cfg = _resolve_eval_config(model_spec)
     all_params = eval_cfg if eval_cfg is not None else []
 
     return MediaContext(
@@ -219,14 +222,14 @@ def _resolve_server_url(
     return resolve_deploy_url(runtime_config)
 
 
-def _resolve_eval_config(hf_model_repo: str):
-    from .target_pack import get_target_pack
+def _resolve_eval_config(model_spec):
+    from .target_pack import eval_config_for_spec
 
-    cfg = get_target_pack().eval_config(hf_model_repo)
+    cfg = eval_config_for_spec(model_spec)
     if cfg is None:
         logger.warning(
             "No EvalConfig registered for model=%r; eval task metadata will be empty.",
-            hf_model_repo,
+            model_spec.hf_model_repo,
         )
     return cfg
 
