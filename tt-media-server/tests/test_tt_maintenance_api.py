@@ -5,7 +5,7 @@
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from open_ai_api.tt_maintenance_api import router
 from resolver.service_resolver import service_resolver
@@ -108,6 +108,102 @@ class TestLivenessEndpoint:
 
         assert response.status_code == 500
         assert "Liveness check failed" in response.json()["detail"]
+
+
+_NOT_READY = HTTPException(405, "Model is not ready")
+_LOADING = {"ever_ready": False, "startup_failed": False, "startup_seconds": 42.0}
+_STARTUP_FAILED = {
+    "ever_ready": False,
+    "startup_failed": True,
+    "startup_seconds": 12.0,
+    "startup_error": "no device",
+}
+_READY = {"ever_ready": True, "startup_failed": False, "startup_seconds": 600.0}
+
+
+class TestStartupState:
+    """/health and /tt-liveness report the scheduler's startup state"""
+
+    def _service_answers(self, mock_service, state, error=None):
+        mock_service.scheduler.get_startup_state = Mock(return_value=state)
+        if error is not None:
+            mock_service.check_is_model_ready.side_effect = error
+
+    @pytest.mark.parametrize("path", ["/health", "/tt-liveness"])
+    def test_loading_keeps_the_service_answer_and_adds_the_state(
+        self, test_client, mock_service, path
+    ):
+        self._service_answers(mock_service, _LOADING, _NOT_READY)
+
+        response = test_client.get(path)
+
+        assert response.status_code == 405
+        assert response.json() == {"detail": "Model is not ready", **_LOADING}
+
+    def test_health_says_so_when_the_startup_failed(self, test_client, mock_service):
+        self._service_answers(mock_service, _STARTUP_FAILED, _NOT_READY)
+
+        response = test_client.get("/health")
+
+        assert response.status_code == 503
+        assert response.json() == {
+            "detail": "Model startup failed",
+            "status": "unhealthy",
+            "error": "no workers are alive",
+            **_STARTUP_FAILED,
+        }
+
+    def test_liveness_keeps_its_answer_when_the_startup_failed(
+        self, test_client, mock_service
+    ):
+        self._service_answers(mock_service, _STARTUP_FAILED, _NOT_READY)
+
+        response = test_client.get("/tt-liveness")
+
+        assert response.status_code == 405
+        assert response.json() == {"detail": "Model is not ready", **_STARTUP_FAILED}
+
+    def test_ready_health_stays_empty(self, test_client, mock_service):
+        self._service_answers(mock_service, _READY)
+
+        response = test_client.get("/health")
+
+        assert response.status_code == 200
+        assert response.json() == {}
+
+    def test_ready_liveness_adds_the_state(self, test_client, mock_service):
+        self._service_answers(mock_service, _READY)
+
+        response = test_client.get("/tt-liveness")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "alive"
+        assert data["model_ready"] is True
+        assert {key: data[key] for key in _READY} == _READY
+
+    @pytest.mark.parametrize("path", ["/health", "/tt-liveness"])
+    def test_other_service_errors_keep_code_and_detail(
+        self, test_client, mock_service, path
+    ):
+        no_workers = HTTPException(503, "Service unavailable: No workers available.")
+        self._service_answers(mock_service, _READY, no_workers)
+
+        response = test_client.get(path)
+
+        assert response.status_code == 503
+        assert response.json() == {"detail": no_workers.detail, **_READY}
+
+    @pytest.mark.parametrize("path", ["/health", "/tt-liveness"])
+    def test_service_without_startup_state_answers_as_before(
+        self, test_client, mock_service, path
+    ):
+        mock_service.check_is_model_ready.side_effect = _NOT_READY
+
+        response = test_client.get(path)
+
+        assert response.status_code == 405
+        assert response.json() == {"detail": "Model is not ready"}
 
 
 class TestDeepResetEndpoint:

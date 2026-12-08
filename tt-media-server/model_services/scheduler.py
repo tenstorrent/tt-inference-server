@@ -28,6 +28,7 @@ from utils.simple_queue_factory import get_queue, get_task_queue
 
 WORKER_CLAIM_BARRIER_TIMEOUT_SECONDS = 1.0
 WORKER_TERMINATION_GRACE_PERIOD_SECONDS = 5.0
+STARTUP_ERROR_MAX_CHARS = 500
 
 
 class Scheduler:
@@ -82,6 +83,13 @@ class Scheduler:
         # rejoin the other ranks, so worker failures end the whole job.
         self.is_multihost = is_multihost_launch()
         self.is_ready = False
+        # Startup state of the current set of workers (see get_startup_state).
+        self.ever_ready = False
+        self.startup_failed = False
+        self.startup_error = None
+        self.startup_time = None
+        self.first_ready_time = None
+        self.init_errors = {}
         self.listener_running = True
         self.device_warmup_listener_running = True
         self.workers_to_open = []
@@ -156,6 +164,42 @@ class Scheduler:
 
         return True
 
+    def get_startup_state(self) -> dict:
+        """Startup state for /health and /tt-liveness.
+
+        startup_seconds runs from the start of the workers to the first ready
+        worker, or to now while none is ready.
+        """
+        seconds = 0.0
+        if self.startup_time is not None:
+            seconds = (self.first_ready_time or time.time()) - self.startup_time
+        state = {
+            "ever_ready": self.ever_ready,
+            "startup_failed": self.startup_failed,
+            "startup_seconds": round(seconds, 1),
+        }
+        if self.startup_failed:
+            state["startup_error"] = self.startup_error[:STARTUP_ERROR_MAX_CHARS]
+        return state
+
+    def _record_init_failure(self, worker_id, error) -> None:
+        """Mark the startup failed once every worker failed init and none was ready.
+
+        Workers are restarted only after the first one is ready (see
+        device_warmup_listener), so the server would stay "not ready" for good.
+        """
+        self.init_errors.setdefault(worker_id, str(error))
+        if self.ever_ready or self.startup_failed:
+            return
+        if len(self.init_errors) < self.worker_count:
+            return
+        self.startup_failed = True
+        self.startup_error = next(iter(self.init_errors.values()))
+        self.logger.error(
+            f"All {self.worker_count} device worker(s) failed to initialize; "
+            f"the server will not become ready. First error: {self.startup_error}"
+        )
+
     @log_execution_time("Scheduler - starting workers")
     async def start_workers(self):
         # keep result listener in the main event loop
@@ -169,6 +213,7 @@ class Scheduler:
         self.error_queue_listener_ref = asyncio.create_task(self.error_listener())
 
         self.logger.info(f"Workers to start: {self.worker_count}")
+        self.startup_time = time.time()
 
         # Start workers and wait for completion
         await self._start_workers_in_sequence()
@@ -221,6 +266,11 @@ class Scheduler:
         worker_id = worker_id.lstrip("(").rstrip(")")
 
         self.logger.info(f"Starting worker {worker_id}")
+
+        # A (re)started worker may still become ready.
+        self.init_errors.pop(worker_id, None)
+        self.startup_failed = False
+        self.startup_error = None
 
         # Use existing queue index when restarting; otherwise assign by order
         if queue_index is not None:
@@ -535,6 +585,9 @@ class Scheduler:
 
                 self.logger.error(f"Error in worker {result_key}: {error}")
 
+                if result_key == -1:
+                    self._record_init_failure(worker_id, error)
+
                 # ``device_worker`` pushes ``(worker_id, -1, error)`` when init
                 # itself fails (see device_workers/device_worker.py). The int
                 # sentinel has no task_id to route to — coerce to str so the
@@ -576,6 +629,8 @@ class Scheduler:
                 # Set ready as soon as first device is available
                 if not self.is_ready:
                     self.is_ready = True
+                    self.ever_ready = True
+                    self.first_ready_time = time.time()
                     self.logger.info(
                         f"First worker ({device_id}) reported ready; "
                         "starting worker health monitor and flipping /health to 200"
