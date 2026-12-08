@@ -157,6 +157,35 @@
     },
     {
       "models": [
+        "ergo"
+      ],
+      "devices": [
+        "gpu"
+      ],
+      "test_cases": [
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice auto (pass rate >= 80.38%)",
+          "_comment_threshold": "pass_rate_threshold = mean - 3 sample std of 10 runs on H200 vLLM (all 408 cases, no retries, 2026-12-07): 86.35% - 3 x 1.99% = 80.38%, i.e. at least 328 of 408. No schema violations: 532 of 557 failures are the arguments written as plain content ({\"value\": ...}, finish_reason=stop) instead of a tool call, spread over 180 of 204 cases. tool_choice required measured 99.61% - 3 x 0.29% = 98.74%.",
+          "targets": {
+            "pass_rate_threshold": 0.8038
+          }
+        },
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice required, non-blocking",
+          "test_config": {
+            "tool_choice": "required",
+            "non_blocking": true,
+            "non_blocking_reason": "the tool_choice=required run is informational: reported, never blocking"
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "minimax_m3"
       ],
       "devices": [

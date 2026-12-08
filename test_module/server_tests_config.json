@@ -63,6 +63,7 @@
       "Qwen/Qwen3-0.6B",
       "Qwen/Qwen3-1.7B",
       "MiniMaxAI/MiniMax-M3",
+      "Amazon-FMR/Ergo-bf16",
       "MiniMaxAI/MiniMax-M2.7",
       "moonshotai/Kimi-K2.7-Code",
       "google/gemma-4-31B-it",
@@ -624,6 +625,16 @@
       "category": "LLM",
       "compatible_devices": [
         "super_cluster"
+      ]
+    },
+    "ergo": {
+      "id_name": "ergo",
+      "weights": [
+        "Amazon-FMR/Ergo-bf16"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
       ]
     },
     "minimax_m2_7": {
