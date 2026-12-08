@@ -189,10 +189,10 @@ AVAILABLE_RUNNERS = {
         "tt_model_runners.forge_runners.lora_single_chip_runner",
         fromlist=["LoraSingleChipRunner"],
     ).LoraSingleChipRunner(wid),
-    ModelRunners.TTML_TRAINING_LORA: lambda wid: __import__(
-        "tt_model_runners.training_runners.ttml_training_lora_runner",
-        fromlist=["TtmlTrainingLoraRunner"],
-    ).TtmlTrainingLoraRunner(wid),
+    ModelRunners.TTML_TRAINING: lambda wid: __import__(
+        "tt_model_runners.training_runners.ttml_training_runner",
+        fromlist=["TtmlTrainingRunner"],
+    ).TtmlTrainingRunner(wid),
     ModelRunners.MOCK: lambda wid: __import__(
         "tt_model_runners.mock_runner", fromlist=["MockRunner"]
     ).MockRunner(wid),

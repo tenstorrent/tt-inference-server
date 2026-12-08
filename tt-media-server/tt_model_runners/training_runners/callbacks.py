@@ -194,7 +194,7 @@ class JobMetricsCallback(JobCallback):
         )
 
 
-class AdapterCheckpointCallback(JobCallback):
+class CheckpointCallback(JobCallback):
     """Records each checkpoint the job writes in the job's checkpoints: a LoRA run's
     adapter, or a full fine-tune's state.
 

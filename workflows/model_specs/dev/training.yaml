@@ -11,13 +11,13 @@ templates:
 # image built with --build-arg BUILD_TT_TRAIN=true.
 - weights:
     - meta-llama/Llama-3.1-8B-Instruct
-  impl: ttml_training_lora
+  impl: ttml_training
   model_type: TRAINING
   inference_engine: TRAINING
   status: EXPERIMENTAL
   uses_tensor_model_cache: false
   env_vars:
-    MODEL_RUNNER: "ttml-training-lora"
+    MODEL_RUNNER: "ttml-training"
     TRAINING_MODEL: "Llama-3.1-8B-Instruct"
     ENABLE_JOB_PERSISTENCE: true
   device_model_specs:

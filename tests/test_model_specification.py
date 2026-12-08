@@ -1427,7 +1427,7 @@ class TestTrainingInferenceEngine:
         specs = [
             s
             for s in get_model_spec_map(templates).values()
-            if s.impl.impl_id == "ttml_training_lora"
+            if s.impl.impl_id == "ttml_training"
         ]
         assert specs
         for spec in specs:

@@ -50,12 +50,12 @@ def setup_runner_environment(
         # single Blackhole chip of a P300 board, tt-metal otherwise selects the
         # CUSTOM cluster type and asserts that a fabric mesh graph descriptor
         # path is set. Providing the BH mesh descriptor avoids that.
-        ModelRunners.TTML_TRAINING_LORA.value,
+        ModelRunners.TTML_TRAINING.value,
     }
     needs_descriptor = settings.model_runner in _RUNNERS_REQUIRING_MESH_DESCRIPTOR
     # The training worker takes all of a board's chips: given more than one, tt-metal
     # finds the board's own cluster, and a preset's mesh over them needs no descriptor.
-    if settings.model_runner == ModelRunners.TTML_TRAINING_LORA.value and "," in str(
+    if settings.model_runner == ModelRunners.TTML_TRAINING.value and "," in str(
         device_id or ""
     ):
         needs_descriptor = False

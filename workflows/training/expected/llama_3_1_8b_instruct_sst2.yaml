@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 #
 # Expected LoRA training-loss trajectory for meta-llama/Llama-3.1-8B-Instruct on
-# SST-2, run through the media server's `ttml-training-lora` runner (tt-metal's
+# SST-2, run through the media server's `ttml-training` runner (tt-metal's
 # tt-train ttml.training, on its SFTTrainer) on P150, P300 and P300X2, all
 # single-chip: the boards' LoRA presets for it train on one chip (see
 # workflows/training/registry.py).

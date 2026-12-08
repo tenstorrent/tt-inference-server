@@ -25,7 +25,7 @@ def _settings(mesh_shape=(1, 1), training_presets=None):
     settings = MagicMock()
     settings.device = "p150"
     settings.device_mesh_shape = mesh_shape
-    settings.model_runner = ModelRunners.TTML_TRAINING_LORA.value
+    settings.model_runner = ModelRunners.TTML_TRAINING.value
     settings.training_model = MODEL_ID
     settings.training_presets = training_presets
     settings.training_full_keep_checkpoints = 2
@@ -58,11 +58,11 @@ def _build_runner(settings, device_id="0"):
     with patch(
         "tt_model_runners.base_device_runner.get_settings", return_value=settings
     ), patch("tt_model_runners.base_device_runner.setup_runner_environment"):
-        from tt_model_runners.training_runners.ttml_training_lora_runner import (
-            TtmlTrainingLoraRunner,
+        from tt_model_runners.training_runners.ttml_training_runner import (
+            TtmlTrainingRunner,
         )
 
-        runner = TtmlTrainingLoraRunner(device_id)
+        runner = TtmlTrainingRunner(device_id)
 
     # Swapped in before warmup, since the callbacks capture it there. The
     # runner logs with `extra=`, which conftest's shared MockLogger rejects.
@@ -169,12 +169,12 @@ class TestRegistration:
 
             runner = get_device_runner("0")
 
-        assert type(runner).__name__ == "TtmlTrainingLoraRunner"
+        assert type(runner).__name__ == "TtmlTrainingRunner"
         assert runner.model_name == HF_REPO_ID
 
     def test_is_a_training_runner(self):
         training_runners = MODEL_SERVICE_RUNNER_MAP[ModelServices.TRAINING]
-        assert ModelRunners.TTML_TRAINING_LORA in training_runners
+        assert ModelRunners.TTML_TRAINING in training_runners
 
 
 class TestWarmup:
@@ -197,7 +197,7 @@ class TestWarmup:
         import ttml.training
 
         with patch(
-            "tt_model_runners.training_runners.ttml_training_lora_runner.load_plugins",
+            "tt_model_runners.training_runners.ttml_training_runner.load_plugins",
             return_value=["my_bringup.ttml_plugin"],
         ) as load_plugins:
             await runner.warmup()
@@ -216,7 +216,7 @@ class TestWarmup:
 
         broken = ttml.training.PluginError("the plug-in 'my_bringup' failed to load")
         with patch(
-            "tt_model_runners.training_runners.ttml_training_lora_runner.load_plugins",
+            "tt_model_runners.training_runners.ttml_training_runner.load_plugins",
             side_effect=broken,
         ):
             with pytest.raises(ImportError, match="'my_bringup' failed to load"):
@@ -1264,16 +1264,16 @@ class TestJobMetricsCallback:
         )
 
 
-class TestAdapterCheckpointCallback:
+class TestCheckpointCallback:
     def _callback(self, request):
         from tt_model_runners.training_runners.callbacks import (
-            AdapterCheckpointCallback,
+            CheckpointCallback,
             JobMetricsCallback,
         )
 
         metrics = JobMetricsCallback(MagicMock())
         metrics.bind(request)
-        callback = AdapterCheckpointCallback(MagicMock(), metrics)
+        callback = CheckpointCallback(MagicMock(), metrics)
         callback.bind(request)
         return callback, metrics
 
@@ -1316,8 +1316,8 @@ class TestAdapterCheckpointCallback:
 
     def test_leaves_saving_to_ttml(self):
         from tt_model_runners.training_runners.callbacks import (
-            AdapterCheckpointCallback,
+            CheckpointCallback,
         )
 
-        assert "on_step_end" not in AdapterCheckpointCallback.__dict__
-        assert "on_train_end" not in AdapterCheckpointCallback.__dict__
+        assert "on_step_end" not in CheckpointCallback.__dict__
+        assert "on_train_end" not in CheckpointCallback.__dict__

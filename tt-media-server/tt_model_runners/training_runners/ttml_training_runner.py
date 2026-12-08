@@ -33,7 +33,7 @@ from config.constants import (
 from domain.training_request import TrainingRequest
 from tt_model_runners.base_device_runner import BaseDeviceRunner
 from tt_model_runners.training_runners.callbacks import (
-    AdapterCheckpointCallback,
+    CheckpointCallback,
     JobControlCallback,
     JobMetricsCallback,
     StopTraining,
@@ -56,7 +56,7 @@ TILE_TOKENS = 32
 METHODS = ("lora", "full")
 
 
-class TtmlTrainingLoraRunner(BaseDeviceRunner):
+class TtmlTrainingRunner(BaseDeviceRunner):
     def __init__(self, device_id: str, num_torch_threads: int = 1):
         super().__init__(device_id, num_torch_threads=num_torch_threads)
         if not self.settings.training_model:
@@ -78,7 +78,7 @@ class TtmlTrainingLoraRunner(BaseDeviceRunner):
     @log_execution_time("Setting up ttml training")
     async def warmup(self) -> bool:
         self._metrics_callback = JobMetricsCallback(self.logger)
-        self._checkpoint_callback = AdapterCheckpointCallback(
+        self._checkpoint_callback = CheckpointCallback(
             self.logger, self._metrics_callback
         )
         self._control_callback = JobControlCallback(self.logger)

@@ -19,7 +19,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # default commit sha, override with --build-arg TT_METAL_COMMIT_SHA_OR_TAG=<sha>
 ARG TT_METAL_COMMIT_SHA_OR_TAG=915d9e67ad572b97fbaf5339bd3e518db6dc05e3
 # --build-arg BUILD_TT_TRAIN=true also builds tt-train (ttml) for the
-# ttml-training-lora runner, which needs a tt-metal commit with ttml.training.
+# ttml-training runner, which needs a tt-metal commit with ttml.training.
 ARG BUILD_TT_TRAIN=false
 
 # make build commit SHA available in the image for reference and debugging
@@ -223,7 +223,7 @@ RUN /bin/bash -c "python3 -m venv ${AUDIO_VENV_DIR} \
     && echo 'Audio venv created successfully with whisperx and torch 2.7.x'"
 
 # Dedicated CPU venv for merging LoRA adapters under the *inference* transformers version,
-# used by the ttml-training-lora runner's checkpoint merge. build_merge_venv.py needs
+# used by the ttml-training runner's checkpoint merge. build_merge_venv.py needs
 # Python 3.11+ (tomllib) but python_env is 3.10, so it runs under a uv-managed 3.12.
 # UV_PYTHON_INSTALL_DIR keeps that interpreter under TT_METAL_HOME, so the merge venv's
 # symlinks still resolve after the runtime stage copies HOME_DIR.

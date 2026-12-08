@@ -86,7 +86,7 @@ class TestTrainingModel:
     def test_one_training_worker_takes_all_of_a_boards_chips(
         self, device, device_ids, mesh
     ):
-        config = ModelConfigs[(ModelRunners.TTML_TRAINING_LORA, device)]
+        config = ModelConfigs[(ModelRunners.TTML_TRAINING, device)]
         assert config["device_ids"] == device_ids.value
         assert config["device_mesh_shape"] == mesh
 
@@ -99,7 +99,7 @@ class TestRunnerEnvironment:
         import utils.runner_utils as runner_utils
 
         settings = MagicMock()
-        settings.model_runner = ModelRunners.TTML_TRAINING_LORA.value
+        settings.model_runner = ModelRunners.TTML_TRAINING.value
         settings.device = "p300"
         settings.is_galaxy = False
         settings.enable_telemetry = False

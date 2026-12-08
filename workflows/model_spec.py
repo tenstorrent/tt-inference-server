@@ -400,12 +400,12 @@ diffusion_gemma_impl = ImplSpec(
     code_path="models/experimental/diffusion_gemma",
 )
 # ttml-backed LoRA runner (tt-metal's tt-train SFTTrainer), on the tt-metal media
-# server image rather than the forge one; selectable via --impl ttml-training-lora.
-ttml_training_lora_impl = ImplSpec(
-    impl_id="ttml_training_lora",
-    impl_name="ttml-training-lora",
+# server image rather than the forge one; selectable via --impl ttml-training.
+ttml_training_impl = ImplSpec(
+    impl_id="ttml_training",
+    impl_name="ttml-training",
     repo_url="https://github.com/tenstorrent/tt-inference-server",
-    code_path="tt-media-server/tt_model_runners/training_runners/ttml_training_lora_runner.py",
+    code_path="tt-media-server/tt_model_runners/training_runners/ttml_training_runner.py",
 )
 # tt-blacksmith-backed LoRA runner (CrankLLMTrainer), referenced only by the prod
 # catalog: its code ships in the pinned Forge image, not in this tree.
@@ -665,7 +665,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen36_blackhole": qwen36_blackhole_impl,
     "qwen36_blackhole_vlm": qwen36_blackhole_vlm_impl,
     "diffusion_gemma": diffusion_gemma_impl,
-    "ttml_training_lora": ttml_training_lora_impl,
+    "ttml_training": ttml_training_impl,
     "trainer_training_lora": trainer_training_lora_impl,
     "blaze": blaze_impl,
 }

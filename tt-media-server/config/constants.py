@@ -191,7 +191,7 @@ class ModelRunners(Enum):
     TT_XLA_UNET = "tt-xla-unet"
     TT_XLA_VIT = "tt-xla-vit"
     TT_XLA_YOLOX_NANO = "tt-xla-yolox-nano"
-    TTML_TRAINING_LORA = "ttml-training-lora"
+    TTML_TRAINING = "ttml-training"
     LORA_SINGLE_CHIP = "lora-single-chip"
     MOCK = "mock"
     LLM_TEST = "llm_test"
@@ -287,7 +287,7 @@ MODEL_SERVICE_RUNNER_MAP = {
         ModelRunners.TT_WAN_2_2_I2V_LIGHTNING,
     },
     ModelServices.TRAINING: {
-        ModelRunners.TTML_TRAINING_LORA,
+        ModelRunners.TTML_TRAINING,
     },
     ModelServices.TEXT_TO_SPEECH: {
         ModelRunners.TT_SPEECHT5_TTS,
@@ -2091,7 +2091,7 @@ for device, device_ids, mesh_shape in [
     (DeviceTypes.P300, DeviceIds.DEVICE_IDS_2_GROUP, (1, 2)),
     (DeviceTypes.P300X2, DeviceIds.DEVICE_IDS_4_GROUP, (1, 4)),
 ]:
-    ModelConfigs[(ModelRunners.TTML_TRAINING_LORA, device)] = {
+    ModelConfigs[(ModelRunners.TTML_TRAINING, device)] = {
         "device_mesh_shape": mesh_shape,
         "is_galaxy": False,
         "device_ids": device_ids.value,

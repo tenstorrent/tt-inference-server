@@ -55,7 +55,7 @@
                 },
                 {
                     "inference_engine": "TRAINING",
-                    "impl": "ttml-training-lora",
+                    "impl": "ttml-training",
                     "ci": {
                         "nightly": {
                             "devices": [
