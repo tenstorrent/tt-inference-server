@@ -14474,6 +14474,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
+                    gpu_reference_score=90.91,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7486779454",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": [
@@ -14530,6 +14532,18 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=49.0,
                     published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+                    gpu_reference_score=52.38,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                    # CI nightly runs the dataset's first 20 tasks (registry
+                    # order, not alphabetical); fp8-rmsnorm-gemm needs a GPU and
+                    # errors unscored, so 19 are graded.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=47.37,
+                            ref="H200 run on the first 20 tasks: 9 of 19 scored; needs 8/19, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                            tolerance=0.10,
+                        ),
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -14565,6 +14579,7 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 5,
                     EvalLimitMode.CI_LONG: len(ERGO_TERMINAL_BENCH_SUBSET),
+                    EvalLimitMode.CI_NIGHTLY: 20,
                 },
             ),
             EvalTask(
@@ -14573,6 +14588,16 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
+                    gpu_reference_score=46.39,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                    # CI nightly runs the first 20 tasks (task-001 to task-023).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=85.0,
+                            ref="H200 run on the first 20 tasks: 17/20; needs 15/20, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                            tolerance=0.10,
+                        ),
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -14609,18 +14634,13 @@ _eval_config_list = [
                     task_names_map={
                         EvalLimitMode.CI_LONG: list(ERGO_TAU3_BANKING_SUBSET),
                         EvalLimitMode.CI_COMMIT: list(ERGO_TAU3_BANKING_CONTEXT_LIMIT),
-                        EvalLimitMode.CI_NIGHTLY: [
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-031",
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-032",
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-052",
-                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-002",
-                        ],
                     },
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 3,
                     EvalLimitMode.CI_LONG: len(ERGO_TAU3_BANKING_SUBSET),
                     EvalLimitMode.CI_COMMIT: len(ERGO_TAU3_BANKING_CONTEXT_LIMIT),
+                    EvalLimitMode.CI_NIGHTLY: 20,
                 },
             ),
         ],
