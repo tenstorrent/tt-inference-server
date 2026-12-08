@@ -12398,8 +12398,12 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=88.4,
                     published_score_ref="https://huggingface.co/google/gemma-4-31B",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=87.1,
+                    gpu_reference_score_ref="run.py --workflow evals mmmlu_cot 5% seeded sample (first 702 of 14042 per language in the shuffled order, n=9828, 87.13 +/- 0.33), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-07",
+                    mode_reference_scores={
+                        mode: ModeReferenceScore(score=86.0, ref="first 25 per language (n=350) of the same H200 run")
+                        for mode in (EvalLimitMode.CI_NIGHTLY, EvalLimitMode.CI_LONG)
+                    },
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["exact_match,none"],
@@ -12504,8 +12508,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=2150,
                     published_score_ref="https://huggingface.co/google/gemma-4-31B",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=2152,
+                    gpu_reference_score_ref="run.py --workflow evals codeforces_elo full (n=413, Elo 2152.4, pass@1 62.7 +/- 2.4), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-08",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["codeforces_elo,none"],
@@ -12556,6 +12560,8 @@ _eval_config_list = [
                 enable_thinking=True,
                 gen_kwargs={"temperature": "1.0", "max_new_tokens": "32768"},
                 ci_limit=120,
+                gpu_reference_score=80.8,
+                gpu_reference_score_ref="run.py --workflow evals mathvision_test_shuffled full (n=3040, 80.79), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-08",
             ),
             # OmniDocBench v1.5 page-to-Markdown; the card's 0.131 overall edit
             # distance is graded as (1 - 0.131) * 100 = 86.9 edit score.
@@ -12568,6 +12574,8 @@ _eval_config_list = [
                 enable_thinking=False,
                 gen_kwargs={"temperature": "0", "max_new_tokens": "16384"},
                 ci_limit=100,
+                gpu_reference_score=72.6,
+                gpu_reference_score_ref="run.py --workflow evals omnidocbench_v15 full (n=1355, overall edit 0.274 -> 72.63), H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=false, 2026-12-07",
             ),
             # HLE without tools: text and image questions, judged by the served
             # model (thinking off) with the official judge prompt.
@@ -12580,6 +12588,8 @@ _eval_config_list = [
                 enable_thinking=True,
                 gen_kwargs={"temperature": "1.0", "max_new_tokens": "32768"},
                 ci_limit=40,
+                gpu_reference_score=23.4,
+                gpu_reference_score_ref="run.py --workflow evals hle_no_tools full (n=2500, 23.36, 0 judge failures; text 24.8, image 14.0), judged by the served model, H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-08",
             ),
             # HLE with search: hle_no_tools plus up to 5 Wikipedia SEARCH / OPEN
             # turns per question, run by the client. The card's search tool is
@@ -12594,6 +12604,8 @@ _eval_config_list = [
                 gen_kwargs={"temperature": "1.0", "max_new_tokens": "32768"},
                 ci_limit=30,
                 search_rounds=5,
+                gpu_reference_score=20.1,
+                gpu_reference_score_ref="run.py --workflow evals hle_with_search seeded 1000 of 2500 (first 1000 in the shuffled order, 20.10, 0 judge failures; hle_no_tools on the same 1000: 22.0), judged by the served model, H200 gemma-4-31B-it bring-your-own vLLM 0.20.0 w/ enable_thinking=true, 2026-12-08",
             ),
         ],
     ),
