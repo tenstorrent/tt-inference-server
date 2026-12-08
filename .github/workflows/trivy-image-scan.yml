@@ -1,0 +1,172 @@
+name: Trivy image scan (vulnerabilities and secrets)
+
+# Scans container images of ghcr.io/tenstorrent with Trivy for known vulnerabilities and
+# for secrets (keys, tokens) in the files and in the image settings, and writes the
+# findings as a job summary and as files. How to read it: scripts/security/README.md
+#
+# This repository is public: the log, the summary and the artifacts of a run are visible
+# to everyone. The plan job therefore refuses an image that is not public, unless the
+# person who starts the run says that is acceptable (allow-non-public).
+
+on:
+  workflow_dispatch:
+    inputs:
+      images:
+        description: "Images to scan, separated by spaces or commas: ghcr.io/tenstorrent/<package>:<tag>. Empty = the newest image of each release package in release_model_spec.json"
+        required: false
+        type: string
+        default: ""
+      fail-on:
+        description: "Fail the run when a fixable vulnerability or a secret nobody cleared is at this severity or worse. none = only report"
+        required: false
+        type: choice
+        default: none
+        options:
+          - none
+          - critical
+          - high
+      allow-non-public:
+        description: "Also scan images that are not public. The log, summary and artifacts of this run are public: only if the findings may be seen by everyone"
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    # Mondays, report only.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  TRIVY_VERSION: "0.77.0"
+  # sha256 of trivy_0.77.0_Linux-64bit.tar.gz, as listed in the release's trivy_0.77.0_checksums.txt.
+  # Change both lines together, from the checksums file of the new release.
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+
+jobs:
+  plan:
+    name: Choose the images
+    if: github.repository_owner == 'tenstorrent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Choose the images
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Free text from whoever started the run: a variable, never pasted into the script.
+          IMAGES: ${{ inputs.images }}
+          ALLOW_NON_PUBLIC: ${{ inputs.allow-non-public }}
+        run: |
+          # Asked of GitHub, not taken from the event: a missing answer stops the run.
+          visibility="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .visibility)"
+          python3 scripts/security/trivy_scan.py plan \
+            --images "${IMAGES}" \
+            --catalogue release_model_spec.json \
+            --repository-visibility "${visibility}" \
+            --allow-non-public "${ALLOW_NON_PUBLIC:-false}" \
+            --github-output "${GITHUB_OUTPUT}" \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+
+  scan:
+    name: Scan ${{ matrix.label }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      IMAGE: ${{ matrix.image }}
+      FAIL_ON: ${{ inputs.fail-on || 'none' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy (pinned version, checked against its checksum)
+        run: |
+          archive="${RUNNER_TEMP}/trivy.tar.gz"
+          curl -fsSL -o "${archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  ${archive}" | sha256sum --check --strict -
+          mkdir -p "${RUNNER_TEMP}/trivy-bin"
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}/trivy-bin" trivy
+          echo "${RUNNER_TEMP}/trivy-bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/trivy-bin/trivy" --version
+
+      # A Docker config for ghcr.io only. Trivy reads it through the registry client, so the
+      # token goes to ghcr.io and not to the mirrors that Trivy downloads its databases from
+      # (TRIVY_USERNAME and TRIVY_PASSWORD would go to every registry it talks to).
+      # A package can only be read when it gives this repository read access (package
+      # settings, "Manage Actions access"), or when it is public.
+      - name: Log in to ghcr.io
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          mkdir -p "${RUNNER_TEMP}/docker-config"
+          auth="$(printf '%s:%s' "${REGISTRY_USER}" "${REGISTRY_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "${auth}" > "${RUNNER_TEMP}/docker-config/config.json"
+          echo "DOCKER_CONFIG=${RUNNER_TEMP}/docker-config" >> "${GITHUB_ENV}"
+
+      # The layers are read from the registry and not stored: no Docker daemon, no image on disk.
+      # --list-all-pkgs keeps every package in the report, which the SBOM is made from.
+      - name: Scan the image
+        run: |
+          trivy image \
+            --image-src remote \
+            --platform linux/amd64 \
+            --scanners vuln,secret \
+            --image-config-scanners secret \
+            --list-all-pkgs \
+            --no-progress \
+            --timeout 45m \
+            --format json \
+            --output "${RUNNER_TEMP}/trivy-raw.json" \
+            "${IMAGE}"
+          # The SBOM is the list of packages and nothing else: it is made from the report
+          # without its findings and without the image settings, so it can be handed on.
+          mkdir -p "${RUNNER_TEMP}/trivy-out"
+          jq 'del(.Metadata.ImageConfig) | if .Results then .Results |= map(del(.Vulnerabilities, .Secrets)) else . end' \
+            "${RUNNER_TEMP}/trivy-raw.json" > "${RUNNER_TEMP}/trivy-inventory.json"
+          trivy convert --format cyclonedx --output "${RUNNER_TEMP}/trivy-out/sbom.cdx.json" "${RUNNER_TEMP}/trivy-inventory.json"
+
+      - name: Write the findings
+        run: |
+          python3 scripts/security/trivy_scan.py report \
+            --input "${RUNNER_TEMP}/trivy-raw.json" \
+            --image "${IMAGE}" \
+            --policy scripts/security/trivy_policy.json \
+            --out-dir "${RUNNER_TEMP}/trivy-out" \
+            --fail-on "${FAIL_ON}" \
+            --trivy-version "${TRIVY_VERSION}" \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+
+      # The raw report stays on the runner: it holds the image settings, which can hold
+      # environment variables. What is uploaded went through the report step.
+      - name: Upload the findings
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: trivy-${{ matrix.name }}
+          path: ${{ runner.temp }}/trivy-out/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Gate
+        run: python3 scripts/security/trivy_scan.py gate --verdict "${RUNNER_TEMP}/trivy-out/verdict.json"

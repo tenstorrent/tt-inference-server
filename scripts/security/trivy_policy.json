@@ -1,0 +1,21 @@
+{
+  "_comment": "Read by scripts/security/trivy_scan.py. A finding listed here is still shown in the report; it only stops counting for the gate. Add an entry only with a reason that a reader of the report can check.",
+  "not_executed_packages": [
+    {
+      "package": "linux-libc-dev",
+      "reason": "Linux kernel header files, used only to compile programs. A container runs on the kernel of the machine that starts it and never runs these files, so the kernel bugs listed for this package concern that machine, not the image."
+    }
+  ],
+  "secret_false_positives": [
+    {
+      "rule": "gcp-service-account",
+      "path_contains": "/site-packages/anthropic/",
+      "reason": "Help text of the Anthropic Python library. It contains the words \"type\": \"service_account\", which is what the rule looks for. There is no key."
+    },
+    {
+      "rule": "jwt-token",
+      "path_contains": "/skimage/data/_fetchers.py",
+      "reason": "Download link of a sample picture in the published scikit-image library."
+    }
+  ]
+}
