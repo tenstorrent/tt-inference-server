@@ -4,7 +4,7 @@
 
 import os
 from functools import lru_cache
-from typing import Literal, Optional
+from typing import Optional
 
 from config.constants import (
     MODEL_NAME_OVERRIDES,
@@ -150,16 +150,18 @@ class Settings(BaseSettings):
     media_url_timeout_seconds: float = 300.0
     media_url_max_redirects: int = 5
 
-    # Prompt enhancer for Ideogram 4 and 4.6. "ideogram-api" sends each prompt
-    # to enhance (an Ideogram 4 `prompt`, an Ideogram 4.6 one with
-    # `magic_prompt`) to Ideogram's hosted magic-prompt API, which needs a key,
-    # and gets back a caption. With "none", such a request is a 422.
-    ideogram_prompt_enhancer: Literal["ideogram-api", "none"] = "none"
+    # Prompt enhancer for Ideogram 4 and 4.6: the address each prompt to
+    # enhance (an Ideogram 4 `prompt`, an Ideogram 4.6 one with `magic_prompt`)
+    # is sent to, for a caption. Empty turns it off, and such a request is a
+    # 422. The request model names the format: Ideogram 4 speaks Ideogram's
+    # hosted API (https://api.ideogram.ai/v1/ideogram-v4/magic-prompt), which
+    # needs IDEOGRAM_API_KEY; Ideogram 4.6 a magic-prompt service that is
+    # shown the reference images (utils.prompt_enhancer.MagicPromptService).
+    ideogram_magic_prompt_url: str = ""
     # Never logged or stored with a job.
     ideogram_api_key: SecretStr = SecretStr("")
-    ideogram_magic_prompt_url: str = (
-        "https://api.ideogram.ai/v1/ideogram-v4/magic-prompt"
-    )
+    # The magic-prompt service's bearer token, when it wants one. Never logged.
+    magic_prompt_api_key: SecretStr = SecretStr("")
     # Per call. The reference client waits up to 120 s.
     prompt_enhancer_timeout_seconds: float = 30.0
     # Calls in flight per server process.

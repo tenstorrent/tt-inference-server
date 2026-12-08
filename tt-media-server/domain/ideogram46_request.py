@@ -2,7 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+import base64
 import functools
+import io
 import json
 import os
 from typing import Any, Literal, Optional
@@ -25,6 +27,7 @@ from ideogram_tt.policy import (
     validate_size,
 )
 from ideogram_tt.tokenizer import WEIGHTS_ENV, count_text_tokens, load_tokenizer
+from PIL import Image
 from pydantic import Field, field_validator, model_validator
 
 Ideogram46Ratio = Literal["adaptive", "1:1", "16:9", "9:16", "3:2", "2:3"]
@@ -49,6 +52,13 @@ IDEOGRAM46_SIZES: dict[str, dict[str, tuple[int, int]]] = {
 }
 
 _CAPTION_KEYS = CaptionVerifier()
+
+
+def _data_uri(data: bytes) -> str:
+    with Image.open(io.BytesIO(data)) as image:
+        mime = image.get_format_mimetype()
+    return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
 
 _load_tokenizer = functools.cache(load_tokenizer)
 
@@ -118,7 +128,7 @@ class Ideogram46Request(GenerationRequest):
     OUTPUT_TYPE = "image"
     MEDIA_FIELDS = ("images",)
     RUNNER_DECODES_IMAGES = True
-    PROMPT_ENHANCER = "ideogram"
+    PROMPT_ENHANCER = "magic-prompt"
     ENHANCER_OFF_HINT = "send magic_prompt auto or off"
 
     prompt: str = Field(
@@ -170,12 +180,12 @@ class Ideogram46Request(GenerationRequest):
         description=(
             "Rewrite `prompt` with a prompt enhancer (an LLM) before generating, "
             "adding detail on composition, style, lighting and any text, for the "
-            "output's aspect ratio. Only the text goes to the enhancer, not the "
-            "reference `images`. `on` always rewrites, and a deployment that "
-            "doesn't run the prompt enhancer answers it with 422. `off` sends "
-            "`prompt` to the model as written. `auto` rewrites when the "
-            "deployment runs the enhancer and `prompt` is not a JSON caption, and "
-            "sends it as written otherwise. The rewritten prompt is held to the "
+            "output's aspect ratio. The enhancer is also shown the reference "
+            "`images`. `on` always rewrites, and a deployment that doesn't run "
+            "the prompt enhancer answers it with 422. `off` sends `prompt` to the "
+            "model as written. `auto` rewrites when the deployment runs the "
+            "enhancer and `prompt` is not a JSON caption, and sends it as written "
+            "otherwise. The rewritten prompt is held to the "
             f"same {IDEOGRAM46_MAX_TEXT_TOKENS}-token limit; one over it fails the "
             "job with `prompt_enhancement_error`. Each output reports the prompt "
             "the model got as its `prompt`. The enhancer isn't seeded, so to "
@@ -240,12 +250,17 @@ class Ideogram46Request(GenerationRequest):
             self.magic_prompt == "auto" and not self.prompt.lstrip().startswith("{")
         )
 
-    def enhancer_arguments(self) -> tuple[str, str]:
-        """(prompt, aspect ratio "W:H") for the prompt enhancer; `adaptive` is
-        the output size."""
-        if self.aspect_ratio == "adaptive":
-            return self.prompt, f"{self._width}:{self._height}"
-        return self.prompt, self.aspect_ratio
+    def enhancer_arguments(self) -> tuple[str, str, list[str]]:
+        """(prompt, aspect ratio, reference images) for the prompt enhancer.
+
+        `adaptive` stays `adaptive`: the magic-prompt service takes it from the
+        first reference. Each image is sent as a data URI of the bytes the
+        server fetched and checked, whether it was submitted inline or as a
+        URL."""
+        images = [
+            _data_uri(self._files["images"][index]) for index in range(len(self.images))
+        ]
+        return self.prompt, self.aspect_ratio, images
 
     def prompt_from_enhancer(self, caption: Any) -> str:
         if isinstance(caption, str) and caption.lstrip().startswith("{"):

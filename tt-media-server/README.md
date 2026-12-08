@@ -1114,15 +1114,27 @@ These environment variables are typically set automatically by the worker bootst
 
 ## Prompt Enhancer (Ideogram 4 and 4.6)
 
-Off by default: an Ideogram 4 deployment serves `structured_prompt` only, and a request with a plain `prompt` is a 422. With `IDEOGRAM_PROMPT_ENHANCER=ideogram-api`, a plain `prompt` is expanded into a structured caption by Ideogram's hosted magic-prompt API while the job is queued, before it reaches the device. A request with `structured_prompt` skips it. If the enhancer fails, the job fails with `prompt_enhancement_error`.
+Off by default: an Ideogram 4 deployment serves `structured_prompt` only, and a request with a plain `prompt` is a 422. With `IDEOGRAM_MAGIC_PROMPT_URL` set, a plain `prompt` is expanded into a structured caption by the enhancer at that address while the job is queued, before it reaches the device. A request with `structured_prompt` skips it. If the enhancer fails, the job fails with `prompt_enhancement_error`.
 
-Ideogram 4.6 uses the same enhancer and settings, chosen per request with `magic_prompt`: `auto` (the default) enhances `prompt` when the deployment runs the enhancer and `prompt` is not already a JSON caption, and sends it as written otherwise; `on` always enhances it, and is a 422 with the enhancer off; `off` sends it as written. Only the text is enhanced; reference `images` are not sent.
+The model names the enhancer's format. Ideogram 4 speaks Ideogram's hosted magic-prompt API (`POST {"text_prompt", "aspect_ratio": "WxH"}` with an `Api-Key` header, returning `{"json_prompt"}`), and sends the text only:
+
+```bash
+IDEOGRAM_MAGIC_PROMPT_URL=https://api.ideogram.ai/v1/ideogram-v4/magic-prompt IDEOGRAM_API_KEY=<key> \
+  MODEL=ideogram-4 DEVICE=<DEVICE> uvicorn main:app --lifespan on --port 8000
+```
+
+Ideogram 4.6 speaks a magic-prompt service (`POST {"prompt", "aspect_ratio", "images"}` returning `{"caption"}`): an edit's reference `images` are sent with the text, and `adaptive` is sent as `adaptive`. The enhancer is chosen per request with `magic_prompt`: `auto` (the default) enhances `prompt` when the deployment runs the enhancer and `prompt` is not already a JSON caption, and sends it as written otherwise; `on` always enhances it, and is a 422 with the enhancer off; `off` sends it as written.
+
+```bash
+IDEOGRAM_MAGIC_PROMPT_URL=http://<magic-prompt-host>:8100/v1/ideogram46/upsample \
+  MODEL=Ideogram-4.6-dev DEVICE=<DEVICE> uvicorn main:app --lifespan on --port 8000
+```
 
 | Environment Variable | Default Value | Description |
 |---------------------|---------------|-------------|
-| `IDEOGRAM_PROMPT_ENHANCER` | `"none"` | `none` to serve `structured_prompt` only (a `prompt` request is then a 422), or `ideogram-api` to expand a `prompt` with Ideogram's hosted API |
-| `IDEOGRAM_API_KEY` | _required with `ideogram-api`_ | Ideogram API key. An Ideogram 4 or 4.6 deployment with the enhancer on and no key fails at startup. Never logged |
-| `IDEOGRAM_MAGIC_PROMPT_URL` | `"https://api.ideogram.ai/v1/ideogram-v4/magic-prompt"` | The magic-prompt endpoint |
+| `IDEOGRAM_MAGIC_PROMPT_URL` | `""` | The enhancer's address. Empty turns it off: an Ideogram 4 `prompt`, or an Ideogram 4.6 request with `magic_prompt` `on`, is then a 422 |
+| `IDEOGRAM_API_KEY` | _required for Ideogram 4 with the enhancer on_ | Ideogram API key. An Ideogram 4 deployment with `IDEOGRAM_MAGIC_PROMPT_URL` set and no key fails at startup. Never logged |
+| `MAGIC_PROMPT_API_KEY` | `""` | Ideogram 4.6, optional: sent as `Authorization: Bearer` when set. Never logged |
 | `PROMPT_ENHANCER_TIMEOUT_SECONDS` | `30.0` | Timeout of one call |
 | `PROMPT_ENHANCER_MAX_IN_FLIGHT` | `8` | Calls in flight per server process; keep it under the key's in-flight limit |
 | `PROMPT_ENHANCER_MAX_RETRIES` | `2` | Retries of a timeout, 429 or 5xx, after `Retry-After` (at most 30 s) or 1 s |

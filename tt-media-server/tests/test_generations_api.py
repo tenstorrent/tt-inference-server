@@ -2429,7 +2429,7 @@ def test_ideogram_takes_exactly_one_prompt(fields):
 def test_ideogram_plain_prompt_goes_to_the_enhancer():
     request = Ideogram4Request(prompt="a poster", aspect_ratio="2:3")
     assert request.needs_prompt_enhancement()
-    assert request.enhancer_arguments() == ("a poster", "2:3")
+    assert request.enhancer_arguments() == ("a poster", "2:3", [])
     assert not Ideogram4Request(structured_prompt=_CAPTION).needs_prompt_enhancement()
 
 
@@ -2525,8 +2525,8 @@ class _FakeEnhancer:
         self.delay = delay
         self.calls = []
 
-    async def enhance(self, prompt, aspect_ratio):
-        self.calls.append((prompt, aspect_ratio))
+    async def enhance(self, prompt, aspect_ratio, images):
+        self.calls.append((prompt, aspect_ratio, images))
         await asyncio.sleep(self.delay)
         caption = self.captions.pop(0)
         if isinstance(caption, Exception):
@@ -2576,7 +2576,7 @@ async def test_ideogram_plain_prompt_is_enhanced_before_the_device(
     assert response.status_code == 202, response.text
     job = await _wait_final(client, response.json()["id"])
     assert job["status"] == "completed"
-    assert enhancer.calls == [("an open sign", "9:16")]
+    assert enhancer.calls == [("an open sign", "9:16", [])]
     assert device.requests[0]._prompt == _ENHANCED_PROMPT
     (output,) = job["outputs"]
     assert output["prompt"] == _ENHANCED_PROMPT
@@ -2686,7 +2686,7 @@ async def test_an_explicit_null_is_422(generations_app, body):
 
 
 def _ideogram_service_at_startup(
-    monkeypatch, enhancer: str, runner: str = "tt-ideogram-4"
+    monkeypatch, url: str, runner: str = "tt-ideogram-4"
 ):
     """GenerationService() for ``runner`` with no API key, up to the point
     its workers would start.
@@ -2700,26 +2700,35 @@ def _ideogram_service_at_startup(
 
     monkeypatch.setattr(generation_service.BaseJobService, "__init__", lambda _: None)
     monkeypatch.setattr(generation_service.settings, "model_runner", runner)
-    monkeypatch.setattr("utils.prompt_enhancer._enhancer", None)
+    monkeypatch.setattr("utils.prompt_enhancer._enhancers", {})
     monkeypatch.setattr(
         "utils.prompt_enhancer.get_settings",
         lambda: Settings.model_construct(
-            ideogram_prompt_enhancer=enhancer, ideogram_api_key=SecretStr("")
+            ideogram_magic_prompt_url=url,
+            ideogram_api_key=SecretStr(""),
+            magic_prompt_api_key=SecretStr(""),
         ),
     )
     return generation_service.GenerationService()
 
 
+def test_ideogram_requests_name_their_enhancer_formats():
+    assert Ideogram4Request.PROMPT_ENHANCER == "ideogram-api"
+    assert Ideogram46Request.PROMPT_ENHANCER == "magic-prompt"
+
+
 def test_ideogram_starts_without_a_key_by_default(monkeypatch):
     from utils.prompt_enhancer import Settings
 
-    default = Settings.model_fields["ideogram_prompt_enhancer"].default
+    default = Settings.model_fields["ideogram_magic_prompt_url"].default
     assert _ideogram_service_at_startup(monkeypatch, default)
 
 
 def test_ideogram_with_the_enhancer_on_refuses_to_start_without_a_key(monkeypatch):
     with pytest.raises(ValueError, match="IDEOGRAM_API_KEY"):
-        _ideogram_service_at_startup(monkeypatch, "ideogram-api")
+        _ideogram_service_at_startup(
+            monkeypatch, "https://api.ideogram.ai/v1/ideogram-v4/magic-prompt"
+        )
 
 
 @requires_tt_metal_policy
@@ -2909,12 +2918,25 @@ def test_ideogram46_prompt_enhancement_follows_magic_prompt(
 
 def test_ideogram46_enhancer_arguments():
     request = Ideogram46Request(prompt="a lighthouse", aspect_ratio="16:9")
-    assert request.enhancer_arguments() == ("a lighthouse", "16:9")
+    assert request.enhancer_arguments() == ("a lighthouse", "16:9", [])
+    uri = _data_uri(32, 32)
     request = Ideogram46Request(
         prompt="add a hat", images=["https://x/a.png"], aspect_ratio="adaptive"
     )
-    request._width, request._height = 992, 704
-    assert request.enhancer_arguments() == ("add a hat", "992:704")
+    request._files = {"images": [base64.b64decode(uri.split(",")[1])]}
+    assert request.enhancer_arguments() == ("add a hat", "adaptive", [uri])
+
+
+def test_ideogram46_enhancer_gets_every_image_as_its_loaded_data_uri():
+    fetched, inline = _data_uri(16, 16, "JPEG"), _data_uri(32, 32)
+    request = Ideogram46Request(
+        prompt="add a hat", images=["https://x/a.png", inline]
+    )
+    request._files = {
+        "images": [base64.b64decode(uri.split(",")[1]) for uri in (fetched, inline)]
+    }
+    request.images = ["https://x/a.png", "sha256:" + "0" * 64]
+    assert request.enhancer_arguments()[2] == [fetched, inline]
 
 
 _IDEOGRAM46_T2I_CAPTION = {
@@ -3018,10 +3040,48 @@ async def test_ideogram46_magic_prompt_is_enhanced_before_the_device(
     assert job["status"] == "completed", job
     prompt = fields["prompt"]
     expected = prompt + " enhanced" if enhanced else prompt
-    assert enhancer.calls == ([(prompt, "16:9")] if enhanced else [])
+    assert enhancer.calls == ([(prompt, "16:9", [])] if enhanced else [])
     assert device.requests[0]._prompt == expected
     (output,) = job["outputs"]
     assert output["prompt"] == expected
+
+
+@requires_tt_metal_policy
+@pytest.mark.parametrize("aspect_ratio", ["adaptive", "3:2"])
+async def test_ideogram46_edit_hands_the_enhancer_its_images(
+    generations_app, monkeypatch, aspect_ratio
+):
+    enhancer = _FakeEnhancer("add a hat enhanced", "a lighthouse enhanced")
+    _use_enhancer(monkeypatch, enhancer)
+    fetched = _data_uri(256, 256, "JPEG")
+
+    async def fetch(url, **kwargs):
+        return base64.b64decode(fetched.split(",")[1])
+
+    monkeypatch.setattr("model_services.generation_service.download_media_url", fetch)
+    client, device = generations_app(_IDEOGRAM46[0])
+    images = [_data_uri(1000, 700), _data_uri(512, 512, "JPEG")]
+    edit = await client.post(
+        _IDEOGRAM46[1],
+        json={
+            "prompt": "add a hat",
+            "images": [*images, "https://example.com/c.png"],
+            "aspect_ratio": aspect_ratio,
+            "magic_prompt": "on",
+        },
+    )
+    assert edit.status_code == 202, edit.text
+    assert (await _wait_final(client, edit.json()["id"]))["status"] == "completed"
+    text = await client.post(
+        _IDEOGRAM46[1], json={"prompt": "a lighthouse", "magic_prompt": "on"}
+    )
+    assert text.status_code == 202, text.text
+    assert (await _wait_final(client, text.json()["id"]))["status"] == "completed"
+    assert enhancer.calls == [
+        ("add a hat", aspect_ratio, [*images, fetched]),
+        ("a lighthouse", "1:1", []),
+    ]
+    assert device.requests[0].images[0].startswith("sha256:")
 
 
 async def test_ideogram46_without_an_enhancer_auto_is_as_written_and_on_is_422(
@@ -3048,13 +3108,20 @@ async def test_ideogram46_without_an_enhancer_auto_is_as_written_and_on_is_422(
 def test_ideogram46_starts_without_a_key_by_default(monkeypatch):
     from utils.prompt_enhancer import Settings
 
-    default = Settings.model_fields["ideogram_prompt_enhancer"].default
+    default = Settings.model_fields["ideogram_magic_prompt_url"].default
     assert _ideogram_service_at_startup(monkeypatch, default, "tt-ideogram-4.6")
 
 
-def test_ideogram46_with_the_enhancer_on_refuses_to_start_without_a_key(monkeypatch):
-    with pytest.raises(ValueError, match="IDEOGRAM_API_KEY"):
-        _ideogram_service_at_startup(monkeypatch, "ideogram-api", "tt-ideogram-4.6")
+def test_ideogram46_with_the_enhancer_on_starts_without_a_key(monkeypatch):
+    from utils import prompt_enhancer
+
+    assert _ideogram_service_at_startup(
+        monkeypatch, "http://enhancer.test:8100/v1/ideogram46/upsample", "tt-ideogram-4.6"
+    )
+    assert list(prompt_enhancer._enhancers) == ["magic-prompt"]
+    assert type(prompt_enhancer._enhancers["magic-prompt"]) is (
+        prompt_enhancer.MagicPromptService
+    )
 
 
 # The real tokenizer counts 8 tokens of chat template and 1 per "word" for a

@@ -264,10 +264,9 @@ def ideogram_prompt_cases(
 
 def deployment_runs_prompt_enhancer(model_spec: Any) -> bool:
     """Whether the deployment turns on Ideogram 4's prompt enhancer
-    (tt-media-server's IDEOGRAM_PROMPT_ENHANCER; off unless set)."""
+    (tt-media-server's IDEOGRAM_MAGIC_PROMPT_URL; off unless set)."""
     env = getattr(model_spec, "env_vars", None) or {}
-    value = str(env.get("IDEOGRAM_PROMPT_ENHANCER", "none")).strip().lower()
-    return value not in ("", "none")
+    return bool(str(env.get("IDEOGRAM_MAGIC_PROMPT_URL", "")).strip())
 
 
 async def run_create_contract(

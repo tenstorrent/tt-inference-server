@@ -497,10 +497,10 @@ class GenerationService(BaseJobService):
         enhancer = get_prompt_enhancer(request.PROMPT_ENHANCER)
         if enhancer is None:
             raise PromptEnhancementError(UNAVAILABLE)
-        prompt, aspect_ratio = request.enhancer_arguments()
+        prompt, aspect_ratio, images = request.enhancer_arguments()
         start = time.monotonic()
         for attempt in range(1, _ENHANCER_CAPTION_ATTEMPTS + 1):
-            caption = await enhancer.enhance(prompt, aspect_ratio)
+            caption = await enhancer.enhance(prompt, aspect_ratio, images)
             try:
                 model_prompt = request.prompt_from_enhancer(caption)
             except ValueError as e:

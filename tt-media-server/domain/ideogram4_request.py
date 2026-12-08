@@ -266,7 +266,7 @@ class Ideogram4Request(GenerationRequest):
     )
 
     OUTPUT_TYPE = "image"
-    PROMPT_ENHANCER = "ideogram"
+    PROMPT_ENHANCER = "ideogram-api"
     ENHANCER_OFF_HINT = "send structured_prompt instead"
 
     prompt: Union[Annotated[str, Field(min_length=1)], SkipJsonSchema[None]] = Field(
@@ -352,9 +352,9 @@ class Ideogram4Request(GenerationRequest):
     def needs_prompt_enhancement(self) -> bool:
         return self.prompt is not None
 
-    def enhancer_arguments(self) -> tuple[str, str]:
-        """(prompt, aspect ratio "W:H") for the prompt enhancer."""
-        return self.prompt, self.aspect_ratio
+    def enhancer_arguments(self) -> tuple[str, str, list[str]]:
+        """(prompt, aspect ratio "W:H", no images) for the prompt enhancer."""
+        return self.prompt, self.aspect_ratio, []
 
     def prompt_from_enhancer(self, caption: Any) -> str:
         return caption_from_enhancer(caption)
