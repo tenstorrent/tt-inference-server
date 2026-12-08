@@ -687,6 +687,80 @@ TERMINAL_BENCH_2_DATASET_REF = (
     "sha256:c6fc2e2382c1dbae99b2d5ecd2f4f4a60c3c01e0d84642d69b4afd92e99d078b"
 )
 
+# Terminal-Bench 4.1 (Hub dataset terminal-bench/terminal-bench), copied from
+# yalrawwash/ergo-release-evals, where Ergo also runs it; keep one copy when
+# both branches land.
+TERMINAL_BENCH_4_1_DATASET_REF = "4.1.0"
+# Terminal-Bench 4.1's 66 tasks, sorted (Hub manifest at TERMINAL_BENCH_4_1_DATASET_REF).
+TERMINAL_BENCH_4_1_TASKS = (
+    "terminal-bench/atrx-vep-crispr",
+    "terminal-bench/batched-eval-parity",
+    "terminal-bench/biped-contact-dynamics",
+    "terminal-bench/bun-sourcemap-leak",
+    "terminal-bench/cad-model",
+    "terminal-bench/cargo-flight-dispatch",
+    "terminal-bench/coq-block-bound",
+    "terminal-bench/ctr-optimization",
+    "terminal-bench/cumulative-layout-shift",
+    "terminal-bench/data-anonymization",
+    "terminal-bench/distributed-dedup",
+    "terminal-bench/embedding-drift-monitor",
+    "terminal-bench/fin-saccr-rwa",
+    "terminal-bench/foodstuff-beta-activity",
+    "terminal-bench/formal-crypto",
+    "terminal-bench/fp8-rmsnorm-gemm",
+    "terminal-bench/freecad-impeller",
+    "terminal-bench/freecad-platform-drawing",
+    "terminal-bench/freecad-spring-clip",
+    "terminal-bench/freight-dispatch-shift",
+    "terminal-bench/glycan-ms2-elucidation",
+    "terminal-bench/gsea-proteomics",
+    "terminal-bench/heat-pump-warranty",
+    "terminal-bench/hof-topology-interpenetration",
+    "terminal-bench/html-js-filter",
+    "terminal-bench/interleaved-vigenere",
+    "terminal-bench/intrastat-meldung",
+    "terminal-bench/jax-speedrun-gpu",
+    "terminal-bench/ks-solver-cpp",
+    "terminal-bench/kv-live-surgery",
+    "terminal-bench/lake-temp-glm",
+    "terminal-bench/layout-config-recreation",
+    "terminal-bench/layout-config-recreation2",
+    "terminal-bench/legacy-utility-triage",
+    "terminal-bench/live-database-cutover",
+    "terminal-bench/math-eval-grader",
+    "terminal-bench/medical-claims-processing",
+    "terminal-bench/mp-checkpoint-consolidation",
+    "terminal-bench/music-harmony",
+    "terminal-bench/mvcc-lsm-compaction",
+    "terminal-bench/nextjs-performance",
+    "terminal-bench/ontology-kg-querying",
+    "terminal-bench/payments-pipeline-fix",
+    "terminal-bench/photonic-waveguide-routing",
+    "terminal-bench/pretrain-shard-corruption",
+    "terminal-bench/production-planning",
+    "terminal-bench/protein-autointerp-disulfide",
+    "terminal-bench/react-lead-form",
+    "terminal-bench/retro-console-soc",
+    "terminal-bench/risk-scorer-replay",
+    "terminal-bench/roy-polymorph-cn",
+    "terminal-bench/rs-archive-clone",
+    "terminal-bench/satb-audio-transcription",
+    "terminal-bench/session-window-debug",
+    "terminal-bench/sglang-qwen-burst",
+    "terminal-bench/shadow-relay",
+    "terminal-bench/sound-change-cascade",
+    "terminal-bench/takens-embedding-lean",
+    "terminal-bench/telecom-entity-resolution",
+    "terminal-bench/uefi-bootkit",
+    "terminal-bench/vba-userform-port",
+    "terminal-bench/vf2-speedup-networkx",
+    "terminal-bench/vllm-deepseek-streaming",
+    "terminal-bench/vpp-loss-divergence",
+    "terminal-bench/wal-recovery-ordering",
+    "terminal-bench/wdm-design",
+)
+
 # Custom lm-eval task definitions for IFM/K2-Horizon-7B model-card evals that the
 # pinned lm-eval fork does not ship. Absolute, so it resolves independently of the
 # venv that include_path is normally joined with.
@@ -14525,6 +14599,214 @@ _eval_config_list = [
                 doc_ids=LIVECODEBENCH_V6_DOC_IDS,
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.05,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
+    # Mistral Large 4 GPU reference: 8xH200 TP8 serving AMD's Quark MXFP4
+    # checkpoint (amd/Mistral-Large-4-1T-A52B-Quark-MXFP4: routed experts
+    # MXFP4, everything else as the base FP8 checkpoint; AMD reports 98.9-100%
+    # recovery vs FP8). The vLLM recipe serves the FP8 checkpoint on two H200
+    # nodes (TP16); one node only fits MXFP4. DSpark 3 drafts, 256K context
+    # (the recipe's validated --max-model-len). Model-card sampling for every
+    # task: temperature 1.0, top_p 0.95, reasoning_effort high (the default).
+    EvalConfig(
+        hf_model_repo="mistralai/Mistral-Large-4-1T-A52B",
+        tasks=[
+            EvalTask(
+                # Same harness as Ergo's TB 4.1 (mini-swe-agent, 500 steps).
+                # Mistral's 27.6 is the official leaderboard run (Claude Code
+                # harness, reasoning effort max, 66 tasks x 5 trials), so the
+                # agent and effort differ.
+                task_name="terminal_bench_4_1",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=27.6,
+                    published_score_ref="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench",
+                    dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
+                    agent="mini-swe-agent",
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
+                    task_names=list(TERMINAL_BENCH_4_1_TASKS),
+                    agent_kwargs={
+                        "version": MINI_SWE_AGENT_VERSION,
+                        "max_tokens": 64 * 1024,
+                        "config": {
+                            "agent": {"step_limit": 500},
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 0.95,
+                                    "reasoning_effort": "high",
+                                }
+                            },
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+            ),
+            EvalTask(
+                task_name="deepswe",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    # Checked out from datacurve-ai/deep-swe (see
+                    # llm_module/agentic/deepswe.py); not a registry dataset.
+                    dataset="datacurve/deep-swe",
+                    # The DeepSWE leaderboard runs every model with mini-swe-agent.
+                    agent="mini-swe-agent",
+                    allow_agent_endpoint=True,
+                    environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=None,
+                    # None keeps each task's own 3h agent timeout.
+                    agent_timeout_sec=None,
+                    agent_kwargs={
+                        "version": "2.3.0",
+                        "max_tokens": 64 * 1024,
+                        "config": {
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 0.95,
+                                    "reasoning_effort": "high",
+                                }
+                            }
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
+            ),
+            EvalTask(
+                # CWE-bench v2 public set (100 tasks), as for Qwen3.8-27B.
+                # Mistral's 46.3 (HF card) and the leaderboard's 45.6 pass@1
+                # are over the 250-task combined set (100 public + 150 held
+                # out), 4 rollouts at high reasoning, so not the same tasks.
+                task_name="cwe_bench",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=46.3,
+                    published_score_ref="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    dataset="collinear-ai/cwe-bench",
+                    # The CWE-bench leaderboard runs Mistral Large 4 in opencode.
+                    agent="opencode",
+                    model_provider="vllm",
+                    allow_agent_endpoint=True,
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=None,
+                    # The leaderboard's per-rollout limit.
+                    agent_timeout_sec=60 * 60,
+                    agent_kwargs={
+                        "version": "1.19.6",
+                        "opencode_config": {
+                            "provider": {
+                                "vllm": {
+                                    "npm": "@ai-sdk/openai-compatible",
+                                    "models": {
+                                        "mistralai/Mistral-Large-4-1T-A52B": {
+                                            "name": "Mistral-Large-4",
+                                            "reasoning": True,
+                                            "tool_call": True,
+                                            "temperature": True,
+                                            "limit": {
+                                                "context": 262144,
+                                                "output": 64 * 1024,
+                                            },
+                                            # Sent as extra body fields.
+                                            "options": {"reasoning_effort": "high"},
+                                        }
+                                    },
+                                }
+                            },
+                            "agent": {"build": {"temperature": 1.0, "top_p": 0.95}},
+                        },
+                    },
+                    score_all_trials=True,
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
+            ),
+            EvalTask(
+                # ChartQA Pro (1,948 questions), the vendored lmms-eval task
+                # as for Qwen3.8-27B; image eval on the GPU reference row.
+                eval_class="openai_compatible",
+                task_name="chartqapro",
+                include_path=_CHARTQAPRO_LMMS_EVAL_TASKS,
+                workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+                apply_chat_template=False,
+                use_chat_api=True,
+                # One batch for the whole run (see the Qwen3.8-27B entry).
+                batch_size=2048,
+                max_concurrent=32,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["relaxed_overall,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_retries": 1,
+                    "timeout": "9999",
+                },
+                gen_kwargs={
+                    "stream": "False",
+                    "max_new_tokens": "4096",
+                    "temperature": "1.0",
+                },
+                request_body={
+                    "max_tokens": 32 * 1024,
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "reasoning_effort": "high",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
