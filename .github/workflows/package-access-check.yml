@@ -1,0 +1,120 @@
+name: Package access check (TEST ONLY, do not merge)
+
+# Can a workflow of this repository read a package that gives the repository Read access
+# (package settings, "Manage Actions access")? For each image: is it public (a pull without
+# login), and can github.token read its manifest, its configuration and the start of one
+# layer, with crane, the way the Release Automation does. Prints no findings, writes nothing.
+
+on:
+  # A workflow that is not on main cannot be started by hand until GitHub has seen it run:
+  # this push, which has no images and so reads nothing, is that first run.
+  push:
+    branches: ["vcankovic/trivy-image-scan-test"]
+    paths: [".github/workflows/package-access-check.yml"]
+  workflow_dispatch:
+    inputs:
+      images:
+        description: "Images to read, separated by spaces: ghcr.io/tenstorrent/<package>:<tag>"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # The version release-automation.yml installs.
+  CRANE_VERSION: "0.21.5"
+
+jobs:
+  check:
+    name: Read the images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    env:
+      # Free text from whoever started the run: a variable, never pasted into the script.
+      IMAGES: ${{ inputs.images }}
+      REGISTRY_USER: ${{ github.actor }}
+      REGISTRY_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install crane (the version the Release Automation installs)
+        run: |
+          curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
+            | sudo tar -xzf - -C /usr/local/bin crane
+          crane version
+
+      - name: Read each image, without login and with github.token
+        run: |
+          set -u
+          echo "workflow ref: ${GITHUB_REF_NAME} (${GITHUB_EVENT_NAME}), repository: ${GITHUB_REPOSITORY}"
+          read -ra images <<< "${IMAGES//,/ }"
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "no image given, nothing to read"
+            exit 0
+          fi
+          export DOCKER_CONFIG="${RUNNER_TEMP}/docker-config"
+          mkdir -p "${DOCKER_CONFIG}"
+
+          # Without login first: what a package that is not public answers.
+          declare -A anonymous
+          for image in "${images[@]}"; do
+            if [[ ! "${image}" =~ ^ghcr\.io/tenstorrent/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; then
+              echo "::error::not an image of ghcr.io/tenstorrent with a tag: ${image}"
+              exit 1
+            fi
+            if crane manifest "${image}" > /dev/null 2>&1; then
+              anonymous[${image}]="readable, so the package is public"
+            else
+              anonymous[${image}]="refused, so the package is not public"
+            fi
+          done
+
+          # The login of the Release Automation: the password goes through stdin.
+          printf '%s' "${REGISTRY_TOKEN}" | crane auth login ghcr.io -u "${REGISTRY_USER}" --password-stdin
+
+          failures=0
+          for image in "${images[@]}"; do
+            echo "=== ${image}"
+            echo "without login : ${anonymous[${image}]}"
+            repository="${image%:*}"
+
+            if ! error="$(crane manifest "${image}" 2>&1 > "${RUNNER_TEMP}/manifest.json")"; then
+              echo "with token    : NOT readable: ${error%%$'\n'*}"
+              failures=$((failures + 1))
+              continue
+            fi
+            digest="$(crane digest "${image}")"
+            kind="$(jq -r 'if .manifests then "index of \(.manifests | length) entries" else "single image" end' "${RUNNER_TEMP}/manifest.json")"
+            echo "with token    : manifest readable (${kind}), digest ${digest:0:19}"
+
+            if crane config "${image}" > "${RUNNER_TEMP}/config.json" 2> "${RUNNER_TEMP}/config.err"; then
+              echo "with token    : configuration blob readable ($(wc -c < "${RUNNER_TEMP}/config.json") bytes)"
+            else
+              echo "with token    : configuration NOT readable: $(head -n 1 "${RUNNER_TEMP}/config.err")"
+              failures=$((failures + 1))
+              continue
+            fi
+
+            # One layer is read for real: the start of the last one.
+            amd64="$(jq -r 'if .manifests then ([.manifests[] | select(.platform.architecture == "amd64")][0].digest // "") else "" end' "${RUNNER_TEMP}/manifest.json")"
+            crane manifest "${repository}@${amd64:-${digest}}" > "${RUNNER_TEMP}/image.json"
+            layers="$(jq '.layers | length' "${RUNNER_TEMP}/image.json")"
+            layer="$(jq -r '.layers[-1].digest' "${RUNNER_TEMP}/image.json")"
+            bytes="$(crane blob "${repository}@${layer}" 2> "${RUNNER_TEMP}/blob.err" | head -c 65536 | wc -c)"
+            if [ "${bytes}" -gt 0 ]; then
+              echo "with token    : layer blob readable (${layers} layers, read the first ${bytes} bytes of ${layer:0:19})"
+            else
+              echo "with token    : layer blob NOT readable: $(head -n 1 "${RUNNER_TEMP}/blob.err")"
+              failures=$((failures + 1))
+              continue
+            fi
+            echo "RESULT        : the token of this repository can read the image"
+          done
+
+          if [ "${failures}" -ne 0 ]; then
+            echo "::error::${failures} image(s) could not be read with github.token"
+            exit 1
+          fi
