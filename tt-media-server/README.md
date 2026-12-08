@@ -99,7 +99,7 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | Endpoint            | Method | Description                                                                                  |
 |---------------------|--------|----------------------------------------------------------------------------------------------|
 | `/tt-liveness`      | GET    | Service liveness + model readiness payload (Tenstorrent-specific)                            |
-| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 503 when not                            |
+| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 405 while loading, 503 after a failed startup |
 | `/tt-deep-reset`    | POST   | Schedules a deep reset of the service and its model                                          |
 | `/tt-reset-device`  | POST   | Schedules a reset for a single device. Requires `device_id` query parameter                  |
 | `/metrics`          | GET    | Prometheus metrics (path configurable via `PROMETHEUS_ENDPOINT`)                              |
@@ -108,13 +108,15 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | `/openapi.json`     | GET    | OpenAPI schema (only when `ENVIRONMENT=development`)                                         |
 | `/static/*`         | GET    | Static assets served from `tt-media-server/static/`                                           |
 
+`/health` (while not ready) and `/tt-liveness` carry the startup state: `ever_ready`, `startup_failed`, `startup_seconds` and, after a failed startup, `error` and `startup_error`.
+
 Examples:
 
 ```bash
 # Liveness (no auth required)
 curl 'http://127.0.0.1:8000/tt-liveness'
 
-# Health (200 when model is ready, 503 otherwise)
+# Health (200 when model is ready, 405 while loading, 503 after a failed startup)
 curl -i 'http://127.0.0.1:8000/health'
 
 # Schedule a deep reset of the service and its model
@@ -126,8 +128,6 @@ curl -X POST 'http://127.0.0.1:8000/tt-reset-device?device_id=0'
 # Prometheus metrics scrape
 curl 'http://127.0.0.1:8000/metrics'
 ```
-
-`STARTUP_TIMEOUT_SECONDS` (default `0`, no limit): when set, `/health` reports a failed startup (503, `startup_failed: true`) if no worker was ready that many seconds after the workers were started.
 
 # Installation instructions
 
@@ -1026,6 +1026,7 @@ export MAX_BATCH_DELAY_TIME_MS=50
 |---------------------|---------------|-------------|
 | `REQUEST_PROCESSING_TIMEOUT_SECONDS` | `1000` | Default timeout for processing requests in seconds |
 | `WEIGHTS_DISTRIBUTION_TIMEOUT_SECONDS` | `1200` | Maximum time in seconds to wait for weights to be distributed to all workers before failing startup |
+| `STARTUP_TIMEOUT_SECONDS` | `0` | Seconds after the workers were started before `/health` reports a failed startup when no worker is ready; `0` means no limit |
 
 ## Job Management Settings
 
