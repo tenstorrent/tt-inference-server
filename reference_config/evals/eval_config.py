@@ -37,6 +37,12 @@ def _qwen4_deepswe_shard() -> list:
     spec = os.environ.get("QWEN4_DEEPSWE_SHARD", "").strip()
     if not spec:
         return []
+    if "/" not in spec:
+        # branch mvasiljevic/qwen4-ab-deepswe-xhigh: a comma-separated list of task ids
+        names = [x.strip() for x in spec.split(",") if x.strip()]
+        unknown = sorted(set(names) - set(_QWEN4_DEEPSWE_TASKS))
+        assert not unknown, f"unknown DeepSWE task ids: {unknown}"
+        return names
     k, n = (int(x) for x in spec.split("/"))
     assert 1 <= k <= n, spec
     names = sorted(_QWEN4_DEEPSWE_TASKS)
@@ -6062,7 +6068,7 @@ _eval_config_list = [
                 # streaming parser raises KeyError 'message' on every response.
                 gen_kwargs={
                     "stream": "false",
-                    "reasoning_effort": "high",
+                    "reasoning_effort": "xhigh" if _qwen4_deepswe_shard() else "high",  # xhigh branch: task-list runs at the leaderboard effort
                     "max_gen_toks": 64 * 1024,
                     # Never empty: the Dynamo frontend rejects `stop: []` with 400
                     # "Stop sequences array cannot be empty" (vLLM accepted it).
@@ -12897,7 +12903,7 @@ _eval_config_list = [
                     environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
                     verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
                     # MiMo's nightly 4 at 4 trials at once; a DeepSWE-113 shard at 8
-                    n_concurrent_trials=8 if _qwen4_deepswe_shard() else 4,
+                    n_concurrent_trials=3 if _qwen4_deepswe_shard() else 4,  # xhigh branch: 3 at once for a task list
                     n_attempts=1,
                     n_tasks=None,
                     task_names=_qwen4_deepswe_shard(),
