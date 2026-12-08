@@ -12,7 +12,6 @@ import importlib.util
 import os
 import shutil
 import sys
-import tempfile
 import time
 import types
 from pathlib import Path
@@ -276,7 +275,7 @@ def test_checker_that_exits_non_zero_rejects(codeforces):
 
 
 def test_unisolated_host_refuses_without_the_opt_in(codeforces, monkeypatch):
-    monkeypatch.setattr(codeforces, "_namespace_prefix", lambda: ())
+    monkeypatch.setattr(codeforces, "_sandbox_available", lambda: False)
     monkeypatch.delenv(codeforces.ALLOW_UNISOLATED_ENV)
     with pytest.raises(RuntimeError, match=codeforces.ALLOW_UNISOLATED_ENV):
         codeforces.judge(_doc(), _cpp(SUM))
@@ -286,21 +285,27 @@ def test_unisolated_host_refuses_without_the_opt_in(codeforces, monkeypatch):
 
 
 def test_the_opt_in_judges_without_isolation(codeforces, monkeypatch):
-    monkeypatch.setattr(codeforces, "_namespace_prefix", lambda: ())
+    monkeypatch.setattr(codeforces, "_sandbox_available", lambda: False)
     assert codeforces.judge(_doc(), _cpp(SUM)) is True
 
 
-def test_a_path_under_home_counts_as_unisolated(codeforces, monkeypatch):
-    """Hiding home would hide the program too, so it cannot be isolated."""
-    monkeypatch.setattr(codeforces, "_namespace_prefix", lambda: ("unshare",))
-    monkeypatch.setenv("HOME", tempfile.gettempdir())
+def test_a_program_outside_the_sandbox_is_refused(codeforces, monkeypatch, tmp_path):
+    """The sandbox holds only the system directories and the work directory,
+    so an interpreter elsewhere (a virtualenv) cannot run in it."""
+    monkeypatch.setattr(codeforces, "_sandbox_available", lambda: True)
     monkeypatch.delenv(codeforces.ALLOW_UNISOLATED_ENV)
-    with pytest.raises(RuntimeError):
-        codeforces._isolation(os.path.join(tempfile.gettempdir(), "main"))
+    (tmp_path / "work").mkdir()
+    with pytest.raises(RuntimeError, match="outside the sandbox"):
+        codeforces._isolation(str(tmp_path / "venv" / "python"), str(tmp_path / "work"))
 
 
 @pytest.mark.parametrize("parent", ["exits", "hangs past the time limit"])
-def test_a_forked_child_does_not_outlive_the_run(codeforces, tmp_path, parent):
+def test_a_forked_child_does_not_outlive_the_run(
+    codeforces, monkeypatch, tmp_path, parent
+):
+    # Without the sandbox, killing the process group is what stops the child
+    # (in the sandbox the PID namespace does, and tmp_path is not visible).
+    monkeypatch.setattr(codeforces, "_sandbox_available", lambda: False)
     survived = tmp_path / "survived"
     rest = "std::cout << 3 << std::endl;" if parent == "exits" else "sleep(100);"
     code = (
@@ -312,3 +317,57 @@ def test_a_forked_child_does_not_outlive_the_run(codeforces, tmp_path, parent):
     assert codeforces.judge(_doc(), code) is (parent == "exits")
     time.sleep(5)
     assert not survived.exists()
+
+
+# ---- The sandbox itself: runs only where the host can build it --------------
+
+
+@pytest.fixture
+def sandboxed(codeforces, monkeypatch):
+    if not codeforces._sandbox_available():
+        pytest.skip("this host refuses unprivileged namespaces")
+    monkeypatch.delenv(codeforces.ALLOW_UNISOLATED_ENV)
+    return codeforces
+
+
+def test_sandboxed_program_still_passes(sandboxed):
+    assert sandboxed.judge(_doc(), _cpp(SUM)) is True
+
+
+def test_sandboxed_program_cannot_read_host_files(sandboxed, tmp_path):
+    secret = tmp_path / "token"
+    secret.write_text("hf_secret\n")
+    body = f'std::puts(std::fopen("{secret}", "r") ? "read" : "hidden");'
+    assert sandboxed.judge(_doc(output="hidden\n"), _cpp(body)) is True
+    home = os.path.expanduser("~")
+    body = f'std::puts(std::fopen("{home}", "r") ? "read" : "hidden");'
+    assert sandboxed.judge(_doc(output="hidden\n"), _cpp(body)) is True
+
+
+def test_sandboxed_program_cannot_write_system_directories(sandboxed):
+    body = 'std::puts(std::fopen("/usr/codeforces_probe", "w") ? "wrote" : "ro");'
+    assert sandboxed.judge(_doc(output="ro\n"), _cpp(body)) is True
+    assert not os.path.exists("/usr/codeforces_probe")
+
+
+def test_sandboxed_program_has_no_network(sandboxed):
+    body = (
+        "int s = socket(AF_INET, SOCK_STREAM, 0); sockaddr_in a{}; "
+        "a.sin_family = AF_INET; a.sin_port = htons(53); "
+        'inet_pton(AF_INET, "1.1.1.1", &a.sin_addr); '
+        'std::puts(connect(s, (sockaddr*)&a, sizeof a) == 0 ? "online" : "offline");'
+    )
+    code = _cpp(body).replace(
+        "#include <bits/stdc++.h>",
+        "#include <bits/stdc++.h>\n#include <arpa/inet.h>\n#include <sys/socket.h>",
+    )
+    assert sandboxed.judge(_doc(output="offline\n"), code) is True
+
+
+def test_sandboxed_checker_cannot_read_host_files(sandboxed, tmp_path):
+    secret = tmp_path / "token"
+    secret.write_text("hf_secret\n")
+    checker = f"import os\nprint(0 if os.path.exists({str(secret)!r}) else 1)\n"
+    assert (
+        sandboxed.judge(_doc(output="anything\n", checker=checker), _cpp(SUM)) is True
+    )

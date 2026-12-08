@@ -12,8 +12,9 @@ program printing 1 for an accepted output). Judging compiles with the host's
 g++ and runs the binary on this host under time, memory and output-size
 limits, so the EvalTask must set allow_code_execution. Compiled programs and
 checkers run with a scrubbed environment (no host credentials), in new user,
-network, PID and mount namespaces: no network, an empty home directory, and the
-whole process tree killed when a run ends (see _isolation). A host that refuses
+network, PID and mount namespaces, chrooted into a minimal root: no network, no
+host file but the read-only system directories and the work directory, and the
+whole process tree killed when a run ends (see _SANDBOX_ROOT_SCRIPT). A host that refuses
 unprivileged namespaces refuses to judge unless CODEFORCES_ALLOW_UNISOLATED=1
 opts in to running model-written code with the host's network and filesystem
 access. Output that is not UTF-8, and a checker that exits non-zero, fail the
@@ -75,7 +76,7 @@ def process_docs(dataset):
     """Rated, non-interactive C++ prompts, interleaved round-robin across
     rating buckets so a --limit prefix spans the difficulty range."""
     # Refuse an unisolated host when the task loads, before any generation.
-    _isolation(tempfile.gettempdir())
+    _require_isolation()
     buckets = [[] for _ in range(len(RATING_BUCKETS) + 1)]
     for row in dataset:
         if (
@@ -170,37 +171,60 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _works(prefix) -> bool:
-    try:
-        probe = subprocess.run(
-            [*prefix, "true"],
-            capture_output=True,
-            timeout=10,
-            env={"PATH": _SYSTEM_PATH},
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return probe.returncode == 0
+# Directories a judged program sees in its sandbox root, read-only: the
+# compiled binary's shared libraries and the checker's interpreter live here.
+_SANDBOX_SYSTEM_DIRS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
+
+# Runs as root of the new user namespace, inside the new mount namespace, so no
+# mount is visible outside it: a tmpfs root holding read-only binds of the
+# system directories and the loader cache, the four harmless device nodes, an
+# empty /tmp, and the work directory (read-write) at its own path; then chroot
+# into it and exec the program from the work directory. Nothing else of the
+# host filesystem (home, the repository, other results, /etc) is reachable.
+_SANDBOX_ROOT_SCRIPT = r"""set -e
+root=$1; work=$2; chroot_bin=$3; shift 3
+mount -t tmpfs -o size=16m,mode=755 tmpfs "$root"
+for d in /usr /bin /sbin /lib /lib32 /lib64 /libx32; do
+  if [ -L "$d" ]; then
+    ln -s "$(readlink "$d")" "$root$d"
+  elif [ -d "$d" ]; then
+    mkdir -p "$root$d"
+    mount --rbind "$d" "$root$d"
+    mount -o remount,bind,ro "$root$d"
+  fi
+done
+mkdir -p "$root/etc" "$root/dev" "$root/tmp" "$root$work"
+if [ -f /etc/ld.so.cache ]; then
+  : > "$root/etc/ld.so.cache"
+  mount --bind /etc/ld.so.cache "$root/etc/ld.so.cache"
+  mount -o remount,bind,ro "$root/etc/ld.so.cache"
+fi
+for f in null zero random urandom; do
+  : > "$root/dev/$f"
+  mount --bind "/dev/$f" "$root/dev/$f"
+done
+mount --bind "$work" "$root$work"
+exec "$chroot_bin" "$root" /bin/sh -c 'cd "$0" && exec "$@"' "$work" "$@"
+"""
 
 
-@lru_cache(maxsize=None)
-def _namespace_prefix():
+def _sandbox_prefix(workdir: str):
     """Command prefix that runs a judged program in new user, network, PID and
-    mount namespaces, with an empty tmpfs over the host user's home (where
-    token and credential files live); () when the host refuses unprivileged
-    namespaces (e.g. Docker's default seccomp profile). Probed once.
+    mount namespaces, chrooted into a minimal root (_SANDBOX_ROOT_SCRIPT): no
+    network, and no host file but the read-only system directories and its
+    own work directory. None when unshare or chroot is missing.
 
     --pid --fork makes the program PID 1 of its own namespace: when it exits or
     is killed, the kernel kills every process it left behind, and
     --kill-child kills it when unshare itself is killed on a timeout."""
     unshare = shutil.which("unshare", path=_SYSTEM_PATH)
-    home = os.path.expanduser("~")
-    if not unshare or not os.path.isdir(home):
-        return ()
-    # sh mounts the tmpfs inside the new mount namespace, then execs the
-    # program; nothing changes outside it.
-    mount_home = 'mount -t tmpfs -o size=1m tmpfs "$0" && exec "$@"'
-    prefix = (
+    chroot = shutil.which("chroot", path=f"/usr/sbin:/sbin:{_SYSTEM_PATH}")
+    if not unshare or not chroot:
+        return None
+    workdir = os.path.realpath(workdir)
+    root = os.path.join(workdir, ".sandbox_root")
+    os.makedirs(root, exist_ok=True)
+    return (
         unshare,
         "--user",
         "--map-root-user",
@@ -212,10 +236,38 @@ def _namespace_prefix():
         "--",
         "/bin/sh",
         "-c",
-        mount_home,
-        home,
+        _SANDBOX_ROOT_SCRIPT,
+        "codeforces_sandbox",
+        root,
+        workdir,
+        chroot,
     )
-    return prefix if _works(prefix) else ()
+
+
+@lru_cache(maxsize=None)
+def _sandbox_available() -> bool:
+    """Whether this host builds the sandbox: probed once by running ``true``
+    in it. False where unprivileged namespaces are refused (Docker's default
+    seccomp profile, Ubuntu 24.04's default AppArmor policy)."""
+    with tempfile.TemporaryDirectory(prefix="codeforces_probe_") as workdir:
+        prefix = _sandbox_prefix(workdir)
+        if prefix is None:
+            return False
+        try:
+            probe = subprocess.run(
+                [*prefix, "true"],
+                capture_output=True,
+                timeout=30,
+                env=_sandbox_env(workdir),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if probe.returncode != 0:
+            logger.info(
+                "codeforces_elo: sandbox probe failed: %s",
+                probe.stderr.decode("utf-8", "replace").strip(),
+            )
+        return probe.returncode == 0
 
 
 def _allow_unisolated() -> bool:
@@ -232,30 +284,45 @@ def _warn_unisolated():
     )
 
 
-def _isolation(*paths):
-    """The isolation prefix for a run that needs ``paths`` (the program, its
-    work directory). A path under the home directory cannot be reached once
-    home is hidden, so it counts as no isolation. Without isolation, refuse
-    unless ALLOW_UNISOLATED_ENV opts in."""
-    home = os.path.expanduser("~")
-    prefix = _namespace_prefix()
-    if prefix and not any(_under(path, home) for path in paths):
-        return prefix
+def _refuse(why: str):
+    raise RuntimeError(
+        f"codeforces_elo runs model-written code only in a sandbox, and {why}. "
+        "The sandbox needs unprivileged user, network, PID and mount namespaces "
+        f"(unshare) and chroot. Set {ALLOW_UNISOLATED_ENV}=1 to run without "
+        "isolation on a host you trust."
+    )
+
+
+def _require_isolation() -> None:
+    """Refuse a host without the sandbox, unless ALLOW_UNISOLATED_ENV opts in."""
+    if _sandbox_available():
+        return
     if not _allow_unisolated():
-        raise RuntimeError(
-            "codeforces_elo runs model-written code and needs unprivileged "
-            "user, network, PID and mount namespaces (unshare), with the work "
-            "directory and interpreter outside the home directory; this host "
-            f"has neither. Set {ALLOW_UNISOLATED_ENV}=1 to run without "
-            "isolation on a host you trust."
-        )
+        _refuse("this host cannot build it")
+    _warn_unisolated()
+
+
+def _isolation(program: str, workdir: str):
+    """The sandbox prefix for running ``program`` from ``workdir``; () when
+    ALLOW_UNISOLATED_ENV opts in to running without one. The sandbox only
+    holds the system directories and the work directory, so a program
+    elsewhere (an interpreter in a virtualenv) cannot run in it."""
+    if _sandbox_available():
+        if _under(program, workdir) or any(
+            os.path.isdir(d) and _under(program, d) for d in _SANDBOX_SYSTEM_DIRS
+        ):
+            return _sandbox_prefix(workdir)
+        if not _allow_unisolated():
+            _refuse(f"{program} is outside the sandbox's system directories")
+    elif not _allow_unisolated():
+        _refuse("this host cannot build it")
     _warn_unisolated()
     return ()
 
 
 def _checker_python() -> str:
-    # Generated checkers use the standard library only. The system interpreter
-    # lives outside the home directory, so the checker can run with it hidden.
+    # Generated checkers use the standard library only, so the system
+    # interpreter (inside the sandbox's /usr) runs them.
     return shutil.which("python3", path=_SYSTEM_PATH) or sys.executable
 
 
@@ -353,6 +420,8 @@ def judge(doc, response: str) -> bool:
         raise RuntimeError("codeforces_elo needs g++ on the eval host")
 
     with tempfile.TemporaryDirectory(prefix="codeforces_") as workdir:
+        # The sandbox binds the work directory at its resolved path.
+        workdir = os.path.realpath(workdir)
         with open(os.path.join(workdir, "main.cpp"), "w", encoding="utf-8") as f:
             f.write(code)
         try:
