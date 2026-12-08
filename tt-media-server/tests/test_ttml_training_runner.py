@@ -791,6 +791,31 @@ class TestRun:
         assert _job_failures(runner) == ["Job failed at step 0: device fell over"]
 
     @pytest.mark.asyncio
+    async def test_a_run_that_diverges_fails_before_it_validates_or_saves(self, runner):
+        from tt_model_runners.training_runners.callbacks import TrainingDiverged
+
+        await runner.warmup()
+        request = _request(
+            metrics={"train": {"frequency": 1}, "validation": {"frequency": 1}},
+            checkpoint={"save_strategy": {"type": "step", "frequency": 1}},
+        )
+
+        def script(training, trainer):
+            _fire(training, trainer, "on_train_begin")
+            trainer.step = 1
+            _fire(training, trainer, "on_step_end", 1, float("inf"), 1e-4)
+            raise AssertionError("the job validated or saved after its loss diverged")
+
+        with _scripted(runner._training, script):
+            with pytest.raises(TrainingDiverged, match="train loss of step 1 is inf"):
+                runner.run([request])
+
+        assert _job_failures(runner) == [
+            "Job failed at step 1: the train loss of step 1 is inf: the run diverged"
+        ]
+        assert request._training_checkpoints == []
+
+    @pytest.mark.asyncio
     async def test_stop_training_ends_the_job_successfully(self, runner):
         from tt_model_runners.training_runners.callbacks import StopTraining
 
@@ -1033,6 +1058,36 @@ class TestJobControlCallback:
         with pytest.raises(StopTraining, match="Job cancelled"):
             getattr(callback, hook)(_fake_trainer(), *args)
         assert "Job cancelled at step 0" in callback._logger.info.call_args.args[0]
+
+    @pytest.mark.parametrize(
+        "hook, args, what",
+        [
+            ("on_step_end", (7, float("inf"), 1e-4), "the train loss of step 7 is inf"),
+            ("on_step_end", (7, float("nan"), 1e-4), "the train loss of step 7 is nan"),
+            (
+                "on_eval_end",
+                (10, float("inf")),
+                "the validation loss at step 10 is inf",
+            ),
+        ],
+    )
+    def test_a_loss_that_is_not_finite_fails_the_job(self, hook, args, what):
+        from tt_model_runners.training_runners.callbacks import TrainingDiverged
+
+        request = _request()
+        request._cancel_event = None
+        callback = self._callback(request)
+
+        with pytest.raises(TrainingDiverged, match=f"^{what}: the run diverged$"):
+            getattr(callback, hook)(_fake_trainer(step=args[0]), *args)
+
+    def test_a_finite_loss_goes_on(self):
+        request = _request()
+        request._cancel_event = None
+        callback = self._callback(request)
+
+        callback.on_step_end(_fake_trainer(step=1), 1, 2.0, 1e-4)
+        callback.on_eval_end(_fake_trainer(step=1), 1, 0.5)
 
     def test_stop_is_not_logged_as_an_error(self):
         from tt_model_runners.training_runners.callbacks import StopTraining

@@ -5,7 +5,8 @@
 """Training with presets and preparing checkpoints for inference: the training
 model's id, the training workers' chip groups, the catalog's presets, the one
 endpoint that merges a LoRA checkpoint or exports a full fine-tune's, the export
-subprocess. tests/test_safetensors_merge.py has the merge on safetensors files.
+subprocess, and a diverged run's metrics. tests/test_safetensors_merge.py has the
+merge on safetensors files.
 """
 
 import json
@@ -321,6 +322,29 @@ class TestCheckpointExport:
         paths = {route.path for route in router.routes}
         assert "/jobs/{job_id}/checkpoints/{checkpoint_id}/export" in paths
         assert "/jobs/{job_id}/checkpoints/{checkpoint_id}/merge" not in paths
+
+
+class TestMetricsOfARunThatDiverged:
+    def test_a_loss_that_is_not_finite_reads_as_null(self, merge_service, tmp_path):
+        """JSON has no inf or NaN: the endpoints would fail with a 500 otherwise."""
+        service, fake_jm = merge_service
+        fake_jm.get_job_metrics = lambda job_id, org_id=None: [
+            {"global_step": 5, "metric_name": "train_loss", "value": 2.0},
+            {"global_step": 10, "metric_name": "train_loss", "value": float("inf")},
+            {"global_step": 10, "metric_name": "val_loss", "value": float("nan")},
+        ]
+        (tmp_path / "full-1" / "ckpt-step-10").mkdir(parents=True)
+        fake_jm._checkpoints = [
+            {"id": "ckpt-step-10", "metrics": {"train_loss": float("inf"), "x": 0.5}}
+        ]
+        fake_jm._result_path = str(tmp_path / "full-1")
+
+        metrics = service.get_job_metrics("full-1")
+        checkpoints = service.get_job_checkpoints("full-1")
+
+        assert [metric["value"] for metric in metrics] == [2.0, None, None]
+        assert checkpoints[0]["metrics"] == {"train_loss": None, "x": 0.5}
+        json.dumps([metrics, checkpoints], allow_nan=False)
 
 
 class TestExportSubprocess:

@@ -10,12 +10,21 @@ data the last step trained on) and length (``config.max_steps``); ``bind`` point
 to.
 """
 
+import math
 import os
 import time
 import traceback
 from datetime import timedelta
 
 from ttml.training import TrainingCallback
+
+
+class TrainingDiverged(Exception):
+    """Raised when a step's train loss or a validation loss isn't finite.
+
+    The run has diverged and its weights are no longer usable, so the job fails
+    instead of training on, validating or saving them.
+    """
 
 
 class StopTraining(Exception):
@@ -237,12 +246,13 @@ class CheckpointCallback(JobCallback):
 
 
 class JobControlCallback(JobCallback):
-    """Enforces cancellation, keeps the job's progress heartbeat, and logs real
-    failures to the job.
+    """Enforces cancellation, keeps the job's progress heartbeat, fails a run whose
+    loss stops being finite, and logs real failures to the job.
 
     Cancellation is checked after every micro-batch's backward, so it stays
     responsive when a step takes several micro-batches, and after every
-    validation; a validation pass runs to its end first.
+    validation; a validation pass runs to its end first. A step's train loss is
+    checked when the step ends, before that step's validation and save.
     """
 
     def _reset(self) -> None:
@@ -256,9 +266,18 @@ class JobControlCallback(JobCallback):
         self._touch_progress()
         self._stop_if_cancelled(trainer)
 
+    def on_step_end(self, trainer, step, loss, lr):
+        self._fail_if_diverged(f"the train loss of step {step}", loss)
+
     def on_eval_end(self, trainer, step, eval_loss):
         self._touch_progress()
+        self._fail_if_diverged(f"the validation loss at step {step}", eval_loss)
         self._stop_if_cancelled(trainer)
+
+    @staticmethod
+    def _fail_if_diverged(what: str, loss) -> None:
+        if not math.isfinite(loss):
+            raise TrainingDiverged(f"{what} is {loss}: the run diverged")
 
     def _stop_if_cancelled(self, trainer) -> None:
         request = self._request

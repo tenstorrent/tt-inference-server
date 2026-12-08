@@ -4,6 +4,7 @@
 import asyncio
 import functools
 import json
+import math
 import os
 import re
 import shutil
@@ -46,6 +47,16 @@ def holds_model_state(checkpoint_path: str) -> bool:
     return not os.path.isfile(
         os.path.join(checkpoint_path, ADAPTER_CONFIG_FILE_NAME)
     ) and os.path.isdir(os.path.join(checkpoint_path, CHECKPOINT_STATE_DIR_NAME))
+
+
+def _json_safe(value):
+    """JSON has no inf or NaN, so a number that isn't finite (the loss of a run that
+    diverged) reads as null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    return value
 
 
 class TrainingService(BaseJobService):
@@ -113,7 +124,7 @@ class TrainingService(BaseJobService):
         metrics_list = super().get_job_metrics(job_id, org_id=org_id)
         if metrics_list is None:
             raise ValueError(f"Job {job_id} not found")
-        return list(metrics_list[after:])
+        return [_json_safe(metric) for metric in metrics_list[after:]]
 
     def get_job_logs(self, job_id: str, org_id: Optional[str] = None) -> list:
         logs_list = super().get_job_logs(job_id, org_id=org_id)
@@ -129,7 +140,7 @@ class TrainingService(BaseJobService):
             raise ValueError(f"Job {job_id} not found")
         result_path = self._job_manager.get_job_result_path(job_id, org_id=org_id)
         return [
-            ckpt
+            _json_safe(ckpt)
             for ckpt in list(checkpoints_list)
             if result_path and os.path.isdir(os.path.join(result_path, ckpt["id"]))
         ]
