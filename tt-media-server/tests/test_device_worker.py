@@ -209,13 +209,18 @@ class TestDeviceWorker:
         mock_loop.run_until_complete.assert_called_once()
         warmup_signals_queue.put.assert_called_once_with("worker_0", timeout=2.0)
 
-    def test_device_worker_initialization_failure(self, mock_queues):
-        """Test worker initialization failure"""
+    @pytest.mark.parametrize(
+        "error, reported",
+        [
+            (Exception("Device initialization failed"), "Device initialization failed"),
+            (asyncio.TimeoutError(), "TimeoutError"),
+        ],
+    )
+    def test_device_worker_initialization_failure(self, mock_queues, error, reported):
+        """Test worker initialization failure; an error without text reports its type"""
         task_queue, result_queue, warmup_signals_queue, error_queue = mock_queues
 
-        mock_get_device_runner = Mock(
-            side_effect=Exception("Device initialization failed")
-        )
+        mock_get_device_runner = Mock(side_effect=error)
 
         with patch(
             "device_workers.worker_utils.get_device_runner", mock_get_device_runner
@@ -228,9 +233,7 @@ class TestDeviceWorker:
                 error_queue,
             )
 
-        error_queue.put.assert_called_once_with(
-            ("worker_0", -1, "Device initialization failed")
-        )
+        error_queue.put.assert_called_once_with(("worker_0", -1, reported))
 
     @patch("device_workers.device_worker.threading.Timer")
     def test_device_worker_successful_inference(

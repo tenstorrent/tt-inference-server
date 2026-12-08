@@ -4,6 +4,7 @@
 
 import asyncio
 import os
+import signal
 import time
 from multiprocessing import Event as ProcessEvent
 from multiprocessing import Lock as ProcessLock
@@ -28,6 +29,10 @@ from utils.simple_queue_factory import get_queue, get_task_queue
 
 WORKER_CLAIM_BARRIER_TIMEOUT_SECONDS = 1.0
 WORKER_TERMINATION_GRACE_PERIOD_SECONDS = 5.0
+STARTUP_ERROR_MAX_CHARS = 500
+# "error" of a failed startup; the first is cpp_server's for no live worker.
+NO_WORKERS_ALIVE = "no workers are alive"
+STARTUP_TIMED_OUT = "startup timed out"
 
 
 class Scheduler:
@@ -82,6 +87,13 @@ class Scheduler:
         # rejoin the other ranks, so worker failures end the whole job.
         self.is_multihost = is_multihost_launch()
         self.is_ready = False
+        # Startup state of the current set of workers (see get_startup_state).
+        self.startup_time = None
+        self.first_ready_time = None
+        self.init_errors = {}
+        self.start_error = None
+        self.startup_failure_logged = False
+        self.startup_timeout_logged = False
         self.listener_running = True
         self.device_warmup_listener_running = True
         self.workers_to_open = []
@@ -156,6 +168,87 @@ class Scheduler:
 
         return True
 
+    def get_startup_state(self) -> dict:
+        """Startup state of the current workers, for /health and /tt-liveness."""
+        ready_time = self.first_ready_time
+        seconds = 0.0
+        if self.startup_time is not None:
+            end = time.monotonic() if ready_time is None else ready_time
+            seconds = end - self.startup_time
+        state = {
+            "ever_ready": ready_time is not None,
+            "startup_failed": False,
+            "startup_seconds": round(seconds, 1),
+        }
+        error, reason = NO_WORKERS_ALIVE, self._workers_failed_reason()
+        if reason is None:
+            error, reason = STARTUP_TIMED_OUT, self._startup_timeout_reason(seconds)
+        if reason is not None:
+            state.update(
+                startup_failed=True,
+                error=error,
+                startup_error=reason[:STARTUP_ERROR_MAX_CHARS],
+            )
+        return state
+
+    def _workers_failed_reason(self) -> str | None:
+        """First failure once no worker can become ready, logged once; None while
+        a worker is alive, not started yet, or being replaced."""
+        if self.first_ready_time is not None or self._worker_replacement_lock.locked():
+            return None
+        failures = dict(self.init_errors)
+        for worker_id, info in list(self.worker_info.items()):
+            if worker_id in failures:
+                continue
+            process = info["process"]
+            if not process.is_alive():
+                failures[worker_id] = self._exit_reason(worker_id, process.exitcode)
+        # After a failed start the remaining workers are never started.
+        expected = len(self.worker_info) if self.start_error else self.worker_count
+        if len(failures) < expected:
+            return None
+        reason = self.start_error or next(iter(failures.values()))
+        if not self.startup_failure_logged:
+            self.startup_failure_logged = True
+            self.logger.error(
+                f"All {self.worker_count} device worker(s) failed during startup; "
+                f"the server will not become ready. First error: {reason}"
+            )
+        return reason
+
+    @staticmethod
+    def _exit_reason(worker_id: str, exitcode: int | None) -> str:
+        """How a worker process ended before it was ready."""
+        if not exitcode:
+            return f"worker {worker_id} exited before it was ready"
+        if exitcode > 0:
+            return f"worker {worker_id} ended with exit code {exitcode}"
+        try:
+            name = f" ({signal.Signals(-exitcode).name})"
+        except ValueError:
+            name = ""
+        return f"worker {worker_id} was killed by signal {-exitcode}{name}"
+
+    def _startup_timeout_reason(self, seconds: float) -> str | None:
+        """Reason once startup_timeout_seconds passed with no ready worker."""
+        timeout = self.settings.startup_timeout_seconds
+        if timeout <= 0 or self.first_ready_time is not None or seconds <= timeout:
+            return None
+        if not self.startup_timeout_logged:
+            self.startup_timeout_logged = True
+            self.logger.error(
+                f"No device worker was ready after {timeout} seconds "
+                "(startup_timeout_seconds); reporting the startup as failed."
+            )
+        return f"not ready after {timeout} seconds (startup_timeout_seconds)"
+
+    def _record_init_failure(self, worker_id, error) -> None:
+        """Keep a worker's reported init error and check whether the startup failed."""
+        self.init_errors.setdefault(
+            worker_id, str(error) or f"worker {worker_id} failed to initialize"
+        )
+        self._workers_failed_reason()
+
     @log_execution_time("Scheduler - starting workers")
     async def start_workers(self):
         # keep result listener in the main event loop
@@ -169,9 +262,16 @@ class Scheduler:
         self.error_queue_listener_ref = asyncio.create_task(self.error_listener())
 
         self.logger.info(f"Workers to start: {self.worker_count}")
+        self.startup_time = time.monotonic()
 
         # Start workers and wait for completion
-        await self._start_workers_in_sequence()
+        try:
+            await self._start_workers_in_sequence()
+        except Exception as e:
+            text = str(e) or type(e).__name__
+            self.start_error = f"failed to start the workers: {text}"
+            self._workers_failed_reason()
+            raise
 
         if self.is_multihost:
             # worker_health_monitor only starts once a worker is ready; this
@@ -221,6 +321,10 @@ class Scheduler:
         worker_id = worker_id.lstrip("(").rstrip(")")
 
         self.logger.info(f"Starting worker {worker_id}")
+
+        # A (re)started worker may still become ready.
+        self.init_errors.pop(worker_id, None)
+        self.startup_failure_logged = False
 
         # Use existing queue index when restarting; otherwise assign by order
         if queue_index is not None:
@@ -535,6 +639,9 @@ class Scheduler:
 
                 self.logger.error(f"Error in worker {result_key}: {error}")
 
+                if result_key == -1:
+                    self._record_init_failure(worker_id, error)
+
                 # ``device_worker`` pushes ``(worker_id, -1, error)`` when init
                 # itself fails (see device_workers/device_worker.py). The int
                 # sentinel has no task_id to route to — coerce to str so the
@@ -576,6 +683,7 @@ class Scheduler:
                 # Set ready as soon as first device is available
                 if not self.is_ready:
                     self.is_ready = True
+                    self.first_ready_time = time.monotonic()
                     self.logger.info(
                         f"First worker ({device_id}) reported ready; "
                         "starting worker health monitor and flipping /health to 200"
