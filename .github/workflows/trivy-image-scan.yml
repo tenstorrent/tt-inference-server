@@ -9,6 +9,10 @@ name: Trivy image scan (vulnerabilities and secrets)
 # person who starts the run says that is acceptable (allow-non-public).
 
 on:
+  # TEST ONLY, do not merge: a workflow that is not on main cannot be started by hand,
+  # so a push to this branch starts it. A push has no inputs; see the plan job.
+  push:
+    branches: ["vcankovic/trivy-image-scan-test"]
   workflow_dispatch:
     inputs:
       images:
@@ -62,7 +66,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # Free text from whoever started the run: a variable, never pasted into the script.
-          IMAGES: ${{ inputs.images }}
+          # TEST ONLY: what a push run scans (a small public image); a dispatch gives its own.
+          IMAGES: ${{ inputs.images || 'ghcr.io/tenstorrent/tt-media-inference-server-forge:0.26.0-09acccb' }}
           ALLOW_NON_PUBLIC: ${{ inputs.allow-non-public }}
         run: |
           # Asked of GitHub, not taken from the event: a missing answer stops the run.
