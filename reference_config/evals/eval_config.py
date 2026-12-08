@@ -337,6 +337,13 @@ class HarborEvalConfig:
     timeout_multiplier: Optional[float] = None
     agent_timeout_sec: Optional[float] = None
     agent_setup_timeout_multiplier: Optional[float] = None
+    # Harbor's job-level retry (``retry`` in the job config): a trial that ends
+    # in one of ``retry_include_exceptions`` is rerun up to ``retry_max_retries``
+    # times. 0 keeps Harbor's default (no retries). Meant for infra errors that
+    # end a trial before the model is called (AgentSetupTimeoutError: the agent
+    # install inside the task container ran past its limit on a slow link).
+    retry_max_retries: int = 0
+    retry_include_exceptions: List[str] = field(default_factory=list)
     quiet: bool = False
     yes: bool = True
     task_names_map: Dict[EvalLimitMode, List[str]] = field(default_factory=dict)
@@ -12905,6 +12912,20 @@ _eval_config_list = [
                     agent_timeout_sec=None,
                     # Long thinking calls; the 600 s default cuts them.
                     llm_timeout_sec=60 * 60,
+                    # Agent setup installs uv + mini-swe-agent inside each task container through Harbor's
+                    # egress sidecar. On the QB2 runners it took 5-360 s across the DeepSWE-113 shards and
+                    # ran past Harbor's 360 s limit on every trial of agentic-models 48022479229 and
+                    # 48024416221 (AgentSetupTimeoutError: DeepSWE N/A, no model call). 5x = 30 min, and a
+                    # trial that still fails before the agent starts is rerun (twice at most).
+                    agent_setup_timeout_multiplier=5.0,
+                    retry_max_retries=2,
+                    retry_include_exceptions=[
+                        "AgentSetupTimeoutError",
+                        "EnvironmentStartTimeoutError",
+                        "SandboxBuildFailedError",
+                    ],
+                    # Room in the wave budget for the longer setup and a retry.
+                    per_task_overhead_sec=75 * 60,
                     agent_kwargs={
                         "version": "2.4.6",
                         "config": {

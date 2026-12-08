@@ -80,6 +80,9 @@ class HarborRunConfig:
     timeout_multiplier: Optional[float]
     agent_timeout_sec: Optional[float]
     agent_setup_timeout_multiplier: Optional[float] = None
+    # Harbor job ``retry`` block; 0 = no retries (Harbor's default).
+    retry_max_retries: int = 0
+    retry_include_exceptions: list[str] = field(default_factory=list)
     # Harbor's ResourceMode for the task's CPU and memory budget (``limit``,
     # ``request``, ``guarantee``, ...). ``None`` leaves Harbor's ``auto``.
     cpu_enforcement_policy: Optional[str] = None
@@ -374,6 +377,11 @@ def _write_harbor_config(config: HarborRunConfig) -> Path:
         harbor_config["agent_setup_timeout_multiplier"] = (
             config.agent_setup_timeout_multiplier
         )
+    if config.retry_max_retries > 0:
+        retry: dict[str, Any] = {"max_retries": config.retry_max_retries}
+        if config.retry_include_exceptions:
+            retry["include_exceptions"] = list(config.retry_include_exceptions)
+        harbor_config["retry"] = retry
     if config.timeout_multiplier is not None:
         harbor_config["timeout_multiplier"] = config.timeout_multiplier
     if config.agent_timeout_sec is not None:
@@ -394,6 +402,7 @@ def _needs_config_file(config: HarborRunConfig) -> bool:
         or config.allow_agent_endpoint
         or config.agent_timeout_sec is not None
         or config.agent_setup_timeout_multiplier is not None
+        or config.retry_max_retries > 0
         or config.agent_import_path is not None
         or bool(config.agent_env)
         or bool(config.environment_env)
