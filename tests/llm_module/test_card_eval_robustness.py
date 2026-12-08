@@ -9,8 +9,11 @@ Codeforces tests compile real C++ and skip without g++ or ``datasets``.
 """
 
 import importlib.util
+import os
 import shutil
 import sys
+import tempfile
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -187,7 +190,7 @@ def test_cached_replies_keep_requests_aligned(client_cls, tmp_path):
 
 
 @pytest.fixture(scope="module")
-def codeforces():
+def codeforces_module():
     pytest.importorskip("datasets")
     if shutil.which("g++") is None:
         pytest.skip("needs g++")
@@ -197,6 +200,14 @@ def codeforces():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture
+def codeforces(codeforces_module, monkeypatch):
+    # Hosts without unprivileged namespaces (Docker CI) judge only with the
+    # opt-in; where namespaces work, judging stays isolated regardless.
+    monkeypatch.setenv(codeforces_module.ALLOW_UNISOLATED_ENV, "1")
+    return codeforces_module
 
 
 def _doc(output="3\n", checker=None, input_mode="stdio"):
@@ -255,3 +266,49 @@ def test_checker_full_score_accepts(codeforces):
     assert (
         codeforces.judge(_doc(output="anything\n", checker=checker), _cpp(SUM)) is True
     )
+
+
+def test_checker_that_exits_non_zero_rejects(codeforces):
+    checker = "import sys\nprint(1)\nsys.exit(3)\n"
+    assert (
+        codeforces.judge(_doc(output="anything\n", checker=checker), _cpp(SUM)) is False
+    )
+
+
+def test_unisolated_host_refuses_without_the_opt_in(codeforces, monkeypatch):
+    monkeypatch.setattr(codeforces, "_namespace_prefix", lambda: ())
+    monkeypatch.delenv(codeforces.ALLOW_UNISOLATED_ENV)
+    with pytest.raises(RuntimeError, match=codeforces.ALLOW_UNISOLATED_ENV):
+        codeforces.judge(_doc(), _cpp(SUM))
+    # The task refuses when it loads, before any generation.
+    with pytest.raises(RuntimeError, match=codeforces.ALLOW_UNISOLATED_ENV):
+        codeforces.process_docs([])
+
+
+def test_the_opt_in_judges_without_isolation(codeforces, monkeypatch):
+    monkeypatch.setattr(codeforces, "_namespace_prefix", lambda: ())
+    assert codeforces.judge(_doc(), _cpp(SUM)) is True
+
+
+def test_a_path_under_home_counts_as_unisolated(codeforces, monkeypatch):
+    """Hiding home would hide the program too, so it cannot be isolated."""
+    monkeypatch.setattr(codeforces, "_namespace_prefix", lambda: ("unshare",))
+    monkeypatch.setenv("HOME", tempfile.gettempdir())
+    monkeypatch.delenv(codeforces.ALLOW_UNISOLATED_ENV)
+    with pytest.raises(RuntimeError):
+        codeforces._isolation(os.path.join(tempfile.gettempdir(), "main"))
+
+
+@pytest.mark.parametrize("parent", ["exits", "hangs past the time limit"])
+def test_a_forked_child_does_not_outlive_the_run(codeforces, tmp_path, parent):
+    survived = tmp_path / "survived"
+    rest = "std::cout << 3 << std::endl;" if parent == "exits" else "sleep(100);"
+    code = (
+        "```cpp\n#include <bits/stdc++.h>\n#include <unistd.h>\n"
+        "int main() { if (fork() == 0) { sleep(4); "
+        f'FILE* f = std::fopen("{survived}", "w"); if (f) std::fclose(f); '
+        f"_exit(0); }} {rest} }}\n```"
+    )
+    assert codeforces.judge(_doc(), code) is (parent == "exits")
+    time.sleep(5)
+    assert not survived.exists()

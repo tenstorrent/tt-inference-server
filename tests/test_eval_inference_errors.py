@@ -78,6 +78,27 @@ def test_lmms_eval_sample_logs_are_counted(tmp_path):
     assert mod.count_inference_errors(files) == (1, 2)
 
 
+def test_judge_failures_are_counted(tmp_path):
+    """A model-judged sample (HLE) whose judge gave no verdict was not graded."""
+    root, model_spec = _attempt(tmp_path, ["a"])
+    out = next(root.rglob("results_*.json")).parent
+    (out / "samples_t_2026-10-12T00-00-00.jsonl").unlink()
+    rows = [
+        {
+            "doc_id": i,
+            "filtered_resps": ["an answer"],
+            "hle_accuracy": {"correct": False, "judge_failed": failed},
+            "hle_judge_failures": {"correct": False, "judge_failed": failed},
+        }
+        for i, failed in enumerate([True, False, False])
+    ]
+    (out / "20261012_000000_samples_t.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n"
+    )
+    files = mod.discover_eval_results(root, model_spec)
+    assert mod.count_inference_errors(files) == (1, 3)
+
+
 def test_no_errors_is_zero(tmp_path):
     root, model_spec = _attempt(tmp_path, ["a", "b"])
     files = mod.discover_eval_results(root, model_spec)

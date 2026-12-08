@@ -161,6 +161,8 @@ def process_results(doc, results):
         "category": doc["category"],
         "has_image": bool(doc.get("image")),
         "correct": bool(verdict),
+        # The report grades a run with any judge_failed sample incomplete, not
+        # as a score (test_module/llm_tests/llm_eval_tests.py JUDGE_FAILED_KEY).
         "judge_failed": verdict is None,
     }
     return {"hle_accuracy": payload, "hle_judge_failures": payload}
