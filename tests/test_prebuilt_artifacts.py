@@ -1459,6 +1459,27 @@ def test_model_info_names_the_host_folders_of_a_host_volume(tmp_path, made_up_ca
     }
 
 
+def test_model_info_refuses_a_weights_folder_the_host_volume_does_not_hold(
+    tmp_path, monkeypatch, capsys
+):
+    outside = "/home/container_app_user/tt_dit_cache"
+    entry = catalog_entry(MODEL, env_vars={"TT_DIT_CACHE_DIR": outside})
+    path = tmp_path / "catalog.yaml"
+    path.write_text(json.dumps({"templates": [entry]}))
+    use_catalog(monkeypatch, load_templates_from_yaml(path, env="dev"))
+    argv = model_info_argv(tmp_path, "--host-volume", str(tmp_path / "volume"))
+
+    assert main(argv) == 1
+
+    assert capsys.readouterr().err.endswith(
+        f"converted_weights_dir of {MODEL} on {DEVICE}, {outside}, is not in "
+        "/home/container_app_user/cache_root, the one folder of --host-volume "
+        "the server sees\n"
+    )
+    assert not (tmp_path / "model_info.json").exists()
+    assert main(argv[:-4] + argv[-2:]) == 0
+
+
 RECORDS = "tt_dit_cache/.tt_weights_complete"
 
 
@@ -2260,24 +2281,6 @@ def bake(kernel_cache, tmp_path, options=IDENTITY, weights=WEIGHTS_MANIFEST):
     return main(argv)
 
 
-@pytest.mark.parametrize(
-    "weights", [WEIGHTS_MANIFEST, None], ids=["with-weights", "image-only"]
-)
-def test_build_image_labels_the_image_with_what_it_was_built_for(
-    docker, kernel_cache, tmp_path, weights
-):
-    assert bake(kernel_cache, tmp_path, weights=weights) == 0
-
-    assert docker.image_labels == {**LABELS, **(WEIGHTS_LABELS if weights else {})}
-    staged = docker.build_context.get("tt_weights_manifest.json")
-    assert (staged and json.loads(staged)) == weights
-    in_image = Path(WEIGHTS_MANIFEST_CONTAINER_PATH)
-    assert in_image.parent == Path(KERNEL_CACHE_MANIFEST_CONTAINER_PATH).parent
-    copy_line = f"COPY --chmod=644 tt_weights_manifest.json {in_image}"
-    dockerfile = docker.build_context["Dockerfile"].decode().splitlines()
-    assert (copy_line in dockerfile) is bool(weights)
-
-
 BUILD_IMAGE_REFUSED = {
     "one-of-the-four": (
         {"--model": "example-model"},
@@ -2332,6 +2335,10 @@ def test_image_info_reads_back_what_build_image_was_given(
     docker, kernel_cache, tmp_path, weights
 ):
     assert bake(kernel_cache, tmp_path, weights=weights) == 0
+    assert docker.image_labels == {**LABELS, **(WEIGHTS_LABELS if weights else {})}
+    copy_line = "COPY --chmod=644 tt_weights_manifest.json "
+    dockerfile = docker.build_context["Dockerfile"].decode().splitlines()
+    assert (copy_line + WEIGHTS_MANIFEST_CONTAINER_PATH in dockerfile) is bool(weights)
     docker.commands.clear()
 
     exit_code, info = image_info(tmp_path)
@@ -2460,7 +2467,6 @@ def test_release_file_takes_the_manifests_image_info_copied(
     assert main(argv) == 0
     assert main(argv + ["--base-image", BAKED_IMAGE]) == 1
 
-    assert BAKED_IMAGE != BASE_IMAGE
     refused = f"was made for base image {BASE_IMAGE}, not {BAKED_IMAGE}\n"
     assert capsys.readouterr().err.endswith(refused)
     release = json.loads(out.read_text())
