@@ -11,6 +11,7 @@ which each subclass overrides to a no-op so the underlying test path runs.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, Dict
 
 import pytest
@@ -154,3 +155,50 @@ def test_skip_and_na_signals_require_reason():
         SkipTest("")
     with pytest.raises(ValueError):
         NotApplicable("   ")
+
+
+class _LivenessAnswers:
+    """Stands in for ``requests.get``: one fake /tt-liveness answer per poll."""
+
+    def __init__(self, *answers):
+        self._answers = list(answers)
+        self.polls = 0
+
+    def __call__(self, url, timeout=None):
+        status_code, body = self._answers[min(self.polls, len(self._answers) - 1)]
+        self.polls += 1
+        return SimpleNamespace(status_code=status_code, json=lambda: body)
+
+
+_LOADING = (405, {"detail": "Model is not ready", "startup_failed": False})
+_STARTUP_FAILED = (
+    405,
+    {
+        "detail": "Model is not ready",
+        "startup_failed": True,
+        "startup_error": "worker 0 was killed by signal 9 (SIGKILL)",
+    },
+)
+_READY = (200, {"status": "alive", "model_ready": True, "startup_failed": False})
+
+
+@pytest.mark.parametrize(
+    "answers, ready, polls",
+    [
+        pytest.param([_LOADING, _STARTUP_FAILED], False, 2, id="startup_failed_stops"),
+        pytest.param([_LOADING, _LOADING, _READY], True, 3, id="loading_then_ready"),
+        pytest.param([_LOADING], False, 5, id="loading_until_out_of_attempts"),
+    ],
+)
+def test_wait_for_server_ready_reads_the_startup_state(
+    monkeypatch, answers, ready, polls
+):
+    from test_module._test_common import base_test
+
+    liveness = _LivenessAnswers(*answers)
+    monkeypatch.setattr(base_test.requests, "get", liveness)
+    monkeypatch.setattr(base_test.time, "sleep", lambda seconds: None)
+    test = _BaseNoHardwareGate(_CONFIG, {})
+
+    assert test.wait_for_server_ready(max_attempts=5, retry_delay=0) is ready
+    assert liveness.polls == polls

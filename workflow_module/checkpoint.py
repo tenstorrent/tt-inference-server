@@ -9,7 +9,7 @@ phase, and the Blocks die in the process-global accumulator with the process
 (tt-shield run 35095803588 lost 25 finished benchmark sweep points that way).
 
 :func:`checkpoint_report` writes the same paths as the final report -- the
-``report_id`` is synthesised once from the envelope's ``generated_at`` -- so
+``report_id`` is fixed with the first envelope the accumulator records -- so
 each render overwrites the last and the end-of-workflow ``generate_report``
 replaces it with the graded version. Checkpoints carry
 ``metadata.report_partial`` (cleared by ``inject_metadata`` when the workflow
