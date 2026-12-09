@@ -14635,15 +14635,19 @@ _eval_config_list = [
                 use_chat_api=True,
                 max_concurrent=32,
                 model_kwargs={
-                    "max_length": 262144,
+                    "max_length": 1048576,
                     "timeout": 4 * 60 * 60,
                 },
                 # stream=false: lm-eval's local-chat-completions streaming
                 # parser raises KeyError 'message' on every response.
+                # max_gen_toks 64K left 15/198 answers empty.
                 gen_kwargs={
                     "stream": "false",
                     "reasoning_effort": "high",
-                    "max_gen_toks": 64 * 1024,
+                    "max_gen_toks": 256 * 1024,
+                    # Never empty: the Dynamo frontend (blaze) rejects
+                    # `stop: []` with 400. </s> is the checkpoint's EOS (id 2).
+                    "until": ["</s>"],
                     "do_sample": "true",
                     "temperature": 1.0,
                     "top_p": 0.95,
