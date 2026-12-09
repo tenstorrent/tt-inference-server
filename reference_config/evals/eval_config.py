@@ -2925,8 +2925,7 @@ _eval_config_list = [
     # Kimi-K3.1 (checkpoint Kimi-K3.1-Pro), served under its HF repo name by the
     # tt-d-gen Dynamo frontend. The tasks shared with Kimi-K3 keep its chat API,
     # reasoning capture, sampling and [EOS] stop (K3.1 keeps K3's tokenizer).
-    # No published or GPU-reference scores yet, so every score is None
-    # (reported, not gated).
+    # No GPU-reference scores yet; only TB 4.1 and DeepSWE have published ones.
     #
     # terminal_bench_2_1 carries the single-ring endpoint's
     # 25 users; the other tasks carry the 15 users of the disaggregated
@@ -2983,6 +2982,142 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 5,
+                },
+            ),
+            # TB 4.1, DeepSWE and ChartQA Pro use the K3.1 model card's sampling
+            # (temperature 1.0, top_p 0.95) and its default reasoning effort, max.
+            # mini-swe-agent sends each assistant message back whole, so the
+            # reasoning_content K3.1 needs in the history goes with it.
+            EvalTask(
+                # Same harness as Mistral Large 4's TB 4.1 (mini-swe-agent, 500 steps).
+                # Artificial Analysis also runs the 66 tasks with mini-swe-agent
+                # (pass@1, mean of 3 repeats per task).
+                task_name="terminal_bench_4_1",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=68.2,
+                    published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench",
+                    dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
+                    agent="mini-swe-agent",
+                    n_concurrent_trials=15,
+                    n_attempts=1,
+                    n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
+                    task_names=list(TERMINAL_BENCH_4_1_TASKS),
+                    agent_kwargs={
+                        "version": MINI_SWE_AGENT_VERSION,
+                        "max_tokens": 128 * 1024,
+                        "config": {
+                            "agent": {"step_limit": 500},
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 0.95,
+                                }
+                            },
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+            ),
+            EvalTask(
+                task_name="deepswe",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Model card, DeepSWE v1.1, run in Claude Code (this task runs
+                    # mini-swe-agent, as the DeepSWE leaderboard does).
+                    published_score=75.5,
+                    published_score_ref="https://huggingface.co/moonshotai/Kimi-K3.1-Pro",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    # Checked out from datacurve-ai/deep-swe (see
+                    # llm_module/agentic/deepswe.py); not a registry dataset.
+                    dataset="datacurve/deep-swe",
+                    agent="mini-swe-agent",
+                    allow_agent_endpoint=True,
+                    environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    n_concurrent_trials=15,
+                    n_attempts=1,
+                    n_tasks=None,
+                    # None keeps each task's own 3h agent timeout.
+                    agent_timeout_sec=None,
+                    agent_kwargs={
+                        "version": "2.3.0",
+                        "max_tokens": 128 * 1024,
+                        "config": {
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 0.95,
+                                }
+                            }
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
+            ),
+            EvalTask(
+                task_name="chartqapro",
+                include_path=_CHARTQAPRO_LMMS_EVAL_TASKS,
+                workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+                apply_chat_template=False,
+                use_chat_api=True,
+                # One batch for the whole run (see the Qwen3.8-27B entry); lmms-eval
+                # keeps up to 32 requests in flight whatever max_concurrent says.
+                batch_size=2048,
+                max_concurrent=15,
+                score=EvalTaskScore(
+                    # Not on the K3.1 model card.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["relaxed_overall,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_retries": 1,
+                    "timeout": "9999",
+                },
+                gen_kwargs={
+                    "stream": "False",
+                    "max_new_tokens": "4096",
+                    "temperature": "1.0",
+                },
+                # Mistral Large 4 left replies without an answer at 32K.
+                request_body={
+                    "max_tokens": 256 * 1024,
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
             _kimi_k31_tau3_task(
