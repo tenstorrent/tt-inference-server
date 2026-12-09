@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+# Small image with scripts/tt_weights_download.py and huggingface_hub only, so a
+# deployment can fetch the converted weights while it still pulls the server
+# image. It runs as any user id and has no entrypoint.
+#
+# Build (from repo root):
+#   docker build -f tt-media-server/Dockerfile.weights-download -t tt-weights-download .
+
+FROM python:3.12.16-slim-trixie
+
+LABEL org.opencontainers.image.source=https://github.com/tenstorrent/tt-inference-server
+
+RUN --mount=type=bind,source=requirements,target=/requirements \
+    pip install --no-cache-dir -r /requirements/hf-setup.txt
+
+COPY --chmod=755 scripts/tt_weights_download.py /opt/tt-weights/tt_weights_download.py
+
+# For a user id without a home directory: the Hub client writes under /tmp and
+# Python writes no bytecode.
+ENV HF_HOME=/tmp/hf-home \
+    PYTHONDONTWRITEBYTECODE=1
+
+CMD ["python", "/opt/tt-weights/tt_weights_download.py", "--help"]
