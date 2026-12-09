@@ -522,6 +522,10 @@ templates:
     Qwen/Qwen3.5-27B:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
+# Qwen4-35B-A3B image entries (qwen4_vlm_b4 / _b8 / _b16): context 8192 only. The 16000 tier is NOT reachable through
+# --vllm-override-args: it also needs QWEN4_PF_WIDTH_BUCKETS=128,256,512,1024,2048,3712,4096 (an env var, which override
+# args cannot set; with the 6 widths below the boot is refused: check_width_buckets, prompts of 14337-15999 tokens do not
+# fit the slot). It is launch.py-only: `launch.py B --vlm --max-model-len=16000`. Images at 16000 are not validated.
 - weights:
   - Qwen/Qwen4-35B-A3B
   impl: qwen4_vlm_b4
@@ -671,6 +675,8 @@ templates:
     Qwen/Qwen4-35B-A3B:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
+# b16: decode_interleave_prefill_steps 1 (launch.py --interleave-prefill-steps=1; the plugin default is 2 prefill : 1 decode)
+# is part of the entry. Measured only at B=8, 16000 tier, text bursts (S4 cell B): max gap 4.2 s vs 6.7 s, but 67 vs 49 ms/token.
 - weights:
   - Qwen/Qwen4-35B-A3B
   impl: qwen4_vlm_b16
@@ -735,7 +741,7 @@ templates:
       enable_auto_tool_choice: true
       reasoning_parser: qwen3
       speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 1}'
-      additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all"}}'
+      additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all", "decode_interleave_prefill_steps": 1}}'
       limit_mm_per_prompt: '{"image": 1, "video": 0}'
       mm_processor_kwargs: '{"size": {"longest_edge": 1048576, "shortest_edge": 65536}}'
   status: EXPERIMENTAL
