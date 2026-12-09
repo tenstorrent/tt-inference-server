@@ -3812,8 +3812,12 @@ templates:
 #   run.py --model Hy4-preview --tt-device blackhole_galaxy --workflow server --docker-server \
 #     --override-docker-image <the image> --custom-weights tencent/Hy4-preview \
 #     --host-weights-dir <the checkpoint>
-# The cache root is then the docker volume volume_id_hy4_preview-Hy4-preview, and the prepared
-# files (metadata below) are expected in it under tt_metal_cache/cache_Hy4-preview/BH-Galaxy/.
+# The cache root is then the docker volume volume_id_hy4_preview-Hy4-preview, and the files the
+# start writes (metadata below) are under tt_metal_cache/cache_Hy4-preview/BH-Galaxy/ in it. The
+# first start on an empty volume builds the expert files there (438 GB, about 34 minutes)
+# before vLLM's engine starts; that needs a tt-metal tree with fused/serve/prepare_on_start.py
+# (tenstorrent/tt-metal hy4-preview/prepare-experts-on-start): an older tree fails the model
+# build on the empty expert directories.
 # Without the two weight options vLLM is given the repository's name and reads the config and
 # the tokenizer from the Hub, and the launcher downloads the checkpoint (1.56 TB) into the
 # volume: that route has not been run.
@@ -3881,6 +3885,11 @@ templates:
       # standalone server, the 82 with a one-off conversion of a cache. Both limits are above
       # the slowest of these: the workflows wait tensor_cache_timeout + 1800 s for /health,
       # and vLLM's front waits VLLM_ENGINE_READY_TIMEOUT_S for its engine process.
+      # A first start on an empty cache volume also builds the expert files (2,028 s off the
+      # board, metadata below). That runs in vLLM's front process before the engine process
+      # is started, so VLLM_ENGINE_READY_TIMEOUT_S does not count it (7,200 s against the
+      # slowest start's 4,920 s), and the workflows' 9,000 s cover 2,028 + 4,920 = 6,948 s
+      # with 2,052 s to spare (or a build 2 x as slow as ours beside a 70-minute start).
       tensor_cache_timeout: 7200.0
       # On SIGTERM the engine ends its requests, releases its traces and closes the mesh; a
       # SIGKILL before that is done leaves the Galaxy needing a reset. Two settings keep a
@@ -3894,7 +3903,11 @@ templates:
       # --stop-timeout`, `docker stop -t` at teardown; a local server's teardown waits as
       # long). It has to cover a held stop: the rest of a build, bounded by
       # VLLM_ENGINE_READY_TIMEOUT_S (7200 s), and then the stop itself, for which vLLM gives
-      # its engine process 900 s (below) and its front a minute behind it. A stop of a ready
+      # its engine process 900 s (below) and its front a minute behind it. A stop that arrives
+      # while a first start builds the expert files is held too: there the rest of that build
+      # (up to 2,028 s off the board) comes on top, 2,028 + 4,920 + 960 = 7,908 s for the
+      # slowest start seen, but more than 8,160 s for an engine build that runs to its limit
+      # (the device is not open during the expert build). A stop of a ready
       # server took 14 to 16 s in the five `vllm serve` lives that ended clean; in the two
       # whose device had faulted the close hung, vLLM killed its engine process after its
       # 900 s, and the last process was gone 910 and 911 s after the SIGTERM.
@@ -3945,6 +3958,8 @@ templates:
         HY4_SHARED_TRIMS: "out,skip,xg,unit"
         HY4_P1_XA1: 1
         HY4_P1_QA2: 1
+        # The pick counts it guesses from: tt-metal's fused/serve/agentx/pre_table.pt in the
+        # image (read by the model itself while HY4_MLP2_PRE_TABLE is not set).
         HY4_MLP2_PRE: 6
         HY4_MLP2_ROOT_PRE: 0
         HY4_MLP2_XSTREAM: 1
@@ -4002,37 +4017,34 @@ templates:
       reasoning_parser_name: hy_v4
       tool_call_parser_name: hy_v4
       # The engine reads the checkpoint from HY4_HF_MODEL and converts the decode side's
-      # attention, router and head weights from it at every start. The expert files are not
-      # made at a start: they are prepared once, on the host alone (tt-metal's tools run on
-      # the simulated mesh, TT_METAL_MOCK_CLUSTER_DESC_PATH set, and open no board), and
-      # looked up under TT_CACHE_PATH. tt-metal fused/serve/agentx/README.md ("Files the
-      # build reads") is the reference for what makes each. The sizes below are those of the
-      # files the measured runs loaded; the times are from the logs of the preparation runs.
+      # attention, router and head weights from it at every start. The routed experts are read
+      # from prepared files under TT_CACHE_PATH, and the start builds the ones that are
+      # missing or incomplete from the checkpoint before the device is opened (tt-metal
+      # fused/serve/prepare_on_start.py, from the import of the model class the plugin loads:
+      # the tools run on the simulated mesh, TT_METAL_MOCK_CLUSTER_DESC_PATH set, and open no
+      # board). tt-metal fused/serve/agentx/README.md ("Files the build reads", "The expert
+      # files are built at the start when they are missing") is the reference.
       model_path_env: HY4_HF_MODEL
-      # Prepared ahead. The launcher refuses to start, before vLLM is launched and the device
-      # is opened, when one of these paths does not exist; its message names every missing
-      # variable and path.
-      tt_cache_path_envs:
-        # Layer 0's dense FFN, <path>/layer0/tp32: tt-metal fused/moe/prepare.py
-        # --layers 0 --split tp32 --out <path>. 0.38 GB, 5 s.
-        HY4_MOE_STREAMS: weights/moe
-        # The experts of MoE layers 1 .. 77 in the shared order, one copy for prefill and
-        # decode, <path>/layer<N>/tp8g4: fused/moe/prepare.py --layers 1 2 .. 77 --split tp8g4
-        # --order shared --kinds gate_up down --out <path>. 432 GB (5.6 GB a layer); 36 to
-        # 101 s a layer, 86 minutes of layer time in all (three workers side by side took
-        # about 29 minutes each).
-        HY4_SHARED_STREAMS: weights/moe_shared
-        # The draft (MTP) layer's experts in the shared order: tt-metal
-        # fused/serve/agentx/prepare_mtp_shared.py <path>. 5.6 GB, 22 s.
-        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared
-        # The pre-fetch table (a file, 81 KB) that HY4_MLP2_PRE=6 reads: a copy of tt-metal's
-        # fused/serve/agentx/pre_table.pt (pre_table.py beside it says how it was made).
-        # (Before the launcher's check a start without the file ended inside the model build,
-        # in torch.load's FileNotFoundError.)
-        HY4_MLP2_PRE_TABLE: weights/mlp2/popular.pt
       # Written by the start itself: the launcher creates a missing directory, and each has
       # to be writable.
       tt_cache_dir_envs:
+        # The expert files. The first start builds them (a layer at a time, three processes
+        # side by side: HY4_PREPARE_WORKERS), each layer under a temporary name and moved into
+        # place with its manifest last; a later start only checks them (a few seconds). With
+        # HY4_PREPARE_EXPERTS=0 the start builds nothing and ends with an error that names
+        # what is missing and the commands that make it. All three together: 438 GB, about
+        # 34 minutes at the first start (measured off the board: every byte equal to
+        # the files the measured runs loaded), before vLLM's engine process starts.
+        # Layer 0's dense FFN, <path>/layer0/tp32 (fused/moe/prepare.py --layers 0 --split
+        # tp32). 0.38 GB, 5 to 10 s.
+        HY4_MOE_STREAMS: weights/moe
+        # The experts of MoE layers 1 .. 77 in the shared order, one copy for prefill and
+        # decode, <path>/layer<N>/tp8g4 (fused/moe/prepare.py --split tp8g4 --order shared
+        # --kinds gate_up down). 432 GB (5.6 GB a layer); 36 to 101 s a layer.
+        HY4_SHARED_STREAMS: weights/moe_shared
+        # The draft (MTP) layer's experts in the shared order, <path>/layer78/tp8g4
+        # (fused/serve/agentx/prepare_mtp_shared.py). 5.6 GB, 22 to 90 s.
+        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared
         # tt-metal's cache of compiled kernels. Without the variable tt-metal keeps it under
         # the home directory of the container, which is not on the cache volume and goes
         # with the container: every start would compile every kernel again. The serving form
