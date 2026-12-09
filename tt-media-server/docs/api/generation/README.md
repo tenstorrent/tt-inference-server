@@ -15,7 +15,7 @@ format or quantization suffixes. Models covered:
 | FLUX.2 klein 4B | [`POST /v1/generations/black-forest-labs/flux.2-klein-4b`](../openapi/black-forest-labs/flux.2-klein-4b.yaml) |
 | FLUX.3 Image klein | [`POST /v1/generations/black-forest-labs/flux-3-image-klein`](../openapi/black-forest-labs/flux-3-image-klein.yaml) |
 | Ideogram 4 | [`POST /v1/generations/ideogram-ai/ideogram-4`](../openapi/ideogram-ai/ideogram-4.yaml) |
-| Ideogram 4.6 | [`POST /v1/generations/ideogram-ai/ideogram-4.6`](../openapi/ideogram-ai/ideogram-4.6.yaml) |
+| Ideogram 4.6 | [`POST /v1/generations/ideogram-ai/ideogram-4.6-dev`](../openapi/ideogram-ai/ideogram-4.6-dev.yaml) |
 | MiniMax-H3 FL2VA | [`POST /v1/generations/minimaxai/minimax-h3-fl2va`](../openapi/minimaxai/minimax-h3-fl2va.yaml) |
 | MiniMax-H3 FL2VA, LightX2V | [`POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v`](../openapi/lightx2v/minimax-h3-fl2va-lightx2v.yaml) |
 | MiniMax-H3 FL2VA, HyperFlow | [`POST /v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow`](../openapi/videorebirthai/minimax-h3-fl2va-hyperflow.yaml) |

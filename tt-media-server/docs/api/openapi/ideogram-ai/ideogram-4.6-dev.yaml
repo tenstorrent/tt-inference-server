@@ -1,6 +1,6 @@
 openapi: 3.1.0
 paths:
-  /v1/generations/ideogram-ai/ideogram-4.6:
+  /v1/generations/ideogram-ai/ideogram-4.6-dev:
     post:
       tags:
       - Generations
@@ -11,7 +11,7 @@ paths:
         image sizes and their shared reference budget, and the output size; a request that
         fails a check is a 422. Once a job is queued, the only step before the device that
         can still fail it is the prompt enhancer, with `prompt_enhancement_error`.
-      operationId: submit_v1_generations_ideogram_ai_ideogram_4_6_post
+      operationId: submit_v1_generations_ideogram_ai_ideogram_4_6_dev_post
       requestBody:
         content:
           application/json:

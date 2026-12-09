@@ -3,13 +3,13 @@ info:
   title: Ideogram 4.6 generation API (tt-media-server)
   version: 0.1.0
   description: |
-    What a `ideogram-ai/ideogram-4.6` deployment serves: its submit endpoint and
+    What a `ideogram-ai/ideogram-4.6-dev` deployment serves: its submit endpoint and
     the common `/v1/jobs` API. Shared schemas, responses and auth live
     in `common.yaml`, which also describes the API as a whole.
 security:
   - Bearer: []
 paths:
-  /v1/generations/ideogram-ai/ideogram-4.6:
+  /v1/generations/ideogram-ai/ideogram-4.6-dev:
     post:
       operationId: submitIdeogram46
       tags: [Ideogram 4.6]

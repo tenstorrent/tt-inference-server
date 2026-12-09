@@ -2774,7 +2774,7 @@ async def test_ideogram_rejects_an_unserved_size(
 
 # --- Ideogram 4.6 ----------------------------------------------------------------
 
-_IDEOGRAM46 = ("tt-ideogram-4.6", "/v1/generations/ideogram-ai/ideogram-4.6")
+_IDEOGRAM46 = ("tt-ideogram-4.6", "/v1/generations/ideogram-ai/ideogram-4.6-dev")
 
 
 async def test_ideogram46_is_1k_square_by_default(generations_app):
