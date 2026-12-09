@@ -362,7 +362,7 @@ class Ideogram46Request(GenerationRequest):
 
 
 IDEOGRAM_4_6 = GenerationModel(
-    id="ideogram-ai/ideogram-4.6",
+    id="ideogram-ai/ideogram-4.6-dev",
     request=Ideogram46Request,
     title="Ideogram 4.6",
     summary="Submit an Ideogram 4.6 job",
