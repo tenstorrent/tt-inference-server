@@ -456,6 +456,17 @@ qwen4_vlm_b16_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/blackhole/qwen4_35b_a3b",
 )
+# Qwen4-35B-A3B text TIER entries (dev/llm.yaml qwen4_mtp_b<B>_<tier>; b7-serving T7): the served tier is the AgentX tier
+_QWEN4_TIER_IMPLS = {
+    f"qwen4_mtp_b{_b}_{_t}": ImplSpec(
+        impl_id=f"qwen4_mtp_b{_b}_{_t}",
+        impl_name=f"qwen4-mtp-b{_b}-{_t}",
+        repo_url="https://github.com/tenstorrent/tt-metal",
+        code_path="models/demos/blackhole/qwen4_35b_a3b",
+    )
+    for _b in (4, 8, 16)
+    for _t in ("32k", "128k", "256k", "512k", "1m")
+}
 diffusion_gemma_impl = ImplSpec(
     impl_id="diffusion_gemma",
     impl_name="diffusion-gemma",
@@ -732,6 +743,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen4_vlm_b4": qwen4_vlm_b4_impl,
     "qwen4_vlm_b8": qwen4_vlm_b8_impl,
     "qwen4_vlm_b16": qwen4_vlm_b16_impl,
+    **_QWEN4_TIER_IMPLS,
     "diffusion_gemma": diffusion_gemma_impl,
     "training_lora": training_lora_impl,
     "trainer_training_lora": trainer_training_lora_impl,
