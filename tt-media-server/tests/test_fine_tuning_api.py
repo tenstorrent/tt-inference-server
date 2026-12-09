@@ -127,6 +127,63 @@ class TestSubmitCustomDatasetJob:
         assert response.json()["detail"] == "Job queue unavailable"
 
 
+class TestSubmitNonFiniteNumbers:
+    """JSON has no inf or NaN, but Python's parser reads Infinity, NaN and 1e400 as
+    such: a job that kept one could not be listed, and a 422 that echoed one could
+    not be encoded."""
+
+    @pytest.fixture
+    def submit(self, client, mock_service):
+        settings = MagicMock()
+        settings.device = "p150"
+        mock_service.create_job = AsyncMock(return_value={"id": "job-1"})
+
+        def _submit(text):
+            with patch("open_ai_api.fine_tuning.get_settings", return_value=settings):
+                return client.post(
+                    "/jobs", content=text, headers={"Content-Type": "application/json"}
+                )
+
+        return _submit
+
+    @pytest.mark.parametrize(
+        "body, loc, value",
+        [
+            # accepted by the field, which only asks for more than 0
+            ('{"optimizer": {"lr": Infinity}}', ["optimizer", "lr"], "inf"),
+            # refused by the field, which used to answer 500
+            ('{"optimizer": {"lr": NaN}}', ["optimizer", "lr"], "nan"),
+            ('{"batch_size": 1e400}', ["batch_size"], "inf"),
+            (
+                '{"optimizer": {"options": {"betas": [0.9, -Infinity]}}}',
+                ["optimizer", "options", "betas", 1],
+                "-inf",
+            ),
+        ],
+    )
+    def test_refuses_a_number_that_is_not_finite(
+        self, submit, mock_service, body, loc, value
+    ):
+        response = submit(body)
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == [
+            {
+                "type": "finite_number",
+                "loc": ["body", *loc],
+                "msg": "Input should be a finite number",
+                "input": value,
+            }
+        ]
+        mock_service.create_job.assert_not_called()
+
+    def test_accepts_finite_numbers(self, submit, mock_service):
+        response = submit('{"optimizer": {"lr": 1e-4, "options": {"eps": 1e-8}}}')
+
+        assert response.status_code == 201
+        assert mock_service.create_job.call_args.args[1].optimizer.lr == 1e-4
+
+
 class TestGetCatalog:
     def test_returns_catalog_json(self, client):
         mock_settings = MagicMock()

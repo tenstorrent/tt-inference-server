@@ -2,14 +2,17 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 import io
+import math
 import os
 import zipfile
+from typing import Any, Iterator
 
 from config.constants import JobTypes
 from config.settings import get_settings
 from domain.adapter_merge_request import AdapterMergeRequest
 from domain.training_request import TrainingRequest
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from model_services.base_job_service import BaseJobService
 from model_services.training_service import holds_model_state
@@ -40,12 +43,49 @@ async def get_catalog(api_key: str = Security(get_api_key)):
     return JSONResponse(content=catalog)
 
 
+def _non_finite_numbers(value: Any, loc: tuple = ()) -> Iterator[tuple[tuple, float]]:
+    """The numbers in a parsed JSON value that are inf or NaN, with where they are."""
+    if isinstance(value, float) and not math.isfinite(value):
+        yield loc, value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _non_finite_numbers(item, (*loc, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _non_finite_numbers(item, (*loc, index))
+
+
+async def refuse_non_finite_numbers(request: Request) -> None:
+    """Refuse a body with a number that is inf or NaN, before it is validated.
+
+    JSON has neither, but Python's parser reads Infinity, NaN and 1e400 as such. A
+    job that kept one could not be listed or read back (the response can't encode
+    it), and a validation error that echoed one would fail the same way (a 500).
+    """
+    try:
+        body = await request.json()
+    except ValueError:
+        return  # not JSON: the body's own validation refuses it
+    errors = [
+        {
+            "type": "finite_number",
+            "loc": ("body", *loc),
+            "msg": "Input should be a finite number",
+            "input": str(value),
+        }
+        for loc, value in _non_finite_numbers(body)
+    ]
+    if errors:
+        raise RequestValidationError(errors)
+
+
 @router.post("/jobs")
 async def submit_fine_tuning_request(
     request: TrainingRequest,
     service: BaseJobService = Depends(service_resolver),
     api_key: str = Security(get_api_key),
     org_id: str = Depends(get_org_id),
+    _finite_numbers: None = Depends(refuse_non_finite_numbers),
 ):
     """
     Create a new fine-tuning job.
