@@ -444,6 +444,18 @@ qwen4_vlm_b4_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/blackhole/qwen4_35b_a3b",
 )
+qwen4_vlm_b8_impl = ImplSpec(
+    impl_id="qwen4_vlm_b8",
+    impl_name="qwen4-vlm-b8",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/blackhole/qwen4_35b_a3b",
+)
+qwen4_vlm_b16_impl = ImplSpec(
+    impl_id="qwen4_vlm_b16",
+    impl_name="qwen4-vlm-b16",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/blackhole/qwen4_35b_a3b",
+)
 diffusion_gemma_impl = ImplSpec(
     impl_id="diffusion_gemma",
     impl_name="diffusion-gemma",
@@ -718,6 +730,8 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen4_mtp_b8": qwen4_mtp_b8_impl,
     "qwen4_mtp_b16": qwen4_mtp_b16_impl,
     "qwen4_vlm_b4": qwen4_vlm_b4_impl,
+    "qwen4_vlm_b8": qwen4_vlm_b8_impl,
+    "qwen4_vlm_b16": qwen4_vlm_b16_impl,
     "diffusion_gemma": diffusion_gemma_impl,
     "training_lora": training_lora_impl,
     "trainer_training_lora": trainer_training_lora_impl,
