@@ -8542,6 +8542,8 @@ templates:
         GLM53_STACK_MM_TOWER_PATCHES: "4096"  # patch buckets warmed at boot (4 patches per image token)
         GLM53_MESH_SHAPE: "8,4"
         GLM53_STACK_PREFIX: "1"
+        GLM53_PF_PACKED: "2048:8"  # prompts <= 2048 tokens prefill packed, up to 8 per replay (image prompts too)
+        GLM53_PF_PACKED_DEVMASK: "1"
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill chunks exceed the 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D
