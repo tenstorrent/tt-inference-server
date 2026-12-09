@@ -490,6 +490,14 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
                 concurrency=_agentx_concurrency(32),
                 max_context_length=196608,
             ),
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.SWARMONE,
+                scenario="claude-code-swe-bench-python-kimi-k2.7-code",
+                public_dataset="",
+                concurrency=8,
+                max_context_length=196608,
+                modes=(AgenticTracesMode.FULL,),
+            ),
         ),
     ),
 ]

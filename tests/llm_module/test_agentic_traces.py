@@ -1346,9 +1346,8 @@ class TestSwoBenchCommand:
 
     def test_concurrency_and_resident_default_together(self, swo_venv):
         cmd = self._cmd(swo_venv, mode=AgenticTracesMode.CI)
-        assert cmd[cmd.index("--concurrent") + 1] == "1"
-        # resident defaults to concurrency when unset in the spec.
-        assert cmd[cmd.index("--resident") + 1] == "1"
+        assert cmd[cmd.index("--concurrency") + 1] == "1"
+        assert "--resident" not in cmd
 
     def test_replay_knobs_and_output(self, swo_venv):
         cmd = self._cmd(swo_venv)
@@ -1364,7 +1363,7 @@ class TestSwoBenchCommand:
     def test_full_mode_replays_all_tasks(self, swo_venv):
         cmd = self._cmd(swo_venv, mode=AgenticTracesMode.FULL)
         assert "--task" not in cmd
-        assert cmd[cmd.index("--concurrent") + 1] == "8"
+        assert cmd[cmd.index("--concurrency") + 1] == "8"
 
 
 class TestSwoBenchCredentials:
