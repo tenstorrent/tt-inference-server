@@ -125,3 +125,18 @@ def test_the_pool_holds_what_the_boot_needs():
             if tag == "1m":
                 assert n == {4: 1, 8: 2, 16: 2}[B], (B, n)
             assert F1_PAGES[B][tag] * 128 >= tier + 128, (B, tag)
+
+
+def _pidx_lever_problems(env):
+    """QWEN4_PAGED_IDX=1 refuses the fused tail (it has no tile_ids writer): the entry must list QWEN4_QSA_TAILFUSE: '0' EXPLICITLY (model.apply_lever_defaults skips the TAILFUSE default under PAGED_IDX, check_levers still requires the name)."""
+    return [] if env.get("QWEN4_PAGED_IDX") != "1" or env.get("QWEN4_QSA_TAILFUSE") == "0" else ["QWEN4_PAGED_IDX=1 without QWEN4_QSA_TAILFUSE: '0'"]
+
+
+def test_every_paged_idx_entry_lists_tailfuse_off_explicitly():
+    n = 0
+    for impl, e in _entries():
+        assert not _pidx_lever_problems(e["env_vars"]), impl
+        n += 1
+    assert n >= 21  # the walk saw the six shipping and the 15 tier entries (a vacuous pass is not a pass)
+    assert _pidx_lever_problems({"QWEN4_PAGED_IDX": "1"}) and _pidx_lever_problems({"QWEN4_PAGED_IDX": "1", "QWEN4_QSA_TAILFUSE": "1"})  # a missing / wrong lever is caught
+    assert not _pidx_lever_problems({"QWEN4_PAGED_IDX": "1", "QWEN4_QSA_TAILFUSE": "0"}) and not _pidx_lever_problems({"QWEN4_QSA_TAILFUSE": "1"})

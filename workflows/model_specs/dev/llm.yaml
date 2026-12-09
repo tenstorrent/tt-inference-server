@@ -8829,7 +8829,7 @@ templates:
       QWEN4_HC_R_L1: '1'
       QWEN4_V2_ABSORB: '1'
       QWEN4_QSA_LIVE_LANES: '1'
-      QWEN4_QSA_KSPLIT: '1'
+      QWEN4_QSA_KSPLIT: '1'  # B=4 gate run precondition: K-split + paged IDX is ttsim-verified, the silicon smoke arm is pending (agent C); a paged-IDX entry must also list QWEN4_QSA_TAILFUSE: '0' (test_every_paged_idx_entry_lists_tailfuse_off_explicitly)
       QWEN4_QSA_KSPLIT_X: '50'
       QWEN4_MOE_STREAM: '1'
       QWEN4_GDN_FILL_UNROLL: '1'
@@ -8908,7 +8908,7 @@ templates:
       QWEN4_HC_R_L1: '1'
       QWEN4_V2_ABSORB: '1'
       QWEN4_QSA_LIVE_LANES: '1'
-      QWEN4_QSA_KSPLIT: '1'
+      QWEN4_QSA_KSPLIT: '1'  # B=4 gate run precondition: K-split + paged IDX is ttsim-verified, the silicon smoke arm is pending (agent C); a paged-IDX entry must also list QWEN4_QSA_TAILFUSE: '0' (test_every_paged_idx_entry_lists_tailfuse_off_explicitly)
       QWEN4_QSA_KSPLIT_X: '50'
       QWEN4_MOE_STREAM: '1'
       QWEN4_GDN_FILL_UNROLL: '1'
@@ -8988,7 +8988,7 @@ templates:
       QWEN4_HC_R_L1: '1'
       QWEN4_V2_ABSORB: '1'
       QWEN4_QSA_LIVE_LANES: '1'
-      QWEN4_QSA_KSPLIT: '1'
+      QWEN4_QSA_KSPLIT: '1'  # B=4 gate run precondition: K-split + paged IDX is ttsim-verified, the silicon smoke arm is pending (agent C); a paged-IDX entry must also list QWEN4_QSA_TAILFUSE: '0' (test_every_paged_idx_entry_lists_tailfuse_off_explicitly)
       QWEN4_QSA_KSPLIT_X: '50'
       QWEN4_MOE_STREAM: '1'
       QWEN4_GDN_FILL_UNROLL: '1'
@@ -9068,7 +9068,7 @@ templates:
       QWEN4_HC_R_L1: '1'
       QWEN4_V2_ABSORB: '1'
       QWEN4_QSA_LIVE_LANES: '1'
-      QWEN4_QSA_KSPLIT: '1'
+      QWEN4_QSA_KSPLIT: '1'  # B=4 gate run precondition: K-split + paged IDX is ttsim-verified, the silicon smoke arm is pending (agent C); a paged-IDX entry must also list QWEN4_QSA_TAILFUSE: '0' (test_every_paged_idx_entry_lists_tailfuse_off_explicitly)
       QWEN4_QSA_KSPLIT_X: '50'
       QWEN4_MOE_STREAM: '1'
       QWEN4_GDN_FILL_UNROLL: '1'
@@ -9148,7 +9148,7 @@ templates:
       QWEN4_HC_R_L1: '1'
       QWEN4_V2_ABSORB: '1'
       QWEN4_QSA_LIVE_LANES: '1'
-      QWEN4_QSA_KSPLIT: '1'
+      QWEN4_QSA_KSPLIT: '1'  # B=4 gate run precondition: K-split + paged IDX is ttsim-verified, the silicon smoke arm is pending (agent C); a paged-IDX entry must also list QWEN4_QSA_TAILFUSE: '0' (test_every_paged_idx_entry_lists_tailfuse_off_explicitly)
       QWEN4_QSA_KSPLIT_X: '50'
       QWEN4_MOE_STREAM: '1'
       QWEN4_GDN_FILL_UNROLL: '1'
