@@ -14608,22 +14608,60 @@ _eval_config_list = [
     # checkpoint (amd/Mistral-Large-4-1T-A52B-Quark-MXFP4: routed experts
     # MXFP4, everything else as the base FP8 checkpoint; AMD reports 98.9-100%
     # recovery vs FP8). The vLLM recipe serves the FP8 checkpoint on two H200
-    # nodes (TP16); one node only fits MXFP4. DSpark 3 drafts, 256K context
-    # (the recipe's validated --max-model-len). Model-card sampling for every
+    # nodes (TP16); one node only fits MXFP4. DSpark 3 drafts, 1M context (the
+    # recipe validates 256K, but mini-swe-agent's TB 4.1 histories outgrow it;
+    # CWE-bench and DeepSWE ran at 256K). Model-card sampling for every
     # task: temperature 1.0, top_p 0.95, reasoning_effort high (the default).
     EvalConfig(
         hf_model_repo="mistralai/Mistral-Large-4-1T-A52B",
         tasks=[
             EvalTask(
+                # R1-style zero-shot GPQA Diamond, set up as for Mistral Small 4.
+                task_name="r1_gpqa_diamond",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                # Chat endpoint so reasoning_effort reaches the server's
+                # mistral chat template and reasoning parser.
+                use_chat_api=True,
+                max_concurrent=32,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 4 * 60 * 60,
+                },
+                # stream=false: lm-eval's local-chat-completions streaming
+                # parser raises KeyError 'message' on every response.
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": "high",
+                    "max_gen_toks": 64 * 1024,
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
                 # Same harness as Ergo's TB 4.1 (mini-swe-agent, 500 steps).
-                # Mistral's 27.6 is the official leaderboard run (Claude Code
-                # harness, reasoning effort max, 66 tasks x 5 trials), so the
-                # agent and effort differ.
+                # Artificial Analysis also runs the 66 tasks with mini-swe-agent
+                # (pass@1, mean of 3 repeats per task).
                 task_name="terminal_bench_4_1",
                 workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
                 score=EvalTaskScore(
-                    published_score=27.6,
-                    published_score_ref="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B",
+                    published_score=24.7,
+                    published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
                     gpu_reference_score=None,
                     gpu_reference_score_ref=None,
                     score_func=score_task_single_key,
@@ -14636,6 +14674,7 @@ _eval_config_list = [
                     dataset="terminal-bench/terminal-bench",
                     dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
                     agent="mini-swe-agent",
+                    # Contexts near the server's limit preempt at 16.
                     n_concurrent_trials=8,
                     n_attempts=1,
                     n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
@@ -14663,8 +14702,9 @@ _eval_config_list = [
                 task_name="deepswe",
                 workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
                 score=EvalTaskScore(
-                    published_score=None,
-                    published_score_ref=None,
+                    # Launch post: DeepSWE v1.1.
+                    published_score=61.7,
+                    published_score_ref="https://mistral.ai/news/mistral-large-4/",
                     gpu_reference_score=None,
                     gpu_reference_score_ref=None,
                     score_func=score_task_single_key,
@@ -14682,7 +14722,7 @@ _eval_config_list = [
                     allow_agent_endpoint=True,
                     environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
                     verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
-                    n_concurrent_trials=8,
+                    n_concurrent_trials=16,
                     n_attempts=1,
                     n_tasks=None,
                     # None keeps each task's own 3h agent timeout.
@@ -14730,7 +14770,7 @@ _eval_config_list = [
                     agent="opencode",
                     model_provider="vllm",
                     allow_agent_endpoint=True,
-                    n_concurrent_trials=8,
+                    n_concurrent_trials=16,
                     n_attempts=1,
                     n_tasks=None,
                     # The leaderboard's per-rollout limit.
