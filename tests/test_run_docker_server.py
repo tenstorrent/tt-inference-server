@@ -105,17 +105,25 @@ def test_teardown_gives_hy4_preview_its_stop_timeout(monkeypatch, tmp_path):
     spec = _hy4_preview_spec()
     stop_timeout = spec.device_model_spec.docker_stop_timeout
     # The stop is held until the server is ready, so the timeout covers the rest of a
-    # build (vLLM's own limit on it) and then vLLM's wait for its engine process.
+    # build and then vLLM's wait for its engine process (and its front a minute behind).
+    # On a first start the build is the expert files, which run in vLLM's front process
+    # before any vLLM limit counts (the entry's budget for them), and then the engine
+    # (vLLM's own limit on it).
+    expert_build_budget_s = 3600
     assert spec.device_model_spec.hold_stop_until_ready is True
-    assert stop_timeout == 8160
-    assert stop_timeout > int(spec.env_vars["VLLM_ENGINE_READY_TIMEOUT_S"]) + int(
-        spec.env_vars["VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS"]
+    assert stop_timeout == 11760
+    assert (
+        stop_timeout
+        == expert_build_budget_s
+        + int(spec.env_vars["VLLM_ENGINE_READY_TIMEOUT_S"])
+        + int(spec.env_vars["VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS"])
+        + 60
     )
     assert _teardown_stop_command(monkeypatch, tmp_path, spec) == [
         "docker",
         "stop",
         "-t",
-        "8160",
+        "11760",
         "container-name",
     ]
 
@@ -138,7 +146,7 @@ def _docker_run_command(model_spec, device):
 def test_docker_run_carries_the_stop_timeout_only_for_an_entry_that_sets_one():
     spec = _hy4_preview_spec()
     command = _docker_run_command(spec, "blackhole_galaxy")
-    assert command[command.index("--stop-timeout") + 1] == "8160"
+    assert command[command.index("--stop-timeout") + 1] == "11760"
 
     other = next(
         other_spec
@@ -209,7 +217,7 @@ def test_local_server_teardown_waits_for_the_entrys_stop_timeout():
         )
         == 10
     )
-    assert run_local_server.local_server_stop_timeout(_hy4_preview_spec()) == 8160
+    assert run_local_server.local_server_stop_timeout(_hy4_preview_spec()) == 11760
 
     # A server that needs 1.5 s to stop: the default kill would come at 10 s, a 0.3 s
     # timeout kills it, and a timeout above its need lets it end by itself.

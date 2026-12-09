@@ -3804,7 +3804,7 @@ templates:
 # THE IMAGE. The serving loop is not in the upstream plugin, and its repository is internal, so
 # the image takes the plugin from a checkout (dev specs carry no commit pins):
 #   scripts/build_single_docker.sh --build --ubuntu-version 22.04 \
-#     --tt-metal-commit <hy4-preview/fused-serving, tenstorrent/tt-metal#67786; hy4-preview/dev once merged> \
+#     --tt-metal-commit <hy4-preview/dev at or after tenstorrent/tt-metal#69136> \
 #     --vllm-commit <a commit of vllm-tt-plugin-hy4 hy4-preview/dev> \
 #     --vllm-plugin-source-dir <a checkout of vllm-tt-plugin-hy4 that has that commit>
 # THE START, with the checkpoint on the host (vLLM is given the mounted directory as its model
@@ -3816,8 +3816,12 @@ templates:
 # start writes (metadata below) are under tt_metal_cache/cache_Hy4-preview/BH-Galaxy/ in it. The
 # first start on an empty volume builds the expert files there (438 GB, about 34 minutes)
 # before vLLM's engine starts; that needs a tt-metal tree with fused/serve/prepare_on_start.py
-# (tenstorrent/tt-metal hy4-preview/prepare-experts-on-start): an older tree fails the model
-# build on the empty expert directories.
+# (tenstorrent/tt-metal#69136). An image without #69136 must not be used with this entry: on an
+# empty cache its engine fails after the device is opened, and on a populated cache it starts
+# but HY4_MLP2_PRE has no table and silently falls back to other guesses. The build is switched
+# on by HY4_PREPARE_ON_IMPORT (below), which reaches the engine from the runtime spec a start with
+# --custom-weights or --dev-mode mounts; a start that reads the image's own catalog needs an
+# image built from this entry or later.
 # Without the two weight options vLLM is given the repository's name and reads the config and
 # the tokenizer from the Hub, and the launcher downloads the checkpoint (1.56 TB) into the
 # volume: that route has not been run.
@@ -3888,8 +3892,15 @@ templates:
       # A first start on an empty cache volume also builds the expert files (2,028 s off the
       # board, metadata below). That runs in vLLM's front process before the engine process
       # is started, so VLLM_ENGINE_READY_TIMEOUT_S does not count it (7,200 s against the
-      # slowest start's 4,920 s), and the workflows' 9,000 s cover 2,028 + 4,920 = 6,948 s
-      # with 2,052 s to spare (or a build 2 x as slow as ours beside a 70-minute start).
+      # slowest start's 4,920 s). The budget taken for that build is 3,600 s; nothing enforces
+      # it (the build's own limit is per layer, HY4_PREPARE_LAYER_TIMEOUT_S). The workflows'
+      # 9,000 s cover the budget beside the slowest start seen, 3,600 + 4,920 = 8,520 s with
+      # 480 s to spare. They do not cover it beside an engine build that runs to its limit,
+      # 3,600 + 7,200 = 10,800 s: the workflow calls such a start failed at 9,000 s, and the
+      # stop its teardown sends is held for the rest (docker_stop_timeout below). A wait of
+      # tensor_cache_timeout alone (7,200 s: the evals pointed at a server that is still
+      # starting, or TT_SERVER_BOOT_ATTEMPTS=1, which skips the workflows' wait) covers the
+      # measured 2,028 + 4,920 = 6,948 s but not the budget.
       tensor_cache_timeout: 7200.0
       # On SIGTERM the engine ends its requests, releases its traces and closes the mesh; a
       # SIGKILL before that is done leaves the Galaxy needing a reset. Two settings keep a
@@ -3904,15 +3915,16 @@ templates:
       # long). It has to cover a held stop: the rest of a build, bounded by
       # VLLM_ENGINE_READY_TIMEOUT_S (7200 s), and then the stop itself, for which vLLM gives
       # its engine process 900 s (below) and its front a minute behind it. A stop that arrives
-      # while a first start builds the expert files is held too: there the rest of that build
-      # (up to 2,028 s off the board) comes on top, 2,028 + 4,920 + 960 = 7,908 s for the
-      # slowest start seen, but more than 8,160 s for an engine build that runs to its limit
-      # (the device is not open during the expert build). A stop of a ready
+      # while a first start builds the expert files is held too, and the rest of that build
+      # comes on top (the device is not open during it): with the 3,600 s budget above,
+      # 3,600 + 7,200 + 900 + 60 = 11,760 s. That bounds a held stop as long as the expert
+      # build stays within its budget and no other start holds the expert directories' lock
+      # (a second start waits for it, HY4_PREPARE_LOCK_TIMEOUT_S). A stop of a ready
       # server took 14 to 16 s in the five `vllm serve` lives that ended clean; in the two
       # whose device had faulted the close hung, vLLM killed its engine process after its
       # 900 s, and the last process was gone 910 and 911 s after the SIGTERM.
       hold_stop_until_ready: true
-      docker_stop_timeout: 8160
+      docker_stop_timeout: 11760
       env_vars:
         MESH_DEVICE: "(8,4)"
         VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
@@ -3928,6 +3940,10 @@ templates:
         # serving loop. The plugin registers this class for TTHYV4ForCausalLM itself; the
         # override keeps the entry explicit.
         TT_MODEL_CLASS_OVERRIDES: "TTHYV4ForCausalLM=models.experimental.hy4_preview.fused.serve.generator_vllm_board:HYV4BoardEngine"
+        # The import of that class checks the expert files and builds what is missing
+        # (metadata below) only when this is 1; it runs in vLLM's front process, before the
+        # engine process is started.
+        HY4_PREPARE_ON_IMPORT: 1
         # The engine's arguments (read in tt-metal): layers 1 .. 45 read their experts in the
         # shared order, drafts of up to 2 steps, the prefill restarts on a grid of 512 positions,
         # the device's status is read behind every 4,096th decode pass.
@@ -4020,10 +4036,11 @@ templates:
       # attention, router and head weights from it at every start. The routed experts are read
       # from prepared files under TT_CACHE_PATH, and the start builds the ones that are
       # missing or incomplete from the checkpoint before the device is opened (tt-metal
-      # fused/serve/prepare_on_start.py, from the import of the model class the plugin loads:
-      # the tools run on the simulated mesh, TT_METAL_MOCK_CLUSTER_DESC_PATH set, and open no
-      # board). tt-metal fused/serve/agentx/README.md ("Files the build reads", "The expert
-      # files are built at the start when they are missing") is the reference.
+      # fused/serve/prepare_on_start.py, from the import of the model class the plugin loads,
+      # with HY4_PREPARE_ON_IMPORT=1 above: the tools run on the simulated mesh,
+      # TT_METAL_MOCK_CLUSTER_DESC_PATH set, and open no board). tt-metal
+      # fused/serve/agentx/README.md ("Files the build reads", "The expert files are built at
+      # the start when they are missing") is the reference.
       model_path_env: HY4_HF_MODEL
       # Written by the start itself: the launcher creates a missing directory, and each has
       # to be writable.
@@ -4032,8 +4049,10 @@ templates:
         # side by side: HY4_PREPARE_WORKERS), each layer under a temporary name and moved into
         # place with its manifest last; a later start only checks them (a few seconds). With
         # HY4_PREPARE_EXPERTS=0 the start builds nothing and ends with an error that names
-        # what is missing and the commands that make it. All three together: 438 GB, about
-        # 34 minutes at the first start (measured off the board: every byte equal to
+        # what is missing and the commands that make it. Files of another container format
+        # than the image's tree reads (or with no stamp) are not built again in place: the
+        # start ends with an error unless HY4_PREPARE_EXPERTS=rebuild. All three together:
+        # 438 GB, about 34 minutes at the first start (measured off the board: every byte equal to
         # the files the measured runs loaded), before vLLM's engine process starts.
         # Layer 0's dense FFN, <path>/layer0/tp32 (fused/moe/prepare.py --layers 0 --split
         # tp32). 0.38 GB, 5 to 10 s.

@@ -1775,19 +1775,19 @@ def test_hy4_preview_environment_selects_the_engine_and_the_loop(
 
 def test_hy4_preview_start_limits_are_above_the_slowest_start_seen(monkeypatch):
     """The slowest start reported for this stack took 82 minutes to /health; a first start
-    on an empty cache also builds the expert files first (2,028 s off the board), in vLLM's
-    front process before the engine process starts."""
+    on an empty cache also builds the expert files first (2,028 s off the board, 3,600 s
+    the entry's budget), in vLLM's front process before the engine process starts."""
     from workflow_module.commands import _readiness_timeout
 
     spec = _hy4_preview_spec()
     slowest_start_s = 82 * 60
-    expert_build_s = 2028
+    expert_build_budget_s = 3600
     assert spec.device_model_spec.tensor_cache_timeout == 7200.0
     # What vLLM's front waits for its engine process (the expert build is before it).
     assert int(spec.env_vars["VLLM_ENGINE_READY_TIMEOUT_S"]) == 7200 > slowest_start_s
     # What a workflow waits for /health before it calls the start failed.
     monkeypatch.delenv("TT_SERVER_READY_TIMEOUT_SECONDS", raising=False)
-    assert _readiness_timeout(spec) == 9000.0 > expert_build_s + slowest_start_s
+    assert _readiness_timeout(spec) == 9000.0 > expert_build_budget_s + slowest_start_s
 
 
 def _hy4_preview_model_setup_env(monkeypatch, tmp_path, module, spec):
@@ -1829,7 +1829,9 @@ def test_hy4_preview_weight_files_are_looked_up_under_the_tt_cache(
     # Nothing has to be prepared ahead of the first start.
     assert not spec.metadata.get("tt_cache_path_envs")
     # The expert files: built by the first start (tt-metal fused/serve/prepare_on_start.py)
-    # in directories the launcher creates empty.
+    # in directories the launcher creates empty. The model class's import does that only
+    # when the entry opts in.
+    assert str(spec.env_vars["HY4_PREPARE_ON_IMPORT"]) == "1"
     experts = {
         "HY4_MOE_STREAMS": tt_cache / "weights" / "moe",
         "HY4_SHARED_STREAMS": tt_cache / "weights" / "moe_shared",
