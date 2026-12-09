@@ -1420,6 +1420,11 @@ CI can bake the tt-metal kernel cache of a server start into the server image, p
   ```
 
   `<checkpoint folder>` is the folder the server reads the original checkpoint from. This fetches the converted weights and the part of the original checkpoint the server still reads; the script prints the size of the converted weights first, which can exceed 100 GB. Extra files such as a LoRA land where `hf_extra_files` of the spec puts them, `<checkpoint folder>/<local_subdir>/<filename>`; a server variable that names such a file must point there. A plain Hub download is not enough: the script marks each cache folder complete after verifying it, and the server loads only marked folders. A run on a folder that the same revision already completed re-checks it locally against the manifest saved in it (converted files by name and size plus the completeness marker, original files by sha256) and needs neither the Hub nor the token. Host setup in `run.py` still downloads the full checkpoint, so this download is for deployments that start the container themselves.
+- To start the download before the server image is pulled, use the small image of `tt-media-server/Dockerfile.weights-download`. It holds only the script, at `/opt/tt-weights/tt_weights_download.py`, and `huggingface_hub`; it runs as any user id and has no entrypoint, so run `python /opt/tt-weights/tt_weights_download.py` with the options above. Build it from the repo root:
+
+  ```bash
+  docker build -f tt-media-server/Dockerfile.weights-download -t tt-weights-download .
+  ```
 - To tell that nothing was compiled, look at the server log: a start that used the cache has no `compiled <kernel>/<hash>/ in <N> ms` lines. The count is only meaningful when `TT_METAL_LOG_KERNEL_COMPILE` is not `0`. `python3 scripts/prebuilt_artifacts.py kernel-cache check-log --server-log <log>` counts the lines.
 - The kernels also depend on the host, so another host may compile again; that start is slow and still works. A start that compiles nothing has been shown on the host that built the cache only.
 
