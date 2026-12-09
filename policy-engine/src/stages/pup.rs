@@ -11,7 +11,7 @@
 //! * `pup.enabled` (default `true`): `false` forwards the prompt untouched.
 //! * `pup.required` (default `false`): when PUP cannot be applied, `false`
 //!   forwards the original prompt; `true` answers 503 if the upsampler is down
-//!   and 422 if it can never apply to this request (prompt over
+//!   and 422 if it can never apply to this request (no prompt, prompt over
 //!   `skip_above_words`, or the upsampler refused it).
 //!
 //! `pup.enabled: false` with `pup.required: true` contradicts itself and is a
@@ -154,7 +154,7 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
     items
         .iter()
         .map(|item| match item {
-            Value::String(s) => Ok(s.clone()),
+            Value::String(s) if s.starts_with("data:") => Ok(s.clone()),
             Value::Object(o) => {
                 if let Some(Value::String(url)) = o.get("url")
                     && url.starts_with("data:")
@@ -184,6 +184,8 @@ enum Failure {
     Detailed,
     /// A reference image this stage cannot hand over.
     Images,
+    /// No prompt in the request; the upsampler is not called.
+    NoPrompt,
 }
 
 impl Failure {
@@ -194,13 +196,14 @@ impl Failure {
             Failure::TooLong => REASON_TOO_LONG,
             Failure::Detailed => REASON_DETAILED,
             Failure::Images => REASON_IMAGES,
+            Failure::NoPrompt => REASON_NO_PROMPT,
         }
     }
 
     fn header(self) -> &'static str {
         match self {
             Failure::Unavailable => "unavailable",
-            Failure::Detailed => "skipped",
+            Failure::Detailed | Failure::NoPrompt => "skipped",
             Failure::Rejected | Failure::TooLong | Failure::Images => "rejected",
         }
     }
@@ -279,10 +282,18 @@ impl PupStage {
                 .await
                 .map_err(|_| Failure::Unavailable)?
                 .to_bytes();
-            if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            // Only these say the request itself is wrong. Any other error (auth, a
+            // wrong URL, a timeout, overload) is the service's problem: a retry may work.
+            let refused = matches!(
+                status,
+                StatusCode::BAD_REQUEST
+                    | StatusCode::PAYLOAD_TOO_LARGE
+                    | StatusCode::UNPROCESSABLE_ENTITY
+            );
+            if !status.is_success() && !refused {
                 return Err(Failure::Unavailable);
             }
-            if !status.is_success() {
+            if refused {
                 let over_context =
                     std::str::from_utf8(&bytes).is_ok_and(|b| b.contains("context_length"));
                 return Err(if over_context {
@@ -372,7 +383,7 @@ impl Stage for PupStage {
         let (header, outcome) = if !options.enabled {
             ("disabled", Outcome::not_applied(original, REASON_DISABLED))
         } else if original.is_none() {
-            ("skipped", Outcome::not_applied(original, REASON_NO_PROMPT))
+            return self.refuse_or_forward(req, &options, Failure::NoPrompt, &mut root, original);
         } else {
             let prompt = original.as_deref().unwrap_or_default();
             if self
@@ -593,6 +604,7 @@ mod tests {
         assert!(
             reference_images(&json!({"images": [{"url": "http://x/y.png"}]}), "/images").is_err()
         );
+        assert!(reference_images(&json!({"images": ["https://x/y.png"]}), "/images").is_err());
     }
 
     #[test]

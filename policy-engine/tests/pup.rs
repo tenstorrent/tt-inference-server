@@ -277,6 +277,54 @@ async fn requests_without_a_prompt_skip_pup() {
 }
 
 #[tokio::test]
+async fn required_without_a_prompt_is_a_422() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json(PATH, r#"{"seed":7,"pup":{"required":true}}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(resp.json()["error"]["code"], "pup_not_applicable");
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert_eq!(h.mock.state.upstream_requests().len(), 0);
+}
+
+#[tokio::test]
+async fn reference_image_urls_are_not_sent_to_pup() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .post_json(
+            PATH,
+            r#"{"prompt":"make it night","images":["http://internal-host/x.png"]}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert_eq!(
+        resp.json()["pup"]["reason"],
+        "reference image format not supported by pup"
+    );
+}
+
+#[tokio::test]
+async fn pup_errors_other_than_a_refusal_mean_unavailable() {
+    for status in [401, 403, 404, 408] {
+        let h = Harness::with_policies(&policy("")).await;
+        h.mock.state.set_pup(failing(status));
+        let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
+        assert_eq!(resp.status, StatusCode::OK, "{status}");
+        assert_eq!(
+            resp.json()["pup"]["reason"],
+            "pup service unavailable",
+            "{status}"
+        );
+        let resp = h
+            .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE, "{status}");
+    }
+}
+
+#[tokio::test]
 async fn other_routes_are_untouched() {
     let h = Harness::with_policies(&policy("")).await;
     let resp = h
