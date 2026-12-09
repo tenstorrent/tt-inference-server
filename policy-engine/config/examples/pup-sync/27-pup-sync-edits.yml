@@ -17,6 +17,8 @@ match:
   path:
     - /v1/images/image-to-image
     - /v1/images/edits
+    - /image/image-to-image     # deprecated aliases served by the same media-server handlers
+    - /image/edits
   content_type: json
 request:
   - stage: pup
