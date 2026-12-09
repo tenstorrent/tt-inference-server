@@ -417,7 +417,18 @@ async fn anchor_clips_render_in_parallel_between_two_keyframes() {
     assert_eq!(clips[0]["image_prompts"][0]["frame_pos"], -1);
     assert_eq!(clips[1]["image_prompts"][0]["frame_pos"], 0);
     assert_eq!(clips[1]["image_prompts"][1]["frame_pos"], -1);
-    assert_eq!(status(&h, &id).await["last_error"], Value::Null);
+    let st = status(&h, &id).await;
+    assert_eq!(st["last_error"], Value::Null);
+    assert_eq!(st["mode"], "anchor");
+    assert!(st["anchors"].as_u64().unwrap() >= 3);
+    let jobs = st["jobs"].as_array().unwrap();
+    for kind in ["scout", "final"] {
+        assert!(
+            jobs.iter().any(|j| j["kind"] == kind),
+            "no {kind} job in status"
+        );
+    }
+    assert!(jobs.iter().all(|j| j["renderer"].as_u64().unwrap() < 2));
 }
 
 #[tokio::test]
@@ -434,4 +445,362 @@ async fn anchor_clips_exclude_chain_frames() {
         10,
     )
     .await;
+}
+
+// ───────────────────────── keyframe mode (image model) ──────────────────────────
+
+/// What a mock image looks like to the engine: JPEG magic plus `img-N`.
+fn picture(n: usize) -> String {
+    let mut bytes = vec![0xFF, 0xD8, 0xFF];
+    bytes.extend_from_slice(format!("img-{n}").as_bytes());
+    base64(&bytes)
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let byte = |i: usize| c.get(i).copied().unwrap_or(0) as u32;
+        let n = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for i in 0..4 {
+            out.push(if i <= c.len() {
+                T[(n >> (18 - 6 * i)) as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// Seven bytes with JPEG magic: the character reference in these tests.
+const REFERENCE: &str = "/9j/4FJFRg==";
+
+fn keyframe_extra(more: &str) -> String {
+    format!(
+        "keyframe_source: image
+        image_upstream: media
+        image_path: /mockimage/generations
+        image_job_path: /mockimage/jobs/{{id}}
+        image_content_path: /mockimage/jobs/{{id}}/content/0
+        image_poll_interval: 10ms
+        first_frame_as_image_prompt: true
+        first_frame_path: /mockvideo/generations/i2v
+        video_params: {{duration: 10}}
+        job_path: /mockvideo/generations/{{id}}
+        download_path: /mockvideo/generations/{{id}}/download
+        {more}"
+    )
+}
+
+#[cfg(unix)]
+fn ffmpeg_stub(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let ffmpeg = dir.join("ffmpeg");
+    std::fs::write(
+        &ffmpeg,
+        "#!/bin/sh\nfor a; do out=$a; done\nprintf FRAME > \"$out\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ffmpeg
+}
+
+async fn create_with_reference(h: &Harness) -> String {
+    let body = format!(
+        r#"{{"character": "Mira, a streamer", "reference_image": "data:image/jpeg;base64,{REFERENCE}"}}"#
+    );
+    let r = h.post_json("/v1/streams", &body).await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    r.json()["id"].as_str().unwrap().to_string()
+}
+
+fn posts(h: &Harness, prefix: &str) -> Vec<Value> {
+    h.mock
+        .state
+        .upstream_requests()
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.target.starts_with(prefix))
+        .map(|r| r.json())
+        .collect()
+}
+
+#[tokio::test]
+async fn keyframes_chain_through_the_image_model_with_the_reference() {
+    let h = start(&keyframe_extra("queue_depth: 6"), 100).await;
+    h.mock.state.image_ms.store(20, Ordering::SeqCst);
+    let id = create_with_reference(&h).await;
+    wait_for("three clips", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 3
+    })
+    .await;
+
+    let klein = posts(&h, "/mockimage/generations");
+    let reference = format!("data:image/jpeg;base64,{REFERENCE}");
+    // K_0 comes from the opening prompt and the reference alone.
+    assert_eq!(klein[0]["prompt"], "Mira, a streamer");
+    assert_eq!(klein[0]["images"], serde_json::json!([reference]));
+    // K_(n+1) comes from K_n, the beat and the reference again.
+    for (j, req) in klein.iter().enumerate().skip(1).take(3) {
+        assert_eq!(req["prompt"], "Mira waves at the camera.");
+        assert_eq!(
+            req["images"],
+            serde_json::json!([
+                format!("data:image/jpeg;base64,{}", picture(j - 1)),
+                reference
+            ]),
+            "keyframe {j}"
+        );
+    }
+
+    // Each clip starts on K_n (frame_pos 0) and ends on K_(n+1) (frame_pos -1).
+    let clips = posts(&h, "/mockvideo/generations");
+    assert!(clips.len() >= 3);
+    for c in &clips {
+        let pairs = c["image_prompts"].as_array().unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0]["frame_pos"], 0);
+        assert_eq!(pairs[1]["frame_pos"], -1);
+        let n = (0..8)
+            .find(|n| pairs[0]["image"] == picture(*n).as_str())
+            .expect("first frame is a known keyframe");
+        assert_eq!(pairs[1]["image"], picture(n + 1).as_str());
+        assert!(c.get("aspect_ratio").is_none());
+    }
+    let st = status(&h, &id).await;
+    assert_eq!(st["mode"], "keyframe");
+    assert_eq!(st["last_error"], Value::Null);
+    let kinds: Vec<&Value> = st["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| &k["kind"])
+        .collect();
+    assert!(kinds.iter().all(|k| **k == "image"));
+    // The strip's pictures are served.
+    let first = h.get(st["keyframes"][0]["url"].as_str().unwrap()).await;
+    assert_eq!(first.status, 200);
+    assert_eq!(first.header("content-type"), Some("image/jpeg"));
+}
+
+#[tokio::test]
+async fn two_renderers_render_final_clips_and_no_scouts() {
+    let h = start(&keyframe_extra("queue_depth: 6"), 150).await;
+    let id = create(&h).await;
+    wait_for("three clips", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 3
+    })
+    .await;
+    assert_eq!(h.mock.state.peak_jobs.load(Ordering::SeqCst), 2);
+    for c in posts(&h, "/mockvideo/generations") {
+        assert_eq!(c["duration"], 10, "no short scout clips");
+    }
+    let st = status(&h, &id).await;
+    assert!(
+        st["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|j| j["kind"] == "final")
+    );
+    assert!(st["metrics"]["render_seconds"]["samples"].as_u64().unwrap() >= 3);
+    assert!(st["metrics"]["capacity"].as_f64().unwrap() > 0.0);
+}
+
+#[tokio::test]
+async fn a_full_buffer_pauses_keyframes_and_the_lead_stays_small() {
+    // Two renderers never finish: two clips render, one waits, and that is all
+    // the buffer allows (buffer_clips 1 + one per renderer = 3).
+    let h = start(
+        &keyframe_extra("buffer_clips: 1\n        max_keyframe_lead: 1"),
+        60_000,
+    )
+    .await;
+    let id = create(&h).await;
+    wait_for("two jobs", async || jobs_created(&h) == 2).await;
+    for _ in 0..20 {
+        assert!(status(&h, &id).await["keyframe_lead"].as_u64().unwrap() <= 1);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // K_0, K_1, K_2 for the two running clips, K_3 for the one that waits.
+    assert_eq!(posts(&h, "/mockimage/generations").len(), 4);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        posts(&h, "/mockimage/generations").len(),
+        4,
+        "a full buffer pauses keyframes"
+    );
+}
+
+#[tokio::test]
+async fn chat_before_a_keyframe_reaches_its_beat() {
+    let h = start(&keyframe_extra("queue_depth: 6"), 50).await;
+    h.mock.state.image_ms.store(300, Ordering::SeqCst);
+    h.mock.state.set_llm(LlmBehavior {
+        reply: LlmReply::Text("Mira dances in the rain.".into()),
+        ..Default::default()
+    });
+    let id = create(&h).await;
+    // K_0 is still rendering when the chat arrives, so beat 0 sees it.
+    wait_for("the first image job", async || {
+        !posts(&h, "/mockimage/generations").is_empty()
+    })
+    .await;
+    let r = h
+        .post_json(
+            &format!("/v1/streams/{id}/chat"),
+            r#"{"user": "ann", "text": "make her dance"}"#,
+        )
+        .await;
+    assert_eq!(r.status, 202);
+    wait_for("first clip", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 1
+    })
+    .await;
+
+    let sent = h.mock.state.llm_requests.lock().unwrap()[0].json()["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(sent.contains("make her dance"), "{sent}");
+    let klein = posts(&h, "/mockimage/generations");
+    assert_eq!(
+        klein[1]["prompt"], "Mira dances in the rain.",
+        "beat 0 made K_1"
+    );
+    assert_eq!(
+        posts(&h, "/mockvideo/generations")[0]["prompt"],
+        "Mira dances in the rain."
+    );
+    let latency = &status(&h, &id).await["metrics"]["chat_to_ready_seconds"];
+    assert_eq!(latency["samples"], 1);
+}
+
+#[tokio::test]
+async fn a_failed_render_is_retried_with_the_same_keyframes() {
+    let h = start(&keyframe_extra("queue_depth: 6"), 20).await;
+    h.mock.state.jobs_fail.store(true, Ordering::SeqCst);
+    let id = create(&h).await;
+    wait_for("a retry is queued", async || {
+        status(&h, &id).await["last_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("will be retried"))
+    })
+    .await;
+    h.mock.state.jobs_fail.store(false, Ordering::SeqCst);
+    wait_for("the first clip", async || {
+        status(&h, &id).await["clips_playable"].as_u64().unwrap() >= 1
+    })
+    .await;
+
+    let clips = posts(&h, "/mockvideo/generations");
+    let first = &clips[0]["image_prompts"];
+    assert!(
+        clips[1..].iter().any(|c| &c["image_prompts"] == first),
+        "the retry used the same keyframes"
+    );
+    assert_eq!(status(&h, &id).await["clips_failed"], 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_down_image_model_falls_back_to_chaining_and_the_stream_continues() {
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = ffmpeg_stub(dir.path());
+    let h = start(
+        &keyframe_extra(&format!("ffmpeg: {}", ffmpeg.display())),
+        30,
+    )
+    .await;
+    h.mock.state.images_down.store(true, Ordering::SeqCst);
+    let id = create(&h).await;
+    wait_for("three clips with no image model", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 3
+    })
+    .await;
+
+    let clips = posts(&h, "/mockvideo/generations");
+    assert!(
+        clips[0].get("image_prompts").is_none(),
+        "the opening clip is text-to-video"
+    );
+    assert_eq!(
+        clips[1]["image_prompts"].as_array().unwrap().len(),
+        1,
+        "later clips start from the last frame"
+    );
+    assert_eq!(clips[1]["image_prompts"][0]["frame_pos"], 0);
+    assert_eq!(clips[1]["image_prompts"][0]["image"], "RlJBTUU=");
+    assert_eq!(
+        h.mock.state.peak_jobs.load(Ordering::SeqCst),
+        1,
+        "chained clips render one at a time"
+    );
+    let st = status(&h, &id).await;
+    assert!(st["last_error"].as_str().unwrap().contains("image model"));
+    assert_eq!(st["status"], "running");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_that_is_not_a_picture_counts_as_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = ffmpeg_stub(dir.path());
+    let h = start(
+        &keyframe_extra(&format!("ffmpeg: {}", ffmpeg.display())),
+        30,
+    )
+    .await;
+    h.mock.state.images_bad.store(true, Ordering::SeqCst);
+    let id = create(&h).await;
+    wait_for("clips by chaining", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 2
+    })
+    .await;
+    let err = status(&h, &id).await["last_error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("not an image"), "{err}");
+}
+
+#[tokio::test]
+async fn reference_images_are_checked() {
+    let h = start(&keyframe_extra("queue_depth: 2"), 20).await;
+    for bad in ["not base64!", "iVBOR", "AAAAAAAAAAAA"] {
+        let body = format!(r#"{{"character": "Mira", "reference_image": "{bad}"}}"#);
+        assert_eq!(h.post_json("/v1/streams", &body).await.status, 400, "{bad}");
+    }
+    // Without keyframe mode a reference has nowhere to go.
+    let plain = start("queue_depth: 2", 20).await;
+    let body = format!(r#"{{"character": "Mira", "reference_image": "{REFERENCE}"}}"#);
+    assert_eq!(plain.post_json("/v1/streams", &body).await.status, 400);
+}
+
+#[tokio::test]
+#[should_panic(expected = "`image_upstream`")]
+async fn keyframes_need_an_image_upstream() {
+    start(
+        "keyframe_source: image\n        first_frame_as_image_prompt: true",
+        10,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "replaces `chain_frames` and `anchor_clip_seconds`")]
+async fn keyframes_exclude_chain_frames() {
+    start(&keyframe_extra("chain_frames: true"), 10).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "replaces `chain_frames` and `anchor_clip_seconds`")]
+async fn keyframes_exclude_anchor_clips() {
+    start(&keyframe_extra("anchor_clip_seconds: 4"), 10).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "needs `keyframe_source: image`")]
+async fn an_image_upstream_alone_is_refused() {
+    start("image_upstream: media", 10).await;
 }

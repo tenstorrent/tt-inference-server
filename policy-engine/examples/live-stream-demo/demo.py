@@ -10,8 +10,14 @@ Against a real media server (e.g. MiniMax-H3 on a Galaxy), one --media per rende
 
 Real:  the policy engine (target/debug/policy-engine) with the live_stream handler.
 Mock:  two renderers (/v1/videos/generations... on :18200 and :18201, ffmpeg clips with
-       the prompt drawn on them, ~17 s per clip like the real model) and the planner LLM
+       the prompt drawn on them, ~17 s per clip like the real model), an image model
+       (:18202, FLUX.3 klein shaped, ~2 s per picture) and the planner LLM
        (:8091, builds a beat from the character and the chat).
+
+Continuity between clips (the page's mode switch restarts the engine with another one):
+    chain     a clip starts from the last frame of the previous one (one renderer at a time)
+    anchor    scout clips supply the frames two clips meet on (both renderers on one stream)
+    keyframe  an image model makes the frames (--keyframes; real: --image-media URL)
 The page on :8090 also proxies /v1/streams to the engine, so the browser has no CORS issue.
 """
 
@@ -37,6 +43,8 @@ ENGINE_BIN = os.environ.get(
 )
 UI_PORT, LLM_PORT, ENGINE_PORT, ADMIN_PORT = 8090, 8091, 8080, 9901
 RENDER_PORTS = [18200, 18201]
+KLEIN_PORT = 18202
+KLEIN_PATH = "/v1/generations/black-forest-labs/flux-3-image-klein"
 CLIP_SECONDS = 10
 RENDER_SECONDS = float(
     os.environ.get("RENDER_SECONDS", "17")
@@ -48,7 +56,12 @@ MOCK = {
     "llm_down": False,
     "fail_renderer": None,
     "render_seconds": RENDER_SECONDS,
+    "image_down": False,
+    "image_seconds": 2.0,
 }
+# What the page can switch to; filled in by main().
+MODES = {"current": "independent", "available": []}
+ENGINE = {"proc": None, "args": None, "urls": None, "image_url": None, "lock": None}
 WORK = tempfile.mkdtemp(prefix="live-stream-demo-")
 RNG = (
     random.SystemRandom()
@@ -185,6 +198,92 @@ def make_renderer(port):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
+class Klein(BaseHTTPRequestHandler):
+    """Mock image model with the FLUX.3 klein routes: a job, its status, its picture."""
+
+    jobs = {}
+    count = 0
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json_line(body)
+        self.send_response(code)
+        self.send_header("content-type", one_line(ctype))
+        self.send_header("x-content-type-options", "nosniff")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        n = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if MOCK["image_down"]:
+            return self.reply(503, {"detail": "image model is down (simulated)"})
+        Klein.count += 1
+        jid = "img-" + uuid.uuid4().hex[:8]
+        refs = len(body.get("images") or [])
+        job = {
+            "id": jid,
+            "status": "queued",
+            "prompt": body.get("prompt", ""),
+            "n": Klein.count - 1,
+            "refs": refs,
+            "file": None,
+        }
+        self.jobs[jid] = job
+        threading.Thread(target=self.render, args=(job,), daemon=True).start()
+        self.reply(202, {"id": jid, "status": "queued"})
+
+    def render(self, job):
+        job["status"] = "in_progress"
+        time.sleep(max(0.0, MOCK["image_seconds"] * RNG.uniform(0.9, 1.1)))
+        txt = os.path.join(WORK, job["id"] + ".txt")
+        out = os.path.join(WORK, job["id"] + ".jpg")
+        with open(txt, "w") as f:
+            f.write(
+                f"image {job['n']}  ({job['refs']} reference image(s))\n\n"
+                + wrap(job["prompt"])
+            )
+        hue = RNG.randint(0, 359)
+        cmd = [
+            "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi",
+            "-i", "testsrc2=size=640x360:rate=1:duration=1",
+            "-vf",
+            f"hue=h={hue},drawbox=x=0:y=0:w=640:h=170:color=black@0.7:t=fill,"
+            f"drawtext=textfile={txt}:fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:"
+            "fontsize=17:fontcolor=white:x=12:y=10",
+            "-frames:v", "1", out,
+        ]  # fmt: skip
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            print("ffmpeg failed:", r.stderr[-300:], flush=True)
+            job["status"] = "failed"
+            return
+        job["file"] = out
+        job["status"] = "completed"
+
+    def do_GET(self):
+        parts = self.path.split("?")[0].rstrip("/").split("/")
+        jid = parts[-3] if parts[-2:] == ["content", "0"] else parts[-1]
+        job = self.jobs.get(jid)
+        if not job:
+            return self.reply(404, {"detail": "image job not found"})
+        if parts[-2:] == ["content", "0"]:
+            if job["status"] != "completed":
+                return self.reply(409, {"detail": "not completed"})
+            with open(job["file"], "rb") as f:
+                return self.reply(200, f.read(), "image/jpeg")
+        self.reply(200, {"id": jid, "status": job["status"]})
+
+
+def make_klein(port):
+    cls = type(f"K{port}", (Klein,), {"jobs": {}})
+    srv = ThreadingHTTPServer(("127.0.0.1", port), cls)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
 # ---------------------------------------------------------------- mock planner LLM
 ACTIONS = [
     "Seated at her desk, she reads the screen and smiles into it.",
@@ -307,6 +406,17 @@ class UI(BaseHTTPRequestHandler):
                 n = int(self.headers.get("content-length") or 0)
                 MOCK.update(json.loads(self.rfile.read(n) or b"{}"))
             self.send_json(MOCK)
+        elif path == "/mode":  # GET the modes, POST {"mode": ...} restarts the engine
+            if self.command == "POST":
+                n = int(self.headers.get("content-length") or 0)
+                want = json.loads(self.rfile.read(n) or b"{}").get("mode")
+                if want not in MODES["available"]:
+                    return self.send_json({"detail": f"mode must be one of {MODES['available']}"}, 400)
+                try:
+                    set_mode(want)
+                except RuntimeError as e:
+                    return self.send_json({"detail": str(e)}, 500)
+            self.send_json(MODES)
         elif path == "/check/jobs":
             self.send_json(media_jobs())
         elif path.startswith("/v1/streams"):
@@ -357,7 +467,7 @@ def check_ports(real):
     import socket
 
     ports = [UI_PORT, ENGINE_PORT, ADMIN_PORT] + (
-        [] if real else [LLM_PORT] + RENDER_PORTS
+        [] if real else [LLM_PORT, KLEIN_PORT] + RENDER_PORTS
     )
     busy = []
     for p in ports:
@@ -371,13 +481,18 @@ def check_ports(real):
         )
 
 
-def write_config(a, urls):
+def write_config(a, urls, mode, image_url=None):
     cfg = os.path.join(WORK, "cfg")
+    shutil.rmtree(cfg, ignore_errors=True)
     os.makedirs(os.path.join(cfg, "policies"))
     names = [f"r{i}" for i in range(len(urls))]
     ups = "\n".join(
         f'  {n}: {{ url: "{u}", response_timeout: 5m }}' for n, u in zip(names, urls)
     )
+    if mode == "keyframe":
+        ups += f'\n  klein: {{ url: "{image_url}", response_timeout: 5m }}'
+    frames = mode != "independent"
+    mock_frames = frames and not MOCK["real"]
     llm_url = a.llm_url or (
         None if MOCK["real"] else f"http://127.0.0.1:{LLM_PORT}/v1/chat/completions"
     )
@@ -403,6 +518,7 @@ default_upstream: {names[0]}
 {llms}policies_dir: policies
 """)
     depth = a.queue_depth or (4 if not MOCK["real"] else 2 * len(urls))
+    depth = max(depth, 4) if mode == "anchor" else depth
     bearer = a.bearer_env if MOCK["real"] else None
     with open(os.path.join(cfg, "policies/40-live-stream.yml"), "w") as f:
         f.write(f"""name: live-stream
@@ -427,10 +543,12 @@ route:
 {f"    generate_path: {a.generate_path}" if a.generate_path else ""}
 {f"    job_path: {a.job_path}" if a.job_path else ""}
 {f"    download_path: {a.download_path}" if a.download_path else ""}
-{f"    chain_frames: true{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if a.chain_frames else ""}
-{f"    anchor_clip_seconds: {a.anchor_clip_seconds}{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if a.anchor_clip_seconds else ""}
-{f"    first_frame_path: {a.first_frame_path}" if a.first_frame_path else ""}
-{"    first_frame_as_image_prompt: true" if a.first_frame_image_prompt else ""}
+{f"    chain_frames: true{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if mode == "chain" else ""}
+{f"    anchor_clip_seconds: {a.anchor_clip_seconds or 4}{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if mode == "anchor" else ""}
+{f"    keyframe_source: image{chr(10)}    image_upstream: klein{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}{chr(10)}    image_path: {a.image_path}{chr(10)}    image_params: {json.dumps(json.loads(a.image_params))}{chr(10)}    image_max_refs: {a.image_max_refs}{chr(10)}    buffer_clips: {a.buffer_clips}" if mode == "keyframe" else ""}
+{f"    first_frame_path: {a.first_frame_path}" if a.first_frame_path and frames else ""}
+{"    first_frame_path: /v1/videos/generations/i2v" if mock_frames and not a.first_frame_path else ""}
+{"    first_frame_as_image_prompt: true" if (a.first_frame_image_prompt and frames) or mock_frames else ""}
 """)
     return cfg
 
@@ -480,6 +598,31 @@ def parse_args(argv=None):
         "Needs --first-frame-image-prompt; replaces --chain-frames",
     )
     p.add_argument(
+        "--keyframes",
+        action="store_true",
+        help="start in keyframe mode: an image model makes the frames clips start and end on. "
+        "Mock: a mock image model; real: also pass --image-media",
+    )
+    p.add_argument(
+        "--image-media",
+        metavar="URL",
+        help="real image model server (FLUX.3 klein) for keyframe mode",
+    )
+    p.add_argument("--image-path", default=KLEIN_PATH, help="image-creating path on the image model server")
+    p.add_argument(
+        "--image-max-refs",
+        type=int,
+        default=2,
+        help="reference pictures per image request; the klein server takes 1",
+    )
+    p.add_argument("--buffer-clips", type=int, default=1, help="finished clips kept ahead of playback")
+    p.add_argument(
+        "--image-params",
+        default="{}",
+        metavar="JSON",
+        help="extra fields for every image request, e.g. '{\"size\": \"1K\"}'",
+    )
+    p.add_argument(
         "--first-frame-path",
         help="job-creating path for clips that start from a frame, e.g. /v1/videos/generations/i2v",
     )
@@ -525,6 +668,39 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
+def start_engine(mode):
+    """Write the policy for `mode` and run the engine on it."""
+    a = ENGINE["args"]
+    cfg = write_config(a, ENGINE["urls"], mode, ENGINE["image_url"])
+    ENGINE["proc"] = subprocess.Popen(
+        [ENGINE_BIN, "run", "-c", os.path.join(cfg, "policy-engine.yml")],
+        stdout=open(os.path.join(WORK, "engine.log"), "a"),
+        stderr=subprocess.STDOUT,
+    )
+    MODES["current"] = mode
+
+
+def set_mode(mode):
+    """Restart the engine in another mode. Running streams end: they live in the engine."""
+    with ENGINE["lock"]:
+        ENGINE["proc"].terminate()
+        try:
+            ENGINE["proc"].wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("the engine did not stop") from None
+        start_engine(mode)
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", ENGINE_PORT, timeout=2)
+                c.request("GET", "/v1/streams")
+                if c.getresponse().status < 500:
+                    return
+            except OSError:
+                time.sleep(0.2)
+        raise RuntimeError("the engine did not come back")
+
+
 def main():
     a = parse_args()
     MOCK["real"] = bool(a.media)
@@ -549,20 +725,41 @@ def main():
         sys.exit(f"{ENGINE_BIN} not found: run `cargo build` in policy-engine/ first")
     if not MOCK["real"] and not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is needed for the mock renderers")
+    try:
+        json.loads(a.image_params)
+    except ValueError as e:
+        sys.exit(f"--image-params is not valid JSON: {e}")
     if MOCK["real"]:
         urls = [u.rstrip("/") for u in a.media]
+        image_url = a.image_media.rstrip("/") if a.image_media else None
     else:
         for p in RENDER_PORTS:
             make_renderer(p)
+        make_klein(KLEIN_PORT)
         llm = ThreadingHTTPServer(("127.0.0.1", LLM_PORT), LLM)
         threading.Thread(target=llm.serve_forever, daemon=True).start()
         urls = [f"http://127.0.0.1:{p}" for p in RENDER_PORTS]
-    cfg = write_config(a, urls)
-    engine = subprocess.Popen(
-        [ENGINE_BIN, "run", "-c", os.path.join(cfg, "policy-engine.yml")],
-        stdout=open(os.path.join(WORK, "engine.log"), "w"),
-        stderr=subprocess.STDOUT,
-    )
+        image_url = f"http://127.0.0.1:{KLEIN_PORT}"
+    if a.keyframes and not image_url:
+        sys.exit("--keyframes against a real media server needs --image-media URL")
+    # chain and anchor need the frame routes; without them only independent clips run.
+    frame_routes = not MOCK["real"] or bool(a.first_frame_path)
+    start_mode = (
+        "keyframe" if a.keyframes
+        else "anchor" if a.anchor_clip_seconds
+        else "chain" if a.chain_frames
+        else "independent"
+    )  # fmt: skip
+    image_prompts = not MOCK["real"] or a.first_frame_image_prompt
+    MODES["available"] = ["independent"]
+    if frame_routes:
+        MODES["available"].append("chain")
+    if frame_routes and image_prompts and len(urls) > 1:
+        MODES["available"].append("anchor")
+    if frame_routes and image_prompts and image_url:
+        MODES["available"].append("keyframe")
+    ENGINE.update(args=a, urls=urls, image_url=image_url, lock=threading.Lock())
+    start_engine(start_mode)
     print(
         f"mode: {'REAL media server(s): ' + ', '.join(urls) if MOCK['real'] else 'mock renderers + mock LLM'}"
     )
@@ -576,7 +773,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        engine.terminate()
+        ENGINE["proc"].terminate()
         shutil.rmtree(WORK, ignore_errors=True)
 
 

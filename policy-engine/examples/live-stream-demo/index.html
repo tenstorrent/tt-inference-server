@@ -4,56 +4,100 @@
 <meta charset="utf-8">
 <title>Live video demo</title>
 <style>
+  :root { --bg: #0a0c18; --card: #121528; --card2: #181c34; --line: #242a4a; --text: #e6e8f5; --dim: #8a90b2;
+          --purple: #8b5cf6; --blue: #3b82f6; --green: #34d399; --red: #f87171; --amber: #fbbf24; }
   * { box-sizing: border-box; }
-  body { font: 15px system-ui, sans-serif; margin: 0; background: #0f0f12; color: #ddd; }
-  header { padding: 10px 16px; background: #1b1b22; display: flex; gap: 10px; align-items: center; }
-  header b { white-space: nowrap; }
-  header input { flex: 1; padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; }
-  button { padding: 8px 14px; background: #2d6cdf; color: #fff; border: 0; border-radius: 4px; cursor: pointer; font-size: 14px; }
-  button.stop { background: #b3392f; }
-  button.go { background: #2a8a4a; font-weight: 600; }
-  button.rec { background: #444; }
-  button.rec.on { background: #d12; animation: pulse 1.2s infinite; }
+  body { font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; color: var(--text);
+         background: radial-gradient(1200px 500px at 85% -10%, rgba(139,92,246,.16), transparent 60%), var(--bg); }
+  header { padding: 12px 20px; background: rgba(18,21,40,.85); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line);
+           display: flex; gap: 10px; align-items: center; position: sticky; top: 0; z-index: 5; }
+  header b { white-space: nowrap; font-size: 15px; letter-spacing: .02em; background: linear-gradient(90deg, #c4b5fd, #93c5fd); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  input, select { padding: 9px 11px; background: var(--card2); color: var(--text); border: 1px solid var(--line); border-radius: 9px; font: inherit; outline: none; }
+  input:focus, select:focus { border-color: var(--purple); box-shadow: 0 0 0 3px rgba(139,92,246,.2); }
+  header input { flex: 1; }
+  button { padding: 9px 15px; background: linear-gradient(180deg, #4b8bf5, #3b6fe0); color: #fff; border: 0; border-radius: 9px; cursor: pointer; font: inherit; font-weight: 500; transition: filter .15s, transform .05s; }
+  button:hover { filter: brightness(1.1); } button:active { transform: translateY(1px); }
+  button.stop { background: linear-gradient(180deg, #ef6b63, #c9443c); }
+  button.go { background: linear-gradient(180deg, #34c98f, #1f9d6c); font-weight: 600; }
+  button.rec { background: var(--card2); border: 1px solid var(--line); color: var(--text); }
+  button.rec.on { background: #c0262d; border-color: #c0262d; animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .55; } }
-  button:disabled { background: #444; cursor: default; }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; }
-  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 74vh; background: #000; border-radius: 6px; overflow: hidden; }
+  button:disabled { background: var(--card2); color: #5b6185; cursor: default; filter: none; border: 1px solid var(--line); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 18px; padding: 18px 20px; }
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 74vh; background: #000; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 10px 40px rgba(0,0,0,.45); }
   .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity .35s; }
   .stage video.front { opacity: 1; }
   #second .stage { max-width: 520px; }
-  #overlay2 { margin: 8px 0 0; padding: 6px 10px; background: #14141a; border-left: 3px solid #2a8a4a; border-radius: 4px; font-size: 14px; color: #ddd; }
-  .hint { color: #8a8a99; font-size: 13px; margin: 6px 0 0; }
-  #overlay { margin: 10px 0 0; padding: 10px 14px; background: #1b1b22; border-left: 4px solid #2d6cdf; border-radius: 4px; font-size: 17px; min-height: 2.6em; color: #eee; }
-  .box { background: #1b1b22; padding: 12px 14px; margin-bottom: 14px; border-radius: 6px; }
-  .box h3 { margin: 0 0 8px; font-size: 13px; color: #8a8a99; text-transform: uppercase; letter-spacing: .04em; }
+  #overlay2 { margin: 8px 0 0; padding: 8px 12px; background: var(--card2); border-left: 3px solid var(--green); border-radius: 8px; font-size: 14px; }
+  .hint { color: var(--dim); font-size: 12.5px; margin: 6px 0 0; }
+  #overlay { margin: 12px 0 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--purple); border-radius: 10px; font-size: 16px; min-height: 2.6em; }
+  .box { background: var(--card); border: 1px solid var(--line); padding: 14px 16px; margin-bottom: 16px; border-radius: 14px; }
+  .box h3 { margin: 0 0 10px; font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .09em; font-weight: 600; }
   table { border-collapse: collapse; width: 100%; }
-  td { padding: 2px 6px 2px 0; vertical-align: top; }
-  td:first-child { color: #8a8a99; white-space: nowrap; }
+  td { padding: 3px 8px 3px 0; vertical-align: top; }
+  td:first-child { color: var(--dim); white-space: nowrap; }
   #chatlog { height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
-  .msg { background: #26263a; border-radius: 10px; padding: 8px 12px; max-width: 95%; align-self: flex-start; }
-  .msg .who { font-size: 12px; color: #9a9ab0; margin-bottom: 2px; }
-  .msg .st { font-size: 12px; margin-top: 4px; color: #ffd866; }
-  .msg.used { background: #1f3a2a; } .msg.used .st { color: #6fdc8c; }
-  .msg.sys { background: transparent; color: #8a8a99; font-style: italic; padding: 2px 4px; }
-  .chat { display: flex; gap: 6px; margin-top: 8px; }
-  .chat input { padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; }
+  .msg { background: var(--card2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; max-width: 95%; align-self: flex-start; }
+  .msg .who { font-size: 12px; color: var(--dim); margin-bottom: 2px; }
+  .msg .st { font-size: 12px; margin-top: 4px; color: var(--amber); }
+  .msg.used { background: rgba(52,211,153,.09); border-color: rgba(52,211,153,.35); } .msg.used .st { color: var(--green); }
+  .msg.sys { background: transparent; border: 0; color: var(--dim); font-style: italic; padding: 2px 4px; }
+  .chat { display: flex; gap: 6px; margin-top: 10px; }
   .chat input[name=text] { flex: 1; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .chips button { background: #33334a; font-size: 13px; padding: 5px 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chips button { background: var(--card2); border: 1px solid var(--line); font-size: 12.5px; padding: 5px 10px; border-radius: 999px; color: #c9cdea; font-weight: 400; }
   .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-  select { padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; flex: 1; }
-  .clip { padding: 3px 0; border-bottom: 1px solid #2a2a33; font-size: 13px; }
-  .playing { color: #6fdc8c; } .queued { color: #ddd; }
-  .err { color: #ff8a80; }
-  #testlog div { padding: 3px 0; border-bottom: 1px solid #2a2a33; }
-  .pass { color: #6fdc8c; font-weight: 600; } .fail { color: #ff8a80; font-weight: 600; } .run { color: #ffd866; }
+  select { flex: 1; }
+  .clip { padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .playing { color: var(--green); } .queued { color: var(--text); }
+  .err { color: var(--red); }
+  #testlog div { padding: 3px 0; border-bottom: 1px solid var(--line); }
+  .pass { color: var(--green); font-weight: 600; } .fail { color: var(--red); font-weight: 600; } .run { color: var(--amber); }
   #tests button { margin: 0 6px 6px 0; }
-  .lower { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; padding: 0 16px 16px; }
+  .lower { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; padding: 0 20px 20px; }
+
+  .pipe { margin: 0 20px 18px; }
+  .pipe .top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .badge { padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; border: 1px solid; }
+  .badge.anchor { color: #c4b5fd; background: rgba(139,92,246,.15); border-color: rgba(139,92,246,.5); }
+  .badge.chain, .badge.independent { color: #93c5fd; background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.45); }
+  .stat { padding: 5px 11px; border-radius: 10px; background: var(--card2); border: 1px solid var(--line); font-size: 12.5px; color: var(--dim); }
+  .stat b { color: var(--text); font-weight: 600; }
+  .stat.hot b { color: var(--green); }
+  .legend { display: flex; gap: 14px; margin-left: auto; font-size: 12px; color: var(--dim); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  .pipe svg { width: 100%; height: auto; display: block; }
+  .pipe svg text { font: 11px ui-sans-serif, system-ui, sans-serif; fill: var(--dim); }
+  .pipe svg .lbl { fill: #fff; font-weight: 600; }
+  .pipe svg .live { animation: glow 1.4s ease-in-out infinite; }
+  @keyframes glow { 50% { opacity: .6; } }
+  .steps { margin-top: 14px; display: grid; gap: 6px; }
+  .step { display: grid; grid-template-columns: 64px 1fr; gap: 10px; align-items: center; }
+  .step .n { font-weight: 600; color: var(--text); }
+  .step .n small { color: var(--dim); font-weight: 400; }
+  .pills { display: flex; gap: 4px; }
+  .pill { flex: 1; text-align: center; padding: 4px 6px; border-radius: 8px; font-size: 11.5px; background: var(--card2); color: #5b6185; border: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill.done { color: var(--text); background: rgba(139,92,246,.14); border-color: rgba(139,92,246,.4); }
+  .pill.done.fin { background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.45); }
+  .pill.now { color: #fff; background: var(--blue); border-color: var(--blue); animation: glow 1.4s ease-in-out infinite; }
+  .pill.now.scout { background: var(--purple); border-color: var(--purple); }
+  .pill.ok { color: #04210f; background: var(--green); border-color: var(--green); font-weight: 600; }
+  .modesel { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 12.5px; white-space: nowrap; }
+  .modesel select { flex: none; padding: 7px 9px; }
+  .kfstrip { display: flex; gap: 6px; align-items: flex-start; overflow-x: auto; padding: 2px 0 12px; }
+  .kf { flex: none; width: 128px; }
+  .kf img { width: 128px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; background: #000; }
+  .kf.chained img { border-color: var(--amber); }
+  .kf span { display: block; font-size: 11.5px; color: var(--dim); margin-top: 3px; }
+  .kf b { color: var(--text); font-weight: 600; }
+  .kfarrow { flex: none; align-self: center; color: var(--purple); margin-top: -18px; font-size: 18px; }
+  .stat.warn b { color: var(--amber); }
 </style>
 </head>
 <body>
 <header>
   <b>Live video</b>
+  <label class="modesel" title="How a clip joins the one before it. Switching restarts the engine and ends running streams.">continuity <select id="mode"></select></label>
   <input id="character" title="Opening prompt: the scene the video starts with">
   <button id="start">Start</button>
   <button id="stop" class="stop" disabled>End</button>
@@ -103,16 +147,22 @@
     <div class="box">
       <h3>Renderers (live)</h3>
       <table id="rend"><tr><td>idle</td><td>start a stream</td></tr></table>
-      <div class="hint">One stream renders one clip at a time, because each clip starts from the last frame of the previous one. A second stream gives the other renderer its own work.</div>
+      <div class="hint">With chaining, one stream renders one clip at a time. With anchor mode, both renderers work on one stream; see the pipeline below.</div>
     </div>
     <div class="box" id="simbox">
       <h3>Simulate (mock side only)</h3>
       <label><input type="checkbox" id="llmdown"> planner LLM is down (stream must continue from the previous beat)</label>
       <label><input type="checkbox" id="failb"> renderer 2 (:18201) fails every job</label>
+      <label><input type="checkbox" id="imgdown"> image model is down (keyframe mode chains from real last frames)</label>
       <label>render time per clip, seconds: <input id="rt" type="number" value="17" min="1" max="60" style="width:60px"></label>
     </div>
   </section>
 </main>
+<section class="box pipe" id="pipebox">
+  <h3>Pipeline: what each renderer is doing</h3>
+  <div id="kfbox" style="display:none"><div class="hint" style="margin:0 0 6px">Keyframes: the pictures each clip starts and ends on (clip n renders between K_n and K_n+1).</div><div class="kfstrip" id="kfstrip"></div></div>
+  <div id="pipe"><div class="hint">Start a stream to see the renderers.</div></div>
+</section>
 <div class="lower">
   <div class="box"><h3>Stream</h3><table id="stats"></table></div>
   <div class="box"><h3>Clips from the server</h3><div id="clips">-</div></div>
@@ -322,6 +372,7 @@ async function sendChat(user, text) {
 function row(k, v, cls) { const tr = document.createElement('tr'); tr.innerHTML = '<td></td><td></td>'; tr.cells[0].textContent = k; tr.cells[1].textContent = v; if (cls) tr.cells[1].className = cls; return tr; }
 
 main.onTick = (j, list) => {
+  renderPipe(j, list);
   const gap = main.gap();
   const t = $('stats'); t.innerHTML = '';
   t.append(
@@ -348,6 +399,118 @@ second.onTick = j => {
   $('s2info').textContent = `${j.status} · rendering ${j.jobs_in_flight} · ready ${j.clips_ready} · produced ${j.clips_produced} · failed ${j.clips_failed} · stalls ${second.stalls}` + (j.last_error ? ' · ' + j.last_error : '');
 };
 
+
+// Keyframe strip; rebuilt only when a keyframe is added, so the pictures do not reload.
+let kfSig = '';
+function renderKeyframes(j) {
+  const kf = j.keyframes || [];
+  $('kfbox').style.display = j.mode === 'keyframe' ? '' : 'none';
+  const sig = j.id + ':' + kf.map(k => k.index + k.kind).join(',');
+  if (sig === kfSig) return;
+  kfSig = sig;
+  $('kfstrip').innerHTML = kf.map((k, i) => {
+    const how = k.kind === 'image' ? `image ${k.seconds === null ? '' : k.seconds.toFixed(1) + ' s'}` : 'last frame of a clip';
+    return (i ? '<div class="kfarrow">&#8594;</div>' : '') +
+      `<div class="kf ${k.kind}"><img src="${k.url}" alt="K${k.index}"><span><b>K${k.index}</b> · ${how}</span></div>`;
+  }).join('');
+  $('kfstrip').scrollLeft = 1e9;
+}
+
+// Pipeline view: one lane per renderer, one stepper row per clip.
+const LANE = 'ABCDEFGH';
+function renderPipe(j, list) {
+  if (!j || !j.jobs) return;
+  const jobs = j.jobs, n = j.renderers, now = j.now_seconds;
+  const win = Math.max(60, Math.min(180, now)), t0 = now - win;
+  const W = 1000, L = 150, R = 12, laneH = 46, H = n * laneH + 24;
+  const x = t => L + (Math.max(t, t0) - t0) / win * (W - L - R);
+  const color = k => k === 'scout' ? '#8b5cf6' : '#3b82f6';
+  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">`;
+  for (let i = 0; i < n; i++) {
+    const y = i * laneH;
+    svg += `<rect x="${L}" y="${y + 3}" width="${W - L - R}" height="${laneH - 8}" rx="9" fill="#181c34" stroke="#242a4a"/>`;
+    const name = (mon.names && mon.names[i]) || '';
+    svg += `<text x="0" y="${y + 22}" style="fill:#e6e8f5;font-weight:600;font-size:13px">Renderer ${LANE[i] || i + 1}</text>`;
+    svg += `<text x="0" y="${y + 37}">${name}</text>`;
+  }
+  const tick = win > 90 ? 30 : 15;
+  for (let t = Math.ceil(t0 / tick) * tick; t <= now; t += tick) {
+    svg += `<line x1="${x(t)}" x2="${x(t)}" y1="0" y2="${n * laneH - 2}" stroke="#242a4a" stroke-dasharray="2 4"/>`;
+    svg += `<text x="${x(t)}" y="${H - 4}" text-anchor="middle">${Math.round(t)}s</text>`;
+  }
+  const busy = new Array(n).fill(0);
+  for (const b of jobs) {
+    const end = b.end === null ? now : b.end;
+    if (end < t0) continue;
+    const xs = x(b.start), xe = x(end), w = Math.max(xe - xs, 3), y = b.renderer * laneH + 7;
+    busy[b.renderer] += Math.max(0, end - Math.max(b.start, t0));
+    const fill = b.ok || b.end === null ? color(b.kind) : '#f87171';
+    svg += `<rect class="${b.end === null ? 'live' : ''}" x="${xs}" y="${y}" width="${w}" height="${laneH - 20}" rx="7" fill="${fill}"${b.end !== null && b.ok ? ' opacity=".9"' : ''}/>`;
+    if (w > 30) svg += `<text class="lbl" x="${xs + w / 2}" y="${y + (laneH - 20) / 2 + 4}" text-anchor="middle">${b.kind === 'scout' ? 'S' : ''}#${b.seq}</text>`;
+  }
+  svg += `<line x1="${W - R}" x2="${W - R}" y1="0" y2="${n * laneH - 2}" stroke="#34d399" stroke-width="2"/></svg>`;
+
+  // Share of the window in which every renderer was busy at once.
+  let all = 0; const N = 240;
+  for (let k = 0; k < N; k++) {
+    const t = t0 + (k + .5) * win / N, on = new Set();
+    for (const b of jobs) if (b.start <= t && t <= (b.end === null ? now : b.end)) on.add(b.renderer);
+    if (on.size === n) all++;
+  }
+  const act = jobs.filter(b => b.end === null);
+  const sc = act.find(b => b.kind === 'scout');
+  const stats = [];
+  stats.push(`<span class="badge ${j.mode}">${j.mode} mode</span>`);
+  if (j.mode === 'anchor') {
+    stats.push(`<span class="stat ${sc ? 'hot' : ''}">scout chain: <b>${sc ? 'clip #' + sc.seq + ' on ' + LANE[sc.renderer] : 'idle'}</b></span>`);
+    stats.push(`<span class="stat">anchors ready: <b>${j.anchors}</b></span>`);
+    stats.push(`<span class="stat">finals waiting: <b>${j.finals_waiting.length ? j.finals_waiting.map(q => '#' + q).join(' ') : 'none'}</b></span>`);
+  }
+  if (kfMode) {
+    const m = j.metrics, f = (v, d = 1) => v === null || v === undefined ? '-' : v.toFixed(d);
+    stats.push(`<span class="stat">keyframe lead: <b>${j.keyframe_lead}/${j.max_keyframe_lead}</b></span>`);
+    stats.push(`<span class="stat">keyframe time p50 / p99: <b>${f(m.keyframe_seconds.p50)} / ${f(m.keyframe_seconds.p99)} s</b></span>`);
+    stats.push(`<span class="stat">render time p50 / p99: <b>${f(m.render_seconds.p50)} / ${f(m.render_seconds.p99)} s</b></span>`);
+    stats.push(`<span class="stat ${m.capacity_ok === false ? 'warn' : m.capacity_ok ? 'hot' : ''}">capacity N·L/T<sub>p99</sub>: <b>${f(m.capacity, 2)}</b></span>`);
+    stats.push(`<span class="stat">buffer: <b>${f(m.buffer_seconds, 0)} s</b> · stalls: <b>${m.stalls}</b> (${f(m.stall_seconds, 0)} s)</span>`);
+    stats.push(`<span class="stat">chat → clip ready p50: <b>${f(m.chat_to_ready_seconds.p50)} s</b></span>`);
+    if (j.image_chained) stats.push(`<span class="stat warn">image model failed: <b>chaining real frames</b></span>`);
+  }
+  stats.push(`<span class="stat">rendering now: <b>${act.length}/${n}</b></span>`);
+  stats.push(`<span class="stat ${all / N > .5 ? 'hot' : ''}">all renderers busy at once: <b>${Math.round(100 * all / N)}%</b></span>`);
+  stats.push(`<span class="stat">per renderer: <b>${busy.map((v, i) => LANE[i] + ' ' + Math.round(100 * v / win) + '%').join(' · ')}</b></span>`);
+  stats.push(`<span class="legend">${kfMode ? '' : '<span><i style="background:#8b5cf6"></i>scout</span>'}<span><i style="background:#3b82f6"></i>${anchor ? 'final clip' : 'clip'}</span><span><i style="background:#f87171"></i>failed</span></span>`);
+
+  const kfMode = j.mode === 'keyframe';
+  const anchor = j.mode === 'anchor' || kfMode;   // clips wait for their frames, then render on any renderer
+  const labels = anchor ? [kfMode ? 'Keyframe' : 'Scout', 'Waiting', 'Render', 'Ready', 'Play'] : ['Plan', 'Render', 'Ready', 'Play'];
+  const inList = new Set(list.map(c => c.seq));
+  let rows = '';
+  for (let q = Math.max(0, j.cursor - 1, j.next_seq - 9); q < j.next_seq; q++) {
+    const scout = jobs.find(b => b.kind === 'scout' && b.seq === q);
+    const fin = jobs.find(b => b.kind !== 'scout' && b.seq === q);
+    let at;   // index of the step in progress; labels.length = everything done
+    if (q < j.cursor) at = labels.length;
+    else if (q === main.playingSeq) at = labels.length - 1;
+    else if (inList.has(q)) at = labels.length - 2;
+    else if (fin && fin.end === null) at = anchor ? 2 : 1;
+    else if (anchor && j.finals_waiting.includes(q)) at = 1;
+    else at = 0;
+    const pills = labels.map((l, i) => {
+      let cls = 'pill', txt = l;
+      if (i < at) cls += anchor && i < 2 ? ' done' : ' done fin';
+      else if (i === at && at < labels.length) cls += ' now' + (anchor && at === 0 ? ' scout' : '');
+      if (at === labels.length) cls = 'pill ok';
+      if (i === (anchor ? 2 : 1) && fin) txt += ' ' + LANE[fin.renderer];
+      if (j.mode === 'anchor' && i === 0 && scout) txt += ' ' + LANE[scout.renderer];
+      return `<div class="${cls}">${txt}</div>`;
+    }).join('');
+    rows += `<div class="step"><div class="n">#${q}</div><div class="pills">${pills}</div></div>`;
+  }
+  renderKeyframes(j);
+  $('pipe').innerHTML = `<div class="top">${stats.join('')}</div>${svg}<div class="steps">${rows}</div>`;
+}
+
 // Per-renderer load, sampled from the media servers' own job lists.
 const mon = { timer: null, samples: 0, both: 0, busy: {} };
 function startMon() {
@@ -362,6 +525,7 @@ async function pollMon() {
   let res; try { res = await (await fetch('/check/jobs')).json(); } catch { return; }
   const names = Object.keys(res); if (!names.length) return;
   mon.samples++;
+  mon.names = names.map(u => u.replace(/^https?:\/\//, '').replace(/:\d+$/, ''));
   const t = $('rend'); t.innerHTML = '';
   let busyNow = 0;
   for (const u of names) {
@@ -378,14 +542,14 @@ async function pollMon() {
 
 async function startMain() {
   if (!await main.start($('character').value)) return false;
-  $('start').disabled = true; $('stop').disabled = false;
+  $('start').disabled = true; $('stop').disabled = false; $('mode').disabled = true;
   sysMsg('stream started: ' + $('character').value);
   return true;
 }
 $('start').onclick = startMain;
 $('stop').onclick = async () => {
   await main.stop();
-  $('start').disabled = false; $('stop').disabled = true; sysMsg('stream ended');
+  $('start').disabled = false; $('stop').disabled = true; $('mode').disabled = false; sysMsg('stream ended');
 };
 $('chatform').onsubmit = async e => {
   e.preventDefault();
@@ -448,9 +612,9 @@ $('runboth').onclick = async () => {
 };
 
 async function mock() {
-  await api('POST', '/mock', { llm_down: $('llmdown').checked, fail_renderer: $('failb').checked ? 18201 : null, render_seconds: +$('rt').value });
+  await api('POST', '/mock', { llm_down: $('llmdown').checked, fail_renderer: $('failb').checked ? 18201 : null, render_seconds: +$('rt').value, image_down: $('imgdown').checked });
 }
-['llmdown', 'failb', 'rt'].forEach(i => $(i).onchange = mock);
+['llmdown', 'failb', 'rt', 'imgdown'].forEach(i => $(i).onchange = mock);
 
 let rec = null, recChunks = [], recTimer = null, recStart = 0;
 function recStop() { if (rec && rec.state !== 'inactive') rec.stop(); }
@@ -544,6 +708,19 @@ document.querySelectorAll('#tests button').forEach(b => b.onclick = async () => 
   try { for (const n of b.dataset.t === 'all' ? ['chat', 'pressure', 'cancel'] : [b.dataset.t]) await runTest(n); }
   finally { testRunning = false; document.querySelectorAll('#tests button').forEach(x => x.disabled = false); }
 });
+async function loadModes() {
+  const m = await (await fetch('/mode')).json();
+  $('mode').innerHTML = m.available.map(x => `<option${x === m.current ? ' selected' : ''}>${x}</option>`).join('');
+  $('mode').dataset.current = m.current;
+}
+$('mode').onchange = async () => {
+  const want = $('mode').value;
+  const r = await fetch('/mode', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: want }) });
+  if (!r.ok) { sysMsg('mode switch failed: ' + (await r.json()).detail); await loadModes(); return; }
+  $('mode').dataset.current = want; kfSig = '';
+  sysMsg('continuity mode: ' + want + ' (engine restarted)');
+};
+loadModes();
 fetch('/mock').then(r => r.json()).then(m => { if (m.real) { $('simbox').style.display = 'none'; document.title += ' (REAL media server)'; } });
 </script>
 </body>
