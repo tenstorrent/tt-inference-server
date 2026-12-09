@@ -8628,6 +8628,7 @@ templates:
       no_enable_prefix_caching: true
       no_enable_chunked_prefill: true
       block_size: 64
+      enable_prompt_tokens_details: true  # usage.prompt_tokens_details.cached_tokens (the AgentX client hit by prompt tokens is read from it)
       override_generation_config: '{"temperature": 0}'
       chat_template: <QWEN4_MODEL_DIR>/tokenizer-compat/chat_template.jinja
       tool_call_parser: qwen3_coder
@@ -8698,6 +8699,7 @@ templates:
       no_enable_prefix_caching: true
       no_enable_chunked_prefill: true
       block_size: 64
+      enable_prompt_tokens_details: true  # usage.prompt_tokens_details.cached_tokens (the AgentX client hit by prompt tokens is read from it)
       override_generation_config: '{"temperature": 0}'
       chat_template: <QWEN4_MODEL_DIR>/tokenizer-compat/chat_template.jinja
       tool_call_parser: qwen3_coder
@@ -8768,6 +8770,7 @@ templates:
       no_enable_prefix_caching: true
       no_enable_chunked_prefill: true
       block_size: 64
+      enable_prompt_tokens_details: true  # usage.prompt_tokens_details.cached_tokens (the AgentX client hit by prompt tokens is read from it)
       override_generation_config: '{"temperature": 0}'
       chat_template: <QWEN4_MODEL_DIR>/tokenizer-compat/chat_template.jinja
       tool_call_parser: qwen3_coder

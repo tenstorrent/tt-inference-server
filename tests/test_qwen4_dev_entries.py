@@ -42,3 +42,9 @@ def test_only_the_b16_image_entry_carries_decode_interleave_prefill_steps_1():
         base = base or tt
         assert tt == base, impl  # nothing else differs between the entries
         assert il == (1 if impl == "qwen4_vlm_b16" else None), impl
+
+
+def test_every_entry_reports_cached_tokens_in_the_usage_chunk():
+    # AgentX reads its client-side hit from usage.prompt_tokens_details.cached_tokens; vLLM emits it only with --enable-prompt-tokens-details (default off), without it the hit reads 0 %
+    for impl, e in _entries():
+        assert e["vllm_args"]["enable_prompt_tokens_details"] is True, impl
