@@ -14843,8 +14843,9 @@ _eval_config_list = [
                     "max_new_tokens": "4096",
                     "temperature": "1.0",
                 },
+                # At 32K some replies came back with no answer (content null).
                 request_body={
-                    "max_tokens": 32 * 1024,
+                    "max_tokens": 256 * 1024,
                     "temperature": 1.0,
                     "top_p": 0.95,
                     "reasoning_effort": "high",

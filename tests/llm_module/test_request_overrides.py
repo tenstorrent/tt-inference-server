@@ -347,6 +347,23 @@ class TestLmmsEvalWrapper:
         Completions().create(model="m", messages=[])
         assert calls[-1]["extra_body"] == {"top_k": 1}
 
+    def test_null_content_comes_back_as_empty_string(self, monkeypatch):
+        """A reply whose reasoning used the whole budget has content None;
+        lmms-eval drops None replies, misaligning every later answer."""
+        from types import SimpleNamespace
+
+        Completions, _ = self._install_fake_sdk(monkeypatch)
+
+        def reply(content):
+            message = SimpleNamespace(content=content)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+        replies = iter([reply(None), reply("42")])
+        monkeypatch.setattr(Completions, "create", lambda self, *a, **k: next(replies))
+        wrapper.patch_openai_chat_client({})
+        assert Completions().create(messages=[]).choices[0].message.content == ""
+        assert Completions().create(messages=[]).choices[0].message.content == "42"
+
     def test_audio_parts_go_out_as_input_audio_wav(self, monkeypatch):
         """lmms-eval v0.4.1 forwards an audio task's HF Audio dict unencoded under
         audio_url; the patched client sends it as a base64 16-bit PCM WAV
