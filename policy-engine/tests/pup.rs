@@ -325,6 +325,26 @@ async fn pup_errors_other_than_a_refusal_mean_unavailable() {
 }
 
 #[tokio::test]
+async fn an_encoded_body_is_refused_not_forwarded() {
+    let h = Harness::with_policies(&policy("")).await;
+    let resp = h
+        .request(
+            "POST",
+            PATH,
+            &[
+                ("content-type", "application/json"),
+                ("content-encoding", "gzip"),
+            ],
+            "not really gzip",
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(resp.json()["error"]["code"], "pup_unsupported_encoding");
+    assert_eq!(h.mock.state.pup_call_count(), 0);
+    assert_eq!(h.mock.state.upstream_requests().len(), 0);
+}
+
+#[tokio::test]
 async fn other_routes_are_untouched() {
     let h = Harness::with_policies(&policy("")).await;
     let resp = h

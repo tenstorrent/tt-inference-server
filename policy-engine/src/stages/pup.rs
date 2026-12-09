@@ -15,7 +15,8 @@
 //!   `skip_above_words`, or the upsampler refused it).
 //!
 //! `pup.enabled: false` with `pup.required: true` contradicts itself and is a
-//! 400 before anything is called. The `pup` key never reaches the upstream.
+//! 400 before anything is called. The `pup` key never reaches the upstream: a
+//! body sent with `Content-Encoding` cannot be read and is refused with 415.
 //!
 //! A successful JSON response gets `original_prompt`, `upsampled_prompt` and
 //! `pup: {applied, reason}` added at the top level.
@@ -361,6 +362,15 @@ impl Stage for PupStage {
 
     async fn on_request(&self, req: &mut RequestCtx) -> Result<Action, StageError> {
         let Some(bytes) = req.body().cloned() else {
+            // An encoded body cannot be read, so `pup.required` cannot be honoured and the
+            // `pup` key would reach the upstream.
+            if req.headers.contains_key(header::CONTENT_ENCODING) {
+                return Ok(Action::Deny(ApiError::new(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "pup_unsupported_encoding",
+                    "send the request body without Content-Encoding",
+                )));
+            }
             return Ok(Action::Continue);
         };
         let Ok(mut root) = serde_json::from_slice::<Value>(&bytes) else {
