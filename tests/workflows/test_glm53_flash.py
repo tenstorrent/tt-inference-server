@@ -115,6 +115,20 @@ def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
         limits = json.loads(dms.vllm_args["limit-mm-per-prompt"])
         assert limits["image"] > 0 and limits["video"] == 0
         assert int(dms.vllm_args["mm-processor-cache-gb"]) == 0
+    # the packed short-prompt prefill (GLM53_PF_PACKED) is on the 128K profiles only, and alike on both: image prompts
+    # join its replays (tt-metal Glm53Generator._mm_packable); the 1M profiles keep one prompt per replay
+    packed = env.get("GLM53_PF_PACKED")
+    assert (packed is not None) == (
+        impl_id in ("glm53_flash_128k", "glm53_flash_128k_mm")
+    )
+    if packed is not None:
+        text_env = _spec("glm53_flash_128k").device_model_spec.env_vars
+        assert packed == text_env["GLM53_PF_PACKED"]
+        assert (
+            env.get("GLM53_PF_PACKED_DEVMASK")
+            == text_env.get("GLM53_PF_PACKED_DEVMASK")
+            == "1"
+        )
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)
