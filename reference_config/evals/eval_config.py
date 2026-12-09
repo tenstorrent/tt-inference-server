@@ -15335,6 +15335,9 @@ _eval_config_list = [
                     "temperature": 0.9,
                     "top_p": 1.0,
                     "stream": "true",
+                    # The task YAML's empty `until` would reach the Dynamo frontend as "stop": [], which it rejects
+                    # with HTTP 400. The model's own EOS (tokenizer_config.json; fullwidth U+FF5C bars) is harmless.
+                    "until": ["<｜hy_end:opensource｜>"],
                 },
                 custom_dataset_kwargs={
                     "minimum_isl": 256 * 1024,  # 256K
