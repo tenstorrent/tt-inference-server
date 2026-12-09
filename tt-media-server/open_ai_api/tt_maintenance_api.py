@@ -5,10 +5,20 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from model_services.base_service import BaseService
 from resolver.service_resolver import service_resolver
 
 router = APIRouter()
+
+
+def _error_with_state(exc: HTTPException, state: dict[str, Any]) -> JSONResponse:
+    """The service's error (same status code and detail) plus the startup state."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, **state},
+        headers=exc.headers,
+    )
 
 
 @router.api_route("/tt-liveness", methods=["GET", "HEAD"])
@@ -22,13 +32,21 @@ def liveness(service: BaseService = Depends(service_resolver)) -> dict[str, Any]
     Raises:
         HTTPException: If service is unavailable or model check fails.
             HTTPExceptions raised by the service (e.g. 405 "model not ready",
-            503 "no workers available") are propagated unchanged so callers
-            can distinguish "still warming up" from "actually broken".
+            503 "no workers available") keep their status code and detail so
+            callers can distinguish "still warming up" from "actually broken".
+
+    Every answer carries the scheduler's startup state: ever_ready,
+    startup_failed, startup_seconds and, once the startup failed, error and
+    startup_error.
     """
     try:
-        return {"status": "alive", **service.check_is_model_ready()}
-    except HTTPException:
-        raise
+        return {
+            "status": "alive",
+            **service.check_is_model_ready(),
+            **service.scheduler.get_startup_state(),
+        }
+    except HTTPException as e:
+        return _error_with_state(e, service.scheduler.get_startup_state())
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Liveness check failed: {e}")
 
@@ -42,12 +60,24 @@ def health(service: BaseService = Depends(service_resolver)) -> dict[str, Any]:
         dict: Empty dict when healthy (matches vLLM behavior).
     Raises:
         HTTPException: If service is unavailable or model is not ready.
-            Service-raised HTTPExceptions are forwarded unchanged.
+            Service-raised HTTPExceptions keep their status code and detail;
+            the scheduler's startup state is added to the body. A failed
+            startup (see Scheduler.get_startup_state) answers 503 "unhealthy".
     """
     try:
         status = service.check_is_model_ready()
-    except HTTPException:
-        raise
+    except HTTPException as e:
+        state = service.scheduler.get_startup_state()
+        if state["startup_failed"]:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "Model startup failed",
+                    "status": "unhealthy",
+                    **state,
+                },
+            )
+        return _error_with_state(e, state)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Health check failed: {e}")
 
