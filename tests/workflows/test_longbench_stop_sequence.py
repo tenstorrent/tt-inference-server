@@ -30,9 +30,15 @@ def _longbench_tasks():
 @pytest.mark.parametrize("repo,task", list(_longbench_tasks()))
 def test_longbench_names_a_stop_string(repo, task):
     until = (task.gen_kwargs or {}).get("until")
-    assert until, f"{repo}: longbench2_generate sends an empty stop list; set gen_kwargs['until'] to the model's EOS string"
+    assert until, (
+        f"{repo}: longbench2_generate sends an empty stop list; set gen_kwargs['until'] to the model's EOS string"
+    )
 
 
 def test_hy4_flash_longbench_stops_on_its_own_eos():
-    task = next(t for t in ALL_EVAL_CONFIGS["tencent/Hy4-flash"].tasks if t.task_name == "longbench2_generate")
+    task = next(
+        t
+        for t in ALL_EVAL_CONFIGS["tencent/Hy4-flash"].tasks
+        if t.task_name == "longbench2_generate"
+    )
     assert task.gen_kwargs["until"] == [HY4_FLASH_EOS]
