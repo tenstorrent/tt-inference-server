@@ -16,9 +16,15 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from utils.pinned_artifacts import get_pinned_revision
+from utils.submesh_engines import (
+    SUBMESH_ENGINE_HOST_ENV,
+    submesh_engine_count,
+    submesh_engine_port,
+)
+from workflows.kernel_cache import KERNEL_CACHE_CONTAINER_DIR, KERNEL_CACHE_ENV
 from workflows.log_setup import clean_log_file
 from workflows.multihost_orchestrator import (
     MultiHostOrchestrator,
@@ -576,6 +582,23 @@ def _docker_ipc_args(model_spec) -> List[str]:
     return ["--ipc", "host"]
 
 
+def docker_stop_timeout(model_spec) -> Optional[int]:
+    """Seconds the entry's container gets between SIGTERM and SIGKILL, or None for docker's
+    default of 10 s (``docker_stop_timeout``, see DeviceModelSpec)."""
+    device_spec = getattr(model_spec, "device_model_spec", None)
+    stop_timeout = getattr(device_spec, "docker_stop_timeout", None)
+    if isinstance(stop_timeout, bool) or not isinstance(stop_timeout, int):
+        return None
+    return stop_timeout if stop_timeout > 0 else None
+
+
+def docker_stop_command(container: str, model_spec=None) -> List[str]:
+    """``docker stop`` for a server container, with the entry's own stop timeout if it has one."""
+    stop_timeout = docker_stop_timeout(model_spec)
+    timeout_args = ["-t", str(stop_timeout)] if stop_timeout else []
+    return ["docker", "stop", *timeout_args, container]
+
+
 def generate_docker_run_command(
     model_spec, runtime_config, setup_config=None, json_fpath=None, str_cmd=False
 ):
@@ -615,6 +638,11 @@ def generate_docker_run_command(
         for d in runtime_config.device_id:
             device_map_strs.extend(["--device", f"{device_path}/{d}:{device_path}/{d}"])
 
+    # The entry's own stop timeout is given to the container too, so that a `docker stop`
+    # that names none (an operator's, by hand) waits as long as the workflow's teardown.
+    stop_timeout = docker_stop_timeout(model_spec)
+    stop_timeout_args = ["--stop-timeout", str(stop_timeout)] if stop_timeout else []
+
     # fmt: off
     # note: --env-file is just used for secrets, avoids persistent state on host
     docker_command = [
@@ -625,10 +653,12 @@ def generate_docker_run_command(
         *( ["--user", str(runtime_config.image_user)] if runtime_config.image_user and str(runtime_config.image_user) != "1000" else []),
         "--env-file", str(default_dotenv_path),
         *_docker_ipc_args(model_spec),
+        *stop_timeout_args,
         *device_map_strs,
         "--mount", "type=bind,src=/dev/hugepages-1G,dst=/dev/hugepages-1G",
     ]
 
+    submesh_engines = 0
     if model_spec.inference_engine in (
         InferenceEngine.MEDIA.value,
         InferenceEngine.FORGE.value,
@@ -644,6 +674,14 @@ def generate_docker_run_command(
             "--publish",
             f"{runtime_config.bind_host}:{runtime_config.service_port}:{runtime_config.service_port}",
         ]
+        # Submesh engines (utils.submesh_engines): vllm-router on service_port does not proxy the engines' /metrics,
+        # so each engine port is published on the host's loopback only, for the metric scrapes.
+        submesh_engines = (
+            submesh_engine_count(model_spec.device_model_spec.vllm_args) or 0
+        )
+        for index in range(submesh_engines):
+            engine_port = submesh_engine_port(runtime_config.service_port, index)
+            docker_command += ["--publish", f"127.0.0.1:{engine_port}:{engine_port}"]
 
     # setup_config-dependent mounts (cache_root volume)
     if setup_config:
@@ -686,11 +724,19 @@ def generate_docker_run_command(
                 f"dst={auxiliary.runtime_root},readonly",
             ])
 
+    if runtime_config.kernel_cache_dir:
+        docker_command.extend([
+            "--mount", f"type=bind,src={runtime_config.kernel_cache_dir},dst={KERNEL_CACHE_CONTAINER_DIR}",
+        ])
+
     if runtime_config.interactive:
         docker_command.append("-itd")
     # fmt: on
 
     docker_env_vars = {}
+    if submesh_engines:
+        # A published port reaches the container's address, not its loopback: the engines bind all its interfaces.
+        docker_env_vars[SUBMESH_ENGINE_HOST_ENV] = "0.0.0.0"
     if quetzal_package_mount:
         docker_env_vars.update(
             quetzal_package_env(quetzal_package_mount, local_server=False)
@@ -772,6 +818,9 @@ def generate_docker_run_command(
         logger.warning(
             "No runtime model spec JSON path provided while in dev mode, using default model spec."
         )
+
+    if runtime_config.kernel_cache_dir:
+        docker_env_vars[KERNEL_CACHE_ENV] = KERNEL_CACHE_CONTAINER_DIR
 
     if runtime_config.dev_mode:
         # fmt: off
@@ -886,7 +935,7 @@ def run_docker_command(
 
         def teardown_docker():
             logger.info("atexit: Stopping inference server Docker container ...")
-            subprocess.run(["docker", "stop", container_name])
+            subprocess.run(docker_stop_command(container_name, model_spec))
             docker_log_file.close()
             clean_log_file(docker_log_file_path)
             logger.info("run_docker cleanup finished.")

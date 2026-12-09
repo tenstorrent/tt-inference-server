@@ -63,6 +63,7 @@
       "Qwen/Qwen3-0.6B",
       "Qwen/Qwen3-1.7B",
       "MiniMaxAI/MiniMax-M3",
+      "tencent/Hy4-preview",
       "MiniMaxAI/MiniMax-M2.7",
       "moonshotai/Kimi-K2.7-Code",
       "google/gemma-4-31B-it",
@@ -102,7 +103,12 @@
       "Qwen/Qwen3-14B-Base",
       "Qwen/QwQ-32B",
       "Qwen/Qwen3.5-9B-Base",
-      "IFM/K2-Horizon-7B"
+      "IFM/K2-Horizon-7B",
+      "Qwen/Qwen3.6-35B-A3B",
+      "ornith-ai/Ornith-1.5-9B",
+      "Qwen/Qwen3.6-27B",
+      "ornith-ai/Ornith-1.5-35B-A3B",
+      "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
     ]
   },
   "available_markers": {
@@ -621,6 +627,16 @@
         "super_cluster"
       ]
     },
+    "hy4_preview": {
+      "id_name": "hy4-preview",
+      "weights": [
+        "tencent/Hy4-preview"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
+      ]
+    },
     "minimax_m2_7": {
       "id_name": "minimax-m2.7",
       "weights": [
@@ -1099,6 +1115,56 @@
       "id_name": "IFM--K2-Horizon-7B",
       "weights": [
         "IFM/K2-Horizon-7B"
+      ]
+    },
+    "Qwen/Qwen3.6-35B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3.6-35B-A3B",
+      "weights": [
+        "Qwen/Qwen3.6-35B-A3B"
+      ]
+    },
+    "ornith-ai/Ornith-1.5-9B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "ornith-ai--Ornith-1.5-9B",
+      "weights": [
+        "ornith-ai/Ornith-1.5-9B"
+      ]
+    },
+    "Qwen/Qwen3.6-27B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3.6-27B",
+      "weights": [
+        "Qwen/Qwen3.6-27B"
+      ]
+    },
+    "ornith-ai/Ornith-1.5-35B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "ornith-ai--Ornith-1.5-35B-A3B",
+      "weights": [
+        "ornith-ai/Ornith-1.5-35B-A3B"
+      ]
+    },
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "nvidia--NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "weights": [
+        "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
       ]
     }
   },

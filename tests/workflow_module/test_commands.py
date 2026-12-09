@@ -795,3 +795,106 @@ class TestNoRetryAfterTimeoutOnNonResumableDownload:
             ready_error="device hang detected during startup ('Timeout detected')",
         )
         assert len(attempts) == 2
+
+
+class TestTeardownStopTimeout:
+    """`docker stop` at teardown takes the entry's own stop timeout, if it sets one."""
+
+    def _stop_call(self, monkeypatch, model_spec, payload):
+        import subprocess
+
+        import workflow_module.commands as commands
+
+        calls = []
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda command, **kwargs: calls.append((command, kwargs)),
+        )
+        commands._teardown_server(
+            ServerLaunchSpec(
+                mode=ServerMode.DOCKER,
+                model_spec=model_spec,
+                runtime_config=None,
+                setup_config=None,
+            ),
+            payload,
+        )
+        (call,) = calls
+        return call
+
+    @pytest.mark.parametrize(
+        "model_spec",
+        [
+            None,
+            "ms",
+            SimpleNamespace(device_model_spec=SimpleNamespace()),
+            SimpleNamespace(
+                device_model_spec=SimpleNamespace(docker_stop_timeout=None)
+            ),
+        ],
+    )
+    def test_default_is_dockers_own_timeout(self, monkeypatch, model_spec):
+        command, kwargs = self._stop_call(
+            monkeypatch, model_spec, {"container_name": "server-1"}
+        )
+        assert command == ["docker", "stop", "server-1"]
+        assert kwargs["timeout"] == 120
+
+    def test_entry_with_a_stop_timeout_gets_it_and_time_to_use_it(self, monkeypatch):
+        model_spec = SimpleNamespace(
+            device_model_spec=SimpleNamespace(docker_stop_timeout=960)
+        )
+        command, kwargs = self._stop_call(
+            monkeypatch, model_spec, {"container_id": "abc123"}
+        )
+        assert command == ["docker", "stop", "-t", "960", "abc123"]
+        # `docker stop` must not be given up on before the container's own timeout.
+        assert kwargs["timeout"] == 960 + 120
+
+    def test_local_server_gets_the_entrys_stop_timeout_between_its_signals(
+        self, monkeypatch
+    ):
+        """A local server that needs a second to stop is not killed 5 s later when its
+        entry names a stop timeout, and is not waited for once it is gone."""
+        import subprocess
+        import sys
+        import time
+
+        import workflow_module.commands as commands
+
+        code = (
+            "import signal, sys, time\n"
+            "def stop(*_):\n"
+            "    time.sleep(1.0)\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "print('up', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE
+        )
+        assert process.stdout.readline().strip() == b"up"
+        # Reap it as soon as it ends, as the launcher that owns it would: /proc/<pid>
+        # stays while a zombie is left.
+        import threading
+
+        threading.Thread(target=process.wait, daemon=True).start()
+        started = time.monotonic()
+        commands._teardown_server(
+            ServerLaunchSpec(
+                mode=ServerMode.LOCAL,
+                model_spec=SimpleNamespace(
+                    device_model_spec=SimpleNamespace(docker_stop_timeout=960)
+                ),
+                runtime_config=None,
+                setup_config=None,
+            ),
+            {"pid": process.pid},
+        )
+        elapsed = time.monotonic() - started
+        process.wait(timeout=10)
+        process.stdout.close()
+        assert process.returncode == 0
+        assert elapsed < 30

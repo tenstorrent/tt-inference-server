@@ -126,6 +126,74 @@ class TestConfigRegistry:
         assert get_agentic_traces_config(object()) is None
 
 
+class TestHy4PreviewIsOnboarded:
+    """`--workflow agentic_traces` on the Blackhole Galaxy entry of tencent/Hy4-preview
+    plans the client run the entry's figures were measured with."""
+
+    MODEL_ID = "id_hy4-preview_Hy4-preview_blackhole_galaxy"
+
+    def _spec(self):
+        from workflows.model_spec import load_templates_from_yaml
+        from workflows.utils import get_repo_root_path
+
+        template = next(
+            t
+            for t in load_templates_from_yaml(
+                get_repo_root_path() / "workflows" / "model_specs" / "dev" / "llm.yaml"
+            )
+            if t.impl.impl_id == "hy4_preview"
+        )
+        (spec,) = template.expand_to_specs()
+        return spec
+
+    def test_the_workflow_resolves_a_config_for_the_entry(self):
+        from workflows.target_pack_provider import TenstorrentTargetPack
+
+        spec = self._spec()
+        assert spec.model_id == self.MODEL_ID
+        config = TenstorrentTargetPack().agentic_traces_config(spec)
+        assert config is AGENTIC_TRACES_CONFIGS[self.MODEL_ID]
+        assert config.inferencex_git_ref == KIMI_PINNED_REF
+        effective, run_specs = TenstorrentTargetPack().resolve_agentic_run_specs(config)
+        assert effective is config
+        (run_spec,) = run_specs
+        assert run_spec.trace_source is TraceSource.INFERENCEX_AGENTX
+
+    def test_ci_mode_is_the_measured_client_run(self):
+        spec = self._spec()
+        (run,) = build_runs(
+            AGENTIC_TRACES_CONFIGS[self.MODEL_ID], spec, mode=AgenticTracesMode.CI
+        )
+        # 8 users, and the longest conversation the entry serves: both from the spec.
+        assert run.concurrency == spec.device_model_spec.max_concurrency == 8
+        assert run.max_context_length == spec.device_model_spec.max_context == 1048576
+        cmd = build_aiperf_cmd(
+            run=run,
+            venv_python=Path("/venv/bin/python"),
+            model_name=spec.hf_model_repo,
+            tokenizer=spec.hf_model_repo,
+            url="http://127.0.0.1:8000",
+            artifact_dir=Path("/tmp/artifacts"),
+        )
+
+        def value(flag):
+            return cmd[cmd.index(flag) + 1]
+
+        assert value("--scenario") == "inferencex-agentx-mvp"
+        assert value("--public-dataset") == "semianalysis_cc_traces_weka_062126"
+        assert value("--model") == value("--tokenizer") == "tencent/Hy4-preview"
+        assert value("--concurrency") == "8"
+        assert value("--max-context-length") == "1048576"
+        assert value("--benchmark-duration") == "900"
+        assert value("--warmup-requests-per-lane") == "3"
+        assert value("--warmup-grace-period") == "600"
+        assert value("--num-dataset-entries") == "32"
+        assert value("--random-seed") == "42"
+        assert value("--trace-idle-gap-cap-seconds") == "300"
+        for flag in ("--streaming", "--use-server-token-count", "--no-gpu-telemetry"):
+            assert flag in cmd
+
+
 class TestMinDurationFloor:
     def test_config_below_the_floor_is_rejected_at_construction(self):
         with pytest.raises(ValueError, match="below the 900s minimum"):

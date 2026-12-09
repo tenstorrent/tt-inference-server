@@ -176,3 +176,175 @@ def test_quetzal_image_build_contract_is_minimal_and_credential_free():
     assert "tt-quetzalcoatlus.git" not in combined
     assert "mesh_graph_descriptor" not in combined
     assert "PATCHSET" not in combined
+
+
+# --- a plugin repository the build cannot clone (--vllm-plugin-source-dir) ---
+
+
+def _plugin_checkout(
+    tmp_path: Path, with_install_script: bool = True
+) -> tuple[Path, str]:
+    """A Git checkout that looks like a repository carrying the plugin; returns it and its HEAD."""
+    checkout = tmp_path / "plugin-checkout"
+    checkout.mkdir()
+    git = [
+        "git",
+        "-C",
+        str(checkout),
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+    ]
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    (checkout / "pyproject.toml").write_text("[project]\nname = 'vllm-tt-plugin'\n")
+    if with_install_script:
+        (checkout / "docs").mkdir()
+        (checkout / "docs" / "install-vllm-tt.sh").write_text("uv pip install -e .\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "plugin"], check=True)
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    # Something that is not committed must not reach the build.
+    (checkout / "not-committed.txt").write_text("local only\n")
+    return checkout, head
+
+
+def _fake_docker_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """A docker that logs its command lines and, for a build, the files of a plugin source context."""
+    docker_log = tmp_path / "docker.log"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_docker = fake_bin / "docker"
+    fake_docker.write_text(
+        "#!/bin/bash\n"
+        'printf \'%s\\n\' "$*" >> "$DOCKER_LOG"\n'
+        'if [ "$1 $2" = "build --help" ]; then echo --build-context; fi\n'
+        'for arg in "$@"; do case "$arg" in vllm_plugin_source=*)\n'
+        '    (cd "${arg#vllm_plugin_source=}" && find . -type f | sort) > "$DOCKER_LOG.context";;\n'
+        "esac; done\n"
+    )
+    fake_docker.chmod(0o755)
+    env = {
+        **os.environ,
+        "DOCKER_LOG": str(docker_log),
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+    }
+    return env, docker_log
+
+
+def _image_builds(docker_log: Path) -> list[str]:
+    return [
+        line
+        for line in docker_log.read_text().splitlines()
+        if line.startswith("build ") and line != "build --help"
+    ]
+
+
+def test_plugin_source_dir_reaches_the_build_as_a_named_context(tmp_path):
+    worktree = _builder_worktree(tmp_path)
+    checkout, head = _plugin_checkout(tmp_path)
+    env, docker_log = _fake_docker_env(tmp_path)
+    env["TMPDIR"] = str(tmp_path / "tmp")
+    (tmp_path / "tmp").mkdir()
+
+    result = _run_builder(
+        worktree,
+        "--force-build",
+        "--vllm-commit",
+        head,
+        "--vllm-plugin-source-dir",
+        str(checkout),
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    (build,) = _image_builds(docker_log)
+    assert "--build-context vllm_plugin_source=" in build
+    assert f"--build-arg TT_VLLM_COMMIT_SHA_OR_TAG={head}" in build
+    assert "--secret" not in build
+    assert "quetzal_source=" not in build
+    # The context is the commit's tree, nothing else of the checkout, and is removed afterwards.
+    context_files = Path(str(docker_log) + ".context").read_text().split()
+    assert context_files == ["./docs/install-vllm-tt.sh", "./pyproject.toml"]
+    assert list((tmp_path / "tmp").iterdir()) == []
+    assert not any(
+        line.startswith("push ") for line in docker_log.read_text().splitlines()
+    )
+
+    # A build without the option clones the public plugin: no context.
+    docker_log.write_text("")
+    native = _run_builder(worktree, "--force-build", "--vllm-commit", head, env=env)
+    assert native.returncode == 0, native.stdout + native.stderr
+    (native_build,) = _image_builds(docker_log)
+    assert "vllm_plugin_source=" not in native_build
+
+
+def test_plugin_source_dir_must_have_the_commit_and_be_a_plugin_tree(tmp_path):
+    worktree = _builder_worktree(tmp_path)
+    checkout, head = _plugin_checkout(tmp_path, with_install_script=False)
+    env, docker_log = _fake_docker_env(tmp_path)
+
+    missing = _run_builder(
+        worktree,
+        "--force-build",
+        "--vllm-commit",
+        "0" * 40,
+        "--vllm-plugin-source-dir",
+        str(checkout),
+        env=env,
+    )
+    assert missing.returncode != 0
+    assert "must be a Git checkout that has --vllm-commit" in missing.stdout
+
+    not_a_checkout = _run_builder(
+        worktree,
+        "--force-build",
+        "--vllm-commit",
+        head,
+        "--vllm-plugin-source-dir",
+        str(tmp_path / "bin"),
+        env=env,
+    )
+    assert not_a_checkout.returncode != 0
+    assert "must be a Git checkout that has --vllm-commit" in not_a_checkout.stdout
+
+    not_a_plugin = _run_builder(
+        worktree,
+        "--force-build",
+        "--vllm-commit",
+        head,
+        "--vllm-plugin-source-dir",
+        str(checkout),
+        env=env,
+    )
+    assert not_a_plugin.returncode != 0
+    assert "not a plugin tree" in not_a_plugin.stdout
+    assert not docker_log.exists() or _image_builds(docker_log) == []
+
+
+def test_plugin_source_context_contract_is_credential_free():
+    build_script = BUILD_SCRIPT.read_text()
+    dockerfile = DOCKERFILE.read_text()
+
+    assert 'git -C "$TT_VLLM_PLUGIN_SOURCE_DIR" archive --format=tar' in build_script
+    assert (
+        '--build-context "vllm_plugin_source=${VLLM_PLUGIN_SOURCE_CONTEXT}"'
+        in build_script
+    )
+    assert "FROM scratch AS vllm_plugin_source" in dockerfile
+    assert "RUN --mount=type=bind,from=vllm_plugin_source" in dockerfile
+    assert "target=/tmp/vllm-plugin-source-ro,ro" in dockerfile
+    # With a context the plugin is installed from it; without one it is the public clone.
+    supplied = dockerfile.index(
+        "cp -a /tmp/vllm-plugin-source-ro/. ${vllm_tt_plugin_dir}/"
+    )
+    clone = dockerfile.index(
+        "git clone https://github.com/tenstorrent/vllm-tt-plugin.git"
+    )
+    install = dockerfile.index("source docs/install-vllm-tt.sh")
+    assert supplied < clone < install
+    assert dockerfile.count("source docs/install-vllm-tt.sh") == 1
+
+    combined = build_script + dockerfile
+    assert "--secret" not in combined
+    assert "type=secret" not in combined

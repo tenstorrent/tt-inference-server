@@ -669,12 +669,18 @@ def _vllm_argv_for(run_vllm_api_server_module, monkeypatch, passthrough, default
     return sys.argv[1:]
 
 
-@pytest.fixture(params=["openai", "launchers"])
+@pytest.fixture(params=["openai", "launchers", "common"])
 def vllm_cli_args(monkeypatch, run_vllm_api_server_module, request):
     monkeypatch.delitem(sys.modules, "vllm.entrypoints.openai.cli_args")
-    return _install_mock_vllm_serve_parser(
+    cli_args = _install_mock_vllm_serve_parser(
         monkeypatch, sys.modules["vllm"], namespace=request.param
     )
+    if request.param == "launchers":
+        # vLLM 0.32 ships the common package without cli_args
+        common = types.ModuleType("vllm.entrypoints.common")
+        common.__path__ = []
+        monkeypatch.setitem(sys.modules, common.__name__, common)
+    return cli_args
 
 
 def test_set_vllm_sys_argv_supports_vllm_parser_locations(
@@ -713,14 +719,18 @@ def test_multi_value_arg_names_falls_back_when_launchers_has_no_cli_args(
     assert "allowed_origins" not in names
 
 
+@pytest.mark.parametrize(
+    "failing_location",
+    ["vllm.entrypoints.common.cli_args", "vllm.entrypoints.launchers.cli_args"],
+)
 def test_multi_value_arg_names_preserves_missing_dependency_error(
-    monkeypatch, run_vllm_api_server_module
+    monkeypatch, run_vllm_api_server_module, failing_location
 ):
     real_import = builtins.__import__
     missing_dependency = ModuleNotFoundError("No module named 'torch'", name="torch")
 
     def import_with_missing_dependency(name, *args, **kwargs):
-        if name == "vllm.entrypoints.launchers.cli_args":
+        if name == failing_location:
             raise missing_dependency
         return real_import(name, *args, **kwargs)
 
@@ -929,6 +939,15 @@ def test_vllm_dockerfile_checks_out_supplied_standalone_plugin_ref():
     assert "git fetch --depth 1 origin ${TT_VLLM_COMMIT_SHA_OR_TAG}" not in dockerfile
     assert "source docs/install-vllm-tt.sh" in dockerfile
     assert "git clone https://github.com/tenstorrent/vllm.git" not in dockerfile
+    # The tt-metal venv is Python 3.12 with its interpreter bundled, created and activated
+    # before ttnn is built (build_metal.sh builds the bindings for the python3 on PATH); the
+    # runtime stage keeps the venv's own links instead of re-linking a system python.
+    create = dockerfile.index(
+        "bash ./create_venv.sh --python-version 3.12 --bundle-python"
+    )
+    activate = dockerfile.index("source ${PYTHON_ENV_DIR}/bin/activate", create)
+    assert create < activate < dockerfile.index("bash ./build_metal.sh")
+    assert "/usr/bin/python3" not in dockerfile
 
 
 def test_vllm_dockerfile_exposes_tt_metal_device_build_in_both_stages():
@@ -1655,3 +1674,673 @@ def test_quetzal_metadata_without_vendored_registry_is_unchanged(
 
     assert [name for name, _ in calls] == ["AutoConfig", "AutoTokenizer"]
     assert all(kwargs["trust_remote_code"] is False for _, kwargs in calls)
+
+
+def _hy4_preview_spec():
+    template = next(
+        t
+        for t in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        if t.impl.impl_id == "hy4_preview"
+    )
+    (spec,) = template.expand_to_specs()
+    return spec
+
+
+def test_hy4_preview_launch_is_the_measured_vllm_serve_command(
+    monkeypatch, run_vllm_api_server_module
+):
+    """The Blackhole Galaxy entry of tencent/Hy4-preview launches what tt-metal's
+    serve_vllm.sh launches for the plugin's serving loop (HY4_VLLM_CLASS=sched)."""
+    module = run_vllm_api_server_module
+    spec = _hy4_preview_spec()
+    assert spec.device_type.name == "BLACKHOLE_GALAXY"
+    assert spec.device_model_spec.max_concurrency == 8
+    assert spec.device_model_spec.max_context == 1048576
+    # The loop's store, 314 frames of 8,192 positions, not max_context * max_num_seqs.
+    assert spec.device_model_spec.max_tokens_all_users == 314 * 8192
+
+    vllm_args = dict(spec.device_model_spec.vllm_args)
+    module.absorb_plugin_config_into_additional_config(vllm_args)
+    monkeypatch.setattr(sys, "argv", ["run_vllm_api_server.py"])
+    module.set_vllm_sys_argv(argparse.Namespace(service_port=8000), [], vllm_args)
+    argv = [t.replace("_", "-") if t.startswith("--") else t for t in sys.argv[1:]]
+
+    def value(flag):
+        return argv[argv.index(flag) + 1]
+
+    assert value("--model") == "tencent/Hy4-preview"
+    assert value("--data-parallel-size") == "1"
+    assert value("--max-num-seqs") == "64"
+    assert value("--max-model-len") == "1048576"
+    assert value("--tokenizer-mode") == "hy4_incremental"
+    assert value("--renderer-num-workers") == "4"
+    assert value("--reasoning-parser") == value("--tool-call-parser") == "hy_v4"
+    for flag in (
+        "--no-async-scheduling",
+        "--enable-prompt-tokens-details",
+        "--enable-auto-tool-choice",
+    ):
+        assert flag in argv
+    # The loop owns the KV store and the passes: vLLM is given neither.
+    for flag in ("--block-size", "--max-num-batched-tokens"):
+        assert flag not in argv
+    assert json.loads(value("--override-generation-config")) == {
+        "temperature": 0.0,
+        "max_new_tokens": None,
+    }
+    assert json.loads(value("--additional-config")) == {
+        "tt": {
+            "trace_mode": "decode_only",
+            "trace_region_size": 144 << 20,
+            "l1_small_size": 32768,
+            "dispatch_core_axis": "col",
+            "enable_model_warmup": False,
+        }
+    }
+
+
+def test_hy4_preview_environment_selects_the_engine_and_the_loop(
+    monkeypatch, run_vllm_api_server_module
+):
+    spec = _hy4_preview_spec()
+    env_vars = spec.env_vars
+    assert env_vars["MESH_DEVICE"] == "(8,4)"
+    assert env_vars["TT_MODEL_CLASS_OVERRIDES"] == (
+        "TTHYV4ForCausalLM="
+        "models.experimental.hy4_preview.fused.serve.generator_vllm_board:HYV4BoardEngine"
+    )
+    model_args = json.loads(env_vars["HY4_VLLM_MODEL_ARGS"])
+    assert model_args["layers"] == 78
+    assert model_args["shared_layers"] == list(range(1, 46))
+    assert model_args["draft_steps"] == 2
+    serve = json.loads(env_vars["HY4_VLLM_SERVE"])
+    assert (serve["policy"], serve["queue"], serve["prefill_cap"]) == (
+        "guard",
+        "sjf",
+        8,
+    )
+    # A policy without a cap on consecutive prefill passes is never served.
+    assert serve["policy"] != "prefill_first"
+    # Every value reaches the process environment as a string.
+    for name in env_vars:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    run_vllm_api_server_module.set_runtime_env_vars({"env_vars": env_vars})
+    assert os.environ["HY4_PREFILL_SHORT"] == "1024"
+    assert os.environ["HY4_SHARED_TRIMS"] == "out,skip,xg,unit"
+    assert os.environ["HY4_SITE_PAD_P2"] == "23616"
+    assert os.environ["TOKENIZERS_PARALLELISM"] == "false"
+    assert spec.has_builtin_warmup is True
+
+
+def test_hy4_preview_start_limits_are_above_the_slowest_start_seen(monkeypatch):
+    """The slowest start reported for this stack took 82 minutes to /health; a first start
+    on an empty cache also builds the expert files first (2,028 s off the board, 3,600 s
+    the entry's budget), in vLLM's front process before the engine process starts."""
+    from workflow_module.commands import _readiness_timeout
+
+    spec = _hy4_preview_spec()
+    slowest_start_s = 82 * 60
+    expert_build_budget_s = 3600
+    assert spec.device_model_spec.tensor_cache_timeout == 7200.0
+    # What vLLM's front waits for its engine process (the expert build is before it).
+    assert int(spec.env_vars["VLLM_ENGINE_READY_TIMEOUT_S"]) == 7200 > slowest_start_s
+    # What a workflow waits for /health before it calls the start failed.
+    monkeypatch.delenv("TT_SERVER_READY_TIMEOUT_SECONDS", raising=False)
+    assert _readiness_timeout(spec) == 9000.0 > expert_build_budget_s + slowest_start_s
+
+
+def _hy4_preview_model_setup_env(monkeypatch, tmp_path, module, spec):
+    """model_setup's environment for the Hy4 entry, with an empty TT cache."""
+    weights_dir = tmp_path / "weights"
+    weights_dir.mkdir()
+    tt_cache = tmp_path / "tt-cache"
+    tt_cache.mkdir()
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
+    monkeypatch.setenv("MODEL_WEIGHTS_DIR", str(weights_dir))
+    monkeypatch.setenv("TT_CACHE_PATH", str(tt_cache))
+    names = list(spec.metadata["tt_cache_dir_envs"]) + [
+        "HY4_HF_MODEL",
+        "HF_MODEL",
+        "VLLM_LOGGING_CONFIG_PATH",
+        "HY4_MLP2_PRE_TABLE",
+    ]
+    for name in names:
+        monkeypatch.setenv(name, "/stale")
+    module.set_vllm_logging_config.return_value = ("logging.json", "server.log")
+    module.create_model_symlink.return_value = str(weights_dir)
+    return weights_dir, tt_cache
+
+
+def test_hy4_preview_weight_files_are_looked_up_under_the_tt_cache(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    """A start on an EMPTY TT cache is not refused: every directory the model reads or
+    writes is created, and the engine builds what is missing in it (the expert files)."""
+    module = run_vllm_api_server_module
+    spec = _hy4_preview_spec()
+    weights_dir, tt_cache = _hy4_preview_model_setup_env(
+        monkeypatch, tmp_path, module, spec
+    )
+    module.model_setup(
+        {"hf_model_repo": spec.hf_model_repo, "metadata": dict(spec.metadata)}
+    )
+    assert os.environ["HY4_HF_MODEL"] == str(weights_dir)
+    # Nothing has to be prepared ahead of the first start.
+    assert not spec.metadata.get("tt_cache_path_envs")
+    # The expert files: built by the first start (tt-metal fused/serve/prepare_on_start.py)
+    # in directories the launcher creates empty. The model class's import does that only
+    # when the entry opts in.
+    assert str(spec.env_vars["HY4_PREPARE_ON_IMPORT"]) == "1"
+    experts = {
+        "HY4_MOE_STREAMS": tt_cache / "weights" / "moe",
+        "HY4_SHARED_STREAMS": tt_cache / "weights" / "moe_shared",
+        "HY4_MTP_SHARED_STREAMS": tt_cache / "weights" / "moe_mtp_shared",
+    }
+    for name, path in experts.items():
+        assert os.environ[name] == str(path)
+        assert path.is_dir() and list(path.iterdir()) == []
+    # The pre-fetch table is the one in tt-metal's tree: the variable is not declared, and
+    # the launcher does not set it (a value from the caller's environment stays as it was).
+    declared = set(spec.metadata["tt_cache_dir_envs"])
+    assert "HY4_MLP2_PRE_TABLE" not in declared
+    assert "HY4_MLP2_PRE_TABLE" not in spec.env_vars
+    assert str(spec.env_vars["HY4_MLP2_PRE"]) == "6"
+    # Variables the serving form does not read are not declared.
+    assert "HY4_DECODE_WEIGHT_CACHE" not in declared
+    assert "HY4_MTP_STREAMS" not in declared
+    # The other directories the start writes.
+    prefill_cache = tt_cache / "prefill-cache" / "weights"
+    token_table_dir = tt_cache / "weights" / "mtp"
+    assert os.environ["PREFILL_TTNN_CACHE"] == str(prefill_cache)
+    assert os.environ["HY4_MTP_TABLE_DIR"] == str(token_table_dir)
+    assert prefill_cache.is_dir() and token_table_dir.is_dir()
+    # The kernel cache is on the cache volume, not in the container's home.
+    assert os.environ["TT_METAL_CACHE"] == str(tt_cache / "kernel-cache")
+    assert (tt_cache / "kernel-cache").is_dir()
+    assert set(declared) == set(experts) | {
+        "PREFILL_TTNN_CACHE",
+        "HY4_MTP_TABLE_DIR",
+        "TT_METAL_CACHE",
+    }
+
+
+def test_the_prepared_path_check_still_refuses_a_missing_path(
+    tmp_path, run_vllm_api_server_module
+):
+    """The launcher's check of tt_cache_path_envs is unchanged for the entries that use it."""
+    with pytest.raises(FileNotFoundError) as refused:
+        run_vllm_api_server_module._tt_cache_env_vars(
+            {"tt_cache_path_envs": {"SOME_FILE": "weights/some.pt"}}, tmp_path
+        )
+    assert f"SOME_FILE={tmp_path / 'weights' / 'some.pt'}" in str(refused.value)
+
+
+def test_tt_cache_envs_refuse_one_variable_in_both_mappings(
+    tmp_path, run_vllm_api_server_module
+):
+    (tmp_path / "a").mkdir()
+    with pytest.raises(ValueError, match="both set: SOME_DIR"):
+        run_vllm_api_server_module._tt_cache_env_vars(
+            {
+                "tt_cache_path_envs": {"SOME_DIR": "a"},
+                "tt_cache_dir_envs": {"SOME_DIR": "b"},
+            },
+            tmp_path,
+        )
+    assert not (tmp_path / "b").exists()
+
+
+def test_tt_cache_dir_envs_are_checked_like_the_prepared_paths(
+    tmp_path, run_vllm_api_server_module
+):
+    with pytest.raises(ValueError, match="tt_cache_dir_envs"):
+        run_vllm_api_server_module._tt_cache_env_vars(
+            {"tt_cache_dir_envs": {"SOME_DIR": "../outside"}}, tmp_path
+        )
+
+
+@pytest.mark.parametrize(
+    "tt_cache_path_envs",
+    [
+        ["HY4_MOE_STREAMS"],
+        {"lower_case": "weights/moe"},
+        {"HY4_MOE_STREAMS": ""},
+        {"HY4_MOE_STREAMS": "/absolute/moe"},
+        {"HY4_MOE_STREAMS": "weights/../../moe"},
+        {"HY4_MOE_STREAMS": 3},
+    ],
+)
+def test_tt_cache_path_envs_must_be_names_and_paths_inside_the_cache(
+    tt_cache_path_envs, tmp_path, run_vllm_api_server_module
+):
+    with pytest.raises(ValueError, match="tt_cache_path_envs"):
+        run_vllm_api_server_module._tt_cache_path_env_vars(tt_cache_path_envs, tmp_path)
+
+
+def test_tt_cache_path_envs_absent_sets_nothing(tmp_path, run_vllm_api_server_module):
+    module = run_vllm_api_server_module
+    assert module._tt_cache_path_env_vars(None, tmp_path) == {}
+    assert module._tt_cache_path_env_vars({}, tmp_path) == {}
+    assert module._tt_cache_env_vars({}, tmp_path) == {}
+    assert list(tmp_path.iterdir()) == []
+
+
+# --- submesh engines (vllm_args data_parallel_size + data_parallel_external_lb) --------------------------------------
+
+
+def test_submesh_engine_command_serves_its_own_port_on_loopback(
+    run_vllm_api_server_module, monkeypatch
+):
+    module = run_vllm_api_server_module
+    argv = [
+        "--model",
+        "m",
+        "--port",
+        "8000",
+        "--service-port=8071",
+        "--host",
+        "0.0.0.0",
+        "--host=::",
+        # vLLM's data-parallel flags in every spelling the launcher can receive (the docker runner forwards
+        # --vllm-override-args as --data-parallel-size 4 / a bare --data-parallel-external-lb): the launcher runs
+        # each engine as one rank at data_parallel_size 1, so none reaches an engine
+        "--data-parallel-size",
+        "4",
+        "--data-parallel-external-lb",
+        "--data_parallel_size=4",
+        "-dp",
+        "4",
+        "-dpe",
+        "--no-data-parallel-external-lb",
+        "--data-parallel-rank",
+        "0",
+        "--x",
+        "1",
+        "--flag",
+    ]
+    assert module._engine_argv(argv) == ["--model", "m", "--x", "1", "--flag"]
+    command = module.submesh_engine_command(argv, 8071, 2)
+    assert command[-4:] == ["--service-port", "8074", "--host", "127.0.0.1"]
+    assert "8000" not in command and "0.0.0.0" not in command
+    assert not any("data" in token or token.startswith("-dp") for token in command)
+    # in a container the engines bind all interfaces: the docker runner publishes their ports on the host's loopback
+    monkeypatch.setenv("TT_SUBMESH_ENGINE_HOST", "0.0.0.0")
+    assert module.submesh_engine_command(argv, 8071, 2)[-2:] == ["--host", "0.0.0.0"]
+
+
+def test_submesh_engine_count_and_engine_configuration(
+    run_vllm_api_server_module, monkeypatch
+):
+    module = run_vllm_api_server_module
+    spec = {"device_model_spec": {"vllm_args": {"data_parallel_size": 4}}}
+    assert module.submesh_engine_count(spec) is None  # in-process DP
+    spec["device_model_spec"]["vllm_args"]["data_parallel_external_lb"] = True
+    assert module.submesh_engine_count(spec) == 4
+    spec["device_model_spec"]["vllm_args"] = {
+        "data-parallel-size": 1,
+        "data-parallel-external-lb": True,
+    }
+    with pytest.raises(ValueError, match="at least 2"):
+        module.submesh_engine_count(spec)
+
+    monkeypatch.setenv(module.SUBMESH_ENGINE_INDEX_ENV, "1")
+    monkeypatch.setenv(module.SUBMESH_ENGINE_DEVICES_ENV, "4,5,6,7,31,30,29,28")
+    monkeypatch.setenv(module.SUBMESH_ENGINE_MESH_ENV, "(1, 8)")
+    monkeypatch.setenv(
+        "MESH_DEVICE", "BH-Galaxy"
+    )  # the spec's whole-machine mesh, replaced per engine
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setenv("TT_VISIBLE_DEVICES", "")
+    args = {
+        "data-parallel-size": 4,
+        "data_parallel_size": 4,
+        "data_parallel_external_lb": True,
+        "data-parallel-external-lb": True,
+        "max_num_seqs": 32,
+    }
+    module.configure_submesh_engine(4, args)
+    assert args == {"data_parallel_size": 1, "max_num_seqs": 32}
+    assert (
+        os.environ["TT_VISIBLE_DEVICES"] == "4,5,6,7,31,30,29,28"
+        and os.environ["MESH_DEVICE"] == "(1, 8)"
+    )
+    assert int(os.environ["OMP_NUM_THREADS"]) >= 1
+
+    # an engine inherits the launcher's model setup instead of racing the other engines on its symlink
+    setups = []
+    monkeypatch.setattr(module, "handle_secrets", lambda **_: None)
+    monkeypatch.setattr(module, "model_setup", setups.append)
+    module.runtime_settings({"model_id": "id_x"}, no_auth=True)
+    assert setups == []
+    monkeypatch.delenv(module.SUBMESH_ENGINE_INDEX_ENV)
+    module.runtime_settings({"model_id": "id_x"}, no_auth=True)
+    assert setups == [{"model_id": "id_x"}]
+
+
+def test_stop_submesh_engines_kills_an_engine_that_ignores_sigterm(
+    run_vllm_api_server_module,
+):
+    import subprocess
+
+    module = run_vllm_api_server_module
+    code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE
+    )
+    assert proc.stdout.readline().strip() == b"up"
+    module.stop_submesh_engines([proc], timeout_s=0.5)
+    assert proc.returncode == -9
+
+    # the discovery child: one that does not exit after sending its groups is stopped and fails the launch, and a
+    # non-zero exit fails it too
+    import multiprocessing
+    import signal
+    import time
+
+    def hang():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(60)
+
+    ctx = multiprocessing.get_context("fork")
+    child = ctx.Process(target=hang)
+    child.start()
+    with pytest.raises(RuntimeError, match="did not exit"):
+        module.join_discovery_process_or_raise(child, join_s=0.5)
+    assert not child.is_alive()
+    child = ctx.Process(target=sys.exit, args=(3,))
+    child.start()
+    with pytest.raises(RuntimeError, match="exited with 3"):
+        module.join_discovery_process_or_raise(child, join_s=5.0)
+
+
+def test_vllm_router_starts_once_every_engine_is_healthy_and_stops_with_them(
+    run_vllm_api_server_module, monkeypatch
+):
+    import asyncio
+    import subprocess
+
+    module = run_vllm_api_server_module
+    backends = ["http://127.0.0.1:8072", "http://127.0.0.1:8073"]
+    monkeypatch.setenv(module.VLLM_ROUTER_ARGS_ENV, "--max-tree-size 67108864")
+    command = module.vllm_router_command(backends, "0.0.0.0", 8071)
+    assert command[:3] == [sys.executable, "-m", "vllm_router.launch_router"]
+    assert (
+        command[command.index("--worker-urls") + 1 : command.index("--policy")]
+        == backends
+    )
+    assert command[command.index("--policy") + 1] == "cache_aware"
+    assert not any(token.startswith("--balance") for token in command)  # defaults
+    assert command[-2:] == ["--max-tree-size", "67108864"]
+
+    # The router's own /health is 200 before its workers are up, so it starts only once both engines answer; an
+    # engine exit ends the serve loop with its code and stops the router.
+    healthy = {backends[0]: False, backends[1]: True}
+    monkeypatch.setattr(module, "engine_healthy", healthy.__getitem__)
+    monkeypatch.setattr(
+        module,
+        "vllm_router_command",
+        lambda *_: [sys.executable, "-c", "import time; time.sleep(60)"],
+    )
+    routers = []
+    popen = subprocess.Popen
+
+    def record_router(command, **kwargs):
+        routers.append(popen(command, **kwargs))
+        return routers[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", record_router)
+
+    class Engine:
+        returncode, polls = None, 0
+
+        def poll(self):
+            self.polls += 1
+            if self.polls == 3:
+                assert not routers, "router started before every engine was healthy"
+                healthy[backends[0]] = True
+            if self.polls == 6:
+                assert routers and routers[0].poll() is None
+                self.returncode = 7
+            return self.returncode
+
+    code = asyncio.run(
+        module.serve_vllm_router([Engine()], backends, "127.0.0.1", 8071, poll_s=0.01)
+    )
+    assert code == 7
+    assert len(routers) == 1 and routers[0].returncode == -15
+
+    # a router that exits ends the serve loop with its code (the launcher then stops the engines)
+    monkeypatch.setattr(
+        module, "vllm_router_command", lambda *_: [sys.executable, "-c", "exit(5)"]
+    )
+
+    class RunningEngine:
+        def poll(self):
+            return None
+
+    code = asyncio.run(
+        module.serve_vllm_router(
+            [RunningEngine()], backends, "127.0.0.1", 8071, poll_s=0.01
+        )
+    )
+    assert code == 5
+
+
+# --- a stop held until the server is ready (device_model_spec.hold_stop_until_ready) ---------------------------------
+
+# A stand-in for the server: it writes "term" to its marker when it gets a SIGTERM and exits 0 after
+# `linger` seconds; with `orphan`, a second process of its session outlives it by a second and then
+# writes "gone".
+_HELD_STOP_SERVER = """
+import os, signal, subprocess, sys, time
+marker, linger, orphan = sys.argv[1], float(sys.argv[2]), sys.argv[3] == "orphan"
+if orphan:
+    subprocess.Popen([sys.executable, "-c",
+        "import os, sys, time\\n"
+        "while os.getppid() == int(sys.argv[2]): time.sleep(0.05)\\n"
+        "time.sleep(1.0)\\n"
+        "open(sys.argv[1] + '.gone', 'w').write('gone')\\n", marker, str(os.getpid())])
+def stop(*_):
+    open(marker, "w").write("term")
+    time.sleep(linger)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+open(marker + ".up", "w").write("up")
+time.sleep(60)
+"""
+
+
+def _held_stop_run(module, tmp_path, healthy, stop_after_s=0.2, linger=0.0, orphan=""):
+    """run_server_with_held_stop over the stand-in, with a SIGTERM to this process after stop_after_s."""
+    import signal
+    import threading
+
+    marker = tmp_path / "marker"
+    command = [
+        sys.executable,
+        "-c",
+        _HELD_STOP_SERVER,
+        str(marker),
+        str(linger),
+        orphan,
+    ]
+    timer = threading.Timer(stop_after_s, os.kill, (os.getpid(), signal.SIGTERM))
+    before = signal.getsignal(signal.SIGTERM)
+    timer.start()
+    try:
+        code = module.run_server_with_held_stop(
+            [], 8000, poll_s=0.05, healthy=healthy, command=command
+        )
+    finally:
+        timer.cancel()
+    assert signal.getsignal(signal.SIGTERM) is before
+    return code, marker
+
+
+def test_held_stop_reaches_the_server_only_once_it_is_ready(
+    tmp_path, run_vllm_api_server_module
+):
+    import time
+
+    module = run_vllm_api_server_module
+    marker = tmp_path / "marker"
+    started = time.monotonic()
+    probes = []
+
+    def healthy(backend):
+        assert backend == "http://127.0.0.1:8000"
+        # Probed only once a stop has arrived, and the server has not been signalled before it is ready.
+        assert time.monotonic() - started >= 0.2
+        ready = time.monotonic() - started >= 1.0
+        if not ready:
+            assert not marker.exists()
+        probes.append(ready)
+        return ready
+
+    code, marker = _held_stop_run(module, tmp_path, healthy)
+    assert code == 0
+    assert marker.read_text() == "term"
+    assert probes.count(False) >= 3 and probes[-1] is True
+    # One SIGTERM, then no more probing.
+    assert probes.count(True) == 1
+
+
+def test_stop_of_a_ready_server_is_passed_on_at_once(
+    tmp_path, run_vllm_api_server_module
+):
+    import time
+
+    started = time.monotonic()
+    code, marker = _held_stop_run(
+        run_vllm_api_server_module, tmp_path, lambda backend: True, stop_after_s=0.5
+    )
+    assert code == 0
+    assert marker.read_text() == "term"
+    assert time.monotonic() - started < 5
+
+
+def test_held_stop_ends_with_a_server_that_ends_by_itself(
+    tmp_path, run_vllm_api_server_module
+):
+    """A build that fails while a stop is held: the launcher returns the server's exit code and does not hang."""
+    import signal
+    import threading
+
+    module = run_vllm_api_server_module
+    command = [sys.executable, "-c", "import sys, time; time.sleep(1.0); sys.exit(3)"]
+    timer = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM))
+    timer.start()
+    try:
+        code = module.run_server_with_held_stop(
+            [], 8000, poll_s=0.05, healthy=lambda backend: False, command=command
+        )
+    finally:
+        timer.cancel()
+    assert code == 3
+    # Without a stop at all the launcher is the server's exit code too, and a signal death reads as 128 + n.
+    command = [
+        sys.executable,
+        "-c",
+        "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+    ]
+    assert (
+        module.run_server_with_held_stop([], 8000, poll_s=0.05, command=command)
+        == 128 + signal.SIGKILL
+    )
+
+
+def test_held_stop_returns_only_when_the_servers_session_is_gone(
+    tmp_path, run_vllm_api_server_module
+):
+    """vLLM's engine process outlives its front while it closes the device: the launcher waits for it."""
+    code, marker = _held_stop_run(
+        run_vllm_api_server_module,
+        tmp_path,
+        lambda backend: (tmp_path / "marker.up").exists(),
+        orphan="orphan",
+    )
+    assert code == 0
+    assert Path(str(marker) + ".gone").read_text() == "gone"
+
+
+def test_hy4_preview_entry_holds_its_stop(monkeypatch, run_vllm_api_server_module):
+    module = run_vllm_api_server_module
+    spec = _hy4_preview_spec()
+    assert spec.device_model_spec.hold_stop_until_ready is True
+    assert module.holds_stop_until_ready(spec.get_serialized_dict()) is True
+    assert module.holds_stop_until_ready({}) is False
+    assert module.holds_stop_until_ready({"device_model_spec": {}}) is False
+
+    # The port the launcher probes is the one set_vllm_sys_argv gives vLLM: a direct --port, the
+    # wrapper's --service-port, the spec's own (run.py writes its --service-port there), 8000.
+    port_of = module.launcher_service_port
+    spec_args = {"model": "m", "port": "9100"}
+    assert port_of(argparse.Namespace(service_port=None), []) == 8000
+    assert port_of(argparse.Namespace(service_port=None), [], spec_args) == 9100
+    assert port_of(argparse.Namespace(service_port=7000), [], spec_args) == 7000
+    assert (
+        port_of(argparse.Namespace(service_port=7000), ["--port", "9000"], spec_args)
+        == 9000
+    )
+
+
+def test_main_serves_in_a_child_only_for_an_entry_that_holds_its_stop(
+    monkeypatch, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    argv = ["--model", "tencent/Hy4-preview", "--tt-device", "blackhole_galaxy"]
+    monkeypatch.setattr(
+        sys, "argv", ["run_vllm_api_server.py", *argv, "--service-port", "7000"]
+    )
+    held = {
+        "device_model_spec": {
+            "hold_stop_until_ready": True,
+            "vllm_args": {"port": "9100"},
+        },
+        "model_id": "m",
+    }
+    monkeypatch.setattr(module, "load_model_spec", lambda **kwargs: held)
+    calls = []
+    monkeypatch.setattr(
+        module,
+        "run_server_with_held_stop",
+        lambda launcher_argv, port: calls.append((launcher_argv, port)) or 7,
+    )
+    monkeypatch.delenv(module.HELD_STOP_SERVER_ENV, raising=False)
+    with pytest.raises(SystemExit) as exit_info:
+        module.main()
+    assert exit_info.value.code == 7
+    assert calls == [([*argv, "--service-port", "7000"], 7000)]
+
+    # In the child (the marker is set) and for an entry that does not opt in, main goes on to the start-up itself.
+    class Reached(Exception):
+        pass
+
+    def reached(model_spec):
+        raise Reached
+
+    monkeypatch.setattr(module, "admit_quetzal_bundle", reached)
+    monkeypatch.setenv(module.HELD_STOP_SERVER_ENV, "1")
+    with pytest.raises(Reached):
+        module.main()
+    monkeypatch.delenv(module.HELD_STOP_SERVER_ENV)
+    monkeypatch.setattr(
+        module,
+        "load_model_spec",
+        lambda **kwargs: {"device_model_spec": {}, "model_id": "m"},
+    )
+    with pytest.raises(Reached):
+        module.main()
+    assert len(calls) == 1
+
+
+def test_hy4_preview_entry_states_the_hosts_minimums():
+    """The model's name has no parameter count to derive them from, and the host setup of a
+    workflow that starts the server compares both with what the host has."""
+    spec = _hy4_preview_spec()
+    assert spec.param_count is None
+    # The checkpoint (1.56 TB) and the files beside it (885 GB).
+    assert spec.min_disk_gb == 2500
+    # The container's own memory with the server ready was 95 GiB.
+    assert spec.min_ram_gb == 128
