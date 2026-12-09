@@ -9,11 +9,19 @@ from domain.generation_request import (
     Count,
     GenerationModel,
     GenerationRequest,
+    ImageApi,
+    ImageApiError,
+    ImageApiFields,
     ImageFormat,
     Media,
+    NoMaskFields,
     Seed,
+    image_api_media,
 )
-from pydantic import Field, WithJsonSchema, model_validator
+from domain.image_edit_request import ImageEditRequest
+from domain.image_generate_request import BaseImageRequest, ImageGenerateRequest
+from domain.image_to_image_request import ImageToImageRequest
+from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
 # An enum, not a const, so more ratios can be added without a schema change.
 Flux3KleinRatio = Annotated[
@@ -140,6 +148,89 @@ class Flux3ImageKleinRequest(GenerationRequest):
         return list(cls.served_sizes().values())
 
 
+# ---- The synchronous image routes (/v1/images/...; open_ai_api/image.py) ----
+# As Console calls them: /generations without an image, /image-to-image with
+# one, /edits with an image and a mask, which Klein refuses; no width or height.
+
+
+class _KleinImageFields(BaseModel):
+    """The image API's fields as Klein takes them, over BaseImageRequest's."""
+
+    width: Optional[int] = Field(default=None, ge=256, le=4096)
+    height: Optional[int] = Field(default=None, ge=256, le=4096)
+    # Klein's own: 16 steps, no guidance or negative prompt. Ignored.
+    num_inference_steps: Optional[int] = None
+    guidance_scale: Optional[float] = None
+
+    # Replaces BaseImageRequest's check by name: steps are ignored.
+    @field_validator("num_inference_steps")
+    @classmethod
+    def validate_num_inference_steps(cls, value):
+        return value
+
+
+class KleinImageGenerateRequest(
+    _KleinImageFields, ImageApiFields, ImageGenerateRequest
+):
+    pass
+
+
+class KleinImageToImageRequest(
+    _KleinImageFields, ImageApiFields, NoMaskFields, ImageToImageRequest
+):
+    pass
+
+
+class KleinImageEditRequest(
+    _KleinImageFields, ImageApiFields, NoMaskFields, ImageEditRequest
+):
+    pass
+
+
+class KleinImageRequest(_KleinImageFields, ImageApiFields, BaseImageRequest):
+    """What the routes take together, as GET /v1/models lists it: with `image`
+    (and `strength`, ignored) on /v1/images/image-to-image. Without
+    ImageGenerateRequest's other fields, which Klein ignores: Console offers a
+    LoRA control for a schema with lora_path and lora_scale."""
+
+    image: Optional[str] = None
+    # Klein has no strength. Console offers image to image only for a schema
+    # whose strength has a numeric default: ImageToImageRequest's.
+    strength: Optional[float] = Field(default=0.6, ge=0.0, le=1.0)
+
+
+def _klein_size(width: int, height: int) -> str:
+    for size, shape in FLUX3_KLEIN_SIZES.items():
+        if shape == (width, height):
+            # One this deployment doesn't serve is the request's 422.
+            return size
+    served = ", ".join(
+        f"{w}x{h}" for w, h in Flux3ImageKleinRequest.served_sizes().values()
+    )
+    raise ImageApiError(
+        "width", f"{width}x{height} is not served; this deployment serves {served}"
+    )
+
+
+def _from_image_request(body) -> Flux3ImageKleinRequest:
+    """width x height is one of Klein's sizes; without them, the largest
+    square this deployment serves."""
+    if body.width is not None:
+        size = _klein_size(body.width, body.height)
+    else:
+        size = "4K" if "4K" in Flux3ImageKleinRequest.served_sizes() else "2K"
+    fields = {
+        "prompt": body.prompt,
+        "size": size,
+        "format": (body.image_return_format or "JPEG").lower(),
+        "seed": body.seed,
+    }
+    image = getattr(body, "image", None)
+    if image is not None:
+        fields["images"] = [image_api_media(image)]
+    return Flux3ImageKleinRequest(**fields)
+
+
 FLUX3_IMAGE_KLEIN = GenerationModel(
     id="black-forest-labs/flux-3-image-klein",
     request=Flux3ImageKleinRequest,
@@ -156,4 +247,18 @@ FLUX3_IMAGE_KLEIN = GenerationModel(
         "size": "2K",
         "format": "webp",
     },
+    image_api=ImageApi(
+        to_request=_from_image_request,
+        generations=KleinImageGenerateRequest,
+        image_to_image=KleinImageToImageRequest,
+        edits=KleinImageEditRequest,
+        schema=KleinImageRequest,
+        error_fields={
+            "": "width",
+            "images": "image",
+            "size": "width",
+            "aspect_ratio": "width",
+            "format": "image_return_format",
+        },
+    ),
 )

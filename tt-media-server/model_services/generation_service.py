@@ -561,6 +561,9 @@ class GenerationService(BaseJobService):
             path = directory / f"{index}.{request.format}"
             image = result.convert("RGB") if pil_format == "JPEG" else result
             options = IMAGE_SAVE_OPTIONS.get(pil_format, {})
+            quality = getattr(request, "_image_quality", None)
+            if pil_format == "JPEG" and quality is not None:
+                options = {**options, "quality": quality}
             image.save(path, format=pil_format, **options)
             return {
                 **output,
