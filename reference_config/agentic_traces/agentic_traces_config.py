@@ -102,12 +102,15 @@ class AgenticTracesRunSpec:
     # SwarmOne (``swo-bench replay``) knobs. Ignored by the InferenceX/AIPerf
     # driver, so they can stay at their defaults on ``inferencex_agentx`` specs.
     # ``task`` selects a single task from a multi-task swo-bench scenario (its
-    # ``-t``); ``None`` replays every task. ``resident`` is swo-bench's ``-r``
-    # (distinct conversations kept active); ``None`` defaults to ``concurrency``.
+    # ``-t``); ``None`` replays every task. ``repetitions`` is swo-bench's ``-r``
+    # (copies of each source conversation). ``autocompact_window`` turns on
+    # ``--autocompact`` with that window; ``max_bench_time`` caps the run in seconds.
     # ``cache_mode`` / ``history_mode`` / ``max_tokens`` / ``max_tokens_mode``
     # mirror the swo-bench defaults documented in SWO_BENCH_REPORT.md.
     task: Optional[str] = None
-    resident: Optional[int] = None
+    repetitions: Optional[int] = None
+    autocompact_window: Optional[int] = None
+    max_bench_time: Optional[int] = None
     # Endpoint body fields passed as ``--extra-inputs`` JSON; a field the scenario locks also needs ``unsafe_override``.
     extra_inputs: Optional[Dict[str, Any]] = None
     unsafe_override: bool = False
@@ -165,11 +168,12 @@ class AgenticTracesRunSpec:
                 "AgenticTracesRunSpec.trace_idle_gap_cap_seconds must be > 0 "
                 f"when set, got {self.trace_idle_gap_cap_seconds}"
             )
-        if self.resident is not None and self.resident < 1:
-            raise ValueError(
-                f"AgenticTracesRunSpec.resident must be >= 1 when set, "
-                f"got {self.resident}"
-            )
+        for name in ("repetitions", "autocompact_window", "max_bench_time"):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ValueError(
+                    f"AgenticTracesRunSpec.{name} must be >= 1 when set, got {value}"
+                )
         if self.max_tokens < 1:
             raise ValueError(
                 f"AgenticTracesRunSpec.max_tokens must be >= 1, got {self.max_tokens}"
@@ -492,9 +496,13 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
             AgenticTracesRunSpec(
                 trace_source=TraceSource.SWARMONE,
-                scenario="claude-code-swe-bench-python-kimi-k2.7-code",
+                scenario="codex-swe-bench-python-deepseek-v4-pro",
                 public_dataset="",
-                concurrency=8,
+                concurrency=32,
+                repetitions=32,
+                max_tokens_mode="recorded-completion",
+                autocompact_window=196608,
+                max_bench_time=3600,
                 max_context_length=196608,
                 modes=(AgenticTracesMode.FULL,),
             ),

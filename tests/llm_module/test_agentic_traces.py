@@ -1271,9 +1271,9 @@ class TestSwarmOneRunSpecValidation:
         with pytest.raises(ValueError, match="max_tokens"):
             AgenticTracesRunSpec(trace_source=TraceSource.SWARMONE, max_tokens=0)
 
-    def test_zero_resident_is_rejected(self):
-        with pytest.raises(ValueError, match="resident"):
-            AgenticTracesRunSpec(trace_source=TraceSource.SWARMONE, resident=0)
+    def test_zero_repetitions_is_rejected(self):
+        with pytest.raises(ValueError, match="repetitions"):
+            AgenticTracesRunSpec(trace_source=TraceSource.SWARMONE, repetitions=0)
 
 
 class TestSwarmOneConfigWithoutInferencex:
@@ -1344,7 +1344,7 @@ class TestSwoBenchCommand:
         cmd = self._cmd(swo_venv, url="localhost:8000")
         assert cmd[cmd.index("--endpoint") + 1] == "http://localhost:8000/v1"
 
-    def test_concurrency_and_resident_default_together(self, swo_venv):
+    def test_concurrency_without_repetitions(self, swo_venv):
         cmd = self._cmd(swo_venv, mode=AgenticTracesMode.CI)
         assert cmd[cmd.index("--concurrency") + 1] == "1"
         assert "--resident" not in cmd

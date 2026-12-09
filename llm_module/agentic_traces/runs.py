@@ -82,7 +82,9 @@ class AgenticTracesRun:
     # SwarmOne swo-bench knobs. Unused by the InferenceX/AIPerf driver, so they
     # carry harmless defaults on ``inferencex_agentx`` runs.
     task: Optional[str] = None
-    resident: Optional[int] = None
+    repetitions: Optional[int] = None
+    autocompact_window: Optional[int] = None
+    max_bench_time: Optional[int] = None
     cache_mode: str = "realistic"
     history_mode: str = "faithful"
     max_tokens: int = 4096
@@ -201,7 +203,9 @@ def build_runs(
                 goodput=spec.goodput,
                 expected_sweep=[dict(point) for point in spec.expected_sweep],
                 task=spec.task,
-                resident=spec.resident,
+                repetitions=spec.repetitions,
+                autocompact_window=spec.autocompact_window,
+                max_bench_time=spec.max_bench_time,
                 cache_mode=spec.cache_mode,
                 history_mode=spec.history_mode,
                 max_tokens=spec.max_tokens,
@@ -230,7 +234,7 @@ def summarize_runs(runs: Sequence[AgenticTracesRun]) -> str:
                 f"  - {run.label}: source=swarmone "
                 f"scenario={run.scenario} task={run.task or 'ALL'} "
                 f"concurrency={run.concurrency} "
-                f"resident={run.resident or run.concurrency} "
+                f"repetitions={run.repetitions or 1} "
                 f"cache={run.cache_mode} history={run.history_mode} "
                 f"max_tokens={run.max_tokens} "
                 f"max_context={run.max_context_length}"

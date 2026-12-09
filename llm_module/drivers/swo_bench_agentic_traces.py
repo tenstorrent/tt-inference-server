@@ -238,6 +238,8 @@ def build_swo_bench_cmd(
             model_name,
             "--concurrency",
             str(run.concurrency),
+            "--max-tokens-mode",
+            run.max_tokens_mode,
             "--model-context-length",
             str(run.max_context_length),
             "--no-resolve-model-context",
@@ -247,13 +249,17 @@ def build_swo_bench_cmd(
             run.history_mode,
             "--max-tokens",
             str(run.max_tokens),
-            "--max-tokens-mode",
-            run.max_tokens_mode,
             "--verbose-text",
             "--json-output",
             str(results_path),
         ]
     )
+    if run.repetitions is not None:
+        cmd.extend(["--repetitions", str(run.repetitions)])
+    if run.autocompact_window is not None:
+        cmd.extend(["--autocompact", "--autocompact-window", str(run.autocompact_window)])
+    if run.max_bench_time is not None:
+        cmd.extend(["--max-bench-time", str(run.max_bench_time)])
     return cmd
 
 
@@ -412,7 +418,6 @@ def _build_payload(
     artifact_dir: Path,
 ) -> Dict[str, Any]:
     """Combine swo-bench metrics with the run's provenance."""
-    resident = run.resident if run.resident is not None else run.concurrency
     return {
         "date": datetime.now().strftime("%Y%m%d-%H%M%S"),
         "backend": "swo-bench",
@@ -431,7 +436,9 @@ def _build_payload(
         "task": run.task,
         "concurrency": run.concurrency,
         "max_concurrency": run.concurrency,
-        "resident": resident,
+        "repetitions": run.repetitions,
+        "autocompact_window": run.autocompact_window,
+        "max_bench_time": run.max_bench_time,
         "cache_mode": run.cache_mode,
         "history_mode": run.history_mode,
         "max_tokens": run.max_tokens,
@@ -464,15 +471,14 @@ def _save_payload(
 
 
 def _log_run_header(run: AgenticTracesRun) -> None:
-    resident = run.resident if run.resident is not None else run.concurrency
     logger.info(
         "[agentic-traces] %s: source=swarmone scenario=%s task=%s concurrency=%d "
-        "resident=%d cache=%s history=%s max_tokens=%d max_context=%d",
+        "repetitions=%s cache=%s history=%s max_tokens=%d max_context=%d",
         run.label,
         run.scenario,
         run.task or "ALL",
         run.concurrency,
-        resident,
+        run.repetitions,
         run.cache_mode,
         run.history_mode,
         run.max_tokens,
