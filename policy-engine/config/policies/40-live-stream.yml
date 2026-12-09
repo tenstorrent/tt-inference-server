@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Persistent live stream: the `live_stream` handler keeps one video job in flight
+# per renderer, asks an LLM for the next beat of the story, and queues the
+# finished clips for a player to fetch. Nothing is proxied; the handler calls the
+# renderers itself.
+#
+#   curl -s localhost:8080/v1/streams -H 'content-type: application/json' \
+#     -d '{"character": "Mira, a cheerful streamer in a cozy attic studio"}'
+#   curl -s localhost:8080/v1/streams/<id>/chat -H 'content-type: application/json' \
+#     -d '{"user": "ann", "text": "show the cat"}'
+#   curl -s localhost:8080/v1/streams/<id>/clips                  # playable clips, in order
+#   curl -s localhost:8080/v1/streams/<id>/clips/0.mp4 -o 0.mp4   # the clip
+#   curl -s -X DELETE localhost:8080/v1/streams/<id>/clips/0      # consumed: frees a slot
+#
+# Disabled by default: it needs two renderers. Define `media_b` under
+# `upstreams:` (a second media server) and list both below, then set
+# `enabled: true`. Listing one single-worker server twice does not parallelise:
+# the second job just waits behind the first.
+name: live-stream
+description: LLM-directed continuous video stream from short clips (2 renderers, bounded queue).
+enabled: false
+priority: 100
+match:
+  path:
+    - /v1/streams
+    - /v1/streams/**
+route:
+  handler: live_stream
+  with:
+    llm: enhancer                 # planner; omit to build prompts from the chat alone
+    upstreams: [media, media_b]   # one renderer per entry; two servers = two parallel jobs
+    clip_seconds: 10
+    queue_depth: 4                # ready + rendering clips; renderers pause beyond it
+    clip_ttl: 2m                  # an unconsumed clip is dropped after this
+    idle_timeout: 5m              # a stream nobody touches ends
+    max_sessions: 4
+    # video_params: { size: 832x480, num_inference_steps: 4 }   # merged into every job
+    # upstream_bearer_env: MEDIA_SERVER_API_KEY                 # NAME of the env var, not the token

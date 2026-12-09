@@ -34,6 +34,7 @@ use serde_json::Value;
 
 use crate::body::{Body, full};
 use crate::config::OnError;
+use crate::engine::snapshot::Upstream;
 use crate::error::ApiError;
 use crate::llm::LlmClient;
 use crate::observability::metrics::Metrics;
@@ -461,6 +462,7 @@ pub struct BuildCtx<'a> {
     pub name: &'a str,
     pub base_dir: &'a Path,
     pub(crate) llms: &'a HashMap<String, Arc<LlmClient>>,
+    pub(crate) upstreams: &'a HashMap<String, Arc<Upstream>>,
     pub(crate) metrics: &'a Metrics,
 }
 
@@ -470,6 +472,7 @@ impl<'a> BuildCtx<'a> {
         name: &'a str,
         base_dir: &'a Path,
         llms: &'a HashMap<String, Arc<LlmClient>>,
+        upstreams: &'a HashMap<String, Arc<Upstream>>,
         metrics: &'a Metrics,
     ) -> Self {
         Self {
@@ -477,6 +480,7 @@ impl<'a> BuildCtx<'a> {
             name,
             base_dir,
             llms,
+            upstreams,
             metrics,
         }
     }
@@ -491,6 +495,15 @@ impl<'a> BuildCtx<'a> {
         self.llms.get(name).cloned().ok_or_else(|| {
             let known: Vec<_> = self.llms.keys().map(String::as_str).collect();
             anyhow::anyhow!("unknown llm {name:?} (defined: {})", known.join(", "))
+        })
+    }
+
+    /// A named entry of the top-level `upstreams:` section, for handlers that
+    /// call a model server themselves (see the `live_stream` handler).
+    pub fn upstream(&self, name: &str) -> anyhow::Result<Arc<Upstream>> {
+        self.upstreams.get(name).cloned().ok_or_else(|| {
+            let known: Vec<_> = self.upstreams.keys().map(String::as_str).collect();
+            anyhow::anyhow!("unknown upstream {name:?} (defined: {})", known.join(", "))
         })
     }
 
@@ -509,12 +522,14 @@ impl<'a> BuildCtx<'a> {
 #[cfg(test)]
 pub(crate) fn with_test_ctx<R>(f: impl FnOnce(&BuildCtx<'_>) -> R) -> R {
     let llms = HashMap::new();
+    let upstreams = HashMap::new();
     let metrics = Metrics::new();
     f(&BuildCtx::new(
         "test",
         "test",
         Path::new("."),
         &llms,
+        &upstreams,
         &metrics,
     ))
 }

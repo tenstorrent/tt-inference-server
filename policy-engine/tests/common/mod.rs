@@ -85,6 +85,14 @@ pub struct MockState {
     pub llm: std::sync::Mutex<LlmBehavior>,
     /// Set when a streaming response body was dropped before it finished.
     pub stream_cancelled: AtomicBool,
+    /// Video-job mock under `/mockvideo/generations` (see `live_stream` tests).
+    pub jobs: std::sync::Mutex<std::collections::HashMap<String, Instant>>,
+    /// How long a mock job takes to finish, in ms.
+    pub job_ms: AtomicUsize,
+    /// Highest number of mock jobs that were rendering at the same moment.
+    pub peak_jobs: AtomicUsize,
+    /// While set, mock jobs finish as `failed`.
+    pub jobs_fail: AtomicBool,
 }
 
 impl MockState {
@@ -334,6 +342,46 @@ async fn mock_handle(
     }
 
     state.requests.lock().unwrap().push(recorded.clone());
+
+    if let Some(rest) = path.strip_prefix("/mockvideo/generations") {
+        let delay = Duration::from_millis(state.job_ms.load(Ordering::SeqCst) as u64);
+        let rest = rest.trim_matches('/');
+        if (rest.is_empty() || rest == "i2v") && parts.method == Method::POST {
+            let mut jobs = state.jobs.lock().unwrap();
+            let id = format!("job-{}", jobs.len());
+            jobs.insert(id.clone(), Instant::now());
+            let running = jobs.values().filter(|t| t.elapsed() < delay).count();
+            state.peak_jobs.fetch_max(running, Ordering::SeqCst);
+            return Ok(json_response(
+                202,
+                serde_json::json!({"id": id, "status": "queued"}),
+            ));
+        }
+        let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let started = state.jobs.lock().unwrap().get(id).copied();
+        let Some(started) = started else {
+            return Ok(text_response(404, "no such job"));
+        };
+        let done = started.elapsed() >= delay;
+        return Ok(match tail {
+            "" => {
+                let status = match (done, state.jobs_fail.load(Ordering::SeqCst)) {
+                    (false, _) => "in_progress",
+                    (true, true) => "failed",
+                    (true, false) => "completed",
+                };
+                json_response(200, serde_json::json!({"id": id, "status": status}))
+            }
+            "download" if done => {
+                let mut r = text_response(200, format!("MP4DATA-{id}"));
+                r.headers_mut()
+                    .insert("content-type", HeaderValue::from_static("video/mp4"));
+                r
+            }
+            "cancel" => json_response(200, serde_json::json!({"id": id, "status": "cancelled"})),
+            _ => text_response(409, "not completed"),
+        });
+    }
 
     if let Some(code) = path
         .strip_prefix("/status/")
