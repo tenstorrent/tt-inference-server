@@ -1,5 +1,5 @@
 {
- "note": "opt-stack verification (local, not a release): the kept decode levers L1-L7 of tt-metal ssinghal/dsv4.1-rel8-opt-stack on by default; freeze set = stacker2's 44 kept flags + in-column expert replicas (DSV41_MOE_RC=2 at B=4 / B=8, 1 on 16 layers at B=16; sparse dispatch, copy choice in moe_compute's tilize; replica table rc_tables_agentfit.npz sha256 47f0baa1a6da2ec6)",
+ "note": "rel9 (local, not pushed): the opt stack's kept decode levers + the opt2 bit-exact levers on by default (draft2 all + Engram ROWS_NT + dense2 wlmbf + lat2 land + scheduler KEEP_PREV (plugin 0bddb60) at B=4/8/16, moek2 MOE_RC_MINMAX at B=4/8); opt-stack verification (local, not a release): the kept decode levers L1-L7 of tt-metal ssinghal/dsv4.1-rel8-opt-stack on by default; freeze set = stacker2's 44 kept flags + in-column expert replicas (DSV41_MOE_RC=2 at B=4 / B=8, 1 on 16 layers at B=16; sparse dispatch, copy choice in moe_compute's tilize; replica table rc_tables_agentfit.npz sha256 47f0baa1a6da2ec6)",
  "files": {
   "release/dsv41_flash_rel8/opt/rc_tables_agentfit.npz": "47f0baa1a6da2ec6e54a98232e20aec1c06524b3a211d8fe7f7c739b42697d02"
  },
@@ -52,7 +52,26 @@
    "DSV41_MOE_RC_TABLE": "/home/container_app_user/tt-inference-server/release/dsv41_flash_rel8/opt/rc_tables_agentfit.npz",
    "DSV41_MOE_RC_DISPATCH": "sparse",
    "DSV41_MOE_RC_CHOICE": "tilize",
-   "DSV41_MOE_RC": "2"
+   "DSV41_MOE_RC": "2",
+   "DSV41_DRAFT_MCHAIN": "1",
+   "DSV41_SAMP_ARGPACK": "1",
+   "DSV41_SAMP_FIN": "1",
+   "DSV41_SPLIT_TAIL_WM2": "2",
+   "DSV41_SPLIT_B1FUSE": "1",
+   "DSV41_CTRL_SPLIT": "1",
+   "DSV41_XMM_CONF": "1",
+   "DSV41_HEAD_MEANPAD": "1",
+   "DSV41_SPLIT_LATE_PARAMS": "1",
+   "DSV41_HOSTOPT_ROWS_NT": "1",
+   "DSV41_ROUTER_LAYOUT": "wide_lo",
+   "DSV41_AF_MINBYTE": "1",
+   "DSV41_AF_MINBYTE_FUSED": "1",
+   "DSV41_FT_ER_FAST": "1",
+   "DSV41_FT_RED_FAST": "2",
+   "DSV41_QKH_KVFUSE": "1",
+   "DSV41_S2_POST": "1",
+   "DSV41_SCHED_KEEP_PREV": "1",
+   "DSV41_MOE_RC_MINMAX": "1"
   },
   "deepseek_v41_flash_b8_1m_pone_pb": {
    "DSV41_DENSE_PLACE": "1",
@@ -102,7 +121,26 @@
    "DSV41_MOE_RC_TABLE": "/home/container_app_user/tt-inference-server/release/dsv41_flash_rel8/opt/rc_tables_agentfit.npz",
    "DSV41_MOE_RC_DISPATCH": "sparse",
    "DSV41_MOE_RC_CHOICE": "tilize",
-   "DSV41_MOE_RC": "2"
+   "DSV41_MOE_RC": "2",
+   "DSV41_DRAFT_MCHAIN": "1",
+   "DSV41_SAMP_ARGPACK": "1",
+   "DSV41_SAMP_FIN": "1",
+   "DSV41_SPLIT_TAIL_WM2": "2",
+   "DSV41_SPLIT_B1FUSE": "1",
+   "DSV41_CTRL_SPLIT": "1",
+   "DSV41_XMM_CONF": "1",
+   "DSV41_HEAD_MEANPAD": "1",
+   "DSV41_SPLIT_LATE_PARAMS": "1",
+   "DSV41_HOSTOPT_ROWS_NT": "1",
+   "DSV41_ROUTER_LAYOUT": "wide_lo",
+   "DSV41_AF_MINBYTE": "1",
+   "DSV41_AF_MINBYTE_FUSED": "1",
+   "DSV41_FT_ER_FAST": "1",
+   "DSV41_FT_RED_FAST": "2",
+   "DSV41_QKH_KVFUSE": "1",
+   "DSV41_S2_POST": "1",
+   "DSV41_SCHED_KEEP_PREV": "1",
+   "DSV41_MOE_RC_MINMAX": "1"
   },
   "deepseek_v41_flash_b16_1m_pone_pb": {
    "DSV41_DENSE_PLACE": "1",
@@ -153,7 +191,25 @@
    "DSV41_MOE_RC_DISPATCH": "sparse",
    "DSV41_MOE_RC_CHOICE": "tilize",
    "DSV41_MOE_RC": "1",
-   "DSV41_MOE_RC_LAYERS": "0,5,7,10,12,14,17-19,21-22,27,29,31,35-36"
+   "DSV41_MOE_RC_LAYERS": "0,5,7,10,12,14,17-19,21-22,27,29,31,35-36",
+   "DSV41_DRAFT_MCHAIN": "1",
+   "DSV41_SAMP_ARGPACK": "1",
+   "DSV41_SAMP_FIN": "1",
+   "DSV41_SPLIT_TAIL_WM2": "2",
+   "DSV41_SPLIT_B1FUSE": "1",
+   "DSV41_CTRL_SPLIT": "1",
+   "DSV41_XMM_CONF": "1",
+   "DSV41_HEAD_MEANPAD": "1",
+   "DSV41_SPLIT_LATE_PARAMS": "1",
+   "DSV41_HOSTOPT_ROWS_NT": "1",
+   "DSV41_ROUTER_LAYOUT": "wide_lo",
+   "DSV41_AF_MINBYTE": "1",
+   "DSV41_AF_MINBYTE_FUSED": "1",
+   "DSV41_FT_ER_FAST": "1",
+   "DSV41_FT_RED_FAST": "2",
+   "DSV41_QKH_KVFUSE": "1",
+   "DSV41_S2_POST": "1",
+   "DSV41_SCHED_KEEP_PREV": "1"
   }
  }
 }
