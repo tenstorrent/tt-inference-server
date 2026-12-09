@@ -38,10 +38,11 @@ Settings (environment):
 | `PUP_URL` | required | PUP upsample endpoint. |
 | `API_KEY` | `your-secret-key` | Bearer key the proxy sends to the engine. |
 | `LIVE_PORT`, `DOWN_PORT`, `PORT` | 8080, 8081, 8700 | Listen ports. |
+| `HOST` | `127.0.0.1` | Demo page address. The proxy sends `API_KEY` on every request, so open it to other hosts only on a trusted network. |
 | `POLICY_ENGINE_BIN` | `target/debug/policy-engine` | Engine binary. |
 
 If the engine runs on a remote host, forward the page port:
-`ssh -N -L 8700:<host>:8700 <login-host>`.
+`ssh -N -L 8700:127.0.0.1:8700 <host>`.
 
 ## Use
 
