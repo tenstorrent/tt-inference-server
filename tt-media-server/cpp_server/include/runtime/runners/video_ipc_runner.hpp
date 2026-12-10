@@ -8,14 +8,13 @@
 #include "config/runner_config.hpp"
 #include "domain/video_generate_request.hpp"
 #include "runtime/runners/media_ipc_runner.hpp"
-#include "runtime/runners/media_runner.hpp"
+#include "runtime/runners/video_runner.hpp"
 
 namespace tt::runners {
 
 class VideoIpcRunner : public MediaIpcRunner {
  public:
-  using MediaRunner =
-      IMediaRunner<tt::domain::VideoGenerateRequest, std::string>;
+  using MediaRunner = IVideoRunner;
 
   VideoIpcRunner(config::VideoConfig config, int workerId);
   ~VideoIpcRunner() override;

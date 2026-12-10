@@ -1239,7 +1239,8 @@ target_include_directories(image_generate_request_test PRIVATE
 
 add_executable(video_generate_request_test
     tests/unit/api/video_generate_request_test.cpp
-    tests/unit/api/video_job_store_test.cpp)
+    tests/unit/api/video_job_store_test.cpp
+    tests/unit/api/video_stage_timings_test.cpp)
 target_link_libraries(video_generate_request_test PRIVATE
     JsonCpp::JsonCpp
     GTest::gtest_main

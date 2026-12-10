@@ -266,6 +266,20 @@ ServerMetrics::ServerMetrics() {
            .Help("Time a video task waited from submit until a worker took it")
            .Register(*registry_)
            .Add({}, kVideoSeconds);
+  video_denoise_seconds_ =
+      &prometheus::BuildHistogram()
+           .Name("tt_video_denoise_seconds")
+           .Help(
+               "Time of the whole denoising loop of one video, by device "
+               "group and output resolution")
+           .Register(*registry_);
+  video_vae_decode_seconds_ =
+      &prometheus::BuildHistogram()
+           .Name("tt_video_vae_decode_seconds")
+           .Help(
+               "Time of the latent-to-pixel VAE decode of one video, by "
+               "device group and output resolution")
+           .Register(*registry_);
   video_generation_seconds_ =
       &prometheus::BuildHistogram()
            .Name("tt_video_generation_seconds")
@@ -460,6 +474,29 @@ void ServerMetrics::onVideoTaskDone(bool ok, double generationSeconds,
   // A failed task has no generation time worth a sample.
   if (ok && generationSeconds > 0) {
     video_generation_seconds_->Observe(generationSeconds);
+  }
+}
+
+void ServerMetrics::onVideoStages(const std::string& device,
+                                  const std::string& resolution,
+                                  std::optional<double> denoiseSeconds,
+                                  std::optional<double> vaeSeconds) {
+  // The same bucket edges as the Python server's stage histograms, so the two
+  // can be read side by side. A decode takes seconds, the sampling loop tens of
+  // seconds to minutes.
+  static const prometheus::Histogram::BucketBoundaries kDenoiseSeconds{
+      1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200};
+  static const prometheus::Histogram::BucketBoundaries kVaeSeconds{
+      0.25, 0.5, 1,  2,  3,  5,  7.5, 10,  12.5, 15, 20,
+      25,   30,  40, 50, 60, 90, 120, 180, 300,  600};
+  const prometheus::Labels labels{{"device_id", device},
+                                  {"resolution", resolution}};
+  if (denoiseSeconds && video_denoise_seconds_ != nullptr) {
+    video_denoise_seconds_->Add(labels, kDenoiseSeconds)
+        .Observe(*denoiseSeconds);
+  }
+  if (vaeSeconds && video_vae_decode_seconds_ != nullptr) {
+    video_vae_decode_seconds_->Add(labels, kVaeSeconds).Observe(*vaeSeconds);
   }
 }
 
