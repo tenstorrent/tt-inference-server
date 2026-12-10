@@ -2,7 +2,13 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-# Prompt upsampling (PUP) for Ideogram 4.6, steered by `pup` as for FLUX.3 klein.
+# Prompt upsampling (PUP) for the Ideogram 4.6 media server, steered by `pup`
+# as for FLUX.3 klein.
+#
+# Targets the separate Ideogram 4.6 media server (not this repo's
+# `ideogram-ai/ideogram-4` runner, which has no `magic_prompt` field, rejects
+# unknown fields, and takes structured captions in `structured_prompt` rather
+# than as a JSON string in `prompt`).
 #
 # On by default. A client turns it off with `"pup": false` or
 # `"pup": {"enabled": false}`, and makes it mandatory with
@@ -18,7 +24,8 @@ description: Upsample Ideogram 4.6 prompts with PUP.
 priority: 110
 match:
   method: POST
-  path: /v1/generations/ideogram-ai/ideogram-4.6
+  # Any case: the media server lowercases /v1/generations/ paths before routing.
+  path_regex: '(?i)^/v1/generations/ideogram-ai/ideogram-4\.6/?$'
   content_type: json
 request:
   - stage: pup
