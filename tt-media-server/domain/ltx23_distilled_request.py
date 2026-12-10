@@ -52,7 +52,7 @@ class Ltx23DistilledRequest(GenerationRequest):
 
 
 LTX_2_3_22B_DISTILLED = GenerationModel(
-    id="lightricks/ltx-2.3-22b-distilled",
+    id="lightricks/ltx-2.3-fast",
     request=Ltx23DistilledRequest,
     title="LTX-2.3 22B distilled",
     summary="Submit an LTX-2.3 22B distilled job",

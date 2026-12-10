@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# `route` decides where a request goes; the first matching policy (by
+# priority) that has one wins. Everything else goes to `default_upstream`.
+#
+# Only the paths listed here reach Dynamo. Paths that BOTH upstreams serve are
+# left out on purpose, because a proxy cannot split or merge them; they go to
+# the media server:
+#   /v1/models     each upstream lists its own models (a merged list needs a handler of your own)
+#   /v1/images/**  text-to-image exists on both
+# Add one to the list below to send it to Dynamo instead.
+name: dynamo-routes
+description: Chat, completions, responses, embeddings and Dynamo's own video API go to the Dynamo frontend.
+priority: 50
+match:
+  path:
+    - /v1/chat/**
+    - /v1/completions
+    - /v1/responses/**
+    - /v1/embeddings
+    - /v1/videos          # Dynamo's synchronous video API (the media server only has /v1/videos/generations/**); prompt enhanced by 10-video-enhance.yml
+    - /v1/videos/stream   # Dynamo's MJPEG stream; same request body as /v1/videos, not enhanced (add it to video-t2v-enhance to do so)
+route:
+  proxy: dynamo

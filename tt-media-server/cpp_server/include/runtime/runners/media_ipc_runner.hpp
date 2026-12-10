@@ -28,11 +28,17 @@ class MediaIpcRunner : public IRunner {
   int workerId() const { return workerIndex; }
   virtual Json::Value processJsonTask(const Json::Value& request,
                                       uint32_t taskId) = 0;
+  /** Canary-monitor probe (Python BaseDeviceRunner.health_check). Reaching
+   *  it already proves the worker process and its task loop are alive, so
+   *  the default is true; a runner may also check its device, and should
+   *  when `deep` is set. Throwing counts as a failed check. */
+  virtual bool healthCheck(bool /*deep*/) { return true; }
 
  private:
   void run() override;
   void processTask(const tt::ipc::media_payload::MediaPayloadTask& task,
                    tt::ipc::media_payload::MediaPayloadResult& result);
+  void answerCanary(const tt::ipc::media_payload::MediaPayloadTask& task);
 
   std::string runnerName;
   int workerIndex;

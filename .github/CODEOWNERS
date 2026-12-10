@@ -77,3 +77,16 @@ llm_module/ @idjuricTT @fivanovicTT @vpetrovicTT @ddjukicTT
 report_module/ @idjuricTT @fivanovicTT @vpetrovicTT @ddjukicTT
 test_module/ @idjuricTT @fivanovicTT @vpetrovicTT @ddjukicTT
 workflow_module/ @idjuricTT @fivanovicTT @vpetrovicTT @ddjukicTT
+
+# release list, release scripts added for it and their tests: models CI and release team.
+# Keep this block last: the last rule that matches a file wins, so a general rule
+# further up (`*`, `tests/`, `scripts/release/*`) would otherwise decide.
+scripts/release/release_input.yaml @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT
+scripts/release/agentic_models.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT @bgoelTT
+scripts/release/release_input.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT @bgoelTT
+tests/test_release_input.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT
+tests/test_release_automation_workflow.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT
+tests/test_promote_agentic_models.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT
+tests/test_agentic_models_ci_rows.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT
+tests/test_agentic_models_release_image.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT
+tests/test_resolve_release_source_images.py @acvejicTT @vcankovicTT @mjeremicTT @mdobrosavljevicTT @vmaksimovicTT @dcvijeticTT

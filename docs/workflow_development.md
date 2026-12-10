@@ -140,7 +140,10 @@ hand a Block back to the workflow directly — they call `accept_blocks([block],
 envelope=sweep_envelope(ctx))` and the accumulator collects them in insertion
 order. The first non-empty envelope wins, so `model_name` / `device` /
 `generated_at` are recorded once and don't need to live on every per-block
-`targets` dict.
+`targets` dict. It also fixes `report_id` (the one it carries, else one
+synthesised from the model and `generated_at`): the id names the report files,
+so every checkpoint and the final report of a run land on one path, also when
+a later runner sends an id of its own.
 
 ### `test_module/`
 

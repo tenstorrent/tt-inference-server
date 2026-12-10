@@ -99,7 +99,7 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | Endpoint            | Method | Description                                                                                  |
 |---------------------|--------|----------------------------------------------------------------------------------------------|
 | `/tt-liveness`      | GET    | Service liveness + model readiness payload (Tenstorrent-specific)                            |
-| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 503 when not                            |
+| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 405 while loading, 503 after a failed startup |
 | `/tt-deep-reset`    | POST   | Schedules a deep reset of the service and its model                                          |
 | `/tt-reset-device`  | POST   | Schedules a reset for a single device. Requires `device_id` query parameter                  |
 | `/metrics`          | GET    | Prometheus metrics (path configurable via `PROMETHEUS_ENDPOINT`)                              |
@@ -108,13 +108,15 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | `/openapi.json`     | GET    | OpenAPI schema (only when `ENVIRONMENT=development`)                                         |
 | `/static/*`         | GET    | Static assets served from `tt-media-server/static/`                                           |
 
+`/health` (while not ready) and `/tt-liveness` carry the startup state: `ever_ready`, `startup_failed`, `startup_seconds` and, after a failed startup, `error` and `startup_error`.
+
 Examples:
 
 ```bash
 # Liveness (no auth required)
 curl 'http://127.0.0.1:8000/tt-liveness'
 
-# Health (200 when model is ready, 503 otherwise)
+# Health (200 when model is ready, 405 while loading, 503 after a failed startup)
 curl -i 'http://127.0.0.1:8000/health'
 
 # Schedule a deep reset of the service and its model
@@ -216,6 +218,10 @@ The setup for other supported DiT models is very similar to [Standard SD-3.5 Set
 | MiniMax-H3-Ref2VA | galaxy, galaxy_quad |
 | MiniMax-H3-FL2VA-LightX2V | galaxy, galaxy_quad |
 | MiniMax-H3-Ref2VA-LightX2V | galaxy, galaxy_quad |
+| MiniMax-H3-FL2VA-HyperFlow | galaxy, galaxy_quad |
+| MiniMax-H3-Ref2VA-HyperFlow | galaxy, galaxy_quad |
+| MiniMax-H3-T2VA-FastH3 | galaxy, galaxy_quad |
+| MiniMax-H3-Ref2VA-FastH3-Omni | galaxy, galaxy_quad |
 
 A server can start from compiled kernels and converted weights that CI produced; see [Image with prebuilt kernels and weights](#image-with-prebuilt-kernels-and-weights).
 
@@ -1020,6 +1026,7 @@ export MAX_BATCH_DELAY_TIME_MS=50
 |---------------------|---------------|-------------|
 | `REQUEST_PROCESSING_TIMEOUT_SECONDS` | `1000` | Default timeout for processing requests in seconds |
 | `WEIGHTS_DISTRIBUTION_TIMEOUT_SECONDS` | `1200` | Maximum time in seconds to wait for weights to be distributed to all workers before failing startup |
+| `STARTUP_TIMEOUT_SECONDS` | `0` | Seconds after the workers were started before `/health` reports a failed startup when no worker is ready; `0` means no limit |
 
 ## Job Management Settings
 
@@ -1069,6 +1076,8 @@ These settings configure VLLM-based model runners and are grouped under `setting
 | `VIDEO_ASYNC_ENCODE` | `False` | When `True`, the device worker encodes MP4s on a background thread so the device starts the next request while ffmpeg runs. Runners that export inside `run()` (Wan Prodia) hand back raw frames instead. Applies to video-service runners only: generation deployments (Wan2.2 I2V A14B, LTX-2.3, MiniMax-H3) encode in the runner and ignore it |
 | `TT_VIDEO_EXPORT_CRF` | `"23"` | x264 CRF used when exporting MP4 (lower = higher quality) |
 | `TT_VIDEO_EXPORT_PRESET` | `"ultrafast"` | x264 preset used when exporting MP4 (e.g. `ultrafast`, `fast`, `medium`) |
+| `MINIMAX_H3_LORA_PATH` | _unset_ | MiniMax-H3 LightX2V, HyperFlow and FastH3 runners: the adapter's `.safetensors` file. Required by those runners |
+| `MINIMAX_H3_PDD_EXPORT` | _unset_ | MiniMax-H3 FastH3-Omni runner: the PDD export directory (with `transformer_ref/`). The export fixes the shifts and the step count. Required by that runner |
 
 ## Image Generation Settings
 

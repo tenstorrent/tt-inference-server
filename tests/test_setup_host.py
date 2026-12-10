@@ -640,6 +640,73 @@ class TestSetupHostDockerCommand:
                 tiny_model_spec, runtime_config, config, json_fpath
             )
 
+    # What run.py --dev-mode binds from the checkout into a vLLM container
+    # (the helper above puts the checkout at /tmp).
+    DEV_SOURCE_MOUNTS = (
+        "src=/tmp/reference_config,dst=/home/container_app_user/app/reference_config",
+        "src=/tmp/utils,dst=/home/container_app_user/app/utils",
+        "src=/tmp/tests,dst=/home/container_app_user/app/tests",
+        "src=/tmp/vllm-tt-metal/src,dst=/home/container_app_user/app/src",
+    )
+
+    def test_dev_mode_mounts_the_checkout_source_over_the_image(
+        self, tiny_model_spec, mock_cli_args, temp_dir
+    ):
+        mock_cli_args.dev_mode = True
+        config = SetupConfig(model_spec=tiny_model_spec)
+        json_fpath = self._make_json_fpath(temp_dir)
+
+        docker_command, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+
+        cmd_str = _join_docker_cmd(docker_command)
+        for mount in self.DEV_SOURCE_MOUNTS:
+            assert mount in cmd_str
+
+    def test_dev_mode_without_source_mounts_runs_the_code_of_the_image(
+        self, tiny_model_spec, mock_cli_args, temp_dir
+    ):
+        """An image that is tested as it will be published keeps its own server code.
+
+        The exact spec still reaches the container: that part of dev mode stays.
+        """
+        mock_cli_args.dev_mode = True
+        mock_cli_args.no_source_mounts = True
+        config = SetupConfig(model_spec=tiny_model_spec)
+        json_fpath = self._make_json_fpath(temp_dir)
+
+        docker_command, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+
+        cmd_str = _join_docker_cmd(docker_command)
+        assert "/home/container_app_user/app/" not in cmd_str
+        assert (
+            f"type=bind,src={json_fpath},"
+            f"dst=/home/container_app_user/model_specs/{json_fpath.name},readonly"
+        ) in cmd_str
+        assert (
+            _find_env_var(docker_command, "RUNTIME_MODEL_SPEC_JSON_PATH")
+            == f"/home/container_app_user/model_specs/{json_fpath.name}"
+        )
+
+    def test_no_source_mounts_changes_nothing_outside_dev_mode(
+        self, tiny_model_spec, mock_cli_args, temp_dir
+    ):
+        config = SetupConfig(model_spec=tiny_model_spec)
+        json_fpath = self._make_json_fpath(temp_dir)
+
+        plain, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+        mock_cli_args.no_source_mounts = True
+        with_switch, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+
+        assert with_switch == plain
+
     def test_default_mode_docker_command(
         self, tiny_model_spec, mock_cli_args, temp_dir
     ):
