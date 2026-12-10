@@ -14604,14 +14604,15 @@ _eval_config_list = [
             ),
         ],
     ),
-    # Mistral Large 4 GPU reference: 8xH200 TP8 serving AMD's Quark MXFP4
-    # checkpoint (amd/Mistral-Large-4-1T-A52B-Quark-MXFP4: routed experts
-    # MXFP4, everything else as the base FP8 checkpoint; AMD reports 98.9-100%
-    # recovery vs FP8). The vLLM recipe serves the FP8 checkpoint on two H200
-    # nodes (TP16); one node only fits MXFP4. DSpark 3 drafts, 1M context (the
-    # recipe validates 256K, but mini-swe-agent's TB 4.1 histories outgrow it;
-    # CWE-bench and DeepSWE ran at 256K). Model-card sampling for every
-    # task: temperature 1.0, top_p 0.95, reasoning_effort high (the default).
+    # Mistral Large 4 GPU references. TB 4.1, DeepSWE and CWE-bench: 8xB300
+    # vLLM serving the base FP8 checkpoint, 1M context. GPQA and ChartQA Pro:
+    # 8xH200 TP8 serving AMD's Quark MXFP4 checkpoint
+    # (amd/Mistral-Large-4-1T-A52B-Quark-MXFP4: routed experts MXFP4,
+    # everything else as the base FP8 checkpoint; AMD reports 98.9-100%
+    # recovery vs FP8), since one H200 node only fits MXFP4; DSpark 3 drafts,
+    # 1M context (the recipe validates 256K, but mini-swe-agent's TB 4.1
+    # histories outgrow it). Model-card sampling for every task: temperature
+    # 1.0, top_p 0.95, reasoning_effort high (the default).
     EvalConfig(
         hf_model_repo="mistralai/Mistral-Large-4-1T-A52B",
         tasks=[
@@ -14760,8 +14761,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=46.3,
                     published_score_ref="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B",
-                    gpu_reference_score=42.0,
-                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5704#issuecomment-7547253901",
+                    gpu_reference_score=46.0,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5704#issuecomment-7584497435",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
