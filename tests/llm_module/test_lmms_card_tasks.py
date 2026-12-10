@@ -233,7 +233,9 @@ def card_vision(monkeypatch):
         return dict(zip(letters, options)), letters
 
     def upstream(doc, results):
-        return {"mmmu_acc": {"id": doc["id"], "answer": doc["answer"], "parsed_pred": "Z"}}
+        return {
+            "mmmu_acc": {"id": doc["id"], "answer": doc["answer"], "parsed_pred": "Z"}
+        }
 
     mathvision = types.ModuleType("lmms_eval.tasks.mathvision.utils")
     for name in (
@@ -246,9 +248,18 @@ def card_vision(monkeypatch):
     mmmu_pro = types.ModuleType("lmms_eval.tasks.mmmu_pro.utils")
     mmmu_pro.get_multi_choice_info = choices
     mmmu_pro.mmmu_pro_process_results = upstream
-    for name in ("mmmu_pro_aggregate_results", "mmmu_pro_doc_to_text", "mmmu_pro_doc_to_visual"):
+    for name in (
+        "mmmu_pro_aggregate_results",
+        "mmmu_pro_doc_to_text",
+        "mmmu_pro_doc_to_visual",
+    ):
         setattr(mmmu_pro, name, None)
-    for name in ("lmms_eval", "lmms_eval.tasks", "lmms_eval.tasks.mathvision", "lmms_eval.tasks.mmmu_pro"):
+    for name in (
+        "lmms_eval",
+        "lmms_eval.tasks",
+        "lmms_eval.tasks.mathvision",
+        "lmms_eval.tasks.mmmu_pro",
+    ):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     monkeypatch.setitem(sys.modules, mathvision.__name__, mathvision)
     monkeypatch.setitem(sys.modules, mmmu_pro.__name__, mmmu_pro)
@@ -274,8 +285,15 @@ def test_mmmu_pro_answer_line(card_vision, reply, letter):
 
 
 def test_mmmu_pro_process_results(card_vision):
-    doc = {"id": "q", "answer": "H", "question": "?", "options": str([str(i) for i in range(10)])}
-    out = card_vision.mmmu_pro_process_results(doc, ["Thinking.\nAnswer: $H"])["mmmu_acc"]
+    doc = {
+        "id": "q",
+        "answer": "H",
+        "question": "?",
+        "options": str([str(i) for i in range(10)]),
+    }
+    out = card_vision.mmmu_pro_process_results(doc, ["Thinking.\nAnswer: $H"])[
+        "mmmu_acc"
+    ]
     assert out == {"id": "q", "answer": "H", "parsed_pred": "H"}
     out = card_vision.mmmu_pro_process_results(doc, ["no answer line"])["mmmu_acc"]
     assert out["parsed_pred"] == "Z"  # upstream's parse, unchanged
