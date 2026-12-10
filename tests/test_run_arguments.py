@@ -30,6 +30,7 @@ from workflows.validate_setup import (
 from workflows.device_utils import _get_tt_smi_board_type_counts, infer_default_device
 from workflows.model_spec import get_runtime_model_spec
 from workflows.run_docker_server import (
+    _docker_ulimit_args,
     format_docker_command,
     generate_docker_run_command,
     get_dev_mode_media_server_env_vars,
@@ -1565,6 +1566,46 @@ class TestMediaServerDockerEnvVars:
         assert int(env_vars["TTS_AUDIO_QUEUE_CAPACITY"]) <= 64
         # The C++ parent throws on a non-LLM MODEL value.
         assert "MODEL" not in env_vars
+
+    @staticmethod
+    def _dev_video_spec(model_name, device_name):
+        from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+        (model_spec,) = [
+            spec
+            for template in load_templates_from_yaml(
+                _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
+            )
+            for spec in template.expand_to_specs()
+            if spec.model_name == model_name and spec.device_type.name == device_name
+        ]
+        return model_spec
+
+    @pytest.mark.parametrize(
+        "model,runner",
+        [
+            ("Wan2.2-T2V-A14B-Prodia", "tt-wan2.2-t2v-prodia"),
+            ("Wan2.2-I2V-A14B-Prodia", "tt-wan2.2-i2v-prodia"),
+        ],
+    )
+    def test_wan_prodia_uses_cpp_server(self, model, runner):
+        model_spec = self._dev_video_spec(model, "GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_cpp_video_server_gets_a_high_open_file_limit(self):
+        model_spec = self._dev_video_spec("Wan2.2-I2V-A14B-Prodia", "GALAXY")
+
+        assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
 
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root

@@ -417,6 +417,9 @@ TEST(VideoDeploymentTest, RunnerNamesAreClassifiedLikePython) {
   EXPECT_EQ(classifyVideoRunner(""), VideoDeployment::Text);
   EXPECT_EQ(classifyVideoRunner("tt-wan2.2-i2v"), VideoDeployment::ImageOnly);
   EXPECT_EQ(classifyVideoRunner("TT-WAN2.2-I2V"), VideoDeployment::ImageOnly);
+  EXPECT_EQ(classifyVideoRunner("tt-wan2.2-i2v-prodia"),
+            VideoDeployment::ImageOnly);
+  EXPECT_EQ(classifyVideoRunner("tt-wan2.2-t2v-prodia"), VideoDeployment::Text);
 }
 
 TEST(VideoDeploymentTest, RoutesAreRefusedWherePythonRefusesThem) {

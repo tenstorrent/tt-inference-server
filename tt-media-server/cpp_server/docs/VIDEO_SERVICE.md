@@ -92,6 +92,17 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+With `run.py`, the models listed in `_CPP_VIDEO_RUNNERS` (`workflows/run_docker_server.py`)
+start on this server instead of the Python one, on the devices of their mesh table: the
+script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
+`DEVICE_IDS`, the cache folders, and a raised open-file limit (tt-metal keeps a lock file per
+chip). Today that is the two Wan2.2 Prodia distills (`Wan2.2-T2V-A14B-Prodia`,
+`Wan2.2-I2V-A14B-Prodia`, in the dev model catalog, on `galaxy`):
+
+```bash
+python3 run.py --model Wan2.2-I2V-A14B-Prodia --tt-device galaxy --workflow server --docker-server
+```
+
 Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
 Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
 `TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
@@ -162,16 +173,23 @@ What is C++ and what is Python:
 
 | | |
 |---|---|
-| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
+| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`, `WanProdiaModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
 | Python (`python/cpp_dit_adapters/`) | per model a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
 The pipelines themselves (`WanPipeline`, `WanPipelineI2V`) exist only in Python, in
-tt-metal.
+tt-metal. The Prodia pipelines (`pipelines.pipeline`, `pipelines.pipeline_i2v`) are in
+Prodia's own `pipelines` package, which is not part of tt-metal: it has to be importable
+in the worker, as for the Python server's runner.
 
 | `MODEL_RUNNER` | Input | `DEVICE` |
 |---|---|---|
 | `tt-wan2.2` | text | n150, t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-wan2.2-i2v` | text + `image_prompts` | as `tt-wan2.2`, without n150 |
+| `tt-wan2.2-t2v-prodia` | text | galaxy, galaxy_quad |
+| `tt-wan2.2-i2v-prodia` | text + `image_prompts` | galaxy, galaxy_quad |
+
+The Prodia runners take no step count, guidance or negative prompt (the request's
+`num_inference_steps` is ignored) and always use the ring fabric.
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 
@@ -581,6 +599,8 @@ codes, error cases and the `Range` behaviour are the same):
   is noise. Other devices keep the Python server's default (traced);
   `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
+  `tt-wan2.2-t2v-prodia` and `tt-wan2.2-i2v-prodia` are covered by unit tests with a
+  fake pipeline only; they have not run on a device.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose

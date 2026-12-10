@@ -68,4 +68,26 @@ Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
   return call;
 }
 
+Json::Value WanProdiaModel::buildCall(const DiTRequest& r) const {
+  Json::Value call;
+  call["prompt"] = r.prompt;
+  call["height"] = height_;
+  call["width"] = width_;
+  call["num_frames"] = kWan22NumFrames;
+  call["seed"] = static_cast<Json::Int64>(seed(r));
+  call["traced"] = traced();
+  return call;
+}
+
+DeviceParams WanProdiaModel::deviceParams(const HostEnv& host) const {
+  return prodiaDeviceParams(mesh(), host.blackhole);
+}
+
+Json::Value WanProdiaI2VModel::buildCall(const DiTRequest& r) const {
+  Json::Value call = WanProdiaModel::buildCall(r);
+  // The adapter resizes each image to the output size.
+  call["image_prompts"] = imagePromptsJson(r.imagePrompts);
+  return call;
+}
+
 }  // namespace tt::dit

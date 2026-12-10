@@ -15,7 +15,7 @@ namespace tt::domain::video {
  *  `I2V_MODEL_RUNNERS` (open_ai_api/video.py). */
 enum class VideoDeployment {
   Text,       // text-to-video (Wan2.2 T2V)
-  ImageOnly,  // Wan2.2 I2V: image_prompts are required
+  ImageOnly,  // Wan2.2 I2V and its Prodia distill: image_prompts are required
 };
 
 inline std::string lowerCase(std::string value) {
@@ -26,8 +26,10 @@ inline std::string lowerCase(std::string value) {
 }
 
 inline VideoDeployment classifyVideoRunner(const std::string& runnerName) {
-  return lowerCase(runnerName) == "tt-wan2.2-i2v" ? VideoDeployment::ImageOnly
-                                                  : VideoDeployment::Text;
+  const std::string name = lowerCase(runnerName);
+  return name == "tt-wan2.2-i2v" || name == "tt-wan2.2-i2v-prodia"
+             ? VideoDeployment::ImageOnly
+             : VideoDeployment::Text;
 }
 
 /** The served runner: `MODEL_RUNNER`, the same variable the Python server

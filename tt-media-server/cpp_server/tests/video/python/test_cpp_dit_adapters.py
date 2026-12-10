@@ -95,7 +95,12 @@ def cpp_adapter_names():
 
 def test_every_adapter_the_cpp_models_name_exists():
     wanted = cpp_adapter_names()
-    assert wanted == {"wan_t2v", "wan_i2v"}
+    assert wanted == {
+        "wan_t2v",
+        "wan_i2v",
+        "wan_prodia_t2v",
+        "wan_prodia_i2v",
+    }
     assert wanted <= set(adapters.adapter_names()), wanted - set(
         adapters.adapter_names()
     )
@@ -144,9 +149,15 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         if e != "SP_RUNNER"  # drives an external process, not a tt_dit pipeline
     }
     cpp = _checked_in_mesh_table()
-    # The C++ server runs the Wan2.2 runners only (the rest of the Python
-    # runners are not ported here); each of them must be a Python runner.
-    assert set(cpp) == {"tt-wan2.2", "tt-wan2.2-i2v"}
+    # The C++ server runs the Wan2.2 runners and their Prodia distills only
+    # (the rest of the Python runners are not ported here); each of them must
+    # be a Python runner.
+    assert set(cpp) == {
+        "tt-wan2.2",
+        "tt-wan2.2-i2v",
+        "tt-wan2.2-t2v-prodia",
+        "tt-wan2.2-i2v-prodia",
+    }
     assert set(cpp) <= python_runners
     expected = {}
     for (runner, device), cfg in ModelConfigs.items():
@@ -238,6 +249,53 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
     assert "image_prompts" not in kwargs
     (prompt,) = kwargs["image_prompt"]
     assert prompt.frame_pos == -1 and prompt.image.size == (8, 6)
+
+
+def test_wan_prodia_t2v_passes_the_cpp_call_through(monkeypatch):
+    created = {}
+
+    def create_pipeline(mesh, weights_dir, **kwargs):
+        created.update(mesh=mesh, weights_dir=weights_dir, **kwargs)
+        return pipe
+
+    pipe = FakePipeline(FRAMES)
+    fake_module(monkeypatch, "pipelines.pipeline", create_pipeline=create_pipeline)
+    adapter = adapters.create("wan_prodia_t2v", "MESH", WAN_OPTIONS)
+    assert created == {
+        "mesh": "MESH", "weights_dir": "ckpt",
+        "height": 480, "width": 832, "num_frames": 81,
+    }  # fmt: skip
+    args = {
+        "prompt": "x", "height": 480, "width": 832, "num_frames": 81, "seed": 0,
+        "traced": True,
+    }  # fmt: skip
+    assert adapter.call(args)["frames"].shape == (1, 2, 4, 6, 3)
+    assert pipe.calls[0][1] == args
+
+
+def test_wan_prodia_i2v_resizes_images_to_the_output_size(monkeypatch):
+    created = {}
+
+    def create_i2v_pipeline(mesh, weights_dir, **kwargs):
+        created.update(mesh=mesh, weights_dir=weights_dir, **kwargs)
+        return pipe
+
+    pipe = FakePipeline(FRAMES)
+    fake_module(
+        monkeypatch, "pipelines.pipeline_i2v", create_i2v_pipeline=create_i2v_pipeline
+    )
+    adapter = adapters.create("wan_prodia_i2v", "MESH", WAN_OPTIONS)
+    assert created["weights_dir"] == "ckpt"
+    adapter.call(
+        {
+            "prompt": "x", "height": 480, "width": 832, "num_frames": 81, "seed": 0,
+            "traced": True, "image_prompts": [{"image": png_b64(), "frame_pos": 5}],
+        }
+    )  # fmt: skip
+    kwargs = pipe.calls[0][1]
+    assert "image_prompts" not in kwargs
+    ((image, pos),) = kwargs["image"]
+    assert pos == 5 and image.size == (832, 480)
 
 
 # --------------------------------------------------------------------------

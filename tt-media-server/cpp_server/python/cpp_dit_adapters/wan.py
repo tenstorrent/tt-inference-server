@@ -66,3 +66,32 @@ def wan_i2v(mesh, o: dict) -> Adapter:
         mesh_device=mesh, **_shape(o), **i2v_cache_kwargs()
     )
     return Adapter(_call_with_images(pipeline), pipeline)
+
+
+@register("wan_prodia_t2v")
+def wan_prodia_t2v(mesh, o: dict) -> Adapter:
+    """The pipeline is in Prodia's own `pipelines` package, not in tt-metal: it
+    has to be importable in the worker, as for the Python server's runner."""
+    from pipelines.pipeline import create_pipeline
+
+    pipeline = create_pipeline(mesh, weights_dir=o["checkpoint"], **_shape(o))
+    return Adapter(lambda args: frames_result(pipeline(**args)), pipeline)
+
+
+@register("wan_prodia_i2v")
+def wan_prodia_i2v(mesh, o: dict) -> Adapter:
+    """Each image is resized to the output size and passed as (PIL, frame_pos)."""
+    from pipelines.pipeline_i2v import create_i2v_pipeline
+
+    pipeline = create_i2v_pipeline(mesh, weights_dir=o["checkpoint"], **_shape(o))
+
+    def run(args: dict) -> dict:
+        kwargs = {k: v for k, v in args.items() if k != "image_prompts"}
+        size = (args["width"], args["height"])
+        kwargs["image"] = [
+            (decode_image(e["image"], size=size), e["frame_pos"])
+            for e in args["image_prompts"]
+        ]
+        return frames_result(pipeline(**kwargs))
+
+    return Adapter(run, pipeline)

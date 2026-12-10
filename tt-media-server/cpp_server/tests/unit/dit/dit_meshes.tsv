@@ -15,3 +15,7 @@ tt-wan2.2-i2v	p150x4	1	4
 tt-wan2.2-i2v	p150x8	2	4
 tt-wan2.2-i2v	p300x2	2	2
 tt-wan2.2-i2v	t3k	2	4
+tt-wan2.2-i2v-prodia	galaxy	4	8
+tt-wan2.2-i2v-prodia	galaxy_quad	4	32
+tt-wan2.2-t2v-prodia	galaxy	4	8
+tt-wan2.2-t2v-prodia	galaxy_quad	4	32

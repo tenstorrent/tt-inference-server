@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 // MODEL_RUNNER -> model. One row per runner of the Python server's
-// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V.
+// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V,
+// and their Prodia distills.
 
 #include <algorithm>
 
@@ -22,6 +23,7 @@ const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
                            {"p150x4", {1, 4}}, {"p150x8", {2, 4}},
                            {"p300x2", {2, 2}}, {"galaxy_quad", {4, 32}}};
+const Meshes PRODIA_MESHES = {{"galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
 Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
@@ -58,6 +60,16 @@ const Entry ENTRIES[] = {
        auto s = video("Wan22-I2V", withoutN150(WAN_MESHES), WAN_I2V);
        s.untracedDevices = {"t3k"};  // same pipeline, same mesh as T2V
        return make<WanI2VModel>(c, s);
+     }},
+    {"tt-wan2.2-t2v-prodia",
+     [](const RunnerConfig& c) {
+       return make<WanProdiaT2VModel>(
+           c, video("Wan22-T2V-Prodia", PRODIA_MESHES, WAN_T2V));
+     }},
+    {"tt-wan2.2-i2v-prodia",
+     [](const RunnerConfig& c) {
+       return make<WanProdiaI2VModel>(
+           c, video("Wan22-I2V-Prodia", PRODIA_MESHES, WAN_I2V));
      }},
 };
 

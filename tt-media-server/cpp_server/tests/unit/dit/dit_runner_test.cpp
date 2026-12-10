@@ -76,7 +76,9 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 // -- registry and tables ----------------------------------------------------
 
 TEST(DiTRegistry, ServesTheWanRunners) {
-  const std::vector<std::string> expected = {"tt-wan2.2", "tt-wan2.2-i2v"};
+  const std::vector<std::string> expected = {"tt-wan2.2", "tt-wan2.2-i2v",
+                                             "tt-wan2.2-i2v-prodia",
+                                             "tt-wan2.2-t2v-prodia"};
   EXPECT_EQ(supportedRunners(), expected);
 }
 
@@ -239,6 +241,62 @@ TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
   const Json::Value i2vCall = i2v->buildCall(r);
   EXPECT_EQ(i2vCall["image_prompts"].size(), 1u);
   EXPECT_FALSE(i2vCall.isMember("references"));
+}
+
+TEST(DiTWanProdia, CallHasNoStepsGuidanceOrNegativePrompt) {
+  EnvGuard unset("TT_VIDEO_TRACED");
+  Json::Value expected;
+  expected["prompt"] = "x";
+  expected["height"] = 720;
+  expected["width"] = 1280;
+  expected["num_frames"] = 81;
+  expected["seed"] = 3;
+  expected["traced"] = true;
+  const auto t2v = make("tt-wan2.2-t2v-prodia", "galaxy");
+  EXPECT_EQ(
+      t2v->buildCall(request(
+          R"({"prompt":"x","seed":3,"num_inference_steps":30,"negative_prompt":"y"})")),
+      expected);
+  const auto i2v = make("tt-wan2.2-i2v-prodia", "galaxy");
+  const DiTRequest withImage = request(
+      std::string(R"({"prompt":"x","seed":3,"image_prompts":[{"image":")") +
+      testImg + R"(","frame_pos":5}]})");
+  i2v->validate(withImage);
+  const Json::Value call = i2v->buildCall(withImage);
+  EXPECT_EQ(call["image_prompts"][0]["frame_pos"].asInt(), 5);
+  EXPECT_FALSE(call.isMember("num_inference_steps"));
+  expectRefused<RequestError>(
+      [&] { i2v->validate(request(R"({"prompt":"x"})")); }, "image_prompts");
+  EXPECT_EQ(i2v->warmupRequest().imagePrompts.size(), 1u);
+  EXPECT_TRUE(t2v->warmupRequest().imagePrompts.empty());
+}
+
+TEST(DiTWanProdia, MeshesCheckpointAndDeviceParams) {
+  for (const char* runner : {"tt-wan2.2-t2v-prodia", "tt-wan2.2-i2v-prodia"}) {
+    expectRefused<std::invalid_argument>([&] { make(runner, "t3k"); },
+                                         "DEVICE");
+    EXPECT_EQ(make(runner, "galaxy")->mesh(), (MeshShape{4, 8}));
+    EXPECT_EQ(make(runner, "galaxy_quad")->mesh(), (MeshShape{4, 32}));
+  }
+  EnvGuard dir("MODEL_WEIGHTS_DIR");
+  EXPECT_EQ(make("tt-wan2.2-t2v-prodia", "galaxy")->checkpoint(),
+            "Wan-AI/Wan2.2-T2V-A14B-Diffusers");
+  EXPECT_EQ(make("tt-wan2.2-i2v-prodia", "galaxy")->checkpoint(),
+            "Wan-AI/Wan2.2-I2V-A14B-Diffusers");
+
+  // Always the ring fabric, and no relaxed init, which the Wan2.2 runners set
+  // on Blackhole.
+  const auto model = make("tt-wan2.2-t2v-prodia", "galaxy");
+  const DeviceParams bh = model->deviceParams({true});
+  EXPECT_TRUE(bh.ring);
+  EXPECT_FALSE(bh.relaxedInit);
+  EXPECT_EQ(bh.traceRegionBytes, 150'000'000);
+  EXPECT_EQ(bh.routerPayloadBytes, 8192);
+  DeviceParams wormhole;
+  wormhole.ring = true;
+  EXPECT_EQ(model->deviceParams({false}), wormhole);
+  EXPECT_EQ(make("tt-wan2.2-i2v-prodia", "galaxy_quad")->deviceParams({true}),
+            bh);
 }
 
 TEST(DiTRequestTest, ConvertsAServerRequestFieldByField) {

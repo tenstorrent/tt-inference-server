@@ -45,4 +45,27 @@ class WanI2VModel : public WanModel {
   bool requiresImageConditioning() const override { return true; }
 };
 
+/** Prodia's distilled Wan: its own call signature, no step count and no
+ *  negative prompt. */
+class WanProdiaModel : public WanModel {
+ public:
+  using WanModel::WanModel;
+  Json::Value buildCall(const DiTRequest& request) const override;
+  DeviceParams deviceParams(const HostEnv& host) const override;
+};
+
+class WanProdiaT2VModel : public WanProdiaModel {
+ public:
+  using WanProdiaModel::WanProdiaModel;
+  std::string adapterName() const override { return "wan_prodia_t2v"; }
+};
+
+class WanProdiaI2VModel : public WanProdiaModel {
+ public:
+  using WanProdiaModel::WanProdiaModel;
+  std::string adapterName() const override { return "wan_prodia_i2v"; }
+  Json::Value buildCall(const DiTRequest& request) const override;
+  bool requiresImageConditioning() const override { return true; }
+};
+
 }  // namespace tt::dit

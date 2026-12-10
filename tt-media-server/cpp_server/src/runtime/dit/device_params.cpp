@@ -17,4 +17,14 @@ DeviceParams wan22DeviceParams(MeshShape mesh, bool blackhole) {
   return p;
 }
 
+DeviceParams prodiaDeviceParams(MeshShape mesh, bool blackhole) {
+  DeviceParams p;
+  p.ring = true;
+  if (isLargeMesh(mesh) && blackhole) {
+    p.traceRegionBytes = PRODIA_BH_TRACE_REGION_BYTES;
+    p.routerPayloadBytes = GALAXY_ROUTER_PAYLOAD_BYTES;
+  }
+  return p;
+}
+
 }  // namespace tt::dit
