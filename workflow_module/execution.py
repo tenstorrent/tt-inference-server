@@ -174,7 +174,7 @@ class AgenticTracesOptions:
     # Extra Prometheus /metrics endpoints holding the prefix-cache counters,
     # when the load target does not expose them. Tuple to stay hashable.
     metrics_urls: Tuple[str, ...] = ()
-    # Gzip + delta request bodies through the local proxy (needs the gate).
+    # Delta request bodies; the server needs the gate.
     delta_bodies: bool = False
     auth_token: str = ""
     venv_python: Optional[str] = None

@@ -52,15 +52,15 @@ logger = logging.getLogger(__name__)
 PROMPT_TOKENS_BY_SOURCE_ALIASES: Tuple[str, ...] = ("vllm:prompt_tokens_by_source",)
 _CACHE_HIT_TOKEN_SOURCE = "local_cache_hit"
 
-# The delta-bodies proxy runs in its own network namespace so its upstream
-# sockets get BBR and keep their window across think-time gaps, without
-# touching the runner's other traffic.
+# Proxy-only netns: BBR, no slow start after idle.
 DELTA_PROXY_IMAGE = "mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 DELTA_PROXY_SYSCTLS = (
     "net.ipv4.tcp_congestion_control=bbr",
     "net.ipv4.tcp_slow_start_after_idle=0",
 )
 DELTA_PROXY_START_TIMEOUT_S = 300.0
+DELTA_PROXY_POLL_S = 0.5
+DELTA_PROXY_STOP_TIMEOUT_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -251,37 +251,26 @@ class AIPerfAgenticTracesDriver:
 
 @contextlib.contextmanager
 def delta_bodies_proxy(upstream: str, artifact_dir: Path) -> Iterator[str]:
-    """Run the delta-bodies client proxy for one aiperf run; yields its local URL.
+    """Run the delta-bodies client proxy in docker for one aiperf run; yields its local URL.
 
-    With docker the proxy runs in a container whose network namespace has
-    ``DELTA_PROXY_SYSCTLS``; without it, in the host namespace as is. Its
-    request log and stderr (namespace settings, each upstream socket's
-    congestion control) land in ``artifact_dir``.
+    The container's network namespace has ``DELTA_PROXY_SYSCTLS``. Its request
+    log and stderr (namespace settings, each upstream socket's congestion
+    control) land in ``artifact_dir``.
     """
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     script = Path(delta_bodies.__file__).resolve()
-    proxy_args = ["client", "--listen-port", str(port), "--upstream", upstream]
     name = f"delta-bodies-{os.getpid()}-{port}"
-    docker = shutil.which("docker")
-    if docker:
-        cmd = [docker, "run", "--rm", "--name", name]
-        cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
-        for sysctl in DELTA_PROXY_SYSCTLS:
-            cmd += ["--sysctl", sysctl]
-        cmd += ["-p", f"127.0.0.1:{port}:{port}"]
-        cmd += ["-v", f"{script}:/delta_bodies.py:ro", "-v", f"{artifact_dir}:/out"]
-        cmd += [DELTA_PROXY_IMAGE, "python3", "/delta_bodies.py", *proxy_args]
-        cmd += ["--listen-host", "0.0.0.0", "--log", "/out/delta_bodies.jsonl"]
-    else:
-        logger.warning(
-            "[agentic-traces] docker not found: the delta-bodies proxy runs in "
-            "the host network namespace, without %s",
-            ", ".join(DELTA_PROXY_SYSCTLS),
-        )
-        cmd = [sys.executable, str(script), *proxy_args]
-        cmd += ["--log", str(artifact_dir / "delta_bodies.jsonl")]
+    cmd = ["docker", "run", "--rm", "--name", name]
+    cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    for sysctl in DELTA_PROXY_SYSCTLS:
+        cmd += ["--sysctl", sysctl]
+    cmd += ["-p", f"127.0.0.1:{port}:{port}"]
+    cmd += ["-v", f"{script}:/delta_bodies.py:ro", "-v", f"{artifact_dir}:/out"]
+    cmd += [DELTA_PROXY_IMAGE, "python3", "/delta_bodies.py", "client"]
+    cmd += ["--listen-host", "0.0.0.0", "--listen-port", str(port)]
+    cmd += ["--upstream", upstream, "--log", "/out/delta_bodies.jsonl"]
     stderr_path = artifact_dir / "delta_bodies_proxy.log"
     logger.info("[agentic-traces] Starting delta-bodies proxy: %s", " ".join(cmd))
     with open(stderr_path, "ab") as stderr:
@@ -295,17 +284,16 @@ def delta_bodies_proxy(upstream: str, artifact_dir: Path) -> Iterator[str]:
                 raise RuntimeError(
                     f"delta-bodies proxy did not start; see {stderr_path}"
                 )
-            time.sleep(0.5)
+            time.sleep(DELTA_PROXY_POLL_S)
         yield f"http://127.0.0.1:{port}"
     finally:
         proc.terminate()
         try:
-            proc.wait(timeout=30)
+            proc.wait(timeout=DELTA_PROXY_STOP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-        if docker:
-            subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
 
 
 def build_aiperf_cmd(

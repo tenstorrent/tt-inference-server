@@ -32,10 +32,10 @@ def test_store_forgets_bodies_unused_for_the_ttl():
     clock.now = 3000
     assert store.get("a") == b"x" * 10
     clock.now = 3601
-    assert "b" not in store
+    assert store.get("b") is None
     assert store.get("a") == b"x" * 10
     clock.now = 3601 + 3601
-    assert "a" not in store
+    assert store.get("a") is None
     assert store.bytes == 0
 
 
@@ -43,12 +43,12 @@ def test_store_keeps_two_bodies_per_chain():
     store = db.BodyStore(1 << 20)
     store.put("a", b"a")
     store.put("b", b"ab", parent="a")
-    assert "a" in store and "b" in store
+    assert store.get("a") and store.get("b")
     store.put("c", b"abc", parent="b")
-    assert "a" not in store
-    assert "b" in store and "c" in store
+    assert store.get("a") is None
+    assert store.get("b") and store.get("c")
     store.put("other", b"z")
-    assert "other" in store
+    assert store.get("other")
 
 
 def test_store_byte_cap_evicts_least_recently_used():
@@ -58,11 +58,11 @@ def test_store_byte_cap_evicts_least_recently_used():
     store.put("c", b"c" * 10)
     store.get("a")
     store.put("d", b"d" * 10)
-    assert "b" not in store
-    assert all(k in store for k in ("a", "c", "d"))
+    assert store.get("b") is None
+    assert all(store.get(k) for k in ("a", "c", "d"))
     assert store.bytes == 30
     store.put("huge", b"h" * 31)
-    assert "huge" not in store and store.bytes == 30
+    assert store.get("huge") is None and store.bytes == 30
 
 
 def test_best_base_takes_the_longest_shared_prefix():
@@ -321,25 +321,8 @@ def test_gate_answers_expect_continue_and_rebuilds_plain_deltas(stack):
     )
     assert status == 200 and stack.received[-1][2] == next_body
 
-def test_driver_proxy_without_docker_runs_on_the_host(stack, tmp_path, monkeypatch):
-    monkeypatch.setattr(aiperf_agentic_traces.shutil, "which", lambda name: None)
-    body = conversation(1)[0]
-    with aiperf_agentic_traces.delta_bodies_proxy(
-        f"http://127.0.0.1:{stack.gate_port}", tmp_path
-    ) as url:
-        port = urllib.parse.urlsplit(url).port
-        assert url == f"http://127.0.0.1:{port}"
-        _, status, _, data = stack.post(port, body)
-    assert status == 200 and data == expected_stream(body)
-    assert stack.received[-1][2] == body
-    assert json.loads((tmp_path / "delta_bodies.jsonl").read_text())["bytes"] == len(
-        body
-    )
-    with pytest.raises(ConnectionRefusedError):
-        stack.post(port, body)
 
-
-def test_driver_proxy_with_docker_gets_its_own_tcp_settings(tmp_path, monkeypatch):
+def test_driver_proxy_runs_in_its_own_netns(tmp_path, monkeypatch):
     calls = []
 
     class FakePopen:
@@ -357,9 +340,6 @@ def test_driver_proxy_with_docker_gets_its_own_tcp_settings(tmp_path, monkeypatc
         def wait(self, timeout=None):
             return 0
 
-    monkeypatch.setattr(
-        aiperf_agentic_traces.shutil, "which", lambda name: "/usr/bin/docker"
-    )
     monkeypatch.setattr(aiperf_agentic_traces.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(
         aiperf_agentic_traces.subprocess, "run", lambda cmd, **kw: calls.append(cmd)
@@ -369,7 +349,7 @@ def test_driver_proxy_with_docker_gets_its_own_tcp_settings(tmp_path, monkeypatc
     ) as url:
         port = urllib.parse.urlsplit(url).port
     cmd = calls[0]
-    assert cmd[:2] == ["/usr/bin/docker", "run"]
+    assert cmd[:2] == ["docker", "run"]
     for sysctl in (
         "net.ipv4.tcp_congestion_control=bbr",
         "net.ipv4.tcp_slow_start_after_idle=0",
@@ -378,4 +358,4 @@ def test_driver_proxy_with_docker_gets_its_own_tcp_settings(tmp_path, monkeypatc
     assert cmd[cmd.index("-p") + 1] == f"127.0.0.1:{port}:{port}"
     assert cmd[cmd.index("--upstream") + 1] == "https://h.example:443"
     assert calls[1] == "terminate"
-    assert calls[2][:3] == ["/usr/bin/docker", "rm", "-f"]
+    assert calls[2][:3] == ["docker", "rm", "-f"]
