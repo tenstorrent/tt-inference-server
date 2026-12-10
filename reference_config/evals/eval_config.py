@@ -14622,8 +14622,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=90.4,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5704#issuecomment-7550163443",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["exact_match,none"],
@@ -14666,8 +14666,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=24.7,
                     published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=28.12,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5704#issuecomment-7579381411",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -14678,8 +14678,8 @@ _eval_config_list = [
                     dataset="terminal-bench/terminal-bench",
                     dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
                     agent="mini-swe-agent",
-                    # Contexts near the server's limit preempt at 16.
-                    n_concurrent_trials=8,
+                    # Contexts near the server's limit preempted at 16 on 8xH200.
+                    n_concurrent_trials=12,
                     n_attempts=1,
                     n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
                     task_names=list(TERMINAL_BENCH_4_1_TASKS),
@@ -14709,8 +14709,8 @@ _eval_config_list = [
                     # Launch post: DeepSWE v1.1.
                     published_score=61.7,
                     published_score_ref="https://mistral.ai/news/mistral-large-4/",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=61.82,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5704#issuecomment-7579384021",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -14760,8 +14760,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=46.3,
                     published_score_ref="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=42.0,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5704#issuecomment-7547253901",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -14824,10 +14824,12 @@ _eval_config_list = [
                 batch_size=2048,
                 max_concurrent=32,
                 score=EvalTaskScore(
-                    published_score=None,
-                    published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    # Launch post, Multimodal Benchmarks chart, ChartQA Pro tab
+                    # (labelled Mistral Large 4 Preview).
+                    published_score=63.1,
+                    published_score_ref="https://mistral.ai/news/mistral-large-4/",
+                    gpu_reference_score=69.77,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5704#issuecomment-7550630927",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["relaxed_overall,none"],
