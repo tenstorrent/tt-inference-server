@@ -347,6 +347,7 @@ class Upstream:
         self.host, self.port, self.tls = host, port, tls
         self.reader: Optional[asyncio.StreamReader] = None
         self.writer: Optional[asyncio.StreamWriter] = None
+        self.resent = False
 
     async def exchange(self, request: bytes) -> Tuple[str, int, Headers]:
         """Send ``request`` and read the final response head: (start line, status, headers).
@@ -354,6 +355,7 @@ class Upstream:
         A request sent on a reused connection that the peer had already closed
         is sent once more on a fresh connection.
         """
+        self.resent = False
         while True:
             reused = self.writer is not None
             if not reused:
@@ -387,6 +389,7 @@ class Upstream:
                 if not reused:
                     raise
             self.close()
+            self.resent = True
             if not reused:
                 raise ConnectionError("upstream closed before responding")
 
@@ -443,6 +446,7 @@ async def proxy_client_connection(
                     ("X-Delta-Sha256", sha),
                 ]
             t0 = time.monotonic()
+            record.update(t_sent=time.time(), reused=upstream.writer is not None)
             resp_start, status, resp_headers = await upstream.exchange(
                 encode_head(start, out) + wire
             )
@@ -463,7 +467,12 @@ async def proxy_client_connection(
                     bytes_wire=record["bytes_wire"] + len(wire), fallback=True
                 )
                 base = None
-            record.update(status=status, head_ms=(time.monotonic() - t0) * 1e3)
+            record.update(
+                status=status,
+                head_ms=(time.monotonic() - t0) * 1e3,
+                resent=upstream.resent,
+                server_timing=header(resp_headers, "server-timing"),
+            )
             log(record)
             if sha and 200 <= status < 300:
                 store.put(sha, body, parent=base[0] if base else None)
@@ -502,6 +511,7 @@ async def serve_gate_connection(
             raw = await read_head(reader)
             if raw is None:
                 return
+            t_head, t_head_epoch = time.monotonic(), time.time()
             start, headers = parse_head(raw)
             method = start.split(" ", 1)[0]
             headers = await answer_expect(writer, headers)
@@ -513,6 +523,7 @@ async def serve_gate_connection(
                 )
                 await writer.drain()
                 return
+            t_body = time.monotonic()
             encoding = (header(headers, "content-encoding") or "identity").lower()
             if encoding not in ("identity", "gzip"):
                 writer.write(
@@ -575,6 +586,7 @@ async def serve_gate_connection(
                     len(store),
                     store.bytes,
                 )
+            t_rebuilt = time.monotonic()
             try:
                 resp_start, status, resp_headers = await upstream.exchange(
                     encode_head(start, headers) + wire
@@ -584,6 +596,14 @@ async def serve_gate_connection(
                 writer.write(json_response(502, "Bad Gateway", "frontend unreachable"))
                 await writer.drain()
                 return
+            timing = (
+                f"gate-body;dur={(t_body - t_head) * 1e3:.1f}, "
+                f"gate-rebuild;dur={(t_rebuilt - t_body) * 1e3:.1f}, "
+                f"gate-frontend;dur={(time.monotonic() - t_rebuilt) * 1e3:.1f}, "
+                f'gate-head;desc="{t_head_epoch:.3f}", '
+                f"gate-resent;dur={int(upstream.resent)}"
+            )
+            resp_headers = resp_headers + [("Server-Timing", timing)]
             writer.write(encode_head(resp_start, resp_headers))
             await writer.drain()
             reusable = await relay_body(

@@ -208,6 +208,18 @@ def test_delta_bodies_reach_the_frontend_byte_exact(stack):
     assert all(r["prefix"] > 0 for r in log[1:])
     assert sum(r["bytes_wire"] for r in log[1:]) * 20 < sum(r["bytes"] for r in log[1:])
     assert len(stack.gate_store) == 2 and len(stack.client_store) == 2
+    for r in log:
+        timing = r["server_timing"]
+        for phase in (
+            "gate-body",
+            "gate-rebuild",
+            "gate-frontend",
+            "gate-head",
+            "gate-resent",
+        ):
+            assert phase in timing
+        assert r["t_sent"] > 0 and r["resent"] is False
+    assert [r["reused"] for r in log] == [False, True, True, True]
 
 
 def test_expired_base_is_resent_in_full_without_a_409(stack):
