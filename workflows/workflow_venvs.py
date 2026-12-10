@@ -43,7 +43,9 @@ REQUIREMENTS_DIR = get_repo_root_path() / "requirements"
 # review before merging changes. Switch to a specific commit once development
 # is stable.
 HARBOR_REPO = "https://github.com/tenstorrent/harbor.git"
-HARBOR_REF = "tt-inference-server"
+# Pinned (Qwen4 RC1): the tt-inference-server branch moves; 6054cc0f is the head that carries the
+# tau3-preserve-reasoning change itself (agentic-models run 48559490845), so no patch is applied on top.
+HARBOR_REF = "6054cc0fdf1514fb90ef402cf3bb36b4c37162e5"
 # Patches applied to a pinned checkout by default (see checkout_pinned_repo).
 DEFAULT_PINNED_REPO_PATCHES: dict[str, str] = {}
 
