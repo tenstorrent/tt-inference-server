@@ -43,12 +43,13 @@ REQUIREMENTS_DIR = get_repo_root_path() / "requirements"
 # review before merging changes. Switch to a specific commit once development
 # is stable.
 HARBOR_REPO = "https://github.com/tenstorrent/harbor.git"
-HARBOR_REF = "tt-inference-server"
+# Pinned (Qwen4 v5 CI): the tt-inference-server branch moved on 2026-12-08 19:47Z and now carries the
+# tau3-preserve-reasoning change itself, so the patch below no longer applied and EVALS_AGENTIC setup failed
+# (agentic-models run 48559490845). 6054cc0f = that branch head, which already includes the patch.
+HARBOR_REF = "6054cc0fdf1514fb90ef402cf3bb36b4c37162e5"
 # Patches applied to a pinned checkout by default (see checkout_pinned_repo). The
 # Harbor one only adds an opt-in, TAU3_AGENT_PRESERVE_REASONING, to the tau3 agent.
-DEFAULT_PINNED_REPO_PATCHES = {
-    "HARBOR": "reference_config/evals/patches/harbor_tau3_preserve_reasoning.patch",
-}
+DEFAULT_PINNED_REPO_PATCHES = {}  # the Harbor patch is part of 6054cc0f (git apply --reverse --check passes)
 
 EVALS_COMMON_LM_EVAL_COMMIT = "af401ef3dd3d2d90e55680990ed1f0c9f7892448"
 
