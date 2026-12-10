@@ -524,7 +524,7 @@ qwen4_35b_a3b_qb2_agentic_impl = ImplSpec(
 # like the other QB2 packages. Its serving recipe is the package's vllm/tti_spec.yaml (top level = variant
 # qwen4-35b-a3b-qb2-or1m); the dev/llm.yaml row repeats it, and an agentic-models test keeps the two equal.
 # code_revision = RC1 (tag qwen4-rc1 in agentic-models).
-QWEN4_RC1_AGENTIC_MODELS_REVISION = "64e3a19"  # TODO(A): full SHA of agentic-models qwen4-rc1
+QWEN4_RC1_AGENTIC_MODELS_REVISION = "64e3a190762248be6aa161bb1c540d25721640bf"  # TODO(A): RC1.1 SHA once pushed
 qwen4_35b_a3b_qb2_or1m_impl = ImplSpec(
     impl_id="qwen4_35b_a3b_qb2_or1m",
     impl_name="qwen4-35b-a3b-qb2-or1m",

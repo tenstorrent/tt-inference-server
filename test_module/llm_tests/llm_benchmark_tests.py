@@ -26,6 +26,7 @@ from llm_module import (
     VLLMBenchDriver,
 )
 from llm_module.runner import RunnerResult
+from report_module.schema import Block
 
 from ..context import MediaContext
 from .llm_performance_tests import run_llm_performance
@@ -138,12 +139,47 @@ def run_llm_bench(
         driver.name,
         len(configs),
     )
-    return run_llm_performance(
+    result = run_llm_performance(
         ctx,
         driver=driver,
         configs=configs,
         auth_token=auth_token,
         goodput=goodput,
+    )
+    grid_block = benchmark_grid_block(ctx.model_spec)
+    if grid_block is not None:
+        result.blocks.append(grid_block)
+    return result
+
+
+def benchmark_grid_block(model_spec) -> Optional[Block]:
+    """Release grid table: every (ISL, OSL, concurrency) cell with run / N/A.
+
+    Only models with an entry in MODEL_BENCHMARK_GRIDS get this block. Cells
+    that do not fit (context, seats or KV pool) are listed as N/A with the
+    reason, so the report shows the whole grid and not only the runnable part.
+    """
+    from reference_config.benchmarking.benchmark_config import benchmark_grid_cells
+
+    cells = benchmark_grid_cells(model_spec)
+    if not cells:
+        return None
+    records = [
+        {
+            "isl": c["isl"],
+            "osl": c["osl"],
+            "concurrency": c["concurrency"],
+            "status": "run" if c["fits"] else "N/A",
+            "reason": c.get("reason") or "",
+        }
+        for c in cells
+    ]
+    return Block(
+        kind="benchmark_grid",
+        data={"records": records},
+        title="Benchmark grid (release)",
+        task_type="benchmark",
+        id="release_grid",
     )
 
 

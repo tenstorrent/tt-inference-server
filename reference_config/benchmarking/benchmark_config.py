@@ -167,6 +167,55 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
         (1048576 - 1152, 1024),  # 1M
     ],
 }
+# Release grids, keyed by impl_id: they REPLACE the standard sweep for that impl with a fixed ISL x concurrency grid
+# (OSL as given). Every cell of the grid is reported: a cell that cannot run as asked is an N/A row with its reason
+# (benchmark_grid_cells), never dropped silently. A cell fits when isl + osl <= max_context, the concurrency is at most
+# the spec's max_concurrency, and concurrency x (isl + osl) <= max_tokens_all_users (the KV pool: beyond it vLLM would
+# serialize the requests, so the cell would not measure that concurrency).
+MODEL_BENCHMARK_GRIDS = {
+    # Qwen4-35B-A3B release RC1, the OpenRouter product (4 seats at 1M, pool 1,607,680): ISL 4K, 32K, 128K, 256K, 512K,
+    # 1M with 1024 output tokens (input = window - 1024 - 128 for the chat template from 128K up), at 1, 2 and 4 users.
+    # N/A at this pool: 512K x 4, 1M x 2, 1M x 4.
+    "qwen4_35b_a3b_qb2_or1m": {
+        "pairs": [
+            (4096, 1024),
+            (32768, 1024),
+            (131072 - 1152, 1024),  # 128K
+            (262144 - 1152, 1024),  # 256K
+            (524288 - 1152, 1024),  # 512K
+            (1048576 - 1152, 1024),  # 1M
+        ],
+        "concurrencies": (1, 2, 4),
+    },
+}
+
+
+def benchmark_grid_cells(model_spec) -> List[dict]:
+    """Every cell of the impl's release grid: isl, osl, concurrency, fits, reason (empty when it fits).
+
+    [] when the impl has no grid (it runs the standard sweep)."""
+    grid = MODEL_BENCHMARK_GRIDS.get(getattr(getattr(model_spec, "impl", None), "impl_id", None))
+    if not grid:
+        return []
+    dms = model_spec.device_model_spec
+    max_context = dms.max_context
+    max_isl = MODEL_MAX_ISL.get(model_spec.model_name, max_context)
+    seats = benchmark_max_concurrency(dms.max_concurrency)
+    pool = dms.max_tokens_all_users
+    cells = []
+    for isl, osl in grid["pairs"]:
+        for c in grid["concurrencies"]:
+            reason = ""
+            if isl + osl > max_context or isl > max_isl:
+                reason = f"isl + osl {isl + osl} > max_context {max_context}"
+            elif c > seats:
+                reason = f"concurrency {c} > {seats} seats"
+            elif pool and c * (isl + osl) > pool:
+                reason = f"{c} x {isl + osl} = {c * (isl + osl)} tokens > KV pool {pool}"
+            cells.append({"isl": isl, "osl": osl, "concurrency": c, "fits": not reason, "reason": reason})
+    return cells
+
+
 # Longest input a model's endpoint accepts when that is below its max_context,
 # keyed by model_name. A sweep point with a longer input is left out.
 MODEL_MAX_ISL = {
@@ -745,11 +794,28 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
                 param_map={device: [BenchmarkTaskParams()]}
             )
         else:
+            grid_cells = benchmark_grid_cells(model_spec)
             benchmark_task_runs = BenchmarkTask(
                 param_map={
-                    device: [
+                    device: (
+                        [
+                            BenchmarkTaskParams(
+                                isl=cell["isl"],
+                                osl=cell["osl"],
+                                max_concurrency=cell["concurrency"],
+                                num_prompts=get_num_prompts(
+                                    cell["isl"], cell["osl"], cell["concurrency"]
+                                ),
+                            )
+                            for cell in grid_cells
+                            if cell["fits"]
+                        ]
+                        if grid_cells
+                        else []
+                    )
+                    + [
                         expanded_params
-                        for isl, osl in text_isl_osl_pairs
+                        for isl, osl in ([] if grid_cells else text_isl_osl_pairs)
                         if isl + osl <= max_context and isl <= max_isl
                         for expanded_params in _expand_text_sweep_params(
                             isl=isl,

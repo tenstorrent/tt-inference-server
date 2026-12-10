@@ -761,6 +761,10 @@ def render_benchmarks(block: Block, metadata: Mapping[str, Any]) -> str:
 for _kind in GENERIC_KINDS:
     register(_kind)(render_generic_table)
 
+# Release benchmark grid (run / N/A per cell); status is the point of the table,
+# so it is not a GENERIC_KINDS entry (those hide "status").
+register("benchmark_grid")(render_generic_table)
+
 
 # Side-effect import: register the AIPerf prefix-cache renderer so any
 # report_module consumer picks it up without importing the submodule

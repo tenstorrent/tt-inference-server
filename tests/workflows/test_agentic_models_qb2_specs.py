@@ -10,6 +10,7 @@ from workflows.model_spec import (
     AGENTIC_MODELS_QB2_REVISION,
     AGENTIC_MODELS_RELEASE_IMAGE,
     AGENTIC_MODELS_REPO_URL,
+    QWEN4_RC1_AGENTIC_MODELS_REVISION,
     DeviceModelSpec,
     ImplSpec,
     ProdModelSpecTemplate,
@@ -44,6 +45,11 @@ QB2_IMPLS = {
         True,
     ),
     "k2_horizon_mova_qb2": ("IFM/K2-Horizon-MoVA-36B-A4B", True),
+}
+# Agentic impls frozen at their own release-candidate revision, not the shared
+# QB2 revision: impl_id -> code_revision.
+RC_IMPLS = {
+    "qwen4_35b_a3b_qb2_or1m": QWEN4_RC1_AGENTIC_MODELS_REVISION,
 }
 
 
@@ -93,10 +99,11 @@ def test_agentic_models_impls_link_at_their_own_revision():
         for impl_id, impl in _IMPL_REGISTRY.items()
         if impl.repo_url == AGENTIC_MODELS_URL
     }
-    assert set(agentic) == set(QB2_IMPLS)
-    assert {impl.code_revision for impl in agentic.values()} == {
+    assert set(agentic) == set(QB2_IMPLS) | set(RC_IMPLS)
+    assert {agentic[i].code_revision for i in QB2_IMPLS} == {
         AGENTIC_MODELS_QB2_REVISION
     }
+    assert {i: agentic[i].code_revision for i in RC_IMPLS} == RC_IMPLS
     tt_metal = [
         impl
         for impl in _IMPL_REGISTRY.values()
@@ -234,7 +241,7 @@ def test_agentic_models_impl_is_recognised_by_its_repository():
         impl_id
         for impl_id, impl in _IMPL_REGISTRY.items()
         if is_agentic_models_impl(impl)
-    } == set(QB2_IMPLS)
+    } == set(QB2_IMPLS) | set(RC_IMPLS)
     assert not is_agentic_models_impl(None)
 
 
