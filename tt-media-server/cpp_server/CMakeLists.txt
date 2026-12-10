@@ -448,7 +448,9 @@ if(TT_METAL_HOME AND EXISTS "${TT_METAL_HOME}/tt_metal/api")
         "${TT_METAL_HOME}/tt_metal"
         "${TT_METAL_HOME}/tt_metal/api"
         "${TT_METAL_HOME}/tt_metal/third_party/umd"
-        "${TT_METAL_HOME}/tt_metal/third_party/umd/device/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-utils/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-workload/api"
         "${TT_METAL_HOME}/tt_metal/hostdevcommon/api"
         "${TT_METAL_HOME}/tt_metal/hw/inc"
         "${TT_METAL_HOME}/tt_metal/hw/inc/internal/tt-1xx/wormhole"
@@ -1365,6 +1367,18 @@ target_include_directories(prefix_cache_router_test PRIVATE
     ${prometheus-cpp_SOURCE_DIR}/core/include
 )
 
+add_executable(canary_monitor_test
+    tests/unit/services/canary_monitor_test.cpp
+    src/services/canary_monitor.cpp
+    src/metrics/metrics.cpp
+)
+target_link_libraries(canary_monitor_test PRIVATE
+    llm_runner_lib Drogon::Drogon prometheus-cpp::core GTest::gtest_main)
+target_include_directories(canary_monitor_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${prometheus-cpp_SOURCE_DIR}/core/include
+)
+
 add_executable(mock_remote_kv_manager_test
     tests/unit/services/mock_remote_kv_manager_test.cpp
     src/services/mock_remote_kv_manager.cpp
@@ -1410,6 +1424,7 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/services/embedding_service.cpp
     src/services/image_service.cpp
     src/services/video_service.cpp
+    src/services/canary_monitor.cpp
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
@@ -1565,6 +1580,7 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/runners/sdxl/sdxl_python_helpers.cpp
     src/services/image_service.cpp
     src/services/video_service.cpp
+    src/services/canary_monitor.cpp
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
@@ -1773,6 +1789,7 @@ gtest_discover_tests(health_controller_test)
 gtest_discover_tests(image_generate_request_test)
 gtest_discover_tests(video_generate_request_test)
 gtest_discover_tests(dit_runner_test)
+gtest_discover_tests(canary_monitor_test)
 gtest_discover_tests(embedding_ipc_test)
 gtest_discover_tests(embedding_json_test)
 gtest_discover_tests(mock_embedding_runner_test)
@@ -2109,6 +2126,7 @@ set(SOURCES
     src/runtime/runners/sdxl/sdxl_python_helpers.cpp
     src/services/image_service.cpp
     src/services/video_service.cpp
+    src/services/canary_monitor.cpp
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp

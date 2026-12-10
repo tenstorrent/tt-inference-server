@@ -11,11 +11,12 @@
 //! * `pup.enabled` (default `true`): `false` forwards the prompt untouched.
 //! * `pup.required` (default `false`): when PUP cannot be applied, `false`
 //!   forwards the original prompt; `true` answers 503 if the upsampler is down
-//!   and 422 if it can never apply to this request (prompt over
+//!   and 422 if it can never apply to this request (no prompt, prompt over
 //!   `skip_above_words`, or the upsampler refused it).
 //!
 //! `pup.enabled: false` with `pup.required: true` contradicts itself and is a
-//! 400 before anything is called. The `pup` key never reaches the upstream.
+//! 400 before anything is called. The `pup` key never reaches the upstream: a
+//! body sent with `Content-Encoding` cannot be read and is refused with 415.
 //!
 //! A successful JSON response gets `original_prompt`, `upsampled_prompt` and
 //! `pup: {applied, reason}` added at the top level.
@@ -157,8 +158,8 @@ impl Upsampler {
         }
     }
 
-    /// Any reply counts as up, a refusal or a 429 included; only `Unavailable`
-    /// trips the breaker.
+    /// A refusal (400, 413, 422) or a 429 counts as up; only `Unavailable` (no
+    /// reply, a 5xx, or another error status) trips the breaker.
     fn record(
         &self,
         result: &Result<String, Failure>,
@@ -314,7 +315,7 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
     items
         .iter()
         .map(|item| match item {
-            Value::String(s) => Ok(s.clone()),
+            Value::String(s) if s.starts_with("data:") => Ok(s.clone()),
             Value::Object(o) => {
                 if let Some(Value::String(url)) = o.get("url")
                     && url.starts_with("data:")
@@ -346,6 +347,8 @@ enum Failure {
     Detailed,
     /// A reference image this stage cannot hand over.
     Images,
+    /// No prompt in the request; the upsampler is not called.
+    NoPrompt,
 }
 
 impl Failure {
@@ -357,13 +360,14 @@ impl Failure {
             Failure::TooLong => REASON_TOO_LONG,
             Failure::Detailed => REASON_DETAILED,
             Failure::Images => REASON_IMAGES,
+            Failure::NoPrompt => REASON_NO_PROMPT,
         }
     }
 
     fn header(self) -> &'static str {
         match self {
             Failure::Unavailable | Failure::Busy => "unavailable",
-            Failure::Detailed => "skipped",
+            Failure::Detailed | Failure::NoPrompt => "skipped",
             Failure::Rejected | Failure::TooLong | Failure::Images => "rejected",
         }
     }
@@ -514,10 +518,18 @@ impl Core {
             if status == StatusCode::TOO_MANY_REQUESTS {
                 return Err(Failure::Busy);
             }
-            if status.is_server_error() {
+            // Only these say the request itself is wrong. Any other error (auth, a
+            // wrong URL, a timeout) is the service's problem: a retry may work.
+            let refused = matches!(
+                status,
+                StatusCode::BAD_REQUEST
+                    | StatusCode::PAYLOAD_TOO_LARGE
+                    | StatusCode::UNPROCESSABLE_ENTITY
+            );
+            if !status.is_success() && !refused {
                 return Err(Failure::Unavailable);
             }
-            if !status.is_success() {
+            if refused {
                 let over_context =
                     std::str::from_utf8(&bytes).is_ok_and(|b| b.contains("context_length"));
                 return Err(if over_context {
@@ -568,6 +580,15 @@ impl Stage for PupStage {
 
     async fn on_request(&self, req: &mut RequestCtx) -> Result<Action, StageError> {
         let Some(bytes) = req.body().cloned() else {
+            // An encoded body cannot be read, so `pup.required` cannot be honoured and the
+            // `pup` key would reach the upstream.
+            if req.headers.contains_key(header::CONTENT_ENCODING) {
+                return Ok(Action::Deny(ApiError::new(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "pup_unsupported_encoding",
+                    "send the request body without Content-Encoding",
+                )));
+            }
             return Ok(Action::Continue);
         };
         let Ok(mut root) = serde_json::from_slice::<Value>(&bytes) else {
@@ -590,7 +611,7 @@ impl Stage for PupStage {
         let (header, outcome) = if !options.enabled {
             ("disabled", Outcome::not_applied(original, REASON_DISABLED))
         } else if original.is_none() {
-            ("skipped", Outcome::not_applied(original, REASON_NO_PROMPT))
+            return self.refuse_or_forward(req, &options, Failure::NoPrompt, &mut root, original);
         } else {
             let prompt = original.as_deref().unwrap_or_default();
             if self
@@ -802,6 +823,7 @@ mod tests {
         assert!(
             reference_images(&json!({"images": [{"url": "http://x/y.png"}]}), "/images").is_err()
         );
+        assert!(reference_images(&json!({"images": ["https://x/y.png"]}), "/images").is_err());
     }
 
     #[test]

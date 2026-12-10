@@ -282,7 +282,9 @@ async function run(label) {
     step("job", "Waiting for klein job " + id.slice(0, 8) + "…", "run");
     let s;
     for (;;) {
-      s = await (await fetch(`/e/${eng}/v1/jobs/${id}`)).json();
+      const poll = await fetch(`/e/${eng}/v1/jobs/${id}`);
+      s = await poll.json().catch(() => ({}));
+      if (!poll.ok || !s.status) throw new Error(`job poll got HTTP ${poll.status}${s.error ? ": " + s.error.message : ""}`);
       if (["completed", "failed", "cancelled"].includes(s.status)) break;
       await new Promise(r => setTimeout(r, 200));
     }

@@ -13,6 +13,8 @@ template <typename Request, typename Response>
 class IMediaRunner : public IRunnerBase {
  public:
   virtual Response run(const Request& request) = 0;
+  /** Canary-monitor probe; see MediaIpcRunner::healthCheck. */
+  virtual bool healthCheck(bool /*deep*/) { return true; }
 };
 
 }  // namespace tt::runners
