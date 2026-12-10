@@ -101,6 +101,8 @@ dit_runner_log_map = {
     ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V.value: "MiniMaxH3-Ref2VA-LightX2V",
     ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW.value: "MiniMaxH3-FL2VA-HyperFlow",
     ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW.value: "MiniMaxH3-Ref2VA-HyperFlow",
+    ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW_FLASH.value: "MiniMaxH3-FL2VA-HyperFlow-Flash",
+    ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW_FLASH.value: "MiniMaxH3-Ref2VA-HyperFlow-Flash",
     ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3.value: "MiniMaxH3-T2VA-FastH3",
     ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI.value: "MiniMaxH3-Ref2VA-FastH3-Omni",
     ModelRunners.TT_QWEN_IMAGE.value: "Qwen-Image",

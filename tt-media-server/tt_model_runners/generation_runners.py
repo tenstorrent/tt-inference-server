@@ -901,6 +901,27 @@ class _MiniMaxH3HyperFlowMixin(_MiniMaxH3TurboMixin):
         return MiniMaxH3HyperFlowPipeline
 
 
+class _MiniMaxH3FlashMixin:
+    """HyperFlow H3 Flash weights, a clone of the repo in ``MINIMAX_H3_FLASH_PATH``. They replace the
+    transformer instead of adapting it, so the base snapshot only supplies the text encoder and the VAEs."""
+
+    def _pipeline_factory(self):
+        from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_flash import (
+            MiniMaxH3FlashPipeline,
+        )
+
+        return MiniMaxH3FlashPipeline
+
+    def _create_pipeline_kwargs(self) -> dict:
+        flash_path = os.environ.get("MINIMAX_H3_FLASH_PATH")
+        if not flash_path or not os.path.isdir(flash_path):
+            raise ValueError(
+                f"{type(self).__name__} needs MINIMAX_H3_FLASH_PATH set to a clone of "
+                f"VideoRebirthAI/hyperflow-h3-flash; got {flash_path!r}"
+            )
+        return {"flash_path": flash_path}
+
+
 class _MiniMaxH3FastMixin(_MiniMaxH3TurboMixin):
     """FastVideo's FastH3 vsa-datafree adapter in ``MINIMAX_H3_LORA_PATH``."""
 
@@ -924,6 +945,10 @@ class TTMiniMaxH3HyperFlowRunner(_MiniMaxH3HyperFlowMixin, TTMiniMaxH3Runner):
     """MiniMax-H3 FL2VA with a HyperFlow 8-step adapter."""
 
 
+class TTMiniMaxH3HyperFlowFlashRunner(_MiniMaxH3FlashMixin, TTMiniMaxH3Runner):
+    """MiniMax-H3 FL2VA with HyperFlow H3 Flash."""
+
+
 class TTMiniMaxH3FastRunner(_MiniMaxH3FastMixin, _MiniMaxH3Runner):
     """MiniMax-H3 T2VA with FastVideo's FastH3 4-step DMD student."""
 
@@ -940,6 +965,15 @@ class TTMiniMaxH3HyperFlowRef2VARunner(
     _MiniMaxH3HyperFlowMixin, TTMiniMaxH3Ref2VARunner
 ):
     """MiniMax-H3 Ref2VA with a HyperFlow 8-step adapter; it must target ``transformer_ref/``."""
+
+
+class TTMiniMaxH3HyperFlowFlashRef2VARunner(
+    _MiniMaxH3FlashMixin, TTMiniMaxH3Ref2VARunner
+):
+    """MiniMax-H3 Ref2VA with HyperFlow H3 Flash."""
+
+    # Flash's ref2va transformer is ~26 GB, under half of transformer_ref, so it fits resident on each chip.
+    dit_fsdp = False
 
 
 class TTMiniMaxH3FastOmniRef2VARunner(TTMiniMaxH3Ref2VARunner):

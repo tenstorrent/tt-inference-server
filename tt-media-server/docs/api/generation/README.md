@@ -18,10 +18,12 @@ format or quantization suffixes. Models covered:
 | MiniMax-H3 FL2VA | `POST /v1/generations/minimaxai/minimax-h3-fl2va` |
 | MiniMax-H3 FL2VA, LightX2V | `POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v` |
 | MiniMax-H3 FL2VA, HyperFlow | `POST /v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow` |
+| MiniMax-H3 FL2VA, HyperFlow Flash | `POST /v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow-flash` |
 | MiniMax-H3 T2VA, FastH3 | `POST /v1/generations/fastvideo/minimax-h3-t2va-fasth3` |
 | MiniMax-H3 Ref2VA | `POST /v1/generations/minimaxai/minimax-h3-ref2va` |
 | MiniMax-H3 Ref2VA, LightX2V | `POST /v1/generations/lightx2v/minimax-h3-ref2va-lightx2v` |
 | MiniMax-H3 Ref2VA, HyperFlow | `POST /v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow` |
+| MiniMax-H3 Ref2VA, HyperFlow Flash | `POST /v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow-flash` |
 | MiniMax-H3 Ref2VA, FastH3-Omni | `POST /v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni` |
 | LTX-2.3 22B distilled | `POST /v1/generations/lightricks/ltx-2.3-fast` |
 
