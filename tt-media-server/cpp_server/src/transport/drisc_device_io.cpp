@@ -24,9 +24,9 @@
 #include "drisc_device_io.hpp"  // DriscSocketLink (disaggregation)
 
 // UMD host-memory (sysmem) mapping for the Metal-coexistence IOVA reservation.
-#include "umd/device/chip/chip.hpp"
-#include "umd/device/chip_helpers/sysmem_buffer.hpp"
-#include "umd/device/chip_helpers/sysmem_manager.hpp"
+#include "tt-umd-workload/chip/chip.hpp"
+#include "tt-umd/system_memory/sysmem_buffer.hpp"
+#include "tt-umd/system_memory/system_memory_allocator.hpp"
 #endif
 
 namespace tt::transport {
@@ -91,11 +91,12 @@ bool DriscDeviceIo::addDevice(LocalDeviceId device, int deviceId) {
           1024ull;
       const uint64_t chip = static_cast<uint64_t>(pd->umd->chip_id);
       if (bytes > 0 && impl_->reserved_chips.insert(chip).second) {
-        auto* sm = pd->umd->cluster
-                       ->get_chip(static_cast<tt::ChipId>(pd->umd->chip_id))
-                       ->get_sysmem_manager();
-        auto buf = sm->allocate_sysmem_buffer(bytes, /*map_to_noc=*/true);
-        const auto noc = buf->get_noc_addr();
+        auto* allocator =
+            pd->umd->cluster
+                ->get_chip(static_cast<tt::ChipId>(pd->umd->chip_id))
+                ->get_system_memory_allocator();
+        auto buf = allocator->allocate_buffer(bytes, /*bind_to_noc=*/true);
+        const auto noc = buf->get_noc_address();
         TT_LOG_INFO(
             "[DriscDeviceIo] IOVA-reserve chip={} {} bytes at noc={:#x} (holds "
             "pcie_base for Metal; DRISC lands above)",

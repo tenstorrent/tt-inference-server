@@ -1,0 +1,25 @@
+# What one release contains. Only the Release Automation
+# (.github/workflows/release-automation.yml) reads this file.
+#
+# It stays empty on main. On stable it keeps the list of the last release until the
+# next one: for a release, one pull request to stable bumps VERSION and rewrites this
+# file, right before the Release Automation is started. A list left from another
+# version stops the run. An entry is released only when it is listed here AND has a
+# release flag in .github/workflows/models-ci-config.json. Entries that are not listed
+# keep the pins of their last release.
+#
+#   schema: tt-inference-server/release-input/1
+#   version: "0.28.0"              # must equal the VERSION file
+#   models:
+#     - model: google/gemma-4-12B-it
+#       engine: vLLM
+#       impl: gemma4-12b-qb2       # as in models-ci-config.json
+#       devices: [P300X2]
+#     - model: google/gemma-4-31B-it
+#       engine: vLLM               # no impl line = the default implementation
+#       devices: [P300X2, BH_GALAXY]
+#
+# Details: scripts/release/README_AUTOMATION.md
+schema: tt-inference-server/release-input/1
+version: ""
+models: []

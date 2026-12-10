@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 // MODEL_RUNNER -> model. One row per runner of the Python server's
-// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V.
+// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V and
+// MiniMax-H3.
 
 #include <algorithm>
 
@@ -17,6 +18,7 @@ using Meshes = std::map<std::string, MeshShape>;
 
 const char* const WAN_T2V = "Wan-AI/Wan2.2-T2V-A14B-Diffusers";
 const char* const WAN_I2V = "Wan-AI/Wan2.2-I2V-A14B-Diffusers";
+const char* const H3 = "MiniMaxAI/MiniMax-H3";
 
 const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
@@ -26,6 +28,10 @@ Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
 }
+
+const Meshes H3_MESHES = {{"galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
+const Meshes H3_LIGHT_MESHES = {
+    {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
 
 ModelSpec video(std::string log, Meshes meshes, std::string checkpoint) {
   ModelSpec s;
@@ -58,6 +64,28 @@ const Entry ENTRIES[] = {
        auto s = video("Wan22-I2V", withoutN150(WAN_MESHES), WAN_I2V);
        s.untracedDevices = {"t3k"};  // same pipeline, same mesh as T2V
        return make<WanI2VModel>(c, s);
+     }},
+    // MiniMax-H3
+    {"tt-minimax-h3-fl2va",
+     [](const RunnerConfig& c) {
+       return make<MiniMaxFL2VAModel>(c,
+                                      video("MiniMaxH3-FL2VA", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-ref2va",
+     [](const RunnerConfig& c) {
+       return make<MiniMaxRef2VAModel>(
+           c, video("MiniMaxH3-Ref2VA", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-fl2va-lightx2v",
+     [](const RunnerConfig& c) -> std::unique_ptr<DiTModel> {
+       return std::make_unique<LightX2VModel<MiniMaxFL2VAModel>>(
+           c, video("MiniMaxH3-FL2VA-LightX2V", H3_LIGHT_MESHES, H3), 6.0, 3.0);
+     }},
+    {"tt-minimax-h3-ref2va-lightx2v",
+     [](const RunnerConfig& c) -> std::unique_ptr<DiTModel> {
+       return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
+           c, video("MiniMaxH3-Ref2VA-LightX2V", H3_LIGHT_MESHES, H3), 12.0,
+           3.0);
      }},
 };
 

@@ -30,15 +30,18 @@ class ReferenceMediaProbe:
 _MP4_OR_MOV = "mov,mp4,m4a,3gp,3g2,mj2"
 
 
-def media_format_error(kind: str, probe: ReferenceMediaProbe) -> str | None:
+def media_format_error(
+    kind: str, probe: ReferenceMediaProbe, *, soundtrack: bool = True
+) -> str | None:
     """Why a clip of ``kind`` ("video" or "audio") is not in a format the API accepts: MP4 or MOV
-    with H.264 or H.265 video and an optional AAC or MP3 track, or WAV or MP3 audio."""
+    with H.264 or H.265 video and an optional AAC or MP3 track, or WAV or MP3 audio. A video's
+    track is not checked when its ``soundtrack`` is unused."""
     if kind == "video":
         if probe.container != _MP4_OR_MOV:
             return f"is {probe.container}; must be MP4 or MOV"
         if probe.video_codec not in (None, "h264", "hevc"):
             return f"has {probe.video_codec} video; must be H.264 or H.265"
-        if probe.audio_codec not in (None, "aac", "mp3"):
+        if soundtrack and probe.audio_codec not in (None, "aac", "mp3"):
             return f"has a {probe.audio_codec} audio track; must be AAC or MP3"
         return None
     if probe.container not in ("wav", "mp3"):

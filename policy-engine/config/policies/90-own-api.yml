@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# An API of the engine's own. Nothing is proxied: the `enhance` handler answers
+# directly, using the same enhancer (LLM, cache, limits) the stages use.
+#
+#   curl -s localhost:8080/v1/prompts/enhance \
+#     -H 'content-type: application/json' \
+#     -d '{"prompt": "a cat on a skateboard", "style": "video"}'
+#
+# Add your own handlers the same way: implement `Handler`, register it by name,
+# and point a `route.handler` at it (see examples/custom_plugin.rs).
+name: prompt-enhance-api
+description: POST /v1/prompts/enhance returns an enhanced prompt without generating anything.
+priority: 100
+match:
+  path: /v1/prompts/enhance
+route:
+  handler: enhance
+  with:
+    llm: enhancer
+    styles: [video, video_i2v, image]
+    default_style: video

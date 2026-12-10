@@ -317,9 +317,10 @@ void registerVideo() {
             "[RegisterVideo] Creating worker-backed video service with {} "
             "worker process(es)",
             configuredWorkers);
+        // One task-queue slot more than MAX_QUEUE_SIZE for the canary probe.
         auto queueManager =
             std::make_unique<tt::ipc::media_payload::MediaPayloadQueueSet>(
-                static_cast<int>(configuredWorkers));
+                static_cast<int>(configuredWorkers), /*extraTaskSlots=*/1);
         return std::make_shared<VideoService>(
             cfg, std::make_unique<tt::worker::WorkerManager>(configuredWorkers),
             std::move(queueManager));

@@ -32,6 +32,7 @@ from workflows.model_spec import get_runtime_model_spec
 from workflows.run_docker_server import (
     format_docker_command,
     generate_docker_run_command,
+    get_dev_mode_media_server_env_vars,
     get_media_server_docker_env_vars,
 )
 from workflows.runtime_config import RuntimeConfig
@@ -616,6 +617,44 @@ class TestModelSpecCliArgsCompatibility:
         assert args.engine is None
         assert args.tt_metal_home is None
         assert args.vllm_dir is None
+
+    def test_no_source_mounts_is_off_unless_asked(self, base_args):
+        """--dev-mode alone keeps mounting the checkout's source into the container."""
+        with patch("sys.argv", ["run.py"] + base_args + ["--dev-mode"]):
+            args = parse_arguments()
+        assert args.no_source_mounts is False
+        assert RuntimeConfig.from_args(args).no_source_mounts is False
+        # A caller that builds its own arguments and knows nothing of the switch.
+        older = argparse.Namespace(**vars(args))
+        del older.no_source_mounts
+        assert RuntimeConfig.from_args(older).no_source_mounts is False
+
+    def test_no_source_mounts_reaches_the_runtime_config(self, base_args):
+        """What CI passes for an image it did not build: the image is tested as it is."""
+        full_args = base_args + [
+            "--docker-server",
+            "--dev-mode",
+            "--override-docker-image",
+            "custom:latest",
+            "--no-source-mounts",
+        ]
+        with patch("sys.argv", ["run.py"] + full_args):
+            args = parse_arguments()
+        assert args.dev_mode is True
+        assert args.no_source_mounts is True
+        assert RuntimeConfig.from_args(args).no_source_mounts is True
+
+    def test_run_log_says_when_the_image_keeps_its_own_server_code(
+        self, mock_runtime_config
+    ):
+        """The summary at the top of a run's log is where a reader checks how it ran."""
+        from run import format_cli_args_summary
+
+        assert "no_source_mounts" not in format_cli_args_summary(mock_runtime_config)
+        mock_runtime_config.dev_mode = True
+        mock_runtime_config.no_source_mounts = True
+        summary = format_cli_args_summary(mock_runtime_config)
+        assert "  no_source_mounts:           True" in summary.splitlines()
 
     def test_tt_metal_home_parsing(self, base_args):
         """Test --tt-metal-home parsing."""
@@ -1539,6 +1578,22 @@ class TestMediaServerDockerEnvVars:
 
         assert env_vars.get("SERVER_MODE") != "cpp"
         assert env_vars["HF_HOME"] == "/home/container_app_user/cache_root/huggingface"
+
+    @pytest.mark.parametrize("dev_mode", [True, False])
+    def test_only_dev_mode_fetches_media_urls_from_public_hosts(self, dev_mode):
+        runtime_config = RuntimeConfig(
+            model="Wan2.2-I2V-A14B-Diffusers",
+            workflow="spec_tests",
+            device="blackhole_galaxy",
+            dev_mode=dev_mode,
+        )
+
+        env_vars = get_dev_mode_media_server_env_vars(runtime_config)
+
+        if dev_mode:
+            assert env_vars == {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
+        else:
+            assert env_vars == {}
 
 
 class TestSecretsHandling:

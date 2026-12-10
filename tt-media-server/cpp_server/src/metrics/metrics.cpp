@@ -319,6 +319,32 @@ ServerMetrics::ServerMetrics() {
   video_sweep_evicted_ = &videoSweep->Add({{"kind", "evicted"}});
   video_sweep_stuck_ = &videoSweep->Add({{"kind", "stuck"}});
 
+  // ----- canary monitor ---------------------------------------------------
+  canaryStateFamily =
+      &prometheus::BuildGauge()
+           .Name("tt_canary_state")
+           .Help(
+               "Current canary-monitor state (1 for the active state, 0 "
+               "otherwise)")
+           .Register(*registry_);
+  canaryFailuresFamily =
+      &prometheus::BuildCounter()
+           .Name("tt_canary_failures_total")
+           .Help(
+               "Total number of canary-monitor probe misses (timeout / "
+               "error / falsy)")
+           .Register(*registry_);
+  canaryLatencyFamily =
+      &prometheus::BuildHistogram()
+           .Name("tt_canary_probe_latency_seconds")
+           .Help("Round-trip latency of a canary-monitor probe in seconds")
+           .Register(*registry_);
+  canaryLastSuccessFamily =
+      &prometheus::BuildGauge()
+           .Name("tt_canary_last_success_timestamp")
+           .Help("Unix timestamp of the last successful canary-monitor probe")
+           .Register(*registry_);
+
   // ----- start background metrics thread ----------------------------------
   running_ = true;
   metrics_thread_ = std::thread(&ServerMetrics::metricsLoop, this);
@@ -457,6 +483,43 @@ void ServerMetrics::onVideoSweep(size_t evicted, size_t stuck) {
   if (evicted != 0)
     video_sweep_evicted_->Increment(static_cast<double>(evicted));
   if (stuck != 0) video_sweep_stuck_->Increment(static_cast<double>(stuck));
+}
+
+void ServerMetrics::setCanaryState(const std::string& modelType,
+                                   const std::string& state,
+                                   const std::vector<std::string>& allStates) {
+  if (canaryStateFamily == nullptr) return;
+  for (const auto& candidate : allStates) {
+    canaryStateFamily->Add({{"model_type", modelType}, {"state", candidate}})
+        .Set(candidate == state ? 1.0 : 0.0);
+  }
+}
+
+void ServerMetrics::onCanaryMiss(const std::string& modelType,
+                                 const std::string& depth) {
+  if (canaryFailuresFamily == nullptr) return;
+  canaryFailuresFamily->Add({{"model_type", modelType}, {"depth", depth}})
+      .Increment();
+}
+
+namespace {
+// The Python histogram uses the prometheus_client default buckets.
+const prometheus::Histogram::BucketBoundaries K_DEFAULT_BUCKETS{
+    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25,
+    0.5,   0.75, 1.0,   2.5,  5.0,   7.5, 10.0};
+}  // namespace
+
+void ServerMetrics::onCanarySuccess(const std::string& modelType,
+                                    const std::string& depth,
+                                    double latencySeconds) {
+  if (canaryLastSuccessFamily == nullptr) return;
+  canaryLastSuccessFamily->Add({{"model_type", modelType}})
+      .Set(std::chrono::duration<double>(
+               std::chrono::system_clock::now().time_since_epoch())
+               .count());
+  canaryLatencyFamily
+      ->Add({{"model_type", modelType}, {"depth", depth}}, K_DEFAULT_BUCKETS)
+      .Observe(latencySeconds);
 }
 
 // -----------------------------------------------------------------------------

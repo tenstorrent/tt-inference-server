@@ -30,6 +30,7 @@ class DiTRunner : public IDiTRunner {
   void validate(const DiTRequest& request) override;
   DiTResult generate(const DiTRequest& request) override;
   void infer(const DiTRequest& request) override;
+  void checkDevice(int seed) override;
   void close() override;
 
   const DiTModel& model() const { return *model_; }
