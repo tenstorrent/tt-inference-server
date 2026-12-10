@@ -25,6 +25,7 @@ import http.client
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,71 @@ ENGINE_BIN = os.environ.get(
     "ENGINE_BIN", os.path.join(ROOT, "target/debug/policy-engine")
 )
 UI_PORT, LLM_PORT, ENGINE_PORT, ADMIN_PORT = 8090, 8091, 8080, 9901
+# Clips the page downloads are re-encoded to this bitrate when it is set: a
+# renderer's clip is about 7 Mbit/s, more than a browser behind a slow link can
+# fetch in real time.
+SLIM = {"mbps": 0.0, "ffmpeg": "ffmpeg"}
+CLIP_URL = re.compile(r"/v1/streams/[^/]+/clips/\d+\.mp4")
+CLIPS_URL = re.compile(r"/v1/streams/[^/]+/clips")
+# Re-encoded clips by path. Encoding starts when a clip shows up in the list,
+# so the player finds it ready when it asks.
+SLIM_CACHE = {}
+SLIM_LOCK = threading.Lock()
+
+
+def engine_get(path):
+    conn = http.client.HTTPConnection("127.0.0.1", ENGINE_PORT, timeout=60)
+    conn.request("GET", path)
+    r = conn.getresponse()
+    return r.status, r.read()
+
+
+def slim_clip(path):
+    """Re-encoded bytes of the clip at `path`, computed once."""
+    with SLIM_LOCK:
+        slot = SLIM_CACHE.get(path)
+        mine = slot is None
+        if mine:
+            slot = SLIM_CACHE[path] = {"done": threading.Event(), "data": None}
+            while len(SLIM_CACHE) > 24:
+                SLIM_CACHE.pop(next(iter(SLIM_CACHE)))
+    if mine:
+        try:
+            status, data = engine_get(path)
+            slot["data"] = slim(data) if status == 200 else None
+        except Exception:
+            slot["data"] = None
+        slot["done"].set()
+        if slot["data"] is None:
+            with SLIM_LOCK:
+                SLIM_CACHE.pop(path, None)
+    else:
+        slot["done"].wait(120)
+    return slot["data"]
+
+
+def slim(data):
+    # The ffmpeg wrapper on the cluster only sees TMPDIR.
+    d = tempfile.mkdtemp(prefix="slim-", dir=os.environ.get("TMPDIR"))
+    try:
+        src, dst = os.path.join(d, "in.mp4"), os.path.join(d, "out.mp4")
+        with open(src, "wb") as f:
+            f.write(data)
+        m = SLIM["mbps"]
+        r = subprocess.run(
+            [SLIM["ffmpeg"], "-y", "-loglevel", "error", "-i", src, "-c:v", "libx264",
+             "-preset", "veryfast", "-b:v", f"{m}M", "-maxrate", f"{m}M", "-bufsize", f"{2 * m}M",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", dst],
+            capture_output=True, timeout=60,
+        )
+        if r.returncode != 0:
+            return data
+        with open(dst, "rb") as f:
+            return f.read()
+    except Exception:
+        return data
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 RENDER_PORTS = [18200, 18201]
 KLEIN_PORT = 18202
 KLEIN_PATH = "/v1/generations/black-forest-labs/flux-3-image-klein"
@@ -138,7 +204,7 @@ class Renderer(BaseHTTPRequestHandler):
         txt = os.path.join(WORK, job["id"] + ".txt")
         out = os.path.join(WORK, job["id"] + ".mp4")
         with open(txt, "w") as f:
-            f.write(f"renderer :{self.port}  {job['id']}\n\n" + wrap(job["prompt"]))
+            f.write(f"MOCK renderer :{self.port}  {job['id']}\n\n" + wrap(job["prompt"]))
         hue = RNG.randint(0, 359)
         cmd = [
             "ffmpeg",
@@ -180,6 +246,8 @@ class Renderer(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parts = self.path.split("?")[0].rstrip("/").split("/")
+        if parts[-2:] == ["videos", "jobs"]:
+            return self.reply(200, [{"id": j["id"], "status": j["status"]} for j in self.jobs.values()])
         jid = parts[-2] if parts[-1] == "download" else parts[-1]
         job = self.jobs.get(jid)
         if not job:
@@ -449,6 +517,16 @@ class UI(BaseHTTPRequestHandler):
             data = r.read()
         except Exception as e:  # engine not up yet
             return self.send_json({"detail": f"engine unreachable: {e}"}, 502)
+        if SLIM["mbps"] and r.status == 200 and self.command == "GET":
+            if CLIP_URL.fullmatch(target.path):
+                data = slim_clip(target.path) or data
+            elif CLIPS_URL.fullmatch(target.path):
+                try:
+                    for c in json.loads(data).get("data", []):
+                        if CLIP_URL.fullmatch(c.get("url", "")) and c["url"] not in SLIM_CACHE:
+                            threading.Thread(target=slim_clip, args=(c["url"],), daemon=True).start()
+                except ValueError:
+                    pass
         self.send_response(r.status)
         ctype = (
             r.getheader("content-type", "application/json")
@@ -545,7 +623,7 @@ route:
 {f"    download_path: {a.download_path}" if a.download_path else ""}
 {f"    chain_frames: true{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if mode == "chain" else ""}
 {f"    anchor_clip_seconds: {a.anchor_clip_seconds or 4}{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}" if mode == "anchor" else ""}
-{f"    keyframe_source: image{chr(10)}    image_upstream: klein{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}{chr(10)}    image_path: {a.image_path}{chr(10)}    image_params: {json.dumps(json.loads(a.image_params))}{chr(10)}    image_max_refs: {a.image_max_refs}{chr(10)}    buffer_clips: {a.buffer_clips}" if mode == "keyframe" else ""}
+{f"    keyframe_source: image{chr(10)}    image_upstream: klein{chr(10)}    ffmpeg: {json.dumps(a.ffmpeg)}{chr(10)}    image_path: {a.image_path}{chr(10)}    image_params: {json.dumps(json.loads(a.image_params))}{chr(10)}    image_max_refs: {a.image_max_refs}{chr(10)}    buffer_clips: {a.buffer_clips}{chr(10)}    max_keyframe_lead: {a.keyframe_lead}{chr(10)}    release_group: {a.release_group}{chr(10)}    planner_beats: {a.planner_beats}" if mode == "keyframe" else ""}
 {f"    first_frame_path: {a.first_frame_path}" if a.first_frame_path and frames else ""}
 {"    first_frame_path: /v1/videos/generations/i2v" if mock_frames and not a.first_frame_path else ""}
 {"    first_frame_as_image_prompt: true" if (a.first_frame_image_prompt and frames) or mock_frames else ""}
@@ -616,6 +694,30 @@ def parse_args(argv=None):
         help="reference pictures per image request; the klein server takes 1",
     )
     p.add_argument("--buffer-clips", type=int, default=1, help="finished clips kept ahead of playback")
+    p.add_argument(
+        "--ui-mbps",
+        type=float,
+        default=0,
+        help="re-encode the clips the page downloads to this many Mbit/s (a slow link to the page cannot play 7 Mbit/s in real time)",
+    )
+    p.add_argument(
+        "--planner-beats",
+        type=int,
+        default=1,
+        help="clips the planner LLM writes per call; chat discards the unused ones",
+    )
+    p.add_argument(
+        "--release-group",
+        type=int,
+        default=1,
+        help="clips sent to the player in groups of this many, once all of a group are ready",
+    )
+    p.add_argument(
+        "--keyframe-lead",
+        type=int,
+        default=1,
+        help="keyframe pairs allowed to wait for a free renderer; at least the renderer count keeps every renderer fed",
+    )
     p.add_argument(
         "--image-params",
         default="{}",
@@ -707,6 +809,7 @@ def main():
     MEDIA_URLS.extend(a.media)
     global UI_PORT, ENGINE_PORT, ADMIN_PORT
     UI_PORT, ENGINE_PORT, ADMIN_PORT = a.ui_port, a.engine_port, a.admin_port
+    SLIM.update(mbps=a.ui_mbps, ffmpeg=a.ffmpeg)
     if a.queue_depth < 0 or a.clip_seconds < 1:
         sys.exit("bad --queue-depth / --clip-seconds")
     global CLIP_SECONDS

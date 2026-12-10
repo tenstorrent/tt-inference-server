@@ -71,7 +71,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A stream that creates with a reference image carries it in the body.
 const MAX_REFERENCE_BODY: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const KEYFRAMES_KEPT: usize = 8;
+const KEYFRAMES_KEPT: usize = 32;
+
+/// Clip start frames kept for restarting the stream after chat.
+const CLIP_FIRSTS_KEPT: usize = 24;
 /// After the image model failed twice, skip it for this long and chain frames.
 const IMAGE_COOLDOWN: Duration = Duration::from_secs(30);
 const SAMPLES_KEPT: usize = 200;
@@ -146,6 +149,9 @@ struct Settings {
     /// Keyframe pairs made but not yet taken by a renderer. A keyframe made
     /// earlier locks in an older beat, so keep it small.
     max_keyframe_lead: usize,
+    /// Clips are released to the player in groups of this many consecutive
+    /// sequence numbers: a group appears once all its clips are ready.
+    release_group: usize,
     /// ffmpeg binary that takes the last frame (used with `chain_frames`).
     ffmpeg: String,
     /// Merged into every generation request (size, steps, seed, ...).
@@ -162,6 +168,8 @@ struct Settings {
     max_sessions: usize,
     max_chat_backlog: usize,
     planner_prompt: Option<String>,
+    /// Clips planned per LLM call; chat discards the ones not used yet.
+    planner_beats: usize,
     planner_max_words: u32,
     planner_temperature: f32,
     /// NAME of an env var holding the bearer token for the renderers.
@@ -191,6 +199,7 @@ impl Default for Settings {
             image_max_refs: 2,
             buffer_clips: 1,
             max_keyframe_lead: 1,
+            release_group: 1,
             ffmpeg: "ffmpeg".into(),
             video_params: Default::default(),
             clip_seconds: 10,
@@ -202,6 +211,7 @@ impl Default for Settings {
             max_sessions: 4,
             max_chat_backlog: 50,
             planner_prompt: None,
+            planner_beats: 1,
             planner_max_words: 80,
             planner_temperature: 0.8,
             upstream_bearer_env: None,
@@ -255,7 +265,7 @@ struct Span {
 }
 
 /// Spans kept per stream; the status shows the newest ones.
-const MAX_SPANS: usize = 80;
+const MAX_SPANS: usize = 120;
 
 /// What `keyframe_source: image` keeps between clips.
 #[derive(Default)]
@@ -357,6 +367,8 @@ impl Stats {
 
 #[derive(Default)]
 struct State {
+    /// Clips released together; 0 and 1 both mean one at a time.
+    group: u64,
     next_seq: u64,
     /// First sequence number not yet consumed or skipped.
     cursor: u64,
@@ -375,6 +387,20 @@ struct State {
     /// Sequence number of a clip -> arrival of the oldest chat line in its beat.
     chat_at: HashMap<u64, Instant>,
     stats: Stats,
+    /// Chat lines the last `plan` took, kept so a plan that is thrown away
+    /// gives them back.
+    last_drained: Vec<(Instant, String)>,
+    /// Bumped by every chat line in keyframe mode; a keyframe turn that began
+    /// under an older value is stale.
+    preempts: u64,
+    /// Clips dropped because chat arrived before they were played.
+    dropped_pairs: u64,
+    /// Beats the planner wrote ahead of the clips that need them.
+    plan_queue: VecDeque<String>,
+    /// First frame of each clip a renderer took, so the stream can restart from one.
+    clip_first: BTreeMap<u64, String>,
+    /// Dropped clips a renderer is still on: their result is thrown away.
+    discard: BTreeSet<u64>,
     /// With `anchor_clip_seconds`: scout clips finished, one keyframe each.
     anchors: u64,
     spans: VecDeque<Span>,
@@ -405,7 +431,98 @@ impl State {
             }
             out.push(clip.clone());
         }
+        if self.group > 1 {
+            let n = out
+                .iter()
+                .position(|c| !self.group_complete(c.seq))
+                .unwrap_or(out.len());
+            out.truncate(n);
+        }
         out
+    }
+
+    /// Every clip of `seq`'s group is ready, or will never be (failed). A clip
+    /// not yet reserved is still coming.
+    fn group_complete(&self, seq: u64) -> bool {
+        let start = (seq / self.group * self.group).max(self.cursor);
+        (start..(seq / self.group + 1) * self.group).all(|t| {
+            t < self.next_seq && (self.ready.contains_key(&t) || !self.inflight.contains(&t))
+        })
+    }
+
+    /// Chat arrived: every clip beyond the one playing, the next `group` and one
+    /// more is speculation about "the scene continues" and is dropped with the
+    /// beats it locked in. The stream resumes from the frame the earliest dropped
+    /// clip started on. The clips kept cover the time the chat clip needs, so the
+    /// player does not stall. A render already running for a dropped clip is left
+    /// to finish and its result is thrown away.
+    fn drop_speculative(&mut self) {
+        self.preempts += 1;
+        self.plan_queue.clear();
+        let boundary = self.cursor + self.group.max(1) + 1;
+        let waiting: BTreeSet<u64> = self
+            .finals
+            .iter()
+            .map(|f| f.seq)
+            .filter(|q| *q >= boundary)
+            .collect();
+        let mut dropped = waiting.clone();
+        dropped.extend(self.ready.range(boundary..).map(|(q, _)| *q));
+        dropped.extend(self.inflight.range(boundary..));
+        let restart =
+            dropped
+                .first()
+                .and_then(|q| match self.finals.iter().find(|f| f.seq == *q) {
+                    Some(f) => f.first.clone(),
+                    None => self.clip_first.get(q).cloned(),
+                });
+        self.finals.retain(|f| f.seq < boundary);
+        for seq in &dropped {
+            self.ready.remove(seq);
+            if self.inflight.remove(seq) && !waiting.contains(seq) {
+                self.discard.insert(*seq);
+            }
+            self.chat_at.remove(seq);
+            self.beats.pop_back();
+        }
+        if restart.is_some() {
+            self.keys.last = restart;
+        }
+        self.dropped_pairs += dropped.len() as u64;
+    }
+
+    fn push_beat(&mut self, beat: String) {
+        if self.beats.len() >= BEAT_HISTORY {
+            self.beats.pop_front();
+        }
+        self.beats.push_back(beat);
+    }
+
+    fn push_keyframe(
+        &mut self,
+        at: f64,
+        kind: &'static str,
+        seconds: Option<f64>,
+        mime: &'static str,
+        bytes: Bytes,
+    ) {
+        let index = self.keys.count;
+        self.keys.count += 1;
+        self.keys.last = Some(data_uri(mime, &bytes));
+        if let Some(sec) = seconds {
+            push_sample(&mut self.stats.keyframe_s, sec);
+        }
+        if self.keyframes.len() >= KEYFRAMES_KEPT {
+            self.keyframes.pop_front();
+        }
+        self.keyframes.push_back(KeyEntry {
+            index,
+            kind,
+            seconds,
+            at,
+            mime,
+            bytes,
+        });
     }
 
     fn occupied(&self) -> usize {
@@ -463,6 +580,8 @@ struct Session {
     /// Wakes the keyframe task when a pair is taken or a slot frees. A permit
     /// is kept if it is not waiting, so the wake-up is never lost.
     key_wake: Notify,
+    /// Wakes a keyframe turn that a chat line made stale.
+    preempt: Notify,
     stop: watch::Sender<bool>,
     stop_reason: Mutex<Option<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -506,7 +625,7 @@ impl Session {
             return;
         };
         st.stats.set_busy(self.renderers, now, renderer, false);
-        if ok && kind != "scout" {
+        if ok && !matches!(kind, "scout" | "keyframe") {
             push_sample(
                 &mut st.stats.render_s,
                 now.saturating_sub(start).as_secs_f64(),
@@ -596,6 +715,11 @@ impl LiveStreamHandler {
                 "`keyframe_source` needs `first_frame_as_image_prompt`"
             );
             anyhow::ensure!(s.buffer_clips >= 1, "`buffer_clips` must be at least 1");
+            anyhow::ensure!(
+                (1..=8).contains(&s.planner_beats),
+                "`planner_beats` must be 1 to 8"
+            );
+            anyhow::ensure!(s.release_group >= 1, "`release_group` must be at least 1");
             anyhow::ensure!(s.image_max_refs >= 1, "`image_max_refs` must be at least 1");
             anyhow::ensure!(
                 s.max_keyframe_lead >= 1,
@@ -761,6 +885,7 @@ impl LiveStreamHandler {
             renderers: self.cfg.renderers.len(),
             clip_seconds: self.cfg.s.clip_seconds as f64,
             state: Mutex::new(State {
+                group: self.cfg.s.release_group as u64,
                 last_seen: Some(Instant::now()),
                 keys: KeyState {
                     reference,
@@ -773,6 +898,7 @@ impl LiveStreamHandler {
             scout: tokio::sync::Mutex::new(None),
             wake: Notify::new(),
             key_wake: Notify::new(),
+            preempt: Notify::new(),
             stop,
             stop_reason: Mutex::new(None),
             tasks: Mutex::new(Vec::new()),
@@ -893,8 +1019,11 @@ impl LiveStreamHandler {
             "metrics": metrics,
             "keyframes": keyframes,
             "keyframe_lead": st.finals.len(),
+            "dropped_pairs": st.dropped_pairs,
             "max_keyframe_lead": self.cfg.s.max_keyframe_lead,
             "buffer_clips": self.cfg.s.buffer_clips,
+            "release_group": self.cfg.s.release_group,
+            "planner_beats": self.cfg.s.planner_beats,
             "image_chained": st.keys.blocked.is_some(),
             "jobs": st.spans.iter().map(|x| json!({
                 "renderer": x.renderer,
@@ -941,6 +1070,11 @@ impl LiveStreamHandler {
         }
         st.chat
             .push_back((Instant::now(), format!("{user}: {text}")));
+        if self.cfg.s.keyframe_source.is_some() && st.keys.blocked.is_none() {
+            st.drop_speculative();
+            s.preempt.notify_waiters();
+            s.key_wake.notify_one();
+        }
         Ok(json_response(
             StatusCode::ACCEPTED,
             json!({"object": "stream.chat", "queued": st.chat.len()}),
@@ -1200,6 +1334,9 @@ fn finish(
     let mut st = s.lock();
     s.key_wake.notify_one();
     st.inflight.remove(&seq);
+    if st.discard.remove(&seq) {
+        return None;
+    }
     let chat_at = st.chat_at.remove(&seq);
     match outcome {
         Ok(job) => {
@@ -1329,7 +1466,17 @@ async fn final_turn(
     failures: &mut u32,
     stop: &mut watch::Receiver<bool>,
 ) -> Option<Option<Duration>> {
-    let mut clip = s.lock().finals.pop_front()?;
+    let mut clip = {
+        let mut st = s.lock();
+        let clip = st.finals.pop_front()?;
+        if let Some(f) = &clip.first {
+            st.clip_first.insert(clip.seq, f.clone());
+            while st.clip_first.len() > CLIP_FIRSTS_KEPT {
+                st.clip_first.pop_first();
+            }
+        }
+        clip
+    };
     s.key_wake.notify_one();
     let keys = Keyframes {
         first: clip.first.as_deref(),
@@ -1344,7 +1491,9 @@ async fn final_turn(
 
     // Keyframes are reusable, so a failed render goes back in the queue for
     // any free renderer instead of costing the clip.
+    let discarded = s.lock().discard.contains(&clip.seq);
     if let Err(e) = &outcome
+        && !discarded
         && cfg.s.keyframe_source.is_some()
         && clip.retries == 0
         && !s.stopped()
@@ -1415,16 +1564,23 @@ async fn keyframe_loop(cfg: Arc<Config>, s: Arc<Session>) {
 
 /// Make one keyframe and queue the clip it ends. `false`: nothing to do now.
 async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<bool>) -> bool {
-    let (first, reference, skip_image) = {
+    let (first, reference, skip_image, epoch) = {
         let st = s.lock();
+        // A chat line goes ahead of the buffer limit: it must not wait for
+        // the player to drain the queue before its keyframes are made.
         if st.keys.blocked.is_some()
             || st.finals.len() >= cfg.s.max_keyframe_lead
-            || st.occupied() >= cfg.s.buffer_clips + cfg.renderers.len()
+            || (st.occupied() >= cfg.s.buffer_clips + cfg.renderers.len() && st.chat.is_empty())
         {
             return false;
         }
         let cooling = st.keys.image_retry_at.is_some_and(|t| Instant::now() < t);
-        (st.keys.last.clone(), st.keys.reference.clone(), cooling)
+        (
+            st.keys.last.clone(),
+            st.keys.reference.clone(),
+            cooling,
+            st.preempts,
+        )
     };
 
     let Some(first) = first else {
@@ -1432,6 +1588,10 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
     };
 
     let (seq, prompt) = reserve_and_plan(cfg, s).await;
+    if s.lock().preempts != epoch {
+        abandon_turn(s, seq);
+        return true;
+    }
     let chat_at = s.lock().plan_chat_at.take();
     if let Some(t) = chat_at {
         s.lock().chat_at.insert(seq, t);
@@ -1442,14 +1602,18 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
     refs.truncate(cfg.s.image_max_refs);
 
     let started = Instant::now();
+    // The image model gets the lane after the renderers in the status.
+    let span = s.span_begin(cfg.renderers.len(), "keyframe", seq + 1);
     let made = if skip_image {
         Err("image model skipped after repeated failures".to_string())
     } else {
         tokio::select! {
             r = klein_twice(cfg, &prompt, &refs) => r,
             _ = stop.changed() => Err("stream ended".to_string()),
+            _ = preempted(s, epoch) => Err("preempted by chat".to_string()),
         }
     };
+    s.span_end(span, made.is_ok());
     let mut clip = FinalClip {
         seq,
         prompt,
@@ -1460,14 +1624,30 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
     };
     match made {
         Ok((mime, bytes)) => {
+            // The check and the queueing share one lock: a chat line either
+            // sees this pair in the queue or makes it stale before it is kept.
+            let mut st = s.lock();
+            if st.preempts != epoch {
+                drop(st);
+                abandon_turn(s, seq);
+                return true;
+            }
             clip.last = Some(data_uri(mime, &bytes));
-            set_keyframe(
-                s,
+            st.push_keyframe(
+                s.created.elapsed().as_secs_f64(),
                 "image",
                 Some(started.elapsed().as_secs_f64()),
                 mime,
                 bytes,
             );
+            st.finals.push_back(clip);
+            drop(st);
+            s.wake.notify_waiters();
+            return true;
+        }
+        Err(_) if s.lock().preempts != epoch => {
+            abandon_turn(s, seq);
+            return true;
         }
         Err(e) => {
             // Fall back to chaining: this clip renders from its first frame
@@ -1480,6 +1660,29 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
     s.lock().finals.push_back(clip);
     s.wake.notify_waiters();
     true
+}
+
+/// Resolves once a chat line has made the turn that began under `epoch` stale.
+async fn preempted(s: &Session, epoch: u64) {
+    loop {
+        let wake = s.preempt.notified();
+        if s.lock().preempts != epoch {
+            return;
+        }
+        wake.await;
+    }
+}
+
+/// Throw a stale turn away: free its sequence number and beat, and give the
+/// chat lines its plan took back to the queue.
+fn abandon_turn(s: &Session, seq: u64) {
+    let mut st = s.lock();
+    st.inflight.remove(&seq);
+    st.beats.pop_back();
+    st.plan_chat_at = None;
+    for line in std::mem::take(&mut st.last_drained).into_iter().rev() {
+        st.chat.push_front(line);
+    }
 }
 
 /// K_0: the opening prompt with the character reference, if there is one.
@@ -1497,10 +1700,12 @@ async fn first_keyframe(
             .take(cfg.s.image_max_refs)
             .cloned()
             .collect();
+        let span = s.span_begin(cfg.renderers.len(), "keyframe", 0);
         let made = tokio::select! {
             r = klein_twice(cfg, &s.character, &refs) => r,
             _ = stop.changed() => Err("stream ended".to_string()),
         };
+        s.span_end(span, made.is_ok());
         match made {
             Ok((mime, bytes)) => {
                 {
@@ -1570,26 +1775,8 @@ fn set_keyframe(
     mime: &'static str,
     bytes: Bytes,
 ) {
-    let uri = data_uri(mime, &bytes);
     let at = s.created.elapsed().as_secs_f64();
-    let mut st = s.lock();
-    let index = st.keys.count;
-    st.keys.count += 1;
-    st.keys.last = Some(uri);
-    if let Some(sec) = seconds {
-        push_sample(&mut st.stats.keyframe_s, sec);
-    }
-    if st.keyframes.len() >= KEYFRAMES_KEPT {
-        st.keyframes.pop_front();
-    }
-    st.keyframes.push_back(KeyEntry {
-        index,
-        kind,
-        seconds,
-        at,
-        mime,
-        bytes,
-    });
+    s.lock().push_keyframe(at, kind, seconds, mime, bytes);
 }
 
 /// One image request; a second try if it fails.
@@ -1782,10 +1969,22 @@ async fn plan(cfg: &Config, s: &Session) -> String {
     let (chat, beats) = {
         let mut st = s.lock();
         let drained: Vec<(Instant, String)> = st.chat.drain(..).collect();
+        st.last_drained = drained.clone();
         st.plan_chat_at = drained.first().map(|(t, _)| *t);
         let chat: Vec<String> = drained.into_iter().map(|(_, c)| c).collect();
         (chat, st.beats.iter().cloned().collect::<Vec<_>>())
     };
+    let n = cfg.s.planner_beats;
+    {
+        let mut st = s.lock();
+        if !chat.is_empty() {
+            // The beats written ahead did not know about this chat.
+            st.plan_queue.clear();
+        } else if let Some(next) = st.plan_queue.pop_front() {
+            st.push_beat(next.clone());
+            return next;
+        }
+    }
     let fallback = || {
         let last = beats.last().map(String::as_str);
         match (chat.last(), last) {
@@ -1822,17 +2021,37 @@ async fn plan(cfg: &Config, s: &Session) -> String {
                 }
                 user.push_str("</chat>\n\n");
             }
-            user.push_str("Write the next clip's prompt.");
+            if n == 1 {
+                user.push_str("Write the next clip's prompt.");
+            } else {
+                user.push_str(&format!(
+                    "Write the prompts of the next {n} clips, one per line, numbered 1. to {n}. \
+                     Each clip continues straight on from the one before, and together they \
+                     make one coherent short story that answers the chat, if there is any."
+                ));
+            }
             let params = ChatParams {
                 temperature: Some(cfg.s.planner_temperature),
                 top_p: None,
-                max_tokens: Some(cfg.s.planner_max_words * 4),
+                max_tokens: Some(cfg.s.planner_max_words * 4 * n as u32),
             };
             match llm.chat(&cfg.planner_prompt, &user, &params).await {
-                Ok(reply) => match clean_output(&reply.content, true, 1500, &[]) {
-                    Ok(p) => p,
-                    Err(_) => fallback(),
-                },
+                Ok(reply) => {
+                    let mut all = if n == 1 {
+                        clean_output(&reply.content, true, 1500, &[])
+                            .into_iter()
+                            .collect()
+                    } else {
+                        parse_beats(&reply.content, n)
+                    };
+                    if all.is_empty() {
+                        fallback()
+                    } else {
+                        let first = all.remove(0);
+                        s.lock().plan_queue = all.into();
+                        first
+                    }
+                }
                 Err(e) => {
                     s.lock().last_error = Some(format!("planner: {e}"));
                     fallback()
@@ -1841,12 +2060,39 @@ async fn plan(cfg: &Config, s: &Session) -> String {
         }
     };
 
-    let mut st = s.lock();
-    if st.beats.len() >= BEAT_HISTORY {
-        st.beats.pop_front();
-    }
-    st.beats.push_back(prompt.clone());
+    s.lock().push_beat(prompt.clone());
     prompt
+}
+
+/// The numbered lines of a multi-beat plan, cleaned, at most `n`. A reply
+/// with no numbering is taken line by line.
+fn parse_beats(text: &str, n: usize) -> Vec<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let numbered: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| {
+            let digits = l.chars().take_while(char::is_ascii_digit).count();
+            let rest = l[digits..].strip_prefix(['.', ')'])?;
+            (digits > 0).then(|| rest.trim())
+        })
+        .collect();
+    let picked = if numbered.is_empty() {
+        lines
+            .iter()
+            .map(|l| l.trim_start_matches(['-', '*']).trim())
+            .collect()
+    } else {
+        numbered
+    };
+    picked
+        .into_iter()
+        .filter_map(|l| clean_output(l, true, 1500, &[]).ok())
+        .take(n)
+        .collect()
 }
 
 /// The frames a clip starts and ends on, as data URIs.
@@ -2137,6 +2383,83 @@ mod tests {
         st.inflight.remove(&1);
         st.ready.remove(&0);
         assert_eq!(st.playable().iter().map(|c| c.seq).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn parse_beats_strips_numbering_and_caps_the_count() {
+        let t =
+            "Here you go:\n1. Mira opens the door.\n2) She steps out.\n3. Rain starts.\n4. Extra";
+        assert_eq!(
+            parse_beats(t, 3),
+            ["Mira opens the door.", "She steps out.", "Rain starts."]
+        );
+        assert_eq!(parse_beats("- a\n* b", 5), ["a", "b"]);
+    }
+
+    #[test]
+    fn chat_drops_ready_clips_beyond_the_next_group_and_restarts_from_them() {
+        let mut st = State {
+            group: 2,
+            next_seq: 8,
+            ..Default::default()
+        };
+        for q in 0..5 {
+            st.ready.insert(q, clip(q));
+        }
+        st.inflight.extend([5, 6, 7]);
+        st.finals.push_back(FinalClip {
+            seq: 7,
+            prompt: String::new(),
+            first: Some("f7".into()),
+            last: None,
+            retries: 0,
+            chain_back: false,
+        });
+        st.clip_first.insert(3, "f3".into());
+        st.beats.extend((0..8).map(|q| format!("b{q}")));
+        st.drop_speculative();
+        // The next group and one more play; clips 3.. are speculation.
+        assert_eq!(st.ready.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);
+        // 5 and 6 are on renderers and finish into the bin; 7 never started.
+        assert_eq!(st.discard.iter().copied().collect::<Vec<_>>(), [5, 6]);
+        assert!(st.inflight.is_empty() && st.finals.is_empty());
+        assert_eq!(st.keys.last.as_deref(), Some("f3"));
+        assert_eq!(st.beats.len(), 3);
+        assert_eq!(st.dropped_pairs, 5);
+    }
+
+    #[test]
+    fn groups_release_only_when_complete() {
+        let mut st = State {
+            group: 2,
+            next_seq: 4,
+            ..Default::default()
+        };
+        st.inflight.insert(1);
+        st.ready.insert(0, clip(0));
+        st.ready.insert(2, clip(2));
+        st.ready.insert(3, clip(3));
+        // 1 is still rendering: nothing in its group, nor the next, is released.
+        assert!(st.playable().is_empty());
+        st.inflight.remove(&1);
+        st.ready.insert(1, clip(1));
+        assert_eq!(
+            st.playable().iter().map(|c| c.seq).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        // The player took clip 0: clip 1 stays visible with its group.
+        st.ready.remove(&0);
+        assert_eq!(
+            st.playable().iter().map(|c| c.seq).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        // A group whose partner is not reserved yet waits.
+        st.next_seq = 5;
+        st.ready.insert(4, clip(4));
+        assert_eq!(
+            st.playable().iter().map(|c| c.seq).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
     }
 
     #[test]

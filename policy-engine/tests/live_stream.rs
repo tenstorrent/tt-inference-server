@@ -596,12 +596,16 @@ async fn two_renderers_render_final_clips_and_no_scouts() {
         assert_eq!(c["duration"], 10, "no short scout clips");
     }
     let st = status(&h, &id).await;
+    let jobs = st["jobs"].as_array().unwrap();
     assert!(
-        st["jobs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|j| j["kind"] == "final")
+        jobs.iter()
+            .filter(|j| j["kind"] != "keyframe")
+            .all(|j| j["kind"] == "final" && j["renderer"].as_u64().unwrap() < 2)
+    );
+    // The image model shows up as one extra lane after the renderers.
+    assert!(
+        jobs.iter()
+            .any(|j| j["kind"] == "keyframe" && j["renderer"] == 2)
     );
     assert!(st["metrics"]["render_seconds"]["samples"].as_u64().unwrap() >= 3);
     assert!(st["metrics"]["capacity"].as_f64().unwrap() > 0.0);
@@ -674,6 +678,86 @@ async fn chat_before_a_keyframe_reaches_its_beat() {
     );
     let latency = &status(&h, &id).await["metrics"]["chat_to_ready_seconds"];
     assert_eq!(latency["samples"], 1);
+}
+
+#[tokio::test]
+async fn chat_drops_pairs_that_wait_for_a_renderer_and_restarts_from_the_chat() {
+    // Two renderers never finish; the pair for clip 2 waits and the buffer is full.
+    let h = start(
+        &keyframe_extra("buffer_clips: 1\n        max_keyframe_lead: 2"),
+        60_000,
+    )
+    .await;
+    let id = create(&h).await;
+    wait_for("a waiting pair", async || {
+        status(&h, &id).await["finals_waiting"] == serde_json::json!([2])
+    })
+    .await;
+    assert_eq!(posts(&h, "/mockimage/generations").len(), 4);
+
+    let r = h
+        .post_json(
+            &format!("/v1/streams/{id}/chat"),
+            r#"{"user": "ann", "text": "make her dance"}"#,
+        )
+        .await;
+    assert_eq!(r.status, 202);
+    // The waiting pair goes; the chat does not wait for the buffer to drain.
+    wait_for("a new pair made from the chat", async || {
+        let st = status(&h, &id).await;
+        st["dropped_pairs"] == 1 && st["finals_waiting"][0] == 3
+    })
+    .await;
+    assert!(posts(&h, "/mockimage/generations").len() >= 5);
+    let planned_from_chat = h.mock.state.llm_requests.lock().unwrap().iter().any(|r| {
+        r.json()["messages"][1]["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("make her dance"))
+    });
+    assert!(planned_from_chat);
+}
+
+#[tokio::test]
+async fn one_llm_call_plans_several_beats_and_chat_discards_the_rest() {
+    let h = start(
+        &keyframe_extra("planner_beats: 3\n        buffer_clips: 6"),
+        50,
+    )
+    .await;
+    h.mock.state.set_llm(LlmBehavior {
+        reply: LlmReply::Text("1. Mira opens the door.\n2. She steps out.\n3. Rain starts.".into()),
+        ..Default::default()
+    });
+    let id = create(&h).await;
+    wait_for("three clips planned", async || {
+        posts(&h, "/mockvideo/generations").len() >= 3
+    })
+    .await;
+    let prompts: Vec<String> = posts(&h, "/mockvideo/generations")
+        .iter()
+        .map(|p| p["prompt"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        prompts.contains(&"Mira opens the door.".to_string()),
+        "{prompts:?}"
+    );
+    assert!(prompts.contains(&"Rain starts.".to_string()), "{prompts:?}");
+    // Three clips from at most two calls: the second call plans clip 3.
+    assert!(h.mock.state.llm_requests.lock().unwrap().len() <= 2);
+
+    h.post_json(
+        &format!("/v1/streams/{id}/chat"),
+        r#"{"user": "ann", "text": "a dragon lands"}"#,
+    )
+    .await;
+    wait_for("a plan that saw the chat", async || {
+        h.mock.state.llm_requests.lock().unwrap().iter().any(|r| {
+            r.json()["messages"][1]["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("a dragon lands"))
+        })
+    })
+    .await;
 }
 
 #[tokio::test]
