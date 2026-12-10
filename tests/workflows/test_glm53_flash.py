@@ -113,8 +113,16 @@ def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
     assert mm_class == images == (env.get("GLM53_STACK_MM") == "1")
     if images:
         limits = json.loads(dms.vllm_args["limit-mm-per-prompt"])
-        assert limits["image"] > 0 and limits["video"] == 0
+        assert limits["image"] > 0
         assert int(dms.vllm_args["mm-processor-cache-gb"]) == 0
+        # video (tt-metal: frame groups as tower windows) on the 1M profile; its max_image_tokens caps a whole video
+        # too, which keeps every image and frame group inside one tower call (the 4096-patch buckets: no row bands)
+        video = "video" in _spec(impl_id).supported_modalities
+        assert video == (impl_id == "glm53_flash_1m") == (limits["video"] > 0)
+        kwargs = json.loads(dms.vllm_args.get("mm-processor-kwargs", "{}"))
+        assert 4 * int(kwargs["max_image_tokens"]) <= int(
+            dms.env_vars["GLM53_STACK_MM_TOWER_PATCHES"]
+        )
     # the packed short-prompt prefill (GLM53_PF_PACKED) is on the 128K profiles only, and alike on both: image prompts
     # join its replays (tt-metal Glm53Generator._mm_packable); the 1M profiles keep one prompt per replay
     packed = env.get("GLM53_PF_PACKED")

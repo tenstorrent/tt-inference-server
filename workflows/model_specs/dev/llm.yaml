@@ -8373,6 +8373,7 @@ templates:
   supported_modalities:
     - text
     - image
+    - video
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 8
@@ -8450,8 +8451,8 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
-        limit-mm-per-prompt: '{"image": 4, "video": 0}'
-        mm-processor-kwargs: '{"max_image_tokens": 1024}'
+        limit-mm-per-prompt: '{"image": 4, "video": 1}'
+        mm-processor-kwargs: '{"max_image_tokens": 1024}'  # also caps a whole video (one kwarg for both)
         mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
   has_builtin_warmup: true
