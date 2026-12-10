@@ -12,7 +12,11 @@
 # rebuilds only the cheap layers. Reuse the toolchain base with BASE_TAG=<existing tag>.
 #
 # Usage: scripts/build_local_dsv41_image.sh [--skip-base]
-# Env overrides: TT_METAL_DIR, TTIS_DIR, PLUGIN_DIR, CTX_ROOT, BASE_TAG, IMAGE_REPO
+# Env overrides: TT_METAL_DIR, TTIS_DIR, PLUGIN_DIR, CTX_ROOT, BASE_TAG, IMAGE_REPO, MODEL_SPEC_JSON
+#
+# MODEL_SPEC_JSON: a catalog committed in the tt-inference-server checkout, path relative to its root
+# (e.g. release/dsv41_flash_rel8/model_spec.json), baked as the image's model_spec.json. Unset: the
+# catalog is exported from the dev model specs.
 #
 # Each repo is exported at the HEAD commit read at start (uncommitted changes are NOT
 # included); the three shas are recorded in /home/container_app_user/BUILD_INFO.
@@ -69,11 +73,17 @@ PY
 cp -a "$CTX/tis/utils" "$CTX/tis/VERSION" "$CTX/tis/reference_config" "$CTX/tis/workflows" "$CTX/tis/workflow_module" "$CTX/tis/report_module" "$CTX/"
 # models/ is copied after the C++ build (see the Dockerfile): keep it out of the build layers
 mv "$CTX/tt-metal/models" "$CTX/tt-metal-models"
+if [[ -n "${MODEL_SPEC_JSON:-}" ]]; then
+    (cd "$CTX/tis" && git init -q)
+    cp "$CTX/tis/$MODEL_SPEC_JSON" "$CTX/model_spec.json"
+    echo "model_spec.json: $MODEL_SPEC_JSON"
+else
 (cd "$CTX/tis" && git init -q && MODEL_SPECS_ENV=dev python3 -c "
 from pathlib import Path
 from workflows.model_spec import MODEL_SPECS, export_model_specs_json
 n = export_model_specs_json(MODEL_SPECS, Path('$CTX/model_spec.json'))
 print('model_spec.json:', n, 'specs')")
+fi
 cp "$CTX/tis/vllm-tt-metal/vllm.tt-metal.local.Dockerfile" "$CTX/Dockerfile"
 # the workflow clients (run.py --workflow evals/benchmarks, run_workflows.py, llm_module, test_module, launchers, requirements) run FROM THE IMAGE
 # against a server (docker run --entrypoint ... python3 run.py ...): keep the tree (without the parts a client does not need) for the last layer

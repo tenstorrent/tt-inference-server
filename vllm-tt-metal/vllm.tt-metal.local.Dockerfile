@@ -14,7 +14,7 @@
 #                             so a models/ change does not invalidate the build layers)
 #   <ctx>/vllm-tt-plugin      git archive of the vllm-tt-plugin worktree HEAD
 #   <ctx>/vllm-tt-metal/...   this repo's vllm-tt-metal/{src,requirements.txt}
-#   <ctx>/utils, VERSION, reference_config, workflows, workflow_module, report_module, model_spec.json (generated with MODEL_SPECS_ENV=dev)
+#   <ctx>/utils, VERSION, reference_config, workflows, workflow_module, report_module, model_spec.json (MODEL_SPEC_JSON, or generated with MODEL_SPECS_ENV=dev)
 #
 # Layer caching: the builder stage must not see the commit shas (no ARG/ENV of them before
 # the C++ build: an ARG is an implicit env of every later RUN), so a tt-metal commit that
@@ -215,6 +215,21 @@ COPY --chown=${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} \
 # World-writable so a non-root `docker run --user` can create .workflow_venvs / workflow_logs (or bind-mount host dirs there).
 COPY ttis ${HOME_DIR}/tt-inference-server
 RUN chmod -R a+rwX ${HOME_DIR}/tt-inference-server
+
+# AgentX client environment for scripts/dsv41_agentx/run_agentx.sh, created the way run.py creates it at first use
+# (python 3.12 venv, InferenceX at the pinned ref, its aiperf fork) so the client needs no setup at run time.
+# Pass 1 creates the venv and its requirements (the InferenceX hook needs 'requests' from it); pass 2 runs the hook.
+RUN cd ${HOME_DIR}/tt-inference-server \
+    && export HOME=/root MODEL_SPECS_ENV=dev UV_CACHE_DIR=/tmp/uvcache PIP_CACHE_DIR=/tmp/pipcache \
+       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+    && (/usr/bin/python3 scripts/dsv41_agentx/bake_client_env.py || test -x .workflow_venvs/.venv_agentic_traces/bin/python) \
+    && .workflow_venvs/.venv_agentic_traces/bin/python scripts/dsv41_agentx/bake_client_env.py \
+    && chown -R ${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} .workflow_venvs \
+    && chmod -R a+rwX .workflow_venvs \
+    && rm -rf /tmp/uvcache /tmp/pipcache /root/.cache
+
+# The server runs as the host user (docker run --user): tt-metal writes under generated/ at start-up.
+RUN mkdir -p ${TT_METAL_HOME}/generated && chmod -R a+rwX ${TT_METAL_HOME}/generated
 
 # Fix venv symlinks after copy and install additional app requirements
 RUN cd ${PYTHON_ENV_DIR}/bin \
