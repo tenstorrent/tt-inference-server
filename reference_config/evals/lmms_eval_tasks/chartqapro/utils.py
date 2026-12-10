@@ -170,7 +170,9 @@ def _evaluate_single_answer(
             return 1.0 if p_f == 0.0 else 0.0
         change = abs(p_f - t_f) / abs(t_f)
         return 1.0 if change <= max_relative_change else 0.0
-    return float(anls_score(prediction=p.lower(), gold_labels=[t.lower()], threshold=0.5))
+    return float(
+        anls_score(prediction=p.lower(), gold_labels=[t.lower()], threshold=0.5)
+    )
 
 
 def _relaxed_correctness_chartqapro(
@@ -196,7 +198,9 @@ def _relaxed_correctness_chartqapro(
         t_item, p_item = t_list[idx], p_list[idx]
         flag = year_flags[idx] if idx < len(year_flags) else "NO"
         if isinstance(flag, str) and flag.upper() == "YES":
-            scores.append(1.0 if t_item.strip().lower() == p_item.strip().lower() else 0.0)
+            scores.append(
+                1.0 if t_item.strip().lower() == p_item.strip().lower() else 0.0
+            )
         else:
             scores.append(_evaluate_single_answer(t_item, p_item, max_relative_change))
     return sum(scores) / len(scores) if scores else 0.0

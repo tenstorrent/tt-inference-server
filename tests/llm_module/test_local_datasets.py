@@ -155,7 +155,10 @@ class TestCweBench:
 
         def fake_run(cmd, **kwargs):
             calls.append(cmd)
-            assert cmd[3:5] == [cwe_bench.CWE_BENCH_DATASET, cwe_bench.CWE_BENCH_REVISION]
+            assert cmd[3:5] == [
+                cwe_bench.CWE_BENCH_DATASET,
+                cwe_bench.CWE_BENCH_REVISION,
+            ]
             out = Path(cmd[5])
             (out / "tasks" / "c-cwe290-e0ad1617").mkdir(parents=True)
             (out / ".cache").mkdir()

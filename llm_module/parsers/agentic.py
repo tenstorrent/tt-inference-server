@@ -205,9 +205,7 @@ def extract_harbor_metrics(raw: Mapping[str, Any]) -> Dict[str, Any]:
     return metrics
 
 
-def score_all_harbor_trials(
-    job_dir: Path, raw: Mapping[str, Any]
-) -> Dict[str, Any]:
+def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, Any]:
     """Accuracy over every trial in a Harbor job dir, unrewarded trials as 0.
 
     Reads ``<job_dir>/<trial>/result.json`` (Harbor's per-trial results) and

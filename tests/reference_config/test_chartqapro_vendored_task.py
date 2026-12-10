@@ -61,7 +61,10 @@ def utils():
         ("The answer is 42.", "42"),
         ("[2019, 2020]", "[2019, 2020]"),
         # Explanation first, bold answer on the last line.
-        ("Based on the chart, the threshold is **4.1%**.\n1. Around 2005\n\n**3 times**", "3 times"),
+        (
+            "Based on the chart, the threshold is **4.1%**.\n1. Around 2005\n\n**3 times**",
+            "3 times",
+        ),
         ("", ""),
     ],
 )
@@ -83,7 +86,9 @@ def test_official_score_is_the_reply_as_is_and_extracted_is_reported(utils):
 def test_fact_checking_uses_the_official_relaxed_scoring(utils):
     # The official script never applies exact match to Fact Checking.
     doc = {"Answer": ["True"], "Question Type": "Fact Checking", "Year": ["NO"]}
-    assert utils.chartqapro_process_results(doc, ["true"])["relaxed_fact_checking"] == 1.0
+    assert (
+        utils.chartqapro_process_results(doc, ["true"])["relaxed_fact_checking"] == 1.0
+    )
 
 
 @pytest.mark.parametrize(

@@ -109,9 +109,7 @@ def test_qwen38_cwe_bench_runs_the_public_set():
     assert EvalLimitMode.CI_NIGHTLY not in cfg.task_names_map
     assert task.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 20
     assert task.score.gpu_reference_score == 37.0
-    assert (
-        task.score.mode_reference_scores[EvalLimitMode.CI_NIGHTLY].score == 45.0
-    )
+    assert task.score.mode_reference_scores[EvalLimitMode.CI_NIGHTLY].score == 45.0
 
 
 def test_qwen38_serves_images_on_gpu_only():
