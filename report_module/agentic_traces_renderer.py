@@ -621,6 +621,10 @@ def render_agentic_traces(block: Block, metadata: Mapping[str, Any]) -> str:
     if telemetry:
         parts.append(telemetry)
 
+    cost = _cost_section(rows)
+    if cost:
+        parts.append(cost)
+
     config = _vertical_table(rows, CONFIG_FIELDS)
     if config:
         parts.append(
@@ -650,6 +654,71 @@ def render_agentic_traces(block: Block, metadata: Mapping[str, Any]) -> str:
         )
 
     return "\n\n".join(parts)
+
+
+def token_value(row: Mapping[str, Any], prices) -> Optional[Dict[str, float]]:
+    """Dollar value of one run's profiled tokens at ``prices``, and per board-hour.
+
+    Cached input = total input x the measured prefix-cache hit rate (both over the
+    profiling window); without a measured rate every input token is priced uncached.
+    None when the run lacks token totals or its measured duration.
+    """
+    t_in = row.get("total_input_tokens")
+    t_out = row.get("total_output_tokens")
+    dur = row.get("measured_benchmark_duration") or row.get("benchmark_duration")
+    if t_in is None or t_out is None or not dur:
+        return None
+    hit = row.get("measured_prefix_cache_hit_pct")
+    cached = float(t_in) * (float(hit) / 100.0 if hit is not None else 0.0)
+    uncached = float(t_in) - cached
+    usd = (
+        uncached * prices.input_per_mtok
+        + cached * prices.cached_input_per_mtok
+        + float(t_out) * prices.output_per_mtok
+    ) / 1e6
+    hours = float(dur) / 3600.0
+    return {
+        "uncached_input_tokens": uncached,
+        "cached_input_tokens": cached,
+        "output_tokens": float(t_out),
+        "hours": hours,
+        "usd": usd,
+        "usd_per_board_hour": usd / hours,
+        "cache_hit_measured": hit is not None,
+    }
+
+
+def _cost_section(rows: Sequence[Mapping[str, Any]]) -> str:
+    """Token value of each run at the model's list prices, per board-hour."""
+    from reference_config.agentic_traces.token_prices import token_prices_for
+
+    lines = []
+    source = None
+    for row in rows:
+        prices = token_prices_for(str(row.get("model_id") or row.get("model") or ""))
+        value = token_value(row, prices) if prices else None
+        if value is None:
+            continue
+        source = prices
+        hit = "" if value["cache_hit_measured"] else " (no measured cache hit: all input priced uncached)"
+        lines.append(
+            f"| {row.get('label') or row.get('concurrency')} | {round(value['uncached_input_tokens']):,} "
+            f"| {round(value['cached_input_tokens']):,} | {round(value['output_tokens']):,} "
+            f"| {value['hours'] * 60:.1f} | ${value['usd']:.4f} | ${value['usd_per_board_hour']:.4f}{hit} |"
+        )
+    if not lines:
+        return ""
+    header = (
+        "| Run | Uncached In Tok | Cached In Tok | Out Tok | Window (min) | Token Value | Value / Board-Hour |\n"
+        "|:--|--:|--:|--:|--:|--:|--:|"
+    )
+    return (
+        "#### Token Value (Cost Line)\n\n"
+        f"Profiled tokens priced at ${source.input_per_mtok:g} input / ${source.cached_input_per_mtok:g} cached input / "
+        f"${source.output_per_mtok:g} output per 1M tokens ({source.source}); cached input = total input x the "
+        "measured **Cache Hit %**. **Value / Board-Hour** is that value over the measured profiling window, i.e. "
+        "what one board earns per hour at this load.\n\n" + header + "\n" + "\n".join(lines)
+    )
 
 
 def _carries_expected_sweep(rows: Sequence[Mapping[str, Any]]) -> bool:

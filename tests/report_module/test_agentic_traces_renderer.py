@@ -713,3 +713,34 @@ def test_no_telemetry_section_without_charts():
         Block(kind="agentic_traces", data={"records": [_record()]}), METADATA
     )
     assert "Per-point Telemetry" not in out
+
+
+def test_cost_line_prices_tokens_per_board_hour_for_priced_models():
+    from report_module.agentic_traces_renderer import token_value
+    from reference_config.agentic_traces.token_prices import token_prices_for
+
+    prices = token_prices_for("Qwen/Qwen4-35B-A3B")
+    row = {
+        "model_id": "Qwen/Qwen4-35B-A3B",
+        "total_input_tokens": 100_000_000,
+        "total_output_tokens": 1_000_000,
+        "measured_prefix_cache_hit_pct": 90.0,
+        "measured_benchmark_duration": 1800.0,
+    }
+    v = token_value(row, prices)
+    # 10M uncached x 0.06 + 90M cached x 0.003 + 1M out x 0.36 = 0.6 + 0.27 + 0.36
+    assert abs(v["usd"] - 1.23) < 1e-9
+    assert abs(v["usd_per_board_hour"] - 2.46) < 1e-9
+    text = render_agentic_traces(
+        Block(kind="agentic_traces", data=[_record(**row, label="c4")]), METADATA
+    )
+    assert "#### Token Value (Cost Line)" in text and "$2.4600" in text
+
+
+def test_no_cost_line_without_prices_or_totals():
+    text = render_agentic_traces(Block(kind="agentic_traces", data=[_record()]), METADATA)
+    assert "Token Value" not in text
+    from report_module.agentic_traces_renderer import token_value
+    from reference_config.agentic_traces.token_prices import token_prices_for
+
+    assert token_value({"total_input_tokens": 1}, token_prices_for("Qwen/Qwen4-35B-A3B")) is None
