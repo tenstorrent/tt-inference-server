@@ -25,3 +25,11 @@ tt-wan2.2-i2v	p150x4	1	4
 tt-wan2.2-i2v	p150x8	2	4
 tt-wan2.2-i2v	p300x2	2	2
 tt-wan2.2-i2v	t3k	2	4
+tt-wan2.2-i2v-anisora	bh-galaxy	4	8
+tt-wan2.2-i2v-anisora	galaxy_quad	4	32
+tt-wan2.2-i2v-distill	bh-galaxy	4	8
+tt-wan2.2-i2v-distill	galaxy_quad	4	32
+tt-wan2.2-i2v-lightning	bh-galaxy	4	8
+tt-wan2.2-i2v-lightning	galaxy_quad	4	32
+tt-wan2.2-i2v-lora	bh-galaxy	4	8
+tt-wan2.2-i2v-lora	galaxy_quad	4	32

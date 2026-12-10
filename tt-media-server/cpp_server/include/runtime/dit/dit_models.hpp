@@ -18,10 +18,23 @@ namespace tt::dit {
 
 constexpr int kWan22NumFrames = 81;
 
+// The I2V fine-tunes (dit_runners.py, config/constants.py WAN22_*).
+constexpr int WAN22_ANISORA_NUM_STEPS = 8;
+constexpr int WAN22_DISTILL_NUM_STEPS = 4;
+constexpr int WAN22_LIGHTNING_NUM_STEPS = 4;
+constexpr double WAN22_ANISORA_GUIDANCE_SCALE = 3.5;
+/** Distilled weights bake guidance in: both experts run at 1.0. */
+constexpr double WAN22_BAKED_GUIDANCE_SCALE = 1.0;
+/** Fully optimized traces need more than the shared 125 MB region. */
+constexpr long WAN22_ANISORA_BH_TRACE_REGION_BYTES = 200'000'000;
+constexpr long WAN22_DISTILL_BH_TRACE_REGION_BYTES = 200'000'000;
+constexpr double WAN22_LIGHTNING_BOUNDARY_RATIO = 0.875;
+
 /** (height, width): 720p on Galaxy-class meshes, 480p on smaller ones. */
 std::pair<int, int> wan22Resolution(MeshShape mesh);
 
-/** Wan2.2 text-to-video. */
+/** Wan2.2 text-to-video. The base of the family: same resolution, fabric and
+ *  call arguments; the fine-tunes override what differs. */
 class WanModel : public DiTModel {
  public:
   WanModel(RunnerConfig config, ModelSpec spec);
@@ -33,6 +46,16 @@ class WanModel : public DiTModel {
  protected:
   int height_;
   int width_;
+  /** 0: the request decides. Distilled models run a fixed number of steps. */
+  virtual int fixedSteps() const { return 0; }
+  virtual double guidanceScale() const { return 4.0; }
+  virtual double guidanceScale2() const { return 3.0; }
+  /** Distilled models bake guidance in and take no negative prompt. */
+  virtual bool usesNegativePrompt() const { return true; }
+  /** Trace region on a Blackhole Galaxy-class mesh, if larger than the shared
+   *  default. */
+  virtual long largeBhTraceRegion() const { return 0; }
+  int stepsFor(const DiTRequest& request) const override;
 };
 
 /** Image-conditioned Wan2.2: image_prompts go to the pipeline. */
@@ -135,5 +158,64 @@ void LightX2VModel<Base>::addPipelineOptions(Json::Value& options) const {
   options["pipeline"] = "turbo";
   addLightX2VOptions(options, this->spec().logName, videoShift_, audioShift_);
 }
+
+/** AniSora V3.2: 8 steps, real classifier-free guidance of 3.5 on both experts.
+ */
+class WanAniSoraModel : public WanI2VModel {
+ public:
+  using WanI2VModel::WanI2VModel;
+  std::string adapterName() const override { return "wan_anisora"; }
+  std::vector<std::pair<std::string, std::string>> envDefaults() const override;
+
+ protected:
+  int fixedSteps() const override { return WAN22_ANISORA_NUM_STEPS; }
+  double guidanceScale() const override { return WAN22_ANISORA_GUIDANCE_SCALE; }
+  double guidanceScale2() const override {
+    return WAN22_ANISORA_GUIDANCE_SCALE;
+  }
+  long largeBhTraceRegion() const override {
+    return WAN22_ANISORA_BH_TRACE_REGION_BYTES;
+  }
+};
+
+/** LightX2V 4-step distilled weights: guidance is baked in. */
+class WanDistillModel : public WanI2VModel {
+ public:
+  using WanI2VModel::WanI2VModel;
+  std::string adapterName() const override { return "wan_distill"; }
+  std::vector<std::pair<std::string, std::string>> envDefaults() const override;
+
+ protected:
+  int fixedSteps() const override { return WAN22_DISTILL_NUM_STEPS; }
+  double guidanceScale() const override { return WAN22_BAKED_GUIDANCE_SCALE; }
+  double guidanceScale2() const override { return WAN22_BAKED_GUIDANCE_SCALE; }
+  bool usesNegativePrompt() const override { return false; }
+  long largeBhTraceRegion() const override {
+    return WAN22_DISTILL_BH_TRACE_REGION_BYTES;
+  }
+};
+
+/** LoRA adapters from LORA_HIGH_PATH / LORA_LOW_PATH fused into both experts.
+ */
+class WanLoraModel : public WanI2VModel {
+ public:
+  using WanI2VModel::WanI2VModel;
+  std::string adapterName() const override { return "wan_lora"; }
+  Json::Value adapterOptions(const HostEnv& host) const override;
+};
+
+/** lightx2v Wan2.2-Lightning 4-step LoRA; downloaded unless LORA_*_PATH is set.
+ */
+class WanLightningModel : public WanLoraModel {
+ public:
+  using WanLoraModel::WanLoraModel;
+  Json::Value adapterOptions(const HostEnv& host) const override;
+
+ protected:
+  int fixedSteps() const override { return WAN22_LIGHTNING_NUM_STEPS; }
+  double guidanceScale() const override { return WAN22_BAKED_GUIDANCE_SCALE; }
+  double guidanceScale2() const override { return WAN22_BAKED_GUIDANCE_SCALE; }
+  bool usesNegativePrompt() const override { return false; }
+};
 
 }  // namespace tt::dit
