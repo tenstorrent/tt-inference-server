@@ -520,6 +520,18 @@ qwen4_35b_a3b_qb2_agentic_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/autoports/qwen_qwen4_35b_a3b",
 )
+# Qwen/Qwen4-35B-A3B OpenRouter product (RC1: 4 seats at 1M, host KV offload), served from the agentic-models image
+# like the other QB2 packages. Its serving recipe is the package's vllm/tti_spec.yaml (top level = variant
+# qwen4-35b-a3b-qb2-or1m); the dev/llm.yaml row repeats it, and an agentic-models test keeps the two equal.
+# code_revision = RC1 (tag qwen4-rc1 in agentic-models).
+QWEN4_RC1_AGENTIC_MODELS_REVISION = "64e3a19"  # TODO(A): full SHA of agentic-models qwen4-rc1
+qwen4_35b_a3b_qb2_or1m_impl = ImplSpec(
+    impl_id="qwen4_35b_a3b_qb2_or1m",
+    impl_name="qwen4-35b-a3b-qb2-or1m",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen4_35b_a3b/vllm",
+    code_revision=QWEN4_RC1_AGENTIC_MODELS_REVISION,
+)
 # tenstorrent/agentic-models main at the merge of tenstorrent/agentic-models#300, the first
 # commit that holds all seven QB2 packages these impls serve (source links use it, not the
 # spec's tt_metal_commit, which names a tt-metal commit).
@@ -689,6 +701,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen4_35b_a3b_qb2": qwen4_35b_a3b_qb2_impl,
     "qwen4_35b_a3b_qb2_1m": qwen4_35b_a3b_qb2_1m_impl,
     "qwen4_35b_a3b_qb2_agentic": qwen4_35b_a3b_qb2_agentic_impl,
+    "qwen4_35b_a3b_qb2_or1m": qwen4_35b_a3b_qb2_or1m_impl,
     "k2_horizon_7b_qb2": k2_horizon_7b_qb2_impl,
     "k2_horizon_mova_qb2": k2_horizon_mova_qb2_impl,
     "qwen36_35b_a3b_qb2": qwen36_35b_a3b_qb2_impl,

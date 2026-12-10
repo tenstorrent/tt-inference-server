@@ -13057,6 +13057,106 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 1,
                 },
             ),
+            # Release RC1 (OpenRouter product, 4 seats at 1M): tau3 banking as GLM 5.3 / MiMo run it. The served model is
+            # also the simulated user and the NL verifier (TAU2_*_MODEL), so the score is not comparable to OpenRouter-
+            # harness tau runs with Gemini as the user. 4 trials at once: with the provider gate off, vLLM queues what
+            # exceeds the 4 seats (agent + user-sim calls), so nothing is refused; the 97 tasks run as their own CI part.
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    n_concurrent_trials=4,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=4 * 60 * 60,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 1.0,
+                        # Must stay a JSON *string* (the adapter shlex-quotes it onto the container command line).
+                        "llm_args_json": '{"top_p": 0.95, "top_k": 20}',
+                        "max_steps": 200,
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 600,
+                    },
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/Qwen/Qwen4-35B-A3B",
+                    },
+                    prepull_images=["python:3.12-slim"],
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/Qwen/Qwen4-35B-A3B",
+                    },
+                    task_names_map={
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-031",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-032",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-052",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-002",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+            ),
+            # Release RC1: generate-then-answer LongBench v2 over the 1M window. Measured with the Qwen4 tokenizer (A,
+            # 12-10): 67 of the 503 contexts fall in 256K..1,010,000 (48 in 256-512K, 12 in 512-768K, 6 in 768-878K, 1 at
+            # ~990K; mean 451K, 2.07 h of cold prefill). ISL is counted with Qwen3.6's tokenizer: the same BPE vocabulary
+            # (Qwen4 README) without Qwen4's remote-code tokenizer, which the eval venv cannot load. 1,010,000 + 32K
+            # generation + the wrapper stay below 1,048,576. 4 h per request as MiMo (its 900K prompts were cut at 2 h).
+            # Shardable (lm-eval): run.py --eval-tasks longbench2_generate --eval-shard i/2.
+            EvalTask(
+                task_name="longbench2_generate",
+                max_concurrent=4,
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                tokenizer_backend="None",
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 32 * 1024,
+                    "until": ["<|im_end|>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                    "stream": "true",
+                },
+                custom_dataset_kwargs={
+                    "minimum_isl": 256 * 1024,
+                    "maximum_isl": 1_010_000,
+                    "pretrained": "Qwen/Qwen3.6-35B-A3B",
+                    "tokenizer_num_proc": 32,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
         ],
     ),
     EvalConfig(
@@ -15988,6 +16088,27 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             t
             for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
             if t.task_name in _qwen4_eval_tasks(["r1_gpqa_diamond", "deepswe"])
+        ],
+    ),
+    # Qwen4 release RC1 (--impl qwen4-35b-a3b-qb2-or1m, the OpenRouter product, 4 seats at 1M). The Shield release job
+    # runs r1_gpqa_diamond only (models-ci-config: --eval-tasks r1_gpqa_diamond), tau3 and LongBench2 run as their own
+    # parts (--eval-tasks tau3_bench_banking; --eval-tasks longbench2_generate --eval-shard i/2). GPQA-198 once, as
+    # MiMo, 4 at a time (the 4 seats) with a 4 h per-request limit. DeepSWE is not part of the release (run separately).
+    "qwen4-35b-a3b-qb2-release": EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            (
+                replace(
+                    t,
+                    max_concurrent=4,
+                    model_kwargs={**(t.model_kwargs or {}), "max_length": 1048576, "timeout": 4 * 60 * 60},
+                )
+                if t.task_name == "r1_gpqa_diamond"
+                else t
+            )
+            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
+            if t.task_name
+            in _qwen4_eval_tasks(["r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"])
         ],
     ),
     # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,

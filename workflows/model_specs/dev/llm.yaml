@@ -8760,6 +8760,90 @@ templates:
       tokenizer_trust_remote_code: true
       # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
       eval_config_variant: qwen4-35b-a3b-qb2-agentic
+# Qwen/Qwen4-35B-A3B OpenRouter product, RC1 (--impl qwen4-35b-a3b-qb2-or1m): 4 seats at 1,048,576, KV pool 1,607,680
+# (DRAM-bound plan, served on p05t02), host KV offload 96 GB (vLLM OffloadingConnector + the package's TTOffloadingSpec;
+# needs the agentic-models image with the vllm-tt-plugin offload hook), qwen4_coder tool parser, OpenRouter effort map,
+# chat-template render timeout 600 s. Generated from agentic-models qwen4-rc1 src/agentic_models/models/qwen4_35b_a3b/
+# vllm/tti_spec.yaml (top level); an agentic-models test keeps this row equal to it. Release report parts: the
+# qwen4-35b-a3b-qb2-release eval variant, the Qwen4 benchmark grid and the AgentX FULL c4/c2 config.
+- weights:
+  - Qwen/Qwen4-35B-A3B
+  impl: qwen4_35b_a3b_qb2_or1m
+  inference_engine: VLLM
+  min_disk_gb: 165
+  min_ram_gb: 96
+  model_type: LLM
+  supported_modalities:
+  - text
+  device_model_specs:
+  - device: P300X2
+    max_concurrency: 4
+    max_context: 1048576
+    max_tokens_all_users_override: 1607680
+    default_impl: false
+    tensor_cache_timeout: 10800.0
+    env_vars:
+      MESH_DEVICE: P300x2
+      TT_MODEL_CLASS_OVERRIDES: Qwen4TTForCausalLM=models.autoports.qwen_qwen4_35b_a3b.tt.generator_vllm:Qwen4TTForCausalLM
+      TT_MESH_GRAPH_DESC_PATH: ../../tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qb2_1x4_ring_mgd.textproto
+      TT_METAL_TRACE_ALLOC_TRACKING: '1'
+      QWEN4_BACKEND: real
+      QWEN4_BUILD_CACHES: '1'
+      QWEN4_CACHE_IN_TT_CACHE_PATH: '1'
+      QWEN4_PLE_SOURCE: ckpt
+      QWEN4_PLE_FMT: bfp8
+      QWEN4_KV_FMT: bfp8
+      QWEN4_POOL_LONG_CORES: '1'
+      QWEN4_DRAM_PEAK: '1'
+      QWEN4_OFFLOAD_GB: '96'
+      QWEN4_DECODE_BUCKETS: auto
+      QWEN4_DECODE_ASYNC_READ: '1'
+      QSA_PF_KV_LATE: '1'
+      QSA_PF_SDPA_PRESCALE: '1'
+      QSA_PF_SPARSE_MIN: '65536'
+      QSA_PF_SPARSE_PAIR: '1'
+      QSA_PF_SCORE2: '1'
+      QSA_PF_SELBM: '1'
+      TT_METAL_OPERATION_TIMEOUT_SECONDS: '300.0'
+      VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: '600'
+    vllm_args:
+      revision: 849378c8db0d4537b7c6731738147378729d8920
+      tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
+      trust-remote-code: true
+      hf-overrides: '{"architectures":["Qwen4TTForCausalLM"]}'
+      block_size: '32'
+      max_num_seqs: '4'
+      max_model_len: '1048576'
+      max_num_batched_tokens: '8192'
+      enable-prefix-caching: true
+      async-scheduling: true
+      override_generation_config: '{"top_k": 20}'
+      enable-prompt-tokens-details: true
+      chat-template: /home/container_app_user/cache_root/weights/hub/models--Qwen--Qwen4-35B-A3B/snapshots/849378c8db0d4537b7c6731738147378729d8920/tokenizer-compat/chat_template.jinja
+      default-chat-template-kwargs: '{"reasoning_effort": "high", "preserve_thinking": true}'
+      reasoning_parser: qwen3
+      enable_auto_tool_choice: true
+      tool-parser-plugin: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_tool_parser.py
+      tool_call_parser: qwen4_coder
+      reasoning-effort-map: '{"max": "xhigh", "medium": "high", "minimal": "low"}'
+      kv-transfer-config: '{"kv_connector": "OffloadingConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"spec_name": "TTOffloadingSpec", "spec_module_path": "agentic_models.models.qwen4_35b_a3b.vllm.offload.tt_offload_spec2",
+        "block_size": 1024}}'
+    override_tt_config:
+      sample_on_device_mode: all
+      trace_mode: decode_only
+      trace_region_size: 268435456
+      fabric_config: FABRIC_2D_TORUS_X
+      worker_l1_size: 1268832
+      l1_small_size: 24576
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen4_coder
+      checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
+      tokenizer_trust_remote_code: true
+      eval_config_variant: qwen4-35b-a3b-qb2-release
 # Qwen/Qwen4-35B-A3B 1M profile (--impl qwen4-35b-a3b-qb2-1m): the same model code and caches as qwen4-35b-a3b-qb2,
 # one 1M-token sequence, 8-bit n-gram table. A showcase profile, not the release (8 seats at 512K): the 1M benchmark
 # rows at 1 user (one 1M prefill would stall a shared server for ~30 min); not in models-ci-config.

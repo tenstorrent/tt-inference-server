@@ -45,12 +45,14 @@ QB2_VARIANTS = {
     "qwen36_35b_a3b_qb2": (QWEN35, "qwen36-35b-a3b-qb2"),
 }
 # Qwen4-35B-A3B's QB2 serving profiles split its shared config: GPQA on the 16-seat
-# default, DeepSWE on the 8-seat agentic profile, no evals on the 1M profile.
+# default, DeepSWE on the 8-seat agentic profile, no evals on the 1M profile; the release (or1m) runs GPQA,
+# tau3 and LongBench2.
 QWEN4 = "Qwen/Qwen4-35B-A3B"
 QWEN4_VARIANTS = {
     "qwen4_35b_a3b_qb2": (QWEN4, "qwen4-35b-a3b-qb2"),
     "qwen4_35b_a3b_qb2_agentic": (QWEN4, "qwen4-35b-a3b-qb2-agentic"),
     "qwen4_35b_a3b_qb2_1m": (QWEN4, "qwen4-35b-a3b-qb2-1m"),
+    "qwen4_35b_a3b_qb2_or1m": (QWEN4, "qwen4-35b-a3b-qb2-release"),
 }
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
 QB2_ONLY_REPOS = {
@@ -180,8 +182,23 @@ def test_qwen4_profiles_split_the_shared_tasks():
         "qwen4-35b-a3b-qb2": [],
         "qwen4-35b-a3b-qb2-agentic": ["r1_gpqa_diamond", "deepswe"],
         "qwen4-35b-a3b-qb2-1m": [],
+        "qwen4-35b-a3b-qb2-release": ["r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"],
     }
-    assert sorted(sum(split.values(), [])) == sorted(shared)
+    # every shared task is some profile's; GPQA is both the agentic profile's and the release's
+    assert set(sum(split.values(), [])) == set(shared)
+
+
+def test_qwen4_release_variant_limits():
+    tasks = {t.task_name: t for t in EVAL_CONFIG_VARIANTS["qwen4-35b-a3b-qb2-release"].tasks}
+    gpqa = tasks["r1_gpqa_diamond"]
+    assert gpqa.max_concurrent == 4 and gpqa.model_kwargs["timeout"] == 4 * 60 * 60
+    # the shared GPQA task (agentic profile) keeps its own settings
+    shared = {t.task_name: t for t in ALL_EVAL_CONFIGS[QWEN4].tasks}["r1_gpqa_diamond"]
+    assert shared.max_concurrent == 16
+    lb2 = tasks["longbench2_generate"]
+    assert lb2.max_concurrent == 4 and lb2.model_kwargs["timeout"] == 4 * 60 * 60
+    assert lb2.custom_dataset_kwargs["maximum_isl"] + lb2.gen_kwargs["max_gen_toks"] < 1048576
+    assert tasks["tau3_bench_banking"].agentic_eval_config.n_concurrent_trials == 4
 
 
 def test_resolve_eval_config_uses_variant_only_when_named():
