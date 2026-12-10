@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 // MODEL_RUNNER -> model. One row per runner of the Python server's
-// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V and
-// MiniMax-H3.
+// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V,
+// MiniMax-H3 and Mochi-1.
 
 #include <algorithm>
 
@@ -19,11 +19,15 @@ using Meshes = std::map<std::string, MeshShape>;
 const char* const WAN_T2V = "Wan-AI/Wan2.2-T2V-A14B-Diffusers";
 const char* const WAN_I2V = "Wan-AI/Wan2.2-I2V-A14B-Diffusers";
 const char* const H3 = "MiniMaxAI/MiniMax-H3";
+const char* const MOCHI = "genmo/mochi-1-preview";
 
 const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
                            {"p150x4", {1, 4}}, {"p150x8", {2, 4}},
                            {"p300x2", {2, 2}}, {"galaxy_quad", {4, 32}}};
+const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},    {"galaxy", {4, 8}},
+                             {"p150x4", {1, 4}}, {"p150x8", {2, 4}},
+                             {"p300x2", {2, 2}}, {"galaxy_quad", {4, 32}}};
 Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
@@ -86,6 +90,11 @@ const Entry ENTRIES[] = {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
            c, video("MiniMaxH3-Ref2VA-LightX2V", H3_LIGHT_MESHES, H3), 12.0,
            3.0);
+     }},
+    // Mochi-1
+    {"tt-mochi-1",
+     [](const RunnerConfig& c) {
+       return make<MochiModel>(c, video("Mochi1", MOCHI_MESHES, MOCHI));
      }},
 };
 

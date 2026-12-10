@@ -75,11 +75,12 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 
 // -- registry and tables ----------------------------------------------------
 
-TEST(DiTRegistry, ServesTheWanAndMiniMaxRunners) {
+TEST(DiTRegistry, ServesTheRunnersOfThisServer) {
   const std::vector<std::string> expected = {"tt-minimax-h3-fl2va",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
                                              "tt-minimax-h3-ref2va-lightx2v",
+                                             "tt-mochi-1",
                                              "tt-wan2.2",
                                              "tt-wan2.2-i2v"};
   EXPECT_EQ(supportedRunners(), expected);
@@ -244,6 +245,40 @@ TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
   const Json::Value i2vCall = i2v->buildCall(r);
   EXPECT_EQ(i2vCall["image_prompts"].size(), 1u);
   EXPECT_FALSE(i2vCall.isMember("references"));
+}
+
+// -- Mochi-1 ----------------------------------------------------------------
+
+TEST(DiTMochi, CallMatchesThePythonServer) {
+  const auto model = make("tt-mochi-1");
+  Json::Value expected;
+  expected["prompts"].append("x");
+  expected["negative_prompts"].append("");
+  expected["num_inference_steps"] = 5;
+  expected["guidance_scale"] = 3.5;
+  expected["seed"] = 2;
+  EXPECT_EQ(model->buildCall(
+                request(R"({"prompt":"x","num_inference_steps":5,"seed":2})")),
+            expected);
+
+  const Json::Value call =
+      model->buildCall(request(R"({"prompt":"x","negative_prompt":"blurry"})"));
+  EXPECT_EQ(call["negative_prompts"][0].asString(), "blurry");
+  EXPECT_EQ(call["num_inference_steps"].asInt(), 20);
+}
+
+TEST(DiTMochi, CheckpointIsTheRepoUnlessWeightsAreGivenAndNoFabricIsSet) {
+  RunnerConfig c;
+  c.modelRunner = "tt-mochi-1";
+  c.device = "galaxy";
+  EXPECT_EQ(createModel(c)->checkpoint(), "genmo/mochi-1-preview");
+  c.modelWeightsPath = "/w";
+  const auto model = createModel(c);
+  EXPECT_EQ(model->checkpoint(), "/w");
+  EXPECT_EQ(model->adapterOptions({})["checkpoint"].asString(), "/w");
+  EXPECT_EQ(model->mesh(), (MeshShape{4, 8}));
+  EXPECT_EQ(model->deviceParams({true}), DeviceParams{});
+  EXPECT_EQ(model->outputKind(), OutputKind::Video);
 }
 
 TEST(DiTRequestTest, ConvertsAServerRequestFieldByField) {
