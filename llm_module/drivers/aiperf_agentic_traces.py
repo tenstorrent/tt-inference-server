@@ -55,7 +55,7 @@ _CACHE_HIT_TOKEN_SOURCE = "local_cache_hit"
 # The delta-bodies proxy runs in its own network namespace so its upstream
 # sockets get BBR and keep their window across think-time gaps, without
 # touching the runner's other traffic.
-DELTA_PROXY_IMAGE = "python:3.12-slim"
+DELTA_PROXY_IMAGE = "mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 DELTA_PROXY_SYSCTLS = (
     "net.ipv4.tcp_congestion_control=bbr",
     "net.ipv4.tcp_slow_start_after_idle=0",
