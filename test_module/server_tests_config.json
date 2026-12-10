@@ -46,6 +46,8 @@
       "Lightricks/LTX-2.3-distilled",
       "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
       "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash",
       "MiniMaxAI/MiniMax-H3-FL2VA",
       "MiniMaxAI/MiniMax-H3-Ref2VA"
     ],
@@ -1256,6 +1258,26 @@
       "id_name": "minimax-h3-ref2va-lightx2v",
       "weights": [
         "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va_hyperflow_flash": {
+      "id_name": "minimax-h3-fl2va-hyperflow-flash",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_hyperflow_flash": {
+      "id_name": "minimax-h3-ref2va-hyperflow-flash",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash"
       ],
       "category": "VIDEO",
       "compatible_devices": [

@@ -588,6 +588,61 @@ def test_minimax_h3_lightx2v_dev_spec_serves_the_lightx2v_runner(
     assert set(prebuilt["kernel_build_env"]) <= set(env)
 
 
+@pytest.mark.parametrize(
+    "weights, runner, partition",
+    [
+        (
+            "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash",
+            "tt-minimax-h3-fl2va-hyperflow-flash",
+            "fl2va_bf16",
+        ),
+        (
+            "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash",
+            "tt-minimax-h3-ref2va-hyperflow-flash",
+            "ref2va_bf16",
+        ),
+    ],
+)
+def test_minimax_h3_flash_dev_spec_serves_the_flash_runner(weights, runner, partition):
+    templates = load_templates_from_yaml(MODEL_SPECS_DIR / "dev" / "video.yaml")
+    template = next(t for t in templates if t.weights == [weights])
+    (spec,) = template.expand_to_specs()
+
+    assert spec.model_name == weights.split("/")[1]
+    assert spec.hf_weights_repo == "MiniMaxAI/MiniMax-H3"
+    assert spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
+    assert spec.device_model_spec.max_concurrency == 1
+
+    env = spec.env_vars
+    assert env["MODEL_RUNNER"] == runner
+    assert "MODEL_WEIGHTS_DIR" not in env
+    weights_dir = f"/home/container_app_user/cache_root/weights/{spec.model_name}"
+    assert env["MINIMAX_H3_MODEL_PATH"] == weights_dir
+
+    # The partition path the runner reads is where setup_host puts the extra files.
+    extras = spec.metadata["hf_extra_files"]
+    assert {e["repo"] for e in extras} == {"VideoRebirthAI/hyperflow-h3-flash"}
+    assert {e["local_subdir"] for e in extras} == {"hyperflow-h3-flash"}
+    assert env["MINIMAX_H3_FLASH_PATH"] == f"{weights_dir}/hyperflow-h3-flash"
+    filenames = {e["filename"] for e in extras}
+    assert all(name.startswith(f"{partition}/") for name in filenames)
+    assert f"{partition}/config.json" in filenames
+    assert any(name.endswith(".safetensors.index.json") for name in filenames)
+
+    # Flash replaces the transformer: the base repo's transformer partitions are never fetched.
+    assert {"transformer/*", "transformer_ref/*"} <= set(
+        spec.metadata["hf_download_excludes"]
+    )
+    assert not any("transformer" in glob for glob in spec.metadata["hf_required_globs"])
+    for pinned in (
+        "MINIMAX_H3_LORA_PATH",
+        "MINIMAX_H3_NUM_INFERENCE_STEPS",
+        "MINIMAX_H3_VIDEO_SHIFT",
+        "MINIMAX_H3_AUDIO_SHIFT",
+    ):
+        assert pinned not in env
+
+
 def test_device_profile_can_narrow_the_template_modalities():
     """``supported_modalities`` is template-wide; a device block that serves the
     text model only narrows it for that profile, the others keep the template's."""
