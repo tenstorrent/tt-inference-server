@@ -57,6 +57,11 @@ class StageTimer:
                 self.seconds[name] = time.monotonic() - started
 
 
+class MediaDecodeError(ValueError):
+    """A request's media payload could not be decoded. The client's mistake:
+    every rank hits it before the pipeline runs, so the service stays up."""
+
+
 def decode_base64(data: str) -> bytes:
     """Bytes of a base64 string, with or without a data: URL prefix and with
     the padding JSON transport may have stripped restored."""
