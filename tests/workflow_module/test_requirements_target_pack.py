@@ -606,6 +606,79 @@ def test_harness_concurrency_falls_back_when_document_is_silent(doc):
     )
 
 
+def _with_donor_device_override(pack, monkeypatch, task_name, override):
+    """Give the borrowed template of ``task_name`` a SUPER_CLUSTER override."""
+    from dataclasses import replace
+
+    template, name = pack._find_task_template((task_name,))
+    assert name == task_name
+    donor = replace(template, device_overrides={"SUPER_CLUSTER": override})
+    find = pack._find_task_template
+    monkeypatch.setattr(
+        pack,
+        "_find_task_template",
+        lambda candidates: (
+            (donor, task_name) if task_name in candidates else find(candidates)
+        ),
+    )
+    return next(
+        t for t in pack.eval_config(pack._doc.model.name).tasks if t.task_name == name
+    )
+
+
+def test_document_concurrency_wins_over_device_override(doc, pack, monkeypatch):
+    """The donor's device override must not undo maxConcurrencyPerInstance."""
+    concurrency = doc.deployment.max_concurrency_per_instance
+    task = _with_donor_device_override(
+        pack,
+        monkeypatch,
+        "terminal_bench_2",
+        {"agentic_eval_config": {"n_concurrent_trials": concurrency + 7}},
+    )
+
+    resolved = pack.resolve_eval_task_for_device(task, "SUPER_CLUSTER")
+
+    assert resolved.agentic_eval_config.n_concurrent_trials == concurrency
+    assert resolved.device_overrides == {}
+
+
+def test_document_score_gate_wins_over_device_override(doc, pack, monkeypatch):
+    """Not only concurrency: every value the document sets outranks the device's."""
+    task = _with_donor_device_override(
+        pack, monkeypatch, "terminal_bench_2", {"score": {"tolerance": 0.987}}
+    )
+    expected = task.score.tolerance
+    assert expected != 0.987
+
+    resolved = pack.resolve_eval_task_for_device(task, "SUPER_CLUSTER")
+
+    assert resolved.score.tolerance == expected
+
+
+def test_device_override_applies_when_document_is_silent(doc, monkeypatch):
+    from dataclasses import replace
+
+    silent = replace(
+        doc, deployment=replace(doc.deployment, max_concurrency_per_instance=None)
+    )
+    pack = RequirementsTargetPack(silent, TenstorrentTargetPack())
+    task = _with_donor_device_override(
+        pack,
+        monkeypatch,
+        "terminal_bench_2",
+        {"agentic_eval_config": {"n_concurrent_trials": 9}},
+    )
+
+    resolved = pack.resolve_eval_task_for_device(task, "SUPER_CLUSTER")
+    assert resolved.agentic_eval_config.n_concurrent_trials == 9
+    elsewhere = pack.resolve_eval_task_for_device(task, "GPU")
+    assert (
+        elsewhere.agentic_eval_config.n_concurrent_trials
+        == task.agentic_eval_config.n_concurrent_trials
+        != 9
+    )
+
+
 def test_eval_task_synthesis_rejects_harness_backed_task(pack, monkeypatch):
     # SWE-bench needs its SWEbenchEvalConfig harness wiring, which cannot be
     # synthesized — with no catalog template it must fail loudly.
