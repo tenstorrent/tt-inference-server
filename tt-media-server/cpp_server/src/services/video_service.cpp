@@ -76,6 +76,9 @@ domain::video::VideoResponse responseFromJson(uint32_t taskId,
 constexpr size_t DEFAULT_MAX_JOBS = 10000;
 // Python job_retention_seconds
 constexpr int64_t DEFAULT_JOB_RETENTION_SECONDS = 86400;
+// Task ids of canary probes. Probes are told apart by FLAG_CANARY, not by the
+// id; the high range only keeps them clear of request ids in the logs.
+constexpr uint32_t CANARY_TASK_ID_BASE = 0xF0000000U;
 
 int64_t envInt64(const char* name, int64_t fallback) {
   const char* value = std::getenv(name);
@@ -214,6 +217,7 @@ VideoService::VideoService(
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
   }
+  makeCanaryMonitor();
   TT_LOG_INFO(
       "[VideoService] Initialized worker-backed video service "
       "(workers={}, max_queue_size={}, payload_dir='{}')",
@@ -239,6 +243,7 @@ VideoService::VideoService(config::VideoConfig config)
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
   }
+  makeCanaryMonitor();
   TT_LOG_INFO(
       "[VideoService] Initialized in-process video service (runner on a "
       "thread of this process, in-memory queue, max_queue_size={}, "
@@ -251,6 +256,163 @@ VideoService::~VideoService() {
   stopSweeper();
   stop();
   if (outputDirLockFd_ >= 0) ::close(outputDirLockFd_);
+}
+
+// Both modes: isModelReady() and currentQueueSize() are overridden per mode,
+// and sendCanaryProbe() picks the shm queue or the in-process runner thread.
+void VideoService::makeCanaryMonitor() {
+  canary = std::make_unique<CanaryMonitor>(
+      CanaryConfig::fromEnv(), runnerInUse(),
+      CanaryMonitor::Hooks{[this] { return isModelReady(); },
+                           [this](bool deep, double timeoutSeconds) {
+                             return sendCanaryProbe(deep, timeoutSeconds);
+                           },
+                           [this] { return runningTaskCount(); }});
+}
+
+std::optional<CanaryStatus> VideoService::canaryStatus() const {
+  if (!canary) return std::nullopt;
+  return canary->status();
+}
+
+CanaryProbeResult VideoService::sendCanaryProbe(bool deep,
+                                                double timeoutSeconds) {
+  using Clock = std::chrono::steady_clock;
+  std::unique_lock<std::mutex> lock(canaryMutex);
+  if (canaryStopping) return {CanaryProbeOutcome::Skipped, 0.0};
+
+  if (canaryProbe.taskId == 0) {
+    canarySeq = (canarySeq + 1) & 0x0FFFFFFFU;
+    const uint32_t taskId = CANARY_TASK_ID_BASE | canarySeq;
+    canaryProbe = OutstandingProbe{};
+    canaryProbe.taskId = taskId;
+    canaryProbe.deep = deep;
+    canaryProbe.timeoutSeconds = timeoutSeconds;
+    canaryProbe.sentAt = Clock::now();
+    bool pushed = false;
+    if (inProcess_) {
+      // The runner thread takes the probe before its next task and answers
+      // through deliverCanaryAnswer(). Lock order: canaryMutex, then inMutex_.
+      std::lock_guard<std::mutex> inLock(inMutex_);
+      if (!inStop_ && !inLoopExited_.load(std::memory_order_acquire)) {
+        inProcessProbe = InProcessProbe{taskId, deep};
+        pushed = true;
+      }
+    } else {
+      try {
+        // Never blocks: the queue has one slot reserved for the probe, and a
+        // full queue means the system is busy, not dead (Python skips too).
+        pushed =
+            queueSet() != nullptr && queueSet()->taskQueue &&
+            queueSet()->taskQueue->tryPush(
+                tt::ipc::media_payload::MediaPayloadTask::canary(taskId, deep));
+      } catch (const std::exception& e) {
+        TT_LOG_WARN("[VideoService] Canary probe push failed: {}", e.what());
+      }
+    }
+    if (!pushed) {
+      TT_LOG_WARN("[VideoService] Cannot queue the canary probe; skipping it");
+      canaryProbe = OutstandingProbe{};
+      return {CanaryProbeOutcome::Skipped, 0.0};
+    }
+    if (inProcess_) inCv_.notify_one();
+  } else if (deep && !canaryProbe.deep) {
+    // An earlier shallow probe was never answered. A deep probe must not wait
+    // on it (for the long deep timeout) and count its miss as a deep one: skip
+    // it, and the next shallow probe waits for the stuck one again.
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  // Otherwise an earlier probe was never answered. Wait for that one again; a
+  // second probe on the queue would only pile up behind a stuck worker.
+
+  canaryProbe.waiting = true;
+  const bool answered = canaryCv.wait_for(
+      lock, std::chrono::duration<double>(timeoutSeconds),
+      [this] { return canaryProbe.answered || canaryStopping; });
+  canaryProbe.waiting = false;
+  if (canaryStopping && !canaryProbe.answered) {
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  if (!answered) {
+    TT_LOG_WARN(
+        "[VideoService] Canary {} probe (task {}) timed out after {:.1f}s",
+        deep ? "deep" : "shallow", canaryProbe.taskId, timeoutSeconds);
+    return {CanaryProbeOutcome::Miss, 0.0};
+  }
+  const OutstandingProbe done = canaryProbe;
+  canaryProbe = OutstandingProbe{};
+  const double latencySeconds =
+      std::chrono::duration<double>(done.answeredAt - done.sentAt).count();
+  if (latencySeconds > done.timeoutSeconds) {
+    // The answer to a probe that already timed out on an earlier tick, found
+    // while this tick waited for it again. Drop it like deliverCanaryAnswer()
+    // drops one that arrives between ticks: the miss is counted, and the next
+    // probe proves the recovery.
+    TT_LOG_INFO(
+        "[VideoService] Late canary result for task {} ({:.1f}s, limit "
+        "{:.1f}s)",
+        done.taskId, latencySeconds, done.timeoutSeconds);
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  if (deep && !done.deep) {
+    // A late answer to a shallow probe says nothing about the device; count
+    // neither way and let the next deep probe ask again.
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  if (!done.error.empty()) {
+    TT_LOG_WARN("[VideoService] Canary probe returned error: {}", done.error);
+    return {CanaryProbeOutcome::Miss, 0.0};
+  }
+  return {CanaryProbeOutcome::Success, latencySeconds};
+}
+
+bool VideoService::interceptResult(size_t workerIdx, const IpcResult& result) {
+  if (!result.isCanary()) return false;
+  deliverCanaryAnswer(result.task_id, result.error,
+                      "worker " + std::to_string(workerIdx));
+  return true;
+}
+
+void VideoService::deliverCanaryAnswer(uint32_t taskId,
+                                       const std::string& error,
+                                       const std::string& from) {
+  std::lock_guard<std::mutex> lock(canaryMutex);
+  if (taskId != canaryProbe.taskId) {
+    TT_LOG_WARN("[VideoService] Stale canary reply for task {} from {}", taskId,
+                from);
+    return;
+  }
+  if (!canaryProbe.waiting) {
+    // Answered after its wait ran out and before the next tick: the miss is
+    // already counted, so drop it (Python logs a late canary result too).
+    TT_LOG_INFO(
+        "[VideoService] Late canary result for task {} after its timeout",
+        taskId);
+    canaryProbe = OutstandingProbe{};
+    return;
+  }
+  canaryProbe.answered = true;
+  canaryProbe.error = error;
+  canaryProbe.answeredAt = std::chrono::steady_clock::now();
+  canaryCv.notify_all();
+}
+
+void VideoService::answerCanaryInProcess(const InProcessProbe& probe) {
+  std::string error;
+  try {
+    if (!inRunner_->healthCheck(probe.deep)) {
+      error = "health check returned false";
+    }
+  } catch (const std::exception& e) {
+    error = std::string("health check raised: ") + e.what();
+  } catch (...) {
+    error = "health check raised an unknown error";
+  }
+  if (!error.empty()) {
+    TT_LOG_WARN("[VideoService] In-process canary {} probe failed: {}",
+                probe.deep ? "deep" : "shallow", error);
+  }
+  deliverCanaryAnswer(probe.taskId, error, "the in-process runner");
 }
 
 void VideoService::startSweeper() {
@@ -589,6 +751,22 @@ std::string VideoService::payloadPath(uint32_t taskId,
 // ---------------------------------------------------------------------------
 
 void VideoService::start() {
+  {
+    std::lock_guard<std::mutex> lock(canaryMutex);
+    canaryStopping = false;
+    // A probe left over from before stop() would make the first probe of this
+    // run wait for an answer that never comes. Lock order: canaryMutex, then
+    // inMutex_.
+    canaryProbe = OutstandingProbe{};
+    std::lock_guard<std::mutex> inLock(inMutex_);
+    inProcessProbe.reset();
+  }
+  startInMode();
+  // The monitor only probes once isModelReady() is true (after the warmup).
+  if (canary) canary->start();
+}
+
+void VideoService::startInMode() {
   if (!inProcess_) {
     BaseAsyncService::start();
     return;
@@ -612,6 +790,18 @@ void VideoService::start() {
 }
 
 void VideoService::stop() {
+  // Wake a probe that is waiting for its answer, then stop the monitor before
+  // the runner, the workers and the queues go away.
+  {
+    std::lock_guard<std::mutex> lock(canaryMutex);
+    canaryStopping = true;
+  }
+  canaryCv.notify_all();
+  if (canary) canary->stop();
+  stopInMode();
+}
+
+void VideoService::stopInMode() {
   if (!inProcess_) {
     BaseAsyncService::stop();
     return;
@@ -671,6 +861,12 @@ size_t VideoService::currentQueueSize() const {
   if (!inProcess_) return BaseAsyncService::currentQueueSize();
   std::lock_guard<std::mutex> lock(inMutex_);
   return inQueue_.size() + (inRunning_ ? 1 : 0);
+}
+
+size_t VideoService::runningTaskCount() const {
+  if (!inProcess_) return BaseAsyncService::runningTaskCount();
+  std::lock_guard<std::mutex> lock(inMutex_);
+  return inRunning_ ? 1 : 0;
 }
 
 std::vector<tt::worker::WorkerInfo> VideoService::getWorkerInfo() const {
@@ -826,11 +1022,29 @@ void VideoService::inProcessLoop() {
 
   while (true) {
     std::optional<InProcessTask> taken;
+    std::optional<InProcessProbe> probe;
     bool cancelledBeforeClaim = false;
     {
       std::unique_lock<std::mutex> lock(inMutex_);
-      inCv_.wait(lock, [this] { return inStop_ || !inQueue_.empty(); });
+      inCv_.wait(lock, [this] {
+        return inStop_ || !inQueue_.empty() || inProcessProbe.has_value();
+      });
       if (inStop_) break;
+      // A canary probe goes first: it returns at once, and the monitor only
+      // sends one while no request is in flight.
+      if (inProcessProbe) {
+        probe = inProcessProbe;
+        inProcessProbe.reset();
+      }
+    }
+    if (probe) {
+      answerCanaryInProcess(*probe);
+      continue;
+    }
+    {
+      std::unique_lock<std::mutex> lock(inMutex_);
+      if (inStop_) break;
+      if (inQueue_.empty()) continue;
       taken.emplace(std::move(inQueue_.front()));
       inQueue_.pop_front();
       // Under the lock, so cancelJob() sees either "still in the deque" or

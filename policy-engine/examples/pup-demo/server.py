@@ -139,6 +139,8 @@ def engine_path(method, path):
 
 
 if __name__ == "__main__":
+    # Loopback by default: the proxy adds the engine key to every request it forwards.
+    host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8700"))
-    print(f"PUP demo on http://0.0.0.0:{port}  engines: {ENGINES}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    print(f"PUP demo on http://{host}:{port}  engines: {ENGINES}", flush=True)
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
