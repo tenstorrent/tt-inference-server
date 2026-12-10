@@ -123,6 +123,13 @@ def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
         assert 4 * int(kwargs["max_image_tokens"]) <= int(
             dms.env_vars["GLM53_STACK_MM_TOWER_PATCHES"]
         )
+    # MMMU runs on the image profiles only: they select the eval variant that adds it to the shared GLM tasks
+    from reference_config.evals.eval_config import ALL_EVAL_CONFIGS, resolve_eval_config
+
+    cfg = resolve_eval_config(
+        GLM53_REPO, _spec(impl_id), shared_configs=ALL_EVAL_CONFIGS
+    )
+    assert ("mmmu_val" in [t.task_name for t in cfg.tasks]) == images
     # the packed short-prompt prefill (GLM53_PF_PACKED) is on the 128K profiles only, and alike on both: image prompts
     # join its replays (tt-metal Glm53Generator._mm_packable); the 1M profiles keep one prompt per replay
     packed = env.get("GLM53_PF_PACKED")

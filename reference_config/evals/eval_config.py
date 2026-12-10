@@ -15011,8 +15011,8 @@ _eval_config_list = [
     # GLM-5.3-Flash on the Blackhole Galaxy (the persistent stack of tt-metal
     # models/demos/glm53_flash): GPQA Diamond, Terminal-Bench 2 and LiveCodeBench
     # on the chat endpoint with GLM's sampling (model card: temperature 1.0 /
-    # top_p 0.95, no top_k). No MMMU entry: the release profile is text only
-    # (glm53_flash_128k_mm alone takes images). Sampled requests draw on the
+    # top_p 0.95, no top_k). MMMU runs on the image profiles only (glm53_flash_1m,
+    # glm53_flash_128k_mm: EVAL_CONFIG_VARIANTS["glm53-flash-mm"]). Sampled requests draw on the
     # device (sample_on_device_mode: all: the head's top-10 sampler applies
     # temperature / top_p to the 10 most likely tokens). The chat
     # template thinks by default ("Reasoning Effort: Max" + <think>), so no
@@ -15236,7 +15236,73 @@ ALL_EVAL_CONFIGS = _eval_config_map
 # EvalConfig, so other implementations of the same checkpoint keep the shared one.
 # Resolve through resolve_eval_config (engine: workflow_module.target_pack.eval_config_for_spec),
 # never EVAL_CONFIGS directly, so every run path sees the profile's variant.
+# GLM-5.3-Flash MMMU (validation, 900 questions) on its image profiles: lmms-eval's openai_compatible client on the
+# chat endpoint. The template always thinks (it opens <think>; reasoning_effort low / high / max sets the length) and
+# the reasoning parser keeps the thought out of the scored content. lmms-eval caps max_tokens at 4,096 and drops an
+# answer with no content (a thought cut at the cap), which breaks its scoring, so the request body sets
+# reasoning_effort low and max_tokens 16,384 (the SDK's extra_body replaces the client's field) and adds the card's
+# top_p, which the client does not send (T 1.0 it does; the server's top-k 10). The model card reports no MMMU and no
+# GPU control fits this model on hand: the reference is the TT stack's own full-set score (as for GPQA Diamond).
+_GLM53_MMMU_TASK = EvalTask(
+    eval_class="openai_compatible",
+    task_name="mmmu_val",
+    workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+    max_concurrent=8,  # = the 1 M profile's admission (8 resident users)
+    batch_size=8,  # lmms-eval's concurrency (its openai_compatible client ignores num_concurrent)
+    apply_chat_template=False,
+    use_chat_api=True,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref="https://huggingface.co/zai-org/GLM-5.3-Flash",
+        gpu_reference_score=None,
+        gpu_reference_score_ref=None,
+        # ci-nightly runs 45 questions (0.05 of 900), graded against the full-set TT score at tolerance 0.05.
+        mode_reference_scores={
+            EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                score=71.22,
+                ref="TT full-set MMMU val (900 questions), served glm53_flash_1m, reasoning effort low, tt-metal #69043 "
+                "65e914ab24d; not a GPU control",
+                tolerance=0.05,
+            ),
+        },
+        score_func=score_task_single_key,
+        score_func_kwargs={
+            "result_keys": [
+                "mmmu_acc,none",
+            ],
+            "unit": "percent",
+        },
+    ),
+    model_kwargs={
+        "num_concurrent": 8,
+        "max_retries": 1,
+        "tokenized_requests": "False",
+        "timeout": "7200",  # long thinking generations
+    },
+    gen_kwargs={
+        "stream": "False",
+        "max_new_tokens": "4096",  # (lmms-eval's own cap; request_body raises it)
+        "temperature": "1.0",
+    },
+    request_body={
+        "max_tokens": 16384,
+        "top_p": 0.95,
+        "chat_template_kwargs": {"reasoning_effort": "low"},
+    },
+    limit_samples_map={
+        EvalLimitMode.CI_NIGHTLY: 0.05,
+        EvalLimitMode.SMOKE_TEST: 0.01,
+    },
+)
+
 EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
+    # glm53-flash-mm: the shared GLM-5.3-Flash tasks plus MMMU, for the profiles that take images
+    # (glm53_flash_1m, glm53_flash_128k_mm); the text profiles keep the shared config.
+    "glm53-flash-mm": EvalConfig(
+        hf_model_repo="zai-org/GLM-5.3-Flash",
+        tasks=list(_eval_config_map["zai-org/GLM-5.3-Flash"].tasks)
+        + [_GLM53_MMMU_TASK],
+    ),
     # gemma4_12b_qb2: the shared gemma-4-12B-it lm-eval tasks (their GPQA / LiveCodeBench
     # gates for this profile come from its catalog eval_task_score_overrides), with the QB2
     # five-task agentic subsets in place of the shared 24-task Terminal-Bench 2 wave.

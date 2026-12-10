@@ -8451,7 +8451,7 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
-        limit-mm-per-prompt: '{"image": 4, "video": 1}'
+        limit-mm-per-prompt: '{"image": 8, "video": 1}'  # MMMU items carry up to 7 images
         mm-processor-kwargs: '{"max_image_tokens": 1024}'  # also caps a whole video (one kwarg for both)
         mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
@@ -8461,6 +8461,8 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
 
 - weights:
@@ -8570,7 +8572,7 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
-        limit-mm-per-prompt: '{"image": 4, "video": 0}'
+        limit-mm-per-prompt: '{"image": 8, "video": 0}'  # MMMU items carry up to 7 images
         mm-processor-kwargs: '{"max_image_tokens": 1024}'
         mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
@@ -8580,4 +8582,6 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47

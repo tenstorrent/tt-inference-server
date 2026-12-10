@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: (c) 2026 Tenstorrent AI ULC
+#
+# SPDX-License-Identifier: Apache-2.0
 """Per-profile eval config variants (catalog metadata ``eval_config_variant``)."""
 
 import dataclasses
@@ -181,9 +184,21 @@ def test_resolve_eval_config_rejects_unknown_or_mismatched_variant():
         )
 
 
+# Variants of a repo's shared config for a group of its profiles (not QB2): the
+# profiles that name each one.
+GROUP_VARIANTS = {
+    # GLM-5.3-Flash: MMMU on top of the shared tasks for the profiles that take images
+    "glm53-flash-mm": {
+        ("glm53_flash_1m", "zai-org/GLM-5.3-Flash"),
+        ("glm53_flash_128k_mm", "zai-org/GLM-5.3-Flash"),
+    },
+}
+
+
 def test_catalogs_point_exactly_the_qb2_profiles_at_their_variants():
-    """Every variant is named by its QB2 profile, and by no other profile, in every
-    catalog (dev and prod, every model type)."""
+    """Every QB2 variant is named by its QB2 profile, and by no other profile, in
+    every catalog (dev and prod, every model type); a group variant by exactly its
+    group's profiles."""
     named = {}
     for template in _all_templates():
         for repo in template.weights:
@@ -191,7 +206,11 @@ def test_catalogs_point_exactly_the_qb2_profiles_at_their_variants():
             if variant:
                 named.setdefault(variant, set()).add((template.impl.impl_id, repo))
     assert named == {
-        variant: {(impl_id, repo)} for impl_id, (repo, variant) in QB2_VARIANTS.items()
+        **{
+            variant: {(impl_id, repo)}
+            for impl_id, (repo, variant) in QB2_VARIANTS.items()
+        },
+        **GROUP_VARIANTS,
     }
     assert set(named) == set(EVAL_CONFIG_VARIANTS)
 
