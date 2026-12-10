@@ -8379,6 +8379,8 @@ templates:
   model_type: LLM
   supported_modalities:
     - text
+    - image
+    - video
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 8
@@ -8387,8 +8389,11 @@ templates:
       default_impl: true
       tensor_cache_timeout: 14400.0
       env_vars:
-        TT_MODEL_CLASS_OVERRIDES: "Glm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,Glm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM"
+        TT_MODEL_CLASS_OVERRIDES: "Glm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForConditionalGeneration,TTGlm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForConditionalGeneration,Glm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM"
         GLM53_MESH_SHAPE: "8,4"
+        GLM53_STACK_MM: "1"  # image input: the embedding table's extra rows (one 8192-token bucket)
+        GLM53_STACK_MM_ENCODER: device  # vision tower on the same mesh
+        GLM53_STACK_MM_TOWER_PATCHES: "4096"  # patch buckets warmed at boot (4 patches per image token)
         GLM53_STACK_PREFIX: "1"
         GLM53_STACK_PREFIX_EXACT: "1"
         GLM53_PREFIX_HOST_BYTES: "68719476736"
@@ -8453,6 +8458,9 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
+        limit-mm-per-prompt: '{"image": 8, "video": 1}'  # MMMU items carry up to 7 images
+        mm-processor-kwargs: '{"max_image_tokens": 1024}'  # also caps a whole video (one kwarg for both)
+        mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
   has_builtin_warmup: true
   env_vars:
@@ -8460,6 +8468,8 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
 
 - weights:
@@ -8542,6 +8552,8 @@ templates:
         GLM53_STACK_MM_TOWER_PATCHES: "4096"  # patch buckets warmed at boot (4 patches per image token)
         GLM53_MESH_SHAPE: "8,4"
         GLM53_STACK_PREFIX: "1"
+        GLM53_PF_PACKED: "2048:8"  # prompts <= 2048 tokens prefill packed, up to 8 per replay (image prompts too)
+        GLM53_PF_PACKED_DEVMASK: "1"
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill chunks exceed the 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D
@@ -8567,7 +8579,7 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
-        limit-mm-per-prompt: '{"image": 4, "video": 0}'
+        limit-mm-per-prompt: '{"image": 8, "video": 0}'  # MMMU items carry up to 7 images
         mm-processor-kwargs: '{"max_image_tokens": 1024}'
         mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
@@ -8577,4 +8589,6 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
