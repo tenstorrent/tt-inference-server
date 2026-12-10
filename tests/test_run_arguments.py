@@ -1569,7 +1569,7 @@ class TestMediaServerDockerEnvVars:
 
     @staticmethod
     def _dev_video_spec(model_name, device_name):
-        # The Wan2.2 I2V variants are in the dev catalog only.
+        # LTX-2.3, the Wan2.2 I2V variants and Mochi-1 are in the dev catalog only.
         from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
 
         (model_spec,) = [
@@ -1654,6 +1654,44 @@ class TestMediaServerDockerEnvVars:
 
         assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
         assert _docker_ulimit_args(model_spec) == []
+
+    @pytest.mark.parametrize(
+        "device,cpp_device,device_ids",
+        [
+            ("t3k", "t3k", "(0,1,2,3)"),
+            ("galaxy", "galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
+            ("p150x8", "p150x8", "(0,1,2,3,4,5,6,7)"),
+        ],
+    )
+    def test_mochi_uses_cpp_server(self, device, cpp_device, device_ids):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="mochi-1-preview",
+            device=device,
+        )
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
+        assert env_vars["DEVICE"] == cpp_device
+        assert env_vars["DEVICE_IDS"] == device_ids
+        # Mochi-1 makes noise when its weights come from the tt_dit cache.
+        assert "TT_DIT_CACHE_DIR" not in env_vars
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_mochi_on_a_blackhole_galaxy_uses_cpp_server(self):
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert "TT_DIT_CACHE_DIR" not in env_vars
+        assert "MODEL" not in env_vars
 
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root

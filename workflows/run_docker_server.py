@@ -139,7 +139,17 @@ _CPP_VIDEO_RUNNERS = {
         "tt-wan2.2-i2v-lightning",
         frozenset({"blackhole_galaxy"}),
     ),
+    "mochi-1-preview": (
+        "tt-mochi-1",
+        frozenset({"t3k", "galaxy", "blackhole_galaxy", "p150x4", "p150x8", "p300x2"}),
+    ),
 }
+
+# Runners that start without a tt_dit weight cache. Mochi-1 on a Blackhole Galaxy
+# makes noise when its weights come from the cache, and the same pipeline gives a
+# different video after any reload of its weights, so the weights are converted from
+# the checkpoint on every start (see "Known limitations" in cpp_server/docs/VIDEO_SERVICE.md).
+_CPP_VIDEO_NO_WEIGHT_CACHE = frozenset({"tt-mochi-1"})
 
 # Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
 # environment (the shell or .env) reach the container; nothing else does.
@@ -317,7 +327,8 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
     C++ mesh table names it) and the worker layout (DEVICE_IDS, one group with every
     chip). MODEL must NOT be set: like the other cpp_server services it does not take
     the Python server's model name. The tt_dit weight cache lives on the persistent
-    cache_root volume, so the compiled weights survive a container restart.
+    cache_root volume, so the compiled weights survive a container restart, except
+    for the runners in `_CPP_VIDEO_NO_WEIGHT_CACHE`.
     """
     device = model_spec.device_type.name.lower()
     runner = _CPP_VIDEO_RUNNERS[model_spec.model_name][0]
@@ -330,8 +341,9 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         "DEVICE_IDS": device_ids,
         "CACHE_ROOT": "/home/container_app_user/cache_root",
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",
-        "TT_DIT_CACHE_DIR": "/home/container_app_user/cache_root/tt_dit_cache",
     }
+    if runner not in _CPP_VIDEO_NO_WEIGHT_CACHE:
+        env_vars["TT_DIT_CACHE_DIR"] = "/home/container_app_user/cache_root/tt_dit_cache"
     for name in _CPP_VIDEO_WEIGHT_SWITCHES:
         value = model_spec.env_vars.get(name) or os.environ.get(name)
         if value:

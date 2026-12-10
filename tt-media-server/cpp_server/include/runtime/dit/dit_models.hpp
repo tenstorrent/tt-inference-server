@@ -243,4 +243,15 @@ class WanLightningModel : public WanLoraModel {
   bool usesNegativePrompt() const override { return false; }
 };
 
+// -- Mochi ------------------------------------------------------------------
+
+/** Mochi-1: 168 frames at 480x848, the pipeline's own defaults. */
+class MochiModel : public DiTModel {
+ public:
+  using DiTModel::DiTModel;
+  std::string adapterName() const override { return "mochi"; }
+  Json::Value adapterOptions(const HostEnv& host) const override;
+  Json::Value buildCall(const DiTRequest& request) const override;
+};
+
 }  // namespace tt::dit

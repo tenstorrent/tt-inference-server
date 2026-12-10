@@ -213,6 +213,7 @@ Distill start with the fast image-encode switches
 (`WAN_ANISORA_*` / `WAN_DISTILL_*`: `FAST_VAE_ENCODER`, `ENCODER_T_OUT_1`,
 `ONDEVICE_COND`) set to `1` unless the environment already sets them, and open the mesh
 with a 200 MB trace region on a Blackhole Galaxy (125 MB for the others).
+| `tt-mochi-1` | text | t3k, galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 
@@ -648,6 +649,27 @@ codes, error cases and the `Range` behaviour are the same):
   38.5 and 38.7 s). The I2V routes (upload, status, download, cancel, delete, jobs) pass
   25 of 25 checks on the LoRA variant. Time to ready follows the tt_dit cache (1090 s to
   2039 s with cold caches), so it says nothing about the server's speed.
+- `tt-mochi-1` has run on one Blackhole Galaxy (`DEVICE=galaxy`, 4x8, tt-metal of the
+  `local-4129f9d-main5c39df5` image): ready after about 16 min with a cold tt_dit cache
+  (pipeline 813 s, warmup 124 s), then one 4-step request takes 125 s and returns a valid
+  480x848, 168-frame, 16 fps mp4. The checkpoint is `genmo/mochi-1-preview`, or
+  `MODEL_WEIGHTS_DIR` when set: a host without Hub access needs it, because diffusers
+  asks the Hub for the shard list of a repo id even with `HF_HUB_OFFLINE=1`.
+- **`tt-mochi-1` makes a noise video when `TT_DIT_CACHE_DIR` holds its weights** (one
+  Blackhole Galaxy; the Python server does the same). Leave `TT_DIT_CACHE_DIR` unset
+  for it, as `run.py` does: the same request then gives the same valid video on every
+  start, at the cost of converting the weights each time. What was measured, same
+  request, 4 steps, seed 7:
+  empty cache dir: valid video, identical on two nodes and across starts; warm cache:
+  noise, and a different noise on the next request. The cached tensors are not at fault:
+  all 867 read back equal to the resident ones (`cache.verify_saved_model`), with the
+  same topology and memory config, the torch fallbacks (`pos_frequencies`, `time_embed`,
+  `rope`) equal the checkpoint, the transformer forward through cached weights is
+  bit-identical to a fresh load alone, and the weights are intact after a bad request.
+  What changes the video is any reload of the weights inside the pipeline (even fresh
+  after fresh), so the video depends on where the weights sit in device memory: this is
+  in tt-metal's untraced `MochiPipeline`, not in this server. Tracing is no way out
+  (`TT_FATAL: Cannot load new binaries during trace capture`).
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
