@@ -7,7 +7,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
-#include <sys/syscall.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -27,6 +27,8 @@
 #include <thread>
 
 #include "runtime/dit/dit_env.hpp"
+
+extern char** environ;
 
 namespace tt::dit {
 
@@ -121,18 +123,22 @@ class SigpipeGuard {
   sigset_t previous;
 };
 
-/** In the forked child: ffmpeg must not hold the server's sockets or the
- *  device's file descriptors. */
-void closeFdsFrom(int first) {
-#ifdef SYS_close_range
-  if (::syscall(SYS_close_range, static_cast<unsigned>(first), ~0U, 0) == 0) {
-    return;
+/** The descriptor moves ffmpeg's child makes before exec. */
+struct SpawnActions {
+  posix_spawn_file_actions_t value;
+  SpawnActions() { check(::posix_spawn_file_actions_init(&value)); }
+  ~SpawnActions() { ::posix_spawn_file_actions_destroy(&value); }
+  SpawnActions(const SpawnActions&) = delete;
+  SpawnActions& operator=(const SpawnActions&) = delete;
+
+  /** posix_spawn calls return the error number instead of setting errno. */
+  static void check(int error) {
+    if (error != 0) {
+      throw std::runtime_error("cannot start ffmpeg: " +
+                               std::string(std::strerror(error)));
+    }
   }
-#endif
-  long limit = ::sysconf(_SC_OPEN_MAX);
-  if (limit < 0 || limit > 65536) limit = 65536;
-  for (int fd = first; fd < limit; ++fd) ::close(fd);
-}
+};
 
 std::string readFile(const char* path) {
   std::ifstream in(path);
@@ -168,17 +174,23 @@ void runFfmpeg(const std::vector<std::string>& args,
   for (auto& a : full) argv.push_back(a.data());
   argv.push_back(nullptr);
 
-  const pid_t pid = ::fork();
-  if (pid < 0) throw std::runtime_error("fork failed for ffmpeg");
-  if (pid == 0) {
-    ::dup2(readEnd.fd, STDIN_FILENO);
-    ::dup2(errFd.fd, STDERR_FILENO);
-    const int devNull = ::open("/dev/null", O_WRONLY);
-    if (devNull >= 0) ::dup2(devNull, STDOUT_FILENO);
-    closeFdsFrom(3);
-    ::execv(binary.c_str(), argv.data());
-    ::_exit(127);
-  }
+  // posix_spawn, not fork: this process holds the model's host memory and the
+  // device mappings, and fork() has to duplicate the page tables of all of it.
+  // The spawned child shares the address space until exec. ffmpeg must not
+  // hold the server's sockets or the device's file descriptors, so everything
+  // above stderr is closed in it (glibc 2.34 or newer).
+  SpawnActions actions;
+  SpawnActions::check(::posix_spawn_file_actions_adddup2(
+      &actions.value, readEnd.fd, STDIN_FILENO));
+  SpawnActions::check(::posix_spawn_file_actions_adddup2(
+      &actions.value, errFd.fd, STDERR_FILENO));
+  SpawnActions::check(::posix_spawn_file_actions_addopen(
+      &actions.value, STDOUT_FILENO, "/dev/null", O_WRONLY, 0));
+  SpawnActions::check(::posix_spawn_file_actions_addclosefrom_np(
+      &actions.value, STDERR_FILENO + 1));
+  pid_t pid = 0;
+  SpawnActions::check(::posix_spawn(&pid, binary.c_str(), &actions.value,
+                                    nullptr, argv.data(), ::environ));
   readEnd.reset();
   errFd.reset();
   ::fcntl(writeEnd.fd, F_SETFL, ::fcntl(writeEnd.fd, F_GETFL) | O_NONBLOCK);
