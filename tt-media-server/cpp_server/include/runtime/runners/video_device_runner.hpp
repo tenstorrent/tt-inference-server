@@ -29,6 +29,10 @@ class VideoDeviceRunner : public IVideoRunner {
 
   bool warmup() override;
   std::string run(const tt::domain::VideoGenerateRequest& request) override;
+  /** Canary probe. Shallow: true while the runner is warm. Deep: also a
+   *  small computation on every chip, checked on the host; throws on a wrong
+   *  result. */
+  bool healthCheck(bool deep) override;
   void stop() override;
   const char* runnerType() const override { return "VideoDeviceRunner"; }
   std::optional<tt::domain::video::VideoStageTimings> lastStageTimings()

@@ -92,6 +92,55 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
+Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
+`TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
+follow it (see `include/runtime/dit/dit_multihost.hpp`):
+
+```bash
+TT_VIDEO_MULTIHOST_HOSTS=host0,host1,host2,host3 \
+TT_VIDEO_MULTIHOST_TCP_INTERFACE=<nic between the hosts> \
+MODEL_SERVICE=video MODEL=Wan2.2-T2V-A14B-Diffusers MODEL_RUNNER=tt-wan2.2 DEVICE=galaxy_quad \
+TT_DIT_CACHE_DIR=<cache on storage every host sees> \
+DEVICE_IDS="(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31)" \
+TT_VIDEO_MULTIHOST_MPI_ARGS="--prefix /opt/openmpi-v5.0.7-ulfm --bind-to none" \
+TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS=120000 \
+bash run_cpp.sh
+```
+
+`DEVICE_IDS` is the 32 chips of one host (the default is `(0)`); `--prefix` is the Open MPI of
+the image. Every run on the quad set these three, with the router sync timeout that
+`workflows/model_specs/dev/video.yaml` uses; none was run without them.
+
+`tt-run` has to reach every host over ssh without a password, as the user the ranks run
+as (on the quad: one sshd worker container per host and a controller container, as in
+`vllm-tt-metal/multihost_entrypoint.sh`). It finds out which host sits where in the
+physical ring, so the host order does not matter. The variables are in the header of
+`run_cpp.sh`; `TT_VIDEO_MULTIHOST_DRY_RUN=1` prints the `tt-run` command. The tt_dit
+weight cache keeps one folder per host's part of the mesh, so one cache directory on
+shared storage works.
+
+`tt-wan2.2` (T2V) and `tt-wan2.2-i2v` (I2V) run on the quad, asynchronously and with
+`?async=false`, at 1280x720 with 81 frames. The I2V pipeline resolves its checkpoint through
+the Hugging Face cache, so give every rank `HF_HOME` and `HF_HUB_CACHE`
+(`TT_VIDEO_MULTIHOST_ENV="HF_HUB_OFFLINE HF_HUB_CACHE"`).
+
+Stop the server by sending SIGTERM to rank 0 only (in the controller:
+`pkill -TERM -f '^[.]/build/tt_media_server_cpp'`): rank 0 closes the mesh and the other
+ranks follow. SIGTERM to every rank at once (`docker stop`, `tt-run` interrupted) makes the
+followers exit first, rank 0 aborts, and the chips need a board reset.
+
+Limits seen on the quad (tt-metal main 5c39df5; the Wan pipeline of 555f240 does not take the
+`height` argument):
+
+- Only 1280x720 was run (the server picks it for any mesh of 32 or more chips). A pipeline built
+  for 480p aborts the warmup on the quad: the number of SDPA q chunks must divide the core grid,
+  and the tuned chunk table for the quad has a 720p entry only (a tt-metal change).
+- Ready after start, warm weight cache: about 6.5 to 9 min for T2V and 13 min for I2V. The first
+  start converts the weights into the tt_dit cache (about 9 min per Wan transformer).
+- `POST .../cancel` on a running job answers `cancelling` at once, but the job ends only when the
+  device run ends (up to 49 s at 40 steps); a queued job is cancelled at once.
+
 Mock runner (no device, for development and CI-style checks):
 [tests/video/mock/README.md](../tests/video/mock/README.md).
 
@@ -406,13 +455,17 @@ Test-only hooks (never set in production): `TT_VIDEO_MOCK_DELAY_MS`,
 ## Canary monitor
 
 A port of the Python server's `health_monitoring/canary_monitor.py`
-(`services/canary_monitor.hpp`), in both execution modes. While no request is in
-flight, the service sends a probe the same way requests go (worker mode: a task
+(`services/canary_monitor.hpp`), in both execution modes. While no request is
+running, the service sends a probe the same way requests go (worker mode: a task
 with `FLAG_CANARY` on the shm queue; in process: a slot the runner thread takes
 before its next task). The runner answers it with `healthCheck(deep)` instead
 of running the model. Consecutive misses (timeout, error, false) move the state
-`healthy` -> `suspect` -> `dead`; a real request in flight counts as proof of
-life and clears the misses.
+`healthy` -> `suspect` -> `dead`; a request a runner has taken and is working
+on counts as proof of life and clears the misses. A request that merely waits
+in the queue never counts, in any state: it may sit behind a wedged runner. A
+probe queues behind a running job and would time out for as long as it runs. A device that hangs in the middle of a job is
+therefore not caught by the canary while that job counts as running; the job
+becomes `failed` (`stale_job`) after `JOB_MAX_STUCK_TIME_SECONDS`.
 
 - **Shallow probe:** the worker loop or the runner thread takes work.
 - **Deep probe** (every Nth probe, off by default): also a small computation on
@@ -553,7 +606,8 @@ codes, error cases and the `Range` behaviour are the same):
   same way: on a T3K only the first frames can be conditioned.
 - No media URL download (a URL is refused with `400`): images are sent as base64 in the
   JSON body or as a multipart upload on `/i2v/upload`.
-- The multihost lockstep is tested with a fake transport, not on several hosts.
+- The multihost lockstep and the canary are tested with a fake transport and on one T3K
+  split into 2 ranks (Wan2.2 T2V and I2V), not on several hosts.
 
 ## Tests
 

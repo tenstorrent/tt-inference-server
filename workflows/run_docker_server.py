@@ -32,6 +32,7 @@ from workflows.multihost_orchestrator import (
     is_multihost_deployment,
     setup_multihost_config,
 )
+from workflows.prompt_upsampler import prompt_upsampler_env_vars
 from workflows.quetzal_package import (
     quetzal_package_env,
     resolve_quetzal_package_mount,
@@ -276,6 +277,19 @@ def _media_server_dev_mounts(repo_root_path, user_home_path, model_spec) -> List
             f"type=bind,src={entry},dst={dst_root}/{entry.name}",
         ]
     return mounts
+
+
+def get_dev_mode_media_server_env_vars(runtime_config):
+    """Media server environment that only --dev-mode runs (local and CI) get.
+
+    The server fetches no image URLs until a deployment allows some hosts, so
+    on its defaults the spec tests never reach its fetch (422) or
+    private-address (400) checks. Dev runs allow any public host; private,
+    loopback and metadata addresses stay blocked. Prod runs keep the defaults.
+    """
+    if not runtime_config.dev_mode:
+        return {}
+    return {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
 
 
 def get_media_server_docker_env_vars(model_spec):
@@ -748,6 +762,12 @@ def generate_docker_run_command(
         # effect. Runtime-derived values below override these.
         docker_env_vars.update({k: str(v) for k, v in model_spec.env_vars.items()})
         docker_env_vars.update(get_media_server_docker_env_vars(model_spec))
+        # A spec's own env_vars win over the dev-mode defaults.
+        for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
+            docker_env_vars.setdefault(key, value)
+        # Whether prompts are upsampled: the run's choice, which its evals read
+        # too (workflows/prompt_upsampler.py), so it wins over the spec.
+        docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))
         if (
             _is_cpp_media_spec(model_spec)
             and model_spec.model_name in _CPP_SDXL_RUNNER_BY_MODEL_NAME
@@ -799,7 +819,12 @@ def generate_docker_run_command(
     if runtime_config.kernel_cache_dir:
         docker_env_vars[KERNEL_CACHE_ENV] = KERNEL_CACHE_CONTAINER_DIR
 
-    if runtime_config.dev_mode:
+    if runtime_config.dev_mode and runtime_config.no_source_mounts:
+        logger.info(
+            "Dev mode without source mounts: the container runs the server code "
+            "of its image."
+        )
+    elif runtime_config.dev_mode:
         # fmt: off
         docker_command += [
             "--mount", f"type=bind,src={repo_root_path}/reference_config,dst={user_home_path}/app/reference_config",

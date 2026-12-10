@@ -28,6 +28,11 @@ class MockVideoRunner : public IVideoRunner {
       const override {
     return stageTimings;
   }
+  /** Test hooks for the canary monitor: TT_VIDEO_MOCK_CANARY_FAIL=1 fails
+   *  every check, TT_VIDEO_MOCK_CANARY_DELAY_MS delays the answer (a value
+   *  above CANARY_PROBE_TIMEOUT_SECONDS makes every probe time out),
+   *  TT_VIDEO_MOCK_CANARY_DEEP_FAIL=1 fails only the deep check. */
+  bool healthCheck(bool deep) override;
 
  private:
   config::VideoConfig videoConfig;

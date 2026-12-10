@@ -26,6 +26,7 @@ class VideoIpcRunner : public MediaIpcRunner {
  private:
   Json::Value processJsonTask(const Json::Value& request,
                               uint32_t taskId) override;
+  bool healthCheck(bool deep) override;
 
   config::VideoConfig videoConfig;
   std::unique_ptr<MediaRunner> runner;

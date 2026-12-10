@@ -23,6 +23,7 @@
 #include "ipc/media_payload_ipc.hpp"
 #include "runtime/runners/video_runner.hpp"
 #include "runtime/worker/worker_manager.hpp"
+#include "services/canary_monitor.hpp"
 #include "services/request_pipeline.hpp"
 #include "services/video_job_store.hpp"
 
@@ -73,6 +74,7 @@ class VideoService
                           Callback onComplete);
 
   std::string runnerInUse() const override;
+  std::optional<CanaryStatus> canaryStatus() const override;
   std::string servedModelName() const;
 
   /** Enqueue and return the job metadata (status "queued"). Throws
@@ -121,7 +123,9 @@ class VideoService
                        std::chrono::steady_clock::time_point doneTime) override;
   void onStopped() override;
   size_t currentQueueSize() const override;
+  size_t runningTaskCount() const override;
   std::vector<tt::worker::WorkerInfo> getWorkerInfo() const override;
+  bool interceptResult(size_t workerIdx, const IpcResult& result) override;
 
  private:
   std::string payloadPath(uint32_t taskId, const char* prefix) const;
@@ -182,6 +186,45 @@ class VideoService
   std::atomic<bool> inLoopExited_{false};
   mutable std::mutex inFailureMutex_;
   std::string inFailureReason_;
+  // Canary monitor (services/canary_monitor.hpp). Worker mode: a probe is a
+  // task with FLAG_CANARY on the same shm queue as the requests; the worker
+  // answers it with a result that has FLAG_CANARY, which interceptResult()
+  // takes. In-process mode: see inProcessProbe.
+  CanaryProbeResult sendCanaryProbe(bool deep, double timeoutSeconds);
+  /** Hands a probe's answer to the waiting sendCanaryProbe() (worker reply or
+   *  the in-process runner thread). */
+  void deliverCanaryAnswer(uint32_t taskId, const std::string& error,
+                           const std::string& from);
+  // In-process mode: the probe waits here (not in inQueue_) for the runner
+  // thread, which answers it with the runner's healthCheck(). Guarded by
+  // inMutex_.
+  struct InProcessProbe {
+    uint32_t taskId = 0;
+    bool deep = false;
+  };
+  std::optional<InProcessProbe> inProcessProbe;
+  void answerCanaryInProcess(const InProcessProbe& probe);
+  void makeCanaryMonitor();
+  void startInMode();
+  void stopInMode();
+  std::unique_ptr<CanaryMonitor> canary;
+  std::mutex canaryMutex;
+  std::condition_variable canaryCv;
+  uint32_t canarySeq = 0;
+  bool canaryStopping = false;
+  // The probe on the queue (taskId 0 = none). At most one at a time: a probe
+  // that timed out stays here until the worker answers it, and the next tick
+  // waits for that one again instead of putting another probe on the queue.
+  struct OutstandingProbe {
+    uint32_t taskId = 0;
+    bool deep = false;
+    double timeoutSeconds = 0.0;  // of the tick that sent it
+    bool waiting = false;
+    bool answered = false;
+    std::string error;
+    std::chrono::steady_clock::time_point sentAt;
+    std::chrono::steady_clock::time_point answeredAt;
+  } canaryProbe;
 };
 
 }  // namespace tt::services

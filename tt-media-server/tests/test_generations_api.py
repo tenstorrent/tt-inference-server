@@ -351,8 +351,10 @@ async def generations_app(monkeypatch, tmp_path):
         service._createStartEvent = lambda: asyncio.Event()
         service.process = device.process
 
+        module = _router_module(monkeypatch, runner)
         app = FastAPI()
-        app.include_router(_router_module(monkeypatch, runner).router)
+        app.include_router(module.router)
+        app.add_middleware(module.CaseInsensitiveModelPath)
         app.dependency_overrides[service_resolver] = lambda: service
         if not auth:
             app.dependency_overrides[get_api_key] = lambda: None
@@ -397,7 +399,7 @@ def _sound_video(frames: int, sampling_rate: int, fps: int) -> str:
 
 
 # A video model's endpoint and a request it takes without media.
-_LTX = ("tt-ltx-2.3-distilled", "/v1/generations/lightricks/ltx-2.3-22b-distilled")
+_LTX = ("tt-ltx-2.3-distilled", "/v1/generations/lightricks/ltx-2.3-fast")
 
 
 def _ltx_app(generations_app, delay: float = 0.0):
@@ -420,13 +422,22 @@ def _wan_app(generations_app):
 _WAN = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
 
 
+async def test_model_path_matches_in_any_case(generations_app):
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(
+        "/v1/generations/Lightricks/LTX-2.3-Fast", json={"prompt": "a violinist"}
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["model"] == "lightricks/ltx-2.3-fast"
+
+
 async def test_job_lifecycle(generations_app, tmp_path):
     client, device = _ltx_app(generations_app)
     response = await client.post(_LTX[1], json={"prompt": "a violinist", "seed": 7})
     assert response.status_code == 202, response.text
     job = response.json()
     assert set(job) == {"id", "model", "status", "created_at"}
-    assert job["model"] == "lightricks/ltx-2.3-22b-distilled"
+    assert job["model"] == "lightricks/ltx-2.3-fast"
 
     job = await _wait_final(client, job["id"])
     assert job["status"] == "completed"
@@ -544,7 +555,7 @@ async def test_video_with_sound_job(generations_app):
     client, device = generations_app("tt-ltx-2.3-distilled")
     device.video = lambda request: _sound_video(9, 16000, 25)
     response = await client.post(
-        "/v1/generations/lightricks/ltx-2.3-22b-distilled",
+        "/v1/generations/lightricks/ltx-2.3-fast",
         json={"prompt": "a violinist", "duration": 6},
     )
     assert response.status_code == 202, response.text
@@ -1179,7 +1190,7 @@ async def test_what_a_runner_leaves_in_a_failed_jobs_directory_goes_with_it(
 
     device.video = video
     response = await client.post(
-        "/v1/generations/lightricks/ltx-2.3-22b-distilled",
+        "/v1/generations/lightricks/ltx-2.3-fast",
         json={"prompt": "a violinist"},
     )
     job = await _wait_final(client, response.json()["id"])

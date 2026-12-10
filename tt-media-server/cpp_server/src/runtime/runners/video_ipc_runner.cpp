@@ -40,6 +40,10 @@ void VideoIpcRunner::stop() {
   MediaIpcRunner::stop();
 }
 
+bool VideoIpcRunner::healthCheck(bool deep) {
+  return runner != nullptr && runner->healthCheck(deep);
+}
+
 Json::Value VideoIpcRunner::processJsonTask(const Json::Value& requestJson,
                                             uint32_t taskId) {
   auto request =

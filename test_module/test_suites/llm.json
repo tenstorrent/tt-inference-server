@@ -295,6 +295,28 @@
     },
     {
       "models": [
+        "mimo_v2_6_flash_rl",
+        "mimo_v2_6_flash_mopd"
+      ],
+      "devices": [
+        "super_cluster"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance through the dynamo frontend (thinking off per request)",
+          "_comment": "MiMo-V2.6-Flash-RL on the Blaze d-gen P/D deployment (one slot). The checks read message.content with small token budgets; MiMo's chat template skips thinking only when enable_thinking is false, so each request sets it. The tool-call schema checks the other super_cluster models run need a GPU reference threshold first.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "glm_5_3"
       ],
       "devices": [
