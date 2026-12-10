@@ -344,6 +344,18 @@ MINIMAX_H3_FL2VA_HYPERFLOW = GenerationModel(
     ),
     example=_FL2VA_EXAMPLE,
 )
+MINIMAX_H3_FL2VA_HYPERFLOW_FLASH = GenerationModel(
+    id="videorebirthai/minimax-h3-fl2va-hyperflow-flash",
+    request=MiniMaxH3FL2VARequest,
+    title="MiniMax-H3 FL2VA HyperFlow Flash",
+    summary="Submit a MiniMax-H3 FL2VA HyperFlow Flash job",
+    description=(
+        "MiniMax-H3 FL2VA with the HyperFlow H3 Flash weights: the same request "
+        "as `minimaxai/minimax-h3-fl2va`, generated in 6 denoising steps, so "
+        "faster, with somewhat different output."
+    ),
+    example=_FL2VA_EXAMPLE,
+)
 
 
 class MiniMaxH3T2VARequest(_MiniMaxH3Request):
@@ -535,6 +547,18 @@ MINIMAX_H3_REF2VA_HYPERFLOW = GenerationModel(
         "MiniMax-H3 Ref2VA with a HyperFlow interval-conditioned adapter: the same "
         "request as `minimaxai/minimax-h3-ref2va`, generated in 8 denoising steps, "
         "so faster, with somewhat different output."
+    ),
+    example=_REF2VA_EXAMPLE,
+)
+MINIMAX_H3_REF2VA_HYPERFLOW_FLASH = GenerationModel(
+    id="videorebirthai/minimax-h3-ref2va-hyperflow-flash",
+    request=MiniMaxH3Ref2VARequest,
+    title="MiniMax-H3 Ref2VA HyperFlow Flash",
+    summary="Submit a MiniMax-H3 Ref2VA HyperFlow Flash job",
+    description=(
+        "MiniMax-H3 Ref2VA with the HyperFlow H3 Flash weights: the same request "
+        "as `minimaxai/minimax-h3-ref2va`, generated in 6 denoising steps, so "
+        "faster, with somewhat different output."
     ),
     example=_REF2VA_EXAMPLE,
 )

@@ -103,6 +103,14 @@ AVAILABLE_RUNNERS = {
         "tt_model_runners.generation_runners",
         fromlist=["TTMiniMaxH3HyperFlowRef2VARunner"],
     ).TTMiniMaxH3HyperFlowRef2VARunner(wid),
+    ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW_FLASH: lambda wid: __import__(
+        "tt_model_runners.generation_runners",
+        fromlist=["TTMiniMaxH3HyperFlowFlashRunner"],
+    ).TTMiniMaxH3HyperFlowFlashRunner(wid),
+    ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW_FLASH: lambda wid: __import__(
+        "tt_model_runners.generation_runners",
+        fromlist=["TTMiniMaxH3HyperFlowFlashRef2VARunner"],
+    ).TTMiniMaxH3HyperFlowFlashRef2VARunner(wid),
     ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3: lambda wid: __import__(
         "tt_model_runners.generation_runners",
         fromlist=["TTMiniMaxH3FastRunner"],
