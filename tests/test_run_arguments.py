@@ -450,6 +450,18 @@ class TestModelSpecCliArgsCompatibility:
         assert args.agentic_traces_git_ref is None
         # Unset means AIPerf scrapes only the load target's own /metrics.
         assert args.agentic_traces_metrics_url is None
+        assert args.agentic_traces_delta_bodies is False
+
+    def test_agentic_traces_delta_bodies_requires_its_workflow(self, base_args, capsys):
+        with patch(
+            "sys.argv", ["run.py"] + base_args + ["--agentic-traces-delta-bodies"]
+        ):
+            with pytest.raises(SystemExit):
+                parse_arguments()
+        assert "require --workflow agentic_traces" in capsys.readouterr().err
+        args = [a if a != "benchmarks" else "agentic_traces" for a in base_args]
+        with patch("sys.argv", ["run.py"] + args + ["--agentic-traces-delta-bodies"]):
+            assert parse_arguments().agentic_traces_delta_bodies is True
 
     def test_agentic_traces_metrics_url_is_repeatable(self, base_args):
         args = [a if a != "benchmarks" else "agentic_traces" for a in base_args]

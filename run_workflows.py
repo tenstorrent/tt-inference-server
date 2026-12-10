@@ -541,6 +541,14 @@ def parse_args() -> argparse.Namespace:
             "Accepts a URL, host:port, or host:port/metrics; repeatable."
         ),
     )
+    parser.add_argument(
+        "--agentic-traces-delta-bodies",
+        action="store_true",
+        help=(
+            "Send request bodies as gzip deltas through a local proxy; the "
+            "server must run the delta-bodies gate."
+        ),
+    )
 
     # ----- Serving-bench suites (--workflow serving_bench) ------------
     parser.add_argument(
@@ -610,9 +618,10 @@ def parse_args() -> argparse.Namespace:
         args.agentic_traces_git_ref,
         args.agentic_traces_metrics_url,
     )
-    if any(f is not None for f in agentic_traces_flags) and not (
-        args.workflow == "agentic_traces" or args.agentic_traces
-    ):
+    if (
+        any(f is not None for f in agentic_traces_flags)
+        or args.agentic_traces_delta_bodies
+    ) and not (args.workflow == "agentic_traces" or args.agentic_traces):
         parser.error(
             "--agentic-traces-* flags require --workflow agentic_traces or "
             "--workflow release --agentic-traces "

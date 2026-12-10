@@ -13,6 +13,7 @@ import urllib.parse
 import pytest
 
 from llm_module.agentic_traces import delta_bodies as db
+from llm_module.drivers import aiperf_agentic_traces
 
 
 class FakeClock:
@@ -319,3 +320,62 @@ def test_gate_answers_expect_continue_and_rebuilds_plain_deltas(stack):
         conn,
     )
     assert status == 200 and stack.received[-1][2] == next_body
+
+def test_driver_proxy_without_docker_runs_on_the_host(stack, tmp_path, monkeypatch):
+    monkeypatch.setattr(aiperf_agentic_traces.shutil, "which", lambda name: None)
+    body = conversation(1)[0]
+    with aiperf_agentic_traces.delta_bodies_proxy(
+        f"http://127.0.0.1:{stack.gate_port}", tmp_path
+    ) as url:
+        port = urllib.parse.urlsplit(url).port
+        assert url == f"http://127.0.0.1:{port}"
+        _, status, _, data = stack.post(port, body)
+    assert status == 200 and data == expected_stream(body)
+    assert stack.received[-1][2] == body
+    assert json.loads((tmp_path / "delta_bodies.jsonl").read_text())["bytes"] == len(
+        body
+    )
+    with pytest.raises(ConnectionRefusedError):
+        stack.post(port, body)
+
+
+def test_driver_proxy_with_docker_gets_its_own_tcp_settings(tmp_path, monkeypatch):
+    calls = []
+
+    class FakePopen:
+        def __init__(self, cmd, stdout, stderr):
+            calls.append(cmd)
+            stdout.write(db.LISTENING_MESSAGE.encode())
+            stdout.flush()
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            calls.append("terminate")
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(
+        aiperf_agentic_traces.shutil, "which", lambda name: "/usr/bin/docker"
+    )
+    monkeypatch.setattr(aiperf_agentic_traces.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(
+        aiperf_agentic_traces.subprocess, "run", lambda cmd, **kw: calls.append(cmd)
+    )
+    with aiperf_agentic_traces.delta_bodies_proxy(
+        "https://h.example:443", tmp_path
+    ) as url:
+        port = urllib.parse.urlsplit(url).port
+    cmd = calls[0]
+    assert cmd[:2] == ["/usr/bin/docker", "run"]
+    for sysctl in (
+        "net.ipv4.tcp_congestion_control=bbr",
+        "net.ipv4.tcp_slow_start_after_idle=0",
+    ):
+        assert cmd[cmd.index(sysctl) - 1] == "--sysctl"
+    assert cmd[cmd.index("-p") + 1] == f"127.0.0.1:{port}:{port}"
+    assert cmd[cmd.index("--upstream") + 1] == "https://h.example:443"
+    assert calls[1] == "terminate"
+    assert calls[2][:3] == ["/usr/bin/docker", "rm", "-f"]

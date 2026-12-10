@@ -18,17 +18,21 @@ trace-replay run.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import shutil
+import socket
+import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from ..agentic_traces import AgenticTracesRun
+from ..agentic_traces import AgenticTracesRun, delta_bodies
 from ..agentic_traces.charts import TELEMETRY_CHART_PREFIX, write_point_charts
 from ..agentic_traces.sweep_export import write_agentic_sweep
 from ..config import DriverContext, ServerConnection
@@ -47,6 +51,16 @@ logger = logging.getLogger(__name__)
 # ``external_kv_transfer`` a KV-offload tier, ``local_compute`` the rest.
 PROMPT_TOKENS_BY_SOURCE_ALIASES: Tuple[str, ...] = ("vllm:prompt_tokens_by_source",)
 _CACHE_HIT_TOKEN_SOURCE = "local_cache_hit"
+
+# The delta-bodies proxy runs in its own network namespace so its upstream
+# sockets get BBR and keep their window across think-time gaps, without
+# touching the runner's other traffic.
+DELTA_PROXY_IMAGE = "python:3.12-slim"
+DELTA_PROXY_SYSCTLS = (
+    "net.ipv4.tcp_congestion_control=bbr",
+    "net.ipv4.tcp_slow_start_after_idle=0",
+)
+DELTA_PROXY_START_TIMEOUT_S = 300.0
 
 
 @dataclass(frozen=True)
@@ -85,6 +99,7 @@ class AIPerfAgenticTracesDriver:
         model_id: str = "",
         output_dir: Optional[Path] = None,
         report_dir: Optional[Path] = None,
+        delta_bodies: bool = False,
     ) -> None:
         self.venv_python = Path(venv_python) if venv_python else Path(sys.executable)
         self.artifact_root = Path(artifact_root) if artifact_root else None
@@ -94,6 +109,7 @@ class AIPerfAgenticTracesDriver:
         # Chart links in the payload are relative to the directory the markdown
         # report is written to, so they resolve wherever the report is opened.
         self.report_dir = Path(report_dir) if report_dir else None
+        self.delta_bodies = delta_bodies
 
     def _write_telemetry_charts(
         self, trace_run: AgenticTracesRun, artifact_dir: Path
@@ -144,17 +160,6 @@ class AIPerfAgenticTracesDriver:
             if spec and spec.strip()
         )
 
-        cmd = build_aiperf_cmd(
-            run=trace_run,
-            venv_python=self.venv_python,
-            model_name=server.model,
-            tokenizer=server.tokenizer or self.model_repo or server.model,
-            url=server.url_with_port,
-            artifact_dir=artifact_dir,
-            auth_token=server.auth_token,
-            metrics_urls=metrics_urls,
-            goodput=trace_run.goodput,
-        )
         _log_run_header(trace_run)
 
         # The run's AIPERF_* knobs are part of the benchmark definition, so they
@@ -164,7 +169,22 @@ class AIPerfAgenticTracesDriver:
         if server.auth_token:
             env["OPENAI_API_KEY"] = server.auth_token
 
-        rc = run_command(cmd, env=env, timeout_s=context.per_run_timeout_s)
+        with contextlib.ExitStack() as stack:
+            url = server.url_with_port
+            if self.delta_bodies:
+                url = stack.enter_context(delta_bodies_proxy(url, artifact_dir))
+            cmd = build_aiperf_cmd(
+                run=trace_run,
+                venv_python=self.venv_python,
+                model_name=server.model,
+                tokenizer=server.tokenizer or self.model_repo or server.model,
+                url=url,
+                artifact_dir=artifact_dir,
+                auth_token=server.auth_token,
+                metrics_urls=metrics_urls,
+                goodput=trace_run.goodput,
+            )
+            rc = run_command(cmd, env=env, timeout_s=context.per_run_timeout_s)
         if rc != 0:
             logger.error(
                 "[agentic-traces] aiperf failed for %s with rc=%d. Inspect "
@@ -227,6 +247,65 @@ class AIPerfAgenticTracesDriver:
         return AgenticTracesDriverResult(
             return_code=0, payload=payload, raw_path=raw_path
         )
+
+
+@contextlib.contextmanager
+def delta_bodies_proxy(upstream: str, artifact_dir: Path) -> Iterator[str]:
+    """Run the delta-bodies client proxy for one aiperf run; yields its local URL.
+
+    With docker the proxy runs in a container whose network namespace has
+    ``DELTA_PROXY_SYSCTLS``; without it, in the host namespace as is. Its
+    request log and stderr (namespace settings, each upstream socket's
+    congestion control) land in ``artifact_dir``.
+    """
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    script = Path(delta_bodies.__file__).resolve()
+    proxy_args = ["client", "--listen-port", str(port), "--upstream", upstream]
+    name = f"delta-bodies-{os.getpid()}-{port}"
+    docker = shutil.which("docker")
+    if docker:
+        cmd = [docker, "run", "--rm", "--name", name]
+        cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        for sysctl in DELTA_PROXY_SYSCTLS:
+            cmd += ["--sysctl", sysctl]
+        cmd += ["-p", f"127.0.0.1:{port}:{port}"]
+        cmd += ["-v", f"{script}:/delta_bodies.py:ro", "-v", f"{artifact_dir}:/out"]
+        cmd += [DELTA_PROXY_IMAGE, "python3", "/delta_bodies.py", *proxy_args]
+        cmd += ["--listen-host", "0.0.0.0", "--log", "/out/delta_bodies.jsonl"]
+    else:
+        logger.warning(
+            "[agentic-traces] docker not found: the delta-bodies proxy runs in "
+            "the host network namespace, without %s",
+            ", ".join(DELTA_PROXY_SYSCTLS),
+        )
+        cmd = [sys.executable, str(script), *proxy_args]
+        cmd += ["--log", str(artifact_dir / "delta_bodies.jsonl")]
+    stderr_path = artifact_dir / "delta_bodies_proxy.log"
+    logger.info("[agentic-traces] Starting delta-bodies proxy: %s", " ".join(cmd))
+    with open(stderr_path, "ab") as stderr:
+        proc = subprocess.Popen(cmd, stdout=stderr, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + DELTA_PROXY_START_TIMEOUT_S
+        while delta_bodies.LISTENING_MESSAGE not in stderr_path.read_text(
+            errors="replace"
+        ):
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(
+                    f"delta-bodies proxy did not start; see {stderr_path}"
+                )
+            time.sleep(0.5)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        if docker:
+            subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)
 
 
 def build_aiperf_cmd(
