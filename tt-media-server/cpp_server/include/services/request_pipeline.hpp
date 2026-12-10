@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -22,6 +23,7 @@
 #include "domain/base_response.hpp"
 #include "runtime/worker/worker_info.hpp"
 #include "runtime/worker/worker_manager.hpp"
+#include "services/canary_monitor.hpp"
 #include "utils/logger.hpp"
 
 namespace tt::services {
@@ -48,6 +50,11 @@ class IService {
   virtual bool hasFatalError() const { return false; }
   virtual SystemStatus getSystemStatus() const = 0;
   virtual std::string runnerInUse() const { return ""; }
+  /** Canary-monitor status for /tt-liveness and /health; nullopt for a
+   *  service that has no monitor (the endpoints then stay as they were). */
+  virtual std::optional<CanaryStatus> canaryStatus() const {
+    return std::nullopt;
+  }
 };
 
 /** Shared queue back-pressure and system status for all request pipelines. */
@@ -81,6 +88,12 @@ class RequestPipeline : public IService {
   /** Override when the service has its own queue; default is no back-pressure.
    */
   virtual size_t currentQueueSize() const { return 0; }
+
+  /** Requests a runner has taken and is working on now. Unlike the queue size
+   *  it does not count requests that only wait, so it is zero behind a wedged
+   *  runner. The canary treats a non-zero value as proof that the runner is
+   *  alive. */
+  virtual size_t runningTaskCount() const { return 0; }
 
   virtual std::vector<tt::worker::WorkerInfo> getWorkerInfo() const {
     return {};
@@ -237,8 +250,26 @@ class BaseAsyncService : public RequestPipeline<RequestType> {
 
   virtual void onStopped() {}
 
+  /** Called for every result a worker sends, before the normal routing.
+   *  Return true when the service handled it itself (e.g. the answer to a
+   *  canary probe, which is not a pending request). */
+  virtual bool interceptResult(size_t /*workerIdx*/,
+                               const IpcResult& /*result*/) {
+    return false;
+  }
+
   size_t currentQueueSize() const override {
     return inFlight_.load(std::memory_order_relaxed);
+  }
+
+  /** Pending requests that a worker has reported as CLAIMED. */
+  size_t runningTaskCount() const override {
+    std::lock_guard<std::mutex> lock(pendingMutex_);
+    size_t running = 0;
+    for (const auto& [taskId, entry] : pendingResults_) {
+      if (entry.claimedByWorker >= 0) ++running;
+    }
+    return running;
   }
 
   std::vector<tt::worker::WorkerInfo> getWorkerInfo() const override {
@@ -333,6 +364,7 @@ class BaseAsyncService : public RequestPipeline<RequestType> {
     auto& rq = queueSet_->resultQueues.at(workerIdx);
     IpcResult result;
     while (rq->blockingPop(result)) {
+      if (interceptResult(workerIdx, result)) continue;
       const uint32_t taskId = result.getTaskId();
       if (result.isClaimed()) {
         const auto now = std::chrono::steady_clock::now();
@@ -384,6 +416,7 @@ class BaseAsyncService : public RequestPipeline<RequestType> {
       IpcResult result;
       while (rq->tryPop(result)) {
         if (result.isDone()) continue;
+        if (interceptResult(workerIdx, result)) continue;
         const uint32_t taskId = result.getTaskId();
         if (result.isClaimed()) {
           std::lock_guard<std::mutex> lock(pendingMutex_);

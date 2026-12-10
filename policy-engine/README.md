@@ -223,7 +223,7 @@ uploads simply does not match), `all`, `any`, `not`,
 [config/policies/25-pup.yml](config/policies/25-pup.yml); opt-in policies for the sync
 `/v1/images/*` routes are in [config/examples/pup-sync](config/examples/pup-sync); list it under both `request:` and
 `response:`; a browser demo is in [examples/pup-demo](examples/pup-demo)), `request_headers` / `response_headers`
-(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `respond` (a fixed status/JSON/text).
+(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
 
 ## Extending it
 

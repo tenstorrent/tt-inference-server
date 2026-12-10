@@ -8,14 +8,17 @@
 # `"pup": {"enabled": false}`. Prompts over `skip_above_words` skip PUP.
 # When PUP is not applied the original prompt is used, unless the client sent
 # `"pup": {"required": true}`: then the answer is 503 if the upsampler is down
-# and 422 if PUP cannot apply to the request (too long, or refused).
+# and 422 if PUP cannot apply to the request (no prompt, too long, or refused).
 # The response gains `original_prompt`, `upsampled_prompt` and `pup`.
+# After 3 failed PUP calls in a row, PUP is skipped at once for 10 s. A 429
+# from PUP (busy) falls back for that request but does not count as a failure.
 name: flux3-pup
 description: Upsample FLUX.3 klein prompts with PUP.
 priority: 110
 match:
   method: POST
-  path: /v1/generations/black-forest-labs/flux-3-image-klein
+  # Any case: the media server lowercases /v1/generations/ paths before routing.
+  path_regex: '(?i)^/v1/generations/black-forest-labs/flux-3-image-klein/?$'
   content_type: json
 # The response phase annotates the reply, so the stage is listed in both
 # phases with the same settings.
@@ -25,6 +28,19 @@ request:
       url: ${PUP_URL:-http://pup:8100/v1/flux3/upsample}
       timeout: 30s
       skip_above_words: 200   # longer prompts are already detailed; PUP would shorten them
+      breaker: { failure_threshold: 3, cooldown: 10s }
 response:
   - stage: pup
     with: *pup
+---
+# Readiness of PUP: unknown, ready, degraded or unavailable. Always 200.
+name: pup-status
+description: GET /v1/pup/status reports the state of the PUP upsampler.
+priority: 100
+match:
+  method: GET
+  path: /v1/pup/status
+route:
+  handler: pup_status
+  with:
+    url: ${PUP_URL:-http://pup:8100/v1/flux3/upsample}
