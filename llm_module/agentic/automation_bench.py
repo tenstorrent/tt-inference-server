@@ -54,7 +54,9 @@ class AutomationBenchRunConfig:
 
     @property
     def export_path(self) -> Path:
-        return self.job_dir / EXPORT_FILE_NAME
+        # Absolute: auto-bench runs with ``cwd=checkout_dir``, so a relative
+        # path would land in the checkout rather than where ``run`` reads it.
+        return (self.job_dir / EXPORT_FILE_NAME).absolute()
 
     @property
     def result_path(self) -> Path:

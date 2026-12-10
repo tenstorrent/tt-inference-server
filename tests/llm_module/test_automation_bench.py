@@ -69,6 +69,16 @@ def test_command_runs_module_from_venv_with_pinned_api(tmp_path):
         assert absent not in cmd
 
 
+def test_export_path_is_absolute_for_a_relative_output_dir(tmp_path, monkeypatch):
+    """auto-bench runs from the checkout, so a relative path would land there."""
+    monkeypatch.chdir(tmp_path)
+    config = _run_config(tmp_path, job_dir=Path("reports") / "job")
+    export = Path(_flag(automation_bench.build_command(config), "--export-json"))
+    assert export.is_absolute()
+    assert export == tmp_path / "reports" / "job" / "automation_bench_results.json"
+    assert config.export_path == export
+
+
 def test_command_optional_flags(tmp_path):
     cmd = automation_bench.build_command(
         _run_config(
