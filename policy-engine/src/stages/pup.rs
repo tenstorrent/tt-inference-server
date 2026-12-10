@@ -21,6 +21,17 @@
 //! A successful JSON response gets `original_prompt`, `upsampled_prompt` and
 //! `pup: {applied, reason}` added at the top level.
 //!
+//! Optional settings adapt the stage to a model without naming the model:
+//!
+//! * `forward_fields`: more request fields sent to the upsampler, each under its
+//!   pointer's last token (`/aspect_ratio` -> `aspect_ratio`).
+//! * `skip_if_json`: a prompt that is already a JSON object is not upsampled
+//!   (a structured caption); with `pup.required` that is a 422.
+//! * `reject_fields`: request fields that are a 400, e.g. a model API's own
+//!   enhancer switch, so `pup` is the only one.
+//! * `set_upstream`: fields written into every request forwarded upstream,
+//!   e.g. to turn the model server's own enhancer off.
+//!
 //! Readiness: stages naming the same `url` share one record of its calls.
 //! After `breaker.failure_threshold` failed calls in a row the circuit opens
 //! and PUP is skipped at once for `breaker.cooldown`, so a dead upsampler
@@ -65,6 +76,7 @@ const REASON_NO_PROMPT: &str = "no prompt to upsample";
 const REASON_IMAGES: &str = "reference image format not supported by pup";
 const REASON_DETAILED: &str = "prompt already detailed";
 const REASON_TOO_LONG: &str = "prompt too long for pup";
+const REASON_STRUCTURED: &str = "prompt is already structured";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -86,6 +98,14 @@ struct Settings {
     /// Prompts with more words than this skip the upsampler: it rewrites every
     /// prompt to a caption of a few hundred words, so a longer one loses detail.
     skip_above_words: Option<usize>,
+    /// JSON pointers of request fields to send to the upsampler as well.
+    forward_fields: Vec<String>,
+    /// Leave a prompt that is already a JSON object alone.
+    skip_if_json: bool,
+    /// JSON pointers of request fields that make the request a 400.
+    reject_fields: Vec<String>,
+    /// JSON pointer -> value, written into the request forwarded upstream.
+    set_upstream: serde_json::Map<String, Value>,
     breaker: BreakerConfig,
     /// A successful call slower than this marks the upsampler degraded.
     degraded_after: Dur,
@@ -102,6 +122,10 @@ impl Default for Settings {
             expose_header: true,
             max_body_bytes: None,
             skip_above_words: None,
+            forward_fields: Vec::new(),
+            skip_if_json: false,
+            reject_fields: Vec::new(),
+            set_upstream: serde_json::Map::new(),
             breaker: BreakerConfig::default(),
             degraded_after: Dur(Duration::from_secs(5)),
         }
@@ -316,6 +340,38 @@ fn data_url(b64: &str) -> String {
     format!("data:{mime};base64,{b64}")
 }
 
+fn is_json_object(prompt: &str) -> bool {
+    prompt.trim_start().starts_with('{')
+        && serde_json::from_str::<Value>(prompt).is_ok_and(|v| v.is_object())
+}
+
+/// Writes `value` at `pointer`, creating objects on the way. `false` when a
+/// step on the way is not an object.
+fn set_pointer(root: &mut Value, pointer: &str, value: Value) -> bool {
+    let tokens: Vec<String> = pointer
+        .split('/')
+        .skip(1)
+        .map(|t| t.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let Some((last, path)) = tokens.split_last() else {
+        return false;
+    };
+    let mut node = root;
+    for token in path {
+        let Some(obj) = node.as_object_mut() else {
+            return false;
+        };
+        node = obj.entry(token.clone()).or_insert_with(|| json!({}));
+    }
+    match node.as_object_mut() {
+        Some(obj) => {
+            obj.insert(last.clone(), value);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The reference images as data URLs, which is what the upsampler takes.
 /// `Err` when one is in a shape this stage cannot hand over.
 fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
@@ -365,6 +421,8 @@ enum Failure {
     Detailed,
     /// A reference image this stage cannot hand over.
     Images,
+    /// Already a JSON object and `skip_if_json` is on; the upsampler is not called.
+    Structured,
     /// No prompt in the request; the upsampler is not called.
     NoPrompt,
 }
@@ -378,6 +436,7 @@ impl Failure {
             Failure::TooLong => REASON_TOO_LONG,
             Failure::Detailed => REASON_DETAILED,
             Failure::Images => REASON_IMAGES,
+            Failure::Structured => REASON_STRUCTURED,
             Failure::NoPrompt => REASON_NO_PROMPT,
         }
     }
@@ -385,7 +444,7 @@ impl Failure {
     fn header(self) -> &'static str {
         match self {
             Failure::Unavailable | Failure::Busy => "unavailable",
-            Failure::Detailed | Failure::NoPrompt => "skipped",
+            Failure::Detailed | Failure::Structured | Failure::NoPrompt => "skipped",
             Failure::Rejected | Failure::TooLong | Failure::Images => "rejected",
         }
     }
@@ -439,6 +498,11 @@ pub struct PupStage {
     expose_header: bool,
     max_body_bytes: Option<usize>,
     skip_above_words: Option<usize>,
+    /// (pointer, name in the upsampler call)
+    forward_fields: Vec<(String, String)>,
+    skip_if_json: bool,
+    reject_fields: Vec<String>,
+    set_upstream: Vec<(String, Value)>,
 }
 
 impl PupStage {
@@ -450,6 +514,31 @@ impl PupStage {
         let uri = parse_http_url(&url).map_err(anyhow::Error::msg)?;
         Pointer::parse(&settings.field)?;
         Pointer::parse(&settings.images_field)?;
+        let mut forward_fields = Vec::new();
+        for pointer in settings.forward_fields {
+            Pointer::parse(&pointer)?;
+            let name = pointer.rsplit('/').next().unwrap_or_default().to_string();
+            if name.is_empty() || name == "prompt" || name == "images" {
+                anyhow::bail!("forward_fields: `{pointer}` cannot be sent to the upsampler");
+            }
+            forward_fields.push((pointer, name));
+        }
+        for pointer in settings
+            .reject_fields
+            .iter()
+            .chain(settings.set_upstream.keys())
+        {
+            Pointer::parse(pointer)?;
+            if pointer.is_empty() {
+                anyhow::bail!("`{pointer}`: the whole body cannot be rejected or replaced");
+            }
+        }
+        if settings.set_upstream.contains_key(&settings.field) {
+            anyhow::bail!(
+                "set_upstream cannot write the prompt field `{}`",
+                settings.field
+            );
+        }
         let client =
             ClientCache::default().get(settings.connect_timeout.0, false, &PoolConfig::default());
         Ok(Self {
@@ -465,6 +554,10 @@ impl PupStage {
             expose_header: settings.expose_header,
             max_body_bytes: settings.max_body_bytes.map(crate::config::Size::as_usize),
             skip_above_words: settings.skip_above_words,
+            forward_fields,
+            skip_if_json: settings.skip_if_json,
+            reject_fields: settings.reject_fields,
+            set_upstream: settings.set_upstream.into_iter().collect(),
         })
     }
 
@@ -489,14 +582,20 @@ impl PupStage {
 
 impl Core {
     /// One PUP call, counted for readiness.
-    async fn upsample(&self, prompt: &str, images: &[String]) -> Result<String, Failure> {
+    async fn upsample(
+        &self,
+        prompt: &str,
+        images: &[String],
+        forward_fields: &[(String, String)],
+        root: &Value,
+    ) -> Result<String, Failure> {
         if !self.health.breaker.allow() {
             self.health.skipped_open.fetch_add(1, Ordering::Relaxed);
             return Err(Failure::Unavailable);
         }
         let started = Instant::now();
         let result = self
-            .call(prompt, images)
+            .call(prompt, images, forward_fields, root)
             .await
             .and_then(|caption| match caption.trim() {
                 "" => Err(Failure::Unavailable),
@@ -507,10 +606,21 @@ impl Core {
         result
     }
 
-    async fn call(&self, prompt: &str, images: &[String]) -> Result<String, Failure> {
+    async fn call(
+        &self,
+        prompt: &str,
+        images: &[String],
+        forward_fields: &[(String, String)],
+        root: &Value,
+    ) -> Result<String, Failure> {
         let mut payload = json!({ "prompt": prompt });
         if !images.is_empty() {
             payload["images"] = json!(images);
+        }
+        for (pointer, name) in forward_fields {
+            if let Some(v) = root.pointer(pointer).filter(|v| !v.is_null()) {
+                payload[name.as_str()] = v.clone();
+            }
         }
         let body = serde_json::to_vec(&payload).map_err(|_| Failure::Unavailable)?;
         let req = Request::builder()
@@ -620,7 +730,23 @@ impl Stage for PupStage {
             Ok(o) => o,
             Err(error) => return Ok(Action::Deny(error)),
         };
-        let had_pup = obj.remove("pup").is_some();
+        if let Some(pointer) = self
+            .reject_fields
+            .iter()
+            .find(|p| root.pointer(p).is_some())
+        {
+            let name = pointer.trim_start_matches('/');
+            return Ok(Action::Deny(ApiError::bad_request(format!(
+                "`{name}` is not accepted here; use `pup` to turn prompt upsampling on or off"
+            ))));
+        }
+        let Some(obj) = root.as_object_mut() else {
+            return Ok(Action::Continue);
+        };
+        let mut had_pup = obj.remove("pup").is_some();
+        for (pointer, value) in &self.set_upstream {
+            had_pup |= set_pointer(&mut root, pointer, value.clone());
+        }
 
         let original = match root.pointer(&self.field) {
             Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
@@ -632,6 +758,15 @@ impl Stage for PupStage {
             return self.refuse_or_forward(req, &options, Failure::NoPrompt, &mut root, original);
         } else {
             let prompt = original.as_deref().unwrap_or_default();
+            if self.skip_if_json && is_json_object(prompt) {
+                return self.refuse_or_forward(
+                    req,
+                    &options,
+                    Failure::Structured,
+                    &mut root,
+                    original,
+                );
+            }
             if self
                 .skip_above_words
                 .is_some_and(|max| prompt.split_whitespace().count() > max)
@@ -657,7 +792,10 @@ impl Stage for PupStage {
                 }
             };
             let started = Instant::now();
-            let result = self.core.upsample(prompt, &images).await;
+            let result = self
+                .core
+                .upsample(prompt, &images, &self.forward_fields, &root)
+                .await;
             req.log("pup.ms", started.elapsed().as_secs_f64() * 1e3);
             match result {
                 Ok(caption) => {
@@ -809,6 +947,24 @@ mod tests {
         let e = opts(json!({"provider": "x"})).unwrap_err();
         assert_eq!(e.code, "invalid_request");
         assert_eq!(e.message, "unknown field pup.provider");
+    }
+
+    #[test]
+    fn json_prompts_are_recognised() {
+        assert!(is_json_object(r#" {"high_level_description":"x"}"#));
+        assert!(!is_json_object("{not json"));
+        assert!(!is_json_object("a cat"));
+        assert!(!is_json_object("[1]"));
+    }
+
+    #[test]
+    fn set_pointer_writes_and_creates() {
+        let mut v = json!({"a": 1});
+        assert!(set_pointer(&mut v, "/magic_prompt", json!("off")));
+        assert!(set_pointer(&mut v, "/x/y", json!(2)));
+        assert_eq!(v, json!({"a": 1, "magic_prompt": "off", "x": {"y": 2}}));
+        assert!(!set_pointer(&mut v, "/a/b", json!(3)));
+        assert!(!set_pointer(&mut v, "", json!(3)));
     }
 
     #[test]
