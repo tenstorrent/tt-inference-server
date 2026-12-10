@@ -58,6 +58,22 @@ def _qwen4_deepswe_shard() -> list:
     start = (k - 1) * size + min(k - 1, extra)
     return names[start : start + size + (1 if k <= extra else 0)]
 
+
+_CI_SUBSET_MODES = (EvalLimitMode.CI_NIGHTLY, EvalLimitMode.CI_LONG, EvalLimitMode.CI_COMMIT)
+
+
+def _without_ci_subsets(task):
+    """``task`` with no CI subset: --ci-mode (ci-nightly/ci-long/ci-commit) then runs every sample and every agentic
+    task, as a full run does; smoke-test keeps its cap. For a release variant that tt-shield runs under --ci-mode."""
+    fields = {"limit_samples_map": {m: v for m, v in task.limit_samples_map.items() if m not in _CI_SUBSET_MODES},
+              "wall_clock_timeout_seconds_map": {m: v for m, v in task.wall_clock_timeout_seconds_map.items()
+                                                 if m not in _CI_SUBSET_MODES}}
+    cfg = task.agentic_eval_config
+    if cfg is not None and getattr(cfg, "task_names_map", None):
+        fields["agentic_eval_config"] = replace(
+            cfg, task_names_map={m: v for m, v in cfg.task_names_map.items() if m not in _CI_SUBSET_MODES})
+    return replace(task, **fields)
+
 logger = logging.getLogger(__name__)
 
 
@@ -16108,10 +16124,12 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     # runs r1_gpqa_diamond only (models-ci-config: --eval-tasks r1_gpqa_diamond), tau3 and LongBench2 run as their own
     # parts (--eval-tasks tau3_bench_banking; --eval-tasks longbench2_generate --eval-shard i/2). GPQA-198 once, as
     # MiMo, 4 at a time (the 4 seats) with a 4 h per-request limit. DeepSWE is not part of the release (run separately).
+    # Full sets in every mode: tt-shield's Release job runs --ci-mode (release.yml passes no run-full-evals), and
+    # ci-nightly would cut tau3 to its 4 nightly tasks; the release scores GPQA-198 and all 97 tau3 tasks.
     "qwen4-35b-a3b-qb2-release": EvalConfig(
         hf_model_repo="Qwen/Qwen4-35B-A3B",
         tasks=[
-            (
+            _without_ci_subsets(
                 replace(
                     t,
                     max_concurrent=4,

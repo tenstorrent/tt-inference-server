@@ -61,3 +61,26 @@ def test_or1m_agentx_runs_c4_and_c2():
     cfg = AGENTIC_TRACES_CONFIGS[OR1M_ID]
     assert [r.concurrency for r in cfg.runs] == [4, 2]
     assert {r.public_dataset for r in cfg.runs} == {"semianalysis_cc_traces_weka_062126"}
+
+
+def test_release_variant_runs_full_sets_under_shield_ci_mode():
+    """tt-shield's Release runs --ci-mode (ci-nightly); the or1m release variant still runs GPQA-198 and all tau3."""
+    from types import SimpleNamespace
+
+    from llm_module.drivers.agentic import resolve_n_tasks, resolve_task_names
+    from reference_config.evals.eval_config import _eval_config_map, resolve_eval_config
+    from workflows.workflow_types import EvalLimitMode
+
+    nightly = SimpleNamespace(limit_samples_mode="ci-nightly")
+    cfg = resolve_eval_config("Qwen/Qwen4-35B-A3B", _or1m_spec())
+    tasks = {t.task_name: t for t in cfg.tasks}
+    assert set(tasks) == {"r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"}
+    for t in tasks.values():
+        assert EvalLimitMode.CI_NIGHTLY not in t.limit_samples_map
+        assert t.limit_samples_map.get(EvalLimitMode.SMOKE_TEST)  # smoke-test keeps its cap
+    tau3 = tasks["tau3_bench_banking"]
+    assert resolve_task_names(tau3, nightly) == ["sierra-research/tau3-bench__tau3-banking_knowledge-*"]
+    assert resolve_n_tasks(tau3, nightly) == tau3.agentic_eval_config.n_tasks
+    # the shared Qwen4 entry (other profiles' nightly) keeps its 4-task subset
+    shared = next(t for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks if t.task_name == "tau3_bench_banking")
+    assert len(resolve_task_names(shared, nightly)) == 4
