@@ -92,6 +92,55 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
+Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
+`TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
+follow it (see `include/runtime/dit/dit_multihost.hpp`):
+
+```bash
+TT_VIDEO_MULTIHOST_HOSTS=host0,host1,host2,host3 \
+TT_VIDEO_MULTIHOST_TCP_INTERFACE=<nic between the hosts> \
+MODEL_SERVICE=video MODEL=Wan2.2-T2V-A14B-Diffusers MODEL_RUNNER=tt-wan2.2 DEVICE=galaxy_quad \
+TT_DIT_CACHE_DIR=<cache on storage every host sees> \
+DEVICE_IDS="(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31)" \
+TT_VIDEO_MULTIHOST_MPI_ARGS="--prefix /opt/openmpi-v5.0.7-ulfm --bind-to none" \
+TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS=120000 \
+bash run_cpp.sh
+```
+
+`DEVICE_IDS` is the 32 chips of one host (the default is `(0)`); `--prefix` is the Open MPI of
+the image. Every run on the quad set these three, with the router sync timeout that
+`workflows/model_specs/dev/video.yaml` uses; none was run without them.
+
+`tt-run` has to reach every host over ssh without a password, as the user the ranks run
+as (on the quad: one sshd worker container per host and a controller container, as in
+`vllm-tt-metal/multihost_entrypoint.sh`). It finds out which host sits where in the
+physical ring, so the host order does not matter. The variables are in the header of
+`run_cpp.sh`; `TT_VIDEO_MULTIHOST_DRY_RUN=1` prints the `tt-run` command. The tt_dit
+weight cache keeps one folder per host's part of the mesh, so one cache directory on
+shared storage works.
+
+`tt-wan2.2` (T2V) and `tt-wan2.2-i2v` (I2V) run on the quad, asynchronously and with
+`?async=false`, at 1280x720 with 81 frames. The I2V pipeline resolves its checkpoint through
+the Hugging Face cache, so give every rank `HF_HOME` and `HF_HUB_CACHE`
+(`TT_VIDEO_MULTIHOST_ENV="HF_HUB_OFFLINE HF_HUB_CACHE"`).
+
+Stop the server by sending SIGTERM to rank 0 only (in the controller:
+`pkill -TERM -f '^[.]/build/tt_media_server_cpp'`): rank 0 closes the mesh and the other
+ranks follow. SIGTERM to every rank at once (`docker stop`, `tt-run` interrupted) makes the
+followers exit first, rank 0 aborts, and the chips need a board reset.
+
+Limits seen on the quad (tt-metal main 5c39df5; the Wan pipeline of 555f240 does not take the
+`height` argument):
+
+- Only 1280x720 was run (the server picks it for any mesh of 32 or more chips). A pipeline built
+  for 480p aborts the warmup on the quad: the number of SDPA q chunks must divide the core grid,
+  and the tuned chunk table for the quad has a 720p entry only (a tt-metal change).
+- Ready after start, warm weight cache: about 6.5 to 9 min for T2V and 13 min for I2V. The first
+  start converts the weights into the tt_dit cache (about 9 min per Wan transformer).
+- `POST .../cancel` on a running job answers `cancelling` at once, but the job ends only when the
+  device run ends (up to 49 s at 40 steps); a queued job is cancelled at once.
+
 Mock runner (no device, for development and CI-style checks):
 [tests/video/mock/README.md](../tests/video/mock/README.md).
 

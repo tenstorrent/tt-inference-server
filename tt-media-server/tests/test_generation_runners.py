@@ -271,7 +271,8 @@ def test_wan_deep_canary_runs_a_short_warmup_request():
     "mesh_shape, inherited, expected",
     [
         ((4, 8), {"trace_region_size": 125_000_000}, 512 * 1024 * 1024),
-        ((4, 32), {"trace_region_size": 125_000_000}, 512 * 1024 * 1024),
+        # 720p only: one bucket.
+        ((4, 32), {"trace_region_size": 125_000_000}, 256 * 1024 * 1024),
         # No region reserved: the traces are allocated as they are captured.
         ((2, 2), {}, None),
     ],
@@ -293,6 +294,29 @@ def test_wan_trace_region_fits_every_bucket(
     params = runner.get_pipeline_device_params()
     assert params["fabric_config"] == "ring"
     assert params.get("trace_region_size") == expected
+
+
+@pytest.mark.parametrize(
+    "mesh_shape, names_sizes",
+    [
+        ((4, 8), False),
+        ((4, 32), True),
+    ],
+)
+@pytest.mark.requires_tt_metal_policy
+def test_wan_quad_serves_720p_only(monkeypatch, mesh_shape, names_sizes):
+    policy = sys.modules["models.tt_dit.pipelines.wan.policy"]
+    monkeypatch.setattr(policy, "_is_blackhole", lambda: True)
+    runner = _runner("TTWan22I2VA14BRunner")
+    runner.ttnn_device = Mock()
+    runner.settings.device_mesh_shape = mesh_shape
+    runners.WanPipelineI2V.create_pipeline.reset_mock()
+    runner.create_pipeline()
+    kwargs = runners.WanPipelineI2V.create_pipeline.call_args.kwargs
+    if names_sizes:
+        assert kwargs["resolutions"] == policy.WAN_RESOLUTIONS_720P
+    else:
+        assert "resolutions" not in kwargs
 
 
 def test_wan_warmup_conditions_the_last_frame(monkeypatch):
