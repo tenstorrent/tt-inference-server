@@ -409,6 +409,7 @@ templates:
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 4
         data_parallel_external_lb: true  # one vLLM engine per (1, 8) row behind vllm-router (cache_aware policy): a long agentic prefill on one row no longer stalls the other three rows' decode, and a follow-up turn lands on the row that holds its prefix
+        enable_scale_out: true  # vLLM 0.34 serves /v1/chat/completions/render only with this flag (else HTTP 403); vllm-router's cache_aware policy keys its prefix tree on those tokens and without them routes each request to the least-loaded engine. AgentX full c32 (2026-12-10, vLLM 0.34 image): prefix hit 71.4 -> 94.4 %, total 33,863 -> 56,924 tok/s
         max_num_seqs: 32  # per-engine; max_concurrency above is whole-box
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
         # "model_owned_drafter" is the plugin's sentinel: the model proposes and verifies on device.
@@ -1387,6 +1388,7 @@ templates:
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 8
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy): the global KV head sits on 4 chips per copy instead of 8 and twice the engines prefill and decode; per-engine settings from the 12B P300X2 entry (4-chip blocks)
+        enable_scale_out: true  # vllm-router prefix routing on vLLM 0.34, see the 31B Galaxy entry
         max_num_seqs: 32  # per-engine; max_concurrency above is whole-box
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
         # "model_owned_drafter" is the plugin's sentinel: the model proposes and verifies on device.
@@ -3613,6 +3615,7 @@ templates:
       vllm_args:
         data_parallel_size: 8  # the eight engines
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy), each with the 26B P300X2 entry's 4-chip settings: every engine prefills and decodes on its own (the fracture entry ran one 32-chip instance, one prefill at a time)
+        enable_scale_out: true  # vllm-router prefix routing on vLLM 0.34, see the 31B Galaxy entry
         max_num_seqs: 32  # per engine; max_concurrency above is whole-box
         prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy entry): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 (2026-12-02) -> 16384 (2026-12-03): total 104,313 -> 106,928 tok/s, prefix hit 91.1 -> 92.2 % (theoretical 94.9), TTFT p99 64.6 -> 49.8 s
         # 128-token blocks: prefix-cache hits land on the SDPA chunk alignment, so a continuation never
