@@ -1020,4 +1020,26 @@ fn the_shipped_config_routes_and_enhances_what_it_says_it_does() {
             "{method} {path}: request stages"
         );
     }
+    // The media server lowercases /v1/generations/ paths, so PUP must match any case.
+    for path in [
+        "/v1/generations/black-forest-labs/flux-3-image-klein",
+        "/v1/generations/Black-Forest-Labs/FLUX-3-Image-Klein",
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("content-type", json.parse().unwrap());
+        let e = snapshot.explain(&RequestView {
+            method: &http::Method::POST,
+            path,
+            query: None,
+            headers: &headers,
+            peer: "127.0.0.1:1".parse().unwrap(),
+            body: Some(&body),
+        });
+        assert_eq!(e.route.as_deref(), Some("proxy:media"), "{path}: route");
+        assert_eq!(
+            e.request_stages,
+            vec!["flux3-pup: pup".to_string()],
+            "{path}: request stages"
+        );
+    }
 }

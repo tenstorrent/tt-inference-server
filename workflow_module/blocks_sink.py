@@ -33,6 +33,13 @@ class BlockAccumulator:
     top-level ``metadata`` — keeping the envelope stable even when later
     accept calls supply different (or no) envelope dicts.
 
+    That envelope also fixes ``report_id``: the one it carries, else the one
+    synthesised from it. The id names the report files, and runners disagree
+    about it (the LLM eval and benchmark runners send none, ``sweep_envelope``
+    sends its own). An id that changed when a later runner brought one would
+    rename the report mid-run and leave the last checkpoint on disk next to
+    the final report.
+
     An optional ``on_accept`` hook (:meth:`set_on_accept`) runs after every
     :meth:`accept`; ``WorkflowExecution`` uses it to checkpoint the report so a
     killed run still leaves one behind.
@@ -65,6 +72,8 @@ class BlockAccumulator:
         if envelope:
             for key, value in envelope.items():
                 self._envelope.setdefault(key, value)
+            if "report_id" not in self._envelope:
+                self._envelope["report_id"] = _report_id_for(self._envelope)
         logger.info(
             "BlockAccumulator: +%d block(s), total=%d",
             len(blocks),
@@ -110,12 +119,7 @@ class BlockAccumulator:
         with the block ids, which are ``slugify_name_parts(model_repo, device)``.
         """
         meta: dict = dict(metadata or self._envelope)
-        meta.setdefault(
-            "report_id",
-            _synthesize_report_id(
-                meta.get("model_repo") or meta.get("model_name", ""), meta
-            ),
-        )
+        meta.setdefault("report_id", _report_id_for(meta))
         return ReportSchema(metadata=meta, sections=list(self._blocks))
 
 
@@ -141,6 +145,13 @@ def accept_blocks(
 def get_default_accumulator() -> BlockAccumulator:
     """Return the process-global accumulator used by :func:`accept_blocks`."""
     return _DEFAULT_ACCUMULATOR
+
+
+def _report_id_for(meta: Mapping[str, Any]) -> str:
+    """The id synthesised for a report with this metadata."""
+    return _synthesize_report_id(
+        meta.get("model_repo") or meta.get("model_name", ""), meta
+    )
 
 
 def _synthesize_report_id(model: str, meta: Mapping[str, Any]) -> str:

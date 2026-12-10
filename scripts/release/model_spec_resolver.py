@@ -39,6 +39,11 @@ class ReleaseCombo:
     # Optional CI impl selector (ImplSpec.impl_name) to pin one leaf when a
     # (model, engine, device) hosts multiple implementations.
     impl: Optional[str] = None
+    # The CI row's ``image_source``: None when the row is served from an image built
+    # from this repository, "agentic-models" when it is served from the prebuilt
+    # tenstorrent/agentic-models image (scripts/release/agentic_models.py). It
+    # follows from the row, so it never tells two rows apart.
+    image_source: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -83,7 +88,14 @@ def iter_implementations(model_entry: dict) -> Iterable[dict]:
         yield implementation
 
 
-def _release_device(raw_device: str) -> DeviceTypes:
+def ci_device_label(device: DeviceTypes) -> str:
+    """The models-ci-config label of a catalog device (the inverse of ci_device)."""
+    labels = {canonical: label for label, canonical in _RELEASE_DEVICE_ALIASES.items()}
+    return labels.get(device.name, device.name)
+
+
+def ci_device(raw_device: str) -> DeviceTypes:
+    """The catalog device a models-ci-config device label names (BH_GALAXY included)."""
     if not isinstance(raw_device, str):
         raise ValueError(f"Release device must be a string, got {raw_device!r}")
     normalized = _RELEASE_DEVICE_ALIASES.get(raw_device.upper(), raw_device)
@@ -144,12 +156,22 @@ def collect_release_combos(ci_config: dict) -> List[ReleaseCombo]:
                     f"{model_name!r}, got {impl!r}"
                 )
 
+            image_source = implementation.get("image_source")
+            if image_source is not None and (
+                not isinstance(image_source, str) or not image_source.strip()
+            ):
+                raise ValueError(
+                    f"Release image_source must be a non-empty string for model "
+                    f"{model_name!r}, got {image_source!r}"
+                )
+
             for raw_device in raw_devices:
                 combo = ReleaseCombo(
                     model_name=model_name,
                     engine=engine,
-                    device=_release_device(raw_device),
+                    device=ci_device(raw_device),
                     impl=impl,
+                    image_source=image_source,
                 )
                 if combo not in seen:
                     combos.append(combo)
