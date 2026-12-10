@@ -220,7 +220,8 @@ uploads simply does not match), `all`, `any`, `not`,
 `filter: {type, with}` (a custom class).
 
 **Built-in stages**: `prompt_enhancer`, `pup` (FLUX.3 klein prompt upsampler, see
-[config/policies/25-pup.yml](config/policies/25-pup.yml); list it under both `request:` and
+[config/policies/25-pup.yml](config/policies/25-pup.yml); opt-in policies for the sync
+`/v1/images/*` routes are in [config/examples/pup-sync](config/examples/pup-sync); list it under both `request:` and
 `response:`; a browser demo is in [examples/pup-demo](examples/pup-demo)), `request_headers` / `response_headers`
 (`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
 
