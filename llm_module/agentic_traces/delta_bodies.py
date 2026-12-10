@@ -65,6 +65,7 @@ GATE_STORE_BYTES = 1 << 30
 MAX_BODY_BYTES = 64 << 20
 MAX_HEAD_BYTES = 1 << 20
 READ_CHUNK = 1 << 16
+TCP_CA_NAME_MAX = 16
 LISTENING_MESSAGE = "delta-bodies listening"
 
 Headers = List[Tuple[str, str]]
@@ -91,10 +92,6 @@ class BodyStore:
         self._entries: "collections.OrderedDict[Hashable, list]" = (
             collections.OrderedDict()
         )
-
-    def __contains__(self, key: Hashable) -> bool:
-        self._expire()
-        return key in self._entries
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -333,31 +330,6 @@ def gunzip_capped(data: bytes, limit: int) -> bytes:
     return out
 
 
-def tenant_of(headers: Headers) -> str:
-    """Store namespace of a request: a hash of its Authorization header."""
-    auth = header(headers, "authorization") or ""
-    return hashlib.sha256(auth.encode("latin-1")).hexdigest()
-
-
-async def open_upstream(
-    host: str, port: int, tls: bool
-) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-    """A connection to the upstream, TLS when ``tls``."""
-    ctx = ssl.create_default_context() if tls else None
-    return await asyncio.open_connection(
-        host, port, ssl=ctx, server_hostname=host if tls else None, limit=MAX_HEAD_BYTES
-    )
-
-
-def socket_congestion(writer: asyncio.StreamWriter) -> Optional[str]:
-    """TCP congestion control of a connection's socket, when the platform reports it."""
-    sock = writer.get_extra_info("socket")
-    option = getattr(socket, "TCP_CONGESTION", None)
-    if sock is None or option is None:
-        return None
-    return sock.getsockopt(socket.IPPROTO_TCP, option, 16).rstrip(b"\0").decode()
-
-
 def json_response(status: int, reason: str, error: str, extra: Headers = ()) -> bytes:
     """A complete keep-alive JSON error response."""
     body = json.dumps({"error": error}).encode()
@@ -385,14 +357,21 @@ class Upstream:
         while True:
             reused = self.writer is not None
             if not reused:
-                self.reader, self.writer = await open_upstream(
-                    self.host, self.port, self.tls
+                self.reader, self.writer = await asyncio.open_connection(
+                    self.host,
+                    self.port,
+                    ssl=ssl.create_default_context() if self.tls else None,
+                    server_hostname=self.host if self.tls else None,
+                    limit=MAX_HEAD_BYTES,
+                )
+                congestion = self.writer.get_extra_info("socket").getsockopt(
+                    socket.IPPROTO_TCP, socket.TCP_CONGESTION, TCP_CA_NAME_MAX
                 )
                 logger.info(
                     "upstream connection %s:%d congestion=%s",
                     self.host,
                     self.port,
-                    socket_congestion(self.writer),
+                    congestion.rstrip(b"\0").decode(),
                 )
             try:
                 self.writer.write(request)
@@ -412,6 +391,7 @@ class Upstream:
                 raise ConnectionError("upstream closed before responding")
 
     def close(self) -> None:
+        """Drop the connection; the next exchange opens a new one."""
         if self.writer is not None:
             self.writer.close()
         self.reader = self.writer = None
@@ -446,11 +426,12 @@ async def proxy_client_connection(
                 [("Host", host_header)],
             )
             record = {"t": time.time(), "method": method, "bytes": len(body)}
-            sha, base, wire = None, None, body
             if len(body) >= GZIP_MIN_BYTES:
                 sha = hashlib.sha256(body).hexdigest()
                 base = best_base(store, body)
                 wire = gzip_bytes(body[base[1] :] if base else body)
+            else:
+                sha, base, wire = None, None, body
             out = base_headers + [("Content-Length", str(len(wire)))]
             if sha:
                 out.append(("Content-Encoding", "gzip"))
@@ -558,7 +539,8 @@ async def serve_gate_connection(
                     writer.write(json_response(400, "Bad Request", str(exc)))
                     await writer.drain()
                     continue
-                tenant = tenant_of(headers)
+                auth = header(headers, "authorization") or ""
+                tenant = hashlib.sha256(auth.encode("latin-1")).hexdigest()
                 parent = None
                 if base_sha is not None:
                     parent = (tenant, base_sha)
@@ -627,11 +609,8 @@ def netns_tcp_settings() -> Dict[str, str]:
     """The network namespace's TCP sysctls that shape uploads after idle."""
     settings = {}
     for name in ("tcp_congestion_control", "tcp_slow_start_after_idle"):
-        try:
-            with open(f"/proc/sys/net/ipv4/{name}") as f:
-                settings[name] = f.read().strip()
-        except OSError:
-            settings[name] = "unknown"
+        with open(f"/proc/sys/net/ipv4/{name}") as f:
+            settings[name] = f.read().strip()
     return settings
 
 
