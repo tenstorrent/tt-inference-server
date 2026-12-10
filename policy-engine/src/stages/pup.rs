@@ -20,7 +20,18 @@
 //!
 //! A successful JSON response gets `original_prompt`, `upsampled_prompt` and
 //! `pup: {applied, reason}` added at the top level.
+//!
+//! Readiness: stages naming the same `url` share one record of its calls.
+//! After `breaker.failure_threshold` failed calls in a row the circuit opens
+//! and PUP is skipped at once for `breaker.cooldown`, so a dead upsampler
+//! does not slow fallback traffic. A 429 means the upsampler is up but full:
+//! that request falls back, but the circuit stays closed. The `pup_status`
+//! handler reports the state: `unknown` (no call yet), `ready`, `degraded`
+//! (slow, busy, or failing below the threshold) or `unavailable` (circuit open).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -31,10 +42,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::body::full;
-use crate::config::{Dur, OnError, PoolConfig, parse_http_url};
+use crate::config::{BreakerConfig, Dur, OnError, PoolConfig, parse_http_url};
 use crate::error::ApiError;
 use crate::http::client::{ClientCache, HyperClient};
 use crate::json_pointer::Pointer;
+use crate::llm::breaker::Breaker;
 use crate::plugin::{
     Action, BodyNeed, BuildCtx, Phases, RequestCtx, ResponseBodyMode, ResponseCtx, Stage,
     StageError, parse_with,
@@ -47,6 +59,7 @@ const MAX_REWRITTEN_RESPONSE: usize = 1 << 20;
 
 const REASON_DISABLED: &str = "pup disabled by request";
 const REASON_UNAVAILABLE: &str = "pup service unavailable";
+const REASON_BUSY: &str = "pup service busy";
 const REASON_REJECTED: &str = "pup service rejected the request";
 const REASON_NO_PROMPT: &str = "no prompt to upsample";
 const REASON_IMAGES: &str = "reference image format not supported by pup";
@@ -73,6 +86,9 @@ struct Settings {
     /// Prompts with more words than this skip the upsampler: it rewrites every
     /// prompt to a caption of a few hundred words, so a longer one loses detail.
     skip_above_words: Option<usize>,
+    breaker: BreakerConfig,
+    /// A successful call slower than this marks the upsampler degraded.
+    degraded_after: Dur,
 }
 
 impl Default for Settings {
@@ -86,8 +102,143 @@ impl Default for Settings {
             expose_header: true,
             max_body_bytes: None,
             skip_above_words: None,
+            breaker: BreakerConfig::default(),
+            degraded_after: Dur(Duration::from_secs(5)),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Readiness {
+    Unknown = 0,
+    Ready = 1,
+    Degraded = 2,
+    Unavailable = 3,
+}
+
+impl Readiness {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Readiness::Unknown => "unknown",
+            Readiness::Ready => "ready",
+            Readiness::Degraded => "degraded",
+            Readiness::Unavailable => "unavailable",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Readiness::Ready,
+            2 => Readiness::Degraded,
+            _ => Readiness::Unknown,
+        }
+    }
+}
+
+/// One upsampler as seen by every stage that names its URL.
+struct Upsampler {
+    /// The settings it was built with; a reload that changes them starts afresh.
+    key: (u32, Duration),
+    breaker: Breaker,
+    last: AtomicU8,
+    last_ms: AtomicU64,
+    answered: AtomicU64,
+    failed: AtomicU64,
+    busy: AtomicU64,
+    skipped_open: AtomicU64,
+}
+
+impl Upsampler {
+    fn readiness(&self) -> Readiness {
+        if self.breaker.is_open() {
+            Readiness::Unavailable
+        } else {
+            Readiness::from_u8(self.last.load(Ordering::Relaxed))
+        }
+    }
+
+    /// A refusal (400, 413, 422) or a 429 counts as up; only `Unavailable` (no
+    /// reply, a 5xx, or another error status) trips the breaker.
+    fn record(
+        &self,
+        result: &Result<String, Failure>,
+        elapsed: Duration,
+        degraded_after: Duration,
+    ) {
+        self.last_ms
+            .store(elapsed.as_millis() as u64, Ordering::Relaxed);
+        let state = if matches!(result, Err(Failure::Unavailable)) {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+            self.breaker.record_failure();
+            Readiness::Degraded
+        } else if matches!(result, Err(Failure::Busy)) {
+            self.busy.fetch_add(1, Ordering::Relaxed);
+            self.breaker.record_success();
+            Readiness::Degraded
+        } else {
+            self.answered.fetch_add(1, Ordering::Relaxed);
+            self.breaker.record_success();
+            if elapsed > degraded_after {
+                Readiness::Degraded
+            } else {
+                Readiness::Ready
+            }
+        };
+        self.last.store(state as u8, Ordering::Relaxed);
+    }
+}
+
+fn registry() -> &'static Mutex<HashMap<String, Arc<Upsampler>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Upsampler>>>> = OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn shared_upsampler(url: &str, breaker: &BreakerConfig) -> Arc<Upsampler> {
+    let key = (breaker.failure_threshold, breaker.cooldown.0);
+    let mut map = lock(registry());
+    if let Some(u) = map.get(url)
+        && u.key == key
+    {
+        return u.clone();
+    }
+    let u = Arc::new(Upsampler {
+        key,
+        breaker: Breaker::new(breaker),
+        last: AtomicU8::new(Readiness::Unknown as u8),
+        last_ms: AtomicU64::new(0),
+        answered: AtomicU64::new(0),
+        failed: AtomicU64::new(0),
+        busy: AtomicU64::new(0),
+        skipped_open: AtomicU64::new(0),
+    });
+    map.insert(url.to_string(), u.clone());
+    u
+}
+
+/// The readiness report for the upsampler at `url`, as `pup_status` serves it.
+pub fn status(url: &str) -> Value {
+    let Some(u) = lock(registry()).get(url).cloned() else {
+        return json!({"state": Readiness::Unknown.as_str()});
+    };
+    let answered = u.answered.load(Ordering::Relaxed);
+    let failed = u.failed.load(Ordering::Relaxed);
+    let busy = u.busy.load(Ordering::Relaxed);
+    json!({
+        "state": u.readiness().as_str(),
+        "breaker_open": u.breaker.is_open(),
+        "last_call_ms": (answered + failed + busy > 0).then(|| u.last_ms.load(Ordering::Relaxed)),
+        "calls": {
+            "answered": answered,
+            "failed": failed,
+            "busy": busy,
+            "skipped_breaker_open": u.skipped_open.load(Ordering::Relaxed),
+        },
+    })
 }
 
 /// What the request phase decided, handed to the response phase.
@@ -120,26 +271,35 @@ struct Options {
     required: bool,
 }
 
-/// Reads the client's `pup` value. The error is the 400 message.
-fn parse_options(value: Option<&Value>) -> Result<Options, String> {
+/// Reads the client's `pup` value. Every error is a 400; a contradiction has
+/// its own code so a client can tell it from a malformed value.
+fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
     let (enabled, required) = match value {
         None => (true, false),
         Some(Value::Bool(b)) => (*b, false),
         Some(Value::Object(map)) => {
             if let Some(k) = map.keys().find(|k| *k != "enabled" && *k != "required") {
-                return Err(format!("unknown field pup.{k}"));
+                return Err(ApiError::bad_request(format!("unknown field pup.{k}")));
             }
             let flag = |name: &str, default: bool| match map.get(name) {
                 None => Ok(default),
                 Some(Value::Bool(b)) => Ok(*b),
-                Some(_) => Err(format!("pup.{name} must be a boolean")),
+                Some(_) => Err(ApiError::bad_request(format!(
+                    "pup.{name} must be a boolean"
+                ))),
             };
             (flag("enabled", true)?, flag("required", false)?)
         }
-        Some(_) => return Err("pup must be a boolean or an object".into()),
+        Some(_) => {
+            return Err(ApiError::bad_request("pup must be a boolean or an object"));
+        }
     };
     if !enabled && required {
-        return Err("pup.required cannot be true when pup.enabled is false".into());
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "pup_conflicting_options",
+            "pup.required cannot be true when pup.enabled is false",
+        ));
     }
     Ok(Options { enabled, required })
 }
@@ -175,8 +335,10 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
 /// Why PUP was not applied to a request that asked for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    /// Down, slow or overloaded: a retry may work.
+    /// Down or slow: a retry may work.
     Unavailable,
+    /// Up but full (a 429): a retry may work.
+    Busy,
     /// The upsampler refused the request.
     Rejected,
     /// Over the upsampler's context window.
@@ -193,6 +355,7 @@ impl Failure {
     fn reason(self) -> &'static str {
         match self {
             Failure::Unavailable => REASON_UNAVAILABLE,
+            Failure::Busy => REASON_BUSY,
             Failure::Rejected => REASON_REJECTED,
             Failure::TooLong => REASON_TOO_LONG,
             Failure::Detailed => REASON_DETAILED,
@@ -203,9 +366,28 @@ impl Failure {
 
     fn header(self) -> &'static str {
         match self {
-            Failure::Unavailable => "unavailable",
+            Failure::Unavailable | Failure::Busy => "unavailable",
             Failure::Detailed | Failure::NoPrompt => "skipped",
             Failure::Rejected | Failure::TooLong | Failure::Images => "rejected",
+        }
+    }
+
+    /// The error for a request with `pup.required`.
+    fn refusal(self) -> ApiError {
+        let reason = self.reason();
+        if matches!(self, Failure::Unavailable | Failure::Busy) {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "pup_unavailable",
+                format!("pup.required is true and the prompt upsampler failed: {reason}"),
+            )
+            .with_retry_after(1)
+        } else {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "pup_not_applicable",
+                format!("pup.required is true but pup cannot be applied: {reason}"),
+            )
         }
     }
 }
@@ -223,12 +405,19 @@ fn annotate_response(body: &[u8], outcome: &Outcome) -> Option<Vec<u8>> {
     serde_json::to_vec(&root).ok()
 }
 
-pub struct PupStage {
+/// What a PUP call needs.
+struct Core {
     uri: Uri,
+    timeout: Duration,
+    degraded_after: Duration,
+    client: HyperClient,
+    health: Arc<Upsampler>,
+}
+
+pub struct PupStage {
+    core: Core,
     field: String,
     images_field: String,
-    timeout: Duration,
-    client: HyperClient,
     expose_header: bool,
     max_body_bytes: Option<usize>,
     skip_above_words: Option<usize>,
@@ -246,18 +435,61 @@ impl PupStage {
         let client =
             ClientCache::default().get(settings.connect_timeout.0, false, &PoolConfig::default());
         Ok(Self {
-            uri,
+            core: Core {
+                uri,
+                timeout: settings.timeout.0,
+                degraded_after: settings.degraded_after.0,
+                client,
+                health: shared_upsampler(&url, &settings.breaker),
+            },
             field: settings.field,
             images_field: settings.images_field,
-            timeout: settings.timeout.0,
-            client,
             expose_header: settings.expose_header,
             max_body_bytes: settings.max_body_bytes.map(crate::config::Size::as_usize),
             skip_above_words: settings.skip_above_words,
         })
     }
 
+    fn finish(
+        &self,
+        req: &mut RequestCtx,
+        header: &'static str,
+        outcome: Outcome,
+    ) -> Result<Action, StageError> {
+        req.log("pup.result", header);
+        if let Some(r) = outcome.reason {
+            req.log("pup.reason", r);
+        }
+        if self.expose_header {
+            req.response_headers
+                .insert(PUP_HEADER, HeaderValue::from_static(header));
+        }
+        req.ext.insert(outcome);
+        Ok(Action::Continue)
+    }
+}
+
+impl Core {
+    /// One PUP call, counted for readiness.
     async fn upsample(&self, prompt: &str, images: &[String]) -> Result<String, Failure> {
+        if !self.health.breaker.allow() {
+            self.health.skipped_open.fetch_add(1, Ordering::Relaxed);
+            return Err(Failure::Unavailable);
+        }
+        let started = Instant::now();
+        let result = self
+            .call(prompt, images)
+            .await
+            .and_then(|caption| match caption.trim() {
+                "" => Err(Failure::Unavailable),
+                c => Ok(c.to_string()),
+            });
+        self.health
+            .record(&result, started.elapsed(), self.degraded_after);
+        result
+    }
+
+    async fn call(&self, prompt: &str, images: &[String]) -> Result<String, Failure> {
         let mut payload = json!({ "prompt": prompt });
         if !images.is_empty() {
             payload["images"] = json!(images);
@@ -283,8 +515,11 @@ impl PupStage {
                 .await
                 .map_err(|_| Failure::Unavailable)?
                 .to_bytes();
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(Failure::Busy);
+            }
             // Only these say the request itself is wrong. Any other error (auth, a
-            // wrong URL, a timeout, overload) is the service's problem: a retry may work.
+            // wrong URL, a timeout) is the service's problem: a retry may work.
             let refused = matches!(
                 status,
                 StatusCode::BAD_REQUEST
@@ -304,32 +539,15 @@ impl PupStage {
                 });
             }
             let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)?;
-            match reply.get("caption").and_then(Value::as_str) {
-                Some(c) if !c.trim().is_empty() => Ok(c.to_string()),
-                _ => Err(Failure::Unavailable),
-            }
+            reply
+                .get("caption")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or(Failure::Unavailable)
         };
         tokio::time::timeout(self.timeout, call)
             .await
             .unwrap_or(Err(Failure::Unavailable))
-    }
-
-    fn finish(
-        &self,
-        req: &mut RequestCtx,
-        header: &'static str,
-        outcome: Outcome,
-    ) -> Result<Action, StageError> {
-        req.log("pup.result", header);
-        if let Some(r) = outcome.reason {
-            req.log("pup.reason", r);
-        }
-        if self.expose_header {
-            req.response_headers
-                .insert(PUP_HEADER, HeaderValue::from_static(header));
-        }
-        req.ext.insert(outcome);
-        Ok(Action::Continue)
     }
 }
 
@@ -382,7 +600,7 @@ impl Stage for PupStage {
 
         let options = match parse_options(obj.get("pup")) {
             Ok(o) => o,
-            Err(message) => return Ok(Action::Deny(ApiError::bad_request(message))),
+            Err(error) => return Ok(Action::Deny(error)),
         };
         let had_pup = obj.remove("pup").is_some();
 
@@ -408,9 +626,8 @@ impl Stage for PupStage {
                     original,
                 );
             }
-            let started = Instant::now();
-            let result = match reference_images(&root, &self.images_field) {
-                Ok(images) => self.upsample(prompt, &images).await,
+            let images = match reference_images(&root, &self.images_field) {
+                Ok(images) => images,
                 Err(()) => {
                     return self.refuse_or_forward(
                         req,
@@ -421,6 +638,8 @@ impl Stage for PupStage {
                     );
                 }
             };
+            let started = Instant::now();
+            let result = self.core.upsample(prompt, &images).await;
             req.log("pup.ms", started.elapsed().as_secs_f64() * 1e3);
             match result {
                 Ok(caption) => {
@@ -497,21 +716,7 @@ impl PupStage {
         if options.required {
             req.log("pup.result", "failed");
             req.log("pup.reason", reason);
-            let error = if failure == Failure::Unavailable {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "pup_unavailable",
-                    format!("pup.required is true and the prompt upsampler failed: {reason}"),
-                )
-                .with_retry_after(1)
-            } else {
-                ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "pup_not_applicable",
-                    format!("pup.required is true but pup cannot be applied: {reason}"),
-                )
-            };
-            return Ok(Action::Deny(error));
+            return Ok(Action::Deny(failure.refusal()));
         }
         req.set_body(Bytes::from(serde_json::to_vec(root).unwrap_or_default()));
         self.finish(
@@ -526,7 +731,7 @@ impl PupStage {
 mod tests {
     use super::*;
 
-    fn opts(v: Value) -> Result<Options, String> {
+    fn opts(v: Value) -> Result<Options, ApiError> {
         parse_options(Some(&v))
     }
 
@@ -568,7 +773,12 @@ mod tests {
     #[test]
     fn disabled_and_required_contradict() {
         let e = opts(json!({"enabled": false, "required": true})).unwrap_err();
-        assert_eq!(e, "pup.required cannot be true when pup.enabled is false");
+        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert_eq!(e.code, "pup_conflicting_options");
+        assert_eq!(
+            e.message,
+            "pup.required cannot be true when pup.enabled is false"
+        );
     }
 
     #[test]
@@ -578,10 +788,9 @@ mod tests {
         assert!(opts(json!(null)).is_err());
         assert!(opts(json!({"enabled": "no"})).is_err());
         assert!(opts(json!({"required": 1})).is_err());
-        assert_eq!(
-            opts(json!({"provider": "x"})).unwrap_err(),
-            "unknown field pup.provider"
-        );
+        let e = opts(json!({"provider": "x"})).unwrap_err();
+        assert_eq!(e.code, "invalid_request");
+        assert_eq!(e.message, "unknown field pup.provider");
     }
 
     #[test]

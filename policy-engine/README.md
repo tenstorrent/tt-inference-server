@@ -222,7 +222,7 @@ uploads simply does not match), `all`, `any`, `not`,
 **Built-in stages**: `prompt_enhancer`, `pup` (FLUX.3 klein prompt upsampler, see
 [config/policies/25-pup.yml](config/policies/25-pup.yml); list it under both `request:` and
 `response:`; a browser demo is in [examples/pup-demo](examples/pup-demo)), `request_headers` / `response_headers`
-(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `respond` (a fixed status/JSON/text).
+(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
 
 ## Extending it
 
