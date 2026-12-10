@@ -123,17 +123,37 @@ _CPP_VIDEO_RUNNERS = {
         "tt-ltx-2.3-distilled",
         frozenset({"galaxy", "blackhole_galaxy"}),
     ),
+    "Wan2.2-I2V-AniSora-V3.2": (
+        "tt-wan2.2-i2v-anisora",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-Distill-LightX2V": (
+        "tt-wan2.2-i2v-distill",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-LoRA": (
+        "tt-wan2.2-i2v-lora",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-Lightning": (
+        "tt-wan2.2-i2v-lightning",
+        frozenset({"blackhole_galaxy"}),
+    ),
 }
 
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS). The C++ binary
 # runs the whole mesh as one device-id group in its own process; the groups mirror
 # constants.py::ModelConfigs.
 _CPP_VIDEO_DEVICE_DEFAULTS = {
+    "t3k": ("t3k", "(0,1,2,3)"),
     "galaxy": ("galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
     "blackhole_galaxy": (
         "bh-galaxy",
         "(" + ",".join(str(i) for i in range(32)) + ")",
     ),
+    "p150x4": ("p150x4", "(0,1,2,3)"),
+    "p150x8": ("p150x8", "(0,1,2,3,4,5,6,7)"),
+    "p300x2": ("p300x2", "(0,1,2,3)"),
 }
 
 

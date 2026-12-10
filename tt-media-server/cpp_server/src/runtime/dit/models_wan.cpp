@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 #include "runtime/dit/device_params.hpp"
+#include "runtime/dit/dit_env.hpp"
 #include "runtime/dit/dit_models.hpp"
 
 namespace tt::dit {
@@ -31,6 +32,10 @@ WanModel::WanModel(RunnerConfig config, ModelSpec spec)
   std::tie(height_, width_) = wan22Resolution(mesh());
 }
 
+int WanModel::stepsFor(const DiTRequest& request) const {
+  return fixedSteps() > 0 ? fixedSteps() : DiTModel::stepsFor(request);
+}
+
 Json::Value WanModel::adapterOptions(const HostEnv&) const {
   Json::Value o;
   o["checkpoint"] = checkpoint();
@@ -48,24 +53,64 @@ Json::Value WanModel::buildCall(const DiTRequest& r) const {
   Json::Value call;
   call["prompts"].append(r.prompt);
   call["num_inference_steps"] = steps(r);
-  call["guidance_scale"] = 4.0;
-  call["guidance_scale_2"] = 3.0;
+  call["guidance_scale"] = guidanceScale();
+  call["guidance_scale_2"] = guidanceScale2();
   call["seed"] = static_cast<Json::Int64>(seed(r));
   call["traced"] = traced();
-  if (r.negativePrompt && !r.negativePrompt->empty()) {
+  if (usesNegativePrompt() && r.negativePrompt && !r.negativePrompt->empty()) {
     call["negative_prompts"].append(*r.negativePrompt);
   }
   return call;
 }
 
 DeviceParams WanModel::deviceParams(const HostEnv& host) const {
-  return wan22DeviceParams(mesh(), host.blackhole);
+  DeviceParams p = wan22DeviceParams(mesh(), host.blackhole);
+  if (largeBhTraceRegion() > 0 && isLargeMesh(mesh()) && host.blackhole) {
+    p.traceRegionBytes = largeBhTraceRegion();
+  }
+  return p;
 }
 
 Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
   Json::Value call = WanModel::buildCall(r);
   call["image_prompts"] = imagePromptsJson(r.imagePrompts);
   return call;
+}
+
+std::vector<std::pair<std::string, std::string>> WanAniSoraModel::envDefaults()
+    const {
+  // Switches of the fast image-encode path, read when the pipeline is built;
+  // a deployment can still pin any of them to "0".
+  return {{"WAN_ANISORA_FAST_VAE_ENCODER", "1"},
+          {"WAN_ANISORA_ENCODER_T_OUT_1", "1"},
+          {"WAN_ANISORA_ONDEVICE_COND", "1"}};
+}
+
+std::vector<std::pair<std::string, std::string>> WanDistillModel::envDefaults()
+    const {
+  return {{"WAN_DISTILL_FAST_VAE_ENCODER", "1"},
+          {"WAN_DISTILL_ENCODER_T_OUT_1", "1"},
+          {"WAN_DISTILL_ONDEVICE_COND", "1"}};
+}
+
+Json::Value WanLoraModel::adapterOptions(const HostEnv& host) const {
+  Json::Value o = WanI2VModel::adapterOptions(host);
+  if (const auto v = envString("LORA_HIGH_PATH")) o["lora_high"] = *v;
+  if (const auto v = envString("LORA_LOW_PATH")) o["lora_low"] = *v;
+  return o;
+}
+
+Json::Value WanLightningModel::adapterOptions(const HostEnv& host) const {
+  Json::Value o = WanLoraModel::adapterOptions(host);
+  o["cfg_enabled"] = false;
+  o["boundary_ratio"] = WAN22_LIGHTNING_BOUNDARY_RATIO;
+  // The adapter downloads the adapters from this repo for the paths not set.
+  o["download_repo"] = "lightx2v/Wan2.2-Lightning";
+  o["download_high"] =
+      "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors";
+  o["download_low"] =
+      "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors";
+  return o;
 }
 
 }  // namespace tt::dit

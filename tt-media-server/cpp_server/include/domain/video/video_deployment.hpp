@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace tt::domain::video {
@@ -15,7 +16,7 @@ namespace tt::domain::video {
  *  `I2V_MODEL_RUNNERS` (open_ai_api/video.py). */
 enum class VideoDeployment {
   Text,       // text-to-video (Wan2.2 T2V)
-  ImageOnly,  // Wan2.2 I2V: image_prompts are required
+  ImageOnly,  // Wan2.2 I2V and its fine-tunes: image_prompts are required
 };
 
 inline std::string lowerCase(std::string value) {
@@ -26,8 +27,19 @@ inline std::string lowerCase(std::string value) {
 }
 
 inline VideoDeployment classifyVideoRunner(const std::string& runnerName) {
-  return lowerCase(runnerName) == "tt-wan2.2-i2v" ? VideoDeployment::ImageOnly
-                                                  : VideoDeployment::Text;
+  // One runner per line, as in config/constants.py.
+  // clang-format off
+  static const std::set<std::string> IMAGE_ONLY_RUNNERS = {
+      "tt-wan2.2-i2v",
+      "tt-wan2.2-i2v-anisora",
+      "tt-wan2.2-i2v-distill",
+      "tt-wan2.2-i2v-lightning",
+      "tt-wan2.2-i2v-lora",
+  };
+  // clang-format on
+  return IMAGE_ONLY_RUNNERS.count(lowerCase(runnerName)) > 0
+             ? VideoDeployment::ImageOnly
+             : VideoDeployment::Text;
 }
 
 /** The served runner: `MODEL_RUNNER`, the same variable the Python server

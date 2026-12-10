@@ -1569,6 +1569,7 @@ class TestMediaServerDockerEnvVars:
 
     @staticmethod
     def _dev_video_spec(model_name, device_name):
+        # The Wan2.2 I2V variants are in the dev catalog only.
         from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
 
         (model_spec,) = [
@@ -1581,15 +1582,24 @@ class TestMediaServerDockerEnvVars:
         ]
         return model_spec
 
-    def test_ltx_uses_cpp_server(self):
-        # LTX-2.3 is in the dev catalog only.
-        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+    @pytest.mark.parametrize(
+        "model_name,runner",
+        [
+            ("LTX-2.3-distilled", "tt-ltx-2.3-distilled"),
+            ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
+            ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
+            ("Wan2.2-I2V-LoRA", "tt-wan2.2-i2v-lora"),
+            ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
+        ],
+    )
+    def test_dev_video_models_use_cpp_server(self, model_name, runner):
+        model_spec = self._dev_video_spec(model_name, "BLACKHOLE_GALAXY")
 
         env_vars = get_media_server_docker_env_vars(model_spec)
 
         assert env_vars["SERVER_MODE"] == "cpp"
         assert env_vars["MODEL_SERVICE"] == "video"
-        assert env_vars["MODEL_RUNNER"] == "tt-ltx-2.3-distilled"
+        assert env_vars["MODEL_RUNNER"] == runner
         assert env_vars["DEVICE"] == "bh-galaxy"
         assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
         assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
@@ -1597,9 +1607,15 @@ class TestMediaServerDockerEnvVars:
         assert "MODEL" not in env_vars
 
     def test_cpp_video_server_gets_a_high_open_file_limit(self):
-        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+        model_spec = self._dev_video_spec("Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY")
 
         assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
+
+    def test_wan_i2v_base_runner_stays_on_python(self):
+        model_spec = self._dev_video_spec("Wan2.2-I2V-A14B-Diffusers", "BLACKHOLE_GALAXY")
+
+        assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
+        assert _docker_ulimit_args(model_spec) == []
 
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root

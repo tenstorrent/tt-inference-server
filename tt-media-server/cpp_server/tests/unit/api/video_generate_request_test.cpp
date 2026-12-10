@@ -417,6 +417,10 @@ TEST(VideoDeploymentTest, RunnerNamesAreClassifiedLikePython) {
   EXPECT_EQ(classifyVideoRunner(""), VideoDeployment::Text);
   EXPECT_EQ(classifyVideoRunner("tt-wan2.2-i2v"), VideoDeployment::ImageOnly);
   EXPECT_EQ(classifyVideoRunner("TT-WAN2.2-I2V"), VideoDeployment::ImageOnly);
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
+                           "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    EXPECT_EQ(classifyVideoRunner(name), VideoDeployment::ImageOnly) << name;
+  }
 }
 
 TEST(VideoDeploymentTest, RoutesAreRefusedWherePythonRefusesThem) {
