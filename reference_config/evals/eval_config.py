@@ -33,6 +33,20 @@ def _qwen4_eval_tasks(default: list) -> list:
     return [x.strip() for x in spec.split(",") if x.strip()] if spec else default
 
 
+def _qwen4_tau3_task_names() -> list:
+    """tau3 banking task patterns for this run: QWEN4_TAU3_SHARD=k/N (1-based, N in 1, 2, 5, 10) keeps the tasks whose id
+    ends in a digit d with d % N == k - 1, so the N shards are disjoint and cover the set whatever the numbering;
+    unset runs all. Harbor matches the patterns as globs."""
+    base = "sierra-research/tau3-bench__tau3-banking_knowledge-*"
+    spec = os.environ.get("QWEN4_TAU3_SHARD", "").strip()
+    if not spec:
+        return [base]
+    k, n = (int(x) for x in spec.split("/"))
+    assert n in (1, 2, 5, 10) and 1 <= k <= n, spec
+    digits = "".join(str(d) for d in range(10) if d % n == k - 1)
+    return [base + (f"[{digits}]" if len(digits) > 1 else digits)]
+
+
 def _qwen4_deepswe_shard() -> list:
     spec = os.environ.get("QWEN4_DEEPSWE_SHARD", "").strip()
     if not spec:
@@ -13077,7 +13091,7 @@ _eval_config_list = [
                     dataset="sierra-research/tau3-bench",
                     agent="tau3_llm_agent",
                     agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
-                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    task_names=_qwen4_tau3_task_names(),  # QWEN4_TAU3_SHARD=k/N: release CI shards
                     n_concurrent_trials=4,
                     n_attempts=1,
                     n_tasks=97,

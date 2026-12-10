@@ -31,8 +31,19 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 # Section order of the merged report (MiMo release-report layout).
-PART_ORDER = ("bench", "agentx", "gpqa", "lb2", "tau3", "fuzz", "serve")
+PART_ORDER = ("release", "bench", "agentx", "agentx-c4", "agentx-c2", "gpqa", "lb2", "lb2-0", "lb2-1", "tau3",
+              "tau3-1", "tau3-2", "fuzz", "toolcall", "serve")
+# The parts a complete Qwen4 release has (Shield layout: the release job + LongBench2 shards + tau3)
+REQUIRED_PARTS = (("release",), ("lb2",))  # tau3 runs inside the release job
 PART_TITLES = {
+    "release": "Release job: GPQA-198, benchmark grid, spec tests, tau3 banking, AgentX c4 + c2, tool-call test",
+    "agentx-c4": "Agentic Trace Replay (AgentX) c4",
+    "agentx-c2": "Agentic Trace Replay (AgentX) c2",
+    "lb2-0": "LongBench v2 shard 0/2 (unmerged)",
+    "lb2-1": "LongBench v2 shard 1/2 (unmerged)",
+    "tau3-1": "tau3-bench (banking) shard 1/2",
+    "tau3-2": "tau3-bench (banking) shard 2/2",
+    "toolcall": "Tool-call test (OpenRouter harness)",
     "bench": "Benchmarks",
     "agentx": "Agentic Trace Replay (AgentX)",
     "gpqa": "GPQA Diamond",
@@ -63,7 +74,8 @@ def load_part(part_dir: Path) -> Dict[str, object]:
     meta = json.loads(meta_path.read_text())
     if meta.get("part") not in PART_TITLES:
         raise MergeError(f"{part_dir}: unknown part {meta.get('part')!r}")
-    reports = [Path(p) for p in meta.get("reports") or []]
+    # absolute (local runs) or relative to the run_meta.json directory (CI artifacts)
+    reports = [Path(p) if Path(p).is_absolute() else part_dir / p for p in meta.get("reports") or []]
     # reports listed by absolute path on the host that ran the part; also accept copies next to run_meta.json
     local = sorted(part_dir.glob("**/*.md"))
     found = [p for p in reports if p.is_file() and p.suffix == ".md"] or local
@@ -137,9 +149,16 @@ def merge(part_dirs: Sequence[Path], model: str = "Qwen4-35B-A3B") -> str:
            "## Provenance", "", provenance_table(parts)]
     if notes:
         out += [""] + [f"- {n}" for n in notes]
-    missing = [k for k in PART_ORDER if k not in seen and k not in ("serve",)]
+    if "release" in seen:
+        missing = sorted({alts[-1] for alts in REQUIRED_PARTS if not any(a in seen for a in alts)})
+    else:
+        missing = [k for k in ("bench", "agentx", "gpqa", "lb2", "tau3", "fuzz") if k not in seen]
     if missing:
         out += ["", f"Parts not in this report: {', '.join(PART_TITLES[k] for k in missing)}."]
+    for p in parts:
+        if p.get("after_exit_code") not in (None, 0):
+            out.append(f"- {p['part']}: follow-up step {p.get('after')} exit {p['after_exit_code']} "
+                       "(2 = not configured).")
     for p in parts:
         out += ["", f"## {PART_TITLES[p['part']]}", ""]
         if not p["_reports"]:

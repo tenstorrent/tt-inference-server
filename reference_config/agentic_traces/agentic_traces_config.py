@@ -368,6 +368,12 @@ def for_model_ids(model_ids: List[str], **kwargs) -> List[AgenticTracesConfig]:
 INFERENCEX_AGENTX_GIT_REF = "8f12037728d6fc118422318d5472f147dcc2a291"
 
 
+def _qwen4_agentx_concurrencies() -> Tuple[int, ...]:
+    """Qwen4 release AgentX points: QWEN4_AGENTX_CONCURRENCY=a,b (default 4,2)."""
+    spec = os.environ.get("QWEN4_AGENTX_CONCURRENCY", "").strip() or "4,2"
+    return tuple(int(x) for x in spec.split(",") if x.strip())
+
+
 def _agentx_concurrency(default: int) -> int:
     """An agentx run's concurrency, overridable with ``AGENTX_CONCURRENCY``."""
     return int(os.environ.get("AGENTX_CONCURRENCY", str(default)))
@@ -512,17 +518,14 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
     AgenticTracesConfig(
         model_id="id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2",
         inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
-        runs=(
+        runs=tuple(
             AgenticTracesRunSpec(
                 trace_source=TraceSource.INFERENCEX_AGENTX,
                 public_dataset="semianalysis_cc_traces_weka_062126",
-                concurrency=4,
-            ),
-            AgenticTracesRunSpec(
-                trace_source=TraceSource.INFERENCEX_AGENTX,
-                public_dataset="semianalysis_cc_traces_weka_062126",
-                concurrency=2,
-            ),
+                concurrency=c,
+            )
+            # QWEN4_AGENTX_CONCURRENCY=4 (or 2): one release CI leg per concurrency; unset runs c4 then c2.
+            for c in _qwen4_agentx_concurrencies()
         ),
     ),
     # Gemma-4 31B on SUPER_CLUSTER (dev catalog). InferenceX agentx replay

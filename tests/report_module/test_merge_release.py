@@ -59,3 +59,26 @@ def test_failed_part_is_flagged_and_cli_writes_output(tmp_path):
     assert main([str(d), "--output", str(out)]) == 0
     assert "Part agentx exit code 1" in out.read_text()
     assert main([str(tmp_path / "nope"), "--output", str(out)]) == 2
+
+
+def test_shield_layout_with_ci_relative_reports(tmp_path):
+    dirs = []
+    for part in ("tau3-2", "release", "lb2", "tau3-1"):  # tau3-1/2: the optional shard legs
+        d = tmp_path / f"art_{part}" / "release_part"
+        rep = tmp_path / f"art_{part}" / "reports_output" / "evals"
+        rep.mkdir(parents=True)
+        (rep / "r.md").write_text(f"### {part} body\n")
+        d.mkdir()
+        (d / "run_meta.json").write_text(json.dumps({
+            "rc": "qwen4-rc1.1", "part": part, "ci_run_id": "123/1", "admission": "direct to vLLM (no gate)",
+            "agentic_models": {"sha": "a" * 40}, "tt_inference_server": {"sha": "b" * 40},
+            "image": {"tag": "t", "id": "sha256:aa", "repo_digests": []}, "exit_code": 0,
+            "after": "ci/release_toolcall.sh" if part == "release" else None,
+            "after_exit_code": 2 if part == "release" else None,
+            "reports": ["../reports_output/evals/r.md"]}))
+        dirs.append(d)
+    text = merge(dirs)
+    assert text.index("## Release job") < text.index("## LongBench v2") < text.index("shard 1/2") < text.index("shard 2/2")
+    assert "#### release body" in text and "CI run 123/1" in text
+    assert "Parts not in this report" not in text
+    assert "follow-up step ci/release_toolcall.sh exit 2" in text
