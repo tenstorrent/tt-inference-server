@@ -35,6 +35,9 @@ PART_ORDER = ("release", "bench", "agentx", "agentx-c4", "agentx-c2", "gpqa", "l
               "tau3-1", "tau3-2", "fuzz", "toolcall", "serve")
 # The parts a complete Qwen4 release has (Shield layout: the release job + LongBench2 shards + tau3)
 REQUIRED_PARTS = (("release",), ("lb2",))  # tau3 runs inside the release job
+# Per-part runs (lab hosts, ci/release_local.sh): each alternative set covers one release part; the last names it.
+PER_PART_REQUIRED = (("bench",), ("agentx-c4", "agentx-c2", "agentx"), ("gpqa",), ("lb2",), ("tau3-1", "tau3-2", "tau3"),
+                     ("fuzz", "toolcall"))
 PART_TITLES = {
     "release": "Release job: GPQA-198, benchmark grid, spec tests, tau3 banking, AgentX c4 + c2, tool-call test",
     "agentx-c4": "Agentic Trace Replay (AgentX) c4",
@@ -152,7 +155,11 @@ def merge(part_dirs: Sequence[Path], model: str = "Qwen4-35B-A3B") -> str:
     if "release" in seen:
         missing = sorted({alts[-1] for alts in REQUIRED_PARTS if not any(a in seen for a in alts)})
     else:
-        missing = [k for k in ("bench", "agentx", "gpqa", "lb2", "tau3", "fuzz") if k not in seen]
+        missing = [alts[-1] for alts in PER_PART_REQUIRED if not any(a in seen for a in alts)]
+        if "agentx" not in seen and ("agentx-c4" in seen) != ("agentx-c2" in seen):
+            missing.append("agentx-c2" if "agentx-c4" in seen else "agentx-c4")
+        if "tau3" not in seen and ("tau3-1" in seen) != ("tau3-2" in seen):
+            missing.append("tau3-2" if "tau3-1" in seen else "tau3-1")
     if missing:
         out += ["", f"Parts not in this report: {', '.join(PART_TITLES[k] for k in missing)}."]
     for p in parts:

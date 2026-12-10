@@ -82,3 +82,15 @@ def test_shield_layout_with_ci_relative_reports(tmp_path):
     assert "#### release body" in text and "CI run 123/1" in text
     assert "Parts not in this report" not in text
     assert "follow-up step ci/release_toolcall.sh exit 2" in text
+
+
+def test_per_part_missing_list_counts_split_parts(tmp_path):
+    dirs = [_part(tmp_path, p) for p in ("bench", "agentx-c4", "agentx-c2", "gpqa", "tau3", "lb2", "toolcall")]
+    assert "Parts not in this report:" not in merge(dirs)
+    other = tmp_path / "second"
+    other.mkdir()
+    text = merge([_part(other, p) for p in ("agentx-c4", "tau3-1")])
+    line = next(l for l in text.splitlines() if l.startswith("Parts not in this report:"))
+    for title in ("Benchmarks", "AgentX) c2", "tau3-bench (banking) shard 2/2", "GPQA", "LongBench v2", "Tool-call"):
+        assert title in line
+    assert "AgentX) c4" not in line
