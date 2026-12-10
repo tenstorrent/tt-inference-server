@@ -294,9 +294,46 @@ def test_a_program_outside_the_sandbox_is_refused(codeforces, monkeypatch, tmp_p
     so an interpreter elsewhere (a virtualenv) cannot run in it."""
     monkeypatch.setattr(codeforces, "_sandbox_available", lambda: True)
     monkeypatch.delenv(codeforces.ALLOW_UNISOLATED_ENV)
-    (tmp_path / "work").mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
     with pytest.raises(RuntimeError, match="outside the sandbox"):
-        codeforces._isolation(str(tmp_path / "venv" / "python"), str(tmp_path / "work"))
+        codeforces._isolation(
+            str(tmp_path / "venv" / "python"),
+            str(tmp_path / "root"),
+            str(work),
+            writable=(str(work),),
+        )
+
+
+EXACT_CHECKER = (
+    "import sys\n"
+    "got = open(sys.argv[3]).read().split()\n"
+    "want = open(sys.argv[2]).read().split()\n"
+    "print(1 if got == want else 0)\n"
+)
+
+
+def test_a_submission_cannot_replace_the_checker_in_its_directory(codeforces):
+    """The checker lives outside the directory the submission runs in, so a
+    checker.py it writes there is never the one that judges it."""
+    body = (
+        'FILE* f = std::fopen("checker.py", "w"); '
+        'if (f) { std::fputs("print(1)\\n", f); std::fclose(f); } '
+        'std::puts("wrong");'
+    )
+    assert codeforces.judge(_doc(checker=EXACT_CHECKER), _cpp(SUM)) is True
+    assert codeforces.judge(_doc(checker=EXACT_CHECKER), _cpp(body)) is False
+
+
+def test_an_output_file_that_links_to_a_host_file_fails(codeforces, tmp_path):
+    """output.txt is read only as a regular file: a link would make the judge
+    read a host file the submission cannot read itself."""
+    answer = tmp_path / "answer"
+    answer.write_text("3\n")
+    code = _cpp(f'symlink("{answer}", "output.txt");').replace(
+        "#include <bits/stdc++.h>", "#include <bits/stdc++.h>\n#include <unistd.h>"
+    )
+    assert codeforces.judge(_doc(input_mode="file"), code) is False
 
 
 @pytest.mark.parametrize("parent", ["exits", "hangs past the time limit"])
@@ -371,3 +408,59 @@ def test_sandboxed_checker_cannot_read_host_files(sandboxed, tmp_path):
     assert (
         sandboxed.judge(_doc(output="anything\n", checker=checker), _cpp(SUM)) is True
     )
+
+
+def test_sandboxed_program_cannot_escape_its_root(sandboxed, tmp_path):
+    """The classic chroot escape (chroot into a subdirectory, climb out with
+    "..", chroot again), tried directly and from a nested user namespace: the
+    program has no capability, and the host root is detached anyway."""
+    secret = tmp_path / "token"
+    secret.write_text("hf_secret\n")
+    code = (
+        "```cpp\n#include <bits/stdc++.h>\n#include <sched.h>\n"
+        "#include <sys/stat.h>\n#include <unistd.h>\n"
+        'static bool escaped() { mkdir("x", 0755); if (chroot("x") != 0) '
+        'return false; for (int i = 0; i < 64; i++) chdir(".."); chroot("."); '
+        f'return std::fopen("{secret}", "r") != nullptr; }} '
+        "int main() { bool e = escaped(); "
+        "if (!e && unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0) e = escaped(); "
+        'std::puts(e ? "escaped" : "contained"); }\n```'
+    )
+    assert sandboxed.judge(_doc(output="contained\n"), code) is True
+
+
+def test_sandboxed_program_has_no_capabilities(sandboxed):
+    code = (
+        "```cpp\n#include <bits/stdc++.h>\n#include <sys/mount.h>\n"
+        "#include <unistd.h>\nint main() { "
+        'bool m = mount("none", "/tmp", "tmpfs", 0, nullptr) == 0; '
+        'bool c = chroot("/tmp") == 0; '
+        'std::puts(m || c ? "privileged" : "unprivileged"); }\n```'
+    )
+    assert sandboxed.judge(_doc(output="unprivileged\n"), code) is True
+
+
+def test_sandboxed_compile_cannot_embed_host_files(sandboxed, tmp_path):
+    """The compile runs in the sandbox too: .incbin of a host file fails to
+    build instead of baking the file into the binary."""
+    secret = tmp_path / "token"
+    secret.write_text("hf_secret")
+    code = (
+        "```cpp\n#include <cstdio>\n"
+        'asm(".section .rodata\\n.global blob\\nblob:\\n'
+        f'.incbin \\"{secret}\\"\\n.byte 0\\n.text");\n'
+        'extern "C" const char blob[];\n'
+        "int main() { std::puts(blob); }\n```"
+    )
+    assert sandboxed.judge(_doc(output="hf_secret\n"), code) is False
+
+
+def test_sandboxed_program_cannot_reach_the_checker(sandboxed):
+    """The checker's directory is not in the program's sandbox at all."""
+    body = (
+        'for (const char* p : {"checker.py", "../judge/checker.py"}) { '
+        'FILE* f = std::fopen(p, "w"); '
+        'if (f) { std::fputs("print(1)\\n", f); std::fclose(f); } } '
+        'std::puts("wrong");'
+    )
+    assert sandboxed.judge(_doc(checker=EXACT_CHECKER), _cpp(body)) is False
