@@ -9801,7 +9801,11 @@
                     "the larger, throughputs the smaller): concurrency-8 TTFT moved 25 % between them (queue order), TPOT up to 10 % (MTP",
                     "acceptance on random prompts). Gated points: 128 / 128 x 1 and x 8 (the profile's max users), 2,048 x 1, 8,192 x 1,",
                     "32,768 x 1 and 1,040,000 / 896 x 1. The 1 M row's tput is the request's output rate over its TTFT + decode (3.8",
-                    "tok/s), not users x tput_user: one cold 1 M request spends ~229 s of its ~235 s in the prefill."
+                    "tok/s), not users x tput_user: one cold 1 M request spends ~229 s of its ~235 s in the prefill.",
+                    "glm53_flash_1m vlm rows (one image of h x w, ISL 128 text, OSL 128): served on l2-34 2026-12-10",
+                    "(tt-metal #69043 65e914ab24d), every prompt new, OSL forced (ignore_eos); ttft = mean, tput_user =",
+                    "1000 / mean TPOT (speculative decode). Text prompts of the same token count: ttft 0.25-0.34 s at c1,",
+                    "1.2-1.7 s at c8; decode within 10 %."
                 ],
                 "impl": "glm53_flash",
                 "isl": 128,
@@ -10166,6 +10170,158 @@
                         "tput": 16.4,
                         "tolerance": 0.2
                     }
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "vlm",
+                "image_height": 512,
+                "image_width": 512,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 491,
+                        "tput_user": 87.4,
+                        "tput": 87.4
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 8,
+                "num_prompts": 16,
+                "task_type": "vlm",
+                "image_height": 512,
+                "image_width": 512,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1687,
+                        "tput_user": 35.3,
+                        "tput": 282.4
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "vlm",
+                "image_height": 1024,
+                "image_width": 1024,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 804,
+                        "tput_user": 93.2,
+                        "tput": 93.2
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 8,
+                "num_prompts": 16,
+                "task_type": "vlm",
+                "image_height": 1024,
+                "image_width": 1024,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 3050,
+                        "tput_user": 32.0,
+                        "tput": 256.0
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "vlm",
+                "image_height": 512,
+                "image_width": 1024,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 595,
+                        "tput_user": 95.6,
+                        "tput": 95.6
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 8,
+                "num_prompts": 16,
+                "task_type": "vlm",
+                "image_height": 512,
+                "image_width": 1024,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 2125,
+                        "tput_user": 34.6,
+                        "tput": 276.8
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "vlm",
+                "image_height": 1024,
+                "image_width": 512,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 596,
+                        "tput_user": 93.5,
+                        "tput": 93.5
+                    },
+                    "measured": null
+                }
+            },
+            {
+                "impl": "glm53_flash_1m",
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 8,
+                "num_prompts": 16,
+                "task_type": "vlm",
+                "image_height": 1024,
+                "image_width": 512,
+                "images_per_prompt": 1,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 1902,
+                        "tput_user": 30.6,
+                        "tput": 244.8
+                    },
+                    "measured": null
                 }
             }
         ]
