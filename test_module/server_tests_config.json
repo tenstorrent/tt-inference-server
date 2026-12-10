@@ -634,7 +634,8 @@
       ],
       "category": "LLM",
       "compatible_devices": [
-        "gpu"
+        "gpu",
+        "blackhole_galaxy"
       ]
     },
     "minimax_m2_7": {
