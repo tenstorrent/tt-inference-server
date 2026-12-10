@@ -1,6 +1,6 @@
 {
  "schema_version": "0.1.0",
- "release_version": "0.27.2",
+ "release_version": "0.28.0",
  "model_specs": {
   "openai/gpt-oss-20b": {
    "T3K": {

@@ -211,5 +211,6 @@
    "DSV41_S2_POST": "1",
    "DSV41_SCHED_KEEP_PREV": "1"
   }
- }
+ },
+ "release_version": "0.28.0"
 }
