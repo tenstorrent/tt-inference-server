@@ -504,6 +504,27 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # Qwen4-35B-A3B release RC1, the OpenRouter product on one QB2 (4 seats at 1,048,576, pool 1,607,680, host KV offload
+    # 96 GB so idle conversations stay warm). Full (1M) dataset; the release runs FULL mode (60 min measured window, as
+    # MiMo) at c4 (headline: the product's 4 clients) and c2. Requests go straight to vLLM, with no provider gate: vLLM
+    # queues subagent fan-out beyond the 4 seats, so the wait shows in TTFT and nothing is refused (a 429 would count
+    # as a failed request here). Same InferenceX pin as the other models.
+    AgenticTracesConfig(
+        model_id="id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=4,
+            ),
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=2,
+            ),
+        ),
+    ),
     # Gemma-4 31B on SUPER_CLUSTER (dev catalog). InferenceX agentx replay
     # only; no SwarmOne scenario is recorded for this model. Same InferenceX
     # pin as Kimi above so numbers stay comparable across the two models.
