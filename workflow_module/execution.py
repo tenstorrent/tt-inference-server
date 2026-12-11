@@ -31,7 +31,11 @@ from report_module import (
     stage_results,
     task_failure_blockers,
 )
-from report_module.acceptance_criteria import STAGE_TARGET_KEY
+from report_module.acceptance_criteria import (
+    STAGE_TARGET_KEY,
+    STATUS_PARTIAL,
+    overall_status,
+)
 from test_module.task_types import MediaTaskType
 
 if TYPE_CHECKING:
@@ -330,7 +334,11 @@ class WorkflowExecution(ABC):
                 outcome.block_kind is not None and outcome.task_type in waived_tasks
             )
         ]
-        return_code = 0 if accepted and not failed_tasks else 1
+        # PARTIAL (the only blockers are subset runs: one eval shard, or an explicit
+        # sample list) is a measurement, not a process failure (TestStatus.PARTIAL):
+        # the run exits 0 and the merge of all shards grades the task.
+        partial_only = getattr(self, "_acceptance_verdict", None) == STATUS_PARTIAL
+        return_code = 0 if (accepted or partial_only) and not failed_tasks else 1
         if failed_tasks:
             self.logger.error(
                 "Workflow %s had %d failed task(s)", self.name, len(failed_tasks)
@@ -440,11 +448,10 @@ class WorkflowExecution(ABC):
                 accepted, blockers, categories, model_status, stages
             )
         )
-        self.logger.info(
-            "Acceptance: %s (%d blocker(s))",
-            "PASS" if accepted else "FAIL",
-            len(blockers),
-        )
+        verdict = overall_status(accepted, blockers)
+        # run() reads this: a PARTIAL verdict is not a failed run.
+        self._acceptance_verdict = verdict
+        self.logger.info("Acceptance: %s (%d blocker(s))", verdict, len(blockers))
         return accepted, blockers
 
     def _known_issues(self) -> Optional[list]:

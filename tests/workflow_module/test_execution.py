@@ -196,3 +196,49 @@ class TestDeliveryStages:
         _make_workflow(OrchestratorMetadata(server_mode="API")).inject_metadata(schema)
 
         assert schema.sections[0].targets["stage"]["key"] == "evals"
+
+
+class TestPartialVerdictExitCode:
+    """A run whose only blockers are subset evals (one eval shard) is PARTIAL: a
+    measurement, not a process failure. run() exits 0 and the shard merge grades.
+    Any other blocker, or a failed task, still exits 1."""
+
+    def _run(self, monkeypatch, blocks, outcomes=()):
+        from report_module.schema import Block
+
+        workflow = _make_workflow(OrchestratorMetadata(server_mode="API"))
+        schema = ReportSchema(
+            metadata={"model_name": "m", "device": "P300X2"},
+            sections=[Block(kind="evals", data=d) for d in blocks],
+        )
+        monkeypatch.setattr(workflow, "prepare", lambda: None)
+        monkeypatch.setattr(workflow, "run_tasks", lambda: list(outcomes))
+        monkeypatch.setattr(workflow, "format_results", lambda: schema)
+        monkeypatch.setattr(workflow, "_known_issues", lambda: None)
+        monkeypatch.setattr(workflow, "_model_status", lambda: None)
+        monkeypatch.setattr(workflow, "generate_report", lambda s: MagicMock(markdown_path=None, json_path=None))
+        return workflow, workflow.run(), schema
+
+    _SHARD = {
+        "task_name": "longbench2",
+        "status": "partial",
+        "reason": "eval shard 0/2; merge all shards to grade",
+        "accuracy_check": 0,
+    }
+
+    def test_shard_only_run_is_partial_and_exits_zero(self, monkeypatch):
+        workflow, result, schema = self._run(monkeypatch, [self._SHARD])
+        assert workflow._acceptance_verdict == "PARTIAL"
+        assert schema.metadata["acceptance_criteria_metadata"]["enforcement_result"] == "PARTIAL"
+        assert result.return_code == 0
+
+    def test_shard_with_a_failed_task_exits_one(self, monkeypatch):
+        failed = TaskOutcome(task_type="eval", exit_code=1, elapsed_seconds=1.0, block_kind=None)
+        _, result, _ = self._run(monkeypatch, [self._SHARD], [failed])
+        assert result.return_code == 1
+
+    def test_shard_next_to_a_failed_eval_exits_one(self, monkeypatch):
+        failed_eval = {"task_name": "gpqa", "accuracy_check": 3}
+        workflow, result, _ = self._run(monkeypatch, [self._SHARD, failed_eval])
+        assert workflow._acceptance_verdict == "FAIL"
+        assert result.return_code == 1
