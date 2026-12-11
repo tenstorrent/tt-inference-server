@@ -15935,6 +15935,60 @@ _GLM53_MMMU_TASK = EvalTask(
     },
 )
 
+# Qwen4-35B-A3B MMMU (validation, 900 questions), for the image-input profile (C, 12-11; brief: vision BRIEF.md on
+# p05t02). Copied from _GLM53_MMMU_TASK: lmms-eval's openai_compatible client on the chat endpoint, EVALS_VISION venv.
+# Qwen4 differences: the card's thinking-mode sampling (T 1.0, top_p 0.95, top_k 20) and reasoning_effort high
+# (the card's default and the release GPQA setup); 4 at a time (or1m: 4 seats). lmms-eval caps max_tokens at 4,096
+# and drops an answer whose content is empty (a thought cut at the cap), so the request body raises max_tokens to
+# 32,768 (the server's reasoning parser keeps the thought out of the scored content).
+# Reference: the model card reports no MMMU (its vision panels are Chartography 27.8 and VideoIndex 52.9). Artificial
+# Analysis lists MMMU-Pro 76% (labelled Xhigh): a different benchmark (10 options, 1,730 questions), not comparable to
+# mmmu_val. As for GLM-5.3-Flash, ci-nightly (45 questions) is graded against the TT stack's own full-set score at
+# tolerance 0.05 once the first full run exists (mode_reference_scores below stays empty until then).
+_QWEN4_MMMU_TASK = EvalTask(
+    eval_class="openai_compatible",
+    task_name="mmmu_val",
+    workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+    max_concurrent=4,
+    batch_size=4,  # lmms-eval's concurrency (its openai_compatible client ignores num_concurrent)
+    apply_chat_template=False,
+    use_chat_api=True,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (no MMMU; AA MMMU-Pro 76% is another benchmark)",
+        gpu_reference_score=None,
+        gpu_reference_score_ref=None,
+        score_func=score_task_single_key,
+        score_func_kwargs={
+            "result_keys": [
+                "mmmu_acc,none",
+            ],
+            "unit": "percent",
+        },
+    ),
+    model_kwargs={
+        "num_concurrent": 4,
+        "max_retries": 1,
+        "tokenized_requests": "False",
+        "timeout": "7200",
+    },
+    gen_kwargs={
+        "stream": "False",
+        "max_new_tokens": "4096",  # (lmms-eval's own cap; request_body raises it)
+        "temperature": "1.0",
+    },
+    request_body={
+        "max_tokens": 32768,
+        "top_p": 0.95,
+        "top_k": 20,
+        "chat_template_kwargs": {"reasoning_effort": "high"},
+    },
+    limit_samples_map={
+        EvalLimitMode.CI_NIGHTLY: 0.05,
+        EvalLimitMode.SMOKE_TEST: 0.01,
+    },
+)
+
 EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     # glm53-flash-mm: the shared GLM-5.3-Flash tasks plus MMMU, for the profiles that take images
     # (glm53_flash_1m, glm53_flash_128k_mm); the text profiles keep the shared config.
@@ -16138,11 +16192,11 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 if t.task_name == "r1_gpqa_diamond"
                 else t
             )
-            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
+            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks + [_QWEN4_MMMU_TASK]
             if t.task_name
             in _qwen4_eval_tasks(["r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"])
         ],
-    ),
+    ),  # MMMU only when asked for (QWEN4_EVAL_TASKS=mmmu_val, the 'mmmu' release leg); the default set is unchanged
     # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,
     # e.g. 109/113 = wasmi-trap-coredumps alone, which outgrows 262K); a Shield release of it stays benchmarks only.
     "qwen4-35b-a3b-qb2-1m": EvalConfig(
