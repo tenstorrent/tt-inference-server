@@ -8822,7 +8822,7 @@ templates:
       max_num_batched_tokens: '8192'
       enable-prefix-caching: true
       async-scheduling: true
-      override_generation_config: '{"top_k": 20, "max_new_tokens": 65536}'  # RC2 cand. 1b: default AND cap for max_tokens
+      override_generation_config: '{"top_k": 20, "max_new_tokens": 131072}'  # RC2 cand. 1b: default AND cap for max_tokens (= release GPQA max_gen_toks)
       max-num-queued-reqs: '8'  # RC2 cand. 1b (A serve_guard): 4 running + 8 waiting; beyond -> 429 + retry-after
       middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard  # 503 -> 429; messages [] -> 400
       enable-prompt-tokens-details: true
