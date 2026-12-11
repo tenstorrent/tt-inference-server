@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Optional
 from config.constants import (
     JobTypes,
     adapters_root,
+    checkpoints_root,
     generations_root,
     job_database_path,
     merged_models_root,
@@ -37,6 +38,16 @@ AUTO_CLEANUP_EXEMPT_JOB_TYPES = frozenset(
     {
         JobTypes.TRAINING.value,
         JobTypes.ADAPTER_MERGE.value,
+        JobTypes.MODEL_EXPORT.value,
+    }
+)
+# The jobs that prepare a training job's checkpoint for inference (the export
+# endpoint's model_export, and earlier servers' adapter_merge). Each is linked
+# to its training job, whose export_job_ids lists it, and is deleted with it.
+EXPORT_JOB_TYPES = frozenset(
+    {
+        JobTypes.ADAPTER_MERGE.value,
+        JobTypes.MODEL_EXPORT.value,
     }
 )
 
@@ -73,7 +84,7 @@ class Job:
     completed_at: Optional[int] = None
     result_path: Optional[str] = None
     error: Optional[dict] = None
-    adapter_merge_job_ids: set[str] = field(default_factory=set)
+    export_job_ids: set[str] = field(default_factory=set)
     local_progress_time: Optional[float] = None
     _task: Callable = None
     _progress_tracker: Any = None
@@ -160,7 +171,8 @@ class Job:
             "request_parameters": self.request_parameters,
         }
         if self.job_type == JobTypes.TRAINING.value:
-            data["adapter_merge_job_ids"] = sorted(self.adapter_merge_job_ids)
+            # The exports made from its checkpoints.
+            data["export_job_ids"] = sorted(self.export_job_ids)
         if self.org_id:
             data["org_id"] = self.org_id
         if self.completed_at:
@@ -237,10 +249,10 @@ class JobManager:
             )
 
             parent_job = None
-            if job_type == JobTypes.ADAPTER_MERGE:
+            if job_type.value in EXPORT_JOB_TYPES:
                 source_job_id = request_parameters.get("source_job_id")
                 if not source_job_id:
-                    raise ValueError("Adapter merge jobs must provide source_job_id")
+                    raise ValueError("Export jobs must provide source_job_id")
                 parent_job = self._get_job_if_authorized(source_job_id, org_id)
                 if parent_job is None or parent_job.job_type != JobTypes.TRAINING.value:
                     raise ValueError(f"Training job '{source_job_id}' not found")
@@ -282,7 +294,7 @@ class JobManager:
             # we only add the job to the in-memory storage if the database insert was successful
             self._jobs[job_id] = job
             if parent_job is not None:
-                parent_job.adapter_merge_job_ids.add(job.id)
+                parent_job.export_job_ids.add(job.id)
             self._logger.info(f"Job {job_id} created.")
 
         job._task = asyncio.create_task(self._process_job(job, request, task_function))
@@ -331,6 +343,15 @@ class JobManager:
                 if (job_type is None or job.job_type == job_type.value)
                 and (org_id is None or job.org_id == org_id)
             ]
+
+    def has_unfinished_jobs(self, job_type: JobTypes) -> bool:
+        """Whether a ``job_type`` job of any organization is queued, running or
+        cancelling."""
+        with self._jobs_lock:
+            return any(
+                job.job_type == job_type.value and not job.is_terminal()
+                for job in self._jobs.values()
+            )
 
     def get_job_metadata(
         self, job_id: str, org_id: Optional[str] = None
@@ -475,20 +496,20 @@ class JobManager:
                 if running_task is not None:
                     await asyncio.gather(running_task, return_exceptions=True)
 
-            # Delete children first so a partial failure never leaves a merge job
-            # whose parent training record has already been removed.
+            # Delete children first so a partial failure never leaves an export
+            # job whose parent training record has already been removed.
             deletion_order = jobs_to_delete[1:] + jobs_to_delete[:1]
             for job_to_delete in deletion_order:
                 self._delete_job_and_result(job_to_delete)
                 with self._jobs_lock:
                     self._jobs.pop(job_to_delete.id, None)
-                    if job_to_delete.job_type == JobTypes.ADAPTER_MERGE.value:
+                    if job_to_delete.job_type in EXPORT_JOB_TYPES:
                         source_job_id = job_to_delete.request_parameters.get(
                             "source_job_id"
                         )
                         parent_job = self._jobs.get(source_job_id)
                         if parent_job is not None:
-                            parent_job.adapter_merge_job_ids.discard(job_to_delete.id)
+                            parent_job.export_job_ids.discard(job_to_delete.id)
         finally:
             with self._jobs_lock:
                 self._deleting_job_ids.difference_update(
@@ -504,19 +525,17 @@ class JobManager:
     def _collect_jobs_for_manual_deletion(
         self, job: Job, *, allow_active_root: bool = False
     ) -> list[Job]:
-        """Collect the job and its merge children while ``_jobs_lock`` is held."""
+        """Collect the job and its export jobs while ``_jobs_lock`` is held."""
         jobs_to_delete = [job]
         if job.job_type == JobTypes.TRAINING.value:
-            for child_job_id in sorted(job.adapter_merge_job_ids):
+            for child_job_id in sorted(job.export_job_ids):
                 if child_job_id in self._deleting_job_ids:
-                    raise ValueError(
-                        f"Adapter merge job '{child_job_id}' is being deleted"
-                    )
+                    raise ValueError(f"Export job '{child_job_id}' is being deleted")
                 child_job = self._jobs.get(child_job_id)
                 if child_job is not None:
                     if child_job.org_id != job.org_id:
                         raise ValueError(
-                            f"Adapter merge job '{child_job.id}' belongs to a "
+                            f"Export job '{child_job.id}' belongs to a "
                             "different organization"
                         )
                     jobs_to_delete.append(child_job)
@@ -751,16 +770,25 @@ class JobManager:
             return None
 
         result_roots = {
-            JobTypes.TRAINING.value: adapters_root,
-            JobTypes.ADAPTER_MERGE.value: merged_models_root,
-            JobTypes.GENERATION.value: generations_root,
+            # A LoRA run's adapters, or a full fine-tune's checkpoints.
+            JobTypes.TRAINING.value: (adapters_root, checkpoints_root),
+            JobTypes.ADAPTER_MERGE.value: (merged_models_root,),
+            JobTypes.MODEL_EXPORT.value: (merged_models_root,),
+            JobTypes.GENERATION.value: (generations_root,),
         }
-        root_factory = result_roots.get(job.job_type)
-        if root_factory is not None:
+        root_factories = result_roots.get(job.job_type)
+        if root_factories is not None:
             path = os.path.realpath(job.result_path)
-            root = os.path.realpath(root_factory())
-            if path == root or os.path.commonpath([root, path]) != root:
-                raise ValueError(f"Refusing to delete result outside {root}: {path}")
+            roots = [
+                os.path.realpath(root_factory()) for root_factory in root_factories
+            ]
+            if not any(
+                path != root and os.path.commonpath([root, path]) == root
+                for root in roots
+            ):
+                raise ValueError(
+                    f"Refusing to delete result outside {' or '.join(roots)}: {path}"
+                )
             return job.result_path
 
         if os.path.islink(job.result_path) or os.path.isfile(job.result_path):
@@ -1069,7 +1097,7 @@ class JobManager:
                 restored_jobs[job.id] = job
 
             for job in restored_jobs.values():
-                if job.job_type != JobTypes.ADAPTER_MERGE.value:
+                if job.job_type not in EXPORT_JOB_TYPES:
                     continue
                 source_job_id = job.request_parameters.get("source_job_id")
                 parent_job = restored_jobs.get(source_job_id)
@@ -1078,7 +1106,7 @@ class JobManager:
                     and parent_job.job_type == JobTypes.TRAINING.value
                     and parent_job.org_id == job.org_id
                 ):
-                    parent_job.adapter_merge_job_ids.add(job.id)
+                    parent_job.export_job_ids.add(job.id)
 
             with self._jobs_lock:
                 self._jobs.update(restored_jobs)

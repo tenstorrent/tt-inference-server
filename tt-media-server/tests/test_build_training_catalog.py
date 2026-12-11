@@ -105,6 +105,7 @@ class TestBuildTrainingCatalog:
             "trainers",
             "optimizers",
             "clusters",
+            "presets",
         }
         assert set(catalog.keys()) == expected_keys
 
