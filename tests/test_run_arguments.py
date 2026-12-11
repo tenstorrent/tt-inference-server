@@ -1611,7 +1611,9 @@ class TestMediaServerDockerEnvVars:
         assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
 
     def test_wan_i2v_base_runner_stays_on_python(self):
-        model_spec = self._dev_video_spec("Wan2.2-I2V-A14B-Diffusers", "BLACKHOLE_GALAXY")
+        model_spec = self._dev_video_spec(
+            "Wan2.2-I2V-A14B-Diffusers", "BLACKHOLE_GALAXY"
+        )
 
         assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
         assert _docker_ulimit_args(model_spec) == []
