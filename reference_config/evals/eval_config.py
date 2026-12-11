@@ -2925,7 +2925,8 @@ _eval_config_list = [
     # Kimi-K3.1 (checkpoint Kimi-K3.1-Pro), served under its HF repo name by the
     # tt-d-gen Dynamo frontend. The tasks shared with Kimi-K3 keep its chat API,
     # reasoning capture, sampling and [EOS] stop (K3.1 keeps K3's tokenizer).
-    # No GPU-reference scores yet; only TB 4.1 and DeepSWE have published ones.
+    # GPU references: 8xB300 vLLM, 1M context (#5714); only TB 4.1 and
+    # DeepSWE have published scores.
     #
     # terminal_bench_2_1 carries the single-ring endpoint's
     # 25 users; the other tasks carry the 15 users of the disaggregated
@@ -2941,8 +2942,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=87.5,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5714#issuecomment-7617947763",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -2997,8 +2998,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=68.2,
                     published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=65.08,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5714#issuecomment-7617939319",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -3039,8 +3040,8 @@ _eval_config_list = [
                     # mini-swe-agent, as the DeepSWE leaderboard does).
                     published_score=75.5,
                     published_score_ref="https://huggingface.co/moonshotai/Kimi-K3.1-Pro",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=79.82,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5714#issuecomment-7617944112",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -3079,6 +3080,7 @@ _eval_config_list = [
                 },
             ),
             EvalTask(
+                eval_class="openai_compatible",
                 task_name="chartqapro",
                 include_path=_CHARTQAPRO_LMMS_EVAL_TASKS,
                 workflow_venv_type=WorkflowVenvType.EVALS_VISION,
@@ -3092,8 +3094,8 @@ _eval_config_list = [
                     # Not on the K3.1 model card.
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=70.73,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5714#issuecomment-7617933038",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["relaxed_overall,none"],

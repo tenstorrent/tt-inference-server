@@ -324,6 +324,35 @@
     },
     {
       "models": [
+        "kimi_k3_1_pro"
+      ],
+      "devices": [
+        "gpu"
+      ],
+      "test_cases": [
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice auto (pass rate >= 87.80%)",
+          "_comment_threshold": "pass_rate_threshold = mean - 3 sample std of 10 runs on 8xB300 vLLM (all 408 cases, no retries, max_tokens 2048, 2026-12-11): 91.23% - 3 x 1.14% = 87.80%, i.e. at least 359 of 408. Failures over the 10 runs: 354 no tool call, 4 schema violations. In the no-tool-call cases the model writes the arguments as plain content (e.g. '{\"value\":\"a\"}', finish_reason=stop) with no tool-call tokens even with skip_special_tokens=false, so the parser has nothing to parse. tool_choice required measured 99.85% - 3 x 0.13% = 99.47%.",
+          "targets": {
+            "pass_rate_threshold": 0.878
+          }
+        },
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice required, non-blocking",
+          "test_config": {
+            "tool_choice": "required",
+            "non_blocking": true,
+            "non_blocking_reason": "the tool_choice=required run is informational: reported, never blocking"
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "mimo_v2_6_flash_rl",
         "mimo_v2_6_flash_mopd"
       ],
