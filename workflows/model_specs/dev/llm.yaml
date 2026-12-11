@@ -8822,7 +8822,9 @@ templates:
       max_num_batched_tokens: '8192'
       enable-prefix-caching: true
       async-scheduling: true
-      override_generation_config: '{"top_k": 20}'
+      override_generation_config: '{"top_k": 20, "max_new_tokens": 65536}'  # RC2 cand. 1b: default AND cap for max_tokens
+      max-num-queued-reqs: '8'  # RC2 cand. 1b (A serve_guard): 4 running + 8 waiting; beyond -> 429 + retry-after
+      middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard  # 503 -> 429; messages [] -> 400
       enable-prompt-tokens-details: true
       limit-mm-per-prompt: '{"image": 8, "video": 0}'  # RC2 -vis: no video; 8 images per request (V2 serve_vis)
       mm-processor-kwargs: '{"max_pixels": 8388608}'  # 8 MP cap = 8192 image tokens, the encoder's largest bucket
