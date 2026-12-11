@@ -443,6 +443,13 @@ class EvalTask:
     # instead of one user message, e.g. MRCR. Needs use_chat_api=True; runs
     # through the same lm-eval request-overrides wrapper as request_body.
     expand_chat_messages: bool = False
+    # lmms-eval openai_compatible tasks only: the HTTP timeout of each request,
+    # in seconds, with the openai SDK's own retries off. Unset, lmms-eval keeps
+    # the SDK defaults (600 s, two silent retries), so a long non-streamed
+    # reply is generated three times and then scored as an empty answer; its
+    # "timeout" model arg is only the sleep between its own retries. Runs
+    # through the request-overrides wrapper (--request-timeout).
+    request_timeout: Optional[float] = None
     # Convenience for the common case. None (default) leaves the model in the
     # serving entry's default thinking mode; True/False force it for this task
     # only, as chat_template_kwargs[thinking_kwarg]. Needs use_chat_api=True on
@@ -3104,10 +3111,13 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
+                # One attempt per question; lmms-eval's "timeout" model arg is
+                # only the sleep between its retries, so the real HTTP timeout
+                # (SDK default 600 s) is set here.
                 model_kwargs={
                     "max_retries": 1,
-                    "timeout": "9999",
                 },
+                request_timeout=3600,
                 gen_kwargs={
                     "stream": "False",
                     "max_new_tokens": "4096",
@@ -13328,10 +13338,13 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
+                # One attempt per question; lmms-eval's "timeout" model arg is
+                # only the sleep between its retries, so the real HTTP timeout
+                # (SDK default 600 s) is set here.
                 model_kwargs={
                     "max_retries": 1,
-                    "timeout": "9999",
                 },
+                request_timeout=3600,
                 gen_kwargs={
                     "stream": "False",
                     # lmms-eval's openai_compatible client caps max_new_tokens at
@@ -16227,10 +16240,13 @@ _eval_config_list = [
                         "unit": "percent",
                     },
                 ),
+                # One attempt per question; lmms-eval's "timeout" model arg is
+                # only the sleep between its retries, so the real HTTP timeout
+                # (SDK default 600 s) is set here.
                 model_kwargs={
                     "max_retries": 1,
-                    "timeout": "9999",
                 },
+                request_timeout=3600,
                 gen_kwargs={
                     "stream": "False",
                     "max_new_tokens": "4096",

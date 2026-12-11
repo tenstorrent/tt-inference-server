@@ -1432,6 +1432,45 @@ class TestEvalRequestOverrides:
         for flag in ("--model_args", "--gen_kwargs"):
             assert "chat_template_kwargs" not in theirs[theirs.index(flag) + 1]
 
+    def test_lmms_eval_request_timeout_rides_the_wrapper(self, monkeypatch):
+        """request_timeout alone launches the wrapper, which gives every
+        request a real HTTP timeout; the no-op "timeout" model arg is not it."""
+        monkeypatch.setenv("OPENAI_API_BASE", "restore-me")
+        task = EvalTask(
+            task_name="vision_task",
+            eval_class="openai_compatible",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            apply_chat_template=False,
+            use_chat_api=True,
+            request_timeout=3600,
+        )
+        ours, theirs = self._wrapper_args(_build_eval_test_command(task))
+        assert ours == [
+            "--request-body",
+            "{}",
+            "--harness",
+            "lmms-eval",
+            "--request-timeout",
+            "3600",
+        ]
+        assert "timeout" not in _command_model_kwargs(theirs)
+
+    def test_request_timeout_on_an_lm_eval_task_is_rejected(self):
+        with pytest.raises(ValueError, match="only lmms-eval tasks"):
+            _build_eval_test_command(
+                EvalTask(task_name="r1_gpqa_diamond", request_timeout=3600)
+            )
+
+    def test_lmms_eval_request_timeout_needs_the_openai_sdk_client(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_BASE", "restore-me")
+        task = EvalTask(
+            task_name="vision_task",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            request_timeout=3600,
+        )
+        with pytest.raises(ValueError, match="openai-SDK"):
+            _build_eval_test_command(task)
+
     def test_mismatched_serving_switch_warns(self, caplog):
         task = EvalTask(task_name="r1_gpqa_diamond", use_chat_api=True, thinking=False)
         model_spec = SimpleNamespace(

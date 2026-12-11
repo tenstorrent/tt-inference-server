@@ -158,6 +158,19 @@ class TestWrapper:
             with pytest.raises(SystemExit, match="lm-eval adapters only"):
                 wrapper.parse_argv(["--harness", "lmms-eval", flag, "--"])
 
+    def test_request_timeout_is_an_lmms_eval_option(self):
+        opts, _ = wrapper.parse_argv(
+            ["--harness", "lmms-eval", "--request-timeout", "3600", "--"]
+        )
+        assert opts.request_timeout == 3600.0
+        assert wrapper.parse_argv(["--"])[0].request_timeout is None
+        with pytest.raises(SystemExit, match="lmms-eval's openai SDK client only"):
+            wrapper.parse_argv(["--request-timeout", "3600", "--"])
+        with pytest.raises(SystemExit, match="must be > 0"):
+            wrapper.parse_argv(
+                ["--harness", "lmms-eval", "--request-timeout", "0", "--"]
+            )
+
     def test_patch_merges_body_and_optionally_drops_seed(self, monkeypatch):
         class _Completions:
             def _create_payload(self, *args, **kwargs):
@@ -399,6 +412,33 @@ class TestLmmsEvalWrapper:
         wrapper.patch_openai_chat_client({})
         assert Completions().create(messages=[]).choices[0].message.content == ""
         assert Completions().create(messages=[]).choices[0].message.content == "42"
+
+    def test_request_timeout_sends_each_call_without_sdk_retries(self, monkeypatch):
+        """lmms-eval keeps the SDK's 600 s read timeout and two silent retries;
+        with a request timeout every call goes out on a client copy carrying
+        that timeout and max_retries=0, and the body still rides along."""
+        Completions, calls = self._install_fake_sdk(monkeypatch)
+        copies = []
+
+        class Client:
+            def __init__(self, **options):
+                self.options = options
+                self.chat = SimpleNamespace(completions=Completions())
+                self.chat.completions._client = self
+
+            def with_options(self, **options):
+                copies.append(options)
+                return Client(**{**self.options, **options})
+
+        resource = Client().chat.completions
+        wrapper.patch_openai_chat_client({"top_k": 20}, request_timeout=3600)
+        resource.create(model="m", messages=[])
+        assert copies == [{"timeout": 3600, "max_retries": 0}]
+        assert calls[-1]["extra_body"] == {"top_k": 20}
+        # without one the call stays on lmms-eval's own client
+        wrapper.patch_openai_chat_client({"top_k": 20})
+        resource.create(model="m", messages=[])
+        assert len(copies) == 1
 
     def test_audio_parts_go_out_as_input_audio_wav(self, monkeypatch):
         """lmms-eval v0.4.1 forwards an audio task's HF Audio dict unencoded under
