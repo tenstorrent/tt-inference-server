@@ -3,13 +3,21 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 import re
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Annotated, ClassVar, Literal, Optional
 
 from domain.base_request import BaseRequest
 from PIL import Image
-from pydantic import AfterValidator, ConfigDict, Field, PrivateAttr
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+)
 
 MAX_SEED = 2**31 - 1
 
@@ -163,6 +171,9 @@ class GenerationRequest(BaseRequest):
     _height: int = PrivateAttr(default=0)
     _seed: int = PrivateAttr(default=0)
     _prompt: str = PrivateAttr(default="")
+    # JPEG quality of the outputs; None: the server's default. Set by the
+    # synchronous image routes from the image API's `image_quality`.
+    _image_quality: Optional[int] = PrivateAttr(default=None)
     # Shared with the device worker: a set cancel event keeps a worker from
     # claiming the request, and the assignment tells the job manager whether
     # one already has.
@@ -248,6 +259,100 @@ EXAMPLE_AUDIO_URL = (
 )
 
 
+class ImageApiError(ValueError):
+    """Raised by an ``ImageApi.to_request`` for a request the model can't
+    serve; a 422 on the image API's ``field``."""
+
+    def __init__(self, field: str, message: str):
+        super().__init__(message)
+        self.field = field
+
+
+class ImageApiFields(BaseModel):
+    """For the bodies of a generation model's synchronous image routes, over
+    the image API's own requests (``BaseImageRequest`` and its subclasses):
+    one image per request, as ``count`` is on /v1/generations."""
+
+    @field_validator("number_of_images", check_fields=False)
+    @classmethod
+    def _one_image(cls, value):
+        if value not in (None, 1):
+            raise ValueError("1 image per request; send one request per image")
+        return value
+
+
+def served_size(
+    width: int, height: int, sizes: Mapping[str, Mapping[str, tuple[int, int]]]
+) -> tuple[str, str]:
+    """(size tier, aspect ratio) of ``sizes`` (tier -> ratio -> (width,
+    height)) whose output is exactly ``width`` x ``height``; ImageApiError on
+    `width` listing the served sizes when none is."""
+    for tier, ratios in sizes.items():
+        for ratio, shape in ratios.items():
+            if tuple(shape) == (width, height):
+                return tier, ratio
+    served = ", ".join(
+        f"{w}x{h}" for ratios in sizes.values() for w, h in ratios.values()
+    )
+    raise ImageApiError(
+        "width", f"{width}x{height} is not served; this model serves {served}"
+    )
+
+
+def image_api_media(image: str) -> str:
+    """The image API's `image` as a ``Media``: a URL as it is; bare base64 or a
+    data URL, as ImageManager.base64_to_pil_image takes them, as a data URL
+    with its padding restored. The decoder reads the format from the bytes."""
+    if image.startswith(("https://", "http://")):
+        return image
+    prefix, _, data = image.rpartition(",")
+    return (prefix or "data:image/png;base64") + "," + data + "=" * (-len(data) % 4)
+
+
+def _no_mask(value):
+    # Console sends an empty mask when it has none.
+    if value:
+        raise ValueError(
+            "this model does not inpaint with a mask; send the image to "
+            "/v1/images/image-to-image without one"
+        )
+    return value
+
+
+class NoMaskFields(BaseModel):
+    """For an /image-to-image or /edits body of a model that does not
+    inpaint: a mask is a 422 rather than dropped unread. An empty or null
+    mask is no mask."""
+
+    mask: Optional[str] = None
+
+    _no_mask = field_validator("mask")(_no_mask)
+
+
+@dataclass(frozen=True)
+class ImageApi:
+    """How a generation model serves the synchronous image API: POST
+    /v1/images/generations, /image-to-image and /edits, which wait for the
+    image and return it inline, for clients that can't poll a job. Each
+    request becomes one ordinary job of the model's request
+    (open_ai_api/image.py)."""
+
+    # The model's request for a route's body: raises ImageApiError, or the
+    # request's own ValidationError, for what the model can't make.
+    to_request: Callable[[BaseModel], "GenerationRequest"]
+    # Each route's body; None leaves the route unserved (404).
+    generations: Optional[type[BaseModel]] = None
+    image_to_image: Optional[type[BaseModel]] = None
+    edits: Optional[type[BaseModel]] = None
+    # What GET /v1/models lists as the model's schema, for clients that find
+    # the model's image features there; None lists the request's.
+    schema: Optional[type[BaseModel]] = None
+    # The body's field each request field is made from, for the errors of the
+    # request and of its submit, e.g. {"images": "image"}; "" names the field
+    # for an error of the request as a whole.
+    error_fields: Mapping[str, str] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class GenerationModel:
     """What a deployment serves: the model, the request it takes, and its
@@ -263,3 +368,5 @@ class GenerationModel:
     summary: str
     example: dict
     description: Optional[str] = None
+    # The synchronous image routes, for an image model that serves them.
+    image_api: Optional[ImageApi] = None

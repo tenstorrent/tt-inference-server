@@ -64,6 +64,10 @@ def list_models():
     elif settings.model_service == ModelServices.GENERATION.value:
         model = GENERATION_MODELS[settings.model_runner]
         model_entry["id"] = model.id
-        model_entry["schema"] = model.request.model_json_schema()
+        # A model that serves the synchronous image routes lists their fields,
+        # for clients that find its image features here (Console).
+        image_api = model.image_api
+        schema = image_api.schema if image_api is not None else None
+        model_entry["schema"] = (schema or model.request).model_json_schema()
 
     return {"object": "list", "data": [model_entry]}

@@ -10,10 +10,15 @@ from domain.generation_request import (
     Count,
     GenerationModel,
     GenerationRequest,
+    ImageApi,
+    ImageApiError,
+    ImageApiFields,
     ImageFormat,
     SchemaComponent,
     Seed,
+    served_size,
 )
+from domain.image_generate_request import BaseImageRequest
 from models.tt_dit.pipelines.ideogram4.policy import (
     IDEOGRAM4_MAX_TEXT_TOKENS,
     IDEOGRAM4_SERVING_SIZES,
@@ -366,6 +371,58 @@ class Ideogram4Request(GenerationRequest):
         return serialize_caption(self.structured_prompt)
 
 
+class Ideogram4ImageRequest(ImageApiFields, BaseImageRequest):
+    """Ideogram 4 on POST /v1/images/generations: text to image, waited for.
+    The image API's other fields (negative prompt, guidance, LoRA) are
+    ignored."""
+
+    prompt: str = Field(
+        description=(
+            "Plain words, rewritten by the prompt enhancer as `prompt` is on "
+            "/v1/generations; or an Ideogram 4 caption as JSON, sent to the model "
+            "as `structured_prompt` is."
+        )
+    )
+    width: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description=(
+            "With `height`, one of the sizes the model serves; a 422 lists them. "
+            "Omitted: the square one."
+        ),
+    )
+    height: Optional[int] = Field(default=None, ge=1)
+    # Ideogram 4 has presets rather than a step count: `rendering_speed`.
+    num_inference_steps: Optional[int] = None
+    rendering_speed: Literal["turbo", "default", "quality"] = "default"
+
+    # Replaces BaseImageRequest's check by name: steps are ignored.
+    @field_validator("num_inference_steps")
+    @classmethod
+    def validate_num_inference_steps(cls, value):
+        return value
+
+
+def _from_image_request(body: Ideogram4ImageRequest) -> Ideogram4Request:
+    fields = {
+        "format": (body.image_return_format or "JPEG").lower(),
+        "seed": body.seed,
+        "rendering_speed": body.rendering_speed,
+    }
+    if body.width is not None:
+        fields["size"], fields["aspect_ratio"] = served_size(
+            body.width, body.height, IDEOGRAM_SIZES
+        )
+    if body.prompt.lstrip().startswith("{"):
+        try:
+            fields["structured_prompt"] = json.loads(body.prompt)
+        except json.JSONDecodeError as e:
+            raise ImageApiError("prompt", f"not a JSON caption: {e}") from e
+    else:
+        fields["prompt"] = body.prompt
+    return Ideogram4Request(**fields)
+
+
 IDEOGRAM_4 = GenerationModel(
     id="ideogram-ai/ideogram-4",
     request=Ideogram4Request,
@@ -399,4 +456,15 @@ IDEOGRAM_4 = GenerationModel(
         "size": "2K",
         "rendering_speed": "quality",
     },
+    image_api=ImageApi(
+        to_request=_from_image_request,
+        generations=Ideogram4ImageRequest,
+        schema=Ideogram4ImageRequest,
+        error_fields={
+            "structured_prompt": "prompt",
+            "size": "width",
+            "aspect_ratio": "width",
+            "format": "image_return_format",
+        },
+    ),
 )
