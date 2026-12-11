@@ -3088,6 +3088,8 @@ _eval_config_list = [
                 use_chat_api=True,
                 # One batch for the whole run (see the Qwen3.8-27B entry); lmms-eval
                 # keeps up to 32 requests in flight whatever max_concurrent says.
+                # On a device the eval command clamps the batch to its
+                # max_concurrency (25 on SUPER_CLUSTER), the only bound there.
                 batch_size=2048,
                 max_concurrent=15,
                 score=EvalTaskScore(
