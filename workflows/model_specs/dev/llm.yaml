@@ -8821,8 +8821,8 @@ templates:
       async-scheduling: true
       override_generation_config: '{"top_k": 20}'
       enable-prompt-tokens-details: true
-      chat-template: /home/container_app_user/cache_root/weights/hub/models--Qwen--Qwen4-35B-A3B/snapshots/849378c8db0d4537b7c6731738147378729d8920/tokenizer-compat/chat_template.jinja
-      default-chat-template-kwargs: '{"reasoning_effort": "high", "preserve_thinking": true}'
+      sse-keep-alive-interval: '15'  # SSE comment every 15 s while queued / in prefill: OpenRouter cancels idle streams (counts as a timeout)
+      chat-template: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_chat_template.jinja  # RC2: our copy, effort none -> off (Q2)
       reasoning_parser: qwen3
       enable_auto_tool_choice: true
       tool-parser-plugin: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_tool_parser.py
