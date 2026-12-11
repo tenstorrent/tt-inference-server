@@ -8473,7 +8473,7 @@ templates:
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
         limit-mm-per-prompt: '{"image": 8, "video": 1}'  # MMMU items carry up to 7 images
-        mm-processor-kwargs: '{"max_image_tokens": 1024}'  # also caps a whole video (one kwarg for both)
+        mm-processor-kwargs: '{"images_kwargs": {"max_image_tokens": 1024}}'  # images only: a video keeps vLLM's 30,000-token video limit, cut across prefill steps
         mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
   has_builtin_warmup: true
