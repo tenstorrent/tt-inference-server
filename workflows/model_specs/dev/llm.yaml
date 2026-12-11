@@ -8773,13 +8773,14 @@ templates:
   min_disk_gb: 165
   min_ram_gb: 96
   model_type: LLM
-  supported_modalities:
+  supported_modalities:  # RC2 -vis: image input (device encoder); tti skips image eval tasks on a text-only profile
   - text
+  - image
   device_model_specs:
   - device: P300X2
     max_concurrency: 4
     max_context: 1048576
-    max_tokens_all_users_override: 1607680
+    max_tokens_all_users_override: 1423360
     default_impl: false
     tensor_cache_timeout: 10800.0
     env_vars:
@@ -8794,10 +8795,12 @@ templates:
       QWEN4_PLE_FMT: bfp8
       QWEN4_KV_FMT: bfp8
       QWEN4_POOL_LONG_CORES: '1'
-      QWEN4_KV_POOL_TOKENS: '1607680'  # RC1.2: pinned as the lab serves or1m (unpinned the adapter gives 1476608)
+      QWEN4_KV_POOL_TOKENS: '1423360'  # RC2 -vis: 1607680 - the device encoder's weights (V2: DRAM peak = RC1, min free 1.71 GB)
       QWEN4_OFFLOAD_GB: '96'
       QWEN4_PF_CKPT_BLOCKS: '1'  # RC2: one-step turns, lever 1 (B hv11; needs the RC2 image, ci/patches qwen4-v5-08)
       QWEN4_PF_CKPT_ONE: '1'  # RC2: lever 2 (not bitwise; C J13 PASS)
+      QWEN4_VISION: '1'  # RC2 -vis: image input (V2 vision/v2 in ci/patches qwen4-v5-08)
+      QWEN4_VENC: device  # device vision encoder
       QWEN4_DECODE_BUCKETS: auto
       QWEN4_DECODE_ASYNC_READ: '1'
       QSA_PF_KV_LATE: '1'
@@ -8821,6 +8824,8 @@ templates:
       async-scheduling: true
       override_generation_config: '{"top_k": 20}'
       enable-prompt-tokens-details: true
+      limit-mm-per-prompt: '{"image": 8, "video": 0}'  # RC2 -vis: no video; 8 images per request (V2 serve_vis)
+      mm-processor-kwargs: '{"max_pixels": 8388608}'  # 8 MP cap = 8192 image tokens, the encoder's largest bucket
       sse-keep-alive-interval: '15'  # SSE comment every 15 s while queued / in prefill: OpenRouter cancels idle streams (counts as a timeout)
       chat-template: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_chat_template.jinja  # RC2: our copy, effort none -> off (Q2)
       reasoning_parser: qwen3
