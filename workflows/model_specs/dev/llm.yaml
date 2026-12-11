@@ -8760,7 +8760,7 @@ templates:
       tokenizer_trust_remote_code: true
       # this profile's part of the shared eval config (EVAL_CONFIG_VARIANTS in reference_config/evals/eval_config.py)
       eval_config_variant: qwen4-35b-a3b-qb2-agentic
-# Qwen/Qwen4-35B-A3B OpenRouter product, RC1 (--impl qwen4-35b-a3b-qb2-or1m): 4 seats at 1,048,576, KV pool 1,607,680
+# Qwen/Qwen4-35B-A3B OpenRouter product, RC2 (--impl qwen4-35b-a3b-qb2-or1m): 4 seats at 1,048,576, KV pool 1,607,680
 # (DRAM-bound plan, served on p05t02), host KV offload 96 GB (vLLM OffloadingConnector + the package's TTOffloadingSpec;
 # needs the agentic-models image with the vllm-tt-plugin offload hook), qwen4_coder tool parser, OpenRouter effort map,
 # chat-template render timeout 600 s. Generated from agentic-models qwen4-rc1 src/agentic_models/models/qwen4_35b_a3b/
@@ -8796,6 +8796,8 @@ templates:
       QWEN4_POOL_LONG_CORES: '1'
       QWEN4_KV_POOL_TOKENS: '1607680'  # RC1.2: pinned as the lab serves or1m (unpinned the adapter gives 1476608)
       QWEN4_OFFLOAD_GB: '96'
+      QWEN4_PF_CKPT_BLOCKS: '1'  # RC2: one-step turns, lever 1 (B hv11; needs the RC2 image, ci/patches qwen4-v5-08)
+      QWEN4_PF_CKPT_ONE: '1'  # RC2: lever 2 (not bitwise; C J13 PASS)
       QWEN4_DECODE_BUCKETS: auto
       QWEN4_DECODE_ASYNC_READ: '1'
       QSA_PF_KV_LATE: '1'
