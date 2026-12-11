@@ -8824,7 +8824,7 @@ templates:
       enable-prefix-caching: true
       async-scheduling: true
       override_generation_config: '{"top_k": 20, "max_new_tokens": 131072}'  # RC2 cand. 1b: default AND cap for max_tokens (= release GPQA max_gen_toks)
-      max-num-queued-reqs: '8'  # RC2 cand. 1b (A serve_guard): 4 running + 8 waiting; beyond -> 429 + retry-after
+      max-num-queued-reqs: '32'  # RC2 (A serve_guard): 4 running + 32 waiting; beyond -> 429 + retry-after (8 throttled the CI toolcall harness, conc 16)
       middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard  # 503 -> 429; messages [] -> 400
       enable-prompt-tokens-details: true
       limit-mm-per-prompt: '{"image": 8, "video": 0}'  # RC2 -vis: no video; 8 images per request (V2 serve_vis)
