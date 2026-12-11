@@ -13157,7 +13157,10 @@ _eval_config_list = [
                 # (16-request batches kept the server at 1-3 running). Within a
                 # batch it keeps up to 32 requests in flight (its fixed thread
                 # pool), so a batch larger than the 1,948 questions means 32 in
-                # flight throughout, with vLLM scheduling them.
+                # flight throughout, with vLLM scheduling them. The client
+                # ignores num_concurrent, so on a device the eval command
+                # clamps the batch to its max_concurrency, the only bound on
+                # the requests in flight there.
                 batch_size=2048,
                 max_concurrent=32,
                 score=EvalTaskScore(

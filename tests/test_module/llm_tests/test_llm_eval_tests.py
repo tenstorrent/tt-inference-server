@@ -177,10 +177,10 @@ def test_client_concurrency_override_replaces_num_concurrent_and_clamp(monkeypat
     assert num_concurrent() == "256"
 
 
-def test_batch_size_clamp_skips_lmms_eval_openai_compatible():
-    """lm-eval batch size is clamped to the device concurrency; lmms-eval's
-    openai_compatible batch size is only a waiting point (its own thread pool
-    bounds concurrency), so it passes through unclamped."""
+def test_batch_size_is_clamped_to_the_device_cap_for_every_client():
+    """lmms-eval's openai_compatible client ignores num_concurrent and keeps
+    min(batch_size, 32) requests in flight, so its batch is clamped to the
+    device concurrency like lm-eval's."""
 
     def batch_size(task):
         command = [str(p) for p in _build_eval_test_command(task)]
@@ -195,7 +195,7 @@ def test_batch_size_clamp_skips_lmms_eval_openai_compatible():
         use_chat_api=True,
         batch_size=2048,
     )
-    assert batch_size(vision) == "2048"
+    assert batch_size(vision) == "1"
 
 
 def test_mistral_7b_mmlu_pro_runs_single_turn():
