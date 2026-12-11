@@ -103,15 +103,15 @@ def manifest_fields(data, names: tuple, source) -> dict:
     return {name: data[name] for name in names}
 
 
-def hugging_face_api():
-    """Hub client; huggingface_hub reads the token from HF_TOKEN itself."""
-    if not os.environ.get("HF_TOKEN"):
+def hugging_face_api(token: str | None = None):
+    """Hub client of a token; without one huggingface_hub reads HF_TOKEN itself."""
+    if not (token or os.environ.get("HF_TOKEN")):
         raise CliError("HF_TOKEN is not set")
     try:
         from huggingface_hub import HfApi
     except ImportError as error:
         raise CliError("huggingface_hub is not installed") from error
-    return HfApi()
+    return HfApi(token=token)
 
 
 def file_hash(path: Path, digest=None) -> str:
@@ -284,6 +284,62 @@ def hub_reason(repo, revision, variant, dest_cache, dest_original) -> str | None
         "saved manifest; the Hub was not contacted"
     )
     return None
+
+
+def unrecorded_files(dest_cache: Path) -> dict:
+    """{directory: file count} of the files in a cache destination that no saved record lists.
+
+    Converted weights that a server start writes are such files: they go to a
+    cache directory that no download fetched, or to a folder inside a fetched
+    one. A record that cannot be read lists nothing. A folder that cannot be
+    listed is an error: the server writes as another user than the one who checks.
+    """
+
+    def unreadable(error: OSError):
+        raise CliError(f"cannot read {error.filename}: {error.strerror}")
+
+    recorded = set()
+    for record in (dest_cache / TT_WEIGHTS_RECORDS).glob("*.json"):
+        try:
+            cache_files = json.loads(record.read_text(encoding="utf-8"))["cache_files"]
+            for directory, names in cache_files.items():
+                folder = dest_cache / directory
+                recorded.update(folder / name for name in (*names, CACHE_MARKER))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    unrecorded = {}
+    for folder, folders, names in os.walk(dest_cache, onerror=unreadable):
+        folder = Path(folder)
+        if folder == dest_cache:
+            folders[:] = set(folders) - {TT_WEIGHTS_RECORDS, TT_WEIGHTS_STAGING}
+        count = sum(folder / name not in recorded for name in names)
+        if count:
+            unrecorded[folder.relative_to(dest_cache).as_posix()] = count
+    return unrecorded
+
+
+def check_destination(repo, revision, variant, dest_cache, dest_original) -> int:
+    """0 when the destination is as the download of the revision left it, else 1 with what differs.
+
+    It is as left when hub_reason finds it complete by its record and the cache
+    destination holds no other file. Nothing is fetched or changed.
+    """
+    reason = hub_reason(repo, revision, variant, dest_cache, dest_original)
+    if reason:
+        step(f"not as recorded: {reason}")
+    unrecorded = unrecorded_files(dest_cache)
+    if unrecorded:
+        step(
+            f"not recorded: {sum(unrecorded.values())} file(s) in "
+            f"{len(unrecorded)} folder(s) of {dest_cache} that no record lists; "
+            f"first {min(len(unrecorded), 20)}:"
+        )
+        for folder in sorted(unrecorded)[:20]:
+            step(f"{folder}: {unrecorded[folder]} file(s)")
+    if reason or unrecorded:
+        return 1
+    step(f"check: {dest_cache} holds no file outside its records")
+    return 0
 
 
 def download_tt_weights(
@@ -530,6 +586,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="the folder the server reads the original checkpoint from; the "
         "files it still reads from that checkpoint go here",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="fetch nothing: exit 0 when the destination is as the download of "
+        "the revision left it, else 1 with what differs. It is as left when it "
+        "passes the check against the saved record (converted files by name and "
+        "size plus the completeness marker, original files by sha256) and "
+        "--dest-cache holds no file that no record lists. After a server start "
+        "this shows that the start wrote no converted weights. Use one "
+        "destination per variant: the download of another variant into the same "
+        "folder removes the record of this one, whose files then count as not "
+        "recorded until its download runs again. Needs neither the Hub nor a token",
+    )
     return parser
 
 
@@ -543,6 +612,8 @@ def main(argv=None) -> int:
         args.dest_original,
     )
     try:
+        if args.check:
+            return check_destination(*target)
         reason = hub_reason(*target)
         if reason is None:
             return 0
