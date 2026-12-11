@@ -15989,6 +15989,32 @@ _QWEN4_MMMU_TASK = EvalTask(
     },
 )
 
+# Qwen4 MMMU-Pro: Gemma 4's mmmu_pro_standard_cot_shuffled (standard 10-option split, 1,730 questions in a fixed
+# shuffled order, CoT prompt, the reply's "Answer:" line read first) through the TT lmms client, thinking on. Qwen4
+# differences: the card's thinking-mode sampling and reasoning_effort high (request_body; the TT client sends no
+# top_p/top_k), 4 at a time (or1m: 4 seats). The TT client has no 4,096 cap, so max_new_tokens 16,384 goes as is.
+# Reference: no published Qwen4 MMMU-Pro on the card. Artificial Analysis lists MMMU-Pro 76% (labelled Xhigh, its own
+# harness): a sanity reference only, not a gate. ci-nightly / ci-long = the first 120 of the shuffled order.
+_QWEN4_MMMU_PRO_TASK = replace(
+    _gemma4_31b_lmms_task(
+        "mmmu_pro_standard_cot_shuffled",
+        published_score=None,
+        published_score_ref="none on https://huggingface.co/Qwen/Qwen4-35B-A3B; sanity only: Artificial Analysis MMMU-Pro 76% (Xhigh, own harness)",
+        result_key="mmmu_acc,none",
+        unit="percent",
+        enable_thinking=True,
+        gen_kwargs={"temperature": "1.0", "max_new_tokens": "16384"},
+        ci_limit=120,
+    ),
+    max_concurrent=4,
+    batch_size=4,
+    request_body={
+        "top_p": 0.95,
+        "top_k": 20,
+        "chat_template_kwargs": {"reasoning_effort": "high"},
+    },
+)
+
 EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     # glm53-flash-mm: the shared GLM-5.3-Flash tasks plus MMMU, for the profiles that take images
     # (glm53_flash_1m, glm53_flash_128k_mm); the text profiles keep the shared config.
@@ -16183,7 +16209,11 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     "qwen4-35b-a3b-qb2-release": EvalConfig(
         hf_model_repo="Qwen/Qwen4-35B-A3B",
         tasks=[
-            _without_ci_subsets(
+            # MMMU-Pro keeps its CI subset: --ci-mode (the 'mmmu_pro' leg) = the first 120 of the shuffled order as a
+            # sanity check; full evals ('mmmu_pro_full') = all 1,730.
+            t
+            if t.task_name == "mmmu_pro_standard_cot_shuffled"
+            else _without_ci_subsets(
                 replace(
                     t,
                     max_concurrent=4,
@@ -16192,11 +16222,13 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 if t.task_name == "r1_gpqa_diamond"
                 else t
             )
-            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks + [_QWEN4_MMMU_TASK]
+            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
+            + [_QWEN4_MMMU_TASK, _QWEN4_MMMU_PRO_TASK]
             if t.task_name
             in _qwen4_eval_tasks(["r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"])
         ],
-    ),  # MMMU only when asked for (QWEN4_EVAL_TASKS=mmmu_val, the 'mmmu' release leg); the default set is unchanged
+    ),  # MMMU / MMMU-Pro only when asked for (QWEN4_EVAL_TASKS=mmmu_val / mmmu_pro_standard_cot_shuffled, the 'mmmu' /
+    # 'mmmu_pro' release legs); the default set is unchanged
     # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,
     # e.g. 109/113 = wasmi-trap-coredumps alone, which outgrows 262K); a Shield release of it stays benchmarks only.
     "qwen4-35b-a3b-qb2-1m": EvalConfig(
