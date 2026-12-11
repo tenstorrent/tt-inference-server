@@ -50,3 +50,9 @@ For details on the run.py command, see the [run.py CLI Options](../../workflows_
 | tt-metal Commit | `978f93b` |
 | vLLM Commit | `a723030` |
 | Docker Image | `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030` |
+
+#### Additional released configurations
+
+| Weights | Implementation | Max Batch Size | Max Context Length | tt-metal Commit | vLLM Commit | Docker Image |
+|---|---|---|---|---|---|---|
+| [google/gemma-4-12B-it](https://huggingface.co/google/gemma-4-12B-it) | `gemma4-12b-qb2` | 32 | 262144 | `37178622051a06321789c9962d1c4b9b753a8131` | `f6fe76b` | `ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b` |

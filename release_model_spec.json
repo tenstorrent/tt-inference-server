@@ -1,6 +1,6 @@
 {
   "schema_version": "0.1.0",
-  "release_version": "0.26.1",
+  "release_version": "0.27.0",
   "model_specs": {
     "openai/gpt-oss-120b": {
       "T3K": {
@@ -11,7 +11,8 @@
               "impl_id": "gpt_oss",
               "impl_name": "gpt-oss",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/gpt_oss"
+              "code_path": "models/demos/gpt_oss",
+              "code_revision": null
             },
             "hf_model_repo": "openai/gpt-oss-120b",
             "model_name": "gpt-oss-120b",
@@ -159,7 +160,8 @@
               "impl_id": "gpt_oss",
               "impl_name": "gpt-oss",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/gpt_oss"
+              "code_path": "models/demos/gpt_oss",
+              "code_revision": null
             },
             "hf_model_repo": "openai/gpt-oss-120b",
             "model_name": "gpt-oss-120b",
@@ -321,7 +323,8 @@
               "impl_id": "gpt_oss",
               "impl_name": "gpt-oss",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/gpt_oss"
+              "code_path": "models/demos/gpt_oss",
+              "code_revision": null
             },
             "hf_model_repo": "openai/gpt-oss-120b",
             "model_name": "gpt-oss-120b",
@@ -482,7 +485,8 @@
               "impl_id": "gpt_oss",
               "impl_name": "gpt-oss",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/gpt_oss"
+              "code_path": "models/demos/gpt_oss",
+              "code_revision": null
             },
             "hf_model_repo": "openai/gpt-oss-120b",
             "model_name": "gpt-oss-120b",
@@ -587,7 +591,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "arcee-ai/AFM-4.5B",
             "model_name": "AFM-4.5B",
@@ -668,7 +673,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "arcee-ai/AFM-4.5B",
             "model_name": "AFM-4.5B",
@@ -751,7 +757,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-8B",
             "model_name": "Qwen3-8B",
@@ -896,7 +903,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-8B",
             "model_name": "Qwen3-8B",
@@ -1043,7 +1051,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-8B",
             "model_name": "Qwen3-8B",
@@ -1186,7 +1195,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-8B",
             "model_name": "Qwen3-8B",
@@ -1277,7 +1287,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-8B",
             "model_name": "Qwen3-8B",
@@ -1422,7 +1433,8 @@
               "impl_id": "qwen3_32b_galaxy",
               "impl_name": "qwen3-32b-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/llama3_70b_galaxy"
+              "code_path": "models/demos/llama3_70b_galaxy",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-32B",
             "model_name": "Qwen3-32B",
@@ -1625,7 +1637,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-32B",
             "model_name": "Qwen3-32B",
@@ -1813,7 +1826,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-32B",
             "model_name": "Qwen3-32B",
@@ -1961,7 +1975,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-32B",
             "model_name": "Qwen3-32B",
@@ -2053,7 +2068,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-32B",
             "model_name": "Qwen3-32B",
@@ -2148,7 +2164,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-32B",
             "model_name": "Qwen3-32B",
@@ -2303,7 +2320,8 @@
               "impl_id": "qwen3_32b_galaxy",
               "impl_name": "qwen3-32b-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/llama3_70b_galaxy"
+              "code_path": "models/demos/llama3_70b_galaxy",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-32B",
             "model_name": "Qwen3-32B",
@@ -2512,7 +2530,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "mistralai/Mistral-7B-Instruct-v0.3",
             "model_name": "Mistral-7B-Instruct-v0.3",
@@ -2651,7 +2670,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "mistralai/Mistral-7B-Instruct-v0.3",
             "model_name": "Mistral-7B-Instruct-v0.3",
@@ -2732,7 +2752,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "mistralai/Mistral-7B-Instruct-v0.3",
             "model_name": "Mistral-7B-Instruct-v0.3",
@@ -2815,7 +2836,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/QwQ-32B",
             "model_name": "QwQ-32B",
@@ -2959,7 +2981,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/QwQ-32B",
             "model_name": "QwQ-32B",
@@ -3107,7 +3130,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/QwQ-32B",
             "model_name": "QwQ-32B",
@@ -3201,7 +3225,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-72B",
             "model_name": "Qwen2.5-72B",
@@ -3408,7 +3433,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-72B",
             "model_name": "Qwen2.5-72B",
@@ -3615,7 +3641,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-72B",
             "model_name": "Qwen2.5-72B",
@@ -3711,7 +3738,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-72B-Instruct",
             "model_name": "Qwen2.5-72B-Instruct",
@@ -3859,7 +3887,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-72B-Instruct",
             "model_name": "Qwen2.5-72B-Instruct",
@@ -4007,7 +4036,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-72B-Instruct",
             "model_name": "Qwen2.5-72B-Instruct",
@@ -4103,7 +4133,8 @@
               "impl_id": "llama3_70b_galaxy",
               "impl_name": "llama3-70b-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/llama3_70b_galaxy"
+              "code_path": "models/demos/llama3_70b_galaxy",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.3-70B-Instruct",
             "model_name": "Llama-3.3-70B-Instruct",
@@ -4265,7 +4296,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.3-70B-Instruct",
             "model_name": "Llama-3.3-70B-Instruct",
@@ -4424,7 +4456,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.3-70B-Instruct",
             "model_name": "Llama-3.3-70B-Instruct",
@@ -4586,7 +4619,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.3-70B-Instruct",
             "model_name": "Llama-3.3-70B-Instruct",
@@ -4748,7 +4782,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.3-70B-Instruct",
             "model_name": "Llama-3.3-70B-Instruct",
@@ -4907,7 +4942,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.3-70B-Instruct",
             "model_name": "Llama-3.3-70B-Instruct",
@@ -5012,7 +5048,8 @@
               "impl_id": "llama3_70b_galaxy",
               "impl_name": "llama3-70b-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/llama3_70b_galaxy"
+              "code_path": "models/demos/llama3_70b_galaxy",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B",
             "model_name": "Llama-3.1-70B",
@@ -5174,7 +5211,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B",
             "model_name": "Llama-3.1-70B",
@@ -5333,7 +5371,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B",
             "model_name": "Llama-3.1-70B",
@@ -5435,7 +5474,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B",
             "model_name": "Llama-3.1-70B",
@@ -5537,7 +5577,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B",
             "model_name": "Llama-3.1-70B",
@@ -5696,7 +5737,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B",
             "model_name": "Llama-3.1-70B",
@@ -5801,7 +5843,8 @@
               "impl_id": "llama3_70b_galaxy",
               "impl_name": "llama3-70b-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/llama3_70b_galaxy"
+              "code_path": "models/demos/llama3_70b_galaxy",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B-Instruct",
             "model_name": "Llama-3.1-70B-Instruct",
@@ -5963,7 +6006,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B-Instruct",
             "model_name": "Llama-3.1-70B-Instruct",
@@ -6122,7 +6166,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B-Instruct",
             "model_name": "Llama-3.1-70B-Instruct",
@@ -6224,7 +6269,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B-Instruct",
             "model_name": "Llama-3.1-70B-Instruct",
@@ -6326,7 +6372,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B-Instruct",
             "model_name": "Llama-3.1-70B-Instruct",
@@ -6485,7 +6532,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-70B-Instruct",
             "model_name": "Llama-3.1-70B-Instruct",
@@ -6590,7 +6638,8 @@
               "impl_id": "llama3_70b_galaxy",
               "impl_name": "llama3-70b-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/llama3_70b_galaxy"
+              "code_path": "models/demos/llama3_70b_galaxy",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
             "model_name": "DeepSeek-R1-Distill-Llama-70B",
@@ -6693,7 +6742,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
             "model_name": "DeepSeek-R1-Distill-Llama-70B",
@@ -6793,7 +6843,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
             "model_name": "DeepSeek-R1-Distill-Llama-70B",
@@ -6896,7 +6947,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
             "model_name": "DeepSeek-R1-Distill-Llama-70B",
@@ -6999,7 +7051,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
             "model_name": "DeepSeek-R1-Distill-Llama-70B",
@@ -7099,7 +7152,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
             "model_name": "DeepSeek-R1-Distill-Llama-70B",
@@ -7205,7 +7259,8 @@
               "impl_id": "deepseek_r1_galaxy",
               "impl_name": "deepseek-r1-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/deepseek_v3"
+              "code_path": "models/demos/deepseek_v3",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-0528",
             "model_name": "DeepSeek-R1-0528",
@@ -7286,7 +7341,8 @@
               "impl_id": "deepseek_r1_galaxy",
               "impl_name": "deepseek-r1-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/deepseek_v3"
+              "code_path": "models/demos/deepseek_v3",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-0528",
             "model_name": "DeepSeek-R1-0528",
@@ -7382,7 +7438,8 @@
               "impl_id": "deepseek_r1_galaxy",
               "impl_name": "deepseek-r1-galaxy",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/deepseek_v3"
+              "code_path": "models/demos/deepseek_v3",
+              "code_revision": null
             },
             "hf_model_repo": "deepseek-ai/DeepSeek-R1-0528",
             "model_name": "DeepSeek-R1-0528",
@@ -7480,7 +7537,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-1B",
             "model_name": "Llama-3.2-1B",
@@ -7621,7 +7679,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-1B",
             "model_name": "Llama-3.2-1B",
@@ -7764,7 +7823,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-1B",
             "model_name": "Llama-3.2-1B",
@@ -7909,7 +7969,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-1B-Instruct",
             "model_name": "Llama-3.2-1B-Instruct",
@@ -8050,7 +8111,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-1B-Instruct",
             "model_name": "Llama-3.2-1B-Instruct",
@@ -8193,7 +8255,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-1B-Instruct",
             "model_name": "Llama-3.2-1B-Instruct",
@@ -8338,7 +8401,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-3B",
             "model_name": "Llama-3.2-3B",
@@ -8482,7 +8546,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-3B",
             "model_name": "Llama-3.2-3B",
@@ -8624,7 +8689,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-3B",
             "model_name": "Llama-3.2-3B",
@@ -8768,7 +8834,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-3B-Instruct",
             "model_name": "Llama-3.2-3B-Instruct",
@@ -8912,7 +8979,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-3B-Instruct",
             "model_name": "Llama-3.2-3B-Instruct",
@@ -9054,7 +9122,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.2-3B-Instruct",
             "model_name": "Llama-3.2-3B-Instruct",
@@ -9198,7 +9267,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -9342,7 +9412,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -9488,7 +9559,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -9693,7 +9765,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -9771,7 +9844,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -9925,7 +9999,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -10106,7 +10181,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -10229,7 +10305,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -10446,7 +10523,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B",
             "model_name": "Llama-3.1-8B",
@@ -10549,7 +10627,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -10693,7 +10772,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -10839,7 +10919,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -10985,7 +11066,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -11063,7 +11145,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -11231,7 +11314,8 @@
               "impl_id": "trainer_training_lora",
               "impl_name": "trainer-training-lora",
               "repo_url": "https://github.com/tenstorrent/tt-inference-server",
-              "code_path": "tt-media-server/tt_model_runners/forge_training_runners/trainer_training_lora_runner.py"
+              "code_path": "tt-media-server/tt_model_runners/forge_training_runners/trainer_training_lora_runner.py",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -11369,7 +11453,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -11523,7 +11608,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -11640,7 +11726,8 @@
               "impl_id": "llama31_8b_qb2",
               "impl_name": "llama31-8b-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/llama31_8b_qb2"
+              "code_path": "models/demos/llama31_8b_qb2",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -11902,7 +11989,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -12025,7 +12113,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -12183,7 +12272,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
             "model_name": "Llama-3.1-8B-Instruct",
@@ -12286,7 +12376,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "google/gemma-4-31B-it",
             "model_name": "gemma-4-31B-it",
@@ -12762,7 +12853,8 @@
               "impl_id": "gemma4_31b_qb2",
               "impl_name": "gemma4-31b-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/gemma4_31b_qb2"
+              "code_path": "models/demos/gemma4_31b_qb2",
+              "code_revision": null
             },
             "hf_model_repo": "google/gemma-4-31B-it",
             "model_name": "gemma-4-31B-it",
@@ -13216,7 +13308,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "google/gemma-4-31B-it",
             "model_name": "gemma-4-31B-it",
@@ -13266,9 +13359,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 118.2,
-                      "tput_user": 25.41,
-                      "tput": 25.0,
+                      "ttft_ms": 136.4,
+                      "tput_user": 29.15,
+                      "tput": 28.5,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -13325,9 +13418,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 2285.9,
-                      "tput_user": 18.73,
-                      "tput": 1804.4,
+                      "ttft_ms": 2511.2,
+                      "tput_user": 23.92,
+                      "tput": 1520.0,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -13384,9 +13477,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 546.7,
-                      "tput_user": 24.47,
-                      "tput": 22.3,
+                      "ttft_ms": 1036.9,
+                      "tput_user": 27.47,
+                      "tput": 25.4,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -13443,9 +13536,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 2351.0,
-                      "tput_user": 23.5,
-                      "tput": 16.5,
+                      "ttft_ms": 2332.2,
+                      "tput_user": 28.17,
+                      "tput": 18.9,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -13502,9 +13595,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 10728.3,
-                      "tput_user": 20.26,
-                      "tput": 7.5,
+                      "ttft_ms": 10333.4,
+                      "tput_user": 25.71,
+                      "tput": 9.4,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -13699,7 +13792,8 @@
               "impl_id": "qwen36_blackhole",
               "impl_name": "qwen36-blackhole",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/blackhole/qwen36"
+              "code_path": "models/demos/blackhole/qwen36",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3.6-27B",
             "model_name": "Qwen3.6-27B",
@@ -13790,6 +13884,197 @@
               "tool_call_parser_name": "qwen3_coder"
             },
             "cli_args": {}
+          },
+          "qwen36_27b_qb2": {
+            "model_id": "id_qwen36-27b-qb2_Qwen3.6-27B_p300x2",
+            "impl": {
+              "impl_id": "qwen36_27b_qb2",
+              "impl_name": "qwen36-27b-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/qwen3_6_27b/vllm",
+              "code_revision": "3d7200253f6f5415849d02f926513517ba8febb2"
+            },
+            "hf_model_repo": "Qwen/Qwen3.6-27B",
+            "model_name": "Qwen3.6-27B",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 32,
+              "max_context": 262144,
+              "max_tokens_all_users_override": 1048576,
+              "perf_targets_map": {},
+              "default_impl": false,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 460.0,
+                      "tput_user": 4.4,
+                      "tput": 4.4,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 92.0,
+                      "tput_user": 22.0,
+                      "tput": 22.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 182.3,
+                      "tput_user": 50.9,
+                      "tput": 47.8,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.3
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "Qwen/Qwen3.6-27B",
+                "block_size": "32",
+                "max_model_len": "262144",
+                "max_num_seqs": "32",
+                "max_num_batched_tokens": "512",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"sample_on_device_mode\": \"all\", \"trace_region_size\": 400000000, \"fabric_config\": \"FABRIC_1D\", \"trace_mode\": \"all\", \"seeded_sampling_policy\": \"auto\"}}",
+                "revision": "8f33b98937c6031bb49e713dee3e8e185aafd26f",
+                "tokenizer_revision": "8f33b98937c6031bb49e713dee3e8e185aafd26f",
+                "dtype": "bfloat16",
+                "async_scheduling": true,
+                "language_model_only": true,
+                "enable-chunked-prefill": true,
+                "enable-prefix-caching": true,
+                "speculative_config": "{\"method\": \"custom_class\", \"model\": \"vllm_tt_plugin.model_owned_drafter\", \"num_speculative_tokens\": 3}",
+                "reasoning_parser": "qwen3",
+                "enable_auto_tool_choice": true,
+                "tool_call_parser": "qwen3_xml",
+                "default_chat_template_kwargs": "{\"enable_thinking\": false}"
+              },
+              "override_tt_config": {
+                "sample_on_device_mode": "all",
+                "trace_region_size": 400000000,
+                "fabric_config": "FABRIC_1D",
+                "trace_mode": "all",
+                "seeded_sampling_policy": "auto"
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5ForConditionalGeneration=agentic_models.models.qwen3_6_27b.vllm.tt.generator_vllm:QwenVLLM",
+                "VLLM_RPC_TIMEOUT": "900000",
+                "QWEN_VLLM_KV_POOL_TOKENS": "1048576",
+                "QWEN_VLLM_PREFIX_CACHE": "32",
+                "QWEN_VLLM_SPEC_K": "3",
+                "QWEN_VLLM_HOST_COMPATIBILITY": "1",
+                "QWEN_VLLM_TELEMETRY": "0",
+                "TTNN_RESHAPE_TILED_COMPACT_MAPPING": "1",
+                "TT_METAL_TRACE_ALLOC_TRACKING": "0"
+              },
+              "tensor_cache_timeout": 5400,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [
+                {
+                  "workflow_type": "SPEC_TESTS",
+                  "reason": "MTP speculative decoding serves argmax ids only; the plugin refuses logprobs requests with HTTP 400 by design.",
+                  "task_name": "test_logprobs"
+                },
+                {
+                  "workflow_type": "SPEC_TESTS",
+                  "reason": "Seeded sampled outputs are identical at concurrency 1-16 and within one 32-row step, but the 32-row decode graph and the <=16-row compact graphs round differently, so same-seed requests diverge across buckets (batch-dependent numerics from the bring-up, not a seeding bug).",
+                  "task_name": "test_non_uniform_seeding"
+                }
+              ],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "900000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5ForConditionalGeneration=agentic_models.models.qwen3_6_27b.vllm.tt.generator_vllm:QwenVLLM",
+              "QWEN_VLLM_KV_POOL_TOKENS": "1048576",
+              "QWEN_VLLM_PREFIX_CACHE": "32",
+              "QWEN_VLLM_SPEC_K": "3",
+              "QWEN_VLLM_HOST_COMPATIBILITY": "1",
+              "QWEN_VLLM_TELEMETRY": "0",
+              "TTNN_RESHAPE_TILED_COMPACT_MAPPING": "1",
+              "TT_METAL_TRACE_ALLOC_TRACKING": "0"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "Qwen/Qwen3.6-27B",
+            "param_count": 27,
+            "min_disk_gb": 74,
+            "min_ram_gb": 67.5,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.27.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+            "status": "FUNCTIONAL",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4a7b956f71de4390acbbdd2e31aacf0fb67d85e4/src/agentic_models/models/qwen3_6_27b/vllm",
+            "override_tt_config": {
+              "sample_on_device_mode": "all",
+              "trace_region_size": 400000000,
+              "fabric_config": "FABRIC_1D",
+              "trace_mode": "all",
+              "seeded_sampling_policy": "auto"
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "reasoning_parser_name": "qwen3",
+              "tool_call_parser_name": "qwen3_xml",
+              "eval_config_variant": "qwen36-27b-qb2"
+            },
+            "cli_args": {}
           }
         }
       },
@@ -13801,7 +14086,8 @@
               "impl_id": "qwen36_blackhole",
               "impl_name": "qwen36-blackhole",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/blackhole/qwen36"
+              "code_path": "models/demos/blackhole/qwen36",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3.6-27B",
             "model_name": "Qwen3.6-27B",
@@ -13903,7 +14189,8 @@
               "impl_id": "diffusion_gemma",
               "impl_name": "diffusion-gemma",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/experimental/diffusion_gemma"
+              "code_path": "models/experimental/diffusion_gemma",
+              "code_revision": null
             },
             "hf_model_repo": "google/diffusiongemma-26B-A4B-it",
             "model_name": "diffusiongemma-26B-A4B-it",
@@ -14032,7 +14319,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "google/gemma-4-12B-it",
             "model_name": "gemma-4-12B-it",
@@ -14495,6 +14783,188 @@
               "tool_call_parser_name": "gemma4"
             },
             "cli_args": {}
+          },
+          "gemma4_12b_qb2": {
+            "model_id": "id_gemma4-12b-qb2_gemma-4-12B-it_p300x2",
+            "impl": {
+              "impl_id": "gemma4_12b_qb2",
+              "impl_name": "gemma4-12b-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/gemma_4_12b_it/vllm",
+              "code_revision": "3d7200253f6f5415849d02f926513517ba8febb2"
+            },
+            "hf_model_repo": "google/gemma-4-12B-it",
+            "model_name": "gemma-4-12B-it",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 32,
+              "max_context": 262144,
+              "max_tokens_all_users_override": null,
+              "perf_targets_map": {},
+              "default_impl": false,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 210.0,
+                      "tput_user": 9.4,
+                      "tput": 9.4,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 42.0,
+                      "tput_user": 47.0,
+                      "tput": 47.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 36.8,
+                      "tput_user": 67.8,
+                      "tput": 67.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.2
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "google/gemma-4-12B-it",
+                "block_size": "64",
+                "max_model_len": "262144",
+                "max_num_seqs": "32",
+                "max_num_batched_tokens": "8192",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"sample_on_device_mode\": \"all\", \"trace_region_size\": 0, \"fabric_config\": \"FABRIC_1D_RING\", \"prefill_chunk_alignment\": 8192}}",
+                "max-logprobs": "-1",
+                "no-enable-prefix-caching": true,
+                "enable-chunked-prefill": true,
+                "override_generation_config": "{\"top_k\": 32}",
+                "reasoning-parser": "gemma4",
+                "enable-auto-tool-choice": true,
+                "tool-call-parser": "gemma4",
+                "hf-overrides": "{\"architectures\":[\"TTGemma4_12BQB2ForCausalLM\"]}",
+                "default-chat-template-kwargs": "{\"enable_thinking\": true}"
+              },
+              "override_tt_config": {
+                "sample_on_device_mode": "all",
+                "trace_region_size": 0,
+                "fabric_config": "FABRIC_1D_RING",
+                "prefill_chunk_alignment": 8192
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "EXTRA_MODELS_DIR": "/home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it",
+                "VLLM_RPC_TIMEOUT": "300000"
+              },
+              "tensor_cache_timeout": 3600.0,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "300000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "VLLM_ALLOW_LONG_MAX_MODEL_LEN": 1,
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "EXTRA_MODELS_DIR": "/home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "google/gemma-4-12B-it",
+            "param_count": 12,
+            "min_disk_gb": 44,
+            "min_ram_gb": 30.0,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.27.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+            "status": "COMPLETE",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4a7b956f71de4390acbbdd2e31aacf0fb67d85e4/src/agentic_models/models/gemma_4_12b_it/vllm",
+            "override_tt_config": {
+              "sample_on_device_mode": "all",
+              "trace_region_size": 0,
+              "fabric_config": "FABRIC_1D_RING",
+              "prefill_chunk_alignment": 8192
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "reasoning_parser_name": "gemma4",
+              "tool_call_parser_name": "gemma4",
+              "eval_config_variant": "gemma4-12b-qb2",
+              "eval_task_score_overrides": {
+                "r1_gpqa_diamond": {
+                  "mode_reference_scores": {
+                    "ci_nightly": {
+                      "score": 72.9,
+                      "tolerance": 0.1,
+                      "ref": "QB2 CI GPQA Diamond, 433/594 over 3 seeds (runs 41834786537 / 41845983159 / 41845991057); needs 129/198"
+                    }
+                  }
+                },
+                "livecodebench": {
+                  "mode_reference_scores": {
+                    "ci_nightly": {
+                      "score": 73.28,
+                      "tolerance": 0.1,
+                      "ref": "QB2 CI LiveCodeBench v6, 96/131 (tt-shield run 45719501496); needs 86/131"
+                    }
+                  }
+                }
+              }
+            },
+            "cli_args": {}
           }
         }
       },
@@ -14506,7 +14976,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "google/gemma-4-12B-it",
             "model_name": "gemma-4-12B-it",
@@ -14556,9 +15027,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 72.0,
-                      "tput_user": 44.19,
-                      "tput": 43.4,
+                      "ttft_ms": 85.1,
+                      "tput_user": 56.82,
+                      "tput": 55.2,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -14615,9 +15086,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 1219.4,
-                      "tput_user": 30.03,
-                      "tput": 2999.6,
+                      "ttft_ms": 1316.0,
+                      "tput_user": 42.37,
+                      "tput": 2790.0,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -14674,9 +15145,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 296.7,
-                      "tput_user": 41.99,
-                      "tput": 38.5,
+                      "ttft_ms": 573.9,
+                      "tput_user": 54.95,
+                      "tput": 49.0,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -14733,9 +15204,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 1261.2,
-                      "tput_user": 39.75,
-                      "tput": 28.7,
+                      "ttft_ms": 1351.0,
+                      "tput_user": 54.35,
+                      "tput": 36.0,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -14792,9 +15263,9 @@
                       "tolerance": 0.0
                     },
                     "target": {
-                      "ttft_ms": 5572.9,
-                      "tput_user": 32.68,
-                      "tput": 13.5,
+                      "ttft_ms": 5518.3,
+                      "tput_user": 51.55,
+                      "tput": 18.3,
                       "tpot_ms": null,
                       "e2el_ms": null,
                       "tput_total": null,
@@ -14995,7 +15466,8 @@
               "impl_id": "qwen38_27b_qb2",
               "impl_name": "qwen38-27b-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/qwen38_27b_qb2"
+              "code_path": "models/demos/qwen38_27b_qb2",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3.8-27B",
             "model_name": "Qwen3.8-27B",
@@ -15188,7 +15660,8 @@
               "impl_id": "qwen36_blackhole",
               "impl_name": "qwen36-blackhole",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/blackhole/qwen36"
+              "code_path": "models/demos/blackhole/qwen36",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3.5-27B",
             "model_name": "Qwen3.5-27B",
@@ -15290,7 +15763,8 @@
               "impl_id": "k2_horizon_7b_qb2",
               "impl_name": "k2-horizon-7b-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/k2_horizon_7b_qb2"
+              "code_path": "models/demos/k2_horizon_7b_qb2",
+              "code_revision": null
             },
             "hf_model_repo": "IFM/K2-Horizon-7B",
             "model_name": "K2-Horizon-7B",
@@ -15460,7 +15934,8 @@
               "impl_id": "muse_glimmer_30b_qb2",
               "impl_name": "muse-glimmer-30b-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/muse_glimmer_30b_qb2"
+              "code_path": "models/demos/muse_glimmer_30b_qb2",
+              "code_revision": null
             },
             "hf_model_repo": "meta-models/Muse-Glimmer-30B",
             "model_name": "Muse-Glimmer-30B",
@@ -15626,7 +16101,8 @@
               "impl_id": "kolibri_1_qb2",
               "impl_name": "kolibri-1-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/autoports/aleph_alpha_kolibri_1_bf16"
+              "code_path": "models/autoports/aleph_alpha_kolibri_1_bf16",
+              "code_revision": null
             },
             "hf_model_repo": "Aleph-Alpha/Kolibri-1-BF16",
             "model_name": "Kolibri-1-BF16",
@@ -16033,7 +16509,8 @@
               "impl_id": "gemma4_26b_a4b_qb2",
               "impl_name": "gemma4-26b-a4b-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/gemma4_26b_a4b_qb2"
+              "code_path": "models/demos/gemma4_26b_a4b_qb2",
+              "code_revision": null
             },
             "hf_model_repo": "google/gemma-4-26B-A4B-it",
             "model_name": "gemma-4-26B-A4B-it",
@@ -16045,7 +16522,7 @@
               "max_context": 262144,
               "max_tokens_all_users_override": null,
               "perf_targets_map": {},
-              "default_impl": true,
+              "default_impl": false,
               "perf_reference": [
                 {
                   "isl": 128,
@@ -16234,7 +16711,8 @@
               "impl_id": "granite42_30b_qb2",
               "impl_name": "granite42-30b-qb2",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/granite42_30b_qb2"
+              "code_path": "models/demos/granite42_30b_qb2",
+              "code_revision": null
             },
             "hf_model_repo": "ibm-granite/granite-4.2-30b",
             "model_name": "granite-4.2-30b",
@@ -16466,6 +16944,914 @@
         }
       }
     },
+    "IFM/K2-Horizon-MoVA-36B-A4B": {
+      "P300X2": {
+        "vLLM": {
+          "k2_horizon_mova_qb2": {
+            "model_id": "id_k2-horizon-mova-qb2_K2-Horizon-MoVA-36B-A4B_p300x2",
+            "impl": {
+              "impl_id": "k2_horizon_mova_qb2",
+              "impl_name": "k2-horizon-mova-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/k2_horizon_mova_36b_a4b/vllm",
+              "code_revision": "3d7200253f6f5415849d02f926513517ba8febb2"
+            },
+            "hf_model_repo": "IFM/K2-Horizon-MoVA-36B-A4B",
+            "model_name": "K2-Horizon-MoVA-36B-A4B",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 32,
+              "max_context": 524288,
+              "max_tokens_all_users_override": null,
+              "perf_targets_map": {},
+              "default_impl": true,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 330.0,
+                      "tput_user": 21.1,
+                      "tput": 21.1,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 66.0,
+                      "tput_user": 105.5,
+                      "tput": 105.5,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 103.8,
+                      "tput_user": 28.9,
+                      "tput": 28.5,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.2
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "IFM/K2-Horizon-MoVA-36B-A4B",
+                "block_size": "128",
+                "max_model_len": "524288",
+                "max_num_seqs": "32",
+                "max_num_batched_tokens": "4096",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"sample_on_device_mode\": \"all\", \"trace_mode\": \"all\", \"trace_region_size\": 0, \"fabric_config\": \"FABRIC_1D_RING\"}}",
+                "max-logprobs": "-1",
+                "enable-prefix-caching": true,
+                "trust-remote-code": true,
+                "hf-overrides": "{\"architectures\":[\"TTK2HorizonMoVAQB2ForCausalLM\"]}",
+                "chat-template-content-format": "string",
+                "revision": "e9ce717642b2074082875be233c02c729ba47960",
+                "tokenizer_revision": "e9ce717642b2074082875be233c02c729ba47960",
+                "reasoning-parser": "k2_horizon",
+                "enable-auto-tool-choice": true,
+                "tool-call-parser": "k2_horizon"
+              },
+              "override_tt_config": {
+                "sample_on_device_mode": "all",
+                "trace_mode": "all",
+                "trace_region_size": 0,
+                "fabric_config": "FABRIC_1D_RING"
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "EXTRA_MODELS_DIR": "/home/container_app_user/agentic-models/src/agentic_models/models/k2_horizon_mova_36b_a4b",
+                "K2_VLLM_HOST_COMPAT": "1",
+                "VLLM_RPC_TIMEOUT": "300000"
+              },
+              "tensor_cache_timeout": 3600.0,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "300000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "VLLM_ALLOW_LONG_MAX_MODEL_LEN": 1,
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "EXTRA_MODELS_DIR": "/home/container_app_user/agentic-models/src/agentic_models/models/k2_horizon_mova_36b_a4b",
+              "K2_VLLM_HOST_COMPAT": "1"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "IFM/K2-Horizon-MoVA-36B-A4B",
+            "param_count": 4,
+            "min_disk_gb": 28,
+            "min_ram_gb": 10.0,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.27.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+            "status": "FUNCTIONAL",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4a7b956f71de4390acbbdd2e31aacf0fb67d85e4/src/agentic_models/models/k2_horizon_mova_36b_a4b/vllm",
+            "override_tt_config": {
+              "sample_on_device_mode": "all",
+              "trace_mode": "all",
+              "trace_region_size": 0,
+              "fabric_config": "FABRIC_1D_RING"
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "reasoning_parser_name": "k2_horizon",
+              "tool_call_parser_name": "k2_horizon"
+            },
+            "cli_args": {}
+          }
+        }
+      }
+    },
+    "Qwen/Qwen3.6-35B-A3B": {
+      "P300X2": {
+        "vLLM": {
+          "qwen36_35b_a3b_qb2": {
+            "model_id": "id_qwen36-35b-a3b-qb2_Qwen3.6-35B-A3B_p300x2",
+            "impl": {
+              "impl_id": "qwen36_35b_a3b_qb2",
+              "impl_name": "qwen36-35b-a3b-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/qwen3_6_35b_a3b/vllm",
+              "code_revision": "3d7200253f6f5415849d02f926513517ba8febb2"
+            },
+            "hf_model_repo": "Qwen/Qwen3.6-35B-A3B",
+            "model_name": "Qwen3.6-35B-A3B",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 32,
+              "max_context": 262144,
+              "max_tokens_all_users_override": 655360,
+              "perf_targets_map": {},
+              "default_impl": true,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 310.0,
+                      "tput_user": 38.0,
+                      "tput": 38.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 62.0,
+                      "tput_user": 190.0,
+                      "tput": 190.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 210,
+                      "tput_user": 43.1,
+                      "tput": 40.6,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.3
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "Qwen/Qwen3.6-35B-A3B",
+                "block_size": "32",
+                "max_model_len": "262144",
+                "max_num_seqs": "32",
+                "max_num_batched_tokens": "2048",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"sample_on_device_mode\": \"all\", \"trace_region_size\": 805306368, \"fabric_config\": \"FABRIC_1D\", \"trace_mode\": \"decode_only\", \"prefill_chunk_alignment\": 256}}",
+                "revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+                "tokenizer_revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+                "max-logprobs": "-1",
+                "async_scheduling": true,
+                "language_model_only": true,
+                "enable-prefix-caching": true,
+                "speculative_config": "{\"method\": \"custom_class\", \"model\": \"vllm_tt_plugin.model_owned_drafter\", \"num_speculative_tokens\": 3}",
+                "reasoning_parser": "qwen3",
+                "enable_auto_tool_choice": true,
+                "tool_call_parser": "qwen3_coder"
+              },
+              "override_tt_config": {
+                "sample_on_device_mode": "all",
+                "trace_region_size": 805306368,
+                "fabric_config": "FABRIC_1D",
+                "trace_mode": "decode_only",
+                "prefill_chunk_alignment": 256
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5MoeForConditionalGeneration=agentic_models.models.qwen3_6_35b_a3b.vllm.tt.generator_vllm:QwenForCausalLM",
+                "VLLM_RPC_TIMEOUT": "300000",
+                "QWEN_FAST": "1",
+                "QWEN_KV_POOL_TOKENS": "655360",
+                "QWEN_PREFILL_ROWS": "2048",
+                "QWEN_SPEC": "3",
+                "QWEN_SPEC_MAX_ROWS": "4",
+                "QWEN_PREFIX_CACHE": "1",
+                "QWEN_PREFIX_SNAPSHOTS": "32",
+                "QWEN_VLLM_ASYNC": "1",
+                "TT_DECODE_SLOT_ORDER": "1",
+                "TT_PREFILL_WAIT_FOR_GRID": "1",
+                "TT_METAL_TRACE_ALLOC_TRACKING": "0",
+                "TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE": "0"
+              },
+              "tensor_cache_timeout": 3600.0,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [
+                {
+                  "workflow_type": "SPEC_TESTS",
+                  "reason": "MTP speculative decoding serves argmax ids only; the plugin refuses logprobs requests with HTTP 400 by design.",
+                  "task_name": "test_logprobs"
+                },
+                {
+                  "workflow_type": "SPEC_TESTS",
+                  "reason": "Flaky word-uniqueness metric on the 'very repetitive story' prompt (failed once, passed on rerun at the pins); a direct probe shows presence_penalty works (output stops at 149-492 tokens instead of looping to 1024).",
+                  "task_name": "test_penalties[presence_penalty-1.2-repeat_trap-messages0]"
+                }
+              ],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "300000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5MoeForConditionalGeneration=agentic_models.models.qwen3_6_35b_a3b.vllm.tt.generator_vllm:QwenForCausalLM",
+              "QWEN_FAST": "1",
+              "QWEN_KV_POOL_TOKENS": "655360",
+              "QWEN_PREFILL_ROWS": "2048",
+              "QWEN_SPEC": "3",
+              "QWEN_SPEC_MAX_ROWS": "4",
+              "QWEN_PREFIX_CACHE": "1",
+              "QWEN_PREFIX_SNAPSHOTS": "32",
+              "QWEN_VLLM_ASYNC": "1",
+              "TT_DECODE_SLOT_ORDER": "1",
+              "TT_PREFILL_WAIT_FOR_GRID": "1",
+              "TT_METAL_TRACE_ALLOC_TRACKING": "0",
+              "TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE": "0"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "Qwen/Qwen3.6-35B-A3B",
+            "param_count": 3,
+            "min_disk_gb": 26,
+            "min_ram_gb": 7.5,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.27.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+            "status": "FUNCTIONAL",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4a7b956f71de4390acbbdd2e31aacf0fb67d85e4/src/agentic_models/models/qwen3_6_35b_a3b/vllm",
+            "override_tt_config": {
+              "sample_on_device_mode": "all",
+              "trace_region_size": 805306368,
+              "fabric_config": "FABRIC_1D",
+              "trace_mode": "decode_only",
+              "prefill_chunk_alignment": 256
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "reasoning_parser_name": "qwen3",
+              "tool_call_parser_name": "qwen3_coder",
+              "eval_config_variant": "qwen36-35b-a3b-qb2"
+            },
+            "cli_args": {}
+          }
+        }
+      }
+    },
+    "ornith-ai/Ornith-1.5-9B": {
+      "P300X2": {
+        "vLLM": {
+          "ornith15_9b_qb2": {
+            "model_id": "id_ornith15-9b-qb2_Ornith-1.5-9B_p300x2",
+            "impl": {
+              "impl_id": "ornith15_9b_qb2",
+              "impl_name": "ornith15-9b-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/ornith_1_5_9b/vllm",
+              "code_revision": "3d7200253f6f5415849d02f926513517ba8febb2"
+            },
+            "hf_model_repo": "ornith-ai/Ornith-1.5-9B",
+            "model_name": "Ornith-1.5-9B",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 32,
+              "max_context": 262144,
+              "max_tokens_all_users_override": 1048576,
+              "perf_targets_map": {},
+              "default_impl": true,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 140.0,
+                      "tput_user": 14.100000000000001,
+                      "tput": 14.100000000000001,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 28.0,
+                      "tput_user": 70.5,
+                      "tput": 70.5,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 59.1,
+                      "tput_user": 102.2,
+                      "tput": 98.3,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.3
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "ornith-ai/Ornith-1.5-9B",
+                "block_size": "32",
+                "max_model_len": "262144",
+                "max_num_seqs": "32",
+                "max_num_batched_tokens": "4096",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"sample_on_device_mode\": \"all\", \"trace_region_size\": 200000000, \"fabric_config\": \"FABRIC_1D\", \"trace_mode\": \"decode_only\", \"decode_interleave_prefill_steps\": 1, \"decode_interleave_decode_steps\": 2}}",
+                "revision": "489cb97981b8654bcfcf30ce1f94ed1b62e07b53",
+                "tokenizer_revision": "489cb97981b8654bcfcf30ce1f94ed1b62e07b53",
+                "async_scheduling": true,
+                "language_model_only": true,
+                "enable-prefix-caching": true,
+                "enable-prompt-tokens-details": true,
+                "enable_auto_tool_choice": true,
+                "tool_call_parser": "qwen3_coder",
+                "reasoning_parser": "qwen3",
+                "default_chat_template_kwargs": "{\"enable_thinking\": false}",
+                "override_generation_config": "{\"top_k\": 20}"
+              },
+              "override_tt_config": {
+                "sample_on_device_mode": "all",
+                "trace_region_size": 200000000,
+                "fabric_config": "FABRIC_1D",
+                "trace_mode": "decode_only",
+                "decode_interleave_prefill_steps": 1,
+                "decode_interleave_decode_steps": 2
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5ForConditionalGeneration=agentic_models.models.ornith_1_5_9b.vllm.tt.generator_vllm:OrnithForCausalLM",
+                "VLLM_RPC_TIMEOUT": "7200000",
+                "TT_METAL_TRACE_ALLOC_TRACKING": "0",
+                "TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE": "0"
+              },
+              "tensor_cache_timeout": 7200,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "7200000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5ForConditionalGeneration=agentic_models.models.ornith_1_5_9b.vllm.tt.generator_vllm:OrnithForCausalLM",
+              "TT_METAL_TRACE_ALLOC_TRACKING": "0",
+              "TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE": "0"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "ornith-ai/Ornith-1.5-9B",
+            "param_count": 9,
+            "min_disk_gb": 38,
+            "min_ram_gb": 22.5,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.27.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+            "status": "FUNCTIONAL",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4a7b956f71de4390acbbdd2e31aacf0fb67d85e4/src/agentic_models/models/ornith_1_5_9b/vllm",
+            "override_tt_config": {
+              "sample_on_device_mode": "all",
+              "trace_region_size": 200000000,
+              "fabric_config": "FABRIC_1D",
+              "trace_mode": "decode_only",
+              "decode_interleave_prefill_steps": 1,
+              "decode_interleave_decode_steps": 2
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "model_path_env": "ORNITH_CHECKPOINT",
+              "reasoning_parser_name": "qwen3",
+              "tool_call_parser_name": "qwen3_coder"
+            },
+            "cli_args": {}
+          }
+        }
+      }
+    },
+    "ornith-ai/Ornith-1.5-35B-A3B": {
+      "P300X2": {
+        "vLLM": {
+          "ornith15_35b_a3b_qb2": {
+            "model_id": "id_ornith15-35b-a3b-qb2_Ornith-1.5-35B-A3B_p300x2",
+            "impl": {
+              "impl_id": "ornith15_35b_a3b_qb2",
+              "impl_name": "ornith15-35b-a3b-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/ornith_1_5_35b_a3b/vllm",
+              "code_revision": "3d7200253f6f5415849d02f926513517ba8febb2"
+            },
+            "hf_model_repo": "ornith-ai/Ornith-1.5-35B-A3B",
+            "model_name": "Ornith-1.5-35B-A3B",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 32,
+              "max_context": 262144,
+              "max_tokens_all_users_override": 1938784,
+              "perf_targets_map": {},
+              "default_impl": true,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 310.0,
+                      "tput_user": 38.0,
+                      "tput": 38.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 62.0,
+                      "tput_user": 190.0,
+                      "tput": 190.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 92.3,
+                      "tput_user": 12.3,
+                      "tput": 12.3,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.3
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "ornith-ai/Ornith-1.5-35B-A3B",
+                "block_size": "32",
+                "max_model_len": "262144",
+                "max_num_seqs": "32",
+                "max_num_batched_tokens": "2048",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"sample_on_device_mode\": \"all\", \"trace_region_size\": 134217728, \"fabric_config\": \"FABRIC_1D\"}}",
+                "revision": "10fbf86fed7ecee4a061f8b499a618f46001cac1",
+                "tokenizer_revision": "10fbf86fed7ecee4a061f8b499a618f46001cac1",
+                "max-logprobs": "-1",
+                "async_scheduling": true,
+                "language_model_only": true,
+                "no-enable-prefix-caching": true,
+                "served_model_name": [
+                  "ornith-ai/Ornith-1.5-35B-A3B",
+                  "ornith"
+                ],
+                "reasoning_parser": "qwen3",
+                "enable_auto_tool_choice": true,
+                "tool_call_parser": "qwen3_coder"
+              },
+              "override_tt_config": {
+                "sample_on_device_mode": "all",
+                "trace_region_size": 134217728,
+                "fabric_config": "FABRIC_1D"
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5MoeForConditionalGeneration=agentic_models.models.ornith_1_5_35b_a3b.vllm.tt.generator_vllm:OrnithForCausalLM",
+                "VLLM_RPC_TIMEOUT": "1800000",
+                "ORNITH_VLLM_TRACE_EVENTS": "0",
+                "TT_METAL_TRACE_ALLOC_TRACKING": "0",
+                "TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE": "0"
+              },
+              "tensor_cache_timeout": 5400,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [
+                {
+                  "workflow_type": "SPEC_TESTS",
+                  "reason": "Same-seed requests that land in different decode slots of the fixed 32-row trace can differ: the on-device sampler draws per slot, so a seed reproduces only within an identical batch layout (package README known limitation, as at the bring-up base). Seed reproducibility for a lone request passes (test_seed_reproducibility, test_determinism_parameters).",
+                  "task_name": "test_non_uniform_seeding"
+                }
+              ],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "1800000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "TT_MODEL_CLASS_OVERRIDES": "TTQwen3_5MoeForConditionalGeneration=agentic_models.models.ornith_1_5_35b_a3b.vllm.tt.generator_vllm:OrnithForCausalLM",
+              "ORNITH_VLLM_TRACE_EVENTS": "0",
+              "TT_METAL_TRACE_ALLOC_TRACKING": "0",
+              "TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE": "0"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "ornith-ai/Ornith-1.5-35B-A3B",
+            "param_count": 3,
+            "min_disk_gb": 26,
+            "min_ram_gb": 7.5,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.27.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+            "status": "EXPERIMENTAL",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4a7b956f71de4390acbbdd2e31aacf0fb67d85e4/src/agentic_models/models/ornith_1_5_35b_a3b/vllm",
+            "override_tt_config": {
+              "sample_on_device_mode": "all",
+              "trace_region_size": 134217728,
+              "fabric_config": "FABRIC_1D"
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "reasoning_parser_name": "qwen3",
+              "tool_call_parser_name": "qwen3_coder"
+            },
+            "cli_args": {}
+          }
+        }
+      }
+    },
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": {
+      "P300X2": {
+        "vLLM": {
+          "nemotron35_lightning_qb2": {
+            "model_id": "id_nemotron35-lightning-qb2_NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16_p300x2",
+            "impl": {
+              "impl_id": "nemotron35_lightning_qb2",
+              "impl_name": "nemotron35-lightning-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/nemotron_3_5_lightning_30b_a3b/vllm",
+              "code_revision": "3d7200253f6f5415849d02f926513517ba8febb2"
+            },
+            "hf_model_repo": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+            "model_name": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 32,
+              "max_context": 262144,
+              "max_tokens_all_users_override": 4194304,
+              "perf_targets_map": {},
+              "default_impl": true,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 280.0,
+                      "tput_user": 34.7,
+                      "tput": 34.7,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 56.0,
+                      "tput_user": 173.5,
+                      "tput": 173.5,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 86.5,
+                      "tput_user": 69.4,
+                      "tput": 66.8,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.3
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+                "block_size": "32",
+                "max_model_len": "262144",
+                "max_num_seqs": "32",
+                "max_num_batched_tokens": "2048",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"sample_on_device_mode\": \"all\", \"trace_region_size\": 256000000, \"fabric_config\": \"FABRIC_1D\", \"l1_small_size\": 16384}}",
+                "revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+                "tokenizer_revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+                "max-logprobs": "-1",
+                "async_scheduling": true,
+                "enable-chunked-prefill": true,
+                "enable-prefix-caching": true,
+                "trust-remote-code": true,
+                "reasoning_parser": "nemotron_v3",
+                "enable_auto_tool_choice": true,
+                "tool_call_parser": "qwen3_coder",
+                "default_chat_template_kwargs": "{\"enable_thinking\": false}"
+              },
+              "override_tt_config": {
+                "sample_on_device_mode": "all",
+                "trace_region_size": 256000000,
+                "fabric_config": "FABRIC_1D",
+                "l1_small_size": 16384
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "TT_MODEL_CLASS_OVERRIDES": "TTNemotronHForCausalLM=agentic_models.models.nemotron_3_5_lightning_30b_a3b.vllm.tt.generator_vllm:NemotronForCausalLM",
+                "VLLM_RPC_TIMEOUT": "300000",
+                "NEMOTRON_KV_POOL_TOKENS": "4194304",
+                "NEMOTRON_VLLM_HOST_COMPAT": "1",
+                "NEMOTRON_VLLM_SERIAL_PREFILL": "1",
+                "NEMOTRON_PREFIX_CACHE": "1"
+              },
+              "tensor_cache_timeout": 3600.0,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "300000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "TT_MODEL_CLASS_OVERRIDES": "TTNemotronHForCausalLM=agentic_models.models.nemotron_3_5_lightning_30b_a3b.vllm.tt.generator_vllm:NemotronForCausalLM",
+              "NEMOTRON_KV_POOL_TOKENS": "4194304",
+              "NEMOTRON_VLLM_HOST_COMPAT": "1",
+              "NEMOTRON_VLLM_SERIAL_PREFILL": "1",
+              "NEMOTRON_PREFIX_CACHE": "1"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+            "param_count": 3,
+            "min_disk_gb": 26,
+            "min_ram_gb": 7.5,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.27.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+            "status": "FUNCTIONAL",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4a7b956f71de4390acbbdd2e31aacf0fb67d85e4/src/agentic_models/models/nemotron_3_5_lightning_30b_a3b/vllm",
+            "override_tt_config": {
+              "sample_on_device_mode": "all",
+              "trace_region_size": 256000000,
+              "fabric_config": "FABRIC_1D",
+              "l1_small_size": 16384
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "reasoning_parser_name": "nemotron_v3",
+              "tool_call_parser_name": "qwen3_coder"
+            },
+            "cli_args": {}
+          }
+        }
+      }
+    },
     "google/gemma-3-27b-it": {
       "GALAXY": {
         "vLLM": {
@@ -16475,7 +17861,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "google/gemma-3-27b-it",
             "model_name": "gemma-3-27b-it",
@@ -16629,7 +18016,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-VL-32B-Instruct",
             "model_name": "Qwen3-VL-32B-Instruct",
@@ -16774,7 +18162,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-VL-32B-Instruct",
             "model_name": "Qwen2.5-VL-32B-Instruct",
@@ -16921,7 +18310,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-VL-72B-Instruct",
             "model_name": "Qwen2.5-VL-72B-Instruct",
@@ -17072,7 +18462,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-VL-7B-Instruct",
             "model_name": "Qwen2.5-VL-7B-Instruct",
@@ -17343,7 +18734,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen2.5-VL-7B-Instruct",
             "model_name": "Qwen2.5-VL-7B-Instruct",
@@ -17558,7 +18950,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "allenai/olmOCR-2-7B-1025",
             "model_name": "olmOCR-2-7B-1025",
@@ -17770,7 +19163,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "genmo/mochi-1-preview",
             "model_name": "mochi-1-preview",
@@ -17906,7 +19300,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "genmo/mochi-1-preview",
             "model_name": "mochi-1-preview",
@@ -18040,7 +19435,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "genmo/mochi-1-preview",
             "model_name": "mochi-1-preview",
@@ -18180,7 +19576,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
             "model_name": "Wan2.2-T2V-A14B-Diffusers",
@@ -18316,7 +19713,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
             "model_name": "Wan2.2-T2V-A14B-Diffusers",
@@ -18450,7 +19848,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
             "model_name": "Wan2.2-T2V-A14B-Diffusers",
@@ -18588,7 +19987,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
             "model_name": "Wan2.2-T2V-A14B-Diffusers",
@@ -18726,7 +20126,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
             "model_name": "Wan2.2-T2V-A14B-Diffusers",
@@ -18865,7 +20266,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
             "model_name": "Wan2.2-T2V-A14B-Diffusers",
@@ -18942,7 +20344,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0",
             "model_name": "stable-diffusion-xl-base-1.0",
@@ -19076,7 +20479,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0",
             "model_name": "stable-diffusion-xl-base-1.0",
@@ -19212,7 +20616,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0",
             "model_name": "stable-diffusion-xl-base-1.0",
@@ -19348,7 +20753,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0",
             "model_name": "stable-diffusion-xl-base-1.0",
@@ -19484,7 +20890,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0-img-2-img",
             "model_name": "stable-diffusion-xl-base-1.0-img-2-img",
@@ -19618,7 +21025,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0-img-2-img",
             "model_name": "stable-diffusion-xl-base-1.0-img-2-img",
@@ -19754,7 +21162,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0-img-2-img",
             "model_name": "stable-diffusion-xl-base-1.0-img-2-img",
@@ -19890,7 +21299,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-xl-base-1.0-img-2-img",
             "model_name": "stable-diffusion-xl-base-1.0-img-2-img",
@@ -20026,7 +21436,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-3.5-large",
             "model_name": "stable-diffusion-3.5-large",
@@ -20162,7 +21573,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "stabilityai/stable-diffusion-3.5-large",
             "model_name": "stable-diffusion-3.5-large",
@@ -20298,7 +21710,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-dev",
             "model_name": "FLUX.1-dev",
@@ -20434,7 +21847,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-dev",
             "model_name": "FLUX.1-dev",
@@ -20568,7 +21982,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-dev",
             "model_name": "FLUX.1-dev",
@@ -20702,7 +22117,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-dev",
             "model_name": "FLUX.1-dev",
@@ -20836,7 +22252,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-dev",
             "model_name": "FLUX.1-dev",
@@ -20970,7 +22387,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-dev",
             "model_name": "FLUX.1-dev",
@@ -21110,7 +22528,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-schnell",
             "model_name": "FLUX.1-schnell",
@@ -21246,7 +22665,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-schnell",
             "model_name": "FLUX.1-schnell",
@@ -21380,7 +22800,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-schnell",
             "model_name": "FLUX.1-schnell",
@@ -21514,7 +22935,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-schnell",
             "model_name": "FLUX.1-schnell",
@@ -21648,7 +23070,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-schnell",
             "model_name": "FLUX.1-schnell",
@@ -21782,7 +23205,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "black-forest-labs/FLUX.1-schnell",
             "model_name": "FLUX.1-schnell",
@@ -21922,7 +23346,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Tongyi-MAI/Z-Image-Turbo",
             "model_name": "Z-Image-Turbo",
@@ -22058,7 +23483,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "openai/whisper-large-v3",
             "model_name": "whisper-large-v3",
@@ -22192,7 +23618,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "openai/whisper-large-v3",
             "model_name": "whisper-large-v3",
@@ -22268,7 +23695,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "openai/whisper-large-v3",
             "model_name": "whisper-large-v3",
@@ -22402,7 +23830,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "openai/whisper-large-v3",
             "model_name": "whisper-large-v3",
@@ -22538,7 +23967,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "openai/whisper-large-v3",
             "model_name": "whisper-large-v3",
@@ -22674,7 +24104,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "openai/whisper-large-v3",
             "model_name": "whisper-large-v3",
@@ -22812,7 +24243,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "distil-whisper/distil-large-v3",
             "model_name": "distil-large-v3",
@@ -22946,7 +24378,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "distil-whisper/distil-large-v3",
             "model_name": "distil-large-v3",
@@ -23022,7 +24455,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "distil-whisper/distil-large-v3",
             "model_name": "distil-large-v3",
@@ -23156,7 +24590,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "distil-whisper/distil-large-v3",
             "model_name": "distil-large-v3",
@@ -23292,7 +24727,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "distil-whisper/distil-large-v3",
             "model_name": "distil-large-v3",
@@ -23428,7 +24864,8 @@
               "impl_id": "whisper",
               "impl_name": "whisper",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/demos/whisper"
+              "code_path": "models/demos/whisper",
+              "code_revision": null
             },
             "hf_model_repo": "distil-whisper/distil-large-v3",
             "model_name": "distil-large-v3",
@@ -23566,7 +25003,8 @@
               "impl_id": "speecht5_tts",
               "impl_name": "speecht5-tts",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/experimental/speecht5_tts"
+              "code_path": "models/experimental/speecht5_tts",
+              "code_revision": null
             },
             "hf_model_repo": "microsoft/speecht5_tts",
             "model_name": "speecht5_tts",
@@ -23642,7 +25080,8 @@
               "impl_id": "speecht5_tts",
               "impl_name": "speecht5-tts",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/experimental/speecht5_tts"
+              "code_path": "models/experimental/speecht5_tts",
+              "code_revision": null
             },
             "hf_model_repo": "microsoft/speecht5_tts",
             "model_name": "speecht5_tts",
@@ -23720,7 +25159,8 @@
               "impl_id": "tt_vllm_plugin",
               "impl_name": "tt-vllm-plugin",
               "repo_url": "https://github.com/tenstorrent/tt-inference-server/tree/dev/tt-vllm-plugin",
-              "code_path": "tt_vllm_plugin"
+              "code_path": "tt_vllm_plugin",
+              "code_revision": null
             },
             "hf_model_repo": "BAAI/bge-large-en-v1.5",
             "model_name": "bge-large-en-v1.5",
@@ -23866,7 +25306,8 @@
               "impl_id": "tt_vllm_plugin",
               "impl_name": "tt-vllm-plugin",
               "repo_url": "https://github.com/tenstorrent/tt-inference-server/tree/dev/tt-vllm-plugin",
-              "code_path": "tt_vllm_plugin"
+              "code_path": "tt_vllm_plugin",
+              "code_revision": null
             },
             "hf_model_repo": "BAAI/bge-large-en-v1.5",
             "model_name": "bge-large-en-v1.5",
@@ -24014,7 +25455,8 @@
               "impl_id": "tt_vllm_plugin",
               "impl_name": "tt-vllm-plugin",
               "repo_url": "https://github.com/tenstorrent/tt-inference-server/tree/dev/tt-vllm-plugin",
-              "code_path": "tt_vllm_plugin"
+              "code_path": "tt_vllm_plugin",
+              "code_revision": null
             },
             "hf_model_repo": "BAAI/bge-large-en-v1.5",
             "model_name": "bge-large-en-v1.5",
@@ -24162,7 +25604,8 @@
               "impl_id": "tt_vllm_plugin",
               "impl_name": "tt-vllm-plugin",
               "repo_url": "https://github.com/tenstorrent/tt-inference-server/tree/dev/tt-vllm-plugin",
-              "code_path": "tt_vllm_plugin"
+              "code_path": "tt_vllm_plugin",
+              "code_revision": null
             },
             "hf_model_repo": "BAAI/bge-large-en-v1.5",
             "model_name": "bge-large-en-v1.5",
@@ -24312,7 +25755,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-Embedding-8B",
             "model_name": "Qwen3-Embedding-8B",
@@ -24454,7 +25898,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-Embedding-8B",
             "model_name": "Qwen3-Embedding-8B",
@@ -24598,7 +26043,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-Embedding-8B",
             "model_name": "Qwen3-Embedding-8B",
@@ -24742,7 +26188,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-Embedding-8B",
             "model_name": "Qwen3-Embedding-8B",
@@ -24888,7 +26335,8 @@
               "impl_id": "forge_vllm_plugin",
               "impl_name": "forge-vllm-plugin",
               "repo_url": "https://github.com/tenstorrent/tt-xla/tree/main",
-              "code_path": "integrations/vllm_plugin"
+              "code_path": "integrations/vllm_plugin",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-Embedding-4B",
             "model_name": "Qwen3-Embedding-4B",
@@ -25046,7 +26494,8 @@
               "impl_id": "forge_vllm_plugin",
               "impl_name": "forge-vllm-plugin",
               "repo_url": "https://github.com/tenstorrent/tt-xla/tree/main",
-              "code_path": "integrations/vllm_plugin"
+              "code_path": "integrations/vllm_plugin",
+              "code_revision": null
             },
             "hf_model_repo": "Qwen/Qwen3-Embedding-0.6B",
             "model_name": "Qwen3-Embedding-0.6B",
@@ -25204,7 +26653,8 @@
               "impl_id": "forge_vllm_plugin",
               "impl_name": "forge-vllm-plugin",
               "repo_url": "https://github.com/tenstorrent/tt-xla/tree/main",
-              "code_path": "integrations/vllm_plugin"
+              "code_path": "integrations/vllm_plugin",
+              "code_revision": null
             },
             "hf_model_repo": "BAAI/bge-m3",
             "model_name": "bge-m3",
@@ -25362,7 +26812,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "resnet-50",
             "model_name": "resnet-50",
@@ -25496,7 +26947,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "resnet-50",
             "model_name": "resnet-50",
@@ -25634,7 +27086,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "vovnet",
             "model_name": "vovnet",
@@ -25768,7 +27221,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "vovnet",
             "model_name": "vovnet",
@@ -25906,7 +27360,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "mobilenetv2",
             "model_name": "mobilenetv2",
@@ -26040,7 +27495,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "mobilenetv2",
             "model_name": "mobilenetv2",
@@ -26178,7 +27634,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "segformer",
             "model_name": "segformer",
@@ -26312,7 +27769,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "segformer",
             "model_name": "segformer",
@@ -26450,7 +27908,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "vit",
             "model_name": "vit",
@@ -26584,7 +28043,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "vit",
             "model_name": "vit",
@@ -26722,7 +28182,8 @@
               "impl_id": "tt_transformers",
               "impl_name": "tt-transformers",
               "repo_url": "https://github.com/tenstorrent/tt-metal",
-              "code_path": "models/tt_transformers"
+              "code_path": "models/tt_transformers",
+              "code_revision": null
             },
             "hf_model_repo": "yolox_nano",
             "model_name": "yolox_nano",
