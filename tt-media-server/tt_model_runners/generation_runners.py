@@ -695,6 +695,26 @@ def _minimax_h3_device_params(mesh_shape: tuple, *, l1_small_size: int = None) -
     return params
 
 
+def _minimax_h3_sol_kwargs() -> dict:
+    """`create_pipeline` kwargs for Sol-Attn when MINIMAX_H3_SOL_ATTN=1, else none.
+
+    Sol-Attn is chosen by a config object at pipeline construction, and only runs on the eager
+    bucketed denoise path, so dynamic length and denoise tracing are turned off with it. The import
+    is deferred so a tt-metal without Sol-Attn still serves.
+    """
+    if os.environ.get("MINIMAX_H3_SOL_ATTN", "0") != "1":
+        return {}
+    from models.tt_dit.models.transformers.minimax_h3.sol_attn import (
+        MiniMaxH3SolConfig,
+    )
+
+    return {
+        "sol_config": MiniMaxH3SolConfig.from_env(),
+        "dynamic_length": False,
+        "trace_denoise": False,
+    }
+
+
 class _MiniMaxH3Runner(_GenerationRunner):
     """MiniMax-H3: a video and its soundtrack, from text and the inputs of the
     task the deployment serves."""
@@ -727,7 +747,10 @@ class _MiniMaxH3Runner(_GenerationRunner):
                 weights_dir=self._weights_dir(),
                 task=self.pipeline_task,
                 dit_fsdp=self.dit_fsdp,
-                trace_denoise=_minimax_h3_env_bool("MINIMAX_H3_TRACE_DENOISE"),
+                **{
+                    "trace_denoise": _minimax_h3_env_bool("MINIMAX_H3_TRACE_DENOISE"),
+                    **_minimax_h3_sol_kwargs(),
+                },
                 bucket_denoise=_minimax_h3_env_bool("MINIMAX_H3_BUCKET_DENOISE"),
                 **self._create_pipeline_kwargs(),
             )

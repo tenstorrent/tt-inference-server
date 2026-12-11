@@ -1104,6 +1104,49 @@ def test_h3_flash_ref2va_keeps_its_transformer_resident():
     )
 
 
+def _fake_sol_attn(monkeypatch, config):
+    module = ModuleType("sol_attn")
+    module.MiniMaxH3SolConfig = SimpleNamespace(from_env=lambda: config)
+    monkeypatch.setitem(
+        sys.modules,
+        "models.tt_dit.models.transformers.minimax_h3.sol_attn",
+        module,
+    )
+
+
+def test_h3_sol_attn_is_off_unless_requested(monkeypatch):
+    monkeypatch.delenv("MINIMAX_H3_SOL_ATTN", raising=False)
+    assert runners._minimax_h3_sol_kwargs() == {}
+
+
+def test_h3_sol_attn_passes_its_config_on_the_eager_path(monkeypatch):
+    config = object()
+    monkeypatch.setenv("MINIMAX_H3_SOL_ATTN", "1")
+    _fake_sol_attn(monkeypatch, config)
+    assert runners._minimax_h3_sol_kwargs() == {
+        "sol_config": config,
+        "dynamic_length": False,
+        "trace_denoise": False,
+    }
+
+
+@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
+def test_h3_sol_attn_reaches_create_pipeline_once(name, base, task, tmp_path, monkeypatch):
+    config = object()
+    monkeypatch.setenv("MINIMAX_H3_SOL_ATTN", "1")
+    monkeypatch.setenv("MINIMAX_H3_TRACE_DENOISE", "1")
+    monkeypatch.setenv("MINIMAX_H3_FLASH_PATH", str(tmp_path))
+    _fake_sol_attn(monkeypatch, config)
+    factory = Mock()
+    runner = _h3_runner(name)
+    runner._pipeline_factory = lambda: factory
+    runner.create_pipeline()
+    kwargs = factory.create_pipeline.call_args.kwargs
+    assert kwargs["sol_config"] is config
+    assert kwargs["trace_denoise"] is False
+    assert kwargs["dynamic_length"] is False
+
+
 @pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
 def test_h3_flash_builds_the_flash_pipeline(name, base, task, monkeypatch):
     module = ModuleType("pipeline_minimax_h3_flash")
