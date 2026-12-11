@@ -94,3 +94,26 @@ def test_per_part_missing_list_counts_split_parts(tmp_path):
     for title in ("Benchmarks", "AgentX) c2", "tau3-bench (banking) shard 2/2", "GPQA", "LongBench v2", "Tool-call"):
         assert title in line
     assert "AgentX) c4" not in line
+
+
+def test_merge_skips_nested_run_artefacts_and_matches_images_by_digest(tmp_path):
+    # RC1.4 CI: run_meta listed 97 tau3 trial instruction.md files under reports_output/release/...; the local Id
+    # differed by host (containerd vs overlay2) while the registry digest was the same
+    a = _part(tmp_path, "release", image_id="sha256:aa")
+    b = _part(tmp_path, "lb2-0", image_id="sha256:bb")
+    for d in (a, b):
+        m = json.loads((d / "run_meta.json").read_text())
+        m["image"]["repo_digests"] = ["ghcr.io/t/vllm-server@sha256:ff"]
+        (d / "run_meta.json").write_text(json.dumps(m))
+    top = a / "reports_output" / "release"
+    trial = top / "run" / "agentic" / "task-001" / "agent"
+    trial.mkdir(parents=True)
+    (top / "report.md").write_text("### release summary\n")
+    (trial / "tau3-llm-agent.instruction.md").write_text("<policy>\n## Rho-Bank Customer Service Policy\n</policy>\n")
+    m = json.loads((a / "run_meta.json").read_text())
+    m["reports"] = ["reports_output/release/report.md",
+                    "reports_output/release/run/agentic/task-001/agent/tau3-llm-agent.instruction.md"]
+    (a / "run_meta.json").write_text(json.dumps(m))
+    text = merge([a, b])
+    assert "#### release summary" in text
+    assert "<policy>" not in text

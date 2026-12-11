@@ -82,6 +82,9 @@ def load_part(part_dir: Path) -> Dict[str, object]:
     # reports listed by absolute path on the host that ran the part; also accept copies next to run_meta.json
     local = sorted(part_dir.glob("**/*.md"))
     found = [p for p in reports if p.is_file() and p.suffix == ".md"] or local
+    # part reports sit at reports_output/<kind>/*.md; deeper .md files are run artefacts (e.g. the 97 tau3 trial
+    # agent/tau3-llm-agent.instruction.md policy texts that RC1.4's run_meta listed: ~6,000 lines of noise)
+    found = [p for p in found if "reports_output" not in p.parts[:-3] or p.parent.parent.name == "reports_output"]
     meta["_dir"] = str(part_dir)
     meta["_reports"] = [str(p) for p in found]
     meta["_rc"] = parse_rc(str(meta.get("rc") or ""))
@@ -97,7 +100,9 @@ def check_rc(parts: Sequence[Dict[str, object]]) -> List[str]:
     for p in parts:
         by_level.setdefault(p["_rc"]["level"], []).append(p)
     for level, members in by_level.items():
-        images = {(m.get("image") or {}).get("id") or tuple((m.get("image") or {}).get("repo_digests") or ())
+        # the registry digest names the image; the local Id differs by host image store (containerd: manifest
+        # digest, overlay2: config digest), as in RC1.4 CI 48741554389 (lb2-0 a24ccd33, release fb748f2f)
+        images = {tuple(sorted((m.get("image") or {}).get("repo_digests") or ())) or (m.get("image") or {}).get("id")
                   for m in members}
         if len(images) > 1:
             raise MergeError(f"{level}: parts ran on different images {sorted(map(str, images))}")
