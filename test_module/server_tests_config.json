@@ -72,6 +72,7 @@
       "Qwen/Qwen3-0.6B",
       "Qwen/Qwen3-1.7B",
       "MiniMaxAI/MiniMax-M3",
+      "mistralai/Mistral-Large-4-1T-A52B",
       "MiniMaxAI/MiniMax-M2.7",
       "moonshotai/Kimi-K2.7-Code",
       "google/gemma-4-31B-it",
@@ -640,6 +641,16 @@
       "category": "LLM",
       "compatible_devices": [
         "super_cluster"
+      ]
+    },
+    "mistral_large_4": {
+      "id_name": "mistral-large-4",
+      "weights": [
+        "mistralai/Mistral-Large-4-1T-A52B"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
       ]
     },
     "minimax_m2_7": {

@@ -230,7 +230,10 @@ def patch_openai_chat_client(body: Dict[str, Any]) -> None:
     """Merge ``body`` into the ``extra_body`` of every synchronous
     ``chat.completions.create`` call of the openai SDK, the client lmms-eval's
     openai_compatible models send through, and encode the audio parts of its
-    messages (``encode_audio_parts``). Re-patching replaces the wrap."""
+    messages (``encode_audio_parts``). A null ``message.content`` comes back
+    as ``""``: lmms-eval v0.4.1 drops None replies from its results, which
+    shifts every later answer onto the wrong question and crashes scoring
+    (IndexError in the take_first filter). Re-patching replaces the wrap."""
     from openai.resources.chat.completions import Completions
 
     original = getattr(Completions.create, _PATCH_MARKER, None) or Completions.create
@@ -239,7 +242,12 @@ def patch_openai_chat_client(body: Dict[str, Any]) -> None:
         merged = merge_request_body(dict(extra_body or {}), body)
         if "messages" in kwargs:
             kwargs["messages"] = encode_audio_parts(kwargs["messages"])
-        return original(self, *args, extra_body=merged, **kwargs)
+        response = original(self, *args, extra_body=merged, **kwargs)
+        for choice in getattr(response, "choices", None) or []:
+            message = getattr(choice, "message", None)
+            if message is not None and message.content is None:
+                message.content = ""
+        return response
 
     setattr(create, _PATCH_MARKER, original)
     Completions.create = create
