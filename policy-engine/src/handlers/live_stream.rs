@@ -237,6 +237,8 @@ struct Clip {
     job: String,
     prompt: String,
     ready_at: Instant,
+    /// Made from a chat line: it goes on screen as soon as it is ready.
+    chat: bool,
 }
 
 /// A clip waiting for a renderer: its prompt and the frames it starts and ends on.
@@ -386,6 +388,12 @@ struct State {
     plan_chat_at: Option<Instant>,
     /// Sequence number of a clip -> arrival of the oldest chat line in its beat.
     chat_at: HashMap<u64, Instant>,
+    /// Clips made from chat that are not yet played. Later chat does not drop them.
+    chat_seqs: BTreeSet<u64>,
+    /// The clip whose keyframe is being made from chat lines right now. A chat
+    /// line that arrives meanwhile waits for its own turn instead of restarting
+    /// this one, so steady chat cannot keep klein from ever finishing.
+    chat_turn: Option<u64>,
     stats: Stats,
     /// Chat lines the last `plan` took, kept so a plan that is thrown away
     /// gives them back.
@@ -419,6 +427,7 @@ impl State {
         {
             self.cursor += 1;
         }
+        self.chat_seqs = self.chat_seqs.split_off(&self.cursor);
     }
 
     /// Clips that can be played now: consecutive from the cursor.
@@ -444,6 +453,10 @@ impl State {
     /// Every clip of `seq`'s group is ready, or will never be (failed). A clip
     /// not yet reserved is still coming.
     fn group_complete(&self, seq: u64) -> bool {
+        // A chat clip does not wait for its partner.
+        if self.ready.get(&seq).is_some_and(|c| c.chat) {
+            return true;
+        }
         let start = (seq / self.group * self.group).max(self.cursor);
         (start..(seq / self.group + 1) * self.group).all(|t| {
             t < self.next_seq && (self.ready.contains_key(&t) || !self.inflight.contains(&t))
@@ -459,7 +472,9 @@ impl State {
     fn drop_speculative(&mut self) {
         self.preempts += 1;
         self.plan_queue.clear();
-        let boundary = self.cursor + self.group.max(1) + 1;
+        // Clips from earlier chat are real requests: they stay, in order.
+        let boundary =
+            (self.cursor + self.group.max(1) + 1).max(self.chat_seqs.last().map_or(0, |q| q + 1));
         let waiting: BTreeSet<u64> = self
             .finals
             .iter()
@@ -489,6 +504,63 @@ impl State {
             self.keys.last = restart;
         }
         self.dropped_pairs += dropped.len() as u64;
+    }
+
+    /// A chat clip is ready: everything before it is the guess it replaces, so
+    /// the player jumps to it instead of playing that out first. Renders still
+    /// running for the skipped clips finish into the bin.
+    fn jump_to(&mut self, seq: u64) {
+        let skipped: Vec<u64> = self
+            .ready
+            .range(..seq)
+            .map(|(q, _)| *q)
+            .filter(|q| !self.chat_seqs.contains(q))
+            .collect();
+        for q in &skipped {
+            self.ready.remove(q);
+        }
+        let running: Vec<u64> = self
+            .inflight
+            .range(..seq)
+            .copied()
+            .filter(|q| !self.chat_seqs.contains(q))
+            .collect();
+        for q in &running {
+            self.inflight.remove(q);
+            self.discard.insert(*q);
+        }
+        self.dropped_pairs += (skipped.len() + running.len()) as u64;
+        self.normalise();
+    }
+
+    /// A keyframe turn was thrown away: free its sequence number and beat, and
+    /// give the chat lines its plan took back to the queue.
+    fn abandon(&mut self, seq: u64) {
+        // A chat line may already have dropped this clip and taken its beat.
+        if self.inflight.remove(&seq) {
+            self.beats.pop_back();
+        }
+        self.discard.remove(&seq);
+        self.chat_at.remove(&seq);
+        self.chat_seqs.remove(&seq);
+        if self.chat_turn == Some(seq) {
+            self.chat_turn = None;
+        }
+        self.plan_chat_at = None;
+        for line in std::mem::take(&mut self.last_drained).into_iter().rev() {
+            self.chat.push_front(line);
+        }
+    }
+
+    /// The chat clip's keyframe is made. Chat that came in meanwhile now drops
+    /// the guesses queued behind it.
+    fn end_chat_turn(&mut self, seq: u64) {
+        if self.chat_turn == Some(seq) {
+            self.chat_turn = None;
+            if !self.chat.is_empty() {
+                self.drop_speculative();
+            }
+        }
     }
 
     fn push_beat(&mut self, beat: String) {
@@ -1071,8 +1143,10 @@ impl LiveStreamHandler {
         st.chat
             .push_back((Instant::now(), format!("{user}: {text}")));
         if self.cfg.s.keyframe_source.is_some() && st.keys.blocked.is_none() {
-            st.drop_speculative();
-            s.preempt.notify_waiters();
+            if st.chat_turn.is_none() {
+                st.drop_speculative();
+                s.preempt.notify_waiters();
+            }
             s.key_wake.notify_one();
         }
         Ok(json_response(
@@ -1092,6 +1166,7 @@ impl LiveStreamHandler {
                     "url": format!("{BASE}/{}/clips/{}.mp4", s.id, c.seq),
                     "duration": self.cfg.s.clip_seconds,
                     "prompt": c.prompt,
+                    "chat": c.chat,
                     "age_ms": c.ready_at.elapsed().as_millis() as u64,
                 })
             })
@@ -1353,8 +1428,12 @@ fn finish(
                     job,
                     prompt,
                     ready_at: Instant::now(),
+                    chat: chat_at.is_some(),
                 },
             );
+            if chat_at.is_some() {
+                st.jump_to(seq);
+            }
             st.note_buffer(s.created.elapsed(), s.clip_seconds);
             None
         }
@@ -1594,7 +1673,10 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
     }
     let chat_at = s.lock().plan_chat_at.take();
     if let Some(t) = chat_at {
-        s.lock().chat_at.insert(seq, t);
+        let mut st = s.lock();
+        st.chat_at.insert(seq, t);
+        st.chat_seqs.insert(seq);
+        st.chat_turn = Some(seq);
     }
     // The previous keyframe carries the scene, the reference the identity.
     let mut refs = vec![first.clone()];
@@ -1641,6 +1723,7 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
                 bytes,
             );
             st.finals.push_back(clip);
+            st.end_chat_turn(seq);
             drop(st);
             s.wake.notify_waiters();
             return true;
@@ -1657,7 +1740,11 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
             s.lock().keys.blocked = Some(seq);
         }
     }
-    s.lock().finals.push_back(clip);
+    {
+        let mut st = s.lock();
+        st.finals.push_back(clip);
+        st.end_chat_turn(seq);
+    }
     s.wake.notify_waiters();
     true
 }
@@ -1676,13 +1763,7 @@ async fn preempted(s: &Session, epoch: u64) {
 /// Throw a stale turn away: free its sequence number and beat, and give the
 /// chat lines its plan took back to the queue.
 fn abandon_turn(s: &Session, seq: u64) {
-    let mut st = s.lock();
-    st.inflight.remove(&seq);
-    st.beats.pop_back();
-    st.plan_chat_at = None;
-    for line in std::mem::take(&mut st.last_drained).into_iter().rev() {
-        st.chat.push_front(line);
-    }
+    s.lock().abandon(seq);
 }
 
 /// K_0: the opening prompt with the character reference, if there is one.
@@ -2365,6 +2446,7 @@ mod tests {
             job: format!("j{seq}"),
             prompt: String::new(),
             ready_at: Instant::now(),
+            chat: false,
         }
     }
 
@@ -2426,6 +2508,66 @@ mod tests {
         assert_eq!(st.keys.last.as_deref(), Some("f3"));
         assert_eq!(st.beats.len(), 3);
         assert_eq!(st.dropped_pairs, 5);
+    }
+
+    #[test]
+    fn a_ready_chat_clip_replaces_the_guess_before_it() {
+        let mut st = State {
+            group: 2,
+            next_seq: 8,
+            ..Default::default()
+        };
+        st.ready.insert(2, clip(2));
+        st.ready.insert(3, clip(3));
+        st.inflight.extend([4, 5]);
+        st.cursor = 2;
+        let mut chat = clip(6);
+        chat.chat = true;
+        st.ready.insert(6, chat);
+        st.inflight.insert(7);
+        st.jump_to(6);
+        // The guess is gone, running renders are thrown away, the chat clip
+        // plays alone even though its partner (7) is still rendering.
+        assert_eq!(st.ready.keys().copied().collect::<Vec<_>>(), [6]);
+        assert_eq!(st.discard.iter().copied().collect::<Vec<_>>(), [4, 5]);
+        assert_eq!(st.cursor, 6);
+        assert_eq!(st.playable().iter().map(|c| c.seq).collect::<Vec<_>>(), [6]);
+    }
+
+    #[test]
+    fn abandoning_a_turn_a_chat_line_already_dropped_takes_the_beat_once() {
+        let mut st = State {
+            group: 1,
+            next_seq: 5,
+            ..Default::default()
+        };
+        st.ready.insert(0, clip(0));
+        st.inflight.insert(4);
+        st.beats.extend(["a", "b", "c", "d", "e"].map(String::from));
+        st.drop_speculative(); // takes beat "e" with the dropped seq 4
+        assert_eq!(st.beats.len(), 4);
+        assert!(st.discard.contains(&4));
+        st.abandon(4);
+        assert_eq!(st.beats.len(), 4, "the beat is not taken twice");
+        assert!(st.discard.is_empty());
+    }
+
+    #[test]
+    fn a_second_chat_keeps_the_clip_of_the_first() {
+        let mut st = State {
+            group: 1,
+            next_seq: 8,
+            ..Default::default()
+        };
+        for q in 0..3 {
+            st.ready.insert(q, clip(q));
+        }
+        st.inflight.extend([3, 4, 5, 6]);
+        st.chat_seqs.insert(4);
+        st.drop_speculative();
+        // 5 and 6 are guesses after the first chat clip; 3 and 4 stay.
+        assert_eq!(st.inflight.iter().copied().collect::<Vec<_>>(), [3, 4]);
+        assert!(st.chat_seqs.contains(&4));
     }
 
     #[test]

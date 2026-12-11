@@ -369,7 +369,7 @@ function makePlayer(ids, overlayId, buffer) {
   let cur = 0, sbSeq = null, sbReady = false;
   const P = { sid: null, timer: null, hold: false, clipLen: 10, lastSeq: -1, playingSeq: null, stalls: 0,
               startedAt: 0, firstClipAt: null, stallOpen: false, stallSince: 0, lastList: [], onTick: null,
-              seen: new Map(), blobs: new Map(), fetching: new Set() };
+              seen: new Map(), blobs: new Map(), fetching: new Set(), cutTo: null, chatSeqs: new Set() };
   P.say = t => { overlay.textContent = t; };
   P.cur = () => vids[cur];
 
@@ -381,13 +381,13 @@ function makePlayer(ids, overlayId, buffer) {
       v.removeAttribute('src'); v.load(); v.classList.toggle('front', i === 0);
     });
     cur = 0; sbSeq = null; sbReady = false;
-    P.lastSeq = -1; P.playingSeq = null; P.stalls = 0; P.firstClipAt = null; P.stallOpen = false; P.lastList = [];
+    P.cutTo = null; P.chatSeqs.clear(); P.lastSeq = -1; P.playingSeq = null; P.stalls = 0; P.firstClipAt = null; P.stallOpen = false; P.lastList = [];
   }
   function loadStandby(n) {
     const el = vids[1 - cur];
     if (el._url) URL.revokeObjectURL(el._url);
     el._url = P.blobs.get(n); el.src = el._url; sbSeq = n; sbReady = false;
-    el.onloadeddata = () => { if (sbSeq === n) { sbReady = true; if (P.playingSeq === null) swapIn(); } };
+    el.onloadeddata = () => { if (sbSeq === n) { sbReady = true; if (P.playingSeq === null || P.cutTo === n) swapIn(); } };
     el.load();
   }
   function swapIn() {
@@ -395,7 +395,7 @@ function makePlayer(ids, overlayId, buffer) {
     const next = vids[1 - cur], old = vids[cur];
     next.currentTime = 0; next.classList.add('front'); old.classList.remove('front');
     next.play().catch(() => {}); old.pause();
-    cur = 1 - cur; P.playingSeq = sbSeq; sbSeq = null; sbReady = false;
+    cur = 1 - cur; P.playingSeq = sbSeq; sbSeq = null; sbReady = false; P.cutTo = null;
     if (P.firstClipAt === null) P.firstClipAt = Date.now();
     P.stallOpen = false;
   }
@@ -435,6 +435,14 @@ function makePlayer(ids, overlayId, buffer) {
     const avail = list.map(c => c.seq).filter(n => n > floor).sort((a, b) => a - b);
     const ready = avail.filter(n => P.blobs.has(n));
     const need = P.firstClipAt === null && Date.now() - P.startedAt < 90000 ? buffer() : 1;
+    // A clip made from chat goes on screen the moment it is downloaded: cut to it, skip what was queued.
+    for (const c of list) if (c.chat) P.chatSeqs.add(c.seq);
+    // The server dropped the clip waiting on standby (it was a guess): forget it.
+    if (sbSeq !== null && sbSeq !== P.cutTo && !list.some(c => c.seq === sbSeq)) { sbSeq = null; sbReady = false; }
+    const playingChat = P.playingSeq !== null && P.chatSeqs.has(P.playingSeq);
+    const chatClip = playingChat ? null : list.find(c => c.chat && c.seq > floor && P.blobs.has(c.seq));
+    if (chatClip && P.cutTo !== chatClip.seq && sbSeq !== chatClip.seq) { P.cutTo = chatClip.seq; loadStandby(chatClip.seq); }
+    else if (chatClip && sbSeq === chatClip.seq && sbReady) swapIn();
     if (sbSeq === null && ready.length && ready[0] === avail[0] && (P.playingSeq !== null || ready.length >= need)) loadStandby(ready[0]);
     else if (sbSeq !== null && P.playingSeq === null && sbReady) swapIn();
     const clip = list.find(c => c.seq === P.playingSeq);
