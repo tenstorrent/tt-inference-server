@@ -90,7 +90,7 @@ class Stack:
 
     def __init__(self, tmp_path):
         self.received = []
-        self.fail_next = False
+        self.fail_next = None
         self.log_path = tmp_path / "client.jsonl"
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
@@ -132,10 +132,8 @@ class Stack:
             body, _ = await db.read_request_body(reader, headers, db.MAX_BODY_BYTES)
             self.received.append((start, headers, body))
             if self.fail_next:
-                self.fail_next = False
-                writer.write(
-                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
-                )
+                writer.write(self.fail_next)
+                self.fail_next = None
                 continue
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
@@ -238,12 +236,28 @@ def test_expired_base_is_resent_in_full_without_a_409(stack):
 
 def test_a_body_becomes_a_base_only_after_a_2xx(stack):
     bodies = conversation(2)
-    stack.fail_next = True
+    stack.fail_next = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
     conn, status, _, _ = stack.post(stack.client_port, bodies[0])
     assert status == 500
     assert len(stack.client_store) == 0
     conn, status, _, _ = stack.post(stack.client_port, bodies[1], conn=conn)
     assert status == 200 and stack.log()[-1]["prefix"] == 0
+
+
+def test_a_tunnel_502_is_sent_once_more(stack):
+    bodies = conversation(2)
+    conn, _, _, _ = stack.post(stack.client_port, bodies[0])
+    stack.fail_next = (
+        b"HTTP/1.1 502 Bad Gateway\r\nNgrok-Error-Code: ERR_NGROK_3004\r\n"
+        b"Content-Length: 0\r\n\r\n"
+    )
+    conn, status, _, data = stack.post(stack.client_port, bodies[1], conn=conn)
+    assert status == 200 and data == expected_stream(bodies[1])
+    assert [r[2] for r in stack.received[-2:]] == [bodies[1], bodies[1]]
+    assert stack.log()[-1]["tunnel_retry"] is True
+    stack.fail_next = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+    _, status, _, _ = stack.post(stack.client_port, bodies[0] + b" ", conn=conn)
+    assert status == 502 and stack.log()[-1]["tunnel_retry"] is False
 
 
 def test_gate_isolates_tenants(stack):

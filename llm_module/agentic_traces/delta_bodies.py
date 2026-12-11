@@ -17,7 +17,9 @@ protocol that removes it:
   length) and ``X-Delta-Sha256`` (sha256 of the full body). A body becomes a
   base only once its response starts with 2xx, so the server has stored it.
   A 409 from the server (base gone) is answered by resending the full gzipped
-  body on the same connection; the benchmark client never sees it.
+  body on the same connection; the benchmark client never sees it. A 502
+  the tunnel made itself (``Ngrok-Error-Code``, e.g. its session dropped
+  before the response started) is answered by sending the request once more.
 * ``gate``: a reverse proxy in front of the inference frontend (which rejects
   gzip bodies). It inflates gzip bodies with a size cap, rebuilds delta bodies
   from its store, checks the rebuilt sha256 and forwards a plain request.
@@ -55,6 +57,7 @@ logger = logging.getLogger(__name__)
 DELTA_BASE_HEADER = "x-delta-base"
 DELTA_PREFIX_HEADER = "x-delta-prefix"
 DELTA_SHA_HEADER = "x-delta-sha256"
+TUNNEL_ERROR_HEADER = "ngrok-error-code"
 
 GZIP_MIN_BYTES = 1024
 GZIP_LEVEL = 1
@@ -447,11 +450,19 @@ async def proxy_client_connection(
                 ]
             t0 = time.monotonic()
             record.update(t_sent=time.time(), reused=upstream.writer is not None)
-            resp_start, status, resp_headers = await upstream.exchange(
-                encode_head(start, out) + wire
+            request = encode_head(start, out) + wire
+            resp_start, status, resp_headers = await upstream.exchange(request)
+            tunnel_retry = status == 502 and bool(
+                header(resp_headers, TUNNEL_ERROR_HEADER)
             )
+            if tunnel_retry:
+                await relay_body(upstream.reader, None, method, status, resp_headers)
+                resp_start, status, resp_headers = await upstream.exchange(request)
             record.update(
-                bytes_wire=len(wire), prefix=base[1] if base else 0, fallback=False
+                bytes_wire=len(wire),
+                prefix=base[1] if base else 0,
+                fallback=False,
+                tunnel_retry=tunnel_retry,
             )
             if status == 409 and base:
                 await relay_body(upstream.reader, None, method, status, resp_headers)
