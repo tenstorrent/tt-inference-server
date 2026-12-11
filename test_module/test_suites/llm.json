@@ -186,6 +186,35 @@
     },
     {
       "models": [
+        "mistral_large_4"
+      ],
+      "devices": [
+        "gpu"
+      ],
+      "test_cases": [
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice auto (pass rate >= 92.38%)",
+          "_comment_threshold": "pass_rate_threshold = mean - 3 sample std of 10 runs on 8xB300 vLLM (all 408 cases, no retries, max_tokens 2048, 2026-12-10): 95.20% - 3 x 0.94% = 92.38%, i.e. at least 377 of 408. Failures over the 10 runs: 80 server grammar-compile errors (\"Invalid URI reference\" for a non-URI $id on TestAnyOf:4, TestID:3, TestID:5, TestID:6, every run), 99 no tool call because reasoning hit max_tokens 2048, ~17 invalid or schema-violating arguments. tool_choice required measured 95.56% - 3 x 0.68% = 93.53%.",
+          "targets": {
+            "pass_rate_threshold": 0.9238
+          }
+        },
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice required, non-blocking",
+          "test_config": {
+            "tool_choice": "required",
+            "non_blocking": true,
+            "non_blocking_reason": "the tool_choice=required run is informational: reported, never blocking"
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "minimax_m3"
       ],
       "devices": [

@@ -31,14 +31,15 @@ from .base import DriverResult, LLMDriver
 logger = logging.getLogger(__name__)
 
 
-def _openai_model_name(model: str) -> str:
-    """Add LiteLLM's provider prefix to the server's model ID.
+def _openai_model_name(model: str, provider: str = "openai") -> str:
+    """Add the provider prefix to the server's model ID.
 
-    The server model ID may itself begin with ``openai/``. In that case,
-    ``openai/openai/...`` is intentional: the first segment selects LiteLLM's
-    OpenAI provider and the remainder is sent unchanged to the server.
+    The default selects LiteLLM's OpenAI provider. The server model ID may
+    itself begin with ``openai/``; then ``openai/openai/...`` is intentional:
+    the first segment selects the provider and the remainder is sent unchanged
+    to the server.
     """
-    return f"openai/{model}"
+    return f"{provider}/{model}"
 
 
 def _runtime_environment_env(configured_env: dict[str, str]) -> dict[str, str]:
@@ -106,6 +107,11 @@ class AgenticEvalDriver(LLMDriver):
             result_path=result_path,
             limit_mode=_get_limit_mode(self.runtime_config),
             priority=getattr(self.task, "priority", "must"),
+            score_all_trials=getattr(
+                getattr(self.task, "agentic_eval_config", None),
+                "score_all_trials",
+                False,
+            ),
         )
         return DriverResult(return_code=rc, raw=raw, raw_path=result_path)
 
@@ -341,7 +347,9 @@ def build_harbor_config(
         dataset=cfg.dataset,
         dataset_ref=getattr(cfg, "dataset_ref", None),
         agent=cfg.agent,
-        model_name=_openai_model_name(cfg.model or server.model),
+        model_name=_openai_model_name(
+            cfg.model or server.model, getattr(cfg, "model_provider", "openai")
+        ),
         jobs_dir=task_output_dir.parent,
         api_base=f"{server.url_with_port}/v1",
         n_concurrent_trials=_n_concurrent_trials(cfg),

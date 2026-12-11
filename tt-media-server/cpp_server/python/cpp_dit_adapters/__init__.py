@@ -12,7 +12,7 @@ It reaches the pipelines through this package:
     result = adapter.call(args)                         # one generation
 
 `options` and `args` are plain dicts built by the C++ model of the same name
-(src/runtime/dit/models_wan.cpp), which says what each key means. A result is a
+(src/runtime/dit/models_*.cpp), which says what each key means. A result is a
 dict:
 
     {"kind": "frames", "frames": ndarray}            video frames
@@ -60,4 +60,19 @@ def create(name: str, mesh_device: Any, options: dict) -> Adapter:
     return factory(mesh_device, options)
 
 
-from . import wan  # noqa: E402,F401  (register)
+def minimax_preset(rows: int, cols: int) -> dict:
+    """MiniMax-H3's per-mesh preset: whether it uses the ring fabric and traces
+    the denoise loop (the C++ model derives the fabric and trace region)."""
+    import ttnn
+    from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3 import (
+        resolve_mesh_preset,
+    )
+
+    preset = resolve_mesh_preset((rows, cols))
+    return {
+        "ring": preset["topology"] == ttnn.Topology.Ring,
+        "trace_denoise": bool(preset.get("trace_denoise", False)),
+    }
+
+
+from . import minimax, wan  # noqa: E402,F401  (register)

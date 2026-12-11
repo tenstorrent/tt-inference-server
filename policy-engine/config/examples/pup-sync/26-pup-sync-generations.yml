@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Opt-in: PUP on the OpenAI-style sync text-to-image route, for a deployment
+# whose media server serves FLUX.3 klein. Copy into config/policies/ and
+# REMOVE 20-image-enhance.yml, or the prompt is rewritten twice (enhancer, then PUP).
+# Same switches and response annotation as 25-pup.yml.
+name: flux3-pup-sync-generations
+description: Upsample FLUX.3 klein sync text-to-image prompts with PUP.
+priority: 111
+match:
+  method: POST
+  path:
+    - /v1/images/generations
+    - /image/generations       # deprecated alias served by the same media-server handler
+  content_type: json
+request:
+  - stage: pup
+    with: &pup
+      url: ${PUP_URL:-http://pup:8100/v1/flux3/upsample}
+      timeout: 30s
+      skip_above_words: 200
+response:
+  - stage: pup
+    with: *pup

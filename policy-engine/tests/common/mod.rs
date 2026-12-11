@@ -77,12 +77,40 @@ impl Default for LlmBehavior {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum PupReply {
+    Caption(String),
+    /// `UPSAMPLED[<the prompt>]`
+    Upsample,
+    /// Sent as the response body verbatim (for malformed-reply tests).
+    Raw(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct PupBehavior {
+    pub delay: Duration,
+    pub status: u16,
+    pub reply: PupReply,
+}
+
+impl Default for PupBehavior {
+    fn default() -> Self {
+        Self {
+            delay: Duration::ZERO,
+            status: 200,
+            reply: PupReply::Upsample,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct MockState {
     pub requests: std::sync::Mutex<Vec<Recorded>>,
     pub llm_requests: std::sync::Mutex<Vec<Recorded>>,
     pub llm_calls: AtomicUsize,
     pub llm: std::sync::Mutex<LlmBehavior>,
+    pub pup_requests: std::sync::Mutex<Vec<Recorded>>,
+    pub pup: std::sync::Mutex<PupBehavior>,
     /// Set when a streaming response body was dropped before it finished.
     pub stream_cancelled: AtomicBool,
 }
@@ -90,6 +118,23 @@ pub struct MockState {
 impl MockState {
     pub fn set_llm(&self, behavior: LlmBehavior) {
         *self.llm.lock().unwrap() = behavior;
+    }
+
+    pub fn set_pup(&self, behavior: PupBehavior) {
+        *self.pup.lock().unwrap() = behavior;
+    }
+
+    pub fn pup_call_count(&self) -> usize {
+        self.pup_requests.lock().unwrap().len()
+    }
+
+    pub fn last_pup(&self) -> Recorded {
+        self.pup_requests
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("no PUP request was recorded")
     }
 
     pub fn upstream_requests(&self) -> Vec<Recorded> {
@@ -292,6 +337,30 @@ async fn mock_handle(
         body,
     };
 
+    if path == "/v1/flux3/upsample" {
+        state.pup_requests.lock().unwrap().push(recorded.clone());
+        let behavior = state.pup.lock().unwrap().clone();
+        if !behavior.delay.is_zero() {
+            tokio::time::sleep(behavior.delay).await;
+        }
+        let request: serde_json::Value = serde_json::from_slice(&recorded.body).unwrap_or_default();
+        let caption = match &behavior.reply {
+            PupReply::Caption(c) => c.clone(),
+            PupReply::Upsample => format!(
+                "UPSAMPLED[{}]",
+                request["prompt"].as_str().unwrap_or_default()
+            ),
+            PupReply::Raw(raw) => return Ok(text_response(behavior.status, raw.clone())),
+        };
+        if behavior.status != 200 {
+            return Ok(json_response(
+                behavior.status,
+                serde_json::json!({"error": "mock failure"}),
+            ));
+        }
+        return Ok(json_response(200, serde_json::json!({"caption": caption})));
+    }
+
     if path == "/v1/chat/completions" {
         state.llm_calls.fetch_add(1, Ordering::SeqCst);
         state.llm_requests.lock().unwrap().push(recorded.clone());
@@ -491,7 +560,7 @@ impl HarnessBuilder {
             upstream = indent(&self.upstream, 4),
             llm = indent(&self.llm, 4),
             top = self.top,
-            policies = self.policies,
+            policies = self.policies.replace("MOCK_ADDR", &mock.to_string()),
         )
     }
 

@@ -448,7 +448,9 @@ if(TT_METAL_HOME AND EXISTS "${TT_METAL_HOME}/tt_metal/api")
         "${TT_METAL_HOME}/tt_metal"
         "${TT_METAL_HOME}/tt_metal/api"
         "${TT_METAL_HOME}/tt_metal/third_party/umd"
-        "${TT_METAL_HOME}/tt_metal/third_party/umd/device/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-utils/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-workload/api"
         "${TT_METAL_HOME}/tt_metal/hostdevcommon/api"
         "${TT_METAL_HOME}/tt_metal/hw/inc"
         "${TT_METAL_HOME}/tt_metal/hw/inc/internal/tt-1xx/wormhole"
@@ -1253,6 +1255,7 @@ add_executable(dit_runner_test
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/utils/logger.cpp)
@@ -1433,6 +1436,7 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
@@ -1589,6 +1593,7 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
@@ -2135,6 +2140,7 @@ set(SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp

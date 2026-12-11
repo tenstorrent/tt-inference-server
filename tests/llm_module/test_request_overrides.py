@@ -4,6 +4,7 @@
 
 """Per-eval request-body overrides: resolver, agent mapping, lm-eval wrapper."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -200,6 +201,41 @@ class TestWrapper:
         wrapper.patch_api_adapters({}, drop_server_seed=True)
         assert "seed" not in _Chat()._create_payload()
 
+    def test_expand_chat_messages(self, monkeypatch):
+        """MRCR: a doc's JSON conversation behind the sentinel replaces the one
+        user message lm-eval built; other payloads pass through untouched."""
+        conversation = [
+            {"role": "user", "content": "write a poem"},
+            {"role": "assistant", "content": "roses"},
+            {"role": "user", "content": "repeat the first poem"},
+        ]
+        sentinel_text = wrapper.CHAT_MESSAGES_SENTINEL + json.dumps(conversation)
+
+        class _Chat:
+            def _create_payload(self, messages, **kwargs):
+                return {"model": "m", "messages": messages}
+
+        fake = SimpleNamespace(LocalChatCompletion=_Chat)
+        modules = __import__("sys").modules
+        monkeypatch.setitem(modules, "lm_eval.models.openai_completions", fake)
+        monkeypatch.setitem(
+            modules, "lm_eval.models", SimpleNamespace(openai_completions=fake)
+        )
+        monkeypatch.setitem(
+            modules,
+            "lm_eval",
+            SimpleNamespace(models=SimpleNamespace(openai_completions=fake)),
+        )
+
+        opts, _ = wrapper.parse_argv(["--expand-chat-messages", "--"])
+        wrapper.patch_api_adapters(
+            opts.body, drop_server_seed=False, expand_chat_messages=True
+        )
+        payload = _Chat()._create_payload([{"role": "user", "content": sentinel_text}])
+        assert payload["messages"] == conversation
+        plain = [{"role": "user", "content": "hi"}]
+        assert _Chat()._create_payload(plain)["messages"] == plain
+
 
 class TestWrapperCoversOverridingAdapters:
     """Review (#5340): the pinned harness's OpenAIChatCompletion defines its own
@@ -346,6 +382,23 @@ class TestLmmsEvalWrapper:
         wrapper.patch_openai_chat_client({"top_k": 1})
         Completions().create(model="m", messages=[])
         assert calls[-1]["extra_body"] == {"top_k": 1}
+
+    def test_null_content_comes_back_as_empty_string(self, monkeypatch):
+        """A reply whose reasoning used the whole budget has content None;
+        lmms-eval drops None replies, misaligning every later answer."""
+        from types import SimpleNamespace
+
+        Completions, _ = self._install_fake_sdk(monkeypatch)
+
+        def reply(content):
+            message = SimpleNamespace(content=content)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+        replies = iter([reply(None), reply("42")])
+        monkeypatch.setattr(Completions, "create", lambda self, *a, **k: next(replies))
+        wrapper.patch_openai_chat_client({})
+        assert Completions().create(messages=[]).choices[0].message.content == ""
+        assert Completions().create(messages=[]).choices[0].message.content == "42"
 
     def test_audio_parts_go_out_as_input_audio_wav(self, monkeypatch):
         """lmms-eval v0.4.1 forwards an audio task's HF Audio dict unencoded under

@@ -19,6 +19,7 @@ from typing import List, Optional, Tuple, Union
 from llm_module import HttpServerController, RemoteOpenAIController
 from llm_module.request_overrides import resolve_request_body
 from llm_module.eval_command import _resolve_eval_samples, build_eval_command
+from llm_module.lmms_plugins import lmms_plugin_env
 from llm_module.eval_configs import get_llm_eval_tasks
 from report_module.schema import Block
 from utils.model_naming import slugify_model_id
@@ -586,6 +587,13 @@ def _run_eval_task(
     # construct without a key, so a --no-auth server (no token) gets a
     # placeholder the server never checks.
     env["OPENAI_API_KEY"] = auth_token or "no-auth"
+    if (
+        task.workflow_venv_type == WorkflowVenvType.EVALS_VISION
+        and getattr(task, "eval_class", None) == "openai_compatible_tt"
+    ):
+        # Only tasks on the TT client load the plugin package
+        # (llm_module/lmms_plugins); other models' lmms-eval runs are untouched.
+        env = lmms_plugin_env(env)
     if getattr(task, "allow_code_execution", False):
         # HF evaluate's code_eval metric refuses to run without this. Scoped to
         # this subprocess only -- never os.environ, the image, or the workflow
@@ -765,20 +773,35 @@ def _apply_samples_subset_count(task, runtime_config, sample_counts: dict) -> di
 
 # The pinned lm-eval API adapters log a request that failed after its retries
 # as this response text, which the task then scores as an (always wrong)
-# answer.
+# answer. The lmms-eval TT client (tt_lmms_plugins.responses) uses the same
+# marker.
 INFERENCE_ERROR_MARKER = "__INFERENCE_ERROR__"
+# A model-judged task (tt_lmms_plugins HLE) logs this field True in a sample's
+# metric payload when its judge gave no verdict after retries: the sample was
+# not graded, so it counts like an inference error.
+JUDGE_FAILED_KEY = "judge_failed"
+
+
+def _judge_failed(row: dict) -> bool:
+    return any(
+        isinstance(value, dict) and value.get(JUDGE_FAILED_KEY) is True
+        for value in row.values()
+    )
 
 
 def count_inference_errors(result_files: List[str]) -> tuple[int, int]:
     """(errored, logged) per-sample rows beside ``result_files``.
 
     A row is errored when any of its responses is the adapter's inference-error
-    text. Only ``resps``/``filtered_resps`` are read, never the prompt.
+    text (only ``resps``/``filtered_resps`` are read, never the prompt), or
+    when its judge failed (JUDGE_FAILED_KEY in a metric payload).
     """
     errored = logged = 0
     seen: set = set()
     for result_file in result_files:
-        for sample_file in sorted(Path(result_file).parent.glob("samples_*.jsonl")):
+        # lm-eval writes samples_<task>_<time>.jsonl, lmms-eval
+        # <time>_samples_<task>.jsonl.
+        for sample_file in sorted(Path(result_file).parent.glob("*samples_*.jsonl")):
             if sample_file in seen:
                 continue
             seen.add(sample_file)
@@ -792,7 +815,7 @@ def count_inference_errors(result_files: List[str]) -> tuple[int, int]:
                         continue
                     logged += 1
                     answers = json.dumps([row.get("resps"), row.get("filtered_resps")])
-                    if INFERENCE_ERROR_MARKER in answers:
+                    if INFERENCE_ERROR_MARKER in answers or _judge_failed(row):
                         errored += 1
     return errored, logged
 
@@ -802,8 +825,9 @@ def mark_incomplete(blocks: List[Block], errored: int, logged: int) -> None:
     incomplete. Acceptance treats ``incomplete`` as non-waivable (no model-
     status tier, priority or known issue turns it into a pass)."""
     reason = (
-        f"{errored}/{logged} samples are inference errors "
-        f"({INFERENCE_ERROR_MARKER}); the score is not a measurement"
+        f"{errored}/{logged} samples are inference or judge errors "
+        f"({INFERENCE_ERROR_MARKER} or {JUDGE_FAILED_KEY}); the score is not a "
+        "measurement"
     )
     for block in blocks:
         block.data["status"] = TestStatus.FAIL.value
@@ -837,7 +861,7 @@ def _score_task(
         errored, logged = count_inference_errors(result_files)
         if errored:
             logger.error(
-                "task=%s: %d/%d samples are inference errors; grading it "
+                "task=%s: %d/%d samples are inference or judge errors; grading it "
                 "incomplete (FAIL), not as a score.",
                 task.task_name,
                 errored,

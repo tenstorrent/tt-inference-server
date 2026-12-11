@@ -100,6 +100,50 @@ def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
         assert env["GLM53_SPEC_SAMPLED"] == env["GLM53_DEVICE_GRAMMAR"] == "1"
         assert "GLM53_STACK_NARROW_WIDTHS" in env
         assert dms.override_tt_config["sample_on_device_mode"]
+    # image input runs on the stack's multimodal class (generator_vllm_stack.declare_multimodal_class): the default 1M
+    # profile (speculating image requests) and the 128K one; it needs the class override for the checkpoint's
+    # architecture, the embedding table's extra rows (GLM53_STACK_MM) and vLLM's image limits with video refused (the
+    # adapter encodes images only), and leaves the feature cache to the adapter
+    images = "image" in _spec(impl_id).supported_modalities
+    assert images == (impl_id in ("glm53_flash_1m", "glm53_flash_128k_mm"))
+    overrides = dict(kv.split("=") for kv in env["TT_MODEL_CLASS_OVERRIDES"].split(","))
+    mm_class = overrides["Glm5NextForConditionalGeneration"].endswith(
+        ":GLM53StackForConditionalGeneration"
+    )
+    assert mm_class == images == (env.get("GLM53_STACK_MM") == "1")
+    if images:
+        limits = json.loads(dms.vllm_args["limit-mm-per-prompt"])
+        assert limits["image"] > 0
+        assert int(dms.vllm_args["mm-processor-cache-gb"]) == 0
+        # video (tt-metal: frame groups as tower windows) on the 1M profile; its max_image_tokens caps a whole video
+        # too, which keeps every image and frame group inside one tower call (the 4096-patch buckets: no row bands)
+        video = "video" in _spec(impl_id).supported_modalities
+        assert video == (impl_id == "glm53_flash_1m") == (limits["video"] > 0)
+        kwargs = json.loads(dms.vllm_args.get("mm-processor-kwargs", "{}"))
+        assert 4 * int(kwargs["max_image_tokens"]) <= int(
+            dms.env_vars["GLM53_STACK_MM_TOWER_PATCHES"]
+        )
+    # MMMU runs on the image profiles only: they select the eval variant that adds it to the shared GLM tasks
+    from reference_config.evals.eval_config import ALL_EVAL_CONFIGS, resolve_eval_config
+
+    cfg = resolve_eval_config(
+        GLM53_REPO, _spec(impl_id), shared_configs=ALL_EVAL_CONFIGS
+    )
+    assert ("mmmu_val" in [t.task_name for t in cfg.tasks]) == images
+    # the packed short-prompt prefill (GLM53_PF_PACKED) is on the 128K profiles only, and alike on both: image prompts
+    # join its replays (tt-metal Glm53Generator._mm_packable); the 1M profiles keep one prompt per replay
+    packed = env.get("GLM53_PF_PACKED")
+    assert (packed is not None) == (
+        impl_id in ("glm53_flash_128k", "glm53_flash_128k_mm")
+    )
+    if packed is not None:
+        text_env = _spec("glm53_flash_128k").device_model_spec.env_vars
+        assert packed == text_env["GLM53_PF_PACKED"]
+        assert (
+            env.get("GLM53_PF_PACKED_DEVMASK")
+            == text_env.get("GLM53_PF_PACKED_DEVMASK")
+            == "1"
+        )
 
 
 @pytest.mark.parametrize("impl_id", GLM53_IMPLS)

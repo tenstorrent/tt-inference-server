@@ -17,3 +17,6 @@ datasets<4
 pyjwt
 pillow
 qwen_vl_utils
+# ANLS scoring for the vendored ChartQA Pro task
+# (reference_config/evals/lmms_eval_tasks/chartqapro/utils.py).
+anls==0.0.2
