@@ -49,6 +49,11 @@ blobfile
 # custom tokenizer module, which imports xgrammar; without it AIPerf cannot load the tokenizer and
 # the agentic sweep produces 0 blocks (RC1.2 local AgentX legs, 2026-12-11).
 xgrammar
+# xgrammar depends on torch; from PyPI that is the CUDA build (torch + ~2.5 GB of nvidia-* wheels), which took
+# 36 min to download in the Qwen4 RC1.4 CI release job (48741554389) while the server sat idle. The tokenizer import
+# needs no GPU: take the CPU build (index strategy unsafe-best-match, as evals-run-script.txt does).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
 
 # SwarmOne swo-bench replay client (TraceSource.SWARMONE). It replays recorded
 # Claude-Code / Codex coding sessions against the endpoint; the replay plan is
