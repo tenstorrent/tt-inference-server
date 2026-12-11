@@ -8801,6 +8801,7 @@ templates:
       QWEN4_PF_CKPT_ONE: '1'  # RC2: lever 2 (not bitwise; C J13 PASS)
       QWEN4_VISION: '1'  # RC2 -vis: image input (V2 vision/v2 in ci/patches qwen4-v5-08)
       QWEN4_VENC: device  # device vision encoder
+      QMK_XP_IDDEAL: '0'  # RC2 cand. 2 (B, C G-dec PASS 22:29Z): experts dealt by union position at every B (not bitwise)
       QWEN4_DECODE_BUCKETS: auto
       QWEN4_DECODE_ASYNC_READ: '1'
       QSA_PF_KV_LATE: '1'
