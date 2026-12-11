@@ -448,6 +448,8 @@ class TestLmmsEvalWrapper:
             )
 
         _check_request_overrides_supported(task("openai_compatible"), body, None)
+        # the TT plugin's subclass sends through the same SDK call
+        _check_request_overrides_supported(task("openai_compatible_tt"), body, None)
         with pytest.raises(ValueError, match="openai-SDK"):
             _check_request_overrides_supported(task("llava"), body, None)
 

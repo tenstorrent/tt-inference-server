@@ -53,8 +53,14 @@ SUPPORTED_EVAL_CLASSES = (
 )
 # lmms-eval ``--model`` names that send through the openai SDK's chat client
 # (``self.client.chat.completions.create(**payload)`` in v0.4.1), which the
-# ``--harness lmms-eval`` patch covers.
-SUPPORTED_LMMS_EVAL_CLASSES = ("openai_compatible", "openai_compatible_chat")
+# ``--harness lmms-eval`` patch covers. ``openai_compatible_tt`` (the TT plugin's
+# subclass, tt_lmms_plugins/models) sends the same way; its own ``extra_body``
+# (enable_thinking) is merged with the body, not replaced.
+SUPPORTED_LMMS_EVAL_CLASSES = (
+    "openai_compatible",
+    "openai_compatible_chat",
+    "openai_compatible_tt",
+)
 _PATCH_MARKER = "_tt_request_overrides"
 # Doc-text prefix marking a JSON-encoded chat message list (--expand-chat-messages).
 # Mirrored in reference_config/evals/lm_eval_tasks/card_evals/mrcr_utils.py.
