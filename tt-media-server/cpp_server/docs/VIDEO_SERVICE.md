@@ -163,8 +163,8 @@ While the model warms up (can take minutes) `POST` returns `503` with
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
 Python server's `tt_model_runners/dit_runners.py` for **Wan2.2 text-to-video and
 image-to-video**, the two models that have been run on a device, and of
-`tt_model_runners/generation_runners.py` for **LTX-2.3 distilled**, which is ported but
-not yet run on a device through this server. The other runners of those files (the
+`tt_model_runners/generation_runners.py` for **LTX-2.3 distilled**, which has run on one
+Blackhole Galaxy through this server. The other runners of those files (the
 Wan2.2 fine-tunes, Mochi-1, MiniMax-H3, the image models) are not served by this server
 yet; they are kept on working branches and will follow once they are tested. The values
 (mesh shapes, fabric, trace regions, pipeline arguments, mp4 encoding) are copied by hand
@@ -606,8 +606,12 @@ codes, error cases and the `Range` behaviour are the same):
   is noise. Other devices keep the Python server's default (traced);
   `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
-  `tt-ltx-2.3-distilled` has not: it is tested without a device only (the runner layer
-  and the adapter with a fake pipeline).
+- `tt-ltx-2.3-distilled` has run on one Blackhole Galaxy (`DEVICE=galaxy`, 4x8, tt-metal
+  of the `local-4129f9d-main5c39df5` image): ready after 1171 s with a cold tt_dit cache
+  (2913 s on another host that had not read the caches before), and two identical requests
+  return a byte-identical mp4. The real-device tests in `tests/video/real_device/jobs/`
+  and `cancel/` pass 100 of 103 checks; the three that fail assume the Wan2.2 output
+  (832x480, h264 with 81 frames, a faststart remux). `cancel_race.py` was not run.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
