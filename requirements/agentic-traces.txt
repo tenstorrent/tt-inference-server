@@ -45,6 +45,11 @@ huggingface_hub[cli]>=0.25.0
 tiktoken
 blobfile
 
+# Qwen/Qwen4-35B-A3B: AutoTokenizer.from_pretrained(..., trust_remote_code=True) runs the repo's
+# custom tokenizer module, which imports xgrammar; without it AIPerf cannot load the tokenizer and
+# the agentic sweep produces 0 blocks (RC1.2 local AgentX legs, 2026-12-11).
+xgrammar
+
 # SwarmOne swo-bench replay client (TraceSource.SWARMONE). It replays recorded
 # Claude-Code / Codex coding sessions against the endpoint; the replay plan is
 # built server-side by the SwarmOne backend. Unlike the InferenceX AIPerf fork
