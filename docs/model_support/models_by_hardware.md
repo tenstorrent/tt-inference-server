@@ -93,16 +93,21 @@ This page lists all supported models organized by hardware type.
 | 🟡 Functional | Image | [Z-Image-Turbo](image/Z-Image-Turbo_p300x2.md) |
 | 🟡 Functional | LLM | [gemma-4-26B-A4B-it](llm/gemma-4-26B-A4B-it_p300x2.md) |
 | 🟡 Functional | LLM | [granite-4.2-30b](llm/granite-4.2-30b_p300x2.md) |
+| 🟡 Functional | LLM | [K2-Horizon-MoVA-36B-A4B](llm/K2-Horizon-MoVA-36B-A4B_p300x2.md) |
 | 🟡 Functional | LLM | [Llama-3.1-8B](llm/Llama-3.1-8B_p300x2.md) |
 | 🟡 Functional | LLM | [Llama-3.1-8B-Instruct](llm/Llama-3.1-8B-Instruct_p300x2.md) |
 | 🟡 Functional | LLM | [Llama-3.3-70B-Instruct](llm/Llama-3.3-70B-Instruct_p300x2.md) |
+| 🟡 Functional | LLM | [NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16](llm/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16_p300x2.md) |
+| 🟡 Functional | LLM | [Ornith-1.5-9B](llm/Ornith-1.5-9B_p300x2.md) |
 | 🟡 Functional | LLM | [Qwen3-32B](llm/Qwen3-32B_p300x2.md) |
+| 🟡 Functional | LLM | [Qwen3.6-35B-A3B](llm/Qwen3.6-35B-A3B_p300x2.md) |
 | 🛠️ Experimental | Embedding | [bge-m3](embedding/bge-m3_p300x2.md) |
 | 🛠️ Experimental | Embedding | [Qwen3-Embedding-0.6B](embedding/Qwen3-Embedding-0.6B_p300x2.md) |
 | 🛠️ Experimental | Embedding | [Qwen3-Embedding-4B](embedding/Qwen3-Embedding-4B_p300x2.md) |
 | 🛠️ Experimental | LLM | [diffusiongemma-26B-A4B-it](llm/diffusiongemma-26B-A4B-it_p300x2.md) |
 | 🛠️ Experimental | LLM | [gpt-oss-120b](llm/gpt-oss-120b_p300x2.md) |
 | 🛠️ Experimental | LLM | [Kolibri-1-BF16](llm/Kolibri-1-BF16_p300x2.md) |
+| 🛠️ Experimental | LLM | [Ornith-1.5-35B-A3B](llm/Ornith-1.5-35B-A3B_p300x2.md) |
 | 🛠️ Experimental | LLM | [Qwen3.6-27B](llm/Qwen3.6-27B_p300x2.md) |
 | 🛠️ Experimental | TTS | [speecht5_tts](tts/speecht5_tts_p300x2.md) |
 
