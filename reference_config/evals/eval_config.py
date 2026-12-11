@@ -13599,10 +13599,10 @@ _eval_config_list = [
     # defaults to "high" (chat_template_kwargs reasoning_effort="no_think"
     # disables it), so thinking is on for every task below. Published scores
     # are the card's benchmark table (highest reasoning setting); the card has
-    # no tau3 or LongBench v2 score. GPU references for the agentic evals:
-    # tenstorrent/tt-inference-server#5581 (GPQA and LongBench v2 have none
-    # yet). The agentic evals' CI nightly subset is their first 20 tasks, with
-    # a subset reference scored on the same GPU run.
+    # no tau3 or LongBench v2 score. GPU references:
+    # tenstorrent/tt-inference-server#5581. The agentic evals' CI nightly
+    # subset is their first 20 tasks, with a subset reference scored on the
+    # same GPU run.
     EvalConfig(
         hf_model_repo="tencent/Hy4-preview",
         tasks=[
@@ -13616,8 +13616,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=92.3,
                     published_score_ref="https://huggingface.co/tencent/Hy4-preview",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=92.93,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5581#issuecomment-7047485291",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": [
@@ -13651,8 +13651,8 @@ _eval_config_list = [
             # Generate-then-answer LongBench v2 (chat API). Stock longbench2 is
             # multiple_choice/loglikelihood and cannot run on chat-only servers.
             # Long-context sweep over the 256K window the MTP server serves
-            # (the card has no LongBench v2 score and no GPU reference exists
-            # yet).
+            # (the card has no LongBench v2 score). The GPU reference is the
+            # rerun: a connection drop cost the first run 25 of 186 requests.
             EvalTask(
                 task_name="longbench2_generate",
                 max_concurrent=16,
@@ -13661,8 +13661,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=69.35,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5581#issuecomment-7047485291",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["exact_match,none"],
