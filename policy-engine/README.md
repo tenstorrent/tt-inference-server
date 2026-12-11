@@ -250,6 +250,12 @@ curl -s -X DELETE localhost:8080/v1/streams/$ID          # end the stream
   previous beat. Chat is untrusted: sanitized, capped at 200 characters and fenced for the model.
 * **Failures**: a failed or timed-out job is skipped and counted (`clips_failed`, `last_error`); the
   renderer backs off up to 16 s and carries on.
+* **Continuity** (how a clip joins the one before it), one of:
+  * none: clips are independent.
+  * `chain_frames`: a clip starts from the last frame of the previous one. Clips cannot overlap, so one renderer works at a time (about 41% of real time on two Galaxies).
+  * `anchor_clip_seconds`: short scout clips supply the frames two clips meet on; the final clips render in parallel. Needs two renderers (about 56% measured).
+  * `keyframe_source: image` (`config/policies/41-live-stream-keyframes.yml`): an image model (`image_upstream`, FLUX.3 klein) makes keyframe K_(n+1) from K_n, the beat and the character reference, and clip n renders between K_n and K_(n+1). The chain runs through images that take seconds, so renderers never wait for each other and no scout clips are rendered. A stream can carry `reference_image` at creation. Keyframes are made just in time (`max_keyframe_lead`, default 1; the queue holds `buffer_clips` plus one clip per renderer). A failed render is retried once on any free renderer with the same keyframes. If the image model fails twice it is skipped for 30 s and the stream chains from real last frames instead of stopping. Needs `first_frame_as_image_prompt`; excludes the two modes above.
+  * Sizing: with N renderers, L seconds per clip and T seconds to render one, real time needs `N * L / T >= 1`, i.e. `T <= N * L` (`T + t_k <= N * L` if the image model shares a Galaxy). The stream status reports `metrics.capacity` (N*L over the p99 of T) and logs a warning below 1.05.
 * **Not in this version**: the clips are plain mp4, not HLS/fMP4 or WebRTC (a player chains them);
   sessions live in memory and end on a config reload; there is no authentication on `/v1/streams`.
 

@@ -2,118 +2,317 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;450;550;600&family=Geist+Mono:wght@400;500&display=swap">
 <title>Live video demo</title>
 <style>
+  :root {
+    --bg: oklch(97.6% .006 265);
+    --surface: oklch(100% 0 0);
+    --surface-2: oklch(97% .007 265);
+    --border: oklch(91% .01 265);
+    --border-strong: oklch(84% .014 265);
+    --grid: oklch(60% .03 265 / .10);
+    --text: oklch(22% .02 265);
+    --text-muted: oklch(50% .02 265);
+    --faint: oklch(64% .015 265);
+    --accent: oklch(55% .19 275);
+    --accent-soft: oklch(55% .19 275 / .09);
+    --accent-fg: oklch(99% 0 0);
+    --ok: oklch(58% .15 155);
+    --bad: oklch(58% .2 25);
+    --warn: oklch(64% .15 70);
+    --ease: cubic-bezier(.2, 0, 0, 1);
+    --font: "Geist", "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --r-sm: 8px; --r-md: 12px; --r-lg: 16px;
+    --shadow-1: 0 1px 2px oklch(30% .04 265 / .05), 0 4px 14px oklch(30% .04 265 / .05);
+    --shadow-2: 0 1px 2px oklch(30% .04 265 / .06), 0 8px 28px oklch(30% .04 265 / .10);
+    color-scheme: light;
+  }
   * { box-sizing: border-box; }
-  body { font: 15px system-ui, sans-serif; margin: 0; background: #0f0f12; color: #ddd; }
-  header { padding: 10px 16px; background: #1b1b22; display: flex; gap: 10px; align-items: center; }
-  header b { white-space: nowrap; }
-  header input { flex: 1; padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; }
-  button { padding: 8px 14px; background: #2d6cdf; color: #fff; border: 0; border-radius: 4px; cursor: pointer; font-size: 14px; }
-  button.stop { background: #b3392f; }
-  button.go { background: #2a8a4a; font-weight: 600; }
-  button.rec { background: #444; }
-  button.rec.on { background: #d12; animation: pulse 1.2s infinite; }
-  @keyframes pulse { 50% { opacity: .55; } }
-  button:disabled { background: #444; cursor: default; }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; }
-  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 74vh; background: #000; border-radius: 6px; overflow: hidden; }
-  .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity .35s; }
+  html { scroll-behavior: smooth; }
+  *:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  body { font: 14px/1.55 var(--font); margin: 0; color: var(--text); -webkit-font-smoothing: antialiased;
+         background: radial-gradient(900px 420px at 12% -8%, oklch(92% .05 275 / .55), transparent 70%), var(--bg); background-attachment: fixed; }
+
+  /* ---- app bar ---- */
+  header { padding: 12px 28px; background: oklch(100% 0 0 / .82); backdrop-filter: saturate(1.4) blur(14px);
+           border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: center; position: sticky; top: 0; z-index: 5; }
+  header b { white-space: nowrap; font-size: 15px; font-weight: 650; letter-spacing: -.015em; display: flex; align-items: center; gap: 10px; padding-right: 6px; }
+  header b::before { content: ""; width: 22px; height: 22px; border-radius: 7px; background: var(--accent);
+                     box-shadow: inset 0 0 0 1px oklch(100% 0 0 / .25), 0 2px 8px oklch(55% .19 275 / .35);
+                     -webkit-mask: none; }
+  header input { flex: 1; min-width: 0; }
+  .status { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
+            font-size: 12.5px; font-weight: 550; color: var(--text-muted); white-space: nowrap; transition: color .2s var(--ease), border-color .2s var(--ease), background .2s var(--ease); }
+  .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); transition: background .2s var(--ease); }
+  .status.live { color: var(--ok); border-color: oklch(58% .15 155 / .35); background: oklch(58% .15 155 / .07); }
+  .status.live i { background: var(--ok); animation: pulse 1.4s var(--ease) infinite; }
+  .status.wait { color: var(--warn); border-color: oklch(64% .15 70 / .4); background: oklch(64% .15 70 / .08); }
+  .status.wait i { background: var(--warn); animation: pulse 1s var(--ease) infinite; }
+  input, select { padding: 8px 12px; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--r-sm); font: inherit; outline: none;
+                  transition: border-color .15s var(--ease), box-shadow .15s var(--ease); }
+  input:hover, select:hover { border-color: oklch(72% .02 265); }
+  input:focus-visible, select:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px oklch(55% .19 275 / .18); outline: none; }
+  input::placeholder { color: var(--faint); }
+  select { appearance: none; padding-right: 30px; cursor: pointer;
+           background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23777' stroke-width='1.5'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 11px center; }
+  button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 16px; background: var(--accent); color: var(--accent-fg); border: 1px solid transparent; border-radius: var(--r-sm);
+           cursor: pointer; font: inherit; font-weight: 550; white-space: nowrap; box-shadow: 0 1px 2px oklch(30% .1 275 / .25), inset 0 1px 0 oklch(100% 0 0 / .18);
+           transition: background .15s var(--ease), border-color .15s var(--ease), transform .12s var(--ease), box-shadow .15s var(--ease); }
+  button:hover { background: oklch(50% .2 275); }
+  button:active { transform: translateY(1px); box-shadow: none; }
+  button.stop { background: var(--surface); color: var(--bad); border-color: oklch(58% .2 25 / .4); box-shadow: none; }
+  button.stop:hover { background: oklch(58% .2 25 / .07); }
+  button.go { background: var(--surface); color: var(--text); border-color: var(--border-strong); box-shadow: 0 1px 2px oklch(30% .04 265 / .06); }
+  button.go:hover { background: var(--surface-2); border-color: oklch(72% .02 265); }
+  button.rec { background: var(--surface); color: var(--text-muted); border-color: var(--border-strong); font-weight: 500; box-shadow: none; }
+  button.rec:hover { color: var(--text); background: var(--surface-2); }
+  button.rec.on { background: oklch(58% .2 25 / .08); color: var(--bad); border-color: var(--bad); }
+  button.rec.on .recdot { animation: pulse 1.2s var(--ease) infinite; }
+  button:disabled { background: var(--surface-2); color: var(--faint); cursor: default; border-color: var(--border); transform: none; box-shadow: none; }
+  .recdot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); display: inline-block; }
+  button svg { width: 16px; height: 16px; flex: none; }
+  @keyframes pulse { 50% { opacity: .4; } }
+
+  /* ---- layout ---- */
+  main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 24px; padding: 24px 28px 8px; max-width: 1800px; margin: 0 auto; align-items: start; }
+  .left { min-width: 0; }
+  .playrow { margin-top: 10px; margin-bottom: 14px; }
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 52vh; background: oklch(24% .03 265); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-2); }
+  .stage::after { content: "No stream yet. Press Start and the first clip appears here."; position: absolute; inset: 0; display: grid; place-items: center; color: oklch(75% .02 265); font-size: 14px; text-align: center; padding: 24px; }
+  .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; z-index: 1; transition: opacity .4s var(--ease); }
+  .stage video[src] { background: oklch(16% .02 265); }
+  .stage:has(video.front[src])::after { display: none; }
   .stage video.front { opacity: 1; }
-  #second .stage { max-width: 520px; }
-  #overlay2 { margin: 8px 0 0; padding: 6px 10px; background: #14141a; border-left: 3px solid #2a8a4a; border-radius: 4px; font-size: 14px; color: #ddd; }
-  .hint { color: #8a8a99; font-size: 13px; margin: 6px 0 0; }
-  #overlay { margin: 10px 0 0; padding: 10px 14px; background: #1b1b22; border-left: 4px solid #2d6cdf; border-radius: 4px; font-size: 17px; min-height: 2.6em; color: #eee; }
-  .box { background: #1b1b22; padding: 12px 14px; margin-bottom: 14px; border-radius: 6px; }
-  .box h3 { margin: 0 0 8px; font-size: 13px; color: #8a8a99; text-transform: uppercase; letter-spacing: .04em; }
-  table { border-collapse: collapse; width: 100%; }
-  td { padding: 2px 6px 2px 0; vertical-align: top; }
-  td:first-child { color: #8a8a99; white-space: nowrap; }
-  #chatlog { height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
-  .msg { background: #26263a; border-radius: 10px; padding: 8px 12px; max-width: 95%; align-self: flex-start; }
-  .msg .who { font-size: 12px; color: #9a9ab0; margin-bottom: 2px; }
-  .msg .st { font-size: 12px; margin-top: 4px; color: #ffd866; }
-  .msg.used { background: #1f3a2a; } .msg.used .st { color: #6fdc8c; }
-  .msg.sys { background: transparent; color: #8a8a99; font-style: italic; padding: 2px 4px; }
-  .chat { display: flex; gap: 6px; margin-top: 8px; }
-  .chat input { padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; }
-  .chat input[name=text] { flex: 1; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .chips button { background: #33334a; font-size: 13px; padding: 5px 10px; }
-  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-  select { padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; flex: 1; }
-  .clip { padding: 3px 0; border-bottom: 1px solid #2a2a33; font-size: 13px; }
-  .playing { color: #6fdc8c; } .queued { color: #ddd; }
-  .err { color: #ff8a80; }
-  #testlog div { padding: 3px 0; border-bottom: 1px solid #2a2a33; }
-  .pass { color: #6fdc8c; font-weight: 600; } .fail { color: #ff8a80; font-weight: 600; } .run { color: #ffd866; }
-  #tests button { margin: 0 6px 6px 0; }
-  .lower { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; padding: 0 16px 16px; }
+    .hint { color: var(--text-muted); font-size: 13px; margin: 8px 0 0; max-width: 65ch; }
+  #overlay { margin: 16px 0 0; padding: 14px 20px 14px 24px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); font-size: 17px; line-height: 1.5; letter-spacing: -.01em; min-height: 3.4em;
+             position: relative; box-shadow: var(--shadow-1); }
+  #overlay::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 2px; background: var(--accent); }
+  .box { background: var(--surface); border: 1px solid var(--border); padding: 20px; margin-bottom: 24px; border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
+  .box h3 { margin: 0 0 14px; font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .09em; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  td { padding: 4px 12px 4px 0; vertical-align: top; }
+  td:first-child { color: var(--text-muted); white-space: nowrap; }
+  #chatlog { height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px; scroll-behavior: smooth; }
+  .msg { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 8px 12px; max-width: 95%; align-self: flex-start; animation: pop .3s var(--ease); }
+  .msg .who { font-size: 12px; color: var(--text-muted); margin-bottom: 2px; }
+  .msg .st { font-size: 12px; margin-top: 4px; color: var(--warn); }
+  .msg.used { background: oklch(58% .15 155 / .08); border-color: oklch(58% .15 155 / .35); } .msg.used .st { color: var(--ok); }
+  .msg.sys { background: transparent; border: 0; color: var(--faint); padding: 2px 4px; }
+  .chat { display: flex; gap: 8px; margin-top: 14px; }
+  .chat input[name=text] { flex: 1; min-width: 0; }
+  .nextup { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; }
+  .nextup > span { font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .09em; font-weight: 600; padding-top: 7px; white-space: nowrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips button { background: var(--surface); border: 1px solid var(--border-strong); font-size: 12.5px; padding: 4px 12px; border-radius: 999px; color: var(--text-muted); font-weight: 450; box-shadow: none; }
+  .chips button:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .row label { color: var(--text-muted); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  select { flex: 1; min-width: 0; }
+  .clip { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .playing { color: var(--ok); } .queued { color: var(--text); }
+  .err { color: var(--bad); }
+  #testlog div { padding: 4px 0; border-bottom: 1px solid var(--border); }
+  .pass { color: var(--ok); font-weight: 600; } .fail { color: var(--bad); font-weight: 600; } .run { color: var(--warn); }
+  #tests button { margin: 0 8px 8px 0; }
+  .lower { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; padding: 0 28px 24px; max-width: 1760px; margin: 0 auto; }
+  input[type=checkbox] { accent-color: var(--accent); }
+
+  /* ---- pipeline ---- */
+  .pipe { margin: 0; padding: 20px; min-width: 0; }
+  .phead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 12px; }
+  .phead h3 { margin: 0; }
+  .scrub { display: flex; gap: 8px; }
+  .scrub button { padding: 4px 12px; font-size: 13px; }
+  #plive.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+  .scrubrow { position: relative; height: 18px; }
+  .scrubrow input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
+  .track { cursor: grab; touch-action: pan-y; user-select: none; } .track.drag { cursor: grabbing; }
+  .axl { font-size: 11.5px; color: var(--text-muted); font-family: var(--mono); align-self: center; }
+  .axl.back { color: var(--warn); }
+  .pipe .top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 20px; }
+  .empty { display: grid; gap: 4px; padding: 28px 4px; }
+  .empty b { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+  .empty span { color: var(--text-muted); max-width: 62ch; }
+  .badge { padding: 3px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); background: var(--accent-soft); border: 1px solid oklch(55% .19 275 / .25); }
+  .stat { padding: 4px 12px; border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; color: var(--text-muted); }
+  .stat b { color: var(--text); font-weight: 600; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .stat.hot b { color: var(--ok); }
+  .stat.warn b { color: var(--warn); }
+  .modesel { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 13px; white-space: nowrap; }
+  .modesel select { flex: none; }
+
+  .board { display: flex; flex-direction: column; gap: 10px; }
+  .lane { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 12px; }
+  .lcard { --c: var(--accent); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; min-height: 84px;
+           position: relative; overflow: hidden; transition: border-color .3s var(--ease), background .3s var(--ease), box-shadow .3s var(--ease); }
+  .lcard::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); opacity: .35; transition: opacity .3s var(--ease); }
+  .lcard.on { border-color: color-mix(in oklab, var(--c) 50%, var(--border)); background: color-mix(in oklab, var(--c) 5%, var(--surface)); box-shadow: var(--shadow-1); }
+  .lcard.on::before { opacity: 1; }
+  .lcard.bad { border-color: var(--bad); background: oklch(58% .2 25 / .06); }
+  .lcard.bad::before { background: var(--bad); opacity: 1; }
+  .lname { display: flex; flex-direction: column; align-items: flex-start; gap: 0; font-weight: 600; font-size: 15px; letter-spacing: -.01em; }
+  .lname small { color: var(--text-muted); font-weight: 400; font-size: 12px; font-family: var(--mono); }
+  .lstate { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .lcard.on .lstate { color: var(--text); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); flex: none; transition: background .3s var(--ease); }
+  .lcard.on .dot { background: var(--c); animation: pulse 1.2s var(--ease) infinite; }
+  .lcard.bad .dot { background: var(--bad); animation: pulse 1s var(--ease) infinite; }
+  .lprog { height: 4px; border-radius: 99px; background: var(--border); overflow: hidden; }
+  .lprog i { display: block; height: 100%; width: 0; background: var(--c); border-radius: 99px; transition: width .25s linear; }
+  .lthumbs { display: flex; align-items: center; gap: 6px; min-height: 0; }
+  .lthumbs img { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); animation: pop .4s var(--ease); }
+  .lthumbs span { color: var(--faint); }
+
+  .track { position: relative; overflow: hidden; border-radius: var(--r-md); border: 1px solid var(--border); min-height: 84px; background-color: var(--surface-2);
+           background-image: linear-gradient(to right, var(--grid) 1px, transparent 1px); background-size: 160px 100%; }
+  .bar { position: absolute; left: 0; top: 14px; bottom: 14px; border-radius: 6px; display: flex; flex-direction: column; justify-content: center; padding: 0 10px;
+         color: #fff; font-size: 13px; overflow: hidden; white-space: nowrap; background: var(--c1, var(--accent)); box-shadow: inset 0 0 0 1px oklch(100% 0 0 / .2), 0 1px 3px oklch(30% .05 265 / .2); will-change: transform, width; }
+  .bar b { font-weight: 600; letter-spacing: -.005em; } .bar small { font-size: 11px; opacity: .85; font-family: var(--mono); }
+  .bar.enter { animation: pop .3s var(--ease); }
+  .bar.live::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 35%, oklch(100% 0 0 / .35) 50%, transparent 65%); background-size: 220% 100%; animation: sheen 1.6s linear infinite; }
+  .bar.fail { --c1: var(--bad); }
+  .bar.chat b::after { content: " · chat"; font-weight: 500; opacity: .9; }
+  .bar.scout { background: repeating-linear-gradient(135deg, var(--c1) 0 8px, color-mix(in oklab, var(--c1) 70%, white) 8px 16px); }
+  .bar.stall { background: repeating-linear-gradient(135deg, oklch(94% .04 25) 0 8px, oklch(90% .06 25) 8px 16px); color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
+  .bar.play { --c1: var(--ok); }
+  .ghost { position: absolute; left: 0; top: 14px; bottom: 14px; border-radius: 6px; border: 1.5px dashed var(--c1, var(--accent)); opacity: .55; will-change: transform, width; }
+  .nowline { position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: .5; z-index: 2; border-radius: 1px; }
+  .axis { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 12px; }
+  .ticks { position: relative; height: 20px; overflow: hidden; }
+  .ticks span { position: absolute; left: 0; top: 2px; font-size: 11px; color: var(--faint); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  * { scrollbar-color: var(--border-strong) transparent; scrollbar-width: thin; }
+
+  .clipcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 12px; padding: 24px 0 0; }
+  .cc { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 16px; display: flex; flex-direction: column; gap: 12px; animation: pop .35s var(--ease); transition: opacity .4s var(--ease); box-shadow: var(--shadow-1); }
+  .cc.done { opacity: .55; }
+  .cch { display: flex; justify-content: space-between; font-size: 13px; } .cch .who { color: var(--text-muted); font-family: var(--mono); font-size: 12px; }
+  .ccimg { display: flex; align-items: center; gap: 8px; min-height: 0; }
+  .ccimg img { width: 84px; height: 84px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); }
+  .ccimg span { color: var(--faint); font-size: 16px; }
+  .pills { display: flex; gap: 4px; }
+  .pill { flex: 1; text-align: center; padding: 3px 6px; border-radius: 6px; font-size: 11.5px; background: transparent; color: var(--faint); border: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .3s var(--ease), color .3s var(--ease); }
+  .pill.done { color: var(--text-muted); background: var(--surface-2); }
+  .pill.now { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); font-weight: 600; animation: pulse 1.4s var(--ease) infinite; }
+  .pill.ok { color: var(--ok); background: oklch(58% .15 155 / .09); border-color: oklch(58% .15 155 / .4); font-weight: 600; }
+  .cc .pills { flex-wrap: wrap; } .cc .pill { flex: none; }
+  @keyframes pop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+  @keyframes sheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+  body.demo .lower, body.demo .scnbox { display: none; }
+  body.demo .stage { max-height: 46vh; }
+  body.demo #chatlog { height: 150px; }
+
+
+  /* ---- one screen: the app fills the window, only the test panels scroll below ---- */
+  @media (min-width: 1101px) {
+    html:has(body:not(.tests)), body:not(.tests) { height: 100%; }
+    body:not(.tests) { display: flex; flex-direction: column; }
+    body:not(.tests) header { flex: none; }
+    body:not(.tests) main { flex: 1 1 auto; min-height: 0; width: 100%; padding-bottom: 20px; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
+    body:not(.tests) .left { display: flex; flex-direction: column; min-height: 0; }
+    body:not(.tests) .stage { flex: none; max-height: 40vh; }
+    body:not(.tests) #overlay { flex: none; margin-top: 12px; min-height: 0; font-size: 15px; padding: 10px 16px 10px 22px; }
+    body:not(.tests) .playrow { flex: none; margin: 10px 0; }
+    body:not(.tests) .chatbox { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; margin-bottom: 12px; padding: 14px 18px; }
+    body:not(.tests) .chatbox h3 { margin-bottom: 8px; }
+    body:not(.tests) #chatlog { flex: 1 1 0; height: auto; min-height: 0; }
+    body:not(.tests) .scnbox { flex: none; margin: 0; padding: 12px 18px; }
+    body:not(.tests) .scnbox h3 { display: none; }
+    body:not(.tests) .scnbox .row { margin: 0; }
+    body:not(.tests) .scnbox .hint { margin-top: 6px; font-size: 12px; }
+    body:not(.tests) .pipe { display: flex; flex-direction: column; min-height: 0; padding: 16px 18px; }
+    body:not(.tests) #pipe { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+    body:not(.tests) #pipe .top { flex: none; margin-bottom: 10px; }
+    body:not(.tests) #pipe .board { flex: 1 1 0; min-height: 0; }
+    body:not(.tests) .board .lane { flex: 1 1 0; min-height: 0; }
+    body:not(.tests) .board .axis { flex: none; }
+    body:not(.tests) .lcard, body:not(.tests) .track { min-height: 0; max-height: 170px; }
+    body:not(.tests) .lcard { padding: 8px 14px; gap: 5px; justify-content: center; }
+    body:not(.tests) .clipcards, body:not(.tests) .lower { display: none; }
+    body:not(.tests) .lower { padding-top: 8px; }
+  }
+  @media (min-width: 1101px) and (max-height: 960px) {
+    body:not(.tests) .lthumbs { display: none; }
+    body:not(.tests) .stat { padding: 2px 10px; font-size: 12px; }
+  }
+  @media (max-width: 1100px) {
+    main { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+    .lower { grid-template-columns: 1fr; padding: 0 16px 16px; }
+    .lane, .axis { grid-template-columns: 160px minmax(0, 1fr); gap: 8px; }
+    .lcard { padding: 8px 12px; } .lthumbs { display: none; }
+    header { flex-wrap: wrap; padding: 12px 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+  }
 </style>
 </head>
 <body>
 <header>
   <b>Live video</b>
+  <span class="status" id="status"><i></i><span>Idle</span></span>
+  <label class="modesel" title="How a clip joins the one before it. Switching restarts the engine and ends running streams.">continuity <select id="mode"></select></label>
   <input id="character" title="Opening prompt: the scene the video starts with">
   <button id="start">Start</button>
   <button id="stop" class="stop" disabled>End</button>
-  <button id="rec" class="rec" title="Record this tab (video, chat and stats) and save it as a file">&#9679; Record</button>
+  <button id="testtoggle" class="rec" title="Show the checks, renderer table and simulator below the app">Test panels</button>
+  <button id="demo" class="rec" title="Hide the test panels so the screen is clean for a recording">Demo view</button>
+  <button id="rec" class="rec" title="Record this tab (video, chat and stats) and save it as a file"><i class="recdot"></i> Record</button>
 </header>
 <main>
-  <section>
+  <section class="left">
     <div class="stage"><video id="v0" class="front" muted playsinline></video><video id="v1" muted playsinline></video></div>
     <div id="overlay">not started</div>
-    <div class="row" style="margin-top:8px">
-      <button id="snd" class="rec" title="Video starts muted so the browser always plays it">&#128263; Sound off</button>
-      <label>start playing after <select id="buf" style="flex:none"><option>1</option><option selected>2</option><option>3</option></select> clips are ready</label>
+    <div class="row playrow">
+      <button id="snd" class="rec" title="Video starts muted so the browser always plays it"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h2.5L8 3v10L4.5 10H2zM11 6l3 4M14 6l-3 4"/></svg> Sound off</button>
+      <label>start playing after <select id="buf" style="flex:none"><option selected>1</option><option>2</option><option>3</option></select> clips are ready</label>
     </div>
-    <div class="box" id="second" style="margin-top:14px">
-      <h3>Second stream (keeps the other renderer busy)</h3>
-      <div class="row">
-        <select id="scenario2"></select>
-        <button id="start2" class="go">Start 2nd stream</button>
-        <button id="stop2" class="stop" disabled>End</button>
-      </div>
-      <div class="stage"><video id="w0" class="front" muted playsinline></video><video id="w1" muted playsinline></video></div>
-      <div id="overlay2">not started</div>
-      <div class="hint" id="s2info"></div>
-    </div>
-  </section>
-  <section>
-    <div class="box">
-      <h3>Scenario (runs by itself)</h3>
-      <div class="row"><select id="scenario"></select></div>
-      <div class="row">
-        <button id="runscn" class="go">&#9654; Run scenario</button>
-        <button id="runboth" class="go" title="Runs the scenario and starts a second stream with another scenario, so both renderers work at once">&#9654;&#9654; Run on both renderers</button>
-        <button id="stopscn" disabled>Stop</button>
-      </div>
-      <div id="scnstate" style="color:#8a8a99;font-size:13px">Starts the stream with the opening prompt, then sends one direction per clip.</div>
-    </div>
-    <div class="box">
+    <div class="box chatbox">
       <h3>Chat: what should happen next</h3>
-      <div id="chatlog"><div class="msg sys">No directions yet.</div></div>
+      <div id="chatlog"><div class="msg sys">No directions yet. Type what should happen next, or tap a suggestion below.</div></div>
+      <div class="nextup"><span>Next up</span><div class="chips" id="chips"></div></div>
       <form class="chat" id="chatform">
         <input name="user" value="ann" size="5">
         <input name="text" placeholder="describe what happens next" autocomplete="off">
         <button>Send</button>
       </form>
-      <div class="chips" id="chips"></div>
     </div>
-    <div class="box">
-      <h3>Renderers (live)</h3>
-      <table id="rend"><tr><td>idle</td><td>start a stream</td></tr></table>
-      <div class="hint">One stream renders one clip at a time, because each clip starts from the last frame of the previous one. A second stream gives the other renderer its own work.</div>
+    <div class="box scnbox">
+      <h3>Scenario (runs by itself)</h3>
+      <div class="row"><select id="scenario"></select>
+        <button id="runscn" class="go">&#9654; Run scenario</button>
+        <button id="stopscn" disabled>Stop</button>
+      </div>
+      <div id="scnstate" class="hint">Starts the stream with the opening prompt, then sends one direction per clip.</div>
     </div>
-    <div class="box" id="simbox">
-      <h3>Simulate (mock side only)</h3>
-      <label><input type="checkbox" id="llmdown"> planner LLM is down (stream must continue from the previous beat)</label>
-      <label><input type="checkbox" id="failb"> renderer 2 (:18201) fails every job</label>
-      <label>render time per clip, seconds: <input id="rt" type="number" value="17" min="1" max="60" style="width:60px"></label>
+  </section>
+  <section class="box pipe" id="pipebox">
+    <div class="phead">
+      <h3>Pipeline: what every worker is doing</h3>
+      <div class="scrub">
+        <button id="pback" class="go" title="Look at the last 30 seconds before the current view">&#9664; 30 s</button>
+        <button id="plive" class="go" title="Follow the stream again">Live</button>
+      </div>
     </div>
+    <div id="pipe"><div class="empty"><b>Nothing is rendering yet</b><span>Press Start. The image model, each renderer and the player get a lane here, so you can watch a clip go from keyframe to screen. Drag a lane, scroll sideways or use the slider to go back in time.</span></div></div>
   </section>
 </main>
 <div class="lower">
+  <div class="box" id="rendbox">
+    <h3>Renderers (live)</h3>
+    <table id="rend"><tr><td>idle</td><td>start a stream</td></tr></table>
+    <div class="hint">With chaining, one stream renders one clip at a time. With anchor mode, both renderers work on one stream; see the pipeline.</div>
+  </div>
+  <div class="box" id="simbox">
+    <h3>Simulate (mock side only)</h3>
+    <label><input type="checkbox" id="llmdown"> planner LLM is down (stream must continue from the previous beat)</label>
+    <label><input type="checkbox" id="failb"> renderer 2 (:18201) fails every job</label>
+    <label><input type="checkbox" id="imgdown"> image model is down (keyframe mode chains from real last frames)</label>
+    <label>render time per clip, seconds: <input id="rt" type="number" value="17" min="1" max="60" style="width:60px"></label>
+  </div>
   <div class="box"><h3>Stream</h3><table id="stats"></table></div>
   <div class="box"><h3>Clips from the server</h3><div id="clips">-</div></div>
   <div class="box" id="tests"><h3>Checks (press, no typing)</h3>
@@ -171,7 +370,7 @@ function makePlayer(ids, overlayId, buffer) {
   let cur = 0, sbSeq = null, sbReady = false;
   const P = { sid: null, timer: null, hold: false, clipLen: 10, lastSeq: -1, playingSeq: null, stalls: 0,
               startedAt: 0, firstClipAt: null, stallOpen: false, stallSince: 0, lastList: [], onTick: null,
-              seen: new Map(), blobs: new Map(), fetching: new Set() };
+              seen: new Map(), blobs: new Map(), fetching: new Set(), cutTo: null, chatSeqs: new Set() };
   P.say = t => { overlay.textContent = t; };
   P.cur = () => vids[cur];
 
@@ -183,13 +382,13 @@ function makePlayer(ids, overlayId, buffer) {
       v.removeAttribute('src'); v.load(); v.classList.toggle('front', i === 0);
     });
     cur = 0; sbSeq = null; sbReady = false;
-    P.lastSeq = -1; P.playingSeq = null; P.stalls = 0; P.firstClipAt = null; P.stallOpen = false; P.lastList = [];
+    P.cutTo = null; P.chatSeqs.clear(); P.lastSeq = -1; P.playingSeq = null; P.stalls = 0; P.firstClipAt = null; P.stallOpen = false; P.lastList = [];
   }
   function loadStandby(n) {
     const el = vids[1 - cur];
     if (el._url) URL.revokeObjectURL(el._url);
     el._url = P.blobs.get(n); el.src = el._url; sbSeq = n; sbReady = false;
-    el.onloadeddata = () => { if (sbSeq === n) { sbReady = true; if (P.playingSeq === null) swapIn(); } };
+    el.onloadeddata = () => { if (sbSeq === n) { sbReady = true; if (P.playingSeq === null || P.cutTo === n) swapIn(); } };
     el.load();
   }
   function swapIn() {
@@ -197,7 +396,7 @@ function makePlayer(ids, overlayId, buffer) {
     const next = vids[1 - cur], old = vids[cur];
     next.currentTime = 0; next.classList.add('front'); old.classList.remove('front');
     next.play().catch(() => {}); old.pause();
-    cur = 1 - cur; P.playingSeq = sbSeq; sbSeq = null; sbReady = false;
+    cur = 1 - cur; P.playingSeq = sbSeq; sbSeq = null; sbReady = false; P.cutTo = null;
     if (P.firstClipAt === null) P.firstClipAt = Date.now();
     P.stallOpen = false;
   }
@@ -218,12 +417,15 @@ function makePlayer(ids, overlayId, buffer) {
     const floor = Math.max(P.lastSeq, P.playingSeq ?? -1);
     const wanted = list.map(c => c.seq).filter(n => n > floor).sort((a, b) => a - b).slice(0, Math.max(2, buffer()));
     for (const n of wanted) {
-      if (P.blobs.has(n) || P.fetching.has(n)) continue;
+      if (P.blobs.has(n)) continue;
+      // One download at a time, oldest first: the clip that plays next gets the whole link.
+      if (P.fetching.size) break;
       P.fetching.add(n);
       const sid = P.sid;
       fetch(`/v1/streams/${sid}/clips/${n}.mp4`).then(r => r.blob()).then(b => {
         if (sid === P.sid) P.blobs.set(n, URL.createObjectURL(b));
         P.fetching.delete(n);
+        if (sid === P.sid) P.playNext(P.lastList);
       }).catch(() => P.fetching.delete(n));
     }
   }
@@ -234,6 +436,14 @@ function makePlayer(ids, overlayId, buffer) {
     const avail = list.map(c => c.seq).filter(n => n > floor).sort((a, b) => a - b);
     const ready = avail.filter(n => P.blobs.has(n));
     const need = P.firstClipAt === null && Date.now() - P.startedAt < 90000 ? buffer() : 1;
+    // A clip made from chat goes on screen the moment it is downloaded: cut to it, skip what was queued.
+    for (const c of list) if (c.chat) P.chatSeqs.add(c.seq);
+    // The server dropped the clip waiting on standby (it was a guess): forget it.
+    if (sbSeq !== null && sbSeq !== P.cutTo && !list.some(c => c.seq === sbSeq)) { sbSeq = null; sbReady = false; }
+    const playingChat = P.playingSeq !== null && P.chatSeqs.has(P.playingSeq);
+    const chatClip = playingChat ? null : list.find(c => c.chat && c.seq > floor && P.blobs.has(c.seq));
+    if (chatClip && P.cutTo !== chatClip.seq && sbSeq !== chatClip.seq) { P.cutTo = chatClip.seq; loadStandby(chatClip.seq); }
+    else if (chatClip && sbSeq === chatClip.seq && sbReady) swapIn();
     if (sbSeq === null && ready.length && ready[0] === avail[0] && (P.playingSeq !== null || ready.length >= need)) loadStandby(ready[0]);
     else if (sbSeq !== null && P.playingSeq === null && sbReady) swapIn();
     const clip = list.find(c => c.seq === P.playingSeq);
@@ -263,25 +473,27 @@ function makePlayer(ids, overlayId, buffer) {
     const r = await api('POST', '/v1/streams', { character: prompt });
     if (!r.ok) { P.say('start failed: ' + r.status + ' ' + JSON.stringify(r.json)); return false; }
     clear(); P.sid = r.json.id; P.startedAt = Date.now();
-    P.timer = setInterval(P.tick, 1000); P.tick(); startMon();
+    P.timer = setInterval(P.tick, 500); P.tick(); startMon();
     return true;
   };
   P.stop = async () => {
     const sid = P.sid; if (!sid) return;
     P.sid = null; clearInterval(P.timer);
-    await api('DELETE', '/v1/streams/' + sid);
+    api('DELETE', '/v1/streams/' + sid).catch(() => {});
     clear(); P.say('ended'); stopMonIfIdle();
   };
   return P;
 }
 const main = makePlayer(['v0', 'v1'], 'overlay', () => +$('buf').value);
-const second = makePlayer(['w0', 'w1'], 'overlay2', () => +$('buf').value);
 main.say('not started');
 
+$('testtoggle').onclick = () => { document.body.classList.toggle('tests'); $('testtoggle').classList.toggle('on'); };
+$('demo').onclick = () => { document.body.classList.toggle('demo'); $('demo').classList.toggle('on'); };
 $('snd').onclick = () => {
   const on = $('v0').muted;
   document.querySelectorAll('.stage video').forEach(v => v.muted = !on);
-  $('snd').innerHTML = on ? '&#128266; Sound on' : '&#128263; Sound off';
+  const SV = d => '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h2.5L8 3v10L4.5 10H2z' + d + '"/></svg>';
+  $('snd').innerHTML = on ? SV('M10.5 5.5a3.5 3.5 0 010 5M12.5 3.5a6 6 0 010 9') + ' Sound on' : SV('M11 6l3 4M14 6l-3 4') + ' Sound off';
 };
 
 function addMsg(who, text, cls) {
@@ -293,7 +505,7 @@ function addMsg(who, text, cls) {
   entry.el.querySelector('.tx').textContent = text;
   entry.el.querySelector('.st').textContent = 'waiting for the next clip to be planned';
   $('chatlog').append(entry.el); $('chatlog').scrollTop = 1e9;
-  chatLog.push(entry); return entry;
+  chatLog.push(entry); renderChips(); return entry;
 }
 function sysMsg(text) {
   if (!chatLog.length) $('chatlog').innerHTML = '';
@@ -322,6 +534,7 @@ async function sendChat(user, text) {
 function row(k, v, cls) { const tr = document.createElement('tr'); tr.innerHTML = '<td></td><td></td>'; tr.cells[0].textContent = k; tr.cells[1].textContent = v; if (cls) tr.cells[1].className = cls; return tr; }
 
 main.onTick = (j, list) => {
+  renderPipe(j, list);
   const gap = main.gap();
   const t = $('stats'); t.innerHTML = '';
   t.append(
@@ -344,9 +557,280 @@ main.onTick = (j, list) => {
   if (!list.length) box.textContent = 'none ready yet';
   markUsed(list);
 };
-second.onTick = j => {
-  $('s2info').textContent = `${j.status} · rendering ${j.jobs_in_flight} · ready ${j.clips_ready} · produced ${j.clips_produced} · failed ${j.clips_failed} · stalls ${second.stalls}` + (j.last_error ? ' · ' + j.last_error : '');
-};
+
+
+// ---- Pipeline board: one lane per worker. The status is polled once a second;
+// the lanes are redrawn at display rate from a clock that follows the server's,
+// so bars grow and slide smoothly instead of jumping.
+const LANE = 'ABCDEFGH';
+const WIN = 64;                                   // seconds on screen
+const hue = h => `oklch(55% .17 ${h})`;
+const COL = [[hue(290)], [hue(235)], [hue(190)], [hue(325)]];
+const KLEIN = [hue(350)], PLAY = ['var(--ok)'];
+const board = { key: '', sid: null, j: null, list: [], perf: 0, now: 0, lanes: [], spans: new Map(), cards: new Map(),
+                playSeq: null, stalled: false, playId: 0, W: 900, eta: null, kf: new Map(), pin: null };
+const HISTORY = 900;                              // seconds of bars kept for scrolling back
+const srvNow = () => board.now + (performance.now() - board.perf) / 1000;
+const f1 = (v, d = 1) => v === null || v === undefined ? '-' : v.toFixed(d);
+const clock = t => { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+
+function buildBoard(j) {
+  const kf = j.mode === 'keyframe';
+  const lanes = [];
+  if (kf) lanes.push({ key: 'kl', name: 'Image model', sub: 'FLUX.3 klein', c: KLEIN, kind: 'kl' });
+  for (let i = 0; i < j.renderers; i++)
+    lanes.push({ key: 'r' + i, name: 'Renderer ' + (LANE[i] || i + 1), sub: (mon.names && mon.names[i]) || '', c: COL[i % COL.length], kind: 'r', idx: i });
+  lanes.push({ key: 'pl', name: 'Player', sub: 'this browser', c: PLAY, kind: 'pl' });
+  $('pipe').innerHTML = '<div class="top" id="ptop"></div><div class="board">' + lanes.map(l => `
+    <div class="lane" id="ln-${l.key}">
+      <div class="lcard" style="--c:${l.c[0]}">
+        <div class="lname"><span>${l.name}</span><small class="lsub">${l.sub}</small></div>
+        <div class="lstate"><i class="dot"></i><span class="ltxt">idle</span></div>
+        <div class="lprog"><i></i></div>
+        <div class="lthumbs"></div>
+      </div>
+      <div class="track" style="--c1:${l.c[0]}"><i class="nowline"></i></div>
+    </div>`).join('') +
+    '<div class="axis"><div class="axl" id="axl"></div><div><div class="ticks" id="ticks"></div><div class="scrubrow"><input type="range" id="scrub" min="0" max="1" step="0.01" value="1" aria-label="Pipeline time"></div></div></div></div><div class="clipcards" id="cards"></div>';
+  for (const l of lanes) {
+    const e = $('ln-' + l.key);
+    Object.assign(l, { card: e.querySelector('.lcard'), txt: e.querySelector('.ltxt'), prog: e.querySelector('.lprog i'),
+                       thumbs: e.querySelector('.lthumbs'), track: e.querySelector('.track'), subEl: e.querySelector('.lsub'), nl: e.querySelector('.nowline') });
+  }
+  board.lanes = lanes; board.spans.clear(); board.cards.clear();
+  board.playSeq = null; board.stalled = false; board.ticks = []; board.pin = null;
+  bindScrub(lanes);
+  const ticks = $('ticks');
+  for (let i = 0; i < 8; i++) { const t = document.createElement('span'); ticks.append(t); board.ticks.push(t); }
+  const ro = new ResizeObserver(() => { board.W = lanes[0].track.clientWidth || 900; }); ro.observe(lanes[0].track);
+}
+
+function panBy(sec) {
+  const now = srvNow(), lo = Math.min(WIN * 0.94, now);
+  const v = Math.min(now, Math.max(lo, (board.pin === null ? now : board.pin) + sec));
+  board.pin = now - v < 0.3 ? null : v;
+}
+function bindScrub(lanes) {
+  const sc = $('scrub');
+  sc.oninput = () => { board.sliding = true; const now = srvNow(); board.pin = now - +sc.value < 0.3 ? null : +sc.value; };
+  sc.onchange = () => { board.sliding = false; };
+  for (const l of lanes) {
+    const tr = l.track; let x0 = null;
+    tr.onpointerdown = e => { x0 = e.clientX; tr.setPointerCapture(e.pointerId); tr.classList.add('drag'); };
+    tr.onpointermove = e => { if (x0 === null) return; panBy(-(e.clientX - x0) / (board.W / WIN)); x0 = e.clientX; };
+    tr.onpointerup = tr.onpointercancel = () => { x0 = null; tr.classList.remove('drag'); };
+    tr.onwheel = e => {
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
+      if (!d) return; e.preventDefault(); panBy(d / (board.W / WIN));
+    };
+  }
+}
+$('pback').onclick = () => panBy(-30);
+$('plive').onclick = () => { board.pin = null; };
+
+const PIPE_EMPTY = $('pipe').innerHTML;
+function resetBoard() {
+  board.key = ''; board.sid = null; board.j = null; board.list = []; board.lanes = []; board.pin = null;
+  board.spans.clear(); board.cards.clear(); board.kf.clear();
+  $('pipe').innerHTML = PIPE_EMPTY;
+}
+
+function addSpan(key, laneKey, start, end, label, sub, extra) {
+  const lane = board.lanes.find(l => l.key === laneKey); if (!lane) return null;
+  const el = document.createElement('div');
+  el.className = 'bar enter ' + (extra || '');
+  el.innerHTML = `<b>${label}</b><small>${sub || ''}</small>`;
+  lane.track.append(el);
+  const sp = { el, lane, start, end, ghost: null };
+  board.spans.set(key, sp);
+  return sp;
+}
+
+// Status → bars. Called on every poll; existing bars are updated, not rebuilt.
+function syncSpans(j) {
+  const kf = j.mode === 'keyframe';
+  for (const b of j.jobs) {
+    const isKey = b.kind === 'keyframe';
+    const laneKey = isKey ? 'kl' : 'r' + b.renderer;
+    const key = b.kind + b.seq + '@' + b.start.toFixed(2);
+    let sp = board.spans.get(key);
+    const label = isKey ? 'K' + b.seq : (b.kind === 'scout' ? 'scout #' : 'clip #') + b.seq;
+    if (!sp) sp = addSpan(key, laneKey, b.start, b.end, label, '', b.kind === 'scout' ? 'scout' : '');
+    if (!sp) continue;
+    sp.end = b.end;
+    sp.el.classList.toggle('live', b.end === null);
+    sp.el.classList.toggle('chat', !!b.chat);
+    sp.el.title = b.chat ? 'from chat: ' + b.chat : '';
+    sp.el.classList.toggle('fail', b.end !== null && !b.ok);
+    const dur = b.end === null ? '' : f1(b.end - b.start) + ' s';
+    sp.el.querySelector('small').textContent = isKey ? dur : (kf ? `K${b.seq} → K${b.seq + 1}` + (dur ? ' · ' + dur : '') : dur);
+  }
+}
+
+// Player bars come from what the video elements do, to the frame.
+function trackPlayer(now) {
+  const playing = main.sid ? main.playingSeq : null;
+  const stalled = !!main.sid && main.firstClipAt !== null && playing === null;
+  if (playing === board.playSeq && stalled === board.stalled) return;
+  for (const [k, sp] of board.spans) if (k.startsWith('pl') && sp.end === null) { sp.end = now; sp.el.classList.remove('live'); }
+  const id = ++board.playId;
+  if (playing !== null) addSpan('pl' + id, 'pl', now, null, 'clip #' + playing, 'playing', 'live play');
+  else if (stalled) addSpan('pl' + id, 'pl', now, null, 'waiting', 'next clip not ready', 'live stall');
+  board.playSeq = playing; board.stalled = stalled;
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  const j = board.j; if (!j || !board.lanes.length) return;
+  const now = srvNow(), px = board.W / WIN;
+  const lo = Math.min(WIN * 0.94, now);
+  if (board.pin !== null) { board.pin = Math.max(lo, board.pin); if (now - board.pin < 0.3) board.pin = null; }
+  const ref = board.pin === null ? now : board.pin, t0 = ref - WIN * 0.94;
+  trackPlayer(now);
+  for (const [k, sp] of board.spans) {
+    const end = sp.end === null ? now : sp.end;
+    if (end < now - HISTORY) { sp.el.remove(); if (sp.ghost) sp.ghost.remove(); board.spans.delete(k); continue; }
+    sp.el.style.transform = `translateX(${(sp.start - t0) * px}px)`;
+    sp.el.style.width = Math.max((end - sp.start) * px, 5) + 'px';
+    // Dashed outline: where the running render is expected to end.
+    const eta = sp.lane.kind === 'r' && sp.end === null ? board.eta : null;
+    if (eta && now - sp.start < eta) {
+      if (!sp.ghost) { sp.ghost = document.createElement('div'); sp.ghost.className = 'ghost'; sp.lane.track.append(sp.ghost); }
+      sp.ghost.style.transform = `translateX(${(now - t0) * px}px)`;
+      sp.ghost.style.width = (sp.start + eta - now) * px + 'px';
+    } else if (sp.ghost) { sp.ghost.remove(); sp.ghost = null; }
+  }
+  // Left cards: what each worker is doing right now.
+  for (const l of board.lanes) {
+    let act = null;
+    for (const sp of board.spans.values()) if (sp.lane === l && sp.end === null) act = sp;
+    l.card.classList.toggle('on', !!act);
+    if (l.kind === 'pl') {
+      const v = main.cur(), d = v && v.duration, stall = board.stalled;
+      l.card.classList.toggle('bad', stall);
+      l.txt.textContent = main.playingSeq !== null ? `playing clip #${main.playingSeq}` : stall ? 'waiting for the next clip' : main.sid ? 'buffering' : 'idle';
+      l.prog.style.width = main.playingSeq !== null && d ? Math.min(100, 100 * v.currentTime / d) + '%' : '0%';
+    } else if (act) {
+      const el = now - act.start, eta = l.kind === 'kl' ? (board.tk || 3.5) : board.eta;
+      const seq = [...act.el.querySelectorAll('b')][0].textContent;
+      l.txt.textContent = (l.kind === 'kl' ? 'making ' : 'rendering ') + seq + '  ·  ' + el.toFixed(1) + ' s' + (eta ? ' / ~' + eta.toFixed(0) + ' s' : '');
+      l.prog.style.width = eta ? Math.min(96, 100 * el / eta) + '%' : '40%';
+    } else {
+      l.txt.textContent = l.kind === 'kl' ? (j.keyframe_lead >= j.max_keyframe_lead ? 'idle · keyframes are ahead' : 'idle') : 'idle';
+      l.prog.style.width = '0%';
+    }
+  }
+  for (const l of board.lanes) l.nl.style.transform = `translateX(${(now - t0) * px}px)`;
+  const back = board.pin !== null;
+  $('plive').classList.toggle('on', !back);
+  $('axl').classList.toggle('back', back);
+  $('axl').textContent = back ? `${clock(ref)} · ${Math.round(now - ref)} s behind` : 'live';
+  const sc = $('scrub');
+  if (sc && !board.sliding) { sc.min = lo; sc.max = Math.max(now, lo + 0.01); sc.value = ref; }
+  // Time axis: stream clock, sliding with the bars.
+  const tk = 15, first = Math.ceil(t0 / tk) * tk;
+  for (const l of board.lanes) { l.track.style.backgroundSize = tk * px + 'px 100%'; l.track.style.backgroundPosition = (first - t0) * px + 'px 0'; }
+  board.ticks.forEach((el, i) => {
+    const t = first + i * tk, x = (t - t0) * px;
+    el.style.transform = `translateX(${x}px)`; el.style.opacity = t < 0 || x < 8 || x > board.W - 30 ? 0 : 1; el.textContent = clock(t);
+  });
+}
+requestAnimationFrame(frame);
+setInterval(() => {
+  const st = $('status'), on = !!main.sid;
+  const k = !on ? '' : board.stalled || main.playingSeq === null ? 'wait' : 'live';
+  st.className = 'status ' + k;
+  st.lastChild.textContent = !on ? 'Idle' : k === 'live' ? 'Live' : 'Buffering';
+}, 300);
+
+function renderPipe(j, list) {
+  if (!j || !j.jobs) return;
+  const kfMode = j.mode === 'keyframe';
+  const key = j.id + j.mode + j.renderers;
+  if (key !== board.key) { board.key = key; buildBoard(j); }
+  // Follow the server clock; never run backwards by more than a poll's delay.
+  const est = srvNow();
+  board.now = board.sid === j.id ? Math.max(j.now_seconds, est - .2) : j.now_seconds;
+  board.perf = performance.now(); board.sid = j.id; board.j = j; board.list = list;
+  const m = j.metrics || {};
+  board.eta = (m.render_seconds && m.render_seconds.p50) || null;
+  board.tk = (m.keyframe_seconds && m.keyframe_seconds.p50) || null;
+  board.kf.clear(); for (const k of j.keyframes || []) board.kf.set(k.index, k.url);
+  syncSpans(j);
+
+  const act = j.jobs.filter(b => b.end === null && b.kind !== 'keyframe');
+  const sc = act.find(b => b.kind === 'scout');
+  const stats = [`<span class="badge ${j.mode}">${j.mode} mode</span>`];
+  if (j.mode === 'anchor') {
+    stats.push(`<span class="stat ${sc ? 'hot' : ''}">scout chain: <b>${sc ? 'clip #' + sc.seq + ' on ' + LANE[sc.renderer] : 'idle'}</b></span>`);
+    stats.push(`<span class="stat">anchors ready: <b>${j.anchors}</b></span>`);
+    stats.push(`<span class="stat">finals waiting: <b>${j.finals_waiting.length ? j.finals_waiting.map(q => '#' + q).join(' ') : 'none'}</b></span>`);
+  }
+  if (kfMode) {
+    stats.push(`<span class="stat">keyframe time: <b>${f1(m.keyframe_seconds.p50)} s</b></span>`);
+    stats.push(`<span class="stat">render time p50 / p99: <b>${f1(m.render_seconds.p50)} / ${f1(m.render_seconds.p99)} s</b></span>`);
+    stats.push(`<span class="stat ${m.capacity_ok === false ? 'warn' : m.capacity_ok ? 'hot' : ''}">capacity N·L/T: <b>${f1(m.capacity, 2)}</b></span>`);
+    stats.push(`<span class="stat">buffer: <b>${f1(m.buffer_seconds, 0)} s</b> · stalls: <b>${m.stalls}</b></span>`);
+    stats.push(`<span class="stat">chat → clip: <b>${f1(m.chat_to_ready_seconds.p50)} s</b></span>`);
+    if (j.image_chained) stats.push(`<span class="stat warn">image model failed: <b>chaining real frames</b></span>`);
+  }
+  stats.push(`<span class="stat">rendering now: <b>${act.length}/${j.renderers}</b></span>`);
+  if (m.all_renderers_busy !== undefined) stats.push(`<span class="stat ${m.all_renderers_busy > .5 ? 'hot' : ''}">all renderers busy: <b>${Math.round(100 * m.all_renderers_busy)}%</b></span>`);
+  if (m.renderer_uptime) stats.push(`<span class="stat">uptime: <b>${m.renderer_uptime.map((v, i) => LANE[i] + ' ' + Math.round(100 * v) + '%').join(' · ')}</b></span>`);
+  $('ptop').innerHTML = stats.join('');
+
+  // Left-card thumbnails: the keyframe pair of the clip a renderer is on, or the picture just made.
+  for (const l of board.lanes) {
+    if (l.kind === 'r') {
+      const a = j.jobs.filter(b => b.renderer === l.idx && b.kind !== 'keyframe').pop();
+      l.subEl.textContent = (mon.names && mon.names[l.idx]) || '';
+      const h = kfMode && a ? `<img src="${board.kf.get(a.seq) || ''}" alt=""><span>&#8594;</span><img src="${board.kf.get(a.seq + 1) || ''}" alt="">` : '';
+      if (l.thumbs.dataset.h !== h) { l.thumbs.dataset.h = h; l.thumbs.innerHTML = h; }
+    } else if (l.kind === 'kl') {
+      const last = (j.keyframes || []).slice(-3);
+      const h = last.map(k => `<img src="${k.url}" alt="K${k.index}">`).join('');
+      if (l.thumbs.dataset.h !== h) { l.thumbs.dataset.h = h; l.thumbs.innerHTML = h; }
+    }
+  }
+
+  // One card per clip: its two keyframes and where it is in the pipeline.
+  const anchor = j.mode === 'anchor' || kfMode;
+  const labels = anchor ? [kfMode ? 'Keyframe' : 'Scout', 'Waiting', 'Render', 'Ready', 'Play'] : ['Plan', 'Render', 'Ready', 'Play'];
+  const inList = new Set(list.map(c => c.seq));
+  const from = Math.max(0, j.cursor, j.next_seq - 5);
+  const cards = $('cards');
+  for (const [q, c] of board.cards) if (q < from) { c.el.remove(); board.cards.delete(q); }
+  for (let q = from; q < j.next_seq; q++) {
+    const scout = j.jobs.find(b => b.kind === 'scout' && b.seq === q);
+    const fin = j.jobs.find(b => b.kind !== 'scout' && b.kind !== 'keyframe' && b.seq === q);
+    let at;
+    if (q < j.cursor) at = labels.length;
+    else if (q === main.playingSeq) at = labels.length - 1;
+    else if (inList.has(q)) at = labels.length - 2;
+    else if (fin && fin.end === null) at = anchor ? 2 : 1;
+    else if (anchor && j.finals_waiting.includes(q)) at = 1;
+    else at = 0;
+    let c = board.cards.get(q);
+    if (!c) {
+      const el = document.createElement('div'); el.className = 'cc';
+      el.innerHTML = `<div class="cch"><b>Clip #${q}</b><span class="who"></span></div><div class="ccimg"></div><div class="pills"></div>`;
+      cards.append(el); c = { el, sig: '', img: '' }; board.cards.set(q, c);
+    }
+    const who = fin ? 'on ' + LANE[fin.renderer] : '';
+    c.el.querySelector('.who').textContent = who;
+    c.el.classList.toggle('done', at === labels.length);
+    const img = kfMode ? `<img src="${board.kf.get(q) || ''}" alt=""><span>&#8594;</span><img src="${board.kf.get(q + 1) || ''}" alt="">` : '';
+    if (c.img !== img) { c.img = img; c.el.querySelector('.ccimg').innerHTML = img; }
+    const pills = labels.map((l, i) => {
+      let cls = 'pill';
+      if (i < at) cls += ' done';
+      else if (i === at && at < labels.length) cls += ' now';
+      if (at === labels.length) cls = 'pill ok';
+      return `<div class="${cls}">${l}${i === (anchor ? 2 : 1) && fin && i <= at ? ' ' + LANE[fin.renderer] : ''}${j.mode === 'anchor' && i === 0 && scout ? ' ' + LANE[scout.renderer] : ''}</div>`;
+    }).join('');
+    if (c.sig !== pills) { c.sig = pills; c.el.querySelector('.pills').innerHTML = pills; }
+  }
+}
 
 // Per-renderer load, sampled from the media servers' own job lists.
 const mon = { timer: null, samples: 0, both: 0, busy: {} };
@@ -356,12 +840,13 @@ function startMon() {
   mon.timer = setInterval(pollMon, 2000); pollMon();
 }
 function stopMonIfIdle() {
-  if (!main.sid && !second.sid && mon.timer) { clearInterval(mon.timer); mon.timer = null; }
+  if (!main.sid && mon.timer) { clearInterval(mon.timer); mon.timer = null; }
 }
 async function pollMon() {
   let res; try { res = await (await fetch('/check/jobs')).json(); } catch { return; }
   const names = Object.keys(res); if (!names.length) return;
   mon.samples++;
+  mon.names = names.map(u => u.replace(/^https?:\/\//, '').replace(/:\d+$/, ''));
   const t = $('rend'); t.innerHTML = '';
   let busyNow = 0;
   for (const u of names) {
@@ -378,14 +863,15 @@ async function pollMon() {
 
 async function startMain() {
   if (!await main.start($('character').value)) return false;
-  $('start').disabled = true; $('stop').disabled = false;
+  $('start').disabled = true; $('stop').disabled = false; $('mode').disabled = true;
   sysMsg('stream started: ' + $('character').value);
   return true;
 }
 $('start').onclick = startMain;
 $('stop').onclick = async () => {
   await main.stop();
-  $('start').disabled = false; $('stop').disabled = true; sysMsg('stream ended');
+  resetBoard();
+  $('start').disabled = false; $('stop').disabled = true; $('mode').disabled = false; sysMsg('stream ended');
 };
 $('chatform').onsubmit = async e => {
   e.preventDefault();
@@ -396,28 +882,24 @@ $('chatform').onsubmit = async e => {
 function renderChips() {
   const box = $('chips'); box.innerHTML = '';
   const s = SCENARIOS[$('scenario').value];
-  for (const t of [...s.steps, ...GENERIC]) {
+  const todo = [...s.steps, ...GENERIC].filter(t => !chatLog.some(e => e.text === t));
+  for (const t of todo.slice(0, 4)) {
     const b = document.createElement('button'); b.textContent = t; b.type = 'button';
     b.onclick = () => sendChat('ann', t);
     box.append(b);
   }
 }
 const keys = Object.keys(SCENARIOS);
-for (const [k, s] of Object.entries(SCENARIOS)) for (const id of ['scenario', 'scenario2']) { const o = document.createElement('option'); o.value = k; o.textContent = s.name; $(id).append(o); }
-$('scenario2').value = keys[1];
+for (const [k, s] of Object.entries(SCENARIOS)) for (const id of ['scenario']) { const o = document.createElement('option'); o.value = k; o.textContent = s.name; $(id).append(o); }
 $('scenario').onchange = () => { $('character').value = SCENARIOS[$('scenario').value].opening; renderChips(); };
 $('character').value = SCENARIOS.sea.opening; renderChips();
 
-$('start2').onclick = async () => {
-  if (await second.start(SCENARIOS[$('scenario2').value].opening)) { $('start2').disabled = true; $('stop2').disabled = false; }
-};
-$('stop2').onclick = async () => { await second.stop(); $('start2').disabled = false; $('stop2').disabled = true; };
 
 let scnStop = false;
 $('stopscn').onclick = () => { scnStop = true; };
 async function runScenario() {
   const s = SCENARIOS[$('scenario').value], st = t => { $('scnstate').textContent = t; };
-  scnStop = false; $('runscn').disabled = true; $('runboth').disabled = true; $('stopscn').disabled = false;
+  scnStop = false; $('runscn').disabled = true; $('stopscn').disabled = false;
   try {
     $('character').value = s.opening;
     if (main.sid) await $('stop').onclick();
@@ -436,21 +918,14 @@ async function runScenario() {
     const ok = !scnStop && used === s.steps.length;
     st(scnStop ? 'stopped' : `${ok ? '✔ PASS' : '✘ FAIL'}: ${used}/${s.steps.length} directions ended up in a clip prompt`);
     sysMsg(`scenario "${s.name}": ${used}/${s.steps.length} directions used; clips: ` + sent.map(e => e.usedSeq === null ? '-' : '#' + e.usedSeq).join(' '));
-  } finally { $('runscn').disabled = false; $('runboth').disabled = false; $('stopscn').disabled = true; }
+  } finally { $('runscn').disabled = false; $('stopscn').disabled = true; }
 }
 $('runscn').onclick = runScenario;
-$('runboth').onclick = async () => {
-  if (second.sid) await $('stop2').onclick();
-  const other = keys[(keys.indexOf($('scenario').value) + 1) % keys.length];
-  $('scenario2').value = other;
-  await $('start2').onclick();
-  await runScenario();
-};
 
 async function mock() {
-  await api('POST', '/mock', { llm_down: $('llmdown').checked, fail_renderer: $('failb').checked ? 18201 : null, render_seconds: +$('rt').value });
+  await api('POST', '/mock', { llm_down: $('llmdown').checked, fail_renderer: $('failb').checked ? 18201 : null, render_seconds: +$('rt').value, image_down: $('imgdown').checked });
 }
-['llmdown', 'failb', 'rt'].forEach(i => $(i).onchange = mock);
+['llmdown', 'failb', 'rt', 'imgdown'].forEach(i => $(i).onchange = mock);
 
 let rec = null, recChunks = [], recTimer = null, recStart = 0;
 function recStop() { if (rec && rec.state !== 'inactive') rec.stop(); }
@@ -466,7 +941,7 @@ $('rec').onclick = async () => {
   rec.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
   rec.onstop = () => {
     clearInterval(recTimer); stream.getTracks().forEach(t => t.stop());
-    $('rec').classList.remove('on'); $('rec').innerHTML = '&#9679; Record';
+    $('rec').classList.remove('on'); $('rec').innerHTML = '<i class="recdot"></i> Record';
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(recChunks, { type: 'video/webm' }));
     a.download = 'live-video-demo-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.webm';
@@ -516,7 +991,6 @@ const TESTS = {
   async cancel() {
     if (!main.sid) return ['fail', 'start the stream first'];
     tlog('  ending the stream and asking each media server for its jobs...', 'run');
-    if (second.sid) await $('stop2').onclick();
     $('stop').click(); const t0 = Date.now(); let res;
     const active = s => /queued|pending|running|progress|process|render/i.test(s || '');
     while (Date.now() - t0 < 60000) {
@@ -544,6 +1018,19 @@ document.querySelectorAll('#tests button').forEach(b => b.onclick = async () => 
   try { for (const n of b.dataset.t === 'all' ? ['chat', 'pressure', 'cancel'] : [b.dataset.t]) await runTest(n); }
   finally { testRunning = false; document.querySelectorAll('#tests button').forEach(x => x.disabled = false); }
 });
+async function loadModes() {
+  const m = await (await fetch('/mode')).json();
+  $('mode').innerHTML = m.available.map(x => `<option${x === m.current ? ' selected' : ''}>${x}</option>`).join('');
+  $('mode').dataset.current = m.current;
+}
+$('mode').onchange = async () => {
+  const want = $('mode').value;
+  const r = await fetch('/mode', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: want }) });
+  if (!r.ok) { sysMsg('mode switch failed: ' + (await r.json()).detail); await loadModes(); return; }
+  $('mode').dataset.current = want; board.key = '';
+  sysMsg('continuity mode: ' + want + ' (engine restarted)');
+};
+loadModes();
 fetch('/mock').then(r => r.json()).then(m => { if (m.real) { $('simbox').style.display = 'none'; document.title += ' (REAL media server)'; } });
 </script>
 </body>

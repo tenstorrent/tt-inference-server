@@ -93,6 +93,15 @@ pub struct MockState {
     pub peak_jobs: AtomicUsize,
     /// While set, mock jobs finish as `failed`.
     pub jobs_fail: AtomicBool,
+    /// Image-job mock under `/mockimage` (same shape as the FLUX.3 klein routes);
+    /// picture N is the bytes of a JPEG header followed by `img-N`.
+    pub images: std::sync::Mutex<std::collections::HashMap<String, Instant>>,
+    /// How long a mock image job takes, in ms.
+    pub image_ms: AtomicUsize,
+    /// While set, every image request answers 503.
+    pub images_down: AtomicBool,
+    /// While set, finished images are served as text instead of a picture.
+    pub images_bad: AtomicBool,
 }
 
 impl MockState {
@@ -342,6 +351,49 @@ async fn mock_handle(
     }
 
     state.requests.lock().unwrap().push(recorded.clone());
+
+    if let Some(rest) = path.strip_prefix("/mockimage/") {
+        if state.images_down.load(Ordering::SeqCst) {
+            return Ok(text_response(503, "image model down"));
+        }
+        let delay = Duration::from_millis(state.image_ms.load(Ordering::SeqCst) as u64);
+        if rest == "generations" && parts.method == Method::POST {
+            let mut images = state.images.lock().unwrap();
+            let id = format!("img-{}", images.len());
+            images.insert(id.clone(), Instant::now());
+            return Ok(json_response(
+                202,
+                serde_json::json!({"id": id, "status": "queued"}),
+            ));
+        }
+        let rest = rest.strip_prefix("jobs/").unwrap_or(rest);
+        let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let started = state.images.lock().unwrap().get(id).copied();
+        let Some(started) = started else {
+            return Ok(text_response(404, "no such image job"));
+        };
+        let done = started.elapsed() >= delay;
+        return Ok(match tail {
+            "" => {
+                let status = if done { "completed" } else { "in_progress" };
+                json_response(200, serde_json::json!({"id": id, "status": status}))
+            }
+            "content/0" if done => {
+                let mut bytes = vec![0xFF, 0xD8, 0xFF];
+                bytes.extend_from_slice(id.as_bytes());
+                let mut r = text_response(200, bytes);
+                let kind = if state.images_bad.load(Ordering::SeqCst) {
+                    "text/plain"
+                } else {
+                    "image/jpeg"
+                };
+                r.headers_mut()
+                    .insert("content-type", HeaderValue::from_static(kind));
+                r
+            }
+            _ => text_response(409, "not completed"),
+        });
+    }
 
     if let Some(rest) = path.strip_prefix("/mockvideo/generations") {
         let delay = Duration::from_millis(state.job_ms.load(Ordering::SeqCst) as u64);
