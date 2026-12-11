@@ -304,7 +304,9 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",
     }
     if runner not in _CPP_VIDEO_NO_WEIGHT_CACHE:
-        env_vars["TT_DIT_CACHE_DIR"] = "/home/container_app_user/cache_root/tt_dit_cache"
+        env_vars["TT_DIT_CACHE_DIR"] = (
+            "/home/container_app_user/cache_root/tt_dit_cache"
+        )
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "
         f"MODEL_RUNNER={runner}, DEVICE={cpp_device}, DEVICE_IDS={device_ids}"

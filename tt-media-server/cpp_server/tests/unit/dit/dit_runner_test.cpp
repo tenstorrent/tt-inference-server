@@ -76,13 +76,11 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 // -- registry and tables ----------------------------------------------------
 
 TEST(DiTRegistry, ServesTheRunnersOfThisServer) {
-  const std::vector<std::string> expected = {"tt-minimax-h3-fl2va",
-                                             "tt-minimax-h3-fl2va-lightx2v",
-                                             "tt-minimax-h3-ref2va",
-                                             "tt-minimax-h3-ref2va-lightx2v",
-                                             "tt-mochi-1",
-                                             "tt-wan2.2",
-                                             "tt-wan2.2-i2v"};
+  const std::vector<std::string> expected = {
+      "tt-minimax-h3-fl2va",  "tt-minimax-h3-fl2va-lightx2v",
+      "tt-minimax-h3-ref2va", "tt-minimax-h3-ref2va-lightx2v",
+      "tt-mochi-1",           "tt-wan2.2",
+      "tt-wan2.2-i2v"};
   EXPECT_EQ(supportedRunners(), expected);
 }
 
