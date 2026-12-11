@@ -175,6 +175,7 @@
   .bar.enter { animation: pop .3s var(--ease); }
   .bar.live::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 35%, oklch(100% 0 0 / .35) 50%, transparent 65%); background-size: 220% 100%; animation: sheen 1.6s linear infinite; }
   .bar.fail { --c1: var(--bad); }
+  .bar.chat b::after { content: " · chat"; font-weight: 500; opacity: .9; }
   .bar.scout { background: repeating-linear-gradient(135deg, var(--c1) 0 8px, color-mix(in oklab, var(--c1) 70%, white) 8px 16px); }
   .bar.stall { background: repeating-linear-gradient(135deg, oklch(94% .04 25) 0 8px, oklch(90% .06 25) 8px 16px); color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
   .bar.play { --c1: var(--ok); }
@@ -658,6 +659,8 @@ function syncSpans(j) {
     if (!sp) continue;
     sp.end = b.end;
     sp.el.classList.toggle('live', b.end === null);
+    sp.el.classList.toggle('chat', !!b.chat);
+    sp.el.title = b.chat ? 'from chat: ' + b.chat : '';
     sp.el.classList.toggle('fail', b.end !== null && !b.ok);
     const dur = b.end === null ? '' : f1(b.end - b.start) + ' s';
     sp.el.querySelector('small').textContent = isKey ? dur : (kf ? `K${b.seq} → K${b.seq + 1}` + (dur ? ' · ' + dur : '') : dur);

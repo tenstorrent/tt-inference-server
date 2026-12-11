@@ -36,8 +36,8 @@ route:
     keyframe_source: image
     image_upstream: klein               # the image model server
     # image_path: /v1/generations/black-forest-labs/flux-3-image-klein   # default
-    # image_params: { size: 1K }                                         # merged into every image request
-    # image_max_refs: 2                                                  # reference pictures per image request; the klein server of this version takes 1
+    image_params: { size: 1K }          # merged into every image request; this klein server takes 1K, 2K or 4K
+    image_max_refs: 1                   # reference pictures per image request; this klein server takes 1
     first_frame_as_image_prompt: true   # the C++ media server takes keyframes as image_prompts
     first_frame_path: /v1/videos/generations/i2v
     clip_seconds: 10

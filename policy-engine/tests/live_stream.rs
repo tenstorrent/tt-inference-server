@@ -681,6 +681,104 @@ async fn chat_before_a_keyframe_reaches_its_beat() {
 }
 
 #[tokio::test]
+async fn chat_frames_and_clips_say_they_come_from_chat() {
+    let h = start(&keyframe_extra("queue_depth: 6"), 50).await;
+    h.mock.state.image_ms.store(300, Ordering::SeqCst);
+    let id = create(&h).await;
+    wait_for("the first image job", async || {
+        !posts(&h, "/mockimage/generations").is_empty()
+    })
+    .await;
+    h.post_json(
+        &format!("/v1/streams/{id}/chat"),
+        r#"{"user": "ann", "text": "make her dance"}"#,
+    )
+    .await;
+    wait_for("the first clip", async || {
+        status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 1
+    })
+    .await;
+
+    let st = status(&h, &id).await;
+    let from_chat: Vec<&Value> = st["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| !k["chat"].is_null())
+        .collect();
+    assert_eq!(from_chat.len(), 1, "{st}");
+    assert_eq!(from_chat[0]["chat"], "ann: make her dance");
+    assert!(
+        st["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["kind"] == "keyframe" && j["chat"] == "ann: make her dance"),
+        "the image job is marked"
+    );
+    let clips = h.get(&format!("/v1/streams/{id}/clips")).await.json();
+    assert_eq!(clips["data"][0]["chat"], true, "{clips}");
+}
+
+#[tokio::test]
+async fn two_chats_in_a_row_both_reach_the_player_in_order() {
+    let h = start(
+        &keyframe_extra("buffer_clips: 6\n        max_keyframe_lead: 2"),
+        400,
+    )
+    .await;
+    h.mock.state.image_ms.store(30, Ordering::SeqCst);
+    let id = create(&h).await;
+    wait_for("clips in the pipeline", async || {
+        posts(&h, "/mockvideo/generations").len() >= 2
+    })
+    .await;
+    let chat_frames = async |text: &str| {
+        status(&h, &id).await["keyframes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["chat"].as_str().is_some_and(|c| c.contains(text)))
+    };
+    h.post_json(
+        &format!("/v1/streams/{id}/chat"),
+        r#"{"user": "ann", "text": "make her dance"}"#,
+    )
+    .await;
+    wait_for("the first chat frame", async || {
+        chat_frames("make her dance").await
+    })
+    .await;
+    h.post_json(
+        &format!("/v1/streams/{id}/chat"),
+        r#"{"user": "bob", "text": "rain starts"}"#,
+    )
+    .await;
+    wait_for("the second chat frame", async || {
+        chat_frames("rain starts").await
+    })
+    .await;
+
+    // A player: take every clip as it comes and note the ones made from chat.
+    let mut chat_clips: Vec<u64> = Vec::new();
+    wait_for("both chat clips played", async || {
+        let list = h.get(&format!("/v1/streams/{id}/clips")).await.json();
+        for c in list["data"].as_array().unwrap() {
+            let seq = c["seq"].as_u64().unwrap();
+            if c["chat"] == true && !chat_clips.contains(&seq) {
+                chat_clips.push(seq);
+            }
+            h.request("DELETE", &format!("/v1/streams/{id}/clips/{seq}"), &[], "")
+                .await;
+        }
+        chat_clips.len() >= 2
+    })
+    .await;
+    assert!(chat_clips[0] < chat_clips[1], "{chat_clips:?}");
+    assert_eq!(status(&h, &id).await["clips_failed"], 0);
+}
+
+#[tokio::test]
 async fn chat_drops_pairs_that_wait_for_a_renderer_and_restarts_from_the_chat() {
     // Two renderers never finish; the pair for clip 2 waits and the buffer is full.
     let h = start(

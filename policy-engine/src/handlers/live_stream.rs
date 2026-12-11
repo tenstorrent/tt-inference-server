@@ -61,6 +61,9 @@ use crate::plugin::{BodyNeed, BuildCtx, Handler, RequestCtx, parse_with};
 use crate::stages::enhancer::{clean_output, sanitize_input};
 
 const BASE: &str = "/v1/streams";
+
+/// A keyframe as a data URI. Cloning shares it: frames sit in several queues at once.
+type Frame = Arc<str>;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_UPSTREAM_JSON: usize = 1024 * 1024;
 const MAX_CLIP_BYTES: usize = 256 * 1024 * 1024;
@@ -72,6 +75,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REFERENCE_BODY: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const KEYFRAMES_KEPT: usize = 32;
+const CHAT_TEXTS_KEPT: usize = 64;
 
 /// Clip start frames kept for restarting the stream after chat.
 const CLIP_FIRSTS_KEPT: usize = 24;
@@ -245,9 +249,9 @@ struct Clip {
 struct FinalClip {
     seq: u64,
     prompt: String,
-    first: Option<String>,
+    first: Option<Frame>,
     /// Absent when the image model failed: the clip renders from `first` alone.
-    last: Option<String>,
+    last: Option<Frame>,
     /// Renders tried and failed; a clip is retried once on any free renderer.
     retries: u8,
     /// The stream is chaining because the image model is down: this clip's real
@@ -275,9 +279,9 @@ struct KeyState {
     /// The character reference image as a data URI; every keyframe request
     /// carries it so the identity does not drift. Absent until the stream
     /// has one (given at creation, or the first keyframe).
-    reference: Option<String>,
+    reference: Option<Frame>,
     /// The newest keyframe: the first frame of the next clip.
-    last: Option<String>,
+    last: Option<Frame>,
     /// Set while the stream chains because the image model failed: the clip
     /// whose real last frame becomes the next keyframe. No new keyframe is
     /// made until then.
@@ -296,6 +300,8 @@ struct KeyEntry {
     at: f64,
     mime: &'static str,
     bytes: Bytes,
+    /// The chat lines this frame was made for.
+    chat: Option<String>,
 }
 
 /// Counters behind the per-stream metrics in the status.
@@ -394,6 +400,8 @@ struct State {
     /// line that arrives meanwhile waits for its own turn instead of restarting
     /// this one, so steady chat cannot keep klein from ever finishing.
     chat_turn: Option<u64>,
+    /// Sequence number of a chat clip -> the chat lines it was made for.
+    chat_text: BTreeMap<u64, String>,
     stats: Stats,
     /// Chat lines the last `plan` took, kept so a plan that is thrown away
     /// gives them back.
@@ -406,7 +414,7 @@ struct State {
     /// Beats the planner wrote ahead of the clips that need them.
     plan_queue: VecDeque<String>,
     /// First frame of each clip a renderer took, so the stream can restart from one.
-    clip_first: BTreeMap<u64, String>,
+    clip_first: BTreeMap<u64, Frame>,
     /// Dropped clips a renderer is still on: their result is thrown away.
     discard: BTreeSet<u64>,
     /// With `anchor_clip_seconds`: scout clips finished, one keyframe each.
@@ -536,6 +544,7 @@ impl State {
     /// A keyframe turn was thrown away: free its sequence number and beat, and
     /// give the chat lines its plan took back to the queue.
     fn abandon(&mut self, seq: u64) {
+        self.chat_text.remove(&seq);
         // A chat line may already have dropped this clip and taken its beat.
         if self.inflight.remove(&seq) {
             self.beats.pop_back();
@@ -577,10 +586,11 @@ impl State {
         seconds: Option<f64>,
         mime: &'static str,
         bytes: Bytes,
+        chat: Option<String>,
     ) {
         let index = self.keys.count;
         self.keys.count += 1;
-        self.keys.last = Some(data_uri(mime, &bytes));
+        self.keys.last = Some(data_uri(mime, &bytes).into());
         if let Some(sec) = seconds {
             push_sample(&mut self.stats.keyframe_s, sec);
         }
@@ -594,6 +604,7 @@ impl State {
             at,
             mime,
             bytes,
+            chat,
         });
     }
 
@@ -936,7 +947,7 @@ impl LiveStreamHandler {
                     "`reference_image` needs `keyframe_source` on this stream policy",
                 ));
             }
-            Some(r) => Some(reference_data_uri(r)?),
+            Some(r) => Some(Frame::from(reference_data_uri(r)?)),
         };
 
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -1048,6 +1059,7 @@ impl LiveStreamHandler {
                     "kind": k.kind,
                     "seconds": k.seconds,
                     "at": k.at,
+                    "chat": k.chat,
                     "url": format!("{BASE}/{}/keyframes/{}", s.id, k.index),
                 })
             })
@@ -1101,6 +1113,11 @@ impl LiveStreamHandler {
                 "renderer": x.renderer,
                 "kind": x.kind,
                 "seq": x.seq,
+                "chat": if x.kind == "keyframe" {
+                    x.seq.checked_sub(1).and_then(|q| st.chat_text.get(&q))
+                } else {
+                    st.chat_text.get(&x.seq)
+                },
                 "start": x.start.as_secs_f64(),
                 "end": x.end.map(|e| e.as_secs_f64()),
                 "ok": x.ok,
@@ -1243,8 +1260,10 @@ impl LiveStreamHandler {
 impl Handler for LiveStreamHandler {
     fn request_body(&self, req: &RequestCtx) -> BodyNeed {
         if req.method == Method::POST {
+            // Only a new stream can carry a reference image.
+            let creates = req.uri.path().trim_end_matches('/') == BASE;
             BodyNeed::Buffered {
-                max_bytes: Some(if self.cfg.s.keyframe_source.is_some() {
+                max_bytes: Some(if creates && self.cfg.s.keyframe_source.is_some() {
                     MAX_REFERENCE_BODY
                 } else {
                     MAX_REQUEST_BYTES
@@ -1524,8 +1543,8 @@ async fn scout_turn(
             s.lock().finals.push_back(FinalClip {
                 seq,
                 prompt,
-                first,
-                last: Some(last),
+                first: first.map(Frame::from),
+                last: Some(Frame::from(last)),
                 retries: 0,
                 chain_back: false,
             });
@@ -1677,6 +1696,17 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
         st.chat_at.insert(seq, t);
         st.chat_seqs.insert(seq);
         st.chat_turn = Some(seq);
+        let text = st
+            .last_drained
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        st.chat_text
+            .insert(seq, text.chars().take(MAX_CHAT_CHARS).collect());
+        while st.chat_text.len() > CHAT_TEXTS_KEPT {
+            st.chat_text.pop_first();
+        }
     }
     // The previous keyframe carries the scene, the reference the identity.
     let mut refs = vec![first.clone()];
@@ -1714,13 +1744,15 @@ async fn keyframe_turn(cfg: &Config, s: &Session, stop: &mut watch::Receiver<boo
                 abandon_turn(s, seq);
                 return true;
             }
-            clip.last = Some(data_uri(mime, &bytes));
+            clip.last = Some(data_uri(mime, &bytes).into());
+            let chat = st.chat_text.get(&seq).cloned();
             st.push_keyframe(
                 s.created.elapsed().as_secs_f64(),
                 "image",
                 Some(started.elapsed().as_secs_f64()),
                 mime,
                 bytes,
+                chat,
             );
             st.finals.push_back(clip);
             st.end_chat_turn(seq);
@@ -1770,13 +1802,13 @@ fn abandon_turn(s: &Session, seq: u64) {
 async fn first_keyframe(
     cfg: &Config,
     s: &Session,
-    reference: Option<String>,
+    reference: Option<Frame>,
     skip_image: bool,
     stop: &mut watch::Receiver<bool>,
 ) -> bool {
     if !skip_image {
         let started = Instant::now();
-        let refs: Vec<String> = reference
+        let refs: Vec<Frame> = reference
             .iter()
             .take(cfg.s.image_max_refs)
             .cloned()
@@ -1792,7 +1824,7 @@ async fn first_keyframe(
                 {
                     let mut st = s.lock();
                     if st.keys.reference.is_none() {
-                        st.keys.reference = Some(data_uri(mime, &bytes));
+                        st.keys.reference = Some(data_uri(mime, &bytes).into());
                     }
                 }
                 set_keyframe(
@@ -1857,14 +1889,14 @@ fn set_keyframe(
     bytes: Bytes,
 ) {
     let at = s.created.elapsed().as_secs_f64();
-    s.lock().push_keyframe(at, kind, seconds, mime, bytes);
+    s.lock().push_keyframe(at, kind, seconds, mime, bytes, None);
 }
 
 /// One image request; a second try if it fails.
 async fn klein_twice(
     cfg: &Config,
     prompt: &str,
-    refs: &[String],
+    refs: &[Frame],
 ) -> Result<(&'static str, Bytes), String> {
     match klein(cfg, prompt, refs).await {
         Ok(img) => Ok(img),
@@ -1880,14 +1912,17 @@ async fn klein_twice(
 async fn klein(
     cfg: &Config,
     prompt: &str,
-    refs: &[String],
+    refs: &[Frame],
 ) -> Result<(&'static str, Bytes), String> {
     let up = cfg.image.as_ref().ok_or("no image upstream")?;
     let bearer = cfg.bearer.as_ref();
     let mut body = cfg.s.image_params.clone();
     body.insert("prompt".into(), Value::String(prompt.to_string()));
     if !refs.is_empty() {
-        body.insert("images".into(), json!(refs));
+        body.insert(
+            "images".into(),
+            json!(refs.iter().map(|r| &**r).collect::<Vec<&str>>()),
+        );
     }
     let bytes = serde_json::to_vec(&Value::Object(body)).map_err(|e| e.to_string())?;
     let created = json_call(up, Method::POST, &cfg.s.image_path, bearer, Some(bytes)).await?;
