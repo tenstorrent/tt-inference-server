@@ -618,9 +618,14 @@ codes, error cases and the `Range` behaviour are the same):
   is noise. Other devices keep the Python server's default (traced);
   `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
-- The Wan2.2 I2V fine-tunes (`tt-wan2.2-i2v-anisora`, `-distill`, `-lora`, `-lightning`) have not been run on a device through this server.
-  The four I2V fine-tunes are covered by unit tests with a fake pipeline only; they have
-  not run on a device.
+- The Wan2.2 I2V fine-tunes (`tt-wan2.2-i2v-anisora`, `-distill`, `-lora`, `-lightning`)
+  have run on one Blackhole Galaxy through this server (`DEVICE=bh-galaxy`, 4x8, tt-metal
+  of the `local-4129f9d-main5c39df5` image). For the same prompt, seed and input image the
+  mp4 of each is byte-identical to the one the Python server writes. Client wall time on
+  Distill is 20.2 and 21.2 s (Python 22.1 and 22.3 s) and on AniSora 36.3 s twice (Python
+  38.5 and 38.7 s). The I2V routes (upload, status, download, cancel, delete, jobs) pass
+  25 of 25 checks on the LoRA variant. Time to ready follows the tt_dit cache (1090 s to
+  2039 s with cold caches), so it says nothing about the server's speed.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
