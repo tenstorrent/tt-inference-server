@@ -8827,7 +8827,6 @@ templates:
       enable_auto_tool_choice: true
       tool-parser-plugin: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_tool_parser.py
       tool_call_parser: qwen4_coder
-      tool-strict-level: parameter
       reasoning-effort-map: '{"max": "xhigh", "medium": "high", "minimal": "low"}'
       kv-transfer-config: '{"kv_connector": "OffloadingConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"spec_name": "TTOffloadingSpec", "spec_module_path": "agentic_models.models.qwen4_35b_a3b.vllm.offload.tt_offload_spec2",
         "block_size": 1024}}'
