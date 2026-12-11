@@ -8794,7 +8794,6 @@ templates:
       QWEN4_PLE_FMT: bfp8
       QWEN4_KV_FMT: bfp8
       QWEN4_POOL_LONG_CORES: '1'
-      QWEN4_DRAM_PEAK: '1'
       QWEN4_KV_POOL_TOKENS: '1607680'  # RC1.2: pinned as the lab serves or1m (unpinned the adapter gives 1476608)
       QWEN4_OFFLOAD_GB: '96'
       QWEN4_DECODE_BUCKETS: auto
