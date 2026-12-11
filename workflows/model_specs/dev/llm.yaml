@@ -8634,3 +8634,33 @@ templates:
         tool_call_parser: mistral
         reasoning_parser: mistral
   status: EXPERIMENTAL
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md)
+# for Kimi-K3.1-Pro, served under its HF repo name. The checkpoint ships
+# MXFP4 weights (quantization-aware trained). It serves images so ChartQA Pro
+# runs.
+- weights:
+    - moonshotai/Kimi-K3.1-Pro
+  impl: tt_transformers
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 1048576  # 1024 * 1024
+      default_impl: true
+      vllm_args:
+        trust_remote_code: true
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: kimi_k3
+        reasoning_parser: kimi_k3
+  status: EXPERIMENTAL
+  metadata:
+    moonshotai/Kimi-K3.1-Pro:
+      # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
+      # spec-decode, agentic-traces) must trust remote code to load it.
+      tokenizer_trust_remote_code: true

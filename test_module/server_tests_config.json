@@ -75,6 +75,7 @@
       "mistralai/Mistral-Large-4-1T-A52B",
       "MiniMaxAI/MiniMax-M2.7",
       "moonshotai/Kimi-K2.7-Code",
+      "moonshotai/Kimi-K3.1-Pro",
       "google/gemma-4-31B-it",
       "google/gemma-4-12B-it",
       "zai-org/GLM-5.3",
@@ -671,6 +672,16 @@
       "category": "LLM",
       "compatible_devices": [
         "super_cluster"
+      ]
+    },
+    "kimi_k3_1_pro": {
+      "id_name": "kimi-k3.1-pro",
+      "weights": [
+        "moonshotai/Kimi-K3.1-Pro"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
       ]
     },
     "glm_5_3": {

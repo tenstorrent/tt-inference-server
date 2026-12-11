@@ -27,6 +27,12 @@
   JSON body beside the messages). The same patch sends an audio task's clips
   as OpenAI ``input_audio`` parts (see ``encode_audio_parts``). The three
   lm-eval-only flags are refused.
+* ``--request-timeout SECONDS`` (lmms-eval only) sends every chat request with
+  that HTTP timeout and the SDK's own retries off. lmms-eval builds its client
+  with the SDK defaults (a 600 s read timeout, two silent retries); its
+  ``timeout`` model arg is only the sleep between its own retries. A
+  non-streamed reply that takes longer than 600 s is otherwise generated three
+  times and then scored as an empty answer.
 """
 
 from __future__ import annotations
@@ -38,7 +44,7 @@ import json
 import os
 import sys
 import wave
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # lm-eval ``--model`` names whose payload builder this wrapper patches. The
 # patch covers every class in ``lm_eval.models.openai_completions`` that defines
@@ -111,6 +117,7 @@ def parse_argv(argv: List[str]) -> Tuple[argparse.Namespace, List[str]]:
     parser.add_argument(
         "--harness", choices=("lm-eval", "lmms-eval"), default="lm-eval"
     )
+    parser.add_argument("--request-timeout", type=float, default=None)
     opts = parser.parse_args(ours)
     body = json.loads(opts.request_body)
     if not isinstance(body, dict):
@@ -125,6 +132,16 @@ def parse_argv(argv: List[str]) -> Tuple[argparse.Namespace, List[str]]:
             "patch the lm-eval adapters only; lmms-eval sends no seed and scores "
             "content only"
         )
+    if opts.request_timeout is not None:
+        if opts.harness != "lmms-eval":
+            raise SystemExit(
+                "--request-timeout patches lmms-eval's openai SDK client only; "
+                "the lm-eval adapters take their own timeout model arg"
+            )
+        if opts.request_timeout <= 0:
+            raise SystemExit(
+                f"--request-timeout must be > 0, got {opts.request_timeout}"
+            )
     opts.body = body
     return opts, theirs
 
@@ -226,14 +243,19 @@ def encode_audio_parts(messages: List[Any]) -> List[Any]:
     return out
 
 
-def patch_openai_chat_client(body: Dict[str, Any]) -> None:
+def patch_openai_chat_client(
+    body: Dict[str, Any], request_timeout: Optional[float] = None
+) -> None:
     """Merge ``body`` into the ``extra_body`` of every synchronous
     ``chat.completions.create`` call of the openai SDK, the client lmms-eval's
     openai_compatible models send through, and encode the audio parts of its
     messages (``encode_audio_parts``). A null ``message.content`` comes back
     as ``""``: lmms-eval v0.4.1 drops None replies from its results, which
     shifts every later answer onto the wrong question and crashes scoring
-    (IndexError in the take_first filter). Re-patching replaces the wrap."""
+    (IndexError in the take_first filter). With ``request_timeout`` each call
+    goes out with that timeout and no SDK retries (``with_options``, as the
+    openai_compatible_tt client does), so lmms-eval's own retry loop is the
+    only retry. Re-patching replaces the wrap."""
     from openai.resources.chat.completions import Completions
 
     original = getattr(Completions.create, _PATCH_MARKER, None) or Completions.create
@@ -242,7 +264,11 @@ def patch_openai_chat_client(body: Dict[str, Any]) -> None:
         merged = merge_request_body(dict(extra_body or {}), body)
         if "messages" in kwargs:
             kwargs["messages"] = encode_audio_parts(kwargs["messages"])
-        response = original(self, *args, extra_body=merged, **kwargs)
+        resource = self
+        if request_timeout is not None:
+            client = self._client.with_options(timeout=request_timeout, max_retries=0)
+            resource = client.chat.completions
+        response = original(resource, *args, extra_body=merged, **kwargs)
         for choice in getattr(response, "choices", None) or []:
             message = getattr(choice, "message", None)
             if message is not None and message.content is None:
@@ -297,8 +323,10 @@ def main() -> None:
     model_name = lm_eval_model_name(harness_argv)
     if opts.harness == "lmms-eval":
         require_supported_lmms_model(model_name)
-        patch_openai_chat_client(opts.body)
+        patch_openai_chat_client(opts.body, opts.request_timeout)
         patched = ["openai chat.completions.create extra_body + input_audio parts"]
+        if opts.request_timeout is not None:
+            patched.append(f"{opts.request_timeout:g} s timeout, no SDK retries")
         from lmms_eval.__main__ import cli_evaluate
     else:
         if opts.preserve_reasoning:
