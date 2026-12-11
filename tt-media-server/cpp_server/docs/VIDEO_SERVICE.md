@@ -92,6 +92,17 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+With `run.py`, the models listed in `_CPP_VIDEO_RUNNERS` (`workflows/run_docker_server.py`)
+start on this server instead of the Python one, on the devices of their mesh table: the
+script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
+`DEVICE_IDS`, the cache folders, and a raised open-file limit (tt-metal keeps a lock file per
+chip). Today that is LTX-2.3 distilled, which is in the dev catalog (`HF_TOKEN` needs access
+to both gated repos):
+
+```bash
+python3 run.py --model LTX-2.3-distilled --tt-device blackhole_galaxy --workflow server --docker-server --dev-mode
+```
+
 Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
 Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
 `TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
@@ -151,27 +162,29 @@ While the model warms up (can take minutes) `POST` returns `503` with
 
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
 Python server's `tt_model_runners/dit_runners.py` for **Wan2.2 text-to-video and
-image-to-video**, the two models that have been run on a device. The other runners of
-that file (the Wan2.2 fine-tunes, Mochi-1, LTX-2.3, MiniMax-H3, the image models) are
-not served by this server yet; they are kept on a working branch and will follow once
-they are tested. The values (mesh shapes, fabric, trace regions, pipeline arguments,
-mp4 encoding) are copied by hand from the Python server; a test compares the mesh
-table with the Python server's config.
+image-to-video**, the two models that have been run on a device, and of
+`tt_model_runners/generation_runners.py` for **LTX-2.3 distilled**, which has run on one
+Blackhole Galaxy through this server. The other runners of those files (the
+Wan2.2 fine-tunes, Mochi-1, MiniMax-H3, the image models) are not served by this server
+yet; they are kept on working branches and will follow once they are tested. The values
+(mesh shapes, fabric, trace regions, pipeline arguments, mp4 encoding) are copied by hand
+from the Python server; a test compares the mesh table with the Python server's config.
 
 What is C++ and what is Python:
 
 | | |
 |---|---|
-| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
+| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`, `LtxModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
 | Python (`python/cpp_dit_adapters/`) | per model a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
-The pipelines themselves (`WanPipeline`, `WanPipelineI2V`) exist only in Python, in
-tt-metal.
+The pipelines themselves (`WanPipeline`, `WanPipelineI2V`, `LTXDistilledPipeline`) exist
+only in Python, in tt-metal.
 
 | `MODEL_RUNNER` | Input | `DEVICE` |
 |---|---|---|
 | `tt-wan2.2` | text | n150, t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-wan2.2-i2v` | text + `image_prompts` | as `tt-wan2.2`, without n150 |
+| `tt-ltx-2.3-distilled` | text | galaxy, bh-galaxy (mesh 4x8, Ring fabric) |
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 
@@ -199,6 +212,18 @@ is text-only and ignores `image_prompts`):
 
 Model-specific limits are checked by the runner; a request it refuses fails as a job
 with the runner's message.
+
+LTX-2.3 distilled (`tt-ltx-2.3-distilled`) serves one shape: 1920x1088 (width x height),
+153 frames, 25 fps (the traces are built for it). The runner refuses `aspect_ratio` other than `16:9`, an
+`fps`, `height` or `width` other than these, and a `num_frames` or `duration` that does
+not give 153 frames. The pipeline writes the mp4, with its own audio track, and the
+server serves that file (result kind `path`); it is not re-encoded. The weights are
+the ones of the Python server (see `RUNBOOK_ltx23_distilled.md` in `tt-media-server`):
+`ltx-2.3-22b-distilled-1.1.safetensors` from `Lightricks/LTX-2.3` and
+`google/gemma-3-12b-it-qat-q4_0-unquantized`, both gated on Hugging Face, and
+`TT_DIT_CACHE_DIR` for the `tt_dit` weight cache. The device parameters are the Wan2.2
+ring with `l1_small_size` 32768 and a trace region of 500,000,000 bytes (the Python
+runner's values); the trace region is set only when the model runs traced.
 
 To add a model: write a `DiTModel` subclass (or a subclass of `WanModel`) in
 `src/runtime/dit/`: pass a `ModelSpec` (mesh per `DEVICE`, checkpoint, defaults), and
@@ -581,6 +606,12 @@ codes, error cases and the `Range` behaviour are the same):
   is noise. Other devices keep the Python server's default (traced);
   `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
+- `tt-ltx-2.3-distilled` has run on one Blackhole Galaxy (`DEVICE=galaxy`, 4x8, tt-metal
+  of the `local-4129f9d-main5c39df5` image): ready after 1171 s with a cold tt_dit cache
+  (2913 s on another host that had not read the caches before), and two identical requests
+  return a byte-identical mp4. The real-device tests in `tests/video/real_device/jobs/`
+  and `cancel/` pass 100 of 103 checks; the three that fail assume the Wan2.2 output
+  (832x480, h264 with 81 frames, a faststart remux). `cancel_race.py` was not run.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose

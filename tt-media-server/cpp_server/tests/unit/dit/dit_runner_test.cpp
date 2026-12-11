@@ -75,8 +75,9 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 
 // -- registry and tables ----------------------------------------------------
 
-TEST(DiTRegistry, ServesTheWanAndMiniMaxRunners) {
-  const std::vector<std::string> expected = {"tt-minimax-h3-fl2va",
+TEST(DiTRegistry, ServesTheSupportedRunners) {
+  const std::vector<std::string> expected = {"tt-ltx-2.3-distilled",
+                                             "tt-minimax-h3-fl2va",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
                                              "tt-minimax-h3-ref2va-lightx2v",
@@ -244,6 +245,89 @@ TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
   const Json::Value i2vCall = i2v->buildCall(r);
   EXPECT_EQ(i2vCall["image_prompts"].size(), 1u);
   EXPECT_FALSE(i2vCall.isMember("references"));
+}
+
+// -- LTX-2.3 ----------------------------------------------------------------
+
+TEST(DiTLtx, CallNamesTheOutputFileAndFixesTheShape) {
+  EnvGuard unset("TT_VIDEO_TRACED");
+  const auto ltx = make("tt-ltx-2.3-distilled", "galaxy");
+  const Json::Value call = ltx->buildCall(
+      request(R"({"prompt":"x","seed":4,"num_inference_steps":2})"));
+  EXPECT_EQ(call["prompt"].asString(), "x");
+  EXPECT_EQ(call["num_frames"].asInt(), 153);
+  EXPECT_EQ(call["height"].asInt(), 1088);
+  EXPECT_EQ(call["width"].asInt(), 1920);
+  EXPECT_EQ(call["fps"].asDouble(), 25.0);
+  EXPECT_EQ(call["seed"].asInt(), 4);
+  EXPECT_FALSE(call.isMember("num_inference_steps"));
+  const std::string out = call["output_path"].asString();
+  EXPECT_EQ(out.rfind("/tmp/dit-test-unused/", 0), 0u) << out;
+  EXPECT_EQ(out.substr(out.size() - 4), ".mp4");
+  // Every call writes its own file.
+  EXPECT_NE(ltx->buildCall(request(R"({"prompt":"x"})"))["output_path"],
+            call["output_path"]);
+  EXPECT_EQ(ltx->fps(request(R"({"prompt":"x"})")), 25.0);
+  EXPECT_EQ(ltxSnapNumFrames(150), 153);
+  EXPECT_EQ(ltxSnapNumFrames(0), 1);
+}
+
+TEST(DiTLtx, OptionsAndDeviceParams) {
+  EnvGuard unset("TT_VIDEO_TRACED");
+  const auto ltx = make("tt-ltx-2.3-distilled", "bh-galaxy");
+  EXPECT_EQ(ltx->mesh(), (MeshShape{4, 8}));
+  const Json::Value o = ltx->adapterOptions({});
+  EXPECT_EQ(o["checkpoint"].asString(),
+            "Lightricks/LTX-2.3:ltx-2.3-22b-distilled-1.1.safetensors");
+  EXPECT_TRUE(o["traced"].asBool());
+  EXPECT_EQ(o["num_frames"].asInt(), 153);
+  EXPECT_EQ(o["height"].asInt(), 1088);
+  EXPECT_EQ(o["width"].asInt(), 1920);
+  EXPECT_EQ(o["fps"].asDouble(), 25.0);
+
+  const DeviceParams bh = ltx->deviceParams({true});
+  EXPECT_TRUE(bh.ring && bh.relaxedInit);
+  EXPECT_EQ(bh.routerPayloadBytes, 8192);
+  EXPECT_EQ(bh.l1SmallBytes, 32768);
+  EXPECT_EQ(bh.traceRegionBytes, 500'000'000);
+
+  // Without a trace there is no trace region of its own.
+  ::setenv("TT_VIDEO_TRACED", "0", 1);
+  const auto untraced = make("tt-ltx-2.3-distilled", "galaxy");
+  EXPECT_FALSE(untraced->adapterOptions({})["traced"].asBool());
+  EXPECT_FALSE(untraced->deviceParams({false}).traceRegionBytes.has_value());
+  EXPECT_EQ(untraced->deviceParams({false}).l1SmallBytes, 32768);
+}
+
+TEST(DiTLtx, OnlyTheGalaxyRingIsServed) {
+  expectRefused<std::invalid_argument>(
+      [] { make("tt-ltx-2.3-distilled", "t3k"); }, "DEVICE");
+  expectRefused<std::invalid_argument>(
+      [] { make("tt-ltx-2.3-distilled", "galaxy_quad"); }, "DEVICE");
+}
+
+TEST(DiTLtx, RefusesOtherShapes) {
+  const auto ltx = make("tt-ltx-2.3-distilled", "galaxy");
+  // The served shape, and what the server fills in by default, is accepted.
+  ltx->validate(
+      request(R"({"prompt":"x","duration":6.12,"num_inference_steps":20})"));
+  ltx->validate(
+      request(R"({"prompt":"x","duration":6,"fps":25,"aspect_ratio":"16:9"})"));
+  ltx->validate(
+      request(R"({"prompt":"x","num_frames":153,"height":1088,"width":1920})"));
+  ltx->validate(ltx->warmupRequest());
+  for (const auto& [body, part] :
+       std::vector<std::pair<std::string, std::string>>{
+           {R"({"prompt":"x","height":720})", "height=720"},
+           {R"({"prompt":"x","width":1280})", "width=1280"},
+           {R"({"prompt":"x","fps":24})", "fps="},
+           {R"({"prompt":"x","num_frames":81})", "num_frames=81"},
+           {R"({"prompt":"x","duration":4})", "num_frames=97"},
+           {R"({"prompt":"x","aspect_ratio":"9:16"})", "aspect_ratio=9:16"},
+           {R"({"prompt":"x","duration":6.12,"num_frames":145})",
+            "contradicts"}}) {
+    expectRefused<RequestError>([&] { ltx->validate(request(body)); }, part);
+  }
 }
 
 TEST(DiTRequestTest, ConvertsAServerRequestFieldByField) {

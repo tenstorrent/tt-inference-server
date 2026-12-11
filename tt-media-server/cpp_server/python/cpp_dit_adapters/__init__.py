@@ -75,4 +75,4 @@ def minimax_preset(rows: int, cols: int) -> dict:
     }
 
 
-from . import minimax, wan  # noqa: E402,F401  (register)
+from . import ltx, minimax, wan  # noqa: E402,F401  (register)

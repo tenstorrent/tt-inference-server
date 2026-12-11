@@ -1,5 +1,7 @@
 # runner device rows cols: the mesh the C++ runners open per device.
 # Checked by dit_runner_test (C++ table) and tests/video/python (Python server config).
+tt-ltx-2.3-distilled	bh-galaxy	4	8
+tt-ltx-2.3-distilled	galaxy	4	8
 tt-minimax-h3-fl2va	galaxy	4	8
 tt-minimax-h3-fl2va	galaxy_quad	4	32
 tt-minimax-h3-fl2va-lightx2v	bh-galaxy	4	8
