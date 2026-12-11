@@ -15,6 +15,7 @@ format or quantization suffixes. Models covered:
 | FLUX.2 klein 4B | `POST /v1/generations/black-forest-labs/flux.2-klein-4b` |
 | FLUX.3 Image klein | `POST /v1/generations/black-forest-labs/flux-3-image-klein` |
 | Ideogram 4 | `POST /v1/generations/ideogram-ai/ideogram-4` |
+| Ming-Image 0.2 Design | `POST /v1/generations/inclusionai/ming-image-0.2-design` |
 | MiniMax-H3 FL2VA | `POST /v1/generations/minimaxai/minimax-h3-fl2va` |
 | MiniMax-H3 FL2VA, LightX2V | `POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v` |
 | MiniMax-H3 FL2VA, HyperFlow | `POST /v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow` |

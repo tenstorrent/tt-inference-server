@@ -240,6 +240,18 @@ MODELS = {
             prompt_output="json",
             enums={"rendering_speed": ("turbo", "default", "quality")},
         ),
+        ImageModel(
+            model_id="inclusionai/ming-image-0.2-design",
+            hf_repos=("inclusionAI/Ming-Image-0.2-Design",),
+            unserved_model_id="black-forest-labs/flux.2-klein-4b",
+            request_fields=frozenset(
+                {"prompt", "count", "aspect_ratio", "size", "format", "seed"}
+            ),
+            required_fields=("prompt",),
+            sizes={("1:1", "2K"): (2048, 2048)},
+            default_size="2K",
+            default_aspect_ratio="1:1",
+        ),
     )
 }
 

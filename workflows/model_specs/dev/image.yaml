@@ -534,6 +534,25 @@ templates:
         reason: 'The server serves only 1:1, 16:9, 9:16 and 2:3, so the API''s 3:2 is refused with 422.'
   status: FUNCTIONAL
 
+# Ming-Image 0.2 Design through the generations API (TTMingImageRunner): text
+# to a 2048x2048 RGBA image, 12 steps, guidance 1.0 (the model card's
+# recommended run). Needs tt-metal's ming_image pipeline with create_pipeline
+# (models/tt_dit/pipelines/ming_image). The checkpoint is 50 GB (MLLM, DiT,
+# VAE); disk and RAM are estimates.
+- weights:
+    - inclusionAI/Ming-Image-0.2-Design
+  impl: tt_transformers
+  min_disk_gb: 70
+  min_ram_gb: 64
+  model_type: IMAGE
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
 - weights:
     - Tongyi-MAI/Z-Image-Turbo
   impl: tt_transformers

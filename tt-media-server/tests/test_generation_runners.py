@@ -24,6 +24,7 @@ from domain.minimax_h3_request import (
     MiniMaxH3FL2VARequest,
     MiniMaxH3Ref2VARequest,
 )
+from domain.ming_image_request import MingImageRequest
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import (
     WAN_NEGATIVE_PROMPT,
@@ -1188,3 +1189,65 @@ def test_ideogram_pipeline_gets_the_weights_path_as_is(monkeypatch):
     runner.create_pipeline()
     kwargs = pipeline.Ideogram4Pipeline.create_pipeline.call_args.kwargs
     assert kwargs["weights_dir"] == "ideogram-ai/ideogram-4-fp8"
+
+
+# --- Ming-Image 0.2 Design ---------------------------------------------------
+
+
+def test_ming_runs_the_prompt_at_the_cards_settings():
+    runner = _runner("TTMingImageRunner")
+    request = _resolved(MingImageRequest(prompt="a mug"), 2048, 2048, seed=7)
+    assert runner.run([request]) == ["output"]
+    (call,) = runner.pipeline.calls
+    assert call == {
+        "prompts": ["a mug"],
+        "num_inference_steps": 12,
+        "seed": 7,
+        "width": 2048,
+        "height": 2048,
+        "on_event": None,
+    }
+
+
+def test_ming_runs_a_prompt_at_the_token_limit():
+    runner = _runner("TTMingImageRunner")
+    runner.pipeline.count_text_tokens = lambda prompt: 256
+    runner.run([_resolved(MingImageRequest(prompt="a mug"), 2048, 2048)])
+    assert len(runner.pipeline.calls) == 1
+
+
+def test_ming_fails_an_over_long_prompt():
+    runner = _runner("TTMingImageRunner")
+    runner.pipeline.count_text_tokens = lambda prompt: 257
+    with pytest.raises(ValueError, match="prompt is 257 tokens .* over the 256-token limit"):
+        runner.run([_resolved(MingImageRequest(prompt="a mug"), 2048, 2048)])
+    assert runner.pipeline.calls == []
+
+
+def test_ming_warmup_runs_each_size_with_few_steps():
+    runner = _runner("TTMingImageRunner", warming_up=True)
+    requests = runner.warmup_requests()
+    assert [(r._width, r._height) for r in requests] == [(2048, 2048)]
+    runner.run(requests)
+    (call,) = runner.pipeline.calls
+    assert call["num_inference_steps"] == 2
+    assert (call["width"], call["height"]) == (2048, 2048)
+
+
+def test_ming_device_params_and_weights_come_from_the_pipeline(monkeypatch):
+    pipeline = ModuleType("pipeline_ming_image")
+    pipeline.MingImagePipeline = Mock()
+    pipeline.device_params = Mock(return_value={"l1_small_size": 32768})
+    monkeypatch.setitem(
+        sys.modules, "models.tt_dit.pipelines.ming_image.pipeline_ming_image", pipeline
+    )
+    runner = _runner("TTMingImageRunner")
+    runner.settings.device_mesh_shape = (4, 8)
+    runner.settings.model_weights_path = "inclusionAI/Ming-Image-0.2-Design"
+    runner.ttnn_device = Mock()
+    assert runner.get_pipeline_device_params() == {"l1_small_size": 32768}
+    pipeline.device_params.assert_called_once_with((4, 8))
+    runner.create_pipeline()
+    kwargs = pipeline.MingImagePipeline.create_pipeline.call_args.kwargs
+    assert kwargs["weights_dir"] == "inclusionAI/Ming-Image-0.2-Design"
+    assert kwargs["mesh_device"] is runner.ttnn_device

@@ -92,5 +92,9 @@ GENERATION_MODELS: Mapping[str, GenerationModel] = _GenerationModels(
             "domain.ideogram4_request",
             "IDEOGRAM_4",
         ),
+        ModelRunners.TT_MING_IMAGE_0_2_DESIGN.value: (
+            "domain.ming_image_request",
+            "MING_IMAGE_0_2_DESIGN",
+        ),
     }
 )

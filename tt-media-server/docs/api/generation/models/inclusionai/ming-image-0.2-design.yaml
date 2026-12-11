@@ -1,0 +1,107 @@
+openapi: 3.1.0
+info:
+  title: Ming-Image 0.2 Design generation API (tt-media-server)
+  version: 0.1.0
+  description: |
+    What an `inclusionai/ming-image-0.2-design` deployment serves: its submit
+    endpoint and the common `/v1/jobs` API. Shared schemas, responses and auth
+    live in `common.yaml`, which also describes the API as a whole.
+security:
+  - Bearer: []
+paths:
+  /v1/generations/inclusionai/ming-image-0.2-design:
+    post:
+      operationId: submitMingImage02Design
+      tags: [Ming-Image 0.2 Design]
+      summary: Submit a Ming-Image 0.2 Design job
+      description: |
+        Text to image, 2048x2048 RGBA, at the model card's recommended
+        settings (12 steps, guidance 1.0).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MingImageRequest"
+            example:
+              prompt: >-
+                A minimalist e-commerce hero image of a matte white ceramic
+                coffee mug on a pale oak table, soft morning light from the
+                left, the headline "Slow Mornings" in clean sans-serif type
+                above the mug.
+              aspect_ratio: "1:1"
+              size: 2K
+              format: png
+      responses:
+        "202":
+          $ref: "../../common.yaml#/components/responses/Submitted"
+        "401":
+          $ref: "../../common.yaml#/components/responses/Unauthorized"
+        "404":
+          $ref: "../../common.yaml#/components/responses/NotServed"
+        "422":
+          $ref: "../../common.yaml#/components/responses/Invalid"
+        "429":
+          $ref: "../../common.yaml#/components/responses/QueueFull"
+        "503":
+          $ref: "../../common.yaml#/components/responses/Unavailable"
+  /v1/jobs:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs
+  /v1/jobs/{job_id}:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D
+  /v1/jobs/{job_id}/content/{index}:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D~1content~1%7Bindex%7D
+  /v1/jobs/{job_id}/cancel:
+    $ref: ../../common.yaml#/paths/~1v1~1jobs~1%7Bjob_id%7D~1cancel
+components:
+  securitySchemes:
+    Bearer:
+      $ref: "../../common.yaml#/components/securitySchemes/Bearer"
+  schemas:
+    MingImageRequest:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          description: |
+            What to generate, in plain words. Ming-Image renders text in the
+            image well: quote it, e.g. a headline "Slow Mornings". At most 256
+            tokens as the model reads it, with its chat template (about 230 for
+            the prompt itself); a longer one fails the job, it is not truncated.
+        count:
+          type: integer
+          minimum: 1
+          maximum: 1
+          default: 1
+          description: |
+            Number of images. Only 1 for now; kept so more can be allowed later
+            without a schema change.
+        aspect_ratio:
+          type: string
+          enum: ["1:1"]
+          default: "1:1"
+          description: |
+            Output shape. Only `1:1` for now; more can be allowed later without
+            a schema change. Each output reports its exact size.
+        size:
+          type: string
+          enum: [2K]
+          default: 2K
+          description: |
+            Size tier. With `aspect_ratio`, it fixes the output size:
+
+            | `aspect_ratio` | `2K`      |
+            | -------------- | --------- |
+            | `1:1`          | 2048×2048 |
+        format:
+          allOf:
+            - $ref: "../../common.yaml#/components/schemas/ImageFormat"
+          default: png
+          description: |
+            Output image format. The model draws RGBA: `png` and `webp` keep
+            the alpha channel, `jpeg` drops it.
+        seed:
+          $ref: "../../common.yaml#/components/schemas/Seed"

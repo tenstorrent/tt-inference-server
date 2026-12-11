@@ -45,6 +45,11 @@ from domain.generation_request import GenerationRequest
 from domain.ideogram4_request import IDEOGRAM_PRESETS, Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.minimax_h3_request import _MiniMaxH3Request
+from domain.ming_image_request import (
+    MING_IMAGE_MAX_TEXT_TOKENS,
+    MING_IMAGE_STEPS,
+    MingImageRequest,
+)
 from domain.qwen_image_edit_2511_request import QwenImageEdit2511Request
 from domain.wan22_i2v_a14b_request import Wan22i2vA14bRequest
 from models.common.utility_functions import is_blackhole
@@ -1041,6 +1046,74 @@ class TTIdeogram4Runner(_GenerationRunner):
             width=request._width,
             height=request._height,
             traced=True,
+            on_event=recorder,
+        )
+        if recorder is not None:
+            recorder.flush(images)
+        return images
+
+
+class TTMingImageRunner(_GenerationRunner):
+    """Ming-Image 0.2 Design: text to a 2048x2048 RGBA image, 12 steps,
+    guidance 1.0, on the 4x8 mesh preset of tt-metal's MingImagePipeline."""
+
+    def create_pipeline(self):
+        from models.tt_dit.pipelines.ming_image.pipeline_ming_image import (
+            MingImagePipeline,
+        )
+
+        # create_pipeline warms every prompt-length shape up to the token
+        # limit at the served size; the weights path may be a local directory
+        # or the Hugging Face repo id, which the pipeline downloads.
+        try:
+            return MingImagePipeline.create_pipeline(
+                mesh_device=self.ttnn_device,
+                weights_dir=self.settings.model_weights_path,
+            )
+        except Exception as e:
+            log_exception_chain(
+                self.logger, self.device_id, "Ming-Image pipeline creation failed", e
+            )
+            raise
+
+    def get_pipeline_device_params(self):
+        # The pipeline's mesh preset: the 1D ring fabric, L1_SMALL for the
+        # VAE's convolutions, and a trace region for its opt-in traces.
+        from models.tt_dit.pipelines.ming_image.pipeline_ming_image import (
+            device_params,
+        )
+
+        return device_params(tuple(self.settings.device_mesh_shape))
+
+    def warmup_requests(self) -> list[GenerationRequest]:
+        # The pipeline compiled every shape when it was created; one short
+        # request per size runs the runner's own path once before serving.
+        return [
+            _warmup_request(
+                MingImageRequest.model_construct(prompt=_WARMUP_PROMPT), width, height
+            )
+            for width, height in MingImageRequest.warmup_sizes()
+        ]
+
+    def _check_prompt(self, prompt: str) -> None:
+        tokens = self.pipeline.count_text_tokens(prompt)
+        if tokens > MING_IMAGE_MAX_TEXT_TOKENS:
+            raise ValueError(
+                f"prompt is {tokens} tokens with the model's chat template, over "
+                f"the {MING_IMAGE_MAX_TEXT_TOKENS}-token limit"
+            )
+
+    @_inference_timer
+    def run(self, requests: list[MingImageRequest]):
+        request = requests[0]
+        self._check_prompt(request._prompt)
+        recorder = self._image_stage_recorder()
+        images = self.pipeline(
+            prompts=[request._prompt],
+            num_inference_steps=self._steps(MING_IMAGE_STEPS, request),
+            seed=request._seed,
+            width=request._width,
+            height=request._height,
             on_event=recorder,
         )
         if recorder is not None:

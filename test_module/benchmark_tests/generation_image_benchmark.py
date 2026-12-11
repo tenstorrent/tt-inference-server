@@ -14,6 +14,7 @@ and graded against its own entry in ``model_performance_reference.json``:
 - FLUX.2 klein 4B: its release shapes, 1024x1024 and 2048x2048, with no input
   image and with one; the entries are keyed by ``num_images``.
 - FLUX 3 Image klein: the same at 1024x1024, 2048x2048 and 4096x4096.
+- Ming-Image 0.2 Design: text to image at 2048x2048, its one release shape.
 
 A request is one job: ``POST /v1/generations/{model}``, then ``GET
 /v1/jobs/{id}`` until it is final. Its time runs from the submit to the poll
@@ -141,6 +142,15 @@ BENCHMARKS: dict[str, list[BenchmarkConfig]] = {
         for speed, preset in (
             ("default", "V4_DEFAULT_20"),
             ("quality", "V4_QUALITY_48"),
+        )
+    ],
+    # Its one release shape: text to image at 2048x2048, 12 steps (fixed).
+    "tt-ming-image-0.2-design": [
+        BenchmarkConfig(
+            name="2048_t2i",
+            match={"num_images": 0},
+            shape=(2048, 2048),
+            request={"prompt": T2I_PROMPT, "aspect_ratio": "1:1", "size": "2K"},
         )
     ],
 }

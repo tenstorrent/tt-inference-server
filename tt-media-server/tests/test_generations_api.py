@@ -33,6 +33,7 @@ from domain.generation_request import MEDIA_MAX_BYTES
 from domain.ideogram4_request import Ideogram4Request
 from domain.ltx23_distilled_request import Ltx23DistilledRequest
 from domain.generation_models import GENERATION_MODELS
+from domain.ming_image_request import MingImageRequest
 from domain.minimax_h3_request import (
     MiniMaxH3FL2VARequest,
     MiniMaxH3Ref2VARequest,
@@ -2752,3 +2753,51 @@ async def test_ideogram_rejects_an_unserved_size(
         "unsupported size 2048x1152; this deployment serves [(2048, 2048)]"
     )
     assert device.requests == [] and (await client.get("/v1/jobs")).json() == []
+
+
+# --- Ming-Image 0.2 Design ---------------------------------------------------
+
+_MING = "/v1/generations/inclusionai/ming-image-0.2-design"
+
+
+async def test_ming_image_job(generations_app):
+    client, device = generations_app("tt-ming-image-0.2-design")
+    response = await client.post(
+        _MING, json={"prompt": 'a mug, the headline "Slow Mornings"', "seed": 3}
+    )
+    assert response.status_code == 202, response.text
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (request,) = device.requests
+    assert (request._width, request._height, request._seed) == (2048, 2048, 3)
+    assert request._prompt == 'a mug, the headline "Slow Mornings"'
+    (output,) = job["outputs"]
+    assert (output["width"], output["height"], output["content_type"]) == (
+        2048,
+        2048,
+        "image/png",
+    )
+
+
+def test_ming_request_defaults():
+    request = MingImageRequest(prompt="x")
+    assert (request.aspect_ratio, request.size, request.format) == ("1:1", "2K", "png")
+    assert request.output_size() == (2048, 2048)
+    assert MingImageRequest.warmup_sizes() == [(2048, 2048)]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"prompt": ""},
+        {"size": "1K"},
+        {"aspect_ratio": "16:9"},
+        {"count": 2},
+        {"negative_prompt": "blurry"},
+        {"num_inference_steps": 4},
+        {"images": ["https://x/a.png"]},
+    ],
+)
+def test_ming_rejects(fields):
+    with pytest.raises(ValidationError):
+        MingImageRequest(**{"prompt": "x", **fields})
