@@ -260,6 +260,7 @@ class TestAgenticTracesOptions:
             agentic_traces_duration=None,
             agentic_traces_git_ref=None,
             agentic_traces_metrics_url=None,
+            agentic_traces_delta_bodies=False,
             jwt_secret=None,
         )
         for key, value in overrides.items():
@@ -316,6 +317,14 @@ class TestAgenticTracesOptions:
             )
         )
         assert opts.metrics_urls == ("worker-a:9000", "worker-b:9000/metrics")
+
+    def test_delta_bodies_flag_reaches_the_options(self, monkeypatch):
+        monkeypatch.delenv("JWT_SECRET", raising=False)
+        assert cf._build_agentic_traces_options(self._args()).delta_bodies is False
+        opts = cf._build_agentic_traces_options(
+            self._args(agentic_traces_delta_bodies=True)
+        )
+        assert opts.delta_bodies is True
 
 
 class TestLLMEvalOptions:

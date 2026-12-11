@@ -648,6 +648,14 @@ def parse_arguments():
         "target regardless. Accepts a URL, host:port, or host:port/metrics; "
         "repeatable.",
     )
+    agentic_traces_group.add_argument(
+        "--agentic-traces-delta-bodies",
+        action="store_true",
+        help="Send each request as gzip, and as only its new suffix when it extends a "
+        "body the server already holds (llm_module/agentic_traces/delta_bodies.py), "
+        "through a local proxy with BBR and no slow start after idle. Opt-in: the "
+        "server must run the delta-bodies gate, a plain frontend rejects gzip bodies.",
+    )
 
     prefix_cache_group = parser.add_argument_group(
         "Prefix-cache benchmark",
@@ -955,7 +963,10 @@ def parse_arguments():
         args.agentic_traces_git_ref,
         args.agentic_traces_metrics_url,
     )
-    if any(f is not None for f in agentic_traces_overrides) and not runs_agentic_traces:
+    if (
+        any(f is not None for f in agentic_traces_overrides)
+        or args.agentic_traces_delta_bodies
+    ) and not runs_agentic_traces:
         parser.error(
             "--agentic-traces-* flags require --workflow agentic_traces or "
             "--workflow release --agentic-traces "

@@ -469,9 +469,22 @@ def test_agentic_traces_omits_unset_overrides(monkeypatch, tmp_path):
         "--agentic-traces-duration",
         "--agentic-traces-git-ref",
         "--agentic-traces-metrics-url",
+        "--agentic-traces-delta-bodies",
         "--jwt-secret",
     ):
         assert flag not in argv
+
+
+def test_agentic_traces_forwards_delta_bodies(monkeypatch, tmp_path):
+    spec = _spec(ModelType.LLM, name="Kimi-K2.7-Code")
+    rc = _rc(workflow="agentic_traces", agentic_traces_delta_bodies=True)
+    monkeypatch.setattr(
+        workflow_dispatch, "get_default_workflow_root_log_dir", lambda: tmp_path
+    )
+
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+
+    assert "--agentic-traces-delta-bodies" in argv
 
 
 def test_agentic_traces_forwards_each_metrics_url_separately(monkeypatch, tmp_path):
