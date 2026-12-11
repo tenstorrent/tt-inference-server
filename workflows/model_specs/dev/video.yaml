@@ -553,3 +553,152 @@ templates:
       max_context: 65536
       default_impl: true
   status: EXPERIMENTAL
+
+# MiniMax-H3 first/last-keyframe-to-video-and-audio with the HyperFlow H3 Flash weights (6 forwards), on one
+# Blackhole Galaxy. Flash replaces the transformer, so no adapter and no base transformer partition is fetched.
+- weights:
+    - MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash
+  impl: tt_transformers
+  # The base repo supplies only the text encoder and the VAEs; the transformer is the Flash partition below (~26 GB).
+  min_disk_gb: 250
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: MiniMaxAI/MiniMax-H3
+  env_vars:
+    MODEL_RUNNER: tt-minimax-h3-fl2va-hyperflow-flash
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-HyperFlow-Flash
+    # setup_host fetches the fl2va_bf16/ partition per hf_extra_files below.
+    MINIMAX_H3_FLASH_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-HyperFlow-Flash/hyperflow-h3-flash
+    MINIMAX_H3_VAE_OUTPUT: yuv420
+    MINIMAX_H3_TOPOLOGY: linear
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    VIDEO_REQUEST_TIMEOUT_SECONDS: "3000"
+  metadata:
+    MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash:
+      hf_download_excludes:
+        - "FL2VA/*"
+        - "Ref2VA/*"
+        - "transformer/*"
+        - "transformer_ref/*"
+        - "assets/*"
+        - "docs/*"
+        - "scripts/*"
+      hf_required_globs:
+        - "model_index.json"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+      hf_extra_files:
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/config.json
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/diffusion_pytorch_model-00001-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/diffusion_pytorch_model-00002-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/diffusion_pytorch_model-00003-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/diffusion_pytorch_model-00004-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/diffusion_pytorch_model-00005-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/diffusion_pytorch_model-00006-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: fl2va_bf16/diffusion_pytorch_model.safetensors.index.json
+          local_subdir: hyperflow-h3-flash
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      # A cold boot compiles every warmup shape before /health answers; the readiness deadline is this plus 30 min.
+      tensor_cache_timeout: 7200.0
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
+  status: EXPERIMENTAL
+
+# MiniMax-H3 omni-reference-to-video-and-audio with the HyperFlow H3 Flash weights, on one Blackhole Galaxy.
+- weights:
+    - MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash
+  impl: tt_transformers
+  # The base repo supplies only the text encoder and the VAEs; the transformer is the Flash partition below (~26 GB).
+  min_disk_gb: 250
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: MiniMaxAI/MiniMax-H3
+  env_vars:
+    MODEL_RUNNER: tt-minimax-h3-ref2va-hyperflow-flash
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-HyperFlow-Flash
+    # setup_host fetches the ref2va_bf16/ partition per hf_extra_files below.
+    MINIMAX_H3_FLASH_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-HyperFlow-Flash/hyperflow-h3-flash
+    MINIMAX_H3_VAE_OUTPUT: yuv420
+    MINIMAX_H3_TOPOLOGY: linear
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    VIDEO_REQUEST_TIMEOUT_SECONDS: "3000"
+  metadata:
+    MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash:
+      hf_download_excludes:
+        - "FL2VA/*"
+        - "Ref2VA/*"
+        - "transformer/*"
+        - "transformer_ref/*"
+        - "assets/*"
+        - "docs/*"
+        - "scripts/*"
+      hf_required_globs:
+        - "model_index.json"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+      hf_extra_files:
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/config.json
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/diffusion_pytorch_model-00001-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/diffusion_pytorch_model-00002-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/diffusion_pytorch_model-00003-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/diffusion_pytorch_model-00004-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/diffusion_pytorch_model-00005-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/diffusion_pytorch_model-00006-of-00006.safetensors
+          local_subdir: hyperflow-h3-flash
+        - repo: VideoRebirthAI/hyperflow-h3-flash
+          filename: ref2va_bf16/diffusion_pytorch_model.safetensors.index.json
+          local_subdir: hyperflow-h3-flash
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      # A cold boot compiles every warmup shape before /health answers; the readiness deadline is this plus 30 min.
+      tensor_cache_timeout: 7200.0
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
+  status: EXPERIMENTAL

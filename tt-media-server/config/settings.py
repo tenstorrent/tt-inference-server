@@ -387,6 +387,8 @@ class Settings(BaseSettings):
             ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V.value,
             ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW.value,
             ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW.value,
+            ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW_FLASH.value,
+            ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW_FLASH.value,
             ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3.value,
             ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI.value,
             ModelRunners.TT_IDEOGRAM_4.value,

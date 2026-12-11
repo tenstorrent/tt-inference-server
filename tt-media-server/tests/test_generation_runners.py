@@ -1083,6 +1083,56 @@ def test_h3_fasth3_omni_refuses_to_start_without_an_export_dir(
         _h3_runner("TTMiniMaxH3FastOmniRef2VARunner")._create_pipeline_kwargs()
 
 
+H3_FLASH_RUNNERS = [
+    ("TTMiniMaxH3HyperFlowFlashRunner", "TTMiniMaxH3Runner", "t2va"),
+    ("TTMiniMaxH3HyperFlowFlashRef2VARunner", "TTMiniMaxH3Ref2VARunner", "ref2va"),
+]
+
+
+@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
+def test_h3_flash_keeps_the_base_task(name, base, task):
+    cls, base_cls = getattr(runners, name), getattr(runners, base)
+    assert issubclass(cls, base_cls)
+    assert cls.pipeline_task == task
+
+
+def test_h3_flash_ref2va_keeps_its_transformer_resident():
+    assert runners.TTMiniMaxH3HyperFlowFlashRef2VARunner.dit_fsdp is False
+    assert (
+        runners.TTMiniMaxH3HyperFlowFlashRunner.dit_fsdp
+        == runners.TTMiniMaxH3Runner.dit_fsdp
+    )
+
+
+@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
+def test_h3_flash_builds_the_flash_pipeline(name, base, task, monkeypatch):
+    module = ModuleType("pipeline_minimax_h3_flash")
+    module.MiniMaxH3FlashPipeline = "MiniMaxH3FlashPipeline"
+    monkeypatch.setitem(
+        sys.modules,
+        "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_flash",
+        module,
+    )
+    assert _h3_runner(name)._pipeline_factory() == "MiniMaxH3FlashPipeline"
+
+
+@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
+def test_h3_flash_passes_its_clone_to_the_pipeline(name, base, task, tmp_path, monkeypatch):
+    monkeypatch.setenv("MINIMAX_H3_FLASH_PATH", str(tmp_path))
+    assert _h3_runner(name)._create_pipeline_kwargs() == {"flash_path": str(tmp_path)}
+
+
+@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
+@pytest.mark.parametrize("missing", ["unset", "not_a_directory"])
+def test_h3_flash_needs_its_clone(name, base, task, missing, tmp_path, monkeypatch):
+    if missing == "unset":
+        monkeypatch.delenv("MINIMAX_H3_FLASH_PATH", raising=False)
+    else:
+        monkeypatch.setenv("MINIMAX_H3_FLASH_PATH", str(tmp_path / "absent"))
+    with pytest.raises(ValueError, match="MINIMAX_H3_FLASH_PATH"):
+        _h3_runner(name)._create_pipeline_kwargs()
+
+
 @pytest.mark.parametrize(
     "class_name, l1_small_size",
     [
@@ -1090,6 +1140,7 @@ def test_h3_fasth3_omni_refuses_to_start_without_an_export_dir(
         ("TTMiniMaxH3Ref2VARunner", 16384),
         ("TTMiniMaxH3TurboRef2VARunner", 16384),
         ("TTMiniMaxH3HyperFlowRef2VARunner", 16384),
+        ("TTMiniMaxH3HyperFlowFlashRef2VARunner", 16384),
         ("TTMiniMaxH3FastOmniRef2VARunner", 16384),
     ],
 )
