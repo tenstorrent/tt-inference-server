@@ -30,6 +30,7 @@ from workflows.validate_setup import (
 from workflows.device_utils import _get_tt_smi_board_type_counts, infer_default_device
 from workflows.model_spec import get_runtime_model_spec
 from workflows.run_docker_server import (
+    _docker_ulimit_args,
     format_docker_command,
     generate_docker_run_command,
     get_dev_mode_media_server_env_vars,
@@ -1565,6 +1566,55 @@ class TestMediaServerDockerEnvVars:
         assert int(env_vars["TTS_AUDIO_QUEUE_CAPACITY"]) <= 64
         # The C++ parent throws on a non-LLM MODEL value.
         assert "MODEL" not in env_vars
+
+    @pytest.mark.parametrize(
+        "device,cpp_device,device_ids",
+        [
+            ("t3k", "t3k", "(0,1,2,3)"),
+            ("galaxy", "galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
+            ("p150x8", "p150x8", "(0,1,2,3,4,5,6,7)"),
+        ],
+    )
+    def test_mochi_uses_cpp_server(self, device, cpp_device, device_ids):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="mochi-1-preview",
+            device=device,
+        )
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
+        assert env_vars["DEVICE"] == cpp_device
+        assert env_vars["DEVICE_IDS"] == device_ids
+        # Mochi-1 makes noise when its weights come from the tt_dit cache.
+        assert "TT_DIT_CACHE_DIR" not in env_vars
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_mochi_on_a_device_without_a_cpp_mesh_stays_on_python(self):
+        from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+        (model_spec,) = [
+            spec
+            for template in load_templates_from_yaml(
+                _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
+            )
+            for spec in template.expand_to_specs()
+            if spec.model_name == "mochi-1-preview"
+            and spec.device_type.name == "BLACKHOLE_GALAXY"
+        ]
+
+        assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
+
+    def test_cpp_video_server_gets_a_high_open_file_limit(self):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="mochi-1-preview",
+            device="galaxy",
+        )
+
+        assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
 
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root

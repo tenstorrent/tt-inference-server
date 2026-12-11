@@ -95,7 +95,7 @@ def cpp_adapter_names():
 
 def test_every_adapter_the_cpp_models_name_exists():
     wanted = cpp_adapter_names()
-    assert wanted == {"wan_t2v", "wan_i2v", "minimax"}
+    assert wanted == {"wan_t2v", "wan_i2v", "minimax", "mochi"}
     assert wanted <= set(adapters.adapter_names()), wanted - set(
         adapters.adapter_names()
     )
@@ -153,6 +153,7 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         "tt-minimax-h3-ref2va",
         "tt-minimax-h3-fl2va-lightx2v",
         "tt-minimax-h3-ref2va-lightx2v",
+        "tt-mochi-1",
     }
     assert set(cpp) <= python_runners
     expected = {}
@@ -290,6 +291,19 @@ def test_device_check_names_the_wrong_chip():
     # On a mesh across hosts a rank reads only its own chips.
     mine = {chip: expected[chip].clone() for chip in (4, 5, 6, 7)}
     assert device_check.wrong_chips(mine, expected) == []
+
+
+def test_mochi_stacks_pil_frames(monkeypatch):
+    from PIL import Image
+
+    P = pipeline_class([[Image.new("RGB", (6, 4)) for _ in range(3)]])
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.mochi.pipeline_mochi", MochiPipeline=P
+    )
+    adapter = adapters.create("mochi", "MESH", {"checkpoint": "m"})
+    assert P.created[0][1] == {"mesh_device": "MESH", "checkpoint_name": "m"}
+    result = adapter.call({"prompts": ["x"]})
+    assert result["frames"].shape == (1, 3, 4, 6, 3)
 
 
 def test_i2v_dbcache_switch(monkeypatch):

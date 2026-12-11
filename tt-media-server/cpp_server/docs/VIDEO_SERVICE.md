@@ -92,6 +92,17 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+With `run.py`, the models listed in `_CPP_VIDEO_RUNNERS` (`workflows/run_docker_server.py`)
+start on this server instead of the Python one, on the devices of their mesh table: the
+script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
+`DEVICE_IDS`, the cache folders (but no tt_dit weight cache for Mochi-1, see
+[Known limitations](#known-limitations)), and a raised open-file limit (tt-metal keeps a lock file per
+chip). Today that is Mochi-1:
+
+```bash
+python3 run.py --model mochi-1-preview --tt-device galaxy --workflow server --docker-server
+```
+
 Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
 Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
 `TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
@@ -151,8 +162,8 @@ While the model warms up (can take minutes) `POST` returns `503` with
 
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
 Python server's `tt_model_runners/dit_runners.py` for **Wan2.2 text-to-video and
-image-to-video**, the two models that have been run on a device. The other runners of
-that file (the Wan2.2 fine-tunes, Mochi-1, LTX-2.3, MiniMax-H3, the image models) are
+image-to-video** and **Mochi-1**. The other runners of
+that file (the Wan2.2 fine-tunes, LTX-2.3, MiniMax-H3, the image models) are
 not served by this server yet; they are kept on a working branch and will follow once
 they are tested. The values (mesh shapes, fabric, trace regions, pipeline arguments,
 mp4 encoding) are copied by hand from the Python server; a test compares the mesh
@@ -165,13 +176,14 @@ What is C++ and what is Python:
 | C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
 | Python (`python/cpp_dit_adapters/`) | per model a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
-The pipelines themselves (`WanPipeline`, `WanPipelineI2V`) exist only in Python, in
+The pipelines themselves (`WanPipeline`, `WanPipelineI2V`, `MochiPipeline`) exist only in Python, in
 tt-metal.
 
 | `MODEL_RUNNER` | Input | `DEVICE` |
 |---|---|---|
 | `tt-wan2.2` | text | n150, t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-wan2.2-i2v` | text + `image_prompts` | as `tt-wan2.2`, without n150 |
+| `tt-mochi-1` | text | t3k, galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 
@@ -581,6 +593,27 @@ codes, error cases and the `Range` behaviour are the same):
   is noise. Other devices keep the Python server's default (traced);
   `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
+- `tt-mochi-1` has run on one Blackhole Galaxy (`DEVICE=galaxy`, 4x8, tt-metal of the
+  `local-4129f9d-main5c39df5` image): ready after about 16 min with a cold tt_dit cache
+  (pipeline 813 s, warmup 124 s), then one 4-step request takes 125 s and returns a valid
+  480x848, 168-frame, 16 fps mp4. The checkpoint is `genmo/mochi-1-preview`, or
+  `MODEL_WEIGHTS_DIR` when set: a host without Hub access needs it, because diffusers
+  asks the Hub for the shard list of a repo id even with `HF_HUB_OFFLINE=1`.
+- **`tt-mochi-1` makes a noise video when `TT_DIT_CACHE_DIR` holds its weights** (one
+  Blackhole Galaxy; the Python server does the same). Leave `TT_DIT_CACHE_DIR` unset
+  for it, as `run.py` does: the same request then gives the same valid video on every
+  start, at the cost of converting the weights each time. What was measured, same
+  request, 4 steps, seed 7:
+  empty cache dir: valid video, identical on two nodes and across starts; warm cache:
+  noise, and a different noise on the next request. The cached tensors are not at fault:
+  all 867 read back equal to the resident ones (`cache.verify_saved_model`), with the
+  same topology and memory config, the torch fallbacks (`pos_frequencies`, `time_embed`,
+  `rope`) equal the checkpoint, the transformer forward through cached weights is
+  bit-identical to a fresh load alone, and the weights are intact after a bad request.
+  What changes the video is any reload of the weights inside the pipeline (even fresh
+  after fresh), so the video depends on where the weights sit in device memory: this is
+  in tt-metal's untraced `MochiPipeline`, not in this server. Tracing is no way out
+  (`TT_FATAL: Cannot load new binaries during trace capture`).
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
