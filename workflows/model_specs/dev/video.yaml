@@ -123,6 +123,12 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   status: COMPLETE
 
 - weights:
@@ -156,6 +162,13 @@ templates:
       # targets. The generation runner keeps tt-metal's default for I2V, which
       # is DBCache on; the server does not read this variable.
       env_vars:
+        WAN22_DBCACHE: "on"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
         WAN22_DBCACHE: "on"
     - device: P150X4
       max_concurrency: 1
@@ -349,6 +362,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # MiniMax-H3 omni-reference-to-video-and-audio with the lightx2v Ref2VA Turbo 4-step adapter, on
@@ -430,6 +450,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # MiniMax-H3 first/last-keyframe-to-video-and-audio at the base model's own 50 steps, served as
@@ -478,6 +505,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # MiniMax-H3 omni-reference-to-video-and-audio at the base model's own 50 steps, served as
@@ -525,6 +559,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # LTX-2.3 22B distilled through the generations API (TTLtx23DistilledRunner): text to video with

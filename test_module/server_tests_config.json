@@ -361,7 +361,8 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "quad_galaxy"
       ]
     },
     "wan_i2v": {
@@ -371,7 +372,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "mochi": {
@@ -1316,7 +1318,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va_lightx2v": {
@@ -1326,7 +1329,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_fl2va": {
@@ -1336,7 +1340,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va": {
@@ -1346,7 +1351,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     }
   },
@@ -1370,6 +1376,10 @@
     "blackhole_galaxy": {
       "num_of_devices": 32,
       "liveness_retry_attempts": 220
+    },
+    "quad_galaxy": {
+      "num_of_devices": 32,
+      "liveness_retry_attempts": 400
     },
     "p150": {
       "num_of_devices": 1,
