@@ -137,6 +137,21 @@ _CPP_VIDEO_RUNNERS = {
     ),
 }
 
+# Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
+# environment (the shell or .env) reach the container; nothing else does.
+_CPP_VIDEO_WEIGHT_SWITCHES = (
+    "LORA_HIGH_PATH",
+    "LORA_LOW_PATH",
+    "ANISORA_LOCAL_DIR",
+    "LIGHTX2V_LOCAL_DIR",
+    "TT_DIT_ALLOW_HF_DOWNLOAD",
+)
+
+# Runners with no weight source of their own: at least one of these must be set.
+_CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES = {
+    "tt-wan2.2-i2v-lora": ("LORA_HIGH_PATH", "LORA_LOW_PATH"),
+}
+
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS). The C++ binary
 # runs the whole mesh as one device-id group in its own process; the groups mirror
 # constants.py::ModelConfigs.
@@ -313,6 +328,17 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",
         "TT_DIT_CACHE_DIR": "/home/container_app_user/cache_root/tt_dit_cache",
     }
+    for name in _CPP_VIDEO_WEIGHT_SWITCHES:
+        value = model_spec.env_vars.get(name) or os.environ.get(name)
+        if value:
+            env_vars[name] = str(value)
+    required = _CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES.get(runner)
+    if required and not any(name in env_vars for name in required):
+        raise ValueError(
+            f"{runner} needs {' or '.join(required)} (a path inside the "
+            f"container); set it in the model spec's env_vars, in .env or in the "
+            f"shell that runs run.py."
+        )
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "
         f"MODEL_RUNNER={runner}, DEVICE={cpp_device}, DEVICE_IDS={device_ids}"

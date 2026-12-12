@@ -1591,7 +1591,9 @@ class TestMediaServerDockerEnvVars:
             ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
         ],
     )
-    def test_wan_i2v_variants_use_cpp_server(self, model_name, runner):
+    def test_wan_i2v_variants_use_cpp_server(self, model_name, runner, monkeypatch):
+        # The LoRA runner has no weight source of its own.
+        monkeypatch.setenv("LORA_HIGH_PATH", "/cache_root/lora/high.safetensors")
         model_spec = self._dev_video_spec(model_name, "BLACKHOLE_GALAXY")
 
         env_vars = get_media_server_docker_env_vars(model_spec)
@@ -1604,6 +1606,40 @@ class TestMediaServerDockerEnvVars:
         assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
         # The C++ parent throws on the Python server's model name.
         assert "MODEL" not in env_vars
+
+    def test_lora_without_an_adapter_path_fails_before_the_container_starts(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("LORA_HIGH_PATH", raising=False)
+        monkeypatch.delenv("LORA_LOW_PATH", raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+
+        with pytest.raises(ValueError, match="LORA_HIGH_PATH or LORA_LOW_PATH"):
+            get_media_server_docker_env_vars(model_spec)
+
+    def test_weight_switches_reach_the_container(self, monkeypatch):
+        monkeypatch.delenv("LORA_HIGH_PATH", raising=False)
+        monkeypatch.setenv("LORA_LOW_PATH", "/cache_root/lora/low.safetensors")
+        monkeypatch.setenv("LIGHTX2V_LOCAL_DIR", "/cache_root/lightx2v")
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["LORA_LOW_PATH"] == "/cache_root/lora/low.safetensors"
+        assert env_vars["LIGHTX2V_LOCAL_DIR"] == "/cache_root/lightx2v"
+        assert "LORA_HIGH_PATH" not in env_vars
+
+    def test_variants_with_a_default_weight_source_start_without_switches(
+        self, monkeypatch
+    ):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LIGHTX2V_LOCAL_DIR"):
+            monkeypatch.delenv(name, raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["MODEL_RUNNER"] == "tt-wan2.2-i2v-lightning"
+        assert "LORA_HIGH_PATH" not in env_vars
 
     def test_cpp_video_server_gets_a_high_open_file_limit(self):
         model_spec = self._dev_video_spec("Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY")

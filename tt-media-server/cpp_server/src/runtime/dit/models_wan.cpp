@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+#include <stdexcept>
+
 #include "runtime/dit/device_params.hpp"
 #include "runtime/dit/dit_env.hpp"
 #include "runtime/dit/dit_models.hpp"
@@ -18,6 +20,12 @@ Json::Value imagePromptsJson(const std::vector<ImagePrompt>& prompts) {
     list.append(item);
   }
   return list;
+}
+
+// The adapter files in LORA_HIGH_PATH and LORA_LOW_PATH; either may be unset.
+void setLoraPathsFromEnv(Json::Value& options) {
+  if (const auto v = envString("LORA_HIGH_PATH")) options["lora_high"] = *v;
+  if (const auto v = envString("LORA_LOW_PATH")) options["lora_low"] = *v;
 }
 
 }  // namespace
@@ -95,13 +103,19 @@ std::vector<std::pair<std::string, std::string>> WanDistillModel::envDefaults()
 
 Json::Value WanLoraModel::adapterOptions(const HostEnv& host) const {
   Json::Value o = WanI2VModel::adapterOptions(host);
-  if (const auto v = envString("LORA_HIGH_PATH")) o["lora_high"] = *v;
-  if (const auto v = envString("LORA_LOW_PATH")) o["lora_low"] = *v;
+  setLoraPathsFromEnv(o);
+  // Without a path the pipeline would run the base weights under the LoRA name.
+  if (!o.isMember("lora_high") && !o.isMember("lora_low")) {
+    throw std::runtime_error(
+        "tt-wan2.2-i2v-lora needs LORA_HIGH_PATH or LORA_LOW_PATH (at least "
+        "one adapter file); neither is set");
+  }
   return o;
 }
 
 Json::Value WanLightningModel::adapterOptions(const HostEnv& host) const {
-  Json::Value o = WanLoraModel::adapterOptions(host);
+  Json::Value o = WanI2VModel::adapterOptions(host);
+  setLoraPathsFromEnv(o);
   o["cfg_enabled"] = false;
   o["boundary_ratio"] = WAN22_LIGHTNING_BOUNDARY_RATIO;
   // The adapter downloads the adapters from this repo for the paths not set.

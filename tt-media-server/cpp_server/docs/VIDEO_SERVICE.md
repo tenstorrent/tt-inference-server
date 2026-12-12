@@ -103,10 +103,13 @@ Blackhole Galaxy:
 python3 run.py --model Wan2.2-I2V-Lightning --tt-device blackhole_galaxy --workflow server --docker-server
 ```
 
-`run.py` does not set the weight switches of these runners (`LORA_HIGH_PATH`,
-`LORA_LOW_PATH`, `ANISORA_LOCAL_DIR`, `LIGHTX2V_LOCAL_DIR`, `TT_DIT_ALLOW_HF_DOWNLOAD`, see
-[Models](#models)): put them in the `env_vars` of the model's spec or in the `.env` file
-that `run.py` passes to the container.
+The weight switches of these runners (`LORA_HIGH_PATH`, `LORA_LOW_PATH`,
+`ANISORA_LOCAL_DIR`, `LIGHTX2V_LOCAL_DIR`, `TT_DIT_ALLOW_HF_DOWNLOAD`, see
+[Models](#models)) are per host, so `run.py` has no values for them. It passes on those in
+the `env_vars` of the model's spec, in `.env`, or in the shell that runs it. LoRA has no
+default weights: without `LORA_HIGH_PATH` or `LORA_LOW_PATH`, `run.py` stops before the
+container starts, and the server itself refuses to start (the path is a path inside the
+container). The other three variants fall back to the Hugging Face cache or a download.
 
 Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
 Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when

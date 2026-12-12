@@ -301,6 +301,7 @@ TEST(DiTWanVariants, AreImageConditionedAndWarmUpLikePython) {
 }
 
 TEST(DiTWanVariants, RunOnBlackholeGalaxyMeshesOnly) {
+  EnvGuard lora("LORA_HIGH_PATH", "/l/high.safetensors");
   for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
                            "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
     EXPECT_EQ(make(name, "bh-galaxy")->mesh(), (MeshShape{4, 8})) << name;
@@ -378,6 +379,18 @@ TEST(DiTWanVariants, LoraAndLightningOptions) {
   EXPECT_FALSE(make("tt-wan2.2-i2v-lightning", "bh-galaxy")
                    ->adapterOptions({})
                    .isMember("lora_high"));
+}
+
+TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterPath) {
+  EnvGuard high("LORA_HIGH_PATH");
+  EnvGuard low("LORA_LOW_PATH");
+  EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
+               std::runtime_error);
+  EnvGuard onlyLow("LORA_LOW_PATH", "/l/low.safetensors");
+  const Json::Value o =
+      make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+  EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
+  EXPECT_FALSE(o.isMember("lora_high"));
 }
 
 TEST(DiTRequestTest, ConvertsAServerRequestFieldByField) {
