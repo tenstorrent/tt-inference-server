@@ -8802,6 +8802,7 @@ templates:
       QWEN4_VISION: '1'  # RC2 -vis: image input (V2 vision/v2 in ci/patches qwen4-v5-08)
       QWEN4_VENC: device  # device vision encoder
       QMK_XP_IDDEAL: '0'  # RC2 cand. 2 (B, C G-dec PASS 22:29Z): experts dealt by union position at every B (not bitwise)
+      QWEN4_FAST_HOST_SAMPLER: '1'  # RC2 cand. 2b (B PD9, C G-sampler PASS 00:56Z): host-sampled steps (penalties / min_p / logprobs / json_schema) ~5x faster; same mask + distribution, other random draws
       QWEN4_DECODE_BUCKETS: auto
       QWEN4_DECODE_ASYNC_READ: '1'
       QSA_PF_KV_LATE: '1'
@@ -8824,7 +8825,7 @@ templates:
       enable-prefix-caching: true
       async-scheduling: true
       override_generation_config: '{"top_k": 20, "max_new_tokens": 131072}'  # RC2 cand. 1b: default AND cap for max_tokens (= release GPQA max_gen_toks)
-      max-num-queued-reqs: '32'  # RC2 (A serve_guard): 32 in the engine incl. the 4 running (Q measured: 8 -> 4 running + 4 waiting); beyond -> 429 + retry-after (8 throttled the CI toolcall harness, conc 16)
+      max-num-queued-reqs: '48'  # RC2 (A serve_guard): 48 in the engine incl. the 4 running (Q measured: 8 -> 4 running + 4 waiting; evals send 32 at once, coordinator 01:42Z); beyond -> 429 + retry-after (8 throttled the CI toolcall harness, conc 16)
       # never add trust-request-mm-kwargs: per-request mm_processor_kwargs would bypass max_pixels (image check fails on it)
       middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard  # 503 -> 429; messages [] -> 400
       enable-prompt-tokens-details: true
