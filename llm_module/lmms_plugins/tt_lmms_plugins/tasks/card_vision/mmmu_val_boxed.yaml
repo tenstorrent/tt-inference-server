@@ -1,0 +1,26 @@
+# mmmu_val_extract (lmms-eval's mmmu_val: 900 validation questions, upstream images and documents, scored on the
+# reply's final answer) with a \boxed{} prompt: step-by-step reasoning, the option letter (or a short open answer)
+# in \boxed{}, which the scoring reads first. Same scoring as mmmu_val_extract (mmmu_val_utils).
+task: mmmu_val_boxed
+dataset_path: lmms-lab/MMMU
+test_split: validation
+output_type: generate_until
+doc_to_visual: !function mmmu_val_utils.mmmu_doc_to_visual
+doc_to_text: !function mmmu_val_utils.mmmu_doc_to_text
+doc_to_target: "answer"
+doc_to_messages: !function mmmu_val_utils.mmmu_doc_to_messages
+process_results: !function mmmu_val_utils.mmmu_val_process_results
+generation_kwargs:
+  max_new_tokens: 16
+metric_list:
+  - metric: mmmu_acc
+    aggregation: !function mmmu_val_utils.mmmu_aggregate_results
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    prompt_type: "format"
+    multiple_choice_prompt: "Please reason step by step, and put the letter of the correct option within \\boxed{}."
+    open_ended_prompt: "Please reason step by step, and put your final answer (a single word, phrase or number) within \\boxed{}."
+metadata:
+  version: 0.0
+  interleaved_format: false

@@ -15999,6 +15999,19 @@ _QWEN4_MMMU_TASK = EvalTask(
     },
 )
 
+# Qwen4 MMMU, scored on the final answer (workstream V, 12-12): _QWEN4_MMMU_TASK's prompt, images, sampling and
+# requests, through the TT plugin's mmmu_val_extract (card_vision/mmmu_val_utils.py), which reads the reply's final
+# answer (\boxed{X}, "answer is X", a lone last-line letter, a leading letter) before upstream's official parser. On
+# Qwen4's thinking replies the official parser misreads the explanation and falls back to a random letter: on 150
+# stratified questions (V J2, or1m, Shield settings) it gave 0.500 where the final answers give 0.807 (boxed prompt:
+# 0.827). Upstream's score stays recoverable offline from the logged samples. Select it with
+# QWEN4_EVAL_TASKS=mmmu_val_extract (the 'mmmu' release leg); mmmu_val keeps upstream scoring.
+_QWEN4_MMMU_EXTRACT_TASK = replace(
+    _QWEN4_MMMU_TASK,
+    task_name="mmmu_val_extract",
+    include_path=_TT_LMMS_PLUGIN_TASKS,
+)
+
 # Qwen4 MMMU-Pro: Gemma 4's mmmu_pro_standard_cot_shuffled (standard 10-option split, 1,730 questions in a fixed
 # shuffled order, CoT prompt, the reply's "Answer:" line read first) through the TT lmms client, thinking on. Qwen4
 # differences: the card's thinking-mode sampling and reasoning_effort high (request_body; the TT client sends no
@@ -16239,11 +16252,12 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 else t
             )
             for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
-            + [_QWEN4_MMMU_TASK, _QWEN4_MMMU_PRO_TASK]
+            + [_QWEN4_MMMU_TASK, _QWEN4_MMMU_EXTRACT_TASK, _QWEN4_MMMU_PRO_TASK]
             if t.task_name
             in _qwen4_eval_tasks(["r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"])
         ],
-    ),  # MMMU / MMMU-Pro only when asked for (QWEN4_EVAL_TASKS=mmmu_val / mmmu_pro_standard_cot_shuffled, the 'mmmu' /
+    ),  # MMMU / MMMU-Pro only when asked for (QWEN4_EVAL_TASKS=mmmu_val_extract (or upstream-scored mmmu_val) /
+    # mmmu_pro_standard_cot_shuffled, the 'mmmu' /
     # 'mmmu_pro' release legs); the default set is unchanged
     # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,
     # e.g. 109/113 = wasmi-trap-coredumps alone, which outgrows 262K); a Shield release of it stays benchmarks only.
