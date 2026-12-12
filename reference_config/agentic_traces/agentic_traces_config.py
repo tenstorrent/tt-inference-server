@@ -368,6 +368,16 @@ def for_model_ids(model_ids: List[str], **kwargs) -> List[AgenticTracesConfig]:
 INFERENCEX_AGENTX_GIT_REF = "8f12037728d6fc118422318d5472f147dcc2a291"
 
 
+# Qwen4 RC2 AgentX targets (or1m). Each run carries the points of every concurrency this process runs (pairing is by
+# concurrency and an expected point never measured is a blocker): both in Shield, one in a QWEN4_AGENTX_CONCURRENCY leg. Ceilings, graded exactly (no tolerance): RC1.5 Shield Release 48811037553 mean TTFT x1.15 and mean TPOT
+# x1.10 (c2: 2412.4 ms / 12.7 ms; c4: 2721.2 ms / 12.9 ms). Errors = 0 and prefix-cache hit measured / theoretical >= 0.95
+# have no field here; agentic-models ci/qwen4_agentx_gate.py checks them on the release report.
+_QWEN4_OR1M_AGENTX_EXPECTED = [
+    {"concurrency": 2, "ttftMeanMs": 2774.0, "tpotMeanMs": 13.97},
+    {"concurrency": 4, "ttftMeanMs": 3129.0, "tpotMeanMs": 14.19},
+]
+
+
 def _qwen4_agentx_concurrencies() -> Tuple[int, ...]:
     """Qwen4 release AgentX points: QWEN4_AGENTX_CONCURRENCY=a,b (default 4,2)."""
     spec = os.environ.get("QWEN4_AGENTX_CONCURRENCY", "").strip() or "4,2"
@@ -523,6 +533,7 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
                 trace_source=TraceSource.INFERENCEX_AGENTX,
                 public_dataset="semianalysis_cc_traces_weka_062126",
                 concurrency=c,
+                expected_sweep=[p for p in _QWEN4_OR1M_AGENTX_EXPECTED if p["concurrency"] in _qwen4_agentx_concurrencies()],
             )
             # QWEN4_AGENTX_CONCURRENCY=4 (or 2): one release CI leg per concurrency; unset runs c4 then c2.
             for c in _qwen4_agentx_concurrencies()

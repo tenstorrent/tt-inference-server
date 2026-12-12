@@ -10369,6 +10369,298 @@
                         "tolerance": 0.3
                     }
                 }
+            },
+            {
+                "_comment": [
+                    "Qwen4 RC2 release sweep (impl qwen4_35b_a3b_qb2_or1m, the OpenRouter product, 4 seats at 1M): no-regression targets.",
+                    "measured = the RC1.5 Shield Release run 48811037553 (2026-12-11, image vllm-server ...-129855999110304) per point:",
+                    "mean TTFT, tput_user = 1000 / mean TPOT, tput = output tok/s. Tolerance 0.10 at ISL 4K / 32K, 0.20 at ISL >= 128K",
+                    "(one request per user there). The row is FUNCTIONAL: target-tier misses are reported, not blocking.",
+                    "The 3 grid cells that do not fit (512K x4, 1M x2, 1M x4) have no entry on purpose."
+                ],
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 4096,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 923.8,
+                        "tput_user": 158.73,
+                        "tput": 139.0,
+                        "tolerance": 0.1
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 4096,
+                "osl": 1024,
+                "max_concurrency": 2,
+                "num_prompts": 8,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 1655.0,
+                        "tput_user": 130.15,
+                        "tput": 215.2,
+                        "tolerance": 0.1
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 4096,
+                "osl": 1024,
+                "max_concurrency": 4,
+                "num_prompts": 16,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 3255.0,
+                        "tput_user": 97.91,
+                        "tput": 298.9,
+                        "tolerance": 0.1
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 32768,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 5188.7,
+                        "tput_user": 152.13,
+                        "tput": 86.0,
+                        "tolerance": 0.1
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 32768,
+                "osl": 1024,
+                "max_concurrency": 2,
+                "num_prompts": 2,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 10512.1,
+                        "tput_user": 99.64,
+                        "tput": 98.5,
+                        "tolerance": 0.1
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 32768,
+                "osl": 1024,
+                "max_concurrency": 4,
+                "num_prompts": 4,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 15437.2,
+                        "tput_user": 57.28,
+                        "tput": 122.9,
+                        "tolerance": 0.1
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 129920,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 34109.2,
+                        "tput_user": 140.99,
+                        "tput": 24.8,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 129920,
+                "osl": 1024,
+                "max_concurrency": 2,
+                "num_prompts": 2,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 57796.2,
+                        "tput_user": 51.13,
+                        "tput": 26.3,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 129920,
+                "osl": 1024,
+                "max_concurrency": 4,
+                "num_prompts": 4,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 64035.4,
+                        "tput_user": 22.19,
+                        "tput": 37.1,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 260992,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 72459.6,
+                        "tput_user": 132.54,
+                        "tput": 12.8,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 260992,
+                "osl": 1024,
+                "max_concurrency": 2,
+                "num_prompts": 2,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 99444.2,
+                        "tput_user": 29.42,
+                        "tput": 15.3,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 260992,
+                "osl": 1024,
+                "max_concurrency": 4,
+                "num_prompts": 4,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 149600.0,
+                        "tput_user": 11.58,
+                        "tput": 17.2,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 523136,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 158350.6,
+                        "tput_user": 122.91,
+                        "tput": 6.1,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 523136,
+                "osl": 1024,
+                "max_concurrency": 2,
+                "num_prompts": 2,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 213865.7,
+                        "tput_user": 15.14,
+                        "tput": 7.3,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
+            },
+            {
+                "impl": "qwen4_35b_a3b_qb2_or1m",
+                "isl": 1047424,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 374472.5,
+                        "tput_user": 104.35,
+                        "tput": 2.7,
+                        "tolerance": 0.2
+                    }
+                },
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null
             }
         ]
     }

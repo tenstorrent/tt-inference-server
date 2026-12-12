@@ -13097,11 +13097,16 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
+                    # RC2 target: TT measured, no GPU ref yet. tolerance 0.327 = the 1.96-SE floor at n=97 (~18.2):
+                    # 'accuracy' is not in BINOMIAL_METRICS and harbor tasks get no noise rule, so it is set explicitly.
+                    gpu_reference_score=27.0,
+                    gpu_reference_score_ref="TT measured: RC1 tau3 banking runs 24.7 / 26.8 / 30.8 (n=97, mean 27.4), no GPU ref yet",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
                         "unit": "percent",
                     },
+                    tolerance=0.327,
                 ),
                 agentic_eval_config=TerminalBenchEvalConfig(
                     dataset="sierra-research/tau3-bench",
@@ -13158,11 +13163,16 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
+                    # RC2 target: TT measured, no GPU ref yet. exact_match is binomial, so the 1.96-SE noise rule
+                    # applies on top of tolerance 0.05: effective floor ~59.1 at n=67.
+                    gpu_reference_score=70.1,
+                    gpu_reference_score_ref="TT measured (Qwen4 LongBench2 release set), no GPU ref yet",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["exact_match,none"],
                         "unit": "percent",
                     },
+                    tolerance=0.05,
                 ),
                 model_kwargs={
                     "max_length": 1048576,
@@ -15995,17 +16005,23 @@ _QWEN4_MMMU_TASK = EvalTask(
 # top_p/top_k), 4 at a time (or1m: 4 seats). The TT client has no 4,096 cap, so max_new_tokens 16,384 goes as is.
 # Reference: no published Qwen4 MMMU-Pro on the card. Artificial Analysis lists MMMU-Pro 76% (labelled Xhigh, its own
 # harness): a sanity reference only, not a gate. ci-nightly / ci-long = the first 120 of the shuffled order.
+_QWEN4_MMMU_PRO_BASE = _gemma4_31b_lmms_task(
+    "mmmu_pro_standard_cot_shuffled",
+    published_score=None,
+    published_score_ref="none on https://huggingface.co/Qwen/Qwen4-35B-A3B; sanity only: Artificial Analysis MMMU-Pro 76% (Xhigh, own harness)",
+    result_key="mmmu_acc,none",
+    unit="percent",
+    enable_thinking=True,
+    gen_kwargs={"temperature": "1.0", "max_new_tokens": "16384"},
+    ci_limit=120,
+    # RC2 target: the release runs the 120-question CI subset; 75.8 is that subset's TT score.
+    gpu_reference_score=75.8,
+    gpu_reference_score_ref="TT measured: MMMU-Pro 120 (CI subset) on RC2 rc2b/rc2c device encoder, 0.758, no GPU ref yet",
+)
 _QWEN4_MMMU_PRO_TASK = replace(
-    _gemma4_31b_lmms_task(
-        "mmmu_pro_standard_cot_shuffled",
-        published_score=None,
-        published_score_ref="none on https://huggingface.co/Qwen/Qwen4-35B-A3B; sanity only: Artificial Analysis MMMU-Pro 76% (Xhigh, own harness)",
-        result_key="mmmu_acc,none",
-        unit="percent",
-        enable_thinking=True,
-        gen_kwargs={"temperature": "1.0", "max_new_tokens": "16384"},
-        ci_limit=120,
-    ),
+    _QWEN4_MMMU_PRO_BASE,
+    # tolerance 0.101 = the 1.96-SE floor at n=120 (~68.1): mmmu_acc is not in BINOMIAL_METRICS, so no noise rule.
+    score=replace(_QWEN4_MMMU_PRO_BASE.score, tolerance=0.101),
     max_concurrent=4,
     batch_size=4,
     request_body={
