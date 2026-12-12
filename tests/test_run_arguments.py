@@ -1585,6 +1585,8 @@ class TestMediaServerDockerEnvVars:
     @pytest.mark.parametrize(
         "model_name,runner",
         [
+            ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),
+            ("Wan2.2-I2V-A14B-Diffusers", "tt-wan2.2-i2v"),
             ("LTX-2.3-distilled", "tt-ltx-2.3-distilled"),
             ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
             ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
@@ -1646,14 +1648,6 @@ class TestMediaServerDockerEnvVars:
         model_spec = self._dev_video_spec("Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY")
 
         assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
-
-    def test_wan_i2v_base_runner_stays_on_python(self):
-        model_spec = self._dev_video_spec(
-            "Wan2.2-I2V-A14B-Diffusers", "BLACKHOLE_GALAXY"
-        )
-
-        assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
-        assert _docker_ulimit_args(model_spec) == []
 
     @pytest.mark.parametrize(
         "device,cpp_device,device_ids",
