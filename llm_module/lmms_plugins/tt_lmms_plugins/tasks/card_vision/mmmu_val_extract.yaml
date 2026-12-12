@@ -17,6 +17,9 @@ metric_list:
   - metric: mmmu_acc
     aggregation: !function mmmu_val_utils.mmmu_aggregate_results
     higher_is_better: true
+  - metric: mmmu_acc_upstream  # legacy column: lmms-eval v0.4.1's own parse of the same replies
+    aggregation: !function mmmu_val_utils.mmmu_aggregate_results
+    higher_is_better: true
 lmms_eval_specific_kwargs:
   default:
     prompt_type: "format"
