@@ -476,6 +476,8 @@ TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterPath) {
       make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
   EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
   EXPECT_FALSE(o.isMember("lora_high"));
+}
+
 // -- Mochi-1 ----------------------------------------------------------------
 
 TEST(DiTMochi, CallMatchesThePythonServer) {
