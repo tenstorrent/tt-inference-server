@@ -95,8 +95,26 @@
                     "enabled": true,
                     "description": "Video generation load test on the video API's I2V route",
                     "targets": {
-                        "video_generation_target_time": 120,
+                        "video_generation_target_time": 90,
                         "poll_timeout": 600
+                    },
+                    "model_targets": {
+                        "wan_i2v_lightning+blackhole_galaxy": {
+                            "video_generation_target_time": 40,
+                            "poll_timeout": 600
+                        },
+                        "wan_i2v_lora+blackhole_galaxy": {
+                            "video_generation_target_time": 60,
+                            "poll_timeout": 600
+                        },
+                        "wan_i2v_distill+blackhole_galaxy": {
+                            "video_generation_target_time": 60,
+                            "poll_timeout": 600
+                        },
+                        "wan_i2v_anisora+blackhole_galaxy": {
+                            "video_generation_target_time": 90,
+                            "poll_timeout": 600
+                        }
                     }
                 }
             ]
