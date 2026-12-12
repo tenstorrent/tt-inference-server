@@ -16010,6 +16010,15 @@ _QWEN4_MMMU_EXTRACT_TASK = replace(
     _QWEN4_MMMU_TASK,
     task_name="mmmu_val_extract",
     include_path=_TT_LMMS_PLUGIN_TASKS,
+    # RC2 reference (coordinator 11:51Z): the extract score on the cand. 3 freeze image (34fa590b2114, p05t06,
+    # 2026-12-12, 900/900; upstream's parser on the same replies: 56.56). tolerance 0.036 = 1.96 SE at n=900 (2.9
+    # points; mmmu_acc is not in BINOMIAL_METRICS, so no noise rule): floor ~77.7.
+    score=replace(
+        _QWEN4_MMMU_TASK.score,
+        gpu_reference_score=80.56,
+        gpu_reference_score_ref="TT measured: cand. 3 freeze 34fa590b2114, mmmu_val_extract 900/900 (2026-12-12), no GPU ref yet",
+        tolerance=0.036,
+    ),
 )
 
 # Qwen4 MMMU-Pro: Gemma 4's mmmu_pro_standard_cot_shuffled (standard 10-option split, 1,730 questions in a fixed
