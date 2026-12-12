@@ -366,8 +366,18 @@ def test_mmmu_val_process_results(mmmu_val):
     assert out["submission"] == {"q": "B"} and out["mmmu_acc_pass_at_k"] is out["mmmu_acc"]
     out = mmmu_val.mmmu_val_process_results(mc, ["no letter here"])
     assert out["mmmu_acc"]["parsed_pred"] == ["Z"]  # upstream's parse, unchanged
+    assert out["mmmu_acc_upstream"]["parsed_pred"] == ["Z"]
+    # a thought left in the content (no reasoning parser): only the part after </think> counts
+    out = mmmu_val.mmmu_val_process_results(mc, ["<think>maybe **A**</think>\n\n**C**"])
+    assert out["mmmu_acc"]["parsed_pred"] == ["C"]
+    out = mmmu_val.mmmu_val_process_results(mc, ["<think>it is **A**</think>no letter"])
+    assert out["mmmu_acc"]["parsed_pred"] == ["Z"]
+    # open questions: the parse stays a list per reply (v0.4.1's str(parse[0]) is walked per character by eval_open)
     op = {"id": "o", "answer": "42", "question_type": "open", "options": "[]"}
     out = mmmu_val.mmmu_val_process_results(op, ["It is 41 or 42.\n\\boxed{ 42 }"])
-    assert out["mmmu_acc"]["parsed_pred"] == ["42"]
-    out = mmmu_val.mmmu_val_process_results(op, ["It is 42."])
-    assert out["mmmu_acc"]["parsed_pred"] == ["z"]  # no box: upstream's parse
+    assert out["mmmu_acc"]["parsed_pred"] == [["42"]]
+    assert out["mmmu_acc_upstream"]["parsed_pred"] == ["z"]  # legacy column: upstream's parse, untouched
+    out = mmmu_val.mmmu_val_process_results(op, ["<think>41?</think>It is 42."])
+    assert out["mmmu_acc"]["parsed_pred"] == [["it is 42."]]  # no box: the open parser on the final part
+    out = mmmu_val.mmmu_val_process_results(op, [""])
+    assert out["mmmu_acc"]["parsed_pred"] == [[]]

@@ -70,28 +70,47 @@ def final_answer_letter(reply, all_choices):
     return None, None
 
 
+_THINK_END = "</think>"
+
+
+def final_part(reply):
+    """The reply after its last "</think>" (a server without a reasoning parser
+    returns the thought in the content), stripped; the whole reply if there is
+    none. Same rule as C's mmmu_val_final_answer (c/qwen4-mmmu 5835dd728)."""
+    reply = reply or ""
+    cut = reply.rfind(_THINK_END)
+    return (reply[cut + len(_THINK_END) :] if cut >= 0 else reply).strip()
+
+
 def mmmu_val_process_results(doc, results):
-    """Upstream's result dicts, with the final answer as parsed_pred:
+    """Upstream's result dicts, with the final answer as parsed_pred, read from
+    the reply after any "</think>" (final_part):
     - multiple choice: the final_answer_letter when found, else upstream's
       parse (unchanged);
     - open questions: upstream's open parser over the last \\boxed{...} when
-      the reply has one, else over the whole reply (unchanged)."""
+      the reply has one, else over the final part. The parse stays a LIST:
+      lmms-eval v0.4.1 keeps only str(parse[0]), which eval_open then walks
+      character by character, so every open question scores wrong there
+      (found by C, c/qwen4-mmmu 5835dd728).
+    Upstream's own scoring is kept as mmmu_acc_upstream (legacy column)."""
     out = _upstream_mmmu_process_results(doc, results)
+    upstream = dict(out["mmmu_acc"])
+    upstream["parsed_pred"] = list(upstream["parsed_pred"])
     preds = list(out["mmmu_acc"]["parsed_pred"])
     for i, reply in enumerate(results):
+        text = final_part(reply)
         if doc["question_type"] == "multiple-choice":
             _, all_choices = get_multi_choice_info(ast.literal_eval(doc["options"]))
-            letter, _ = final_answer_letter(reply, all_choices)
+            letter, _ = final_answer_letter(text, all_choices)
             if letter is not None:
                 preds[i] = letter
         else:
-            boxed = _BOXED_RE.findall(reply or "")
-            if boxed:
-                parsed = parse_open_response(boxed[-1])
-                preds[i] = str(parsed[0]) if parsed else ""
-    out["mmmu_acc"]["parsed_pred"] = preds
+            boxed = _BOXED_RE.findall(text)
+            preds[i] = list(parse_open_response(boxed[-1] if boxed else text))
+    out["mmmu_acc"] = dict(out["mmmu_acc"], parsed_pred=preds)
     if "mmmu_acc_pass_at_k" in out:
         out["mmmu_acc_pass_at_k"] = out["mmmu_acc"]
     if "submission" in out:
         out["submission"] = {doc["id"]: preds[0]}
+    out["mmmu_acc_upstream"] = upstream
     return out
