@@ -92,6 +92,25 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+With `run.py`, the models listed in `_CPP_VIDEO_RUNNERS` (`workflows/run_docker_server.py`)
+start on this server instead of the Python one, on the devices of their mesh table: the
+script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
+`DEVICE_IDS`, the cache folders, and a raised open-file limit (tt-metal keeps a lock file per
+chip). Today that is the Wan2.2 I2V fine-tunes AniSora, Distill, LoRA and Lightning, on a
+Blackhole Galaxy:
+
+```bash
+python3 run.py --model Wan2.2-I2V-Lightning --tt-device blackhole_galaxy --workflow server --docker-server
+```
+
+The weight switches of these runners (`LORA_HIGH_PATH`, `LORA_LOW_PATH`,
+`ANISORA_LOCAL_DIR`, `LIGHTX2V_LOCAL_DIR`, `TT_DIT_ALLOW_HF_DOWNLOAD`, see
+[Models](#models)) are per host, so `run.py` has no values for them. It passes on those in
+the `env_vars` of the model's spec, in `.env`, or in the shell that runs it. LoRA has no
+default weights: without `LORA_HIGH_PATH` or `LORA_LOW_PATH`, `run.py` stops before the
+container starts, and the server itself refuses to start (the path is a path inside the
+container). The other three variants fall back to the Hugging Face cache or a download.
+
 Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
 Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
 `TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
@@ -151,8 +170,9 @@ While the model warms up (can take minutes) `POST` returns `503` with
 
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
 Python server's `tt_model_runners/dit_runners.py` for **Wan2.2 text-to-video and
-image-to-video**, the two models that have been run on a device. The other runners of
-that file (the Wan2.2 fine-tunes, Mochi-1, LTX-2.3, MiniMax-H3, the image models) are
+image-to-video**, the two models that have been run on a device, and the four Wan2.2
+I2V fine-tunes (AniSora, Distill, LoRA, Lightning). The other runners of
+that file (Mochi-1, LTX-2.3, MiniMax-H3, the image models) are
 not served by this server yet; they are kept on a working branch and will follow once
 they are tested. The values (mesh shapes, fabric, trace regions, pipeline arguments,
 mp4 encoding) are copied by hand from the Python server; a test compares the mesh
@@ -162,7 +182,7 @@ What is C++ and what is Python:
 
 | | |
 |---|---|
-| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
+| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel` and the fine-tunes below), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
 | Python (`python/cpp_dit_adapters/`) | per model a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
 The pipelines themselves (`WanPipeline`, `WanPipelineI2V`) exist only in Python, in
@@ -172,6 +192,26 @@ tt-metal.
 |---|---|---|
 | `tt-wan2.2` | text | n150, t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-wan2.2-i2v` | text + `image_prompts` | as `tt-wan2.2`, without n150 |
+| `tt-wan2.2-i2v-anisora` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-wan2.2-i2v-distill` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-wan2.2-i2v-lora` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-wan2.2-i2v-lightning` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+
+The fine-tunes use the 720p I2V pipeline of the Blackhole Galaxy and differ from
+`tt-wan2.2-i2v` as the Python server's runners do:
+
+| `MODEL_RUNNER` | Steps | Guidance (high, low) | Negative prompt | Weights |
+|---|---|---|---|---|
+| `tt-wan2.2-i2v-anisora` | 8, the request is ignored | 3.5, 3.5 | yes | `IndexTeam/Index-anisora` (`V3.2/`), from the HF cache or `ANISORA_LOCAL_DIR`; `TT_DIT_ALLOW_HF_DOWNLOAD=1` allows a download |
+| `tt-wan2.2-i2v-distill` | 4, the request is ignored | 1.0, 1.0 | no | `lightx2v/Wan2.2-Distill-Models`, from the HF cache or `LIGHTX2V_LOCAL_DIR`; `TT_DIT_ALLOW_HF_DOWNLOAD=1` allows a download |
+| `tt-wan2.2-i2v-lora` | the request | 4.0, 3.0 | yes | the files in `LORA_HIGH_PATH` and `LORA_LOW_PATH` (at least one is required) |
+| `tt-wan2.2-i2v-lightning` | 4, the request is ignored | 1.0, 1.0 | no | `lightx2v/Wan2.2-Lightning`, downloaded into the HF cache unless `LORA_HIGH_PATH` / `LORA_LOW_PATH` name the files; no CFG pass, boundary ratio 0.875 |
+
+All four also need the base `Wan-AI/Wan2.2-I2V-A14B-Diffusers` checkpoint. AniSora and
+Distill start with the fast image-encode switches
+(`WAN_ANISORA_*` / `WAN_DISTILL_*`: `FAST_VAE_ENCODER`, `ENCODER_T_OUT_1`,
+`ONDEVICE_COND`) set to `1` unless the environment already sets them, and open the mesh
+with a 200 MB trace region on a Blackhole Galaxy (125 MB for the others).
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 
@@ -581,6 +621,14 @@ codes, error cases and the `Range` behaviour are the same):
   is noise. Other devices keep the Python server's default (traced);
   `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
+- The Wan2.2 I2V fine-tunes (`tt-wan2.2-i2v-anisora`, `-distill`, `-lora`, `-lightning`)
+  have run on one Blackhole Galaxy through this server (`DEVICE=bh-galaxy`, 4x8, tt-metal
+  of the `local-4129f9d-main5c39df5` image). For the same prompt, seed and input image the
+  mp4 of each is byte-identical to the one the Python server writes. Client wall time on
+  Distill is 20.2 and 21.2 s (Python 22.1 and 22.3 s) and on AniSora 36.3 s twice (Python
+  38.5 and 38.7 s). The I2V routes (upload, status, download, cancel, delete, jobs) pass
+  25 of 25 checks on the LoRA variant. Time to ready follows the tt_dit cache (1090 s to
+  2039 s with cold caches), so it says nothing about the server's speed.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose

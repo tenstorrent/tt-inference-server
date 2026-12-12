@@ -114,6 +114,60 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 }
 
 
+# Video models on the cpp_server backend: model name -> (MODEL_RUNNER, devices it
+# runs on). The devices are those of the runner's mesh table in
+# cpp_server/src/runtime/dit/dit_registry.cpp; a device outside it stays on the
+# Python server.
+_CPP_VIDEO_RUNNERS = {
+    "Wan2.2-I2V-AniSora-V3.2": (
+        "tt-wan2.2-i2v-anisora",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-Distill-LightX2V": (
+        "tt-wan2.2-i2v-distill",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-LoRA": (
+        "tt-wan2.2-i2v-lora",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-Lightning": (
+        "tt-wan2.2-i2v-lightning",
+        frozenset({"blackhole_galaxy"}),
+    ),
+}
+
+# Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
+# environment (the shell or .env) reach the container; nothing else does.
+_CPP_VIDEO_WEIGHT_SWITCHES = (
+    "LORA_HIGH_PATH",
+    "LORA_LOW_PATH",
+    "ANISORA_LOCAL_DIR",
+    "LIGHTX2V_LOCAL_DIR",
+    "TT_DIT_ALLOW_HF_DOWNLOAD",
+)
+
+# Runners with no weight source of their own: at least one of these must be set.
+_CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES = {
+    "tt-wan2.2-i2v-lora": ("LORA_HIGH_PATH", "LORA_LOW_PATH"),
+}
+
+# device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS). The C++ binary
+# runs the whole mesh as one device-id group in its own process; the groups mirror
+# constants.py::ModelConfigs.
+_CPP_VIDEO_DEVICE_DEFAULTS = {
+    "t3k": ("t3k", "(0,1,2,3)"),
+    "galaxy": ("galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
+    "blackhole_galaxy": (
+        "bh-galaxy",
+        "(" + ",".join(str(i) for i in range(32)) + ")",
+    ),
+    "p150x4": ("p150x4", "(0,1,2,3)"),
+    "p150x8": ("p150x8", "(0,1,2,3,4,5,6,7)"),
+    "p300x2": ("p300x2", "(0,1,2,3)"),
+}
+
+
 # One deployment per Qwen3-TTS release; the C++ server derives it from HF_MODEL.
 _CPP_TTS_RUNNER_BY_MODEL_NAME = {
     "Qwen3-TTS-12Hz-1.7B-Base": "tt_qwen3_tts",
@@ -153,6 +207,8 @@ def _is_cpp_media_spec(model_spec) -> bool:
         return device in _CPP_EMBEDDING_DEVICE_IDS
     if model_name in _CPP_TTS_RUNNER_BY_MODEL_NAME:
         return device in _CPP_TTS_DEVICE_IDS
+    if model_name in _CPP_VIDEO_RUNNERS:
+        return device in _CPP_VIDEO_RUNNERS[model_name][1]
     return False
 
 
@@ -250,8 +306,50 @@ def _get_cpp_tts_server_docker_env_vars(model_spec):
     return env_vars
 
 
+def _get_cpp_video_server_docker_env_vars(model_spec):
+    """Build the env-var set the cpp_server video service needs.
+
+    The C++ parent needs the service, the runner, the machine class (DEVICE, as the
+    C++ mesh table names it) and the worker layout (DEVICE_IDS, one group with every
+    chip). MODEL must NOT be set: like the other cpp_server services it does not take
+    the Python server's model name. The tt_dit weight cache lives on the persistent
+    cache_root volume, so the compiled weights survive a container restart.
+    """
+    device = model_spec.device_type.name.lower()
+    runner = _CPP_VIDEO_RUNNERS[model_spec.model_name][0]
+    cpp_device, device_ids = _CPP_VIDEO_DEVICE_DEFAULTS[device]
+    env_vars = {
+        "SERVER_MODE": "cpp",
+        "MODEL_SERVICE": "video",
+        "MODEL_RUNNER": runner,
+        "DEVICE": cpp_device,
+        "DEVICE_IDS": device_ids,
+        "CACHE_ROOT": "/home/container_app_user/cache_root",
+        "HF_HOME": "/home/container_app_user/cache_root/huggingface",
+        "TT_DIT_CACHE_DIR": "/home/container_app_user/cache_root/tt_dit_cache",
+    }
+    for name in _CPP_VIDEO_WEIGHT_SWITCHES:
+        value = model_spec.env_vars.get(name) or os.environ.get(name)
+        if value:
+            env_vars[name] = str(value)
+    required = _CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES.get(runner)
+    if required and not any(name in env_vars for name in required):
+        raise ValueError(
+            f"{runner} needs {' or '.join(required)} (a path inside the "
+            f"container); set it in the model spec's env_vars, in .env or in the "
+            f"shell that runs run.py."
+        )
+    logger.info(
+        f"cpp_server environment variables: MODEL_SERVICE=video, "
+        f"MODEL_RUNNER={runner}, DEVICE={cpp_device}, DEVICE_IDS={device_ids}"
+    )
+    return env_vars
+
+
 def _get_cpp_server_docker_env_vars(model_spec):
     """Dispatch to the per-service env-var builder for the cpp_server backend."""
+    if model_spec.model_name in _CPP_VIDEO_RUNNERS:
+        return _get_cpp_video_server_docker_env_vars(model_spec)
     if model_spec.model_name in _CPP_EMBEDDING_RUNNER_BY_MODEL_NAME:
         return _get_cpp_embedding_server_docker_env_vars(model_spec)
     if model_spec.model_name in _CPP_TTS_RUNNER_BY_MODEL_NAME:
@@ -562,6 +660,10 @@ def _resolve_training_store_root(setup_config) -> str:
 
 
 _DEFAULT_CPP_MEDIA_SHM_SIZE = "8g"
+# The C++ media server opens every chip of the mesh in one process, and tt-metal
+# keeps a seat lock file open per chip ("Too many open files" at device open on a
+# 32-chip galaxy otherwise), so it gets a high open-file limit.
+_CPP_MEDIA_NOFILE_ULIMIT = "1048576:1048576"
 
 
 def _media_pre_downloaded_weights_path(setup_config, model_spec):
@@ -594,6 +696,14 @@ def _docker_ipc_args(model_spec) -> List[str]:
     if shm_size:
         return ["--ipc", "private", "--shm-size", str(shm_size)]
     return ["--ipc", "host"]
+
+
+def _docker_ulimit_args(model_spec) -> List[str]:
+    """Open-file limit for the container: raised for the C++ media server (see
+    ``_CPP_MEDIA_NOFILE_ULIMIT``)."""
+    if _is_cpp_media_spec(model_spec):
+        return ["--ulimit", f"nofile={_CPP_MEDIA_NOFILE_ULIMIT}"]
+    return []
 
 
 def generate_docker_run_command(
@@ -645,6 +755,7 @@ def generate_docker_run_command(
         *( ["--user", str(runtime_config.image_user)] if runtime_config.image_user and str(runtime_config.image_user) != "1000" else []),
         "--env-file", str(default_dotenv_path),
         *_docker_ipc_args(model_spec),
+        *_docker_ulimit_args(model_spec),
         *device_map_strs,
         "--mount", "type=bind,src=/dev/hugepages-1G,dst=/dev/hugepages-1G",
     ]
