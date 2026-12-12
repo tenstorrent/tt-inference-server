@@ -8804,6 +8804,9 @@ templates:
       QMK_XP_IDDEAL: '0'  # RC2 cand. 2 (B, C G-dec PASS 22:29Z): experts dealt by union position at every B (not bitwise)
       QWEN4_FAST_HOST_SAMPLER: '1'  # RC2 cand. 2b (B PD9, C G-sampler PASS 00:56Z): host-sampled steps (penalties / min_p / logprobs / json_schema) ~5x faster; same mask + distribution, other random draws
       QWEN4_PF_BUCKET_LIST: '128,512,1024,2048,3072,4096,5120,6144,8192'  # RC2 cand. 3 (A PF-BUCKETS, C truth-proxy PASS 05:26Z): + 3072/5120/6144 prefill buckets, less padding; env only
+      QMK_QSA_SPLIT: '1'  # RC2 cand. 3 (B QSA indexer split, pd40/pd41 PASS, bitwise; 99d02667a58): QSA indexer split across chips, buckets B <= MAXB
+      QMK_QSA_SPLIT_MAXB: '4'  # larger buckets build the plain path
+      QMK_QSA_SPLIT_MIN: '65536'  # split only at >= 64K context
       QWEN4_DECODE_BUCKETS: auto
       QWEN4_DECODE_ASYNC_READ: '1'
       QSA_PF_KV_LATE: '1'
