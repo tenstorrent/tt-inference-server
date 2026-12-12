@@ -1,0 +1,27 @@
+# lmms-eval's mmmu_val (MMMU validation, 900 questions, upstream prompt and images), scored on the reply's final
+# answer: \boxed{X}, an "answer is X" phrase, a lone letter on the last line or a leading letter, before upstream's
+# official parser (mmmu_val_utils.mmmu_val_process_results). For reasoning models, whose explained answers the
+# official parser misreads (and replaces with a random letter when it finds none).
+task: mmmu_val_extract
+dataset_path: lmms-lab/MMMU
+test_split: validation
+output_type: generate_until
+doc_to_visual: !function mmmu_val_utils.mmmu_doc_to_visual
+doc_to_text: !function mmmu_val_utils.mmmu_doc_to_text
+doc_to_target: "answer"
+doc_to_messages: !function mmmu_val_utils.mmmu_doc_to_messages
+process_results: !function mmmu_val_utils.mmmu_val_process_results
+generation_kwargs:
+  max_new_tokens: 16
+metric_list:
+  - metric: mmmu_acc
+    aggregation: !function mmmu_val_utils.mmmu_aggregate_results
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    prompt_type: "format"
+    multiple_choice_prompt: "Answer with the option's letter from the given choices directly."
+    open_ended_prompt: "Answer the question using a single word or phrase."
+metadata:
+  version: 0.0
+  interleaved_format: false
