@@ -189,15 +189,17 @@ class Settings(BaseSettings):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
-        # CI / the v2 orchestrator pass DEVICE as "blackhole_galaxy"
-        # (device_type.name.lower()), but the media-server DeviceTypes value is the
-        # short form "bh-galaxy". Canonicalize once here so every consumer of
-        # settings.device (config overrides, runner_utils mesh/grid setup, telemetry)
-        # sees the enum value; any other device string passes through unchanged.
+        # CI / the v2 orchestrator pass DEVICE as the run.py device name
+        # (device_type.name.lower()): "blackhole_galaxy" and "quad_galaxy", but the
+        # media-server DeviceTypes values are "bh-galaxy" and "galaxy_quad".
+        # Canonicalize once here so every consumer of settings.device (config
+        # overrides, runner_utils mesh/grid setup, telemetry) sees the enum value;
+        # any other device string passes through unchanged.
         if self.device:
-            self.device = {"blackhole_galaxy": "bh-galaxy"}.get(
-                self.device, self.device
-            )
+            self.device = {
+                "blackhole_galaxy": "bh-galaxy",
+                "quad_galaxy": "galaxy_quad",
+            }.get(self.device, self.device)
 
         self.sdxl_image_resolution = tuple(self.sdxl_image_resolution)
         if self.sdxl_image_resolution not in SDXL_VALID_IMAGE_RESOLUTIONS:
