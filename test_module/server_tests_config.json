@@ -171,6 +171,10 @@
       "speecht5": "SpeechT5 TTS model tests",
       "wan": "Wan video generation model tests",
       "wan_i2v": "Wan image-to-video generation model tests",
+      "wan_i2v_anisora": "Wan2.2-I2V-AniSora-V3.2 video API tests",
+      "wan_i2v_distill": "Wan2.2-I2V-Distill-LightX2V video API tests",
+      "wan_i2v_lora": "Wan2.2-I2V-LoRA video API tests",
+      "wan_i2v_lightning": "Wan2.2-I2V-Lightning video API tests",
       "mochi": "Mochi video generation model tests",
       "mobilenetv2": "MobileNetV2 CNN model tests",
       "bge_m3": "BGE-M3 embedding model tests",
@@ -380,7 +384,48 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_anisora": {
+      "id_name": "wan-i2v-anisora",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-AniSora-V3.2"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_distill": {
+      "id_name": "wan-i2v-distill",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-Distill-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_lora": {
+      "id_name": "wan-i2v-lora",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-LoRA"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_lightning": {
+      "id_name": "wan-i2v-lightning",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-Lightning"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
       ]
     },
     "sdxl": {
