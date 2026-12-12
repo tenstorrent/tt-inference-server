@@ -619,7 +619,12 @@ def test_a_deployment_on_a_bh_galaxy_runs_the_three_spec_tests(repo):
         .filter_by_device("blackhole_galaxy")
         .get_tests()
     )
-    cases = [case for suite in suites for case in suite["test_cases"]]
+    cases = [
+        case
+        for suite in suites
+        for case in suite["test_cases"]
+        if "python" in case.get("server_modes", ["python"])
+    ]
     # After the prerequisite tests every suite starts with.
     assert [case["name"] for case in cases][-3:] == [
         "VideoGenerationAPIContractTest",

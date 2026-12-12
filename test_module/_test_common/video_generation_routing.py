@@ -9,7 +9,9 @@ submit jobs to the same endpoints with the same payload shape.
 
 Models in ``GENERATIONS_API_SUBMIT_ENDPOINTS`` are served by the generations
 API instead of ``v1/videos``: one submit path per model, jobs under
-``v1/jobs``, and the video behind the completed job's output ``url``.
+``v1/jobs``, and the video behind the completed job's output ``url``. The C++
+server has no generations API: against it every model uses the ``v1/videos``
+routes.
 """
 
 from __future__ import annotations
@@ -17,12 +19,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
 import requests
 
+SERVER_MODE_ENV = "MEDIA_SERVER_MODE"
 VIDEO_GENERATION_ENDPOINT = "v1/videos/generations"
 VIDEO_GENERATION_I2V_SUBMIT_ENDPOINT = "v1/videos/generations/i2v"
 GENERATIONS_API_JOBS_ENDPOINT = "v1/jobs"
@@ -88,8 +92,15 @@ def is_ltx_distilled_model(model_name: str) -> bool:
     return model_name.split("/")[-1] == "LTX-2.3-distilled"
 
 
+def served_by_cpp_server() -> bool:
+    return os.environ.get(SERVER_MODE_ENV) == "cpp"
+
+
 def uses_generations_api(model_name: str) -> bool:
-    return model_name.split("/")[-1] in GENERATIONS_API_SUBMIT_ENDPOINTS
+    return (
+        not served_by_cpp_server()
+        and model_name.split("/")[-1] in GENERATIONS_API_SUBMIT_ENDPOINTS
+    )
 
 
 def wan_size_for_device(device: Any) -> str:
