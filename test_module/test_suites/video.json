@@ -80,6 +80,29 @@
         },
         {
             "models": [
+                "wan_i2v_anisora",
+                "wan_i2v_distill",
+                "wan_i2v_lora",
+                "wan_i2v_lightning"
+            ],
+            "devices": [
+                "blackhole_galaxy"
+            ],
+            "num_of_devices": 1,
+            "test_cases": [
+                {
+                    "template": "VideoGenerationLoadTest",
+                    "enabled": true,
+                    "description": "Video generation load test on the video API's I2V route",
+                    "targets": {
+                        "video_generation_target_time": 120,
+                        "poll_timeout": 600
+                    }
+                }
+            ]
+        },
+        {
+            "models": [
                 "mochi"
             ],
             "devices": [
@@ -87,7 +110,8 @@
                 "p300x2",
                 "t3k",
                 "galaxy",
-                "p150x8"
+                "p150x8",
+                "blackhole_galaxy"
             ],
             "num_of_devices": 1,
             "test_cases": [
