@@ -168,6 +168,10 @@
                         "mochi+p150x8": {
                             "video_generation_target_time": 900,
                             "poll_timeout": 1000
+                        },
+                        "mochi+blackhole_galaxy": {
+                            "video_generation_target_time": 750,
+                            "poll_timeout": 1000
                         }
                     }
                 },
