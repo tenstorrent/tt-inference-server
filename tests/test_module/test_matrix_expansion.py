@@ -193,6 +193,7 @@ class TestVideoMatrixExpansion:
         "wan-p150x4",
         "wan-p150x8",
         "wan-p300x2",
+        "wan-blackhole_galaxy",
         "wan-i2v-blackhole_galaxy",
         "wan-i2v-lightning-blackhole_galaxy",
         "wan-i2v-lora-blackhole_galaxy",
@@ -232,6 +233,10 @@ class TestVideoMatrixExpansion:
         "wan-p150x4": {"video_generation_target_time": 370},
         "wan-p150x8": {"video_generation_target_time": 600, "poll_timeout": 900},
         "wan-p300x2": {"video_generation_target_time": 500, "poll_timeout": 800},
+        "wan-blackhole_galaxy": {
+            "video_generation_target_time": 250,
+            "poll_timeout": 550,
+        },
     }
     # The I2V variants run one load test each, on the video API's I2V route.
     WAN_I2V_VARIANT_LOAD_TARGETS = {
