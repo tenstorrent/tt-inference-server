@@ -12,6 +12,7 @@
                 "p150x4",
                 "p150x8",
                 "p300x2",
+                "blackhole_galaxy",
                 "quad_galaxy"
             ],
             "num_of_devices": 1,
@@ -39,6 +40,10 @@
                         "wan+p300x2": {
                             "video_generation_target_time": 500,
                             "poll_timeout": 800
+                        },
+                        "wan+blackhole_galaxy": {
+                            "video_generation_target_time": 250,
+                            "poll_timeout": 550
                         },
                         "wan+quad_galaxy": {
                             "video_generation_target_time": 400,
