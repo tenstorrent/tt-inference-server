@@ -282,6 +282,11 @@ class TestVideoMatrixExpansion:
             "num_inference_steps": 50,
             "poll_timeout": 1000,
         },
+        "mochi-blackhole_galaxy": {
+            "video_generation_target_time": 750,
+            "num_inference_steps": 50,
+            "poll_timeout": 1000,
+        },
     }
     # Expected VideoGenerationI2VTest targets per expanded suite. Wan2.2 I2V's
     # spec tests run on BH Galaxy only for now.
