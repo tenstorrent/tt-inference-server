@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+"""The multi-host orchestrator's commands for a media server on the quad."""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from workflows import multihost_orchestrator
+from workflows.model_spec import InferenceEngine
+from workflows.multihost_orchestrator import MultiHostOrchestrator
+
+HOSTS = ["host-0", "host-1", "host-2", "host-3"]
+IMAGE = "ghcr.io/example/tt-media-inference-server:tag"
+# What generate_docker_run_command makes for one host: the image is last.
+SINGLE_HOST_COMMAND = [
+    "docker", "run", "--rm", "--name", "tt-inference-server-abc",
+    "--env-file", "/repo/.env",
+    "--ipc", "host",
+    "--device", "/dev/tenstorrent:/dev/tenstorrent",
+    "--publish", "127.0.0.1:8000:8000",
+    "-e", "MODEL=Wan2.2-T2V-A14B-Diffusers",
+    "-e", "DEVICE=quad_galaxy",
+    IMAGE,
+]  # fmt: skip
+
+
+def _orchestrator(tmp_path, device="quad_galaxy", engine=InferenceEngine.MEDIA.value):
+    orchestrator = MultiHostOrchestrator(
+        hosts=HOSTS,
+        mpi_interface="cnx1",
+        shared_storage_root="/mnt/shared",
+        config_pkl_dir="/mnt/shared/pkl",
+        docker_image=IMAGE,
+        runtime_config=SimpleNamespace(device=device, service_port="8000"),
+        model_spec=SimpleNamespace(inference_engine=engine),
+        setup_config=None,
+    )
+    orchestrator.setup = SimpleNamespace(config_dir=tmp_path)
+    return orchestrator
+
+
+@pytest.fixture
+def single_host_command():
+    with patch(
+        "workflows.run_docker_server.generate_docker_run_command",
+        return_value=(list(SINGLE_HOST_COMMAND), "tt-inference-server-abc"),
+    ):
+        yield
+
+
+@pytest.fixture
+def dotenv(tmp_path):
+    path = tmp_path / ".env"
+    path.write_text("API_KEY=do-not-print\nHF_TOKEN=\n# comment\n")
+    with patch.object(multihost_orchestrator, "default_dotenv_path", path):
+        yield path
+
+
+def test_worker_runs_sshd_with_the_media_container_options(
+    tmp_path, single_host_command, dotenv
+):
+    command, name = _orchestrator(tmp_path).generate_worker_docker_command(
+        "host-1", rank=1
+    )
+
+    assert command[:3] == ["docker", "run", "-d"]
+    assert command[command.index("--name") + 1] == name
+    assert name.startswith("tt-worker-1-")
+    assert "--publish" not in command
+    assert command[command.index("--net") + 1] == "host"
+    assert "MULTIHOST_ROLE=worker" in command
+    assert "DEVICE=quad_galaxy" in command
+    assert command[-1] == IMAGE
+
+
+def test_controller_starts_every_rank_under_tt_run(
+    tmp_path, single_host_command, dotenv
+):
+    command, name = _orchestrator(tmp_path).generate_controller_docker_command()
+
+    assert name.startswith("tt-controller-")
+    assert "MULTIHOST_ROLE=controller" in command
+    assert command[command.index("--entrypoint") + 1].endswith(
+        "multihost_entrypoint.sh"
+    )
+    assert command[-4:-1] == [IMAGE, "bash", "-c"]
+    launch = command[-1]
+    assert "tt-run" in launch
+    assert "32x4_quad_bh_galaxy_torus_xy_graph_descriptor.textproto" in launch
+    assert "--hosts host-0,host-1,host-2,host-3" in launch
+    assert "--tcp-interface cnx1" in launch
+    assert "uvicorn main:app" in launch
+
+
+def test_ranks_get_their_variables_by_name_not_by_value(
+    tmp_path, single_host_command, dotenv
+):
+    command, _ = _orchestrator(tmp_path).generate_controller_docker_command()
+    launch = command[-1]
+    names = launch.split("for n in ")[1].split("; do")[0].split()
+
+    for name in ("MODEL", "DEVICE", "API_KEY", "HF_TOKEN", "PYTHON_ENV_DIR"):
+        assert name in names
+    assert '--mpi-args "--tag-output$MPI_X"' in launch
+    assert "do-not-print" not in " ".join(command)
+
+
+def test_media_server_spans_only_the_quad(tmp_path, single_host_command, dotenv):
+    orchestrator = _orchestrator(tmp_path, device="dual_galaxy")
+
+    with pytest.raises(ValueError, match="QUAD_GALAXY"):
+        orchestrator.generate_controller_docker_command()
+
+
+def test_vllm_server_keeps_its_own_controller(tmp_path):
+    orchestrator = _orchestrator(tmp_path, engine=InferenceEngine.VLLM.value)
+
+    assert orchestrator._is_media() is False

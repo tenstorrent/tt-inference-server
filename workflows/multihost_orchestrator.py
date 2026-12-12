@@ -46,6 +46,14 @@ from workflows.utils import default_dotenv_path, load_dotenv, write_dotenv
 from workflows.workflow_types import DeviceTypes, WorkflowType
 
 
+CONTAINER_HOME = f"/home/{CONTAINER_USER}"
+# tt-metal's descriptor of four Blackhole Galaxies as one 32x4 torus
+QUAD_MESH_GRAPH_DESCRIPTOR = (
+    f"{CONTAINER_HOME}/tt-metal/tt_metal/fabric/mesh_graph_descriptors/"
+    "32x4_quad_bh_galaxy_torus_xy_graph_descriptor.textproto"
+)
+
+
 def _short_uuid():
     """Generate a short UUID for container naming."""
     return str(uuid.uuid4())[:8]
@@ -313,6 +321,7 @@ class MultiHostOrchestrator:
         model_spec,
         setup_config,
         tt_smi_path: Optional[str] = None,
+        runtime_spec_json_path: Optional[Path] = None,
     ):
         """Initialize orchestrator.
 
@@ -326,6 +335,8 @@ class MultiHostOrchestrator:
             model_spec: ModelSpec object
             setup_config: SetupConfig from setup_host()
             tt_smi_path: Path to tt-smi binary on hosts (used for validation)
+            runtime_spec_json_path: Run config JSON that media containers mount, as a
+                single-host media run does
         """
         self.hosts = hosts
         self.mpi_interface = mpi_interface
@@ -336,6 +347,7 @@ class MultiHostOrchestrator:
         self.model_spec = model_spec
         self.setup_config = setup_config
         self.tt_smi_path = tt_smi_path
+        self.runtime_spec_json_path = runtime_spec_json_path
 
         self.setup: Optional[MultiHostSetup] = None
         self._cleanup_registered = False
@@ -424,6 +436,11 @@ class MultiHostOrchestrator:
         # Public key is copied to /tmp/authorized_keys.pub on each host by copy_public_key_to_host()
         remote_public_key_path = "/tmp/authorized_keys.pub"
 
+        if self._is_media():
+            return self._media_worker_docker_command(
+                container_name, remote_public_key_path
+            ), container_name
+
         # fmt: off
         cmd = [
             "docker", "run",
@@ -463,6 +480,8 @@ class MultiHostOrchestrator:
             )
 
         container_name = f"tt-controller-{_short_uuid()}"
+        if self._is_media():
+            return self._media_controller_docker_command(container_name), container_name
         mesh_device = DeviceTypes.from_string(
             self.runtime_config.device
         ).to_mesh_device_str()
@@ -563,6 +582,129 @@ class MultiHostOrchestrator:
             cmd.extend(["--service-port", str(self.runtime_config.service_port)])
 
         return cmd, container_name
+
+    def _is_media(self) -> bool:
+        from workflows.model_spec import InferenceEngine
+
+        return self.model_spec.inference_engine == InferenceEngine.MEDIA.value
+
+    def _media_container_options(self, container_name: str) -> List[str]:
+        """The single-host media run's docker options, as multi-host container options.
+
+        The media server's ranks run in the worker containers, so those get what a
+        single-host container gets: cache and weight mounts, env, dev-mode source
+        mounts. Host networking replaces the published port.
+        """
+        from workflows.run_docker_server import generate_docker_run_command
+
+        command, _ = generate_docker_run_command(
+            self.model_spec,
+            self.runtime_config,
+            self.setup_config,
+            self.runtime_spec_json_path,
+        )
+        # The image is the last element of a media command; the entrypoint takes its place.
+        options = command[:-1]
+        kept: List[str] = []
+        skip = 0
+        for token in options:
+            if skip:
+                skip -= 1
+            elif token in ("--name", "--publish"):
+                skip = 1
+            else:
+                kept.append(token)
+        # kept[0:2] is ["docker", "run"]
+        return (
+            kept[:2]
+            + ["--name", container_name]
+            + ["--user", "root", "--net", "host", "--pid", "host"]
+            + kept[2:]
+        )
+
+    def _media_worker_docker_command(
+        self, container_name: str, remote_public_key_path: str
+    ) -> List[str]:
+        options = self._media_container_options(container_name)
+        # fmt: off
+        return options[:2] + ["-d"] + options[2:] + [
+            "--mount", f"type=bind,src={self.shared_storage_root},dst={self.shared_storage_root}",
+            "--mount", f"type=bind,src={remote_public_key_path},dst=/tmp/authorized_keys.pub,readonly",
+            "-e", "MULTIHOST_ROLE=worker",
+            "-e", f"SSH_PORT={WORKER_SSH_PORT}",
+            "--entrypoint", "/usr/local/bin/multihost_entrypoint.sh",
+            self.docker_image,
+        ]
+        # fmt: on
+
+    def _media_rank_env_names(self, options: List[str]) -> List[str]:
+        """Names of the variables every rank needs.
+
+        A rank starts in an sshd session, which has none of its container's
+        environment, so mpirun forwards these from the controller by name.
+        """
+        names = ["PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHON_ENV_DIR"]
+        names += [
+            token.split("=", 1)[0]
+            for flag, token in zip(options, options[1:])
+            if flag == "-e"
+        ]
+        if default_dotenv_path.is_file():
+            for line in default_dotenv_path.read_text().splitlines():
+                name = line.split("=", 1)[0].strip()
+                if name.isidentifier():
+                    names.append(name)
+        return list(dict.fromkeys(names))
+
+    def _media_controller_docker_command(self, container_name: str) -> List[str]:
+        """Controller for a media server that spans the hosts: tt-run starts one rank per host."""
+        if (
+            DeviceTypes.from_string(self.runtime_config.device)
+            != DeviceTypes.QUAD_GALAXY
+        ):
+            raise ValueError(
+                "multi-host media servers run on QUAD_GALAXY only, got "
+                f"{self.runtime_config.device}"
+            )
+        options = self._media_container_options(container_name)
+        env_names = " ".join(self._media_rank_env_names(options))
+        port = self.runtime_config.service_port or 8000
+        rank_command = (
+            '[ -f "$PYTHON_ENV_DIR/bin/activate" ] && . "$PYTHON_ENV_DIR/bin/activate"; '
+            f"cd {CONTAINER_HOME}/tt-metal/server && "
+            f"exec uvicorn main:app --host 0.0.0.0 --lifespan on --port {port}"
+        )
+        # mpirun gets -x only for the variables the controller has set.
+        launch = " ".join(
+            [
+                f"MPI_X=''; for n in {env_names}; do "
+                '[ -n "${!n+x}" ] && MPI_X="$MPI_X -x $n"; done;',
+                'TT_RUN="$(command -v tt-run || echo "$PYTHON_ENV_DIR/bin/tt-run")";',
+                'exec "$TT_RUN"',
+                "-m",
+                shlex.quote(QUAD_MESH_GRAPH_DESCRIPTOR),
+                "--hosts",
+                shlex.quote(",".join(self.hosts)),
+                "--tcp-interface",
+                shlex.quote(self.mpi_interface),
+                "--mpi-args",
+                '"--tag-output$MPI_X"',
+                "bash",
+                "-c",
+                shlex.quote(rank_command),
+            ]
+        )
+        # fmt: off
+        return options + [
+            "--mount", f"type=bind,src={self.setup.config_dir},dst=/tmp/ssh_config,readonly",
+            "--mount", f"type=bind,src={self.shared_storage_root},dst={self.shared_storage_root}",
+            "-e", "MULTIHOST_ROLE=controller",
+            "-e", "SSH_CONFIG_SRC=/tmp/ssh_config",
+            "--entrypoint", "/usr/local/bin/multihost_entrypoint.sh",
+            self.docker_image,
+            "bash", "-c", launch,
+        ]
+        # fmt: on
 
     def _merge_override_tt_config(self, base: dict, override: dict) -> dict:
         """Merge two override_tt_config dicts with special handling for lists.
