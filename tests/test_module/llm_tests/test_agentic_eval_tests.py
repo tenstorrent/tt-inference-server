@@ -1370,6 +1370,30 @@ class TestSelectAgenticTasks:
 
         assert _select_agentic_tasks(ctx) == [t_agentic]
 
+    def test_applies_device_overrides_for_ctx_device(self):
+        from reference_config.evals.eval_config import EvalTask, HarborEvalConfig
+
+        task = EvalTask(
+            task_name="terminal_bench_2_1",
+            workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+            agentic_eval_config=HarborEvalConfig(
+                dataset="terminal-bench/terminal-bench-2-1",
+                agent="terminus-2",
+                n_concurrent_trials=16,
+            ),
+            device_overrides={
+                "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+            },
+        )
+        ctx = self._ctx_with_tasks([task])
+
+        ctx.device = SimpleNamespace(name="SUPER_CLUSTER")
+        (resolved,) = _select_agentic_tasks(ctx)
+        assert resolved.agentic_eval_config.n_concurrent_trials == 9
+
+        ctx.device = SimpleNamespace(name="GPU")
+        assert _select_agentic_tasks(ctx) == [task]
+
 
 class TestAgenticBenchmarkSelection:
     def _ctx(self, tasks, agentic_benchmark):
@@ -1408,6 +1432,11 @@ class TestAgenticBenchmarkSelection:
         assert [t.task_name for t in _select_agentic_tasks(ctx)] == [
             "terminal_bench_2_1"
         ]
+
+    def test_automationbench_selects_only_its_task(self):
+        tasks = self._tasks() + [_harbor_task(task_name="automation_bench")]
+        ctx = self._ctx(tasks, "automationbench")
+        assert [t.task_name for t in _select_agentic_tasks(ctx)] == ["automation_bench"]
 
     def test_tau3_prefix_selects_family(self):
         ctx = self._ctx(self._tasks(), "tau3")
