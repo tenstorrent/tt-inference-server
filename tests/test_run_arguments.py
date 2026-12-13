@@ -1712,6 +1712,24 @@ class TestMediaServerDockerEnvVars:
         assert env_vars["MODEL_RUNNER"] == "tt-wan2.2-i2v-lightning"
         assert "LORA_HIGH_PATH" not in env_vars
 
+    @pytest.mark.parametrize(
+        "model, runner",
+        [
+            ("MiniMax-H3-FL2VA", "tt-minimax-h3-fl2va"),
+            ("MiniMax-H3-Ref2VA", "tt-minimax-h3-ref2va"),
+            ("MiniMax-H3-FL2VA-LightX2V", "tt-minimax-h3-fl2va-lightx2v"),
+            ("MiniMax-H3-Ref2VA-LightX2V", "tt-minimax-h3-ref2va-lightx2v"),
+        ],
+    )
+    def test_minimax_h3_uses_cpp_server(self, model, runner):
+        model_spec = self._dev_video_spec(model, "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "bh-galaxy"
+
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root
         volume so weights survive container restarts."""
