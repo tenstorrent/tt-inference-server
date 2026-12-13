@@ -19,9 +19,9 @@
  * (open_ai_api/generations.py, domain/minimax_h3_request.py), on this server's
  * video job machinery.
  *
- *   POST /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v  (LightX2V)
+ *   POST /v1/generations/lightx2v/minimax-h3-ref2va-lightx2v     (LightX2V)
  *   POST /v1/generations/minimaxai/minimax-h3-ref2va             (base)
- *   POST /v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v   (FL2VA)
+ *   POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v      (FL2VA)
  *   POST /v1/generations/minimaxai/minimax-h3-fl2va
  *   GET  /v1/jobs/{id}                  the job; `outputs` once done
  *   GET  /v1/jobs/{id}/content/0        the mp4 with its soundtrack
@@ -36,11 +36,11 @@
 namespace tt::domain::video {
 
 inline constexpr const char* kMiniMaxRef2vaLightx2vModelId =
-    "tenstorrent/minimax-h3-ref2va-lightx2v";
+    "lightx2v/minimax-h3-ref2va-lightx2v";
 inline constexpr const char* kMiniMaxRef2vaModelId =
     "minimaxai/minimax-h3-ref2va";
 inline constexpr const char* kMiniMaxFl2vaLightx2vModelId =
-    "tenstorrent/minimax-h3-fl2va-lightx2v";
+    "lightx2v/minimax-h3-fl2va-lightx2v";
 inline constexpr const char* kMiniMaxFl2vaModelId =
     "minimaxai/minimax-h3-fl2va";
 

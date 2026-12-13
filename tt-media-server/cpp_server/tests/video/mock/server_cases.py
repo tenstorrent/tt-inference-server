@@ -1343,7 +1343,7 @@ def check_media_url(base, token):
 # ---- the generations API (phases i2v and ref2va) ----------------------------------
 
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
-H3_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
+H3_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
 H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
 LTX_GENERATIONS = "/v1/generations/lightricks/ltx-2.3-fast"
 
@@ -1815,7 +1815,7 @@ def check_fl2va(base, token):
     )
 
 
-FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v"
+FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v"
 FL2VA_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-fl2va"
 
 
