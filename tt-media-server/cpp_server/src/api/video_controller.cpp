@@ -29,6 +29,7 @@
 #include "domain/video/video_mode.hpp"
 #include "domain/video/wan_generations.hpp"
 #include "domain/video_generate_request.hpp"
+#include "runtime/dit/dit_models.hpp"
 #include "services/service_container.hpp"
 #include "utils/http_range.hpp"
 #include "utils/id_generator.hpp"
@@ -201,6 +202,26 @@ drogon::HttpResponsePtr mediaRefusal(int status, const std::string& message,
 }
 
 namespace mu = tt::utils::media_url;
+
+/** The (width, height) sizes the served Wan2.2 I2V runner builds on the mesh
+ *  MODEL_RUNNER and DEVICE give it, read once. */
+const std::vector<std::pair<int, int>>& servedWanI2VSizes() {
+  static const std::vector<std::pair<int, int>> sizes = [] {
+    try {
+      const auto config = tt::dit::RunnerConfig::fromEnv();
+      return tt::dit::wan22I2VServedSizes(
+          tt::dit::createModel(config)->mesh(),
+          tt::dit::isBlackholeDevice(config.device));
+    } catch (const std::exception& e) {
+      TT_LOG_WARN(
+          "[VideoController] Wan2.2 I2V sizes unknown ({}); serving {}x{}",
+          e.what(), domain::video::kWanDefaultSizes.front().first,
+          domain::video::kWanDefaultSizes.front().second);
+      return domain::video::kWanDefaultSizes;
+    }
+  }();
+  return sizes;
+}
 
 /** The URL policy of this deployment, read once from the environment (see
  *  utils/media_url_policy.hpp). With no MEDIA_URL_ALLOWED_DOMAINS every URL is
@@ -830,10 +851,10 @@ void VideoController::deleteJob(const drogon::HttpRequestPtr& /*req*/,
 bool VideoController::servesGenerations(
     const Callback& callback,
     std::optional<domain::video::VideoDeployment> required) const {
-  const bool serves =
-      deployment_ == domain::video::VideoDeployment::ImageOnly ||
-      deployment_ == domain::video::VideoDeployment::Ref2va ||
-      deployment_ == domain::video::VideoDeployment::Fl2va || ltxDeployment;
+  const bool serves = wanGenerationsDeployment ||
+                      deployment_ == domain::video::VideoDeployment::Ref2va ||
+                      deployment_ == domain::video::VideoDeployment::Fl2va ||
+                      ltxDeployment;
   if (serves && (!required || *required == deployment_) && service) {
     return true;
   }
@@ -959,7 +980,7 @@ void VideoController::generateWanI2V(const drogon::HttpRequestPtr& req,
   }
   Json::Value translated;
   try {
-    translated = domain::video::wanI2VBody(*json);
+    translated = domain::video::wanI2VBody(*json, servedWanI2VSizes());
   } catch (const domain::video::ValidationErrors& e) {
     callback(validationRefusal(e.detail()));
     return;

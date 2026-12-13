@@ -8,7 +8,9 @@
 
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include "domain/video/video_job.hpp"
 #include "domain/video_generate_request.hpp"
@@ -180,6 +182,33 @@ TEST(WanGenerations, OnlyTheServedSizeIsAccepted) {
     b["size"] = size;
     b["aspect_ratio"] = ratio;
     EXPECT_EQ(errorsOf(b), (Errors{{"size", "value_error"}}));
+  }
+}
+
+TEST(WanGenerations, EverySizeTheMeshServesIsAccepted) {
+  const std::vector<std::pair<int, int>> galaxy = {
+      {1280, 720}, {720, 1280}, {832, 480}, {480, 832}};
+  for (const auto& [size, ratio, width, height] :
+       {std::tuple<const char*, const char*, int, int>{"480p", "16:9", 832,
+                                                       480},
+        {"480p", "9:16", 480, 832},
+        {"720p", "16:9", 1280, 720},
+        {"720p", "9:16", 720, 1280}}) {
+    Json::Value b = clientBody();
+    b["size"] = size;
+    b["aspect_ratio"] = ratio;
+    const Json::Value out = wanI2VBody(b, galaxy);
+    EXPECT_EQ(out["width"].asInt(), width);
+    EXPECT_EQ(out["height"].asInt(), height);
+  }
+  // tt-metal's message for a size the mesh does not build.
+  try {
+    wanI2VBody(clientBody(), {{1280, 720}, {720, 1280}});
+    ADD_FAILURE() << "expected a refusal";
+  } catch (const ValidationErrors& e) {
+    EXPECT_EQ(e.detail()[0]["msg"].asString(),
+              "unsupported size 832x480; this deployment serves "
+              "[(1280, 720), (720, 1280)]");
   }
 }
 
