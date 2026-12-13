@@ -6,13 +6,17 @@
 #include <gtest/gtest.h>
 #include <json/json.h>
 
+#include <set>
 #include <string>
+#include <utility>
 
 #include "domain/video/video_job.hpp"
 #include "domain/video_generate_request.hpp"
 
 using tt::domain::VideoGenerateRequest;
+using tt::domain::video::kGenerationsSeedMax;
 using tt::domain::video::MediaRequestError;
+using tt::domain::video::ValidationErrors;
 using tt::domain::video::wanGenerationsJob;
 using tt::domain::video::wanI2VBody;
 
@@ -31,16 +35,26 @@ Json::Value clientBody() {
   return b;
 }
 
-void expectRefused(const Json::Value& body, int status,
-                   const std::string& message) {
+/** The (field, type) of each error wanI2VBody reports for `body`. */
+std::set<std::pair<std::string, std::string>> errorsOf(
+    const Json::Value& body) {
   try {
     wanI2VBody(body);
-    FAIL() << "expected a refusal: " << message;
-  } catch (const MediaRequestError& e) {
-    EXPECT_EQ(e.status(), status);
-    EXPECT_EQ(std::string(e.what()), message);
+  } catch (const ValidationErrors& e) {
+    std::set<std::pair<std::string, std::string>> found;
+    for (const auto& error : e.detail()) {
+      EXPECT_EQ(error["loc"][0].asString(), "body");
+      EXPECT_TRUE(error["msg"].isString());
+      found.emplace(error["loc"].size() > 1 ? error["loc"][1].asString() : "",
+                    error["type"].asString());
+    }
+    return found;
   }
+  ADD_FAILURE() << "expected a refusal";
+  return {};
 }
+
+using Errors = std::set<std::pair<std::string, std::string>>;
 
 }  // namespace
 
@@ -75,7 +89,10 @@ TEST(WanGenerations, DefaultsAndLastFrame) {
   const Json::Value out = wanI2VBody(b);
   EXPECT_EQ(out["negative_prompt"].asString(),
             tt::domain::video::kWanNegativePrompt);
-  EXPECT_FALSE(out.isMember("seed"));
+  // A request without a seed gets one, so its output can report it.
+  ASSERT_TRUE(out["seed"].isIntegral());
+  EXPECT_GE(out["seed"].asInt64(), 0);
+  EXPECT_LE(out["seed"].asInt64(), kGenerationsSeedMax);
   ASSERT_EQ(out["image_prompts"].size(), 2u);
   EXPECT_EQ(out["image_prompts"][1]["image"].asString(), "REVG");
   EXPECT_EQ(out["image_prompts"][1]["frame_pos"].asInt(), 80);
@@ -83,34 +100,63 @@ TEST(WanGenerations, DefaultsAndLastFrame) {
 }
 
 TEST(WanGenerations, RefusesWhatPythonRefuses) {
+  // The create-contract cases (test_module/load_param_tests/
+  // wan_i2v_create_contract_test.py): each names its field.
+  struct Case {
+    const char* field;
+    Json::Value value;  // null: the field is left out
+    const char* type;
+  };
+  const Case cases[] = {
+      {"prompt", Json::Value(), "missing"},
+      {"prompt", "", "string_too_short"},
+      {"first_frame", Json::Value(), "missing"},
+      {"aspect_ratio", Json::Value(), "missing"},
+      {"size", Json::Value(), "missing"},
+      {"aspect_ratio", "4:3", "literal_error"},
+      {"size", "1080p", "literal_error"},
+      {"frames", 80, "greater_than_equal"},
+      {"frames", 82, "less_than_equal"},
+      {"seed", -1, "greater_than_equal"},
+      {"seed", Json::Int64(kGenerationsSeedMax) + 1, "less_than_equal"},
+      {"first_frame", "QUJD", "value_error"},
+      {"last_frame", "QUJD", "value_error"},
+      {"first_frame", "data:video/mp4;base64,QUJD", "value_error"},
+      {"negative_prompt", 5, "string_type"},
+      {"num_inference_steps", 40, "extra_forbidden"},
+      {"guidance_scale", 5.0, "extra_forbidden"},
+      {"image_prompts", Json::Value(Json::arrayValue), "extra_forbidden"},
+  };
+  for (const Case& c : cases) {
+    Json::Value b = clientBody();
+    if (c.value.isNull()) {
+      b.removeMember(c.field);
+    } else {
+      b[c.field] = c.value;
+    }
+    EXPECT_EQ(errorsOf(b), (Errors{{c.field, c.type}})) << c.field;
+  }
+
+  // Every problem is reported, not just the first.
   Json::Value b = clientBody();
-  b["steps"] = 20;
-  expectRefused(b, 422, "Extra inputs are not permitted: steps");
-
-  b = clientBody();
-  b.removeMember("first_frame");
-  expectRefused(b, 422, "Field required: first_frame");
-
-  b = clientBody();
-  b.removeMember("size");
-  expectRefused(b, 422, "Field required: size");
-
-  b = clientBody();
   b["aspect_ratio"] = "4:3";
-  expectRefused(b, 422, "aspect_ratio must be '16:9' or '9:16'");
+  b["size"] = "1080p";
+  EXPECT_EQ(errorsOf(b), (Errors{{"aspect_ratio", "literal_error"},
+                                 {"size", "literal_error"}}));
 
-  b = clientBody();
-  b["frames"] = 49;
-  expectRefused(b, 422, "frames must be 81 for now");
+  EXPECT_EQ(errorsOf(Json::Value(Json::arrayValue)),
+            (Errors{{"", "dict_type"}}));
+}
 
-  b = clientBody();
-  b["first_frame"] = "QUJD";
-  expectRefused(b, 422,
-                "first_frame must be a data URI (data:image/...;base64,)");
-
-  b = clientBody();
-  b["prompt"] = "";
-  expectRefused(b, 422, "prompt must not be empty");
+TEST(WanGenerations, AnInlineFrameOver30MBIs413) {
+  Json::Value b = clientBody();
+  b["last_frame"] = "data:image/png;base64," + std::string(40'000'004, 'A');
+  try {
+    wanI2VBody(b);
+    FAIL() << "expected a 413";
+  } catch (const MediaRequestError& e) {
+    EXPECT_EQ(e.status(), 413);
+  }
 }
 
 TEST(WanGenerations, AMediaUrlIsPassedOnForTheControllerToFetch) {
@@ -133,9 +179,7 @@ TEST(WanGenerations, OnlyTheServedSizeIsAccepted) {
     Json::Value b = clientBody();
     b["size"] = size;
     b["aspect_ratio"] = ratio;
-    expectRefused(b, 422,
-                  "This deployment serves only size=480p with "
-                  "aspect_ratio=16:9 (832x480)");
+    EXPECT_EQ(errorsOf(b), (Errors{{"size", "value_error"}}));
   }
 }
 
@@ -160,19 +204,21 @@ TEST(WanGenerations, JobShape) {
   job.requestParameters["width"] = 832;
   job.requestParameters["height"] = 480;
 
-  Json::Value out = wanGenerationsJob(job.toPublicJson());
+  Json::Value out = wanGenerationsJob(job.toPublicJson(), 86400);
   EXPECT_EQ(out["id"].asString(), "abc");
   EXPECT_EQ(out["model"].asString(), "wan-ai/wan2.2-i2v-a14b");
   EXPECT_EQ(out["status"].asString(), "queued");
   EXPECT_EQ(out["created_at"].asInt64(), 100);
   EXPECT_FALSE(out.isMember("outputs"));
   EXPECT_FALSE(out.isMember("completed_at"));
+  EXPECT_FALSE(out.isMember("expires_at"));
 
   job.status = tt::domain::video::JobStatus::COMPLETED;
   job.completedAt = 160;
-  out = wanGenerationsJob(job.toPublicJson());
+  out = wanGenerationsJob(job.toPublicJson(), 86400);
   EXPECT_EQ(out["status"].asString(), "completed");
   EXPECT_EQ(out["completed_at"].asInt64(), 160);
+  EXPECT_EQ(out["expires_at"].asInt64(), 160 + 86400);
   ASSERT_EQ(out["outputs"].size(), 1u);
   const Json::Value& o = out["outputs"][0];
   // Relative to the base URL, as the Python server's, and what the client
@@ -185,11 +231,13 @@ TEST(WanGenerations, JobShape) {
   EXPECT_EQ(o["fps"].asInt(), 16);
   EXPECT_EQ(o["num_frames"].asInt(), 81);
   EXPECT_EQ(o["seed"].asInt(), 42);
+  EXPECT_NEAR(o["duration"].asDouble(), 81.0 / 16, 1e-9);
+  EXPECT_TRUE(o.isMember("audio") && o["audio"].isNull());
 
   job.status = tt::domain::video::JobStatus::FAILED;
   job.errorCode = "processing_error";
   job.errorMessage = "boom";
-  out = wanGenerationsJob(job.toPublicJson());
+  out = wanGenerationsJob(job.toPublicJson(), 86400);
   EXPECT_EQ(out["status"].asString(), "failed");
   EXPECT_EQ(out["error"]["code"].asString(), "processing_error");
   EXPECT_FALSE(out.isMember("outputs"));

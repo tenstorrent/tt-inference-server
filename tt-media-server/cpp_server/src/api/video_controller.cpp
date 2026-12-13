@@ -851,7 +851,8 @@ Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
   return deployment_ == domain::video::VideoDeployment::Ref2va ||
                  deployment_ == domain::video::VideoDeployment::Fl2va
              ? domain::video::miniMaxGenerationsJob(job)
-             : domain::video::wanGenerationsJob(job);
+             : domain::video::wanGenerationsJob(job,
+                                                service->jobRetentionSeconds());
 }
 
 void VideoController::generateMiniMaxRef2va(const drogon::HttpRequestPtr& req,
@@ -959,13 +960,17 @@ void VideoController::generateWanI2V(const drogon::HttpRequestPtr& req,
   Json::Value translated;
   try {
     translated = domain::video::wanI2VBody(*json);
+  } catch (const domain::video::ValidationErrors& e) {
+    callback(validationRefusal(e.detail()));
+    return;
   } catch (const domain::video::MediaRequestError& e) {
     callback(refusal(e.status(), e.what()));
     return;
   }
+  const int64_t retention = service->jobRetentionSeconds();
   handle(req, std::move(callback), domain::video::VideoRoute::I2V, &translated,
-         [](const Json::Value& job) {
-           return domain::video::wanGenerationsJob(job);
+         [retention](const Json::Value& job) {
+           return domain::video::wanGenerationsJob(job, retention);
          });
 }
 
