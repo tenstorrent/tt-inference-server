@@ -241,6 +241,11 @@ templates:
   hf_weights_repo: Wan-AI/Wan2.2-I2V-A14B-Diffusers
   env_vars:
     TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    # A public adapter pair, so the runner starts with no files on the host;
+    # LORA_HIGH_PATH / LORA_LOW_PATH take precedence.
+    LORA_DOWNLOAD_REPO: lightx2v/Wan2.2-Lightning
+    LORA_DOWNLOAD_HIGH: Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors
+    LORA_DOWNLOAD_LOW: Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 1
