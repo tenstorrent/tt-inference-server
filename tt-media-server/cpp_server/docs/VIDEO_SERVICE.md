@@ -183,7 +183,7 @@ tt-metal.
 |---|---|---|
 | `tt-wan2.2` | text | n150, t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-wan2.2-i2v` | text + `image_prompts` | as `tt-wan2.2`, without n150 |
-| `tt-mochi-1` | text | t3k, galaxy, p150x4, p150x8, p300x2, galaxy_quad |
+| `tt-mochi-1` | text | t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 

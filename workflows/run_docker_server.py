@@ -121,7 +121,7 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 _CPP_VIDEO_RUNNERS = {
     "mochi-1-preview": (
         "tt-mochi-1",
-        frozenset({"t3k", "galaxy", "p150x4", "p150x8", "p300x2"}),
+        frozenset({"t3k", "galaxy", "blackhole_galaxy", "p150x4", "p150x8", "p300x2"}),
     ),
 }
 
@@ -137,6 +137,10 @@ _CPP_VIDEO_NO_WEIGHT_CACHE = frozenset({"tt-mochi-1"})
 _CPP_VIDEO_DEVICE_DEFAULTS = {
     "t3k": ("t3k", "(0,1,2,3)"),
     "galaxy": ("galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
+    "blackhole_galaxy": (
+        "bh-galaxy",
+        "(" + ",".join(str(i) for i in range(32)) + ")",
+    ),
     "p150x4": ("p150x4", "(0,1,2,3)"),
     "p150x8": ("p150x8", "(0,1,2,3,4,5,6,7)"),
     "p300x2": ("p300x2", "(0,1,2,3)"),

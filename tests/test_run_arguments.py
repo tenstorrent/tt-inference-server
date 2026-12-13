@@ -1593,7 +1593,7 @@ class TestMediaServerDockerEnvVars:
         # The C++ parent throws on the Python server's model name.
         assert "MODEL" not in env_vars
 
-    def test_mochi_on_a_device_without_a_cpp_mesh_stays_on_python(self):
+    def test_mochi_on_a_blackhole_galaxy_uses_cpp_server(self):
         from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
 
         (model_spec,) = [
@@ -1606,7 +1606,13 @@ class TestMediaServerDockerEnvVars:
             and spec.device_type.name == "BLACKHOLE_GALAXY"
         ]
 
-        assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert "TT_DIT_CACHE_DIR" not in env_vars
 
     def test_cpp_video_server_gets_a_high_open_file_limit(self):
         model_spec, _, _ = get_runtime_model_spec(
