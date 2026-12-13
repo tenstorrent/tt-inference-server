@@ -8801,6 +8801,7 @@ templates:
       QWEN4_PF_CKPT_ONE: '1'  # RC2: lever 2 (not bitwise; C J13 PASS)
       QWEN4_VISION: '1'  # RC2 -vis: image input (V2 vision/v2 in ci/patches qwen4-v5-08)
       QWEN4_VENC: device  # device vision encoder
+      QWEN4_VIDEO: '1'  # RC2.1 video (V2 patch 09, gate 13:20Z): opt-in per request via video content parts
       QMK_XP_IDDEAL: '0'  # RC2 cand. 2 (B, C G-dec PASS 22:29Z): experts dealt by union position at every B (not bitwise)
       QWEN4_FAST_HOST_SAMPLER: '1'  # RC2 cand. 2b (B PD9, C G-sampler PASS 00:56Z): host-sampled steps (penalties / min_p / logprobs / json_schema) ~5x faster; same mask + distribution, other random draws
       QWEN4_PF_BUCKET_LIST: '128,512,1024,2048,3072,4096,5120,6144,8192'  # RC2 cand. 3 (A PF-BUCKETS, C truth-proxy PASS 05:26Z): + 3072/5120/6144 prefill buckets, less padding; env only
@@ -8833,7 +8834,7 @@ templates:
       # never add trust-request-mm-kwargs: per-request mm_processor_kwargs would bypass max_pixels (image check fails on it)
       middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard  # 503 -> 429; messages [] -> 400
       enable-prompt-tokens-details: true
-      limit-mm-per-prompt: '{"image": 8, "video": 0}'  # RC2 -vis: no video; 8 images per request (V2 serve_vis)
+      limit-mm-per-prompt: '{"image": 8, "video": 1}'  # RC2.1: 8 images + 1 video per request (V2 patch 09)
       mm-processor-kwargs: '{"max_pixels": 8388608}'  # 8 MP cap = 8192 image tokens, the encoder's largest bucket
       sse-keep-alive-interval: '15'  # SSE comment every 15 s while queued / in prefill: OpenRouter cancels idle streams (counts as a timeout)
       chat-template: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_chat_template.jinja  # RC2: our copy, effort none -> off (Q2)
