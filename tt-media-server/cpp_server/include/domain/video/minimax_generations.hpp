@@ -6,10 +6,17 @@
 #include <json/json.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "domain/video/generations_request.hpp"
+#include "domain/video/h3_admission.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "domain/video/video_media.hpp"
 #include "domain/video_generate_request.hpp"
@@ -27,11 +34,12 @@
  *   GET  /v1/jobs/{id}/content/0        the mp4 with its soundtrack
  *
  * Like wan_generations.hpp, the functions here only translate: a generations
- * request into the body of `/v1/videos/generations/ref2va`, and a video job
- * record into the generations `Job`. The controller does the rest.
+ * request into the body of `/v1/videos/generations/ref2va` (or `i2v`), and a
+ * video job record into the generations `Job`. The controller does the rest.
  *
- * What this does not check is checked where the Ref2VA route checks it
- * (reference counts, media rules, the MiniMax-H3 limits at submit).
+ * The schema is checked here, as Python's MiniMaxH3*Request does; the media
+ * (decoding, probing, the MiniMax-H3 limits) where the Ref2VA and I2V routes
+ * check it, at submit.
  */
 namespace tt::domain::video {
 
@@ -43,6 +51,44 @@ inline constexpr const char* kMiniMaxFl2vaLightx2vModelId =
     "lightx2v/minimax-h3-fl2va-lightx2v";
 inline constexpr const char* kMiniMaxFl2vaModelId =
     "minimaxai/minimax-h3-fl2va";
+
+// What a MiniMax-H3 output is (tt-metal models/tt_dit/pipelines/minimax_h3):
+// 24 fps, 5 s unless asked, on a canvas with a short edge of 768 (the "768p"
+// tier); the soundtrack is the audio VAE's 32 kHz stereo, AAC in the mp4.
+inline constexpr int kH3Fps = 24;
+inline constexpr int kH3DefaultDuration = 5;
+inline constexpr const char* kH3Size = "768p";
+inline constexpr int kH3ShortEdge = 768;
+inline constexpr const char* kH3DefaultRatio = "16:9";
+inline constexpr int kH3AudioSampleRate = 32000;
+inline constexpr int kH3AudioChannels = 2;
+
+/** The output (width, height) for a shape: Python's `h3_canvas` (tt-metal's
+ *  `resolve_canvas_size`). The short edge is 768, the area at most 768x1344,
+ *  each side the nearest multiple of 32 (ties to even, as Python rounds). */
+inline std::pair<int, int> h3Canvas(double width, double height) {
+  const double ratio = width / height;
+  double w = ratio >= 1 ? kH3ShortEdge * ratio : kH3ShortEdge;
+  double h = ratio >= 1 ? kH3ShortEdge : kH3ShortEdge / ratio;
+  if (w * h > static_cast<double>(h3::kMaxPixels)) {
+    const double scale = std::sqrt(h3::kMaxPixels / (w * h));
+    w *= scale;
+    h *= scale;
+  }
+  auto snap = [](double side) {
+    const int m = h3::kCanvasMultiple;
+    return std::max(m, static_cast<int>(std::nearbyint(side / m)) * m);
+  };
+  return {snap(w), snap(h)};
+}
+
+/** The frames of `seconds` at 24 fps, up to the next 17n + 5 the video VAE
+ *  encodes. */
+inline int h3NumFrames(int seconds) {
+  int frames = seconds * kH3Fps;
+  while (frames % 17 != 5) ++frames;
+  return frames;
+}
 
 /** The model id a MiniMax-H3 deployment reports in its jobs: by the served
  *  runner (`MODEL_RUNNER`), the LightX2V adapter being its own model. */
@@ -61,180 +107,207 @@ inline std::string miniMaxModelId() {
 
 namespace detail {
 
-/** One Media (a URL or a data URI) as a `references` source: `{"url"}` for a
- *  URL (fetched before the job is queued, under the media URL policy), else
- *  `{"b64"}` with the data URI's prefix removed. */
-inline Json::Value referenceSource(const Json::Value& value,
-                                   const std::string& field) {
-  if (!value.isString() || value.asString().empty()) {
-    throw MediaRequestError(422, field + " entries must be non-empty strings");
+/** Python's `H3Ratio` (or `H3KeyframesRatio` with `adaptive`): `16x9`,
+ *  `16/9` and ` 16 : 9 ` are `16:9`; a ratio that is not served is an error.
+ *  The value, or nullopt when it is absent or invalid. */
+inline std::optional<std::string> h3Ratio(const Json::Value& body,
+                                          bool adaptive, Json::Value& errors) {
+  if (!body.isMember("aspect_ratio") || body["aspect_ratio"].isNull()) {
+    return std::nullopt;
   }
-  const std::string text = value.asString();
-  Json::Value source;
-  if (isMediaUrl(text)) {
-    source["url"] = text;
-    return source;
+  const Json::Value& value = body["aspect_ratio"];
+  if (!value.isString() || (value.asString() == "adaptive" && !adaptive)) {
+    std::vector<std::string> allowed;
+    if (adaptive) allowed.push_back("adaptive");
+    for (const auto& r : h3::kAspectRatios) {
+      allowed.push_back(std::to_string(r[0]) + ":" + std::to_string(r[1]));
+    }
+    checkOneOf(body, "aspect_ratio", allowed, false, errors);
+    return std::nullopt;
   }
-  if (text.rfind("data:", 0) != 0 || text.find(',') == std::string::npos) {
-    throw MediaRequestError(
-        422, field + " entries must be a URL or a data URI (data:...;base64,)");
+  if (value.asString() == "adaptive") return value.asString();
+  try {
+    const auto [w, h] = h3::parseAspectRatio(value.asString());
+    return std::to_string(w) + ":" + std::to_string(h);
+  } catch (const std::invalid_argument& e) {
+    addError(errors, "aspect_ratio", std::string("Value error, ") + e.what(),
+             "value_error");
+    return std::nullopt;
   }
-  source["b64"] = text.substr(text.find(',') + 1);
-  return source;
 }
 
-/** `size` is the tier of Python's `H3Size`: only "768p" is served (the shape
- *  comes from `aspect_ratio`). */
-inline void checkSize(const Json::Value& body) {
-  if (!body.isMember("size") || body["size"].isNull()) return;
-  if (!body["size"].isString() || body["size"].asString() != "768p") {
-    throw MediaRequestError(422, "size must be '768p'");
-  }
+/** What every MiniMax-H3 request has: a prompt that is not blank, the "768p"
+ *  tier, 4 to 15 s, a seed. Returns the seed given. */
+inline std::optional<int64_t> checkH3Fields(const Json::Value& body,
+                                            Json::Value& errors) {
+  checkPrompt(body, errors, /*notBlank=*/true);
+  checkOneOf(body, "size", {kH3Size}, false, errors);
+  checkIntRange(body, "duration", h3::kMinDurationS, h3::kMaxDurationS, errors);
+  return checkSeed(body, errors);
+}
+
+/** The fields every MiniMax-H3 job runs with, defaults included, so its
+ *  record says what the output is. */
+inline void h3Out(const Json::Value& body, std::optional<int64_t> seed,
+                  Json::Value& out) {
+  out["prompt"] = body["prompt"];
+  out["duration"] = body.isMember("duration") && !body["duration"].isNull()
+                        ? body["duration"]
+                        : Json::Value(kH3DefaultDuration);
+  out["seed"] = static_cast<Json::Int64>(seed.value_or(randomSeed()));
+  // A generations job is always polled: never the synchronous mp4 reply.
+  out["async"] = true;
 }
 
 }  // namespace detail
 
 /** A Ref2VA generations submit body as the body of
- *  `/v1/videos/generations/ref2va`. Throws MediaRequestError: 422 for a
- *  missing, unknown or malformed field. */
+ *  `/v1/videos/generations/ref2va`. Throws ValidationErrors with every
+ *  missing, unknown or invalid field, as Python's MiniMaxH3Ref2VARequest
+ *  (and then its reference counts), or MediaRequestError (413) for an inline
+ *  file over its cap. `use_audio` is not taken: the runner conditions on
+ *  every soundtrack. */
 inline Json::Value miniMaxRef2vaBody(const Json::Value& body) {
-  static const char* const kFields[] = {"prompt",   "aspect_ratio", "size",
-                                        "duration", "seed",         "images",
-                                        "videos",   "audios"};
-  if (!body.isObject()) throw MediaRequestError(422, "Invalid JSON body");
-  for (const auto& name : body.getMemberNames()) {
-    if (std::find(std::begin(kFields), std::end(kFields), name) ==
-        std::end(kFields)) {
-      throw MediaRequestError(422, "Extra inputs are not permitted: " + name);
-    }
+  Json::Value errors(Json::arrayValue);
+  if (!detail::checkFields(body,
+                           {"prompt", "aspect_ratio", "size", "duration",
+                            "seed", "images", "videos", "audios"},
+                           errors)) {
+    throw ValidationErrors(errors);
   }
-  if (!body.isMember("prompt") || !body["prompt"].isString() ||
-      body["prompt"].asString().empty()) {
-    throw MediaRequestError(422, "prompt must be a non-empty string");
+  const auto seed = detail::checkH3Fields(body, errors);
+  const auto ratio = detail::h3Ratio(body, /*adaptive=*/false, errors);
+
+  struct Group {
+    const char* field;
+    const char* kind;
+    int max;
+  };
+  Json::Value references(Json::objectValue);
+  for (const Group& group :
+       {Group{"images", "image", h3::kMaxReferenceImages},
+        Group{"videos", "video", h3::kMaxReferenceVideos},
+        Group{"audios", "audio", h3::kMaxReferenceAudios}}) {
+    if (!body.isMember(group.field)) continue;
+    const Json::Value& items = body[group.field];
+    if (!items.isArray()) {
+      detail::addError(errors, group.field, "Input should be a valid list",
+                       "list_type");
+      continue;
+    }
+    if (items.size() > static_cast<Json::ArrayIndex>(group.max)) {
+      detail::addError(errors, group.field,
+                       "List should have at most " + std::to_string(group.max) +
+                           " items after validation, not " +
+                           std::to_string(items.size()),
+                       "too_long");
+      continue;
+    }
+    Json::Value list(Json::arrayValue);
+    for (Json::ArrayIndex i = 0; i < items.size(); ++i) {
+      const auto value = detail::mediaValue(items[i], group.kind, group.field,
+                                            static_cast<int>(i), errors);
+      if (!value) continue;
+      Json::Value source;
+      source[isMediaUrl(*value) ? "url" : "b64"] = *value;
+      list.append(source);
+    }
+    references[group.field] = list;
+  }
+  if (!errors.empty()) throw ValidationErrors(errors);
+  // Read through a const reference: a missing group must not become null.
+  const Json::Value& groups = references;
+  try {
+    checkReferenceCounts(groups["images"].size(), groups["videos"].size(),
+                         groups["audios"].size());
+  } catch (const std::invalid_argument& e) {
+    detail::addError(errors, "", std::string("Value error, ") + e.what(),
+                     "value_error");
+    throw ValidationErrors(errors);
+  }
+  for (const Group& group :
+       {Group{"images", "image", 0}, Group{"videos", "video", 0},
+        Group{"audios", "audio", 0}}) {
+    for (const auto& source : groups[group.field]) {
+      detail::checkMediaSize(source["b64"].asString(), group.kind);
+    }
   }
 
   Json::Value out;
-  out["prompt"] = body["prompt"];
-  if (body.isMember("aspect_ratio") && !body["aspect_ratio"].isNull()) {
-    if (!body["aspect_ratio"].isString()) {
-      throw MediaRequestError(422, "aspect_ratio must be a string");
-    }
-    out["aspect_ratio"] = body["aspect_ratio"];
-  }
-  detail::checkSize(body);
-  if (body.isMember("duration") && !body["duration"].isNull()) {
-    if (!body["duration"].isIntegral()) {
-      throw MediaRequestError(422, "duration must be an integer (seconds)");
-    }
-    out["duration"] = body["duration"];
-  }
-  if (body.isMember("seed") && !body["seed"].isNull()) {
-    if (!body["seed"].isIntegral()) {
-      throw MediaRequestError(422, "seed must be an integer");
-    }
-    out["seed"] = body["seed"];
-  }
-
-  Json::Value references(Json::objectValue);
-  for (const char* group : {"images", "videos", "audios"}) {
-    if (!body.isMember(group) || body[group].isNull()) continue;
-    if (!body[group].isArray()) {
-      throw MediaRequestError(422, std::string(group) + " must be a list");
-    }
-    Json::Value list(Json::arrayValue);
-    for (const auto& item : body[group]) {
-      list.append(detail::referenceSource(item, group));
-    }
-    references[group] = list;
-  }
+  detail::h3Out(body, seed, out);
+  out["aspect_ratio"] = ratio.value_or(kH3DefaultRatio);
   out["references"] = references;
-  // A generations job is always polled: never the synchronous mp4 reply.
-  out["async"] = true;
   return out;
 }
 
 /** A FL2VA generations submit body as the body of
  *  `/v1/videos/generations/i2v`: `first_frame` and `last_frame` become
- *  `image_prompts` entries at frame_pos 0 and -1. Throws MediaRequestError: 422
- *  for a missing, unknown or malformed field, or an `aspect_ratio` that does
- * not fit the frames (with a frame only `adaptive`; without frames never
- *  `adaptive`), as in Python's MiniMaxH3FL2VARequest. */
+ *  `image_prompts` entries at frame_pos 0 and -1. Throws ValidationErrors
+ *  with every missing, unknown or invalid field, as Python's
+ *  MiniMaxH3FL2VARequest, then for an `aspect_ratio` that does not fit the
+ *  frames (with a frame only `adaptive`; without frames never `adaptive`);
+ *  MediaRequestError (413) for an inline frame over 30 MB. */
 inline Json::Value miniMaxFl2vaBody(const Json::Value& body) {
-  static const char* const kFields[] = {
-      "prompt", "aspect_ratio", "size",      "duration",
-      "seed",   "first_frame",  "last_frame"};
-  if (!body.isObject()) throw MediaRequestError(422, "Invalid JSON body");
-  for (const auto& name : body.getMemberNames()) {
-    if (std::find(std::begin(kFields), std::end(kFields), name) ==
-        std::end(kFields)) {
-      throw MediaRequestError(422, "Extra inputs are not permitted: " + name);
-    }
+  Json::Value errors(Json::arrayValue);
+  if (!detail::checkFields(body,
+                           {"prompt", "aspect_ratio", "size", "duration",
+                            "seed", "first_frame", "last_frame"},
+                           errors)) {
+    throw ValidationErrors(errors);
   }
-  if (!body.isMember("prompt") || !body["prompt"].isString() ||
-      body["prompt"].asString().empty()) {
-    throw MediaRequestError(422, "prompt must be a non-empty string");
-  }
-
-  Json::Value out;
-  out["prompt"] = body["prompt"];
-
+  const auto seed = detail::checkH3Fields(body, errors);
+  const auto ratio = detail::h3Ratio(body, /*adaptive=*/true, errors);
   Json::Value prompts(Json::arrayValue);
   for (const auto& [field, framePos] :
        {std::pair<const char*, int>{"first_frame", 0},
         std::pair<const char*, int>{"last_frame", -1}}) {
     if (!body.isMember(field) || body[field].isNull()) continue;
-    const Json::Value source = detail::referenceSource(body[field], field);
+    const auto value =
+        detail::mediaValue(body[field], "image", field, std::nullopt, errors);
+    if (!value) continue;
     Json::Value entry;
     // The I2V body carries a URL or base64 text in `image`.
-    entry["image"] = source.isMember("url") ? source["url"] : source["b64"];
+    entry["image"] = *value;
     entry["frame_pos"] = framePos;
     prompts.append(entry);
   }
+  if (!errors.empty()) throw ValidationErrors(errors);
+
   const bool hasFrames = !prompts.empty();
-  if (hasFrames) out["image_prompts"] = prompts;
+  if (hasFrames && ratio && *ratio != "adaptive") {
+    detail::addError(errors, "",
+                     "Value error, aspect_ratio must be 'adaptive' when "
+                     "first_frame or last_frame is given",
+                     "value_error");
+  } else if (!hasFrames && ratio == "adaptive") {
+    detail::addError(errors, "",
+                     "Value error, aspect_ratio adaptive needs a first_frame "
+                     "or last_frame",
+                     "value_error");
+  }
+  if (!errors.empty()) throw ValidationErrors(errors);
+  for (const auto& entry : prompts) {
+    detail::checkMediaSize(entry["image"].asString(), "image");
+  }
 
-  std::string ratio = hasFrames ? "adaptive" : "";
-  if (body.isMember("aspect_ratio") && !body["aspect_ratio"].isNull()) {
-    if (!body["aspect_ratio"].isString()) {
-      throw MediaRequestError(422, "aspect_ratio must be a string");
-    }
-    ratio = body["aspect_ratio"].asString();
+  Json::Value out;
+  detail::h3Out(body, seed, out);
+  if (hasFrames) {
+    // `adaptive` follows the frame's shape: the runner is sent no ratio.
+    out["image_prompts"] = prompts;
+  } else {
+    out["aspect_ratio"] = ratio.value_or(kH3DefaultRatio);
   }
-  if (hasFrames && ratio != "adaptive") {
-    throw MediaRequestError(
-        422,
-        "aspect_ratio must be 'adaptive' when first_frame or last_frame "
-        "is given");
-  }
-  if (!hasFrames && ratio == "adaptive") {
-    throw MediaRequestError(
-        422, "aspect_ratio 'adaptive' needs first_frame or last_frame");
-  }
-  // `adaptive` follows the frame's shape: the runner is sent no ratio.
-  if (!ratio.empty() && ratio != "adaptive") out["aspect_ratio"] = ratio;
-
-  detail::checkSize(body);
-  if (body.isMember("duration") && !body["duration"].isNull()) {
-    if (!body["duration"].isIntegral()) {
-      throw MediaRequestError(422, "duration must be an integer (seconds)");
-    }
-    out["duration"] = body["duration"];
-  }
-  if (body.isMember("seed") && !body["seed"].isNull()) {
-    if (!body["seed"].isIntegral()) {
-      throw MediaRequestError(422, "seed must be an integer");
-    }
-    out["seed"] = body["seed"];
-  }
-  // A generations job is always polled: never the synchronous mp4 reply.
-  out["async"] = true;
   return out;
 }
 
 /** A video job record (`VideoJob::toPublicJson()`) as the generations `Job`:
- *  `outputs` once it is completed, with the download path relative to the
- *  server's base URL. */
-inline Json::Value miniMaxGenerationsJob(const Json::Value& job) {
+ *  `expires_at` once it is final, `outputs` once it is completed, with the
+ *  download path relative to the server's base URL. The output's size is the
+ *  canvas of its ratio, or of its first keyframe for an `adaptive` request
+ *  (`keyframe_width`, `keyframe_height` in the record). */
+inline Json::Value miniMaxGenerationsJob(const Json::Value& job,
+                                         int64_t retentionSeconds) {
   const std::string id = job["id"].asString();
   const std::string status = job["status"].asString();
   Json::Value out;
@@ -242,17 +315,44 @@ inline Json::Value miniMaxGenerationsJob(const Json::Value& job) {
   out["model"] = miniMaxModelId();
   out["status"] = status;
   out["created_at"] = job["created_at"];
-  if (job.isMember("completed_at")) out["completed_at"] = job["completed_at"];
+  if (job.isMember("completed_at")) {
+    out["completed_at"] = job["completed_at"];
+    out["expires_at"] = static_cast<Json::Int64>(job["completed_at"].asInt64() +
+                                                 retentionSeconds);
+  }
   if (job.isMember("error")) out["error"] = job["error"];
   if (status == "completed") {
     const Json::Value& params = job["request_parameters"];
+    std::pair<int, int> shape{16, 9};
+    if (params["keyframe_width"].isIntegral() &&
+        params["keyframe_height"].isIntegral()) {
+      shape = {params["keyframe_width"].asInt(),
+               params["keyframe_height"].asInt()};
+    } else if (params["aspect_ratio"].isString()) {
+      try {
+        shape = h3::parseAspectRatio(params["aspect_ratio"].asString());
+      } catch (const std::invalid_argument&) {
+        // Not a ratio the model serves, so not one a job ran with.
+      }
+    }
+    const auto size = h3Canvas(shape.first, shape.second);
+    const int frames =
+        h3NumFrames(params["duration"].isNumeric() ? params["duration"].asInt()
+                                                   : kH3DefaultDuration);
     Json::Value output;
     output["type"] = "video";
     output["url"] = "v1/jobs/" + id + "/content/0";
     output["content_type"] = "video/mp4";
     if (params["seed"].isIntegral()) output["seed"] = params["seed"];
     output["prompt"] = params["prompt"];
-    if (params["duration"].isNumeric()) output["duration"] = params["duration"];
+    output["width"] = size.first;
+    output["height"] = size.second;
+    output["fps"] = kH3Fps;
+    output["num_frames"] = frames;
+    output["duration"] = static_cast<double>(frames) / kH3Fps;
+    output["audio"]["codec"] = "aac";
+    output["audio"]["sample_rate"] = kH3AudioSampleRate;
+    output["audio"]["channels"] = kH3AudioChannels;
     out["outputs"].append(output);
   }
   return out;
