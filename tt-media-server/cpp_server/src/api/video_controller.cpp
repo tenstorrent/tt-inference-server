@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "config/settings.hpp"
+#include "domain/video/ltx_generations.hpp"
 #include "domain/video/minimax_generations.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "domain/video/video_media.hpp"
@@ -812,7 +813,7 @@ bool VideoController::servesGenerations(
   const bool serves =
       deployment_ == domain::video::VideoDeployment::ImageOnly ||
       deployment_ == domain::video::VideoDeployment::Ref2va ||
-      deployment_ == domain::video::VideoDeployment::Fl2va;
+      deployment_ == domain::video::VideoDeployment::Fl2va || ltxDeployment;
   if (serves && (!required || *required == deployment_) && service) {
     return true;
   }
@@ -823,6 +824,10 @@ bool VideoController::servesGenerations(
 }
 
 Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
+  if (ltxDeployment) {
+    return domain::video::ltxGenerationsJob(job,
+                                            service->jobRetentionSeconds());
+  }
   return deployment_ == domain::video::VideoDeployment::Ref2va ||
                  deployment_ == domain::video::VideoDeployment::Fl2va
              ? domain::video::miniMaxGenerationsJob(job)
@@ -941,6 +946,32 @@ void VideoController::generateWanI2V(const drogon::HttpRequestPtr& req,
   handle(req, std::move(callback), domain::video::VideoRoute::I2V, &translated,
          [](const Json::Value& job) {
            return domain::video::wanGenerationsJob(job);
+         });
+}
+
+void VideoController::generateLtx(const drogon::HttpRequestPtr& req,
+                                  Callback&& callback) {
+  if (!servesGenerations(callback, domain::video::VideoDeployment::Text)) {
+    return;
+  }
+  auto json = req->getJsonObject();
+  if (!json) {
+    callback(refusal(422, "Invalid JSON body"));
+    return;
+  }
+  Json::Value translated;
+  try {
+    translated = domain::video::ltxBody(*json);
+  } catch (const domain::video::ValidationErrors& e) {
+    Json::Value body;
+    body["detail"] = e.detail();
+    callback(jsonBody(body, drogon::k422UnprocessableEntity));
+    return;
+  }
+  const int64_t retention = service->jobRetentionSeconds();
+  handle(req, std::move(callback), domain::video::VideoRoute::Text, &translated,
+         [retention](const Json::Value& job) {
+           return domain::video::ltxGenerationsJob(job, retention);
          });
 }
 
