@@ -1687,6 +1687,23 @@ class TestMediaServerDockerEnvVars:
         assert "TT_DIT_CACHE_DIR" not in env_vars
         assert "MODEL" not in env_vars
 
+    @pytest.mark.parametrize(
+        "model, runner",
+        [
+            ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),
+            ("Wan2.2-I2V-A14B-Diffusers", "tt-wan2.2-i2v"),
+        ],
+    )
+    def test_wan_on_the_quad_uses_cpp_server(self, model, runner):
+        model_spec = self._dev_video_spec(model, "QUAD_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "galaxy_quad"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root
         volume so weights survive container restarts."""

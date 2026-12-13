@@ -105,7 +105,8 @@ def test_ranks_get_their_variables_by_name_not_by_value(
 
     for name in ("MODEL", "DEVICE", "API_KEY", "HF_TOKEN", "PYTHON_ENV_DIR"):
         assert name in names
-    assert '--mpi-args "--tag-output$MPI_X"' in launch
+    assert '--mpi-args "--bind-to none --tag-output$MPI_X"' in launch
+    assert "--prefix" in launch
     assert "do-not-print" not in " ".join(command)
 
 
@@ -120,3 +121,56 @@ def test_vllm_server_keeps_its_own_controller(tmp_path):
     orchestrator = _orchestrator(tmp_path, engine=InferenceEngine.VLLM.value)
 
     assert orchestrator._is_media() is False
+
+
+@pytest.fixture
+def cpp_single_host_command():
+    command = SINGLE_HOST_COMMAND[:-1] + ["-e", "SERVER_MODE=cpp", IMAGE]
+    with patch(
+        "workflows.run_docker_server.generate_docker_run_command",
+        return_value=(command, "tt-inference-server-abc"),
+    ):
+        yield
+
+
+def test_cpp_server_ranks_run_the_cpp_binary(tmp_path, cpp_single_host_command, dotenv):
+    command, _ = _orchestrator(tmp_path).generate_controller_docker_command()
+    launch = command[-1]
+
+    assert "cpp_server && exec ./build/tt_media_server_cpp -p 8000" in launch
+    assert "uvicorn" not in launch
+    assert "SERVER_MODE" in launch.split("for n in ")[1].split("; do")[0].split()
+
+
+def test_http_is_on_the_rank_of_the_first_sorted_host(tmp_path):
+    orchestrator = _orchestrator(tmp_path)
+    orchestrator.hosts = ["host-c", "host-a", "host-d", "host-b"]
+
+    assert orchestrator.media_rank0_host() == "host-a"
+
+
+def test_cpp_server_stops_through_rank_0_only(tmp_path, cpp_single_host_command):
+    orchestrator = _orchestrator(tmp_path)
+    orchestrator.hosts = ["host-1", "host-0", "host-2", "host-3"]
+    orchestrator.setup.worker_container_ids = {h: f"worker-{h}" for h in HOSTS}
+
+    with patch.object(multihost_orchestrator.subprocess, "run") as run:
+        orchestrator.stop_cpp_media_server("tt-controller-x")
+
+    pkill, wait = (c.args[0] for c in run.call_args_list)
+    assert pkill[:6] == ["ssh", "-p", "22", "host-0", "docker", "exec"]
+    assert pkill[6] == "worker-host-0"
+    assert pkill[7:10] == ["pkill", "-TERM", "-f"]
+    assert wait == ["docker", "wait", "tt-controller-x"]
+
+
+def test_python_media_server_is_not_stopped_through_rank_0(
+    tmp_path, single_host_command
+):
+    orchestrator = _orchestrator(tmp_path)
+    orchestrator.setup.worker_container_ids = {h: f"worker-{h}" for h in HOSTS}
+
+    with patch.object(multihost_orchestrator.subprocess, "run") as run:
+        orchestrator.stop_cpp_media_server("tt-controller-x")
+
+    run.assert_not_called()

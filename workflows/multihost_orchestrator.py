@@ -588,6 +588,44 @@ class MultiHostOrchestrator:
 
         return self.model_spec.inference_engine == InferenceEngine.MEDIA.value
 
+    @staticmethod
+    def _serves_cpp(options: List[str]) -> bool:
+        return "SERVER_MODE=cpp" in options
+
+    def media_rank0_host(self) -> str:
+        """The host whose rank serves HTTP: tt-run gives MPI ranks to the hosts
+        in sorted order, whatever the order of --hosts."""
+        return sorted(self.hosts)[0]
+
+    def stop_cpp_media_server(self, controller_name: str, timeout: int = 180) -> None:
+        """SIGTERM to rank 0 only, then wait for tt-run to end.
+
+        Rank 0 closes the mesh and the other ranks follow it. SIGTERM to every
+        rank at once (docker stop, tt-run interrupted) ends the followers first,
+        rank 0 aborts and the chips need a board reset.
+        """
+        if not (self._is_media() and self.setup):
+            return
+        if not self._serves_cpp(self._media_container_options(controller_name)):
+            return
+        host = self.media_rank0_host()
+        container = self.setup.worker_container_ids.get(host)
+        if not container:
+            return
+        pattern = shlex.quote("^[.]/build/tt_media_server_cpp")
+        ssh_cmd = ["ssh", "-p", "22", host, "docker", "exec", container]
+        ssh_cmd += ["pkill", "-TERM", "-f", pattern]
+        try:
+            subprocess.run(ssh_cmd, capture_output=True, timeout=30)
+            subprocess.run(
+                ["docker", "wait", controller_name],
+                capture_output=True,
+                timeout=timeout,
+            )
+            logger.info(f"C++ media server stopped through rank 0 on {host}")
+        except Exception as e:
+            logger.warning(f"Failed to stop the C++ media server through rank 0: {e}")
+
     def _media_container_options(self, container_name: str) -> List[str]:
         """The single-host media run's docker options, as multi-host container options.
 
@@ -669,16 +707,29 @@ class MultiHostOrchestrator:
         options = self._media_container_options(container_name)
         env_names = " ".join(self._media_rank_env_names(options))
         port = self.runtime_config.service_port or 8000
+        if self._serves_cpp(options):
+            server = (
+                f"cd {CONTAINER_HOME}/tt-metal/server/cpp_server && "
+                f"exec ./build/tt_media_server_cpp -p {port}"
+            )
+        else:
+            server = (
+                f"cd {CONTAINER_HOME}/tt-metal/server && "
+                f"exec uvicorn main:app --host 0.0.0.0 --lifespan on --port {port}"
+            )
         rank_command = (
             '[ -f "$PYTHON_ENV_DIR/bin/activate" ] && . "$PYTHON_ENV_DIR/bin/activate"; '
-            f"cd {CONTAINER_HOME}/tt-metal/server && "
-            f"exec uvicorn main:app --host 0.0.0.0 --lifespan on --port {port}"
+            + server
         )
-        # mpirun gets -x only for the variables the controller has set.
+        # mpirun gets -x only for the variables the controller has set. A rank's
+        # sshd session has no Open MPI on its PATH, hence --prefix; without
+        # --bind-to none every rank is pinned to one core.
         launch = " ".join(
             [
                 f"MPI_X=''; for n in {env_names}; do "
                 '[ -n "${!n+x}" ] && MPI_X="$MPI_X -x $n"; done;',
+                'MPIRUN="$(command -v mpirun)";',
+                '[ -n "$MPIRUN" ] && MPI_X=" --prefix $(dirname "$(dirname "$MPIRUN")")$MPI_X";',
                 'TT_RUN="$(command -v tt-run || echo "$PYTHON_ENV_DIR/bin/tt-run")";',
                 'exec "$TT_RUN"',
                 "-m",
@@ -688,7 +739,7 @@ class MultiHostOrchestrator:
                 "--tcp-interface",
                 shlex.quote(self.mpi_interface),
                 "--mpi-args",
-                '"--tag-output$MPI_X"',
+                '"--bind-to none --tag-output$MPI_X"',
                 "bash",
                 "-c",
                 shlex.quote(rank_command),

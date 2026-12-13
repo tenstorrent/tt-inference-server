@@ -9,6 +9,7 @@ import logging
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import tarfile
 import threading
@@ -121,11 +122,11 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 _CPP_VIDEO_RUNNERS = {
     "Wan2.2-T2V-A14B-Diffusers": (
         "tt-wan2.2",
-        frozenset({"blackhole_galaxy"}),
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
     ),
     "Wan2.2-I2V-A14B-Diffusers": (
         "tt-wan2.2-i2v",
-        frozenset({"blackhole_galaxy"}),
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
     ),
     "LTX-2.3-distilled": (
         "tt-ltx-2.3-distilled",
@@ -187,6 +188,11 @@ _CPP_VIDEO_DEVICE_DEFAULTS = {
     "p150x4": ("p150x4", "(0,1,2,3)"),
     "p150x8": ("p150x8", "(0,1,2,3,4,5,6,7)"),
     "p300x2": ("p300x2", "(0,1,2,3)"),
+    # one rank per host, each with the 32 chips of its Blackhole Galaxy
+    "quad_galaxy": (
+        "galaxy_quad",
+        "(" + ",".join(str(i) for i in range(32)) + ")",
+    ),
 }
 
 
@@ -351,7 +357,9 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",
     }
     if runner not in _CPP_VIDEO_NO_WEIGHT_CACHE:
-        env_vars["TT_DIT_CACHE_DIR"] = "/home/container_app_user/cache_root/tt_dit_cache"
+        env_vars["TT_DIT_CACHE_DIR"] = (
+            "/home/container_app_user/cache_root/tt_dit_cache"
+        )
     for name in _CPP_VIDEO_WEIGHT_SWITCHES:
         value = model_spec.env_vars.get(name) or os.environ.get(name)
         if value:
@@ -1288,6 +1296,7 @@ def _monitor_multihost_containers(
 
         # Stop all containers
         logger.info("Stopping Controller container...")
+        orchestrator.stop_cpp_media_server(controller_name)
         try:
             subprocess.run(
                 ["docker", "stop", controller_name],
@@ -1365,6 +1374,7 @@ def run_multihost_with_monitoring(
 
         def teardown_multihost():
             logger.info("atexit: Stopping multihost inference server containers...")
+            orchestrator.stop_cpp_media_server(controller_name)
             try:
                 subprocess.run(
                     ["docker", "stop", controller_name],
@@ -1450,6 +1460,12 @@ def run_multihost_server(model_spec, runtime_config, setup_config, json_fpath):
         tt_smi_path=multihost_config.tt_smi_path,
         runtime_spec_json_path=json_fpath,
     )
+    if model_spec.inference_engine == InferenceEngine.MEDIA.value:
+        # A media server's HTTP is on its rank 0, which may be on another host.
+        rank0_host = orchestrator.media_rank0_host()
+        if rank0_host.split(".")[0] != socket.gethostname().split(".")[0]:
+            os.environ["DEPLOY_URL"] = f"http://{rank0_host}"
+            logger.info(f"Clients reach the media server on {rank0_host}")
 
     try:
         # Prepare configuration files
