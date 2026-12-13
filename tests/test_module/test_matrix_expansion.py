@@ -313,14 +313,6 @@ class TestVideoMatrixExpansion:
         suites = load_suite_files_by_category("video")
         return {s["id"]: s for s in suites}
 
-    @classmethod
-    def _python_templates(cls, suite_id):
-        return [
-            tc["template"]
-            for tc in cls._suite_map()[suite_id]["test_cases"]
-            if "python" in tc.get("server_modes", ["python"])
-        ]
-
     def _case_targets(self, suite_id, template):
         cases = [
             tc
@@ -346,8 +338,9 @@ class TestVideoMatrixExpansion:
         # The I2V param sweep is a live test case; guard that every I2V suite
         # still carries the create contract, the lifecycle and the param sweep
         # after expansion.
+        suite_map = self._suite_map()
         for suite_id in self.WAN_I2V_TARGETS:
-            templates = self._python_templates(suite_id)
+            templates = [tc["template"] for tc in suite_map[suite_id]["test_cases"]]
             assert templates == [
                 "WanI2VCreateContractTest",
                 "VideoGenerationI2VTest",
@@ -355,8 +348,9 @@ class TestVideoMatrixExpansion:
             ], f"{suite_id}: unexpected templates {templates}"
 
     def test_sound_video_suites_run_the_generation_api_tests(self):
+        suite_map = self._suite_map()
         for suite_id in self.SOUND_VIDEO_SUITE_IDS:
-            templates = self._python_templates(suite_id)
+            templates = [tc["template"] for tc in suite_map[suite_id]["test_cases"]]
             assert templates == [
                 "VideoGenerationAPIContractTest",
                 "VideoGenerationAPITest",

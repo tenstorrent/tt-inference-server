@@ -41,8 +41,6 @@ def _ctx():
 def _no_accumulator(monkeypatch):
     # Isolate from the sweep-level block accumulator side effect.
     monkeypatch.setattr(dispatch, "accept_blocks", lambda *a, **k: None)
-    # run_spec_tests exports the server mode; keep it out of the other tests.
-    monkeypatch.delenv(dispatch.SERVER_MODE_ENV, raising=False)
 
 
 def _suite(*cases: dict) -> dict:
@@ -147,39 +145,3 @@ def test_raising_case_is_rc1(monkeypatch):
     assert block is not None
     assert block.data["status"] == "error"
     assert block.data["error"]["message"] == "kaboom"
-
-
-def _ran_cases(monkeypatch, cases):
-    ran = []
-
-    def _instantiate(case, ctx):
-        ran.append(case["name"])
-        block = Block(kind="spec_tests", title=case["name"], data={"success": True})
-        return _FakeTest(block)
-
-    monkeypatch.setattr(
-        dispatch, "_resolve_spec_test_suites", lambda ctx: [_suite(*cases)]
-    )
-    monkeypatch.setattr(dispatch, "_instantiate_spec_test", _instantiate)
-    assert dispatch.run_spec_tests(_ctx())[0] == 0
-    return ran
-
-
-_MODE_CASES = [
-    {"name": "PythonOnly", "module": "m", "server_modes": ["python"]},
-    {"name": "CppOnly", "module": "m", "server_modes": ["cpp"]},
-    {"name": "Both", "module": "m"},
-]
-
-
-@pytest.mark.parametrize(
-    "mode, expected",
-    [("cpp", ["CppOnly", "Both"]), ("python", ["PythonOnly", "Both"])],
-)
-def test_cases_run_only_on_the_server_they_name(monkeypatch, mode, expected):
-    monkeypatch.setenv(dispatch.SERVER_MODE_ENV, mode)
-    assert _ran_cases(monkeypatch, _MODE_CASES) == expected
-
-
-def test_server_mode_defaults_to_python_for_a_spec_not_on_the_cpp_server(monkeypatch):
-    assert _ran_cases(monkeypatch, _MODE_CASES) == ["PythonOnly", "Both"]

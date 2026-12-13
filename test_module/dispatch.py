@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import importlib
 import logging
-import os
 from copy import deepcopy
 from typing import Callable, List, Optional, Tuple
 
@@ -36,7 +35,6 @@ from ._test_common import (
     sweep_envelope,
 )
 from ._test_common.exceptions import TestOutcomeSignal
-from ._test_common.video_generation_routing import SERVER_MODE_ENV
 from .context import MediaContext
 from .task_types import MediaTaskType
 
@@ -230,22 +228,6 @@ def _resolve_spec_test_suites(ctx: MediaContext) -> List[dict]:
     )
 
 
-def _server_mode(ctx: MediaContext) -> str:
-    """``cpp`` or ``python``: the media server the spec tests talk to.
-
-    ``run.py`` launches the C++ server for the specs ``_is_cpp_media_spec`` accepts;
-    the env var overrides that for a server started by hand.
-    """
-    mode = os.environ.get(SERVER_MODE_ENV)
-    if mode:
-        return mode
-    try:
-        from workflows.run_docker_server import _is_cpp_media_spec
-    except ImportError:
-        return "python"
-    return "cpp" if _is_cpp_media_spec(ctx.model_spec) else "python"
-
-
 def _maybe_cap_num_prompts(case: dict, cap: Optional[int]) -> dict:
     """Clamp ``targets.request.num_prompts`` to ``cap`` if set.
 
@@ -361,9 +343,6 @@ def run_spec_tests(ctx: MediaContext) -> Tuple[int, Optional[Block]]:
         return 0, None
 
     cap = ctx.spec_tests_num_prompts_cap
-    server_mode = _server_mode(ctx)
-    os.environ[SERVER_MODE_ENV] = server_mode
-    logger.info("Media server: %s", server_mode)
     blocks: List[Block] = []
     failures = 0
     for suite in suites:
@@ -378,10 +357,6 @@ def run_spec_tests(ctx: MediaContext) -> Tuple[int, Optional[Block]]:
                 continue
             if not case.get("enabled", True):
                 logger.info("  - skip disabled %s", case["name"])
-                continue
-            server_modes = case.get("server_modes")
-            if server_modes and server_mode not in server_modes:
-                logger.info("  - skip %s on the %s server", case["name"], server_mode)
                 continue
             class_name = case["name"]
             module_name = case["module"]

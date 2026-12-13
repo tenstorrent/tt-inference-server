@@ -167,8 +167,6 @@ class TestFilter:
             "test_config": deepcopy(template.get("test_config", {})),
             "targets": {},
         }
-        if "server_modes" in test_case:
-            expanded["server_modes"] = test_case["server_modes"]
 
         # Merge test_config overrides
         if TEST_CONFIG in test_case:
