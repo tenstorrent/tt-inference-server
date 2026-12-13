@@ -184,11 +184,14 @@ _CPP_VIDEO_WEIGHT_SWITCHES = (
     "ANISORA_LOCAL_DIR",
     "LIGHTX2V_LOCAL_DIR",
     "TT_DIT_ALLOW_HF_DOWNLOAD",
+    "LORA_DOWNLOAD_REPO",
+    "LORA_DOWNLOAD_HIGH",
+    "LORA_DOWNLOAD_LOW",
 )
 
 # Runners with no weight source of their own: at least one of these must be set.
 _CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES = {
-    "tt-wan2.2-i2v-lora": ("LORA_HIGH_PATH", "LORA_LOW_PATH"),
+    "tt-wan2.2-i2v-lora": ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LORA_DOWNLOAD_REPO"),
 }
 
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS). The C++ binary
@@ -383,9 +386,8 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
     required = _CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES.get(runner)
     if required and not any(name in env_vars for name in required):
         raise ValueError(
-            f"{runner} needs {' or '.join(required)} (a path inside the "
-            f"container); set it in the model spec's env_vars, in .env or in the "
-            f"shell that runs run.py."
+            f"{runner} needs {' or '.join(required)}; set it in the model "
+            f"spec's env_vars, in .env or in the shell that runs run.py."
         )
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "

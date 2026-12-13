@@ -1594,9 +1594,7 @@ class TestMediaServerDockerEnvVars:
             ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
         ],
     )
-    def test_dev_video_models_use_cpp_server(self, model_name, runner, monkeypatch):
-        # The LoRA runner has no weight source of its own.
-        monkeypatch.setenv("LORA_HIGH_PATH", "/cache_root/lora/high.safetensors")
+    def test_dev_video_models_use_cpp_server(self, model_name, runner):
         model_spec = self._dev_video_spec(model_name, "BLACKHOLE_GALAXY")
 
         env_vars = get_media_server_docker_env_vars(model_spec)
@@ -1610,14 +1608,29 @@ class TestMediaServerDockerEnvVars:
         # The C++ parent throws on the Python server's model name.
         assert "MODEL" not in env_vars
 
-    def test_lora_without_an_adapter_path_fails_before_the_container_starts(
-        self, monkeypatch
-    ):
-        monkeypatch.delenv("LORA_HIGH_PATH", raising=False)
-        monkeypatch.delenv("LORA_LOW_PATH", raising=False)
+    def test_lora_spec_downloads_a_public_adapter(self, monkeypatch):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH"):
+            monkeypatch.delenv(name, raising=False)
         model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
 
-        with pytest.raises(ValueError, match="LORA_HIGH_PATH or LORA_LOW_PATH"):
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["LORA_DOWNLOAD_REPO"] == "lightx2v/Wan2.2-Lightning"
+        assert env_vars["LORA_DOWNLOAD_HIGH"].endswith("high_noise_model.safetensors")
+        assert env_vars["LORA_DOWNLOAD_LOW"].endswith("low_noise_model.safetensors")
+
+    def test_lora_without_an_adapter_source_fails_before_the_container_starts(
+        self, monkeypatch
+    ):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LORA_DOWNLOAD_REPO"):
+            monkeypatch.delenv(name, raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+        for name in ("LORA_DOWNLOAD_REPO", "LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"):
+            monkeypatch.delitem(model_spec.env_vars, name)
+
+        with pytest.raises(
+            ValueError, match="LORA_HIGH_PATH or LORA_LOW_PATH or LORA_DOWNLOAD_REPO"
+        ):
             get_media_server_docker_env_vars(model_spec)
 
     def test_weight_switches_reach_the_container(self, monkeypatch):
