@@ -8818,7 +8818,19 @@ templates:
       QSA_PF_SELBM: '1'
       TT_METAL_OPERATION_TIMEOUT_SECONDS: '300.0'
       VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: '600'
+      # TEST ONLY (RC2.1 S4-S6, I 10:0xZ): speculative decoding ON (S's spec-adaptive 627807bd39c; SPEC_SERVING_ENV.md 06:28Z).
+      # Env and --speculative-config must be set together. NOT a release row: RC2.1 ships spec default OFF.
+      QWEN4_SPEC: mtp
+      QWEN4_SPEC_K: '2'
+      QWEN4_MTP_DEV: '1'
+      QWEN4_SPEC_ASYNC: '1'
+      QWEN4_SPEC_CHAIN: '1'
+      QWEN4_FUSE_MK: '1'
+      QWEN4_SPEC_INVARIANT: '0'
+      QWEN4_SPEC_USERS: '1'
+      QWEN4_SPEC_HOLD: '2048'
     vllm_args:
+      speculative-config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 2}'  # TEST ONLY: spec ON
       revision: 849378c8db0d4537b7c6731738147378729d8920
       tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
       trust-remote-code: true
