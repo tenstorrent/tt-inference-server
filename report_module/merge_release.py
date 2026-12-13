@@ -32,7 +32,7 @@ from typing import Dict, List, Optional, Sequence
 
 # Section order of the merged report (MiMo release-report layout).
 PART_ORDER = ("release", "bench", "agentx", "agentx-c4", "agentx-c2", "gpqa", "lb2", "lb2-0", "lb2-1", "tau3",
-              "tau3-1", "tau3-2", "fuzz", "toolcall", "serve")
+              "tau3-1", "tau3-2", "mmmu", "mmmu_pro", "fuzz", "toolcall", "serve")
 # The parts a complete Qwen4 release has (Shield layout: the release job + LongBench2 shards + tau3)
 REQUIRED_PARTS = (("release",), ("lb2",))  # tau3 runs inside the release job
 # Per-part runs (lab hosts, ci/release_local.sh): each alternative set covers one release part; the last names it.
@@ -54,8 +54,12 @@ PART_TITLES = {
     "tau3": "tau3-bench (banking)",
     "fuzz": "Tool-call fuzz (OpenRouter harness)",
     "serve": "Served endpoint",
+    # optional legs (ci/release_parts.json; the vision checks), not required for a complete release
+    "mmmu": "MMMU val (final-answer extract)",
+    "mmmu_pro": "MMMU-Pro",
 }
-_RC_RE = re.compile(r"^(?P<family>[a-z0-9_]+-rc\d+)(?:\.(?P<fix>\d+))?(?P<local>-local)?$")
+# family, optional fix level, optional candidate label (qwen4-rc2-3k), optional -local
+_RC_RE = re.compile(r"^(?P<family>[a-z0-9_]+-rc\d+)(?:\.(?P<fix>\d+))?(?:-(?!local$)(?P<cand>[a-z0-9]+))?(?P<local>-local)?$")
 
 
 class MergeError(ValueError):
@@ -65,8 +69,9 @@ class MergeError(ValueError):
 def parse_rc(rc: str) -> Dict[str, object]:
     m = _RC_RE.match(rc or "")
     if not m:
-        raise MergeError(f"unrecognised rc label {rc!r} (want e.g. qwen4-rc1, qwen4-rc1.1, qwen4-rc1.1-local)")
-    return {"family": m["family"], "level": f"{m['family']}{'.' + m['fix'] if m['fix'] else ''}",
+        raise MergeError(f"unrecognised rc label {rc!r} (want e.g. qwen4-rc1, qwen4-rc1.1, qwen4-rc2-3k, qwen4-rc1.1-local)")
+    return {"family": m["family"],
+            "level": f"{m['family']}{'.' + m['fix'] if m['fix'] else ''}{'-' + m['cand'] if m['cand'] else ''}",
             "local": bool(m["local"])}
 
 
@@ -165,6 +170,9 @@ def merge(part_dirs: Sequence[Path], model: str = "Qwen4-35B-A3B") -> str:
             missing.append("agentx-c2" if "agentx-c4" in seen else "agentx-c4")
         if "tau3" not in seen and ("tau3-1" in seen) != ("tau3-2" in seen):
             missing.append("tau3-2" if "tau3-1" in seen else "tau3-1")
+        # both LongBench2 shards given unmerged: the part is covered (shown per shard); one shard alone is not
+        if "lb2" not in seen and "lb2-0" in seen and "lb2-1" in seen:
+            missing.remove("lb2")
     if missing:
         out += ["", f"Parts not in this report: {', '.join(PART_TITLES[k] for k in missing)}."]
     for p in parts:

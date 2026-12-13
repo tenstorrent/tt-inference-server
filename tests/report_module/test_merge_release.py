@@ -117,3 +117,30 @@ def test_merge_skips_nested_run_artefacts_and_matches_images_by_digest(tmp_path)
     text = merge([a, b])
     assert "#### release summary" in text
     assert "<policy>" not in text
+
+
+def test_rc_candidate_label_and_local(tmp_path):
+    assert parse_rc("qwen4-rc2-3k") == {"family": "qwen4-rc2", "level": "qwen4-rc2-3k", "local": False}
+    assert parse_rc("qwen4-rc2-3k2-local") == {"family": "qwen4-rc2", "level": "qwen4-rc2-3k2", "local": True}
+    assert parse_rc("qwen4-rc2-local") == {"family": "qwen4-rc2", "level": "qwen4-rc2", "local": True}
+    assert parse_rc("qwen4-rc2.1-local")["level"] == "qwen4-rc2.1"
+    with pytest.raises(MergeError):
+        parse_rc("qwen4-rc2-3k-x-local")
+
+
+def test_mmmu_parts_are_known_and_optional(tmp_path):
+    dirs = [_part(tmp_path, p) for p in ("release", "lb2", "mmmu", "mmmu_pro")]
+    text = merge(dirs)
+    assert "## MMMU val (final-answer extract)" in text and "## MMMU-Pro" in text
+    assert "Parts not in this report:" not in text
+    assert text.index("## LongBench v2") < text.index("## MMMU val") < text.index("## MMMU-Pro")
+
+
+def test_unmerged_lb2_shard_pair_covers_lb2(tmp_path):
+    parts = ("bench", "agentx-c4", "agentx-c2", "gpqa", "tau3", "lb2-0", "lb2-1", "toolcall")
+    assert "Parts not in this report:" not in merge([_part(tmp_path, p) for p in parts])
+    other = tmp_path / "one_shard"
+    other.mkdir()
+    line = next(l for l in merge([_part(other, p) for p in parts if p != "lb2-1"]).splitlines()
+                if l.startswith("Parts not in this report:"))
+    assert "LongBench v2" in line
