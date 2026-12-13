@@ -74,11 +74,21 @@ def wait_for(base, token, job_id, wanted, timeout=60):
 def check_auth(base, token):
     for label, tok in (("no token", None), ("wrong token", "wrong-" + token)):
         status, _, payload = raw(base, "POST", GEN, {"prompt": "x"}, tok)
-        note(status == 401, f"401 POST {label}", f"status={status}")
+        note(
+            status == 401 and isinstance(payload.get("detail"), str),
+            f"401 POST {label}, with a string detail",
+            f"status={status} detail={payload.get('detail')!r}",
+        )
         status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=tok)
         note(status == 401, f"401 GET jobs {label}", f"status={status}")
     status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=token)
     note(status == 200, "200 with a valid token", f"status={status}")
+    status, _, payload = raw(base, "GET", "/v1/no-such-route", token=token)
+    note(
+        status == 404 and isinstance(payload.get("detail"), str),
+        "404 for an unknown path, with a string detail",
+        f"status={status} detail={payload.get('detail')!r}",
+    )
 
 
 def task_counts(base):
@@ -663,7 +673,11 @@ def post_form(base, path, fields, files, token):
 
 
 def detail(payload):
-    return payload.get("detail") or payload.get("error", {}).get("message", "")
+    """The error message; the messages of a ValidationError list, joined."""
+    found = payload.get("detail") or payload.get("error", {}).get("message", "")
+    if isinstance(found, list):
+        return " | ".join(str(e.get("msg", "")) for e in found if isinstance(e, dict))
+    return found
 
 
 def expect(base, token, name, path, body, status, text=None):
@@ -1428,6 +1442,12 @@ def check_generations_job(base, token, label, submit_path, body, models, downloa
     )
     code, _, _ = raw(base, "GET", f"/v1/jobs/{jid}/content/1", token=token)
     note(code == 404, f"{label}: there is no second output", f"status={code}")
+    code, _, payload = raw(base, "POST", f"/v1/jobs/{jid}/cancel", token=token)
+    note(
+        code == 409 and payload.get("detail") == "Job is already completed",
+        f"{label}: cancelling a completed job is a 409",
+        f"status={code} detail={payload.get('detail')!r}",
+    )
     code, _, _ = raw(
         base, "GET", "/v1/jobs/00000000-0000-0000-0000-000000000000", token=token
     )

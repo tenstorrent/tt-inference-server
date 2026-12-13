@@ -5,14 +5,11 @@
 
 #include <json/json.h>
 
-#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
-#include <random>
-#include <stdexcept>
 #include <string>
-#include <utility>
 
+#include "domain/video/generations_request.hpp"
 #include "domain/video/video_deployment.hpp"
 
 /**
@@ -49,39 +46,13 @@ inline constexpr int kLtxFrames = 153;
 inline constexpr int kLtxAudioSampleRate = 48000;
 inline constexpr int kLtxAudioChannels = 2;
 
-// MAX_SEED of domain/generation_request.py.
-inline constexpr int64_t kGenerationsSeedMax = 2147483647;
-
 /** Whether the served runner (`MODEL_RUNNER`) is LTX-2.3 distilled. */
 inline bool servesLtx() {
   const char* runner = std::getenv("MODEL_RUNNER");
   return lowerCase(runner != nullptr ? runner : "") == kLtxRunner;
 }
 
-/** A refused request with every problem in it, as pydantic's ValidationError
- *  lists them: `detail` is `[{loc, msg, type}, ...]`. */
-class ValidationErrors : public std::runtime_error {
- public:
-  explicit ValidationErrors(Json::Value detail)
-      : std::runtime_error("request validation failed"),
-        detail_(std::move(detail)) {}
-  const Json::Value& detail() const { return detail_; }
-
- private:
-  Json::Value detail_;
-};
-
 namespace detail {
-
-inline void addError(Json::Value& errors, const std::string& field,
-                     const std::string& msg, const std::string& type) {
-  Json::Value error;
-  error["loc"].append("body");
-  error["loc"].append(field);
-  error["msg"] = msg;
-  error["type"] = type;
-  errors.append(error);
-}
 
 /** A `Literal[...]` field with a default: absent passes, anything but the one
  *  value is an error. */
@@ -99,11 +70,6 @@ inline void checkLiteral(const Json::Value& body, const char* name,
     addError(errors, name, "Input should be " + shown, "literal_error");
 }
 
-inline int64_t randomSeed() {
-  static thread_local std::mt19937_64 rng{std::random_device{}()};
-  return std::uniform_int_distribution<int64_t>(0, kGenerationsSeedMax)(rng);
-}
-
 }  // namespace detail
 
 /** A generations submit body as the body of `/v1/videos/generations`. Throws
@@ -111,35 +77,13 @@ inline int64_t randomSeed() {
  *  without a seed gets a random one here, so the job reports the seed it was
  *  made with. */
 inline Json::Value ltxBody(const Json::Value& body) {
-  static const char* const kFields[] = {"prompt",   "aspect_ratio", "size",
-                                        "duration", "fps",          "seed"};
   Json::Value errors(Json::arrayValue);
-  if (!body.isObject()) {
-    Json::Value error;
-    error["loc"].append("body");
-    error["msg"] = "Input should be a valid dictionary";
-    error["type"] = "dict_type";
-    errors.append(error);
+  if (!detail::checkFields(
+          body, {"prompt", "aspect_ratio", "size", "duration", "fps", "seed"},
+          errors)) {
     throw ValidationErrors(errors);
   }
-  for (const auto& name : body.getMemberNames()) {
-    if (std::find(std::begin(kFields), std::end(kFields), name) ==
-        std::end(kFields)) {
-      detail::addError(errors, name, "Extra inputs are not permitted",
-                       "extra_forbidden");
-    }
-  }
-
-  if (!body.isMember("prompt")) {
-    detail::addError(errors, "prompt", "Field required", "missing");
-  } else if (!body["prompt"].isString()) {
-    detail::addError(errors, "prompt", "Input should be a valid string",
-                     "string_type");
-  } else if (body["prompt"].asString().empty()) {
-    detail::addError(errors, "prompt",
-                     "String should have at least 1 character",
-                     "string_too_short");
-  }
+  detail::checkPrompt(body, errors);
   detail::checkLiteral(body, "aspect_ratio", kLtxAspectRatio,
                        std::string("'") + kLtxAspectRatio + "'", errors);
   detail::checkLiteral(body, "size", kLtxSize,
@@ -148,29 +92,12 @@ inline Json::Value ltxBody(const Json::Value& body) {
                        std::to_string(kLtxDuration), errors);
   detail::checkLiteral(body, "fps", kLtxFps, std::to_string(kLtxFps), errors);
 
-  const bool hasSeed = body.isMember("seed") && !body["seed"].isNull();
-  if (hasSeed) {
-    const Json::Value& seed = body["seed"];
-    if (!seed.isIntegral() || seed.isBool()) {
-      detail::addError(errors, "seed", "Input should be a valid integer",
-                       "int_type");
-    } else if (seed.asInt64() < 0) {
-      detail::addError(errors, "seed",
-                       "Input should be greater than or equal to 0",
-                       "greater_than_equal");
-    } else if (seed.asInt64() > kGenerationsSeedMax) {
-      detail::addError(errors, "seed",
-                       "Input should be less than or equal to " +
-                           std::to_string(kGenerationsSeedMax),
-                       "less_than_equal");
-    }
-  }
+  const auto seed = detail::checkSeed(body, errors);
   if (!errors.empty()) throw ValidationErrors(errors);
 
   Json::Value out;
   out["prompt"] = body["prompt"];
-  out["seed"] = static_cast<Json::Int64>(hasSeed ? body["seed"].asInt64()
-                                                 : detail::randomSeed());
+  out["seed"] = static_cast<Json::Int64>(seed.value_or(detail::randomSeed()));
   out["aspect_ratio"] = kLtxAspectRatio;
   out["width"] = kLtxWidth;
   out["height"] = kLtxHeight;

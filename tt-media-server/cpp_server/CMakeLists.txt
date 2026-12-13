@@ -1244,7 +1244,8 @@ add_executable(video_generate_request_test
     tests/unit/api/wan_generations_test.cpp
     tests/unit/api/minimax_generations_test.cpp
     tests/unit/api/video_stage_timings_test.cpp
-    tests/unit/api/ltx_generations_test.cpp)
+    tests/unit/api/ltx_generations_test.cpp
+    tests/unit/api/generations_request_test.cpp)
 target_link_libraries(video_generate_request_test PRIVATE
     JsonCpp::JsonCpp
     GTest::gtest_main

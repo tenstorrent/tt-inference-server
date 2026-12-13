@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "config/settings.hpp"
+#include "domain/video/generations_request.hpp"
 #include "domain/video/ltx_generations.hpp"
 #include "domain/video/minimax_generations.hpp"
 #include "domain/video/video_deployment.hpp"
@@ -179,6 +180,24 @@ drogon::HttpResponsePtr refusal(int status, const std::string& message) {
   const auto code = static_cast<drogon::HttpStatusCode>(status);
   return videoError(code, message,
                     status >= 500 ? "server_error" : "invalid_request_error");
+}
+
+/** A generations request refused with pydantic's ValidationError list. */
+drogon::HttpResponsePtr validationRefusal(const Json::Value& detail) {
+  Json::Value body;
+  body["detail"] = detail;
+  return jsonBody(body, drogon::k422UnprocessableEntity);
+}
+
+/** A refused media check. On a generations route (`generations` is its
+ *  translated body) a 422 is a ValidationError at the field it is about, as
+ *  Python's `_load_media` reports it; a 400 (URL policy) or 413 (size) keeps
+ *  its string `detail`. */
+drogon::HttpResponsePtr mediaRefusal(int status, const std::string& message,
+                                     const Json::Value* generations) {
+  if (status != 422 || generations == nullptr) return refusal(status, message);
+  return validationRefusal(
+      domain::video::mediaErrorDetail(message, *generations));
 }
 
 namespace mu = tt::utils::media_url;
@@ -483,13 +502,13 @@ void VideoController::handle(
     return;
   }
 
+  const Json::Value* generations = shapeJob ? &body : nullptr;
   std::optional<domain::VideoGenerateRequest> request;
   try {
     request = domain::VideoGenerateRequest::fromJson(
         shaped, tt::utils::TaskIDGenerator::generate());
   } catch (const std::exception& e) {
-    callback(videoError(drogon::k422UnprocessableEntity, e.what(),
-                        "invalid_request_error"));
+    callback(mediaRefusal(422, e.what(), generations));
     return;
   }
 
@@ -520,11 +539,10 @@ void VideoController::handle(
     try {
       dv::checkRequestMedia(*request, deployment_);
     } catch (const dv::MediaRequestError& e) {
-      callback(refusal(e.status(), e.what()));
+      callback(mediaRefusal(e.status(), e.what(), generations));
       return;
     } catch (const std::exception& e) {
-      callback(videoError(drogon::k422UnprocessableEntity, e.what(),
-                          "invalid_request_error"));
+      callback(mediaRefusal(422, e.what(), generations));
       return;
     }
     submit(req, std::move(callback), body, std::move(*request), shapeJob);
@@ -560,14 +578,16 @@ void VideoController::handle(
       }
       dv::checkRequestMedia(pending->request, deployment_, inlineChars);
     } catch (const mu::MediaUrlError& e) {
-      pending->callback(refusal(e.status(), e.what()));
+      pending->callback(
+          mediaRefusal(e.status(), e.what(), shapeJob ? &body : nullptr));
       return;
     } catch (const dv::MediaRequestError& e) {
-      pending->callback(refusal(e.status(), e.what()));
+      pending->callback(
+          mediaRefusal(e.status(), e.what(), shapeJob ? &body : nullptr));
       return;
     } catch (const std::exception& e) {
-      pending->callback(videoError(drogon::k422UnprocessableEntity, e.what(),
-                                   "invalid_request_error"));
+      pending->callback(
+          mediaRefusal(422, e.what(), shapeJob ? &body : nullptr));
       return;
     }
     submit(req, std::move(pending->callback), body, std::move(pending->request),
@@ -963,9 +983,7 @@ void VideoController::generateLtx(const drogon::HttpRequestPtr& req,
   try {
     translated = domain::video::ltxBody(*json);
   } catch (const domain::video::ValidationErrors& e) {
-    Json::Value body;
-    body["detail"] = e.detail();
-    callback(jsonBody(body, drogon::k422UnprocessableEntity));
+    callback(validationRefusal(e.detail()));
     return;
   }
   const int64_t retention = service->jobRetentionSeconds();
@@ -1020,6 +1038,14 @@ void VideoController::cancelGenerationsJob(
   auto id = service->resolveJobId(jobId);
   auto job = id ? service->cancelJob(*id) : std::nullopt;
   if (!job) {
+    // As in Python, a final job is a 409 and only an unknown one a 404.
+    const auto existing = id ? service->getJob(*id) : std::nullopt;
+    if (existing) {
+      callback(videoError(drogon::k409Conflict,
+                          "Job is already " + (*existing)["status"].asString(),
+                          "invalid_request_error"));
+      return;
+    }
     callback(videoError(drogon::k404NotFound, "Job not found",
                         "invalid_request_error"));
     return;
