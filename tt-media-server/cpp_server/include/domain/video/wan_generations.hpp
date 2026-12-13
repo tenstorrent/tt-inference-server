@@ -5,10 +5,13 @@
 
 #include <json/json.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "domain/video/generations_request.hpp"
 #include "domain/video_generate_request.hpp"
@@ -36,12 +39,18 @@ inline constexpr int kWanI2VSteps = 40;
 inline constexpr int kWanFps = 16;
 inline constexpr int kWanFrames = 81;
 
-// The one size this server's I2V pipeline is built for: 480p 16:9, 832x480
-// (kWan22I2VWidth/Height in runtime/dit/dit_models.hpp; a test pins both).
-inline constexpr const char* kWanServedSize = "480p";
-inline constexpr const char* kWanServedRatio = "16:9";
-inline constexpr int kWanServedWidth = 832;
-inline constexpr int kWanServedHeight = 480;
+/** The runner whose generations route this is (Python GENERATION_MODELS):
+ *  the I2V fine-tunes have none. */
+inline constexpr const char* kWanI2VRunner = "tt-wan2.2-i2v";
+
+/** (width, height): tt-metal's WAN_DEFAULT_RESOLUTION, all a mesh without a
+ *  served-size entry builds. */
+inline const std::vector<std::pair<int, int>> kWanDefaultSizes = {{832, 480}};
+
+inline bool servesWanGenerations() {
+  const char* runner = std::getenv("MODEL_RUNNER");
+  return lowerCase(runner != nullptr ? runner : "") == kWanI2VRunner;
+}
 
 // sample_neg_prompt in Wan2.2's wan/configs/shared_config.py: what a request
 // without a negative_prompt gets (WAN_NEGATIVE_PROMPT in the Python server).
@@ -69,12 +78,15 @@ inline std::pair<int, int> wanSize(const std::string& size,
 
 /** A generations submit body as the body of `/v1/videos/generations/i2v`.
  *  Throws ValidationErrors with every missing, unknown or invalid field, as
- *  Python's Wan22i2vA14bRequest; a size other than the served one is a `size`
- *  error, like Python's `media_errors()` for a size the mesh does not serve.
+ *  Python's Wan22i2vA14bRequest; a size not in `served` (width, height) is a
+ *  `size` error, like Python's `media_errors()` for a size the mesh does not
+ *  serve.
  *  Throws MediaRequestError (413) for an inline frame over 30 MB. A request
  *  without a seed gets a random one, so the job reports the seed it was made
  *  with. */
-inline Json::Value wanI2VBody(const Json::Value& body) {
+inline Json::Value wanI2VBody(
+    const Json::Value& body,
+    const std::vector<std::pair<int, int>>& served = kWanDefaultSizes) {
   Json::Value errors(Json::arrayValue);
   if (!detail::checkFields(
           body,
@@ -106,13 +118,19 @@ inline Json::Value wanI2VBody(const Json::Value& body) {
                               std::nullopt, errors);
   }
   if (!errors.empty()) throw ValidationErrors(errors);
-  if (*size != kWanServedSize || *ratio != kWanServedRatio) {
+  const auto [width, height] = wanSize(*size, *ratio);
+  if (std::find(served.begin(), served.end(), std::make_pair(width, height)) ==
+      served.end()) {
+    // tt-metal's validate_request message, with Python's list repr.
+    std::string list;
+    for (const auto& [w, h] : served) {
+      list += (list.empty() ? "(" : ", (") + std::to_string(w) + ", " +
+              std::to_string(h) + ")";
+    }
     detail::addError(errors, "size",
-                     "Value error, this deployment serves only size=" +
-                         std::string(kWanServedSize) +
-                         " with aspect_ratio=" + kWanServedRatio + " (" +
-                         std::to_string(kWanServedWidth) + "x" +
-                         std::to_string(kWanServedHeight) + ")",
+                     "unsupported size " + std::to_string(width) + "x" +
+                         std::to_string(height) + "; this deployment serves [" +
+                         list + "]",
                      "value_error");
     throw ValidationErrors(errors);
   }
@@ -127,8 +145,8 @@ inline Json::Value wanI2VBody(const Json::Value& body) {
   out["seed"] = static_cast<Json::Int64>(seed.value_or(detail::randomSeed()));
   out["num_inference_steps"] = kWanI2VSteps;
   out["aspect_ratio"] = *ratio;
-  out["width"] = kWanServedWidth;
-  out["height"] = kWanServedHeight;
+  out["width"] = width;
+  out["height"] = height;
   out["fps"] = kWanFps;
   out["num_frames"] = kWanFrames;
 
@@ -173,10 +191,12 @@ inline Json::Value wanGenerationsJob(const Json::Value& job,
     output["content_type"] = "video/mp4";
     if (params["seed"].isIntegral()) output["seed"] = params["seed"];
     output["prompt"] = params["prompt"];
-    output["width"] = params["width"].isNull() ? Json::Value(kWanServedWidth)
-                                               : params["width"];
-    output["height"] = params["height"].isNull() ? Json::Value(kWanServedHeight)
-                                                 : params["height"];
+    output["width"] = params["width"].isNull()
+                          ? Json::Value(kWanDefaultSizes.front().first)
+                          : params["width"];
+    output["height"] = params["height"].isNull()
+                           ? Json::Value(kWanDefaultSizes.front().second)
+                           : params["height"];
     output["fps"] = kWanFps;
     output["num_frames"] = kWanFrames;
     output["duration"] = static_cast<double>(kWanFrames) / kWanFps;

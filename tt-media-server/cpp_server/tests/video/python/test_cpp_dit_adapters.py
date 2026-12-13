@@ -274,6 +274,38 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "sizes, built",
+    [
+        # No size: the pipeline builds every size its policy serves.
+        ({}, {}),
+        (
+            {"resolutions": [[1280, 720], [720, 1280]]},
+            {"resolutions": [(1280, 720), (720, 1280)]},
+        ),
+    ],
+)
+def test_wan_i2v_builds_the_sizes_it_is_given(monkeypatch, sizes, built):
+    P = pipeline_class(FRAMES)
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.wan.pipeline_wan_i2v",
+        WanPipelineI2V=P, ImagePrompt=ImagePrompt,
+    )  # fmt: skip
+    options = {"checkpoint": "ckpt", "num_frames": 81, **sizes}
+    adapter = adapters.create("wan_i2v", "MESH", options)
+    assert P.created[0][1] == {"mesh_device": "MESH", "num_frames": 81, **built}
+    adapter.call(
+        {
+            "prompts": ["a"],
+            "width": 720,
+            "height": 1280,
+            "image_prompts": [{"image": png_b64(), "frame_pos": 0}],
+        }
+    )
+    kwargs = P.created[0][2].calls[0][1]
+    assert (kwargs["width"], kwargs["height"]) == (720, 1280)
+
+
+@pytest.mark.parametrize(
     "name, dotted, cls",
     [
         (

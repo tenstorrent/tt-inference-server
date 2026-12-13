@@ -76,7 +76,7 @@ const Entry ENTRIES[] = {
      [](const RunnerConfig& c) {
        auto s = video("Wan22-I2V", withoutN150(WAN_MESHES), WAN_I2V);
        s.untracedDevices = {"t3k"};  // same pipeline, same mesh as T2V
-       return make<WanI2VModel>(c, s);
+       return make<WanI2VA14BModel>(c, s);
      }},
     // MiniMax-H3
     {"tt-minimax-h3-fl2va",

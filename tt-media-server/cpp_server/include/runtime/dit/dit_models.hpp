@@ -30,8 +30,27 @@ constexpr long WAN22_ANISORA_BH_TRACE_REGION_BYTES = 200'000'000;
 constexpr long WAN22_DISTILL_BH_TRACE_REGION_BYTES = 200'000'000;
 constexpr double WAN22_LIGHTNING_BOUNDARY_RATIO = 0.875;
 
+// The generations runner of Wan2.2 I2V A14B (generation_runners.py
+// TTWan22I2VA14BRunner).
+constexpr double WAN22_I2V_A14B_GUIDANCE_SCALE = 3.5;
+constexpr double WAN22_I2V_A14B_FLOW_SHIFT = 5.0;
+/** Per spatial bucket traced, each expert has one trace without DBCache and
+ *  three with it. */
+constexpr long WAN22_TRACE_REGION_BYTES_PER_BUCKET = 256L * 1024 * 1024;
+
 /** (height, width): 720p on Galaxy-class meshes, 480p on smaller ones. */
 std::pair<int, int> wan22Resolution(MeshShape mesh);
+
+/** The (width, height) sizes Wan2.2 I2V A14B serves on a mesh, the default
+ *  first: tt-metal's served_resolutions (models/tt_dit/pipelines/wan/
+ *  policy.py), with the quad held to 720p as the Python runner holds it (its
+ *  SDPA chunk table has no 480p entry). */
+std::vector<std::pair<int, int>> wan22I2VServedSizes(MeshShape mesh,
+                                                     bool blackhole);
+
+/** Whether a DEVICE value names a Blackhole system; for code that runs before
+ *  a device is opened. */
+bool isBlackholeDevice(const std::string& device);
 
 /** Wan2.2 text-to-video. The base of the family: same resolution, fabric and
  *  call arguments; the fine-tunes override what differs. */
@@ -66,6 +85,26 @@ class WanI2VModel : public WanModel {
   std::string adapterName() const override { return "wan_i2v"; }
   Json::Value buildCall(const DiTRequest& request) const override;
   bool requiresImageConditioning() const override { return true; }
+};
+
+/** Wan2.2 I2V A14B behind the generations API: one pipeline for every size
+ *  the mesh serves, the size picked per request, and the guidance and shift
+ *  of the Python generations runner. The fine-tunes keep one size. */
+class WanI2VA14BModel : public WanI2VModel {
+ public:
+  using WanI2VModel::WanI2VModel;
+  Json::Value adapterOptions(const HostEnv& host) const override;
+  Json::Value buildCall(const DiTRequest& request) const override;
+  DeviceParams deviceParams(const HostEnv& host) const override;
+  std::vector<DiTRequest> warmupRequests(const HostEnv& host) const override;
+
+ protected:
+  double guidanceScale() const override {
+    return WAN22_I2V_A14B_GUIDANCE_SCALE;
+  }
+  double guidanceScale2() const override {
+    return WAN22_I2V_A14B_GUIDANCE_SCALE;
+  }
 };
 
 // -- MiniMax-H3 -------------------------------------------------------------
