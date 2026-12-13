@@ -505,7 +505,10 @@ void VideoController::handle(
                               0);
   if (!hasClips && !hasUrls) {
     try {
-      dv::checkRequestMedia(*request, deployment_);
+      const auto keyframes = dv::checkRequestMedia(*request, deployment_);
+      if (generations && !keyframes.empty()) {
+        request->keyframeSize = keyframes.front();
+      }
     } catch (const dv::MediaRequestError& e) {
       callback(mediaRefusal(e.status(), e.what(), generations));
       return;
@@ -543,7 +546,11 @@ void VideoController::handle(
         inlineChars = inlineMediaChars(pending->request);
         resolveMediaUrls(pending->request);
       }
-      dv::checkRequestMedia(pending->request, deployment_, inlineChars);
+      const auto keyframes =
+          dv::checkRequestMedia(pending->request, deployment_, inlineChars);
+      if (shapeJob && !keyframes.empty()) {
+        pending->request.keyframeSize = keyframes.front();
+      }
     } catch (const mu::MediaUrlError& e) {
       pending->callback(
           mediaRefusal(e.status(), e.what(), shapeJob ? &body : nullptr));
@@ -775,7 +782,8 @@ Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
   }
   return deployment_ == domain::video::VideoDeployment::Ref2va ||
                  deployment_ == domain::video::VideoDeployment::Fl2va
-             ? domain::video::miniMaxGenerationsJob(job)
+             ? domain::video::miniMaxGenerationsJob(
+                   job, service->jobRetentionSeconds())
              : domain::video::wanGenerationsJob(job,
                                                 service->jobRetentionSeconds());
 }
@@ -814,13 +822,17 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
   Json::Value translated;
   try {
     translated = domain::video::miniMaxRef2vaBody(*json);
+  } catch (const domain::video::ValidationErrors& e) {
+    callback(validationRefusal(e.detail()));
+    return;
   } catch (const domain::video::MediaRequestError& e) {
     callback(refusal(e.status(), e.what()));
     return;
   }
+  const int64_t retention = service->jobRetentionSeconds();
   handle(req, std::move(callback), domain::video::VideoRoute::Ref2va,
-         &translated, [](const Json::Value& job) {
-           return domain::video::miniMaxGenerationsJob(job);
+         &translated, [retention](const Json::Value& job) {
+           return domain::video::miniMaxGenerationsJob(job, retention);
          });
 }
 
@@ -857,6 +869,9 @@ void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
   Json::Value translated;
   try {
     translated = domain::video::miniMaxFl2vaBody(*json);
+  } catch (const domain::video::ValidationErrors& e) {
+    callback(validationRefusal(e.detail()));
+    return;
   } catch (const domain::video::MediaRequestError& e) {
     callback(refusal(e.status(), e.what()));
     return;
@@ -866,9 +881,10 @@ void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
   const auto route = translated.isMember("image_prompts")
                          ? domain::video::VideoRoute::I2V
                          : domain::video::VideoRoute::Text;
+  const int64_t retention = service->jobRetentionSeconds();
   handle(req, std::move(callback), route, &translated,
-         [](const Json::Value& job) {
-           return domain::video::miniMaxGenerationsJob(job);
+         [retention](const Json::Value& job) {
+           return domain::video::miniMaxGenerationsJob(job, retention);
          });
 }
 
