@@ -115,7 +115,7 @@ TEST(MiniMaxGenerations, NoReferencesIsLeftToTheRef2vaCheck) {
 
 TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-lightx2v", 1);
-  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-ref2va-lightx2v");
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-ref2va");
   unsetenv("MODEL_RUNNER");
@@ -135,7 +135,7 @@ TEST(MiniMaxGenerations, JobShape) {
 
   Json::Value out = miniMaxGenerationsJob(job.toPublicJson());
   EXPECT_EQ(out["id"].asString(), "abc");
-  EXPECT_EQ(out["model"].asString(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(out["model"].asString(), "lightx2v/minimax-h3-ref2va-lightx2v");
   EXPECT_EQ(out["status"].asString(), "queued");
   EXPECT_FALSE(out.isMember("outputs"));
 
@@ -253,7 +253,7 @@ TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {
   setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-fl2va");
   setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va-lightx2v", 1);
-  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-fl2va-lightx2v");
+  EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-fl2va-lightx2v");
   unsetenv("MODEL_RUNNER");
 }
 
