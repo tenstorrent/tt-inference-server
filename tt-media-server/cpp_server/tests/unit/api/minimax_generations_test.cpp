@@ -7,17 +7,27 @@
 #include <json/json.h>
 
 #include <cstdlib>
+#include <functional>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "domain/video/video_job.hpp"
 #include "domain/video_generate_request.hpp"
 
 using tt::domain::VideoGenerateRequest;
+using tt::domain::video::h3Canvas;
+using tt::domain::video::h3NumFrames;
+using tt::domain::video::kGenerationsSeedMax;
 using tt::domain::video::MediaRequestError;
 using tt::domain::video::miniMaxFl2vaBody;
 using tt::domain::video::miniMaxGenerationsJob;
 using tt::domain::video::miniMaxModelId;
 using tt::domain::video::miniMaxRef2vaBody;
+using tt::domain::video::ValidationErrors;
+
+using Errors = std::set<std::pair<std::string, std::string>>;
 
 namespace {
 
@@ -33,17 +43,34 @@ Json::Value clientBody() {
   return b;
 }
 
-void expectRefused(const Json::Value& body, int status,
-                   const std::string& message) {
+/** The (field, type) of each error `translate` reports for `body`. */
+Errors errorsOf(const std::function<Json::Value(const Json::Value&)>& translate,
+                const Json::Value& body) {
   try {
-    miniMaxRef2vaBody(body);
-    FAIL() << "expected a refusal: " << message;
-  } catch (const MediaRequestError& e) {
-    EXPECT_EQ(e.status(), status);
-    EXPECT_NE(std::string(e.what()).find(message), std::string::npos)
-        << e.what();
+    translate(body);
+  } catch (const ValidationErrors& e) {
+    Errors found;
+    for (const auto& error : e.detail()) {
+      EXPECT_EQ(error["loc"][0].asString(), "body");
+      EXPECT_TRUE(error["msg"].isString());
+      found.emplace(error["loc"].size() > 1 ? error["loc"][1].asString() : "",
+                    error["type"].asString());
+    }
+    return found;
   }
+  ADD_FAILURE() << "expected a refusal";
+  return {};
 }
+
+Errors ref2vaErrors(const Json::Value& body) {
+  return errorsOf(miniMaxRef2vaBody, body);
+}
+
+Errors fl2vaErrors(const Json::Value& body) {
+  return errorsOf(miniMaxFl2vaBody, body);
+}
+
+const char* const kImage = "data:image/png;base64,QUJD";
 
 }  // namespace
 
@@ -81,41 +108,112 @@ TEST(MiniMaxGenerations, VideosAndAudiosAreCarried) {
 }
 
 TEST(MiniMaxGenerations, RefusesWhatPythonRefuses) {
-  Json::Value extra = clientBody();
-  extra["first_frame"] = "data:image/jpeg;base64,QUJD";
-  expectRefused(extra, 422, "Extra inputs are not permitted: first_frame");
+  // The create-contract cases of a references model (test_module/
+  // load_param_tests/video_generation_api_contract_test.py).
+  struct Case {
+    const char* field;
+    Json::Value value;  // null: the field is left out
+    const char* type;
+  };
+  Json::Value tooMany(Json::arrayValue);
+  for (int i = 0; i < 10; ++i) tooMany.append(kImage);
+  Json::Value fourVideos(Json::arrayValue), fourAudios(Json::arrayValue);
+  for (int i = 0; i < 4; ++i) {
+    fourVideos.append("data:video/mp4;base64,AAAA");
+    fourAudios.append("data:audio/wav;base64,AAAA");
+  }
+  Json::Value bare(Json::arrayValue);
+  bare.append("QUJD");
+  const Case cases[] = {
+      {"prompt", Json::Value(), "missing"},
+      {"prompt", "", "string_too_short"},
+      {"prompt", "   ", "value_error"},
+      {"aspect_ratio", "2:1", "value_error"},
+      {"aspect_ratio", "adaptive", "literal_error"},
+      {"size", "4K", "literal_error"},
+      {"duration", 3, "greater_than_equal"},
+      {"duration", 16, "less_than_equal"},
+      {"seed", -1, "greater_than_equal"},
+      {"seed", Json::Int64(kGenerationsSeedMax) + 1, "less_than_equal"},
+      {"num_inference_steps", 8, "extra_forbidden"},
+      {"negative_prompt", "blurry", "extra_forbidden"},
+      {"fps", 24, "extra_forbidden"},
+      {"first_frame", kImage, "extra_forbidden"},
+      {"use_audio", Json::Value(Json::arrayValue), "extra_forbidden"},
+      {"images", tooMany, "too_long"},
+      {"videos", fourVideos, "too_long"},
+      {"audios", fourAudios, "too_long"},
+      {"images", bare, "value_error"},
+      {"images", kImage, "list_type"},
+  };
+  for (const Case& c : cases) {
+    Json::Value b = clientBody();
+    if (c.value.isNull()) {
+      b.removeMember(c.field);
+    } else {
+      b[c.field] = c.value;
+    }
+    EXPECT_EQ(ref2vaErrors(b), (Errors{{c.field, c.type}})) << c.field;
+  }
 
-  Json::Value noPrompt = clientBody();
-  noPrompt.removeMember("prompt");
-  expectRefused(noPrompt, 422, "prompt");
+  // Every problem is reported, not just the first.
+  Json::Value b = clientBody();
+  b["aspect_ratio"] = "2:1";
+  b["size"] = "4K";
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"aspect_ratio", "value_error"},
+                                     {"size", "literal_error"}}));
 
-  Json::Value badMedia = clientBody();
-  badMedia["images"][0] = "not-a-data-uri";
-  expectRefused(badMedia, 422, "URL or a data URI");
+  // The reference rules are about the body: at least one image or video, at
+  // most 12 references.
+  b = clientBody();
+  b.removeMember("images");
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
+  b["audios"].append("data:audio/wav;base64,AAAA");
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
+  b = clientBody();
+  for (int i = 0; i < 8; ++i) b["images"].append(kImage);
+  for (int i = 0; i < 3; ++i) b["videos"].append("data:video/mp4;base64,AAAA");
+  b["audios"].append("data:audio/wav;base64,AAAA");
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
 
-  Json::Value notList = clientBody();
-  notList["images"] = "data:image/jpeg;base64,QUJD";
-  expectRefused(notList, 422, "images must be a list");
-
-  Json::Value badDuration = clientBody();
-  badDuration["duration"] = "five";
-  expectRefused(badDuration, 422, "duration");
-
-  expectRefused(Json::Value("x"), 422, "Invalid JSON body");
+  EXPECT_EQ(ref2vaErrors(Json::Value("x")), (Errors{{"", "dict_type"}}));
 }
 
-TEST(MiniMaxGenerations, NoReferencesIsLeftToTheRef2vaCheck) {
-  Json::Value b = clientBody();
-  b.removeMember("images");
+TEST(MiniMaxGenerations, DefaultsAreRecordedAndTheRatioNormalized) {
+  Json::Value b;
+  b["prompt"] = "a stream";
+  b["aspect_ratio"] = " 9 x 16 ";
+  b["images"].append(kImage);
   const Json::Value out = miniMaxRef2vaBody(b);
-  EXPECT_TRUE(out["references"].empty());
-  // The Ref2VA route's own rule: at least one reference.
-  EXPECT_THROW(VideoGenerateRequest::fromJson(out, 1), std::invalid_argument);
+  EXPECT_EQ(out["aspect_ratio"].asString(), "9:16");
+  EXPECT_EQ(out["duration"].asInt(), 5);
+  ASSERT_TRUE(out["seed"].isIntegral());
+  EXPECT_GE(out["seed"].asInt64(), 0);
+  EXPECT_LE(out["seed"].asInt64(), kGenerationsSeedMax);
+  // Only the groups sent: the Ref2VA route refuses a null group.
+  EXPECT_EQ(out["references"].getMemberNames(),
+            std::vector<std::string>{"images"});
+  EXPECT_NO_THROW(VideoGenerateRequest::fromJson(out, 1));
+
+  b.removeMember("aspect_ratio");
+  EXPECT_EQ(miniMaxRef2vaBody(b)["aspect_ratio"].asString(), "16:9");
+}
+
+TEST(MiniMaxGenerations, AnInlineFileOverItsCapIs413) {
+  Json::Value b = clientBody();
+  b["audios"].append("data:audio/wav;base64," + std::string(20'000'004, 'A'));
+  try {
+    miniMaxRef2vaBody(b);
+    FAIL() << "expected a 413";
+  } catch (const MediaRequestError& e) {
+    EXPECT_EQ(e.status(), 413);
+    EXPECT_STREQ(e.what(), "An audio input is over 15000000 bytes");
+  }
 }
 
 TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-lightx2v", 1);
-  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-ref2va-lightx2v");
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-ref2va");
   unsetenv("MODEL_RUNNER");
@@ -133,23 +231,77 @@ TEST(MiniMaxGenerations, JobShape) {
   job.requestParameters["seed"] = 0;
   job.requestParameters["duration"] = 5;
 
-  Json::Value out = miniMaxGenerationsJob(job.toPublicJson());
+  Json::Value out = miniMaxGenerationsJob(job.toPublicJson(), 86400);
   EXPECT_EQ(out["id"].asString(), "abc");
-  EXPECT_EQ(out["model"].asString(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(out["model"].asString(), "lightx2v/minimax-h3-ref2va-lightx2v");
   EXPECT_EQ(out["status"].asString(), "queued");
   EXPECT_FALSE(out.isMember("outputs"));
+  EXPECT_FALSE(out.isMember("expires_at"));
 
   job.status = tt::domain::video::JobStatus::COMPLETED;
   job.completedAt = 160;
-  out = miniMaxGenerationsJob(job.toPublicJson());
+  out = miniMaxGenerationsJob(job.toPublicJson(), 86400);
+  EXPECT_EQ(out["expires_at"].asInt64(), 160 + 86400);
   ASSERT_EQ(out["outputs"].size(), 1u);
-  const Json::Value& o = out["outputs"][0];
+  Json::Value o = out["outputs"][0];
   EXPECT_EQ(o["url"].asString(), "v1/jobs/abc/content/0");
   EXPECT_EQ(o["content_type"].asString(), "video/mp4");
   EXPECT_EQ(o["type"].asString(), "video");
   EXPECT_EQ(o["seed"].asInt(), 0);
-  EXPECT_EQ(o["duration"].asInt(), 5);
+  // 5 s at 24 fps, up to the next 17n + 5 frames; the 16:9 canvas.
+  EXPECT_EQ(o["fps"].asInt(), 24);
+  EXPECT_EQ(o["num_frames"].asInt(), 124);
+  EXPECT_NEAR(o["duration"].asDouble(), 124.0 / 24, 1e-9);
+  EXPECT_EQ(o["width"].asInt(), 1344);
+  EXPECT_EQ(o["height"].asInt(), 768);
+  EXPECT_EQ(o["audio"]["codec"].asString(), "aac");
+  EXPECT_EQ(o["audio"]["sample_rate"].asInt(), 32000);
+  EXPECT_EQ(o["audio"]["channels"].asInt(), 2);
+
+  // A ratio, a duration; then an adaptive request, sized by its keyframe.
+  job.requestParameters["aspect_ratio"] = "3:4";
+  job.requestParameters["duration"] = 15;
+  o = miniMaxGenerationsJob(job.toPublicJson(), 86400)["outputs"][0];
+  EXPECT_EQ(o["width"].asInt(), 768);
+  EXPECT_EQ(o["height"].asInt(), 1024);
+  EXPECT_EQ(o["num_frames"].asInt(), 362);
+  job.requestParameters.removeMember("aspect_ratio");
+  job.requestParameters["keyframe_width"] = 320;
+  job.requestParameters["keyframe_height"] = 256;
+  o = miniMaxGenerationsJob(job.toPublicJson(), 86400)["outputs"][0];
+  EXPECT_EQ(o["width"].asInt(), 960);
+  EXPECT_EQ(o["height"].asInt(), 768);
   unsetenv("MODEL_RUNNER");
+}
+
+TEST(MiniMaxGenerations, CanvasAndFramesMatchPython) {
+  // Values of test_module/_test_common/video_generation_api.py's h3_canvas
+  // and h3_num_frames.
+  EXPECT_EQ(h3Canvas(21, 9), std::make_pair(1536, 672));
+  EXPECT_EQ(h3Canvas(16, 9), std::make_pair(1344, 768));
+  EXPECT_EQ(h3Canvas(4, 3), std::make_pair(1024, 768));
+  EXPECT_EQ(h3Canvas(1, 1), std::make_pair(768, 768));
+  EXPECT_EQ(h3Canvas(3, 4), std::make_pair(768, 1024));
+  EXPECT_EQ(h3Canvas(9, 16), std::make_pair(768, 1344));
+  EXPECT_EQ(h3Canvas(1280, 256), std::make_pair(2272, 448));
+  EXPECT_EQ(h3Canvas(256, 1024), std::make_pair(512, 2016));
+  EXPECT_EQ(h3Canvas(500, 375), std::make_pair(1024, 768));
+  const int frames[] = {107, 124, 158, 175, 192, 226,
+                        243, 277, 294, 328, 345, 362};
+  for (int seconds = 4; seconds <= 15; ++seconds) {
+    EXPECT_EQ(h3NumFrames(seconds), frames[seconds - 4]) << seconds;
+  }
+}
+
+TEST(MiniMaxGenerations, TheRecordKeepsTheKeyframeSizeOnly) {
+  VideoGenerateRequest request(1);
+  request.prompt = "p";
+  request.keyframeSize = std::make_pair(320, 256);
+  const Json::Value record = request.toJson(/*withMedia=*/false);
+  EXPECT_EQ(record["keyframe_width"].asInt(), 320);
+  EXPECT_EQ(record["keyframe_height"].asInt(), 256);
+  // Not for the runner.
+  EXPECT_FALSE(request.toJson().isMember("keyframe_width"));
 }
 
 TEST(MiniMaxGenerations, OnlyTheServedSizeTierIsAccepted) {
@@ -157,9 +309,9 @@ TEST(MiniMaxGenerations, OnlyTheServedSizeTierIsAccepted) {
   b["size"] = "768p";
   EXPECT_NO_THROW(miniMaxRef2vaBody(b));
   b["size"] = "480p";
-  expectRefused(b, 422, "size must be '768p'");
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"size", "literal_error"}}));
   b["size"] = 768;
-  expectRefused(b, 422, "size must be '768p'");
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"size", "literal_error"}}));
 }
 
 // -- FL2VA -----------------------------------------------------------------
@@ -171,16 +323,6 @@ Json::Value fl2vaBody() {
   b["prompt"] = "a flower opening";
   b["duration"] = 5;
   return b;
-}
-
-void expectFl2vaRefused(const Json::Value& body, const std::string& part) {
-  try {
-    miniMaxFl2vaBody(body);
-    FAIL() << "expected a refusal containing: " << part;
-  } catch (const MediaRequestError& e) {
-    EXPECT_EQ(e.status(), 422);
-    EXPECT_NE(std::string(e.what()).find(part), std::string::npos) << e.what();
-  }
 }
 
 }  // namespace
@@ -198,6 +340,8 @@ TEST(MiniMaxFl2va, KeyframesBecomeImagePromptsAtPositionZeroAndMinusOne) {
   EXPECT_EQ(out["image_prompts"][1]["frame_pos"].asInt(), -1);
   EXPECT_FALSE(out.isMember("aspect_ratio"));  // adaptive: the frame decides
   EXPECT_TRUE(out["async"].asBool());
+  EXPECT_EQ(out["duration"].asInt(), 5);
+  EXPECT_TRUE(out["seed"].isIntegral());
 }
 
 TEST(MiniMaxFl2va, LastFrameAloneIsAllowed) {
@@ -220,40 +364,67 @@ TEST(MiniMaxFl2va, TextOnlyKeepsTheRatioAndHasNoImagePrompts) {
 }
 
 TEST(MiniMaxFl2va, TheRatioMustFitTheFrames) {
+  // A rule about the body: a frame takes only `adaptive`, and `adaptive`
+  // needs a frame.
   Json::Value withFrame = fl2vaBody();
-  withFrame["first_frame"] = "data:image/png;base64,QUJD";
+  withFrame["first_frame"] = kImage;
   withFrame["aspect_ratio"] = "16:9";
-  expectFl2vaRefused(withFrame, "'adaptive'");
+  EXPECT_EQ(fl2vaErrors(withFrame), (Errors{{"", "value_error"}}));
+  withFrame.removeMember("first_frame");
+  withFrame["last_frame"] = kImage;
+  EXPECT_EQ(fl2vaErrors(withFrame), (Errors{{"", "value_error"}}));
   withFrame["aspect_ratio"] = "adaptive";
   EXPECT_NO_THROW(miniMaxFl2vaBody(withFrame));
 
   Json::Value textOnly = fl2vaBody();
   textOnly["aspect_ratio"] = "adaptive";
-  expectFl2vaRefused(textOnly, "needs first_frame or last_frame");
+  EXPECT_EQ(fl2vaErrors(textOnly), (Errors{{"", "value_error"}}));
+  textOnly.removeMember("aspect_ratio");
+  EXPECT_EQ(miniMaxFl2vaBody(textOnly)["aspect_ratio"].asString(), "16:9");
 }
 
 TEST(MiniMaxFl2va, BadFieldsAreRefusedLikeInPython) {
+  struct Case {
+    const char* field;
+    Json::Value value;  // null: the field is left out
+    const char* type;
+  };
+  Json::Value images(Json::arrayValue);
+  images.append(kImage);
+  const Case cases[] = {
+      {"prompt", Json::Value(), "missing"},
+      {"prompt", "   ", "value_error"},
+      {"aspect_ratio", "2:1", "value_error"},
+      {"size", "4K", "literal_error"},
+      {"duration", 3, "greater_than_equal"},
+      {"duration", "five", "int_type"},
+      {"seed", -1, "greater_than_equal"},
+      {"first_frame", "QUJD", "value_error"},
+      {"last_frame", "QUJD", "value_error"},
+      {"images", images, "extra_forbidden"},
+      {"fps", 24, "extra_forbidden"},
+  };
+  for (const Case& c : cases) {
+    Json::Value b = fl2vaBody();
+    if (c.value.isNull()) {
+      b.removeMember(c.field);
+    } else {
+      b[c.field] = c.value;
+    }
+    EXPECT_EQ(fl2vaErrors(b), (Errors{{c.field, c.type}})) << c.field;
+  }
   Json::Value b = fl2vaBody();
-  b["images"].append("data:image/png;base64,QUJD");  // a Ref2VA field
-  expectFl2vaRefused(b, "Extra inputs are not permitted: images");
-
-  Json::Value noPrompt(Json::objectValue);
-  expectFl2vaRefused(noPrompt, "prompt");
-
-  Json::Value badFrame = fl2vaBody();
-  badFrame["first_frame"] = "not a data uri";
-  expectFl2vaRefused(badFrame, "first_frame");
-
-  Json::Value badDuration = fl2vaBody();
-  badDuration["duration"] = "five";
-  expectFl2vaRefused(badDuration, "duration");
+  b["aspect_ratio"] = "2:1";
+  b["size"] = "4K";
+  EXPECT_EQ(fl2vaErrors(b), (Errors{{"aspect_ratio", "value_error"},
+                                    {"size", "literal_error"}}));
 }
 
 TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {
   setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-fl2va");
   setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va-lightx2v", 1);
-  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-fl2va-lightx2v");
+  EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-fl2va-lightx2v");
   unsetenv("MODEL_RUNNER");
 }
 
@@ -262,5 +433,5 @@ TEST(MiniMaxFl2va, OnlyTheServedSizeTierIsAccepted) {
   b["size"] = "768p";
   EXPECT_NO_THROW(miniMaxFl2vaBody(b));
   b["size"] = "1080p";
-  expectFl2vaRefused(b, "size must be '768p'");
+  EXPECT_EQ(fl2vaErrors(b), (Errors{{"size", "literal_error"}}));
 }

@@ -294,12 +294,12 @@ inline std::optional<std::string> runFfprobe(
   ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
                                      O_WRONLY, 0);
   const std::string path = file.string();
+  // The bytes are user-supplied and ffprobe sniffs the container: a playlist
+  // inside must not make it open http:, tcp: or other protocols, so only file:
+  // is whitelisted.
   std::vector<char*> argv = {const_cast<char*>("ffprobe"),
                              const_cast<char*>("-v"),
                              const_cast<char*>("error"),
-                             // The bytes are user-supplied and ffprobe sniffs
-                             // the container: a playlist inside must not make
-                             // it open http:, tcp: or other protocols.
                              const_cast<char*>("-protocol_whitelist"),
                              const_cast<char*>("file"),
                              const_cast<char*>("-print_format"),
@@ -451,12 +451,13 @@ inline void checkCap(const std::string& name, const std::string& b64,
 /** Python's submit-time media rules for a parsed request: sizes, counts,
  *  decoding and probing, so an unreadable asset is a 4xx now and not a failed
  *  job later. Throws MediaRequestError (status and message to answer).
+ *  Returns the decoded size of each image_prompts entry, in order.
  *
  *  On a MiniMax-H3 deployment the request is then admitted against the
  *  model's served envelope (aspect ratio, duration, canvas, keyframe and
  *  reference shapes), like Python's `admit_request`, so a request the model
  *  is not warmed for is a 422 now and not a failed job later. */
-inline void checkRequestMedia(
+inline std::vector<std::pair<int, int>> checkRequestMedia(
     const VideoGenerateRequest& request, VideoDeployment deployment,
     std::optional<size_t> inlineMediaChars = std::nullopt) {
   const Json::Value* prompts =
@@ -598,6 +599,9 @@ inline void checkRequestMedia(
       throw MediaRequestError(422, e.what());
     }
   }
+  std::vector<std::pair<int, int>> sizes;
+  for (const auto& keyframe : keyframes) sizes.push_back(keyframe.second);
+  return sizes;
 }
 
 }  // namespace tt::domain::video
