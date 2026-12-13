@@ -1755,6 +1755,26 @@ class TestMediaServerDockerEnvVars:
         else:
             assert env_vars == {}
 
+    @pytest.mark.parametrize("dev_mode", [True, False])
+    def test_cpp_dev_mode_fetches_media_urls_from_invalid_names_only(self, dev_mode):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="stable-diffusion-xl-base-1.0",
+            device="n150",
+        )
+        runtime_config = RuntimeConfig(
+            model="stable-diffusion-xl-base-1.0",
+            workflow="spec_tests",
+            device="n150",
+            dev_mode=dev_mode,
+        )
+
+        env_vars = get_dev_mode_media_server_env_vars(runtime_config, model_spec)
+
+        if dev_mode:
+            assert env_vars == {"MEDIA_URL_ALLOWED_DOMAINS": "*.invalid"}
+        else:
+            assert env_vars == {}
+
 
 class TestSecretsHandling:
     """Tests for secrets handling functionality."""

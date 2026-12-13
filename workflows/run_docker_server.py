@@ -425,16 +425,21 @@ def _media_server_dev_mounts(repo_root_path, user_home_path, model_spec) -> List
     return mounts
 
 
-def get_dev_mode_media_server_env_vars(runtime_config):
+def get_dev_mode_media_server_env_vars(runtime_config, model_spec=None):
     """Media server environment that only --dev-mode runs (local and CI) get.
 
     The server fetches no image URLs until a deployment allows some hosts, so
     on its defaults the spec tests never reach its fetch (422) or
     private-address (400) checks. Dev runs allow any public host; private,
     loopback and metadata addresses stay blocked. Prod runs keep the defaults.
+    The C++ server has no any-public-host mode, so its dev runs allow the
+    reserved .invalid names instead (RFC 2606: they never resolve), which is
+    where the spec tests' unfetchable URL points.
     """
     if not runtime_config.dev_mode:
         return {}
+    if model_spec is not None and _is_cpp_media_spec(model_spec):
+        return {"MEDIA_URL_ALLOWED_DOMAINS": "*.invalid"}
     return {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
 
 
@@ -922,7 +927,9 @@ def generate_docker_run_command(
         docker_env_vars.update({k: str(v) for k, v in model_spec.env_vars.items()})
         docker_env_vars.update(get_media_server_docker_env_vars(model_spec))
         # A spec's own env_vars win over the dev-mode defaults.
-        for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
+        for key, value in get_dev_mode_media_server_env_vars(
+            runtime_config, model_spec
+        ).items():
             docker_env_vars.setdefault(key, value)
         # Whether prompts are upsampled: the run's choice, which its evals read
         # too (workflows/prompt_upsampler.py), so it wins over the spec.
