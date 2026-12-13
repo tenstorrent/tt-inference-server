@@ -43,8 +43,7 @@ const Meshes LTX_MESHES = {{"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}};
 const Meshes BH_GALAXY_MESHES = {{"bh-galaxy", {4, 8}},
                                  {"galaxy_quad", {4, 32}}};
 
-const Meshes H3_MESHES = {{"galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
-const Meshes H3_LIGHT_MESHES = {
+const Meshes H3_MESHES = {
     {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
 
 ModelSpec video(std::string log, Meshes meshes, std::string checkpoint) {
@@ -93,13 +92,12 @@ const Entry ENTRIES[] = {
     {"tt-minimax-h3-fl2va-lightx2v",
      [](const RunnerConfig& c) -> std::unique_ptr<DiTModel> {
        return std::make_unique<LightX2VModel<MiniMaxFL2VAModel>>(
-           c, video("MiniMaxH3-FL2VA-LightX2V", H3_LIGHT_MESHES, H3), 6.0, 3.0);
+           c, video("MiniMaxH3-FL2VA-LightX2V", H3_MESHES, H3), 6.0, 3.0);
      }},
     {"tt-minimax-h3-ref2va-lightx2v",
      [](const RunnerConfig& c) -> std::unique_ptr<DiTModel> {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
-           c, video("MiniMaxH3-Ref2VA-LightX2V", H3_LIGHT_MESHES, H3), 12.0,
-           3.0);
+           c, video("MiniMaxH3-Ref2VA-LightX2V", H3_MESHES, H3), 12.0, 3.0);
      }},
     // LTX-2.3
     {"tt-ltx-2.3-distilled",

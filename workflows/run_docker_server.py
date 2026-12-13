@@ -148,6 +148,22 @@ _CPP_VIDEO_RUNNERS = {
         "tt-wan2.2-i2v-lightning",
         frozenset({"blackhole_galaxy"}),
     ),
+    "MiniMax-H3-FL2VA": (
+        "tt-minimax-h3-fl2va",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA": (
+        "tt-minimax-h3-ref2va",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-FL2VA-LightX2V": (
+        "tt-minimax-h3-fl2va-lightx2v",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-LightX2V": (
+        "tt-minimax-h3-ref2va-lightx2v",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
     "mochi-1-preview": (
         "tt-mochi-1",
         frozenset({"t3k", "galaxy", "blackhole_galaxy", "p150x4", "p150x8", "p300x2"}),
