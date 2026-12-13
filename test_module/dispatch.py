@@ -162,7 +162,6 @@ def run_media_task(
     if task_type == MediaTaskType.SPEC_TESTS:
         return run_spec_tests(ctx)
 
-    os.environ[SERVER_MODE_ENV] = _server_mode(ctx)
     model_type_name = ctx.model_spec.model_type.name
     logger.info(
         "Running %s for model_type=%s, model=%s, device=%s",
@@ -232,7 +231,7 @@ def _resolve_spec_test_suites(ctx: MediaContext) -> List[dict]:
 
 
 def _server_mode(ctx: MediaContext) -> str:
-    """``cpp`` or ``python``: the media server the tests talk to.
+    """``cpp`` or ``python``: the media server the spec tests talk to.
 
     ``run.py`` launches the C++ server for the specs ``_is_cpp_media_spec`` accepts;
     the env var overrides that for a server started by hand.

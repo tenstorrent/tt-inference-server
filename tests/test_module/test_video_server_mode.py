@@ -6,14 +6,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
-
-from report_module.schema import Block
-from test_module import dispatch
-from test_module.task_types import MediaTaskType
-from workflows.workflow_types import ModelType
 
 from test_module._test_common.video_generation_routing import (
     SERVER_MODE_ENV,
@@ -71,9 +64,7 @@ def test_wan_i2v_base_payload_on_the_cpp_server_is_the_video_route_one(monkeypat
 
 
 def _cases_by_mode(suite_id):
-    suite = next(
-        s for s in load_suite_files_by_category("video") if s["id"] == suite_id
-    )
+    suite = next(s for s in load_suite_files_by_category("video") if s["id"] == suite_id)
     modes = {}
     for case in suite["test_cases"]:
         for mode in case.get("server_modes", ["cpp", "python"]):
@@ -97,30 +88,3 @@ def test_wan_i2v_base_runs_the_load_test_on_cpp():
 
     assert modes["cpp"] == ["VideoGenerationLoadTest"]
     assert "VideoGenerationLoadTest" not in modes["python"]
-
-
-@pytest.mark.parametrize(
-    "task_type", [MediaTaskType.BENCHMARK, MediaTaskType.EVALUATION]
-)
-def test_benchmarks_and_evals_use_the_routes_of_the_cpp_server(monkeypatch, task_type):
-    monkeypatch.delenv(SERVER_MODE_ENV, raising=False)
-    monkeypatch.setattr(dispatch, "_server_mode", lambda ctx: "cpp")
-    monkeypatch.setattr(dispatch, "accept_blocks", lambda *a, **k: True)
-    seen = {}
-
-    def runner(ctx):
-        seen["submit"] = get_video_generation_submit_endpoint("LTX-2.3-distilled")
-        return Block(kind="benchmarks", task_type="video", title="t", data={})
-
-    monkeypatch.setattr(dispatch, "_resolve_runner", lambda tt, name: runner)
-    ctx = SimpleNamespace(
-        model_spec=SimpleNamespace(
-            model_name="LTX-2.3-distilled", model_type=ModelType.VIDEO
-        ),
-        device=SimpleNamespace(name="BLACKHOLE_GALAXY"),
-    )
-
-    rc, _ = dispatch.run_media_task(ctx, task_type)
-
-    assert rc == 0
-    assert seen["submit"] == VIDEO_GENERATION_ENDPOINT
