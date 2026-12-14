@@ -67,8 +67,11 @@ PART_TITLES = {
     "vgi": "VGI-Bench public 439 (video input, report-only)",
     "videomme": "Video-MME short 234 (video input, card mode)",
 }
-# family, optional fix level, optional candidate label (qwen4-rc2-3k), optional -local
-_RC_RE = re.compile(r"^(?P<family>[a-z0-9_]+-rc\d+)(?:\.(?P<fix>\d+))?(?:-(?!local$)(?P<cand>[a-z0-9]+))?(?P<local>-local)?$")
+# family, optional fix level (one or more dotted numbers: qwen4-rc2.2, qwen4-rc2.2.1), optional candidate label
+# (qwen4-rc2-3k), optional -local
+_RC_RE = re.compile(
+    r"^(?P<family>[a-z0-9_]+-rc\d+)(?:\.(?P<fix>\d+(?:\.\d+)*))?(?:-(?!local$)(?P<cand>[a-z0-9]+))?(?P<local>-local)?$"
+)
 
 
 class MergeError(ValueError):
@@ -78,7 +81,9 @@ class MergeError(ValueError):
 def parse_rc(rc: str) -> Dict[str, object]:
     m = _RC_RE.match(rc or "")
     if not m:
-        raise MergeError(f"unrecognised rc label {rc!r} (want e.g. qwen4-rc1, qwen4-rc1.1, qwen4-rc2-3k, qwen4-rc1.1-local)")
+        raise MergeError(
+            f"unrecognised rc label {rc!r} (want e.g. qwen4-rc1, qwen4-rc1.1, qwen4-rc2.2.1, qwen4-rc2-3k, qwen4-rc1.1-local)"
+        )
     return {"family": m["family"],
             "level": f"{m['family']}{'.' + m['fix'] if m['fix'] else ''}{'-' + m['cand'] if m['cand'] else ''}",
             "local": bool(m["local"])}
