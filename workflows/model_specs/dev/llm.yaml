@@ -40,15 +40,14 @@ templates:
       # completions endpoint has no chat parsing (vllm-project/vllm#59254 fixes the parser in vLLM 0.32).
       benchmark_endpoint: completions
       env_vars:
-        # Accuracy: tt-metal turns gpt-oss-20b's release settings on by default (models/demos/gpt_oss/__init__.py,
-        # RELEASE_DEFAULTS_20B): K-GPTQ-rounded experts for decode and prefill and GPTQ-rounded dense weights (Hub,
-        # pinned revisions), exact MXFP4 for the top-1 routed expert in 6 layers, RMSNorm / RoPE / prefill precision
-        # fixes and the two decode speedups (without them GPQA scores 129/198, against the GPU reference's 72.8%).
-        # The settings passed GPQA on QuietBox 2 as this entry's previous GPT_OSS_* variables; the K-GPTQ prefill
-        # experts that replace GPT_OSS_PREFILL_BF4_ROUNDED have not been through GPQA yet. They need a tt-metal with
-        # those defaults (jerrywangTT/gptoss20b-qb2-release 6af4d4df or later); an older one needs the previous
-        # revision's variables.
+        # Accuracy: tt-metal main turns gpt-oss-20b's release settings on by default on QuietBox 2
+        # (models/demos/gpt_oss/settings.py, RELEASE_DEFAULTS_20B, tenstorrent/tt-metal#66334): K-GPTQ-rounded decode
+        # experts with the exact MXFP4 top-1 expert in 6 layers, GPTQ-rounded prefill experts and dense weights (Hub,
+        # pinned revision), RMSNorm / RoPE / prefill precision fixes and the two decode speedups (without them GPQA
+        # scores 129/198, against the GPU reference's 72.8%). A tt-metal without settings.py needs the previous
+        # revision's GPT_OSS_* variables.
         GPT_OSS_FORCE_MODEL_LOAD: 1  # the weight-cache marker does not record these settings: load and pack every start
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill ops exceed the launcher's 5 s default (64K prompt)
       override_tt_config:
         # the device settings of models/demos/gpt_oss/demo/text_demo.py on QuietBox 2 (tests/test_factory.py)
         fabric_config: FABRIC_1D_RING
@@ -81,6 +80,7 @@ templates:
       max_context: 131072  # 128 * 1024
       env_vars:
         TT_MODEL_CLASS_OVERRIDES: "TTGptOssForCausalLM=models.demos.gpt_oss.tt.dflash.vllm_model:GptOssDFlashForCausalLM"
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill ops exceed the launcher's 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D_RING
         l1_small_size: 16384
