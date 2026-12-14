@@ -257,7 +257,7 @@ class RequirementsTargetPack(TargetPack):
         tasks = [self._build_eval_task(ae) for ae in self._doc.accuracy_evals]
         return EvalConfig(hf_model_repo=self._doc.model.name, tasks=tasks)
 
-    def _build_eval_task(self, ae: AccuracyEval) -> Any:
+    def _build_eval_task(self, ae: AccuracyEval, device: Any = None) -> Any:
         candidates = _EVAL_NAME_TO_TASK.get(_normalize_eval_name(ae.name))
         if candidates is None:
             available = sorted(set(_EVAL_NAME_TO_TASK))
@@ -268,6 +268,13 @@ class RequirementsTargetPack(TargetPack):
         template, task_name = self._find_task_template(candidates)
         if template is None:
             return self._synthesize_eval_task(ae, task_name)
+        if device is not None:
+            # The catalog's per-device values first, so the document's below
+            # take precedence over them; they are then spent.
+            template = replace(
+                self._delegate.resolve_eval_task_for_device(template, device),
+                device_overrides={},
+            )
         if template.score is None:
             raise ValueError(
                 f"Catalog template for task {task_name!r} has no score definition; "
@@ -677,7 +684,29 @@ class RequirementsTargetPack(TargetPack):
         return self._delegate.accept_eval_score(ref, score, n_total=n_total)
 
     def resolve_eval_task_for_device(self, task: Any, device: Any) -> Any:
-        return self._delegate.resolve_eval_task_for_device(task, device)
+        """Rebuild a document task with the device's catalog overrides beneath it.
+
+        A borrowed template carries its donor's ``device_overrides``. Applied
+        to the finished task they would replace what the document set
+        (``maxConcurrencyPerInstance``, sampling, score gates), so the task is
+        rebuilt instead: the template is resolved for ``device`` first and the
+        document's overrides go on top. Tasks the document does not define go
+        to the delegate unchanged.
+        """
+        ae = self._accuracy_evals_by_task().get(task.task_name)
+        if ae is None:
+            return self._delegate.resolve_eval_task_for_device(task, device)
+        return self._build_eval_task(ae, device=device)
+
+    def _accuracy_evals_by_task(self) -> Dict[str, AccuracyEval]:
+        """The document's accuracy evals keyed by the catalog task each becomes."""
+        by_task: Dict[str, AccuracyEval] = {}
+        for ae in self._doc.accuracy_evals:
+            candidates = _EVAL_NAME_TO_TASK.get(_normalize_eval_name(ae.name))
+            if candidates:
+                _, task_name = self._find_task_template(candidates)
+                by_task[task_name] = ae
+        return by_task
 
     # --- benchmark configs ---
     def benchmark_config(self, model_spec: Any) -> Any:

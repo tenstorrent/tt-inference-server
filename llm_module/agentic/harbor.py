@@ -18,8 +18,10 @@ import functools
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +53,16 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _DOCKER_HOST_NAME = "host.docker.internal"
 _DOCKER_HOST_ADDRESS_ENV = "AGENTIC_DOCKER_HOST_ADDRESS"
 _DEFAULT_BRIDGE_GATEWAY = "172.17.0.1"
+
+# The job config can hold the endpoint key (tau3 tasks get OPENAI_API_KEY in
+# their environment env), and jobs_dir is uploaded with the CI artifacts. So
+# the copy kept there shows secret env values as this placeholder. Secret names
+# follow Harbor's own rule (harbor.utils.env), which it applies when it saves
+# its job config.
+_REDACTED = "<redacted>"
+_SECRET_ENV_NAME = re.compile(
+    r"(KEY|SECRET|TOKEN(?!S)|PASSWORD|CREDENTIAL|AUTH)", re.IGNORECASE
+)
 
 # Harbor's built-in agent name for mini-swe-agent. When this agent is used we
 # bring its generated model config to parity with the standalone SWE-bench
@@ -288,10 +300,7 @@ def _format_kwarg(value: Any) -> str:
     return str(value)
 
 
-def _write_harbor_config(config: HarborRunConfig) -> Path:
-    config_path = config.jobs_dir / f"{config.task_name}_harbor_config.json"
-    config.jobs_dir.mkdir(parents=True, exist_ok=True)
-
+def _harbor_config(config: HarborRunConfig) -> dict[str, Any]:
     task_names = config.task_names
     exclude_task_names = config.exclude_task_names
     if config.dataset_path is not None:
@@ -384,10 +393,42 @@ def _write_harbor_config(config: HarborRunConfig) -> Path:
         # verifier or environment timeouts.
         harbor_config["agent_timeout_multiplier"] = 1.0
 
-    with config_path.open("w", encoding="utf-8") as f:
-        json.dump(harbor_config, f, indent=2)
+    return harbor_config
 
-    return config_path
+
+def _redact_secret_env(harbor_config: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``harbor_config`` with every secret env value redacted."""
+    redacted = copy.deepcopy(harbor_config)
+    envs = [agent.get("env") for agent in redacted["agents"]]
+    envs.append(redacted["environment"].get("env"))
+    envs.append(redacted.get("verifier", {}).get("env"))
+    for env in envs:
+        for key in env or {}:
+            if _SECRET_ENV_NAME.search(key):
+                env[key] = _REDACTED
+    return redacted
+
+
+def _write_harbor_config(config: HarborRunConfig) -> Path:
+    """Write the job config; return the path Harbor runs from.
+
+    jobs_dir keeps a copy with secret env values redacted, since it is uploaded
+    with the CI artifacts. Harbor reads the full config from a private temp
+    file, which :func:`run` deletes once Harbor exits.
+    """
+    harbor_config = _harbor_config(config)
+    config.jobs_dir.mkdir(parents=True, exist_ok=True)
+    kept_path = config.jobs_dir / f"{config.task_name}_harbor_config.json"
+    with kept_path.open("w", encoding="utf-8") as f:
+        json.dump(_redact_secret_env(harbor_config), f, indent=2)
+    logger.info("Harbor job config (secret env values redacted): %s", kept_path)
+
+    fd, run_path = tempfile.mkstemp(
+        prefix=f"{config.task_name}_harbor_config_", suffix=".json"
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(harbor_config, f, indent=2)
+    return Path(run_path)
 
 
 def _needs_config_file(config: HarborRunConfig) -> bool:
@@ -507,6 +548,7 @@ def run(config: HarborRunConfig) -> int:
             config.prepull_images, config.prepull_attempts, config.prepull_timeout_sec
         )
 
+    harbor_config_path: Optional[Path] = None
     if _needs_config_file(config):
         harbor_config_path = _write_harbor_config(config)
         cmd = [str(harbor_exec), "run", "--config", str(harbor_config_path)]
@@ -585,21 +627,25 @@ def run(config: HarborRunConfig) -> int:
     process_env = os.environ.copy()
     endpoint = _get_agent_endpoint(config)
     process_env.update({key: endpoint for key in _OPENAI_ENDPOINT_ENV})
-    rc = run_with_progress(
-        cmd,
-        cwd=None,
-        env=process_env,
-        probe=make_terminal_bench_probe(job_dir),
-        label=config.task_name,
-        per_task_budget_s=per_task_budget,
-        concurrency=config.n_concurrent_trials,
-        startup_grace_s=config.startup_grace_sec,
-        stall_grace_s=config.stall_grace_sec,
-        log_interval_s=config.progress_log_interval_sec,
-        hard_timeout_s=config.harbor_timeout_sec,
-        enforce_deadlines=config.enforce_agent_deadline,
-        log=logger,
-    )
+    try:
+        rc = run_with_progress(
+            cmd,
+            cwd=None,
+            env=process_env,
+            probe=make_terminal_bench_probe(job_dir),
+            label=config.task_name,
+            per_task_budget_s=per_task_budget,
+            concurrency=config.n_concurrent_trials,
+            startup_grace_s=config.startup_grace_sec,
+            stall_grace_s=config.stall_grace_sec,
+            log_interval_s=config.progress_log_interval_sec,
+            hard_timeout_s=config.harbor_timeout_sec,
+            enforce_deadlines=config.enforce_agent_deadline,
+            log=logger,
+        )
+    finally:
+        if harbor_config_path is not None:
+            harbor_config_path.unlink(missing_ok=True)
     # A watchdog timeout can still leave useful per-trial diagnostics in
     # result.json. Annotate that file, but preserve rc=124: Harbor computes
     # accuracy over completed trials, so treating a partial file as success can

@@ -7,7 +7,7 @@ import json
 import logging
 import math
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from reference_config.evals.eval_utils import (
@@ -368,6 +368,52 @@ class HarborEvalConfig:
 
 TerminalBenchEvalConfig = HarborEvalConfig
 
+# AutomationBench's six scored domains (100 public tasks each). The
+# ``simple`` domain (200 one- or two-step tasks) is a tool-use sanity
+# baseline that is not part of the official pass rate.
+AUTOMATION_BENCH_DOMAINS = [
+    "sales",
+    "marketing",
+    "operations",
+    "support",
+    "finance",
+    "hr",
+]
+
+
+@dataclass(frozen=True)
+class AutomationBenchEvalConfig:
+    """One zapier/AutomationBench run through its ``auto-bench`` CLI.
+
+    Not a Harbor job: AutomationBench simulates its 47 SaaS tools in-process
+    and grades by assertions on the final world state, so it needs no sandbox
+    and no judge, only the model endpoint. The field names Harbor tooling
+    reads off any agentic config (``agent``, ``agent_kwargs``,
+    ``n_concurrent_trials``, ``n_tasks``, ``task_names``...) keep their
+    meaning here; ``n_concurrent_trials`` is auto-bench's ``--max-concurrent``.
+    """
+
+    agent: str = "auto-bench"
+    domains: List[str] = field(default_factory=lambda: list(AUTOMATION_BENCH_DOMAINS))
+    # ``api`` is the toolset official scores use; ``zapier`` and
+    # ``limited_zapier`` are experimental.
+    toolset: str = "api"
+    max_steps: int = 50
+    n_concurrent_trials: int = 32
+    n_attempts: int = 1
+    # ``--num-examples`` (first N tasks of the combined domain dataset).
+    n_tasks: Optional[int] = None
+    task_names: List[str] = field(default_factory=list)
+    exclude_task_names: List[str] = field(default_factory=list)
+    task_names_map: Dict[EvalLimitMode, List[str]] = field(default_factory=dict)
+    # ``reasoning_effort`` -> ``--reasoning-effort``; ``extra_body`` is merged
+    # into every chat completion request (``--extra-body``), which is where
+    # sampling parameters go.
+    agent_kwargs: Dict[str, Any] = field(default_factory=dict)
+    # Wall-clock ceiling for the whole auto-bench process. None = no limit.
+    timeout_sec: Optional[float] = None
+
+
 MINI_SWE_AGENT_VERSION = "2.2.8"
 
 # Docker's ``cpus`` limit is a quota, so Node still reports every host core and
@@ -493,7 +539,9 @@ class EvalTask:
     # Let this task's scorer execute model-generated code on the eval host.
     # Off by default: the host is the CI runner, not containerized.
     allow_code_execution: bool = False
-    agentic_eval_config: Optional[HarborEvalConfig] = None
+    agentic_eval_config: Optional[
+        Union[HarborEvalConfig, AutomationBenchEvalConfig]
+    ] = None
     # Acceptance severity for this eval ("must"/"should"). "must" failures block
     # acceptance; "should" failures are informational. Set by requirements-driven
     # runs from the document's per-eval priority; catalog tasks default to must.
@@ -510,7 +558,9 @@ class EvalTask:
     #   2. transport/execution (device-variant): max_concurrent, batch_size,
     #      use_chat_api, apply_chat_template, gen_kwargs, model_kwargs, ...;
     #   3. measured baselines (device-variant): score.
-    # Only tier-2/3 fields may appear in an override block.
+    # Only tier-2/3 fields may appear in an override block. A dict given for a
+    # dataclass-valued field (e.g. agentic_eval_config) replaces only the keys
+    # it names: {"agentic_eval_config": {"n_concurrent_trials": 9}}.
     device_overrides: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # Fixed doc_id subset for lm-eval ``--samples`` (tier-2). Used when
     # --eval-samples does not name the task; limit modes then take the first N
@@ -619,7 +669,7 @@ def resolve_task_for_device(task: "EvalTask", device) -> "EvalTask":
     matching is case-insensitive. Only tier-2 (transport/execution) and tier-3
     (measured baseline) fields are overridable — see ``EvalTask`` validation.
     """
-    if not device or not task.device_overrides:
+    if not device or not getattr(task, "device_overrides", None):
         return task
     device_name = getattr(device, "name", device)
     overrides = {
@@ -630,6 +680,10 @@ def resolve_task_for_device(task: "EvalTask", device) -> "EvalTask":
     }
     if not overrides:
         return task
+    for k, v in overrides.items():
+        current = getattr(task, k)
+        if isinstance(v, dict) and is_dataclass(current):
+            overrides[k] = replace(current, **v)
     resolved = replace(task, **overrides)
     logger.info(
         "Applied %d device override(s) for task=%s device=%s: %s",
@@ -16003,6 +16057,319 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.05,
                     EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
+    # Hy4-flash GPU reference (8xH200, FP8 checkpoint, DFly2-5, 1M context).
+    # Same tasks and sampling as Hy4-preview (model card: temperature 0.9,
+    # top_p 1.0); lengths raised to the 1M context. Of these benchmarks the
+    # model card scores only DeepSWE and AutomationBench; the rest have
+    # published_score None. The SUPER_CLUSTER (blaze) overrides scale request
+    # and trial concurrency to that deployment's 9 slots.
+    EvalConfig(
+        hf_model_repo="tencent/Hy4-flash",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=91.41,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7513460049",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 1024 * 1024,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 250 * 1024,
+                    "do_sample": "true",
+                    "temperature": 0.9,
+                    "top_p": 1.0,
+                    "stream": "true",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+                device_overrides={"SUPER_CLUSTER": {"max_concurrent": 9}},
+            ),
+            EvalTask(
+                task_name="longbench2_generate",
+                max_concurrent=16,
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=73.13,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7513466166",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 1024 * 1024,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 64 * 1024,
+                    "do_sample": "true",
+                    "temperature": 0.9,
+                    "top_p": 1.0,
+                    "stream": "true",
+                    # The task YAML's empty `until` would reach the Dynamo frontend as "stop": [], which it rejects
+                    # with HTTP 400. The model's own EOS (tokenizer_config.json; fullwidth U+FF5C bars) is harmless.
+                    "until": ["<｜hy_end:opensource｜>"],
+                },
+                custom_dataset_kwargs={
+                    "minimum_isl": 256 * 1024,  # 256K
+                    "maximum_isl": 980 * 1000,  # 980K (< 1048576 - 64K gen)
+                    "pretrained": "tencent/Hy4-flash",
+                    "tokenizer_num_proc": 32,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+                device_overrides={"SUPER_CLUSTER": {"max_concurrent": 9}},
+            ),
+            EvalTask(
+                task_name="terminal_bench_2_1",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=78.41,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519931773",
+                    # CI nightly runs the dataset's first 20 tasks (registry
+                    # order, not alphabetical); torch-pipeline-parallelism hit a
+                    # verifier timeout in the H200 run, so 19 were graded.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=73.68,
+                            ref="H200 run on the first 20 tasks: 14 of 19 scored; needs 12/19, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519931773",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench-2-1",
+                    agent="terminus-2",
+                    n_concurrent_trials=16,
+                    n_attempts=1,
+                    n_tasks=89,
+                    agent_timeout_sec=2 * 60 * 60,
+                    agent_kwargs={
+                        "parser_name": "json",
+                        "temperature": 0.9,
+                        "model_info": {
+                            "max_input_tokens": 896 * 1024,
+                            "max_output_tokens": 128 * 1024,
+                        },
+                        "llm_kwargs": {
+                            "top_p": 1.0,
+                            "max_tokens": 128 * 1024,
+                            "timeout": 60 * 60,
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                },
+            ),
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=40.21,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519936636",
+                    # CI nightly runs the first 20 tasks (task-001 to task-023).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=60.0,
+                            ref="H200 run on the first 20 tasks: 12/20; needs 10/20, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7519936636",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.10,
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=3600,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 0.9,
+                        "llm_args_json": '{"top_p": 1.0}',
+                        "max_steps": 200,
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 120,
+                    },
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/tencent/Hy4-flash",
+                    },
+                    prepull_images=["python:3.12-slim"],
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/tencent/Hy4-flash",
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+                # Agent, user simulator and verifier share the server's slots.
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 4}}
+                },
+            ),
+            EvalTask(
+                task_name="deepswe",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Model card appendix (DeepSWE v1.1, mini-SWE-agent, 8 CPUs /
+                    # 16 GB per task).
+                    published_score=64.6,
+                    published_score_ref="https://huggingface.co/tencent/Hy4-flash",
+                    gpu_reference_score=64.29,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524252228",
+                    # CI nightly runs the dataset's first 20 tasks (registry order).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=60.0,
+                            ref="H200 run on the first 20 tasks: 12/20; needs 10/20, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524252228",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    dataset="datacurve/deep-swe",
+                    agent="mini-swe-agent",
+                    allow_agent_endpoint=True,
+                    environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    n_concurrent_trials=16,
+                    n_attempts=1,
+                    n_tasks=None,
+                    agent_timeout_sec=None,
+                    agent_kwargs={
+                        "version": "2.3.0",
+                        "max_tokens": 128 * 1024,
+                        "config": {
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 0.9,
+                                    "top_p": 1.0,
+                                }
+                            }
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                },
+            ),
+            EvalTask(
+                task_name="automation_bench",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Model card appendix: AutomationBench v1.0.6, the 600 public
+                    # tasks, official method, highest reasoning setting.
+                    published_score=52.2,
+                    published_score_ref="https://huggingface.co/tencent/Hy4-flash",
+                    gpu_reference_score=52.17,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524256523",
+                    # CI nightly runs the 12 tasks in task_names_map below.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=50.0,
+                            ref="H200 run on the 12 CI tasks: 6/12; needs 5/12, https://github.com/tenstorrent/tt-inference-server/issues/5691#issuecomment-7524256523",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=AutomationBenchEvalConfig(
+                    domains=list(AUTOMATION_BENCH_DOMAINS),
+                    toolset="api",
+                    max_steps=50,
+                    # One in-flight request per task, at the server's 16 slots.
+                    n_concurrent_trials=16,
+                    agent_kwargs={
+                        "extra_body": {"temperature": 0.9, "top_p": 1.0},
+                    },
+                    task_names_map={
+                        # The first two tasks of each scored domain.
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "sales.multi_hop_lookup",
+                            "sales.negative_selection",
+                            "marketing.social_engagement_response",
+                            "marketing.lead_enrichment",
+                            "operations.asana_fire_drill",
+                            "operations.trello_basecamp_compliance",
+                            "support.zendesk_sf_case_sync",
+                            "support.helpscout_jira_bugs",
+                            "finance.invoice_email_extract",
+                            "finance.expense_anomaly_detection",
+                            "hr.offboarding_automation",
+                            "hr.training_compliance",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
                 },
             ),
         ],
