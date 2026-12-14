@@ -4,8 +4,8 @@
 
 # A policy with no `match` applies to every request. Low `priority` runs first
 # on the way in and last on the way out, so this one wraps everything else.
-# Future cross-cutting concerns (authentication, rate limits, audit logging)
-# belong here.
+# Cross-cutting concerns (headers, rate limits, audit logging) belong here;
+# opt-in Bearer API-key authentication lives beside it in 01-bearer-auth.yml.
 name: universal
 description: Cross-cutting behaviour for all traffic.
 priority: 0
