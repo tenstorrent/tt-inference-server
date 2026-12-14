@@ -18,6 +18,7 @@
 #include "ipc/tts_ipc.hpp"
 #include "runtime/runners/blaze_runner/tts_scheduler_interface.hpp"
 #include "runtime/runners/ipc_runner.hpp"
+#include "utils/tts_prompt_compiler.hpp"
 
 namespace tt::runners::blaze {
 
@@ -85,6 +86,7 @@ class BlazeTtsRunner : public IRunner {
   void handleEvictAck(const tts_scheduler::SchedulerResponse& response);
 
   void allocateTask(ipc::tts::TtsIpcTask task);
+  std::vector<uint32_t> voicePrefix(const std::vector<uint32_t>& promptTokens);
   bool sendFinish(uint32_t taskId, domain::tts::TtsFinishReason reason,
                   std::string error = {},
                   std::optional<uint32_t> slotIdToEvict = std::nullopt);
@@ -111,6 +113,11 @@ class BlazeTtsRunner : public IRunner {
   std::atomic<bool> stopped{false};
   std::chrono::steady_clock::time_point lastOutputTime;
   std::chrono::milliseconds outputHangTimeout;
+  // Audio-prompt delimiters, looked up in the tokenizer on first use; unset if
+  // that failed (ALLOCATE then carries no voice prefix).
+  std::optional<tt::utils::tts_prompt_compiler::VoicePrefixTokenIds>
+      voicePrefixIds;
+  bool voicePrefixIdsLooked = false;
 };
 
 }  // namespace tt::runners::blaze
