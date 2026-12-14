@@ -4293,8 +4293,8 @@ templates:
 
 # Remote-served model: the same MXFP4 checkpoint under its own name, as tt-shield's exabox 2P2D release serves it
 # (tt-orchestration values.ergo.yaml: tt-d-gen P/D on two prefill and two decode galaxies, three users of 1,044,480
-# tokens on each decode), reached via `--server-url`. Its EvalConfig is Ergo-bf16's GPQA task (eval_config.py).
-# No parser names: the release runs stock tt-d-gen, whose workers refuse the ergo parsers.
+# tokens on each decode), reached via `--server-url`. Its EvalConfig is Ergo-bf16's tasks (eval_config.py). The parser
+# names are the ones agentic-models #420's patched tt-d-gen images serve; the agentic tasks and AgentX need them.
 - weights:
     - Amazon-FMR/Ergo
   impl: blaze
@@ -4310,6 +4310,8 @@ templates:
   metadata:
     Amazon-FMR/Ergo:
       remote_api_model: Amazon-FMR/Ergo
+      reasoning_parser_name: ergo
+      tool_call_parser_name: ergo
 
 - weights:
     - Qwen/Qwen3.5-27B

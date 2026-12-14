@@ -14648,20 +14648,33 @@ _eval_config_list = [
 ]
 
 # Amazon-FMR/Ergo: the MXFP4 checkpoint under its own name, as tt-shield's exabox 2P2D release serves it.
-# lm-eval sends hf_model_repo as the request's model, so the release needs a config of that name. Its GPQA task is
-# Ergo-bf16's (whose H200 reference ran these same MXFP4 weights, #5686) at the release's six users. Ergo-bf16's
-# agentic tasks are left out: they need the ergo parsers, which the release's stock tt-d-gen refuses.
-_ERGO_BF16_GPQA = next(
-    task
+# lm-eval sends hf_model_repo as the request's model, so the release needs a config of that name. Its tasks are
+# Ergo-bf16's (whose H200 references ran these same MXFP4 weights, #5686), issue #5686's plan of record: GPQA at the
+# release's six users, and Terminal-Bench 4.1 and tau3 banking unchanged except that tau3's user simulator and
+# verifier call the model by this name. The agentic two need the ergo parsers (agentic-models #420's patched
+# tt-d-gen images); AA-Omniscience stays Ergo-bf16's.
+_ERGO_BF16_TASKS = {
+    task.task_name: task
     for config in _eval_config_list
     if config.hf_model_repo == "Amazon-FMR/Ergo-bf16"
     for task in config.tasks
-    if task.task_name == "gpqa_diamond_cot_zeroshot"
-)
+}
+_ERGO_BF16_TAU3 = _ERGO_BF16_TASKS["tau3_bench_banking"]
 _eval_config_list.append(
     EvalConfig(
         hf_model_repo="Amazon-FMR/Ergo",
-        tasks=[replace(_ERGO_BF16_GPQA, max_concurrent=6)],
+        tasks=[
+            replace(_ERGO_BF16_TASKS["gpqa_diamond_cot_zeroshot"], max_concurrent=6),
+            _ERGO_BF16_TASKS["terminal_bench_4_1"],
+            replace(
+                _ERGO_BF16_TAU3,
+                agentic_eval_config=replace(
+                    _ERGO_BF16_TAU3.agentic_eval_config,
+                    environment_env={"TAU2_USER_MODEL": "openai/Amazon-FMR/Ergo"},
+                    verifier_env={"TAU2_NL_ASSERTIONS_MODEL": "openai/Amazon-FMR/Ergo"},
+                ),
+            ),
+        ],
     )
 )
 

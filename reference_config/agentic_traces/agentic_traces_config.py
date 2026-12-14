@@ -602,6 +602,19 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # Amazon-FMR/Ergo, tt-shield's exabox 2P2D release (dev catalog): Ergo-bf16's run at the release's served cap,
+    # six users (three on each decode galaxy).
+    AgenticTracesConfig(
+        model_id="id_blaze_Ergo_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=_agentx_concurrency(6),
+            ),
+        ),
+    ),
 ]
 
 AGENTIC_TRACES_CONFIGS: Dict[str, AgenticTracesConfig] = map_configs_by_attr(

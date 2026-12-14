@@ -8943,6 +8943,136 @@
             }
         ]
     },
+    "Amazon-FMR/Ergo": {
+        "super_cluster": [
+            {
+                "_comment": [
+                    "SUPER_CLUSTER, tt-shield's exabox 2P2D release (six users, three on each decode galaxy). Ergo-bf16's serving",
+                    "points (ISL 1K / 8K / 32K / 100K / ~1M, OSL 128) at concurrency 1 and the release's 6; num_prompts as",
+                    "Ergo-bf16's at 1 and the SUPER_CLUSTER floor of 2 x 6 at 6. No targets yet: the rows are informational. Run",
+                    "with ONLY_BENCHMARK_TARGETS=1 to skip the default ISL/OSL sweep and run only these."
+                ],
+                "isl": 1024,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 1024,
+                "osl": 128,
+                "max_concurrency": 6,
+                "num_prompts": 12,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 8192,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 2,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 8192,
+                "osl": 128,
+                "max_concurrency": 6,
+                "num_prompts": 12,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 32768,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 32768,
+                "osl": 128,
+                "max_concurrency": 6,
+                "num_prompts": 12,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 102400,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 102400,
+                "osl": 128,
+                "max_concurrency": 6,
+                "num_prompts": 12,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 1040384,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            },
+            {
+                "isl": 1040384,
+                "osl": 128,
+                "max_concurrency": 6,
+                "num_prompts": 12,
+                "task_type": "text",
+                "data_parallel": null,
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {}
+            }
+        ]
+    },
     "ibm-granite/granite-4.2-30b": {
         "p300x2": [
             {
