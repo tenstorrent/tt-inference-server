@@ -8607,6 +8607,46 @@ templates:
       eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
 
+# Remote-served model: blaze deployment reached via `--server-url`.
+- weights:
+    - tencent/Hy4-flash
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 9
+      max_context: 1048576
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    tencent/Hy4-flash:
+      remote_api_model: tencent/Hy4-flash
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md).
+# 8xH200 TP8 serving tencent/Hy4-flash-FP8 with DFly2 (5 drafts), per
+# recipes.vllm.ai/tencent/Hy4-flash?hardware=h200, but at the checkpoint's full
+# 1M context instead of the recipe's 8K. Served as tencent/Hy4-flash.
+- weights:
+    - tencent/Hy4-flash
+  impl: tt_transformers
+  inference_engine: VLLM
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 16
+      max_context: 1048576  # 1024 * 1024, native max_position_embeddings
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    tencent/Hy4-flash:
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+
 # GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md):
 # 8xH200 TP8 serving amd/Mistral-Large-4-1T-A52B-Quark-MXFP4 (MXFP4 routed
 # experts; the recipe's FP8 checkpoint needs two H200 nodes) with DSpark spec

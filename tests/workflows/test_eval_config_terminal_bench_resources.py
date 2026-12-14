@@ -30,7 +30,7 @@ def _terminal_bench_tasks():
     for model, eval_config in ALL_EVAL_CONFIGS.items():
         for task in eval_config.tasks:
             agentic = getattr(task, "agentic_eval_config", None)
-            if agentic is not None and agentic.dataset.startswith("terminal-bench/"):
+            if getattr(agentic, "dataset", "").startswith("terminal-bench/"):
                 yield model, task.task_name, agentic
 
 

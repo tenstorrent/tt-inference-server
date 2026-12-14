@@ -157,6 +157,35 @@
     },
     {
       "models": [
+        "hy4_flash"
+      ],
+      "devices": [
+        "gpu"
+      ],
+      "test_cases": [
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice auto (pass rate >= 95.15%)",
+          "_comment_threshold": "pass_rate_threshold = mean - 3 sample std of 10 runs on H200 vLLM (all 408 cases, no retries, 2026-12-08): 97.23% - 3 x 0.69% = 95.15%, i.e. at least 389 of 408. Of 113 failures, 78 wrap the arguments in an extra \"value\" key ({\"value\": {\"value\": ...}}), 22 return the <tool_call> markup as content, 12 hit max_tokens before a tool call, 1 other schema violation. tool_choice required measured 97.60% - 3 x 0.49% = 96.14%.",
+          "targets": {
+            "pass_rate_threshold": 0.9515
+          }
+        },
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice required, non-blocking",
+          "test_config": {
+            "tool_choice": "required",
+            "non_blocking": true,
+            "non_blocking_reason": "the tool_choice=required run is informational: reported, never blocking"
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "mistral_large_4"
       ],
       "devices": [
