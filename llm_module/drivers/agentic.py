@@ -190,6 +190,10 @@ def make_agentic_driver(task: Any, *, runtime_config: Any = None) -> AgenticEval
         raise RuntimeError(
             f"EVALS_AGENTIC task {task.task_name!r} has no agentic_eval_config set."
         )
+    if type(task.agentic_eval_config).__name__ == "ScriptEvalConfig":
+        from .script_eval import ScriptEvalDriver
+
+        return ScriptEvalDriver(task, runtime_config=runtime_config)
     return HarborAgenticDriver(task, runtime_config=runtime_config)
 
 

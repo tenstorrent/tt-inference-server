@@ -123,6 +123,14 @@ def _select_agentic_tasks(ctx: MediaContext) -> list:
     selection = getattr(getattr(ctx, "runtime_config", None), "agentic_benchmark", None)
     if isinstance(selection, str) and selection.strip():
         agentic = _filter_agentic_tasks_by_benchmark(agentic, selection)
+    # --eval-tasks narrows every eval kind (the standard path validates the names against all configured tasks)
+    named = getattr(getattr(ctx, "runtime_config", None), "eval_tasks", None)
+    if isinstance(named, str) and named.strip():
+        wanted = {n.strip() for n in named.split(",") if n.strip()}
+        agentic = [t for t in agentic if t.task_name in wanted]
+        logger.info(
+            "--eval-tasks selecting agentic task(s): %s", [t.task_name for t in agentic]
+        )
     return agentic
 
 

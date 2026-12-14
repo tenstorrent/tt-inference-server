@@ -31,15 +31,21 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 # Section order of the merged report (MiMo release-report layout).
-PART_ORDER = ("release", "bench", "agentx", "agentx-c4", "agentx-c2", "gpqa", "lb2", "lb2-0", "lb2-1", "tau3",
+PART_ORDER = ("release", "core", "tau3tc", "lb2mp", "media", "bench", "agentx", "agentx-c4", "agentx-c2", "gpqa", "lb2", "lb2-0", "lb2-1", "tau3",
               "tau3-1", "tau3-2", "mmmu", "mmmu_pro", "vgi", "videomme", "fuzz", "toolcall", "serve")
 # The parts a complete Qwen4 release has (Shield layout: the release job + LongBench2 shards + tau3)
 REQUIRED_PARTS = (("release",), ("lb2",))  # tau3 runs inside the release job
 # Per-part runs (lab hosts, ci/release_local.sh): each alternative set covers one release part; the last names it.
 PER_PART_REQUIRED = (("bench",), ("agentx-c4", "agentx-c2", "agentx"), ("gpqa",), ("lb2",), ("tau3-1", "tau3-2", "tau3"),
                      ("fuzz", "toolcall"))
+# Slices of one tt-inference-server release (agentic-models ci/release_parts.json 'all'): together the whole set.
+SLICE_REQUIRED = (("core",), ("agentx",), ("tau3tc",), ("lb2mp", "lb2"), ("media",))
 PART_TITLES = {
     "release": "Release job: GPQA-198, benchmark grid, spec tests, tau3 banking, AgentX c4 + c2, tool-call test",
+    "core": "Release core: GPQA-198, benchmarks, spec tests",
+    "tau3tc": "tau3 banking 97 + tool-call test",
+    "lb2mp": "LongBench v2 256K-1M + MMMU-Pro 120",
+    "media": "MMMU val 900 + Video-MME short 234 + VGI-Bench 439 (report-only)",
     "agentx-c4": "Agentic Trace Replay (AgentX) c4",
     "agentx-c2": "Agentic Trace Replay (AgentX) c2",
     "lb2-0": "LongBench v2 shard 0/2 (unmerged)",
@@ -167,6 +173,8 @@ def merge(part_dirs: Sequence[Path], model: str = "Qwen4-35B-A3B") -> str:
         out += [""] + [f"- {n}" for n in notes]
     if "release" in seen:
         missing = sorted({alts[-1] for alts in REQUIRED_PARTS if not any(a in seen for a in alts)})
+    elif set(seen) & {"core", "tau3tc", "lb2mp", "media"}:
+        missing = [alts[0] for alts in SLICE_REQUIRED if not any(a in seen for a in alts)]
     else:
         missing = [alts[-1] for alts in PER_PART_REQUIRED if not any(a in seen for a in alts)]
         if "agentx" not in seen and ("agentx-c4" in seen) != ("agentx-c2" in seen):

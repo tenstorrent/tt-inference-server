@@ -8,7 +8,7 @@ import logging
 import math
 import os
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from reference_config.evals.eval_utils import (
     score_multilevel_keys_mean,
@@ -439,6 +439,37 @@ DEEPSWE_TEST_WORKER_ENV = {
     "VITEST_MIN_FORKS": "1",
     "VITEST_MAX_WORKERS": "1",
 }
+
+
+@dataclass(frozen=True)
+class ScriptEvalConfig:
+    """An eval that a vendored client script runs against the already-running server (no harness of its own), e.g.
+    video QA sets whose media are fetched by the server. Runs in the agentic child (``workflow_venv_type`` stays
+    EVALS_AGENTIC), so a release and ``--eval-tasks`` pick it up like any agentic task.
+
+    The driver runs ``bash <repo>/<entry>`` with BASE_URL, API_KEY, MODEL, OUT_DIR, CACHE_DIR and LIMIT (empty = the
+    full set, else the number of items for a limit mode) in the environment. The script writes OUT_DIR/result.json:
+    ``{n, correct, accuracy (0..1), errors, empty, truncated, http_5xx, started_at, finished_at, report_md, details}``
+    and exits 0 when the set ran (graded here, not by the script), 3 when a prerequisite is missing (NOT RUN, reason in
+    OUT_DIR/not_run.txt), anything else on an infrastructure failure.
+
+    Grading: PASS iff correct >= floor(n * reference * (1 - tolerance)) and every counter in ``zero_counters`` is 0.
+    ``report_only`` tasks are graded and reported but never block acceptance (priority "should").
+    """
+
+    entry: str
+    report_only: bool = False
+    n_tasks: Optional[int] = None
+    task_names: List[str] = field(default_factory=list)
+    task_names_map: Dict[EvalLimitMode, List[str]] = field(default_factory=dict)
+    env: Dict[str, str] = field(default_factory=dict)
+    # CACHE_DIR = <--host-volume>/<cache_subdir> (persistent across runs on a runner), else
+    # ~/.cache/tt-inference-server/script_evals/<cache_subdir>
+    cache_subdir: str = "script_evals"
+    timeout_sec: Optional[int] = None
+    zero_counters: Tuple[str, ...] = ("errors", "empty", "truncated", "http_5xx")
+    # A NOT RUN (exit 3) grades FAIL unless this is set (then N/A): for a task whose prerequisite some runners lack.
+    not_run_ok: bool = False
 
 
 @dataclass(frozen=True)
@@ -16053,6 +16084,65 @@ _QWEN4_MMMU_PRO_TASK = replace(
     },
 )
 
+# Qwen4 release script evals (ScriptEvalConfig): run in the release's agentic child against its own server. The
+# pass rule is a count bar, correct >= floor(n * reference * (1 - tolerance)), plus zero errors / empty / truncated /
+# server 5xx. Video media are fetched by the server (VGI: http from a host mirror on the docker bridge; Video-MME: data
+# URLs); the datasets are downloaded once per runner into CACHE_DIR (--host-volume) and checked against pinned sha256s.
+_QWEN4_VIDEO_SMOKE = {EvalLimitMode.SMOKE_TEST: 10}
+_QWEN4_VIDEOMME_TASK = EvalTask(
+    task_name="videomme_short_card",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=85.5,
+        gpu_reference_score_ref="TT measured: RC2.1 gate (234 short questions, card sampling, thinking), 2026-12-13",
+        score_func=score_task_single_key,
+        tolerance=0.05,  # ~1.96 SE at n=234: bar 190/234
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_video/videomme.sh", n_tasks=None, cache_subdir="", timeout_sec=3 * 3600
+    ),
+    limit_samples_map=_QWEN4_VIDEO_SMOKE,
+    modalities=["video"],
+)
+_QWEN4_VGI_TASK = EvalTask(
+    task_name="vgi_public",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=45.0,
+        gpu_reference_score_ref="TT provisional (60-question sample); report-only until the full-439 baseline",
+        score_func=score_task_single_key,
+        tolerance=0.10,  # ~1.96 SE at n=439: bar 177/439
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_video/vgi.sh", report_only=True, cache_subdir="", timeout_sec=5 * 3600
+    ),
+    limit_samples_map=_QWEN4_VIDEO_SMOKE,
+    modalities=["video"],
+)
+# The OpenRouter tool-call harness and its gate (no format-class failures, <= 1 % unscored per run). Its scripts live
+# outside this repository (OR_HARNESS_DIR / TT_SHIELD_DIR); without them the task reports NOT RUN (N/A).
+_QWEN4_TOOLCALL_TASK = EvalTask(
+    task_name="qwen4_toolcall",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=100.0,
+        gpu_reference_score_ref="harness gate verdict (PASS = 1 of 1)",
+        score_func=score_task_single_key,
+        tolerance=0.0,
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_toolcall/toolcall.sh", not_run_ok=True, timeout_sec=4 * 3600
+    ),
+    limit_samples_map={},
+)
+
+
 EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     # glm53-flash-mm: the shared GLM-5.3-Flash tasks plus MMMU, for the profiles that take images
     # (glm53_flash_1m, glm53_flash_128k_mm); the text profiles keep the shared config.
@@ -16238,17 +16328,16 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             if t.task_name in _qwen4_eval_tasks(["r1_gpqa_diamond", "deepswe"])
         ],
     ),
-    # Qwen4 release RC1 (--impl qwen4-35b-a3b-qb2-or1m, the OpenRouter product, 4 seats at 1M). The Shield release job
-    # runs r1_gpqa_diamond only (models-ci-config: --eval-tasks r1_gpqa_diamond), tau3 and LongBench2 run as their own
-    # parts (--eval-tasks tau3_bench_banking; --eval-tasks longbench2_generate --eval-shard i/2). GPQA-198 once, as
-    # MiMo, 4 at a time (the 4 seats) with a 4 h per-request limit. DeepSWE is not part of the release (run separately).
-    # Full sets in every mode: tt-shield's Release job runs --ci-mode (release.yml passes no run-full-evals), and
-    # ci-nightly would cut tau3 to its 4 nightly tasks; the release scores GPQA-198 and all 97 tau3 tasks.
+    # Qwen4 release (--impl qwen4-35b-a3b-qb2-or1m, the OpenRouter product, 4 seats at 1M): the WHOLE release set, so
+    # tt-shield's Release job (row args --agentic-traces --agentic-traces-mode full, no --eval-tasks) runs everything the
+    # release checks, and our CI parts are slices of this list (--eval-tasks / --eval-shard), never anything else.
+    # lm-eval: GPQA-198 (4 at a time, 4 h per request), LongBench v2 256K-1M, MMMU val 900 (final-answer extract),
+    # MMMU-Pro 120 (its CI subset: tt-shield runs --ci-mode; full evals = all 1,730). Agentic: tau3 banking 97. Script
+    # evals: Video-MME short 234 (gated), VGI-Bench 439 (report-only), the OpenRouter tool-call harness.
+    # Full sets in every mode except MMMU-Pro: tt-shield's Release job runs --ci-mode.
     "qwen4-35b-a3b-qb2-release": EvalConfig(
         hf_model_repo="Qwen/Qwen4-35B-A3B",
         tasks=[
-            # MMMU-Pro keeps its CI subset: --ci-mode (the 'mmmu_pro' leg) = the first 120 of the shuffled order as a
-            # sanity check; full evals ('mmmu_pro_full') = all 1,730.
             t
             if t.task_name == "mmmu_pro_standard_cot_shuffled"
             else _without_ci_subsets(
@@ -16258,16 +16347,29 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                     model_kwargs={**(t.model_kwargs or {}), "max_length": 1048576, "timeout": 4 * 60 * 60},
                 )
                 if t.task_name == "r1_gpqa_diamond"
+                else replace(
+                    t,
+                    agentic_eval_config=replace(
+                        t.agentic_eval_config, task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"]
+                    ),
+                )
+                if t.task_name == "tau3_bench_banking"
                 else t
             )
-            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
-            + [_QWEN4_MMMU_TASK, _QWEN4_MMMU_EXTRACT_TASK, _QWEN4_MMMU_PRO_TASK]
-            if t.task_name
-            in _qwen4_eval_tasks(["r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"])
+            for t in [
+                *[
+                    t
+                    for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
+                    if t.task_name in ("r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate")
+                ],
+                _QWEN4_MMMU_EXTRACT_TASK,
+                _QWEN4_MMMU_PRO_TASK,
+                _QWEN4_VIDEOMME_TASK,
+                _QWEN4_VGI_TASK,
+                _QWEN4_TOOLCALL_TASK,
+            ]
         ],
-    ),  # MMMU / MMMU-Pro only when asked for (QWEN4_EVAL_TASKS=mmmu_val_extract (or upstream-scored mmmu_val) /
-    # mmmu_pro_standard_cot_shuffled, the 'mmmu' /
-    # 'mmmu_pro' release legs); the default set is unchanged
+    ),
     # The 1M profile runs DeepSWE only when a shard is asked for (QWEN4_DEEPSWE_SHARD, our CI's deepswe-shard input,
     # e.g. 109/113 = wasmi-trap-coredumps alone, which outgrows 262K); a Shield release of it stays benchmarks only.
     "qwen4-35b-a3b-qb2-1m": EvalConfig(

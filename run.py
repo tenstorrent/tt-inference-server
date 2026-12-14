@@ -334,8 +334,7 @@ def parse_arguments():
     parser.add_argument(
         "--eval-shard",
         type=str,
-        # Qwen4 release CI: the agentic-models workflow passes env, not run.py args (QWEN4_EVAL_SHARD=i/N).
-        default=os.environ.get("QWEN4_EVAL_SHARD") or None,
+        default=None,
         help="Run shard i of N (0-based, 'i/N') of each selected eval task: every "
         "N-th doc, from position i, of each leaf task's doc set (its configured "
         "doc_ids, else the whole dataset), with no sample caps. The N shards are "

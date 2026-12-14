@@ -155,3 +155,14 @@ def test_video_parts_are_known_and_optional(tmp_path):
     (tmp_path / "v").mkdir()
     text = merge([_part(tmp_path / "v", p) for p in ("vgi", "videomme")])
     assert "## VGI-Bench" in text and "## Video-MME" in text and "Parts not in this report:" in text
+
+
+def test_slice_parts_of_one_release(tmp_path):
+    parts = ("agentx", "core", "tau3tc", "lb2mp", "media")
+    text = merge([_part(tmp_path, p) for p in parts])
+    assert "Parts not in this report:" not in text
+    assert text.index("## Release core") < text.index("## tau3 banking 97") < text.index("## Agentic Trace Replay")
+    (tmp_path / "s").mkdir()
+    text = merge([_part(tmp_path / "s", p) for p in ("core", "media")])
+    line = next(x for x in text.splitlines() if x.startswith("Parts not in this report:"))
+    assert "AgentX" in line and "tau3 banking 97" in line and "LongBench v2 256K-1M" in line

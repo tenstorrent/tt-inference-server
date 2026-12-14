@@ -13,6 +13,11 @@ from workflows.model_spec import load_templates_from_yaml
 from workflows.utils import get_repo_root_path
 
 OR1M_ID = "id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2"
+# The whole release set: tt-shield's Release job runs all of it; CI parts are slices (--eval-tasks / --eval-shard).
+RELEASE_TASKS = (
+    "r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate", "mmmu_val_extract", "mmmu_pro_standard_cot_shuffled",
+    "videomme_short_card", "vgi_public", "qwen4_toolcall",
+)
 
 
 def _or1m_spec():
@@ -74,13 +79,41 @@ def test_release_variant_runs_full_sets_under_shield_ci_mode():
     nightly = SimpleNamespace(limit_samples_mode="ci-nightly")
     cfg = resolve_eval_config("Qwen/Qwen4-35B-A3B", _or1m_spec())
     tasks = {t.task_name: t for t in cfg.tasks}
-    assert set(tasks) == {"r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"}
-    for t in tasks.values():
+    assert set(tasks) == set(RELEASE_TASKS)
+    for name, t in tasks.items():
+        if name == "mmmu_pro_standard_cot_shuffled":  # its CI subset (120) is the release's sanity set
+            assert t.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 120
+            continue
         assert EvalLimitMode.CI_NIGHTLY not in t.limit_samples_map
-        assert t.limit_samples_map.get(EvalLimitMode.SMOKE_TEST)  # smoke-test keeps its cap
+        if name != "qwen4_toolcall":  # the harness has no subset knob
+            assert t.limit_samples_map.get(EvalLimitMode.SMOKE_TEST)  # smoke-test keeps its cap
     tau3 = tasks["tau3_bench_banking"]
     assert resolve_task_names(tau3, nightly) == ["sierra-research/tau3-bench__tau3-banking_knowledge-*"]
     assert resolve_n_tasks(tau3, nightly) == tau3.agentic_eval_config.n_tasks
     # the shared Qwen4 entry (other profiles' nightly) keeps its 4-task subset
     shared = next(t for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks if t.task_name == "tau3_bench_banking")
     assert len(resolve_task_names(shared, nightly)) == 4
+
+
+def test_release_row_runs_the_whole_set_in_shield():
+    """The models-ci-config row passes no --eval-tasks: Shield's Release job runs every release task."""
+    import json
+
+    cfg = json.loads((get_repo_root_path() / ".github" / "workflows" / "models-ci-config.json").read_text())
+    args = cfg["models"]["Qwen/Qwen4-35B-A3B"]["ci"]["release"]["device-args"]["P300X2"]["additional-args"]
+    assert "--eval-tasks" not in args and "--agentic-traces" in args
+
+
+def test_release_script_evals_and_bars():
+    from llm_module.parsers.script_eval import count_bar
+    from reference_config.evals.eval_config import ScriptEvalConfig, resolve_eval_config
+
+    tasks = {t.task_name: t for t in resolve_eval_config("Qwen/Qwen4-35B-A3B", _or1m_spec()).tasks}
+    vmme, vgi, tc = tasks["videomme_short_card"], tasks["vgi_public"], tasks["qwen4_toolcall"]
+    for t in (vmme, vgi, tc):
+        assert isinstance(t.agentic_eval_config, ScriptEvalConfig)
+        assert (get_repo_root_path() / t.agentic_eval_config.entry).is_file()
+    assert count_bar(234, vmme.score.gpu_reference_score, vmme.score.tolerance) == 190
+    assert count_bar(439, vgi.score.gpu_reference_score, vgi.score.tolerance) == 177
+    assert not vmme.agentic_eval_config.report_only and vgi.agentic_eval_config.report_only
+    assert tc.agentic_eval_config.not_run_ok and not vmme.agentic_eval_config.not_run_ok

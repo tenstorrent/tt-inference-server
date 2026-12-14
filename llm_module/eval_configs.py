@@ -168,7 +168,7 @@ def eval_task_names(runtime_config):
     return names or None
 
 
-def _select_tasks(tasks: list, runtime_config) -> list:
+def _select_tasks(tasks: list, runtime_config, all_task_names=None) -> list:
     """Apply --eval-tasks / --eval-samples / smoke-test task selection (real
     copy of ``run_evals._select_eval_config``, minus the EvalConfig wrapper).
 
@@ -178,7 +178,9 @@ def _select_tasks(tasks: list, runtime_config) -> list:
     """
     selected = eval_task_names(runtime_config)
     if selected and tasks:
-        configured = {t.task_name for t in tasks}
+        # ``all_task_names``: every task the model configures, agentic and script tasks included, so --eval-tasks can
+        # name tasks of any kind (each workflow runs its own kind) while a typo still fails here.
+        configured = {t.task_name for t in tasks} | set(all_task_names or ())
         unknown = sorted(set(selected) - configured)
         if unknown:
             raise ValueError(
@@ -285,7 +287,11 @@ def get_llm_eval_tasks(model_spec, runtime_config=None, device=None) -> List:
     standard = _apply_profile_request_body_overrides(standard, model_spec)
     standard = _apply_profile_score_overrides(standard, model_spec)
 
-    return _select_tasks(standard, runtime_config)
+    return _select_tasks(
+        standard,
+        runtime_config,
+        all_task_names=[t.task_name for t in eval_config.tasks],
+    )
 
 
 __all__ = ["get_llm_eval_tasks"]

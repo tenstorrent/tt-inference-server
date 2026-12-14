@@ -182,10 +182,14 @@ def test_qwen4_profiles_split_the_shared_tasks():
         "qwen4-35b-a3b-qb2": [],
         "qwen4-35b-a3b-qb2-agentic": ["r1_gpqa_diamond", "deepswe"],
         "qwen4-35b-a3b-qb2-1m": [],
-        "qwen4-35b-a3b-qb2-release": ["r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate"],
+        "qwen4-35b-a3b-qb2-release": [
+            "r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate", "mmmu_val_extract",
+            "mmmu_pro_standard_cot_shuffled", "videomme_short_card", "vgi_public", "qwen4_toolcall",
+        ],
     }
-    # every shared task is some profile's; GPQA is both the agentic profile's and the release's
-    assert set(sum(split.values(), [])) == set(shared)
+    # every shared task is some profile's; GPQA is both the agentic profile's and the release's; the release adds
+    # its image, video and tool-call tasks
+    assert set(shared) <= set(sum(split.values(), []))
 
 
 def test_qwen4_release_variant_limits():
