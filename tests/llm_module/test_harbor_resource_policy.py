@@ -44,7 +44,11 @@ def _run_config(tmp_path, environment_type="docker", **kw):
 
 
 def _environment(path):
-    return json.loads(Path(path).read_text())["environment"]
+    # The path is Harbor's private temp copy of the config: remove it.
+    try:
+        return json.loads(Path(path).read_text())["environment"]
+    finally:
+        Path(path).unlink()
 
 
 def _cli_command(config):
