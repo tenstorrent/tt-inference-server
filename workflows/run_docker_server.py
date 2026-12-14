@@ -116,13 +116,10 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 
 # Video models on the cpp_server backend: model name -> (MODEL_RUNNER, devices it
 # runs on). The devices are those of the runner's mesh table in
-# cpp_server/src/runtime/dit/dit_registry.cpp; a device outside it stays on the
-# Python server.
+# cpp_server/src/runtime/dit/dit_registry.cpp that the C++ server has been run on;
+# any other device stays on the Python server.
 _CPP_VIDEO_RUNNERS = {
-    "mochi-1-preview": (
-        "tt-mochi-1",
-        frozenset({"t3k", "galaxy", "blackhole_galaxy", "p150x4", "p150x8", "p300x2"}),
-    ),
+    "mochi-1-preview": ("tt-mochi-1", frozenset({"blackhole_galaxy"})),
 }
 
 # Runners that start without a tt_dit weight cache. Mochi-1 on a Blackhole Galaxy
@@ -848,6 +845,13 @@ def generate_docker_run_command(
         # A spec's own env_vars win over the dev-mode defaults.
         for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
             docker_env_vars.setdefault(key, value)
+        # The spec may name a tt_dit cache for the Python server; these runners must
+        # not get one on the C++ server.
+        if (
+            docker_env_vars.get("SERVER_MODE") == "cpp"
+            and docker_env_vars.get("MODEL_RUNNER") in _CPP_VIDEO_NO_WEIGHT_CACHE
+        ):
+            docker_env_vars.pop("TT_DIT_CACHE_DIR", None)
         # Whether prompts are upsampled: the run's choice, which its evals read
         # too (workflows/prompt_upsampler.py), so it wins over the spec.
         docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))

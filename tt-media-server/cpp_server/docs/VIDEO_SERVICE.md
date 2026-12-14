@@ -93,14 +93,14 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
 With `run.py`, the models listed in `_CPP_VIDEO_RUNNERS` (`workflows/run_docker_server.py`)
-start on this server instead of the Python one, on the devices of their mesh table: the
-script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
+start on this server instead of the Python one, on the devices of their mesh table this
+server has been run on (other devices keep the Python server): the script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
 `DEVICE_IDS`, the cache folders (but no tt_dit weight cache for Mochi-1, see
 [Known limitations](#known-limitations)), and a raised open-file limit (tt-metal keeps a lock file per
-chip). Today that is Mochi-1:
+chip). Today that is Mochi-1 on a Blackhole Galaxy:
 
 ```bash
-python3 run.py --model mochi-1-preview --tt-device galaxy --workflow server --docker-server
+python3 run.py --model mochi-1-preview --tt-device blackhole_galaxy --workflow server --docker-server
 ```
 
 Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole

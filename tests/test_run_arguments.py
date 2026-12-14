@@ -1567,33 +1567,8 @@ class TestMediaServerDockerEnvVars:
         # The C++ parent throws on a non-LLM MODEL value.
         assert "MODEL" not in env_vars
 
-    @pytest.mark.parametrize(
-        "device,cpp_device,device_ids",
-        [
-            ("t3k", "t3k", "(0,1,2,3)"),
-            ("galaxy", "galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
-            ("p150x8", "p150x8", "(0,1,2,3,4,5,6,7)"),
-        ],
-    )
-    def test_mochi_uses_cpp_server(self, device, cpp_device, device_ids):
-        model_spec, _, _ = get_runtime_model_spec(
-            model="mochi-1-preview",
-            device=device,
-        )
-
-        env_vars = get_media_server_docker_env_vars(model_spec)
-
-        assert env_vars["SERVER_MODE"] == "cpp"
-        assert env_vars["MODEL_SERVICE"] == "video"
-        assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
-        assert env_vars["DEVICE"] == cpp_device
-        assert env_vars["DEVICE_IDS"] == device_ids
-        # Mochi-1 makes noise when its weights come from the tt_dit cache.
-        assert "TT_DIT_CACHE_DIR" not in env_vars
-        # The C++ parent throws on the Python server's model name.
-        assert "MODEL" not in env_vars
-
-    def test_mochi_on_a_blackhole_galaxy_uses_cpp_server(self):
+    @staticmethod
+    def _dev_mochi_spec(device_name):
         from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
 
         (model_spec,) = [
@@ -1603,22 +1578,62 @@ class TestMediaServerDockerEnvVars:
             )
             for spec in template.expand_to_specs()
             if spec.model_name == "mochi-1-preview"
-            and spec.device_type.name == "BLACKHOLE_GALAXY"
+            and spec.device_type.name == device_name
         ]
+        return model_spec
+
+    @pytest.mark.parametrize("device", ["t3k", "galaxy", "p150x8"])
+    def test_mochi_stays_on_python_server_off_blackhole_galaxy(self, device):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="mochi-1-preview",
+            device=device,
+        )
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars.get("SERVER_MODE") != "cpp"
+        assert _docker_ulimit_args(model_spec) == []
+
+    def test_mochi_on_a_blackhole_galaxy_uses_cpp_server(self):
+        model_spec = self._dev_mochi_spec("BLACKHOLE_GALAXY")
 
         env_vars = get_media_server_docker_env_vars(model_spec)
 
         assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
         assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
         assert env_vars["DEVICE"] == "bh-galaxy"
         assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
-        assert "TT_DIT_CACHE_DIR" not in env_vars
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_mochi_container_gets_no_weight_cache_from_its_spec(self):
+        # Mochi-1 makes noise when its weights come from the tt_dit cache, and its
+        # spec names one for the Python server.
+        model_spec = self._dev_mochi_spec("BLACKHOLE_GALAXY")
+        assert "TT_DIT_CACHE_DIR" in model_spec.env_vars
+        runtime_config = RuntimeConfig(
+            model="mochi-1-preview",
+            workflow="server",
+            device="blackhole_galaxy",
+            docker_server=True,
+        )
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.short_uuid", return_value="test123"):
+            docker_command, _ = generate_docker_run_command(model_spec, runtime_config)
+
+        env_settings = [
+            docker_command[i + 1]
+            for i, arg in enumerate(docker_command[:-1])
+            if arg == "-e"
+        ]
+        assert "SERVER_MODE=cpp" in env_settings
+        assert not any(e.startswith("TT_DIT_CACHE_DIR=") for e in env_settings)
 
     def test_cpp_video_server_gets_a_high_open_file_limit(self):
-        model_spec, _, _ = get_runtime_model_spec(
-            model="mochi-1-preview",
-            device="galaxy",
-        )
+        model_spec = self._dev_mochi_spec("BLACKHOLE_GALAXY")
 
         assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
 
