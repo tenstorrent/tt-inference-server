@@ -134,19 +134,19 @@ _CPP_VIDEO_RUNNERS = {
     ),
     "Wan2.2-I2V-AniSora-V3.2": (
         "tt-wan2.2-i2v-anisora",
-        frozenset({"blackhole_galaxy"}),
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
     ),
     "Wan2.2-I2V-Distill-LightX2V": (
         "tt-wan2.2-i2v-distill",
-        frozenset({"blackhole_galaxy"}),
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
     ),
     "Wan2.2-I2V-LoRA": (
         "tt-wan2.2-i2v-lora",
-        frozenset({"blackhole_galaxy"}),
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
     ),
     "Wan2.2-I2V-Lightning": (
         "tt-wan2.2-i2v-lightning",
-        frozenset({"blackhole_galaxy"}),
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
     ),
     "MiniMax-H3-FL2VA": (
         "tt-minimax-h3-fl2va",
@@ -166,7 +166,17 @@ _CPP_VIDEO_RUNNERS = {
     ),
     "mochi-1-preview": (
         "tt-mochi-1",
-        frozenset({"t3k", "galaxy", "blackhole_galaxy", "p150x4", "p150x8", "p300x2"}),
+        frozenset(
+            {
+                "t3k",
+                "galaxy",
+                "blackhole_galaxy",
+                "p150x4",
+                "p150x8",
+                "p300x2",
+                "quad_galaxy",
+            }
+        ),
     ),
 }
 

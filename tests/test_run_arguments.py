@@ -1700,15 +1700,21 @@ class TestMediaServerDockerEnvVars:
         assert "TT_DIT_CACHE_DIR" not in env_vars
         assert "MODEL" not in env_vars
 
-    def test_mochi_container_gets_no_weight_cache_from_its_spec(self):
+    @pytest.mark.parametrize(
+        "device, spec_device",
+        [("blackhole_galaxy", "BLACKHOLE_GALAXY"), ("quad_galaxy", "QUAD_GALAXY")],
+    )
+    def test_mochi_container_gets_no_weight_cache_from_its_spec(
+        self, device, spec_device
+    ):
         # Mochi-1 makes noise when its weights come from the tt_dit cache, and its
         # spec names one for the Python server.
-        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
+        model_spec = self._dev_video_spec("mochi-1-preview", spec_device)
         assert "TT_DIT_CACHE_DIR" in model_spec.env_vars
         runtime_config = RuntimeConfig(
             model="mochi-1-preview",
             workflow="server",
-            device="blackhole_galaxy",
+            device=device,
             docker_server=True,
         )
 
@@ -1730,9 +1736,14 @@ class TestMediaServerDockerEnvVars:
         [
             ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),
             ("Wan2.2-I2V-A14B-Diffusers", "tt-wan2.2-i2v"),
+            ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
+            ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
+            ("Wan2.2-I2V-LoRA", "tt-wan2.2-i2v-lora"),
+            ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
+            ("mochi-1-preview", "tt-mochi-1"),
         ],
     )
-    def test_wan_on_the_quad_uses_cpp_server(self, model, runner):
+    def test_dit_video_on_the_quad_uses_cpp_server(self, model, runner):
         model_spec = self._dev_video_spec(model, "QUAD_GALAXY")
 
         env_vars = get_media_server_docker_env_vars(model_spec)

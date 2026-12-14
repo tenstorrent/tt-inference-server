@@ -97,7 +97,8 @@
                 "wan_i2v_lightning"
             ],
             "devices": [
-                "blackhole_galaxy"
+                "blackhole_galaxy",
+                "quad_galaxy"
             ],
             "num_of_devices": 1,
             "test_cases": [
@@ -140,7 +141,8 @@
                 "t3k",
                 "galaxy",
                 "p150x8",
-                "blackhole_galaxy"
+                "blackhole_galaxy",
+                "quad_galaxy"
             ],
             "num_of_devices": 1,
             "test_cases": [
@@ -170,6 +172,10 @@
                             "poll_timeout": 1000
                         },
                         "mochi+blackhole_galaxy": {
+                            "video_generation_target_time": 750,
+                            "poll_timeout": 1000
+                        },
+                        "mochi+quad_galaxy": {
                             "video_generation_target_time": 750,
                             "poll_timeout": 1000
                         }
