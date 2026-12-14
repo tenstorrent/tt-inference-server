@@ -49,9 +49,11 @@ TtsService::TtsService(config::TtsConfig config,
   }
   TT_LOG_INFO(
       "[TtsService] Initialized worker-backed TTS service "
-      "(runner={}, capacity={}, output_rate={}Hz, channels={}, workers={})",
-      runnerInUse(), capacityLimit(), ttsConfig.audioSampleRateHz,
-      ttsConfig.audioChannels, this->queueManager->audioQueues.size());
+      "(runner={}, capacity={} = min(TTS_TASK_QUEUE_CAPACITY={}, "
+      "TTS_MAX_USERS={}), output_rate={}Hz, channels={}, workers={})",
+      runnerInUse(), capacityLimit(), ttsConfig.taskQueueCapacity,
+      ttsConfig.maxUsers, ttsConfig.audioSampleRateHz, ttsConfig.audioChannels,
+      this->queueManager->audioQueues.size());
 }
 
 TtsService::~TtsService() { stop(); }
