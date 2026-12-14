@@ -68,6 +68,21 @@ def test_or1m_agentx_runs_c4_and_c2():
     assert {r.public_dataset for r in cfg.runs} == {"semianalysis_cc_traces_weka_062126"}
 
 
+def test_or1m_agentx_release_rules_are_tti_fields():
+    """RC2.2: errors = 0 (aiperf cancels above failed_request_threshold 0.0) and measured prefix-cache hit >= 90 %
+    at c2 and c4 (RC2.1: 94.9 / 92.9), graded by tti; agentic-models no longer has its own AgentX gate."""
+    from llm_module.agentic_traces.sweep_export import grade_sweep_point
+
+    cfg = AGENTIC_TRACES_CONFIGS[OR1M_ID]
+    assert {r.failed_request_threshold for r in cfg.runs} == {0.0}
+    for run in cfg.runs:
+        assert {p["concurrency"]: p["kvCacheHitRatePct"] for p in run.expected_sweep} == {2: 90.0, 4: 90.0}
+    c4 = next(p for p in cfg.runs[0].expected_sweep if p["concurrency"] == 4)
+    ok = {"concurrency": 4, "ttftMeanMs": 3000.0, "tpotMeanMs": 14.0, "kvCacheHitRatePct": 92.9}
+    assert grade_sweep_point(ok, c4).passed is True
+    assert grade_sweep_point({**ok, "kvCacheHitRatePct": 89.9}, c4).passed is False
+
+
 def test_release_variant_runs_full_sets_under_shield_ci_mode():
     """tt-shield's Release runs --ci-mode (ci-nightly); the or1m release variant still runs GPQA-198 and all tau3."""
     from types import SimpleNamespace

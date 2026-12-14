@@ -370,11 +370,14 @@ INFERENCEX_AGENTX_GIT_REF = "8f12037728d6fc118422318d5472f147dcc2a291"
 
 # Qwen4 RC2 AgentX targets (or1m). Each run carries the points of every concurrency this process runs (pairing is by
 # concurrency and an expected point never measured is a blocker): both in Shield, one in a QWEN4_AGENTX_CONCURRENCY leg. Ceilings, graded exactly (no tolerance): RC1.5 Shield Release 48811037553 mean TTFT x1.15 and mean TPOT
-# x1.10 (c2: 2412.4 ms / 12.7 ms; c4: 2721.2 ms / 12.9 ms). Errors = 0 and prefix-cache hit measured / theoretical >= 0.95
-# have no field here; agentic-models ci/qwen4_agentx_gate.py checks them on the release report.
+# x1.10 (c2: 2412.4 ms / 12.7 ms; c4: 2721.2 ms / 12.9 ms). Measured prefix-cache hit >= 90 % at both points (a floor,
+# graded exactly): RC2.1 measured c2 94.9 %, c4 92.9 %, so 90 leaves ~3-5 points for run-to-run noise and still fails a
+# real regression (a cache that stops reusing prefixes or loses offloaded conversations drops well below 90). Errors = 0
+# is the run's failed_request_threshold 0.0 (below). Both replace agentic-models' former ci/qwen4_agentx_gate.py
+# (ratio measured / theoretical >= 0.95); a ratio rule comes back as a tti field only if the absolute floor is noisy.
 _QWEN4_OR1M_AGENTX_EXPECTED = [
-    {"concurrency": 2, "ttftMeanMs": 2774.0, "tpotMeanMs": 13.97},
-    {"concurrency": 4, "ttftMeanMs": 3129.0, "tpotMeanMs": 14.19},
+    {"concurrency": 2, "ttftMeanMs": 2774.0, "tpotMeanMs": 13.97, "kvCacheHitRatePct": 90.0},
+    {"concurrency": 4, "ttftMeanMs": 3129.0, "tpotMeanMs": 14.19, "kvCacheHitRatePct": 90.0},
 ]
 
 
@@ -533,6 +536,9 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
                 trace_source=TraceSource.INFERENCEX_AGENTX,
                 public_dataset="semianalysis_cc_traces_weka_062126",
                 concurrency=c,
+                # Errors = 0: aiperf cancels the run (non-zero exit) once failed / total > threshold, checked from
+                # max(concurrency, 10) records on; tti reports a cancelled run as never measured, a blocker.
+                failed_request_threshold=0.0,
                 expected_sweep=[p for p in _QWEN4_OR1M_AGENTX_EXPECTED if p["concurrency"] in _qwen4_agentx_concurrencies()],
             )
             # QWEN4_AGENTX_CONCURRENCY=4 (or 2): one release CI leg per concurrency; unset runs c4 then c2.
