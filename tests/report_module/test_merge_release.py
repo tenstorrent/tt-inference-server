@@ -29,6 +29,19 @@ def test_parse_rc_levels():
         parse_rc("rc1")
 
 
+def test_parse_rc_multi_level_fix():
+    # RC2.2.1 (a fix on a fix): its CI merge failed with 'unrecognised rc label' before dotted levels were allowed
+    assert parse_rc("qwen4-rc2.2.1") == {"family": "qwen4-rc2", "level": "qwen4-rc2.2.1", "local": False}
+    assert parse_rc("qwen4-rc2.2.1-local")["level"] == "qwen4-rc2.2.1"
+    assert parse_rc("qwen4-rc2.2.1-3k")["level"] == "qwen4-rc2.2.1-3k"
+    # RC2.2.2 (CI 49495721068's merge-release exited 2 on this label)
+    assert parse_rc("qwen4-rc2.2.2") == {"family": "qwen4-rc2", "level": "qwen4-rc2.2.2", "local": False}
+    assert parse_rc("qwen4-rc2.2.2.1")["family"] == "qwen4-rc2"
+    for bad in ("qwen4-rc2.", "qwen4-rc2..1", "qwen4-rc2.2."):
+        with pytest.raises(MergeError):
+            parse_rc(bad)
+
+
 def test_merge_orders_sections_and_lists_provenance(tmp_path):
     dirs = [_part(tmp_path, p) for p in ("tau3", "gpqa", "bench")]
     text = merge(dirs)
