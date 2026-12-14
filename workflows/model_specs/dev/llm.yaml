@@ -8802,6 +8802,7 @@ templates:
       QWEN4_VISION: '1'  # RC2 -vis: image input (V2 vision/v2 in ci/patches qwen4-v5-08)
       QWEN4_VENC: device  # device vision encoder
       QWEN4_VIDEO: '1'  # RC2.1 video (V2 patch 09, gate 13:20Z): opt-in per request via video content parts
+      QWEN4_VENC_ATT_SDPA: '1'  # RC2.2 (V2 gate PASS 13:14Z): vision-tower attention via SDPA; image stall 12.6 -> 6.3 s at 4.9 MP, same greedy answers (not bitwise)
       QMK_XP_IDDEAL: '0'  # RC2 cand. 2 (B, C G-dec PASS 22:29Z): experts dealt by union position at every B (not bitwise)
       QWEN4_FAST_HOST_SAMPLER: '1'  # RC2 cand. 2b (B PD9, C G-sampler PASS 00:56Z): host-sampled steps (penalties / min_p / logprobs / json_schema) ~5x faster; same mask + distribution, other random draws
       QWEN4_PF_BUCKET_LIST: '128,512,1024,2048,3072,4096,5120,6144,8192'  # RC2 cand. 3 (A PF-BUCKETS, C truth-proxy PASS 05:26Z): + 3072/5120/6144 prefill buckets, less padding; env only
