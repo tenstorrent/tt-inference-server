@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# A policy with no `match` applies to every request. Low `priority` runs first
+# on the way in and last on the way out, so this one wraps everything else.
+# Future cross-cutting concerns (authentication, rate limits, audit logging)
+# belong here.
+name: universal
+description: Cross-cutting behaviour for all traffic.
+priority: 0
+response:
+  - stage: response_headers
+    with:
+      set: { x-served-by: tt-policy-engine }

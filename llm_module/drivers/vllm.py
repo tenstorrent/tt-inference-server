@@ -69,9 +69,13 @@ def build_vllm_bench_serve_argv(
 
     Local servers use ``--host``/``--port`` and vLLM-specific ``extra_body``.
     Remote OpenAI-compatible endpoints (e.g. the Tenstorrent console) need
-    ``--base-url`` with TLS, explicit auth headers, and vLLM's internal ready
-    check disabled after ``RemoteOpenAIController`` has already probed
-    ``/v1/models``.
+    ``--base-url`` with TLS and vLLM's internal ready check disabled after
+    ``RemoteOpenAIController`` has already probed ``/v1/models``.
+
+    The endpoint key is returned, never put on the argv: the caller passes it
+    as ``OPENAI_API_KEY``, which vLLM sends as the bearer token.
+    ``vllm bench serve`` prints its parsed arguments at startup, and that
+    output is in the run log uploaded with the CI artifact.
     """
     auth_token = _resolve_auth_token(server)
     headers = ["Accept-Encoding=identity"]
@@ -178,8 +182,6 @@ def build_vllm_bench_serve_argv(
     if is_remote_base_url:
         cmd.extend(["--base-url", server.url_with_port])
         cmd.extend(["--ready-check-timeout-sec", "0"])
-        if auth_token:
-            headers.append(f"Authorization=Bearer {auth_token}")
     else:
         cmd.extend(["--host", server.host, "--port", str(server.service_port)])
         extra_body["truncate_prompt_tokens"] = config.isl
