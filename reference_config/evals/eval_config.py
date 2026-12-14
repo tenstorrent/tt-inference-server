@@ -14620,6 +14620,275 @@ _eval_config_list = [
             ),
         ],
     ),
+    # Hy4 (tencent/Hy4: hy_v4_vl, the preview's 78-layer text backbone with new weights; the
+    # first entry serves text only). The preview's five evals with the preview's settings: the
+    # card recommends the same sampling (temperature 0.9, top_p 1.0; generation_config.json
+    # agrees) and the same reasoning_effort default ("high"). Published scores are the card's
+    # tables (the appendix image, highest reasoning setting): of these five only DeepSWE v1.1
+    # (74.9) is there; the card reports Terminal-Bench 4.0, not 2.1, and no GPQA Diamond,
+    # tau3 or LongBench v2. No GPU reference for tencent/Hy4 exists yet
+    # (tenstorrent/tt-inference-server#5693), so there are no CI-subset references either: the
+    # preview's (tenstorrent/tt-inference-server#5581) are for another checkpoint and are not
+    # reused. max_length stays 256K, the window of the preview's GPU references; the Galaxy
+    # entry serves 1,048,576.
+    EvalConfig(
+        hf_model_repo="tencent/Hy4",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                # Thinking is on, so the answer can arrive in reasoning_content.
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # The card has no GPQA Diamond score.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    # The 256K window of the preview's evals (the Galaxy entry
+                    # serves 1,048,576).
+                    "max_length": 256 * 1024,
+                    # A request may stream max_gen_toks (250K) of reasoning.
+                    # MiMo's CI streams at 400K were cut short at 7200 s and
+                    # lm_eval failed the task, so allow 4 h.
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    # 250K of the 256K window; GPQA prompts are ~2K tokens.
+                    "max_gen_toks": 250 * 1024,
+                    "do_sample": "true",
+                    "temperature": 0.9,
+                    "top_p": 1.0,
+                    "stream": "true",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # Generate-then-answer LongBench v2 (chat API). Stock longbench2 is
+            # multiple_choice/loglikelihood and cannot run on chat-only servers.
+            # Long-context sweep over the 256K window (the card has no
+            # LongBench v2 score and no GPU reference exists yet).
+            EvalTask(
+                task_name="longbench2_generate",
+                max_concurrent=16,
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 256 * 1024,
+                    # A request's time includes its queue on the server: with a
+                    # ~400K-token KV pool only a few 64K-190K prompts are
+                    # resident at once, so the rest wait before prefilling and
+                    # decoding up to 64K tokens. MiMo's CI requests were cut
+                    # short at 7200 s.
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 64 * 1024,
+                    "do_sample": "true",
+                    "temperature": 0.9,
+                    "top_p": 1.0,
+                    "stream": "true",
+                },
+                # ISL is measured on the raw context alone, so the ceiling also
+                # has to absorb the chat template, question and instruction
+                # wrapper on top of max_gen_toks (65536) before hitting the
+                # 262144 window.
+                custom_dataset_kwargs={
+                    "minimum_isl": 64 * 1024,  # 64K
+                    "maximum_isl": 190 * 1000,  # 190K (< 262144 - 64K gen)
+                    "pretrained": "tencent/Hy4",
+                    "tokenizer_num_proc": 32,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # Claude Code as the harness, through the Anthropic proxy; it picks its
+            # own sampling.
+            EvalTask(
+                task_name="terminal_bench_2_1",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # The card reports Terminal-Bench 4.0 (44.4), not 2.1.
+                    published_score=None,
+                    published_score_ref=None,
+                    # No GPU run of tencent/Hy4 yet (tenstorrent/tt-inference-server#5693).
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench-2-1",
+                    agent="claude-code",
+                    n_concurrent_trials=16,
+                    n_attempts=1,
+                    n_tasks=89,
+                    agent_timeout_sec=2 * 60 * 60,
+                    agent_kwargs={"disable_web_search": True},
+                    # Claude Code assumes a 1M window for a model it does not
+                    # know, so it never auto-compacts below the server's 256K;
+                    # the server shrinks max_tokens to the room left instead of
+                    # rejecting, so reactive compaction does not fire either.
+                    # The preview's GPU reference run's window.
+                    agent_env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"},
+                    anthropic_proxy=True,
+                    # The smoke run's tasks by name (not the registry's first
+                    # ones): three that other models' CI subsets in this file
+                    # already run (_QB2_TERMINAL_BENCH_2_1_SUBSET).
+                    task_names_map={
+                        EvalLimitMode.SMOKE_TEST: [
+                            "terminal-bench/fix-git",
+                            "terminal-bench/openssl-selfsigned-cert",
+                            "terminal-bench/sqlite-db-truncate",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+            ),
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Not on the model card.
+                    published_score=None,
+                    published_score_ref=None,
+                    # No GPU run of tencent/Hy4 yet (tenstorrent/tt-inference-server#5693).
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.10,
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    # A single served instance is shared by the agent,
+                    # the simulated user, and the Natural Language verifier.
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=3600,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 0.9,
+                        # The adapter's build_llm_args() sets only temperature.
+                        # Must stay a JSON *string*: the adapter shlex.quotes it
+                        # onto the container command line.
+                        "llm_args_json": '{"top_p": 1.0}',
+                        "max_steps": 200,
+                        # Default is 120s; a single reasoning user-sim turn under
+                        # load can exceed that and trip an MCP request timeout.
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 120,
+                    },
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/tencent/Hy4",
+                    },
+                    # Every trial's environment builds FROM it; on the Galaxy
+                    # runner the four CI trials' concurrent pulls all failed.
+                    prepull_images=["python:3.12-slim"],
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/tencent/Hy4",
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+            ),
+            EvalTask(
+                task_name="deepswe",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # DeepSWE v1.1, mini-swe-agent, the card's appendix table
+                    # (assets/benchmark-appendix.jpg of the repository, revision d5189e504c).
+                    published_score=74.9,
+                    published_score_ref="https://huggingface.co/tencent/Hy4",
+                    # No GPU run of tencent/Hy4 yet (tenstorrent/tt-inference-server#5693).
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    # Checked out from datacurve-ai/deep-swe at v1.1 (see
+                    # llm_module/agentic/deepswe.py); not a registry dataset.
+                    dataset="datacurve/deep-swe",
+                    # The DeepSWE leaderboard runs every model with mini-swe-agent.
+                    agent="mini-swe-agent",
+                    # Tasks block agent egress; let the agent reach the server.
+                    allow_agent_endpoint=True,
+                    # Agent-side test runs and the grader both run jest/vitest.
+                    environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    n_concurrent_trials=16,
+                    n_attempts=1,
+                    n_tasks=None,
+                    # None keeps each task's own 3h agent timeout.
+                    agent_timeout_sec=None,
+                    agent_kwargs={
+                        # The leaderboard's published job (2026-06-06) ran an
+                        # unpinned mini-swe-agent, i.e. 2.3.0 at that date.
+                        "version": "2.3.0",
+                        "max_tokens": 128 * 1024,
+                        "config": {
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 0.9,
+                                    "top_p": 1.0,
+                                }
+                            }
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+        ],
+    ),
 ]
 
 

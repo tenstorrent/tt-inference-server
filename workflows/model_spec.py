@@ -573,6 +573,18 @@ hy4_preview_impl = ImplSpec(
     code_path="models/experimental/hy4_preview",
 )
 
+# tencent/Hy4 on one Blackhole Galaxy: the text backbone of the hy_v4_vl checkpoint on the
+# Hy4-preview engine (no MTP layer; the DFly2 drafter and the vision tower are not served by the
+# first, text-only entry). The code path is the preview's engine until the serving launch of
+# tencent/Hy4 says otherwise (TO CONFIRM FROM LAUNCH.md); its tt-metal support is
+# tenstorrent/tt-metal#68936 (#69311, #69313 and the serving changes).
+hy4_impl = ImplSpec(
+    impl_id="hy4",
+    impl_name="hy4",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/experimental/hy4_preview",
+)
+
 # --- GLM-5.3-Flash on the Blackhole Galaxy: six serving profiles, one code path ---
 #
 # Same profile pattern as above: every profile points at models/demos/glm53_flash
@@ -652,6 +664,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "hy4_preview": hy4_preview_impl,
+    "hy4": hy4_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,
     "glm53_flash_128k_mm": glm53_flash_128k_mm_impl,

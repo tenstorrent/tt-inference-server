@@ -64,6 +64,7 @@
       "Qwen/Qwen3-1.7B",
       "MiniMaxAI/MiniMax-M3",
       "tencent/Hy4-preview",
+      "tencent/Hy4",
       "MiniMaxAI/MiniMax-M2.7",
       "moonshotai/Kimi-K2.7-Code",
       "google/gemma-4-31B-it",
@@ -631,6 +632,17 @@
       "id_name": "hy4-preview",
       "weights": [
         "tencent/Hy4-preview"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu",
+        "blackhole_galaxy"
+      ]
+    },
+    "hy4": {
+      "id_name": "hy4",
+      "weights": [
+        "tencent/Hy4"
       ],
       "category": "LLM",
       "compatible_devices": [

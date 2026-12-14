@@ -4079,6 +4079,173 @@ templates:
         # missing or carries another checkpoint's stamp (33 s in the one log that shows it).
         HY4_MTP_TABLE_DIR: weights/mtp
 
+# tencent/Hy4 on one Blackhole Galaxy: the text backbone of the hy_v4_vl checkpoint
+# (HYV4VLForConditionalGeneration; its text_config is the preview's hy_v4 with new weights) on the
+# Hy4-preview engine, served through tenstorrent/vllm-tt-plugin-hy4. Text only: the DFly2 drafter
+# and the vision tower are not served by this entry. tt-metal tracking issue:
+# tenstorrent/tt-metal#68936; this repository's: tenstorrent/tt-inference-server#5693.
+# STATUS: the serving launch of tencent/Hy4 is being written. Every value below marked
+# "TO CONFIRM FROM LAUNCH.md" is the Hy4-preview entry's value, kept as a placeholder until the
+# launch's interface (the `vllm serve` command, its environment and model arguments) is known.
+# Known to differ from the preview (issue #68936): no MTP layer (num_nextn_predict_layers 0), so
+# the preview's MTP drafts (draft_steps, HY4_MTP_*) cannot be used as they are; qk_norm; mrope
+# (mrope_section [12, 10, 10], interleaved); architecture HYV4VLForConditionalGeneration.
+# THE IMAGE: as for the preview (scripts/build_single_docker.sh with --vllm-plugin-source-dir),
+# from a tt-metal ref that has the Hy4 support (not on hy4-preview/dev yet: #69311, #69313 and the
+# serving changes) and a vllm-tt-plugin-hy4 ref that serves the hy_v4_vl architecture.
+# THE START, with the checkpoint on the host:
+#   run.py --model Hy4 --tt-device blackhole_galaxy --workflow server --docker-server \
+#     --override-docker-image <the image> --custom-weights tencent/Hy4 \
+#     --host-weights-dir <the checkpoint>
+# or, as CI starts it, with --host-volume <root>: the launcher downloads the checkpoint (1.549 TB,
+# revision d5189e504c, public and not gated) into <root>/volume_id_hy4-Hy4-v<VERSION>/weights/Hy4
+# before the container starts (the preview's 1.560 TB took 31 min 37 s, 822 MB/s, tt-shield run
+# 48138889262), and the first start builds the expert files under
+# tt_metal_cache/cache_Hy4/BH-Galaxy/ in it (the preview's took 2,570 s in CI run 48455989818).
+- weights:
+    - tencent/Hy4
+  impl: hy4
+  inference_engine: VLLM
+  # Disk: the checkpoint (1.549 TB) and the files the start writes beside it (the preview's were
+  # 885 GB: experts 438 GB, prefill cache 446 GB, kernel cache 12 GB; Hy4 has no MTP layer, so a
+  # little less). RAM: the preview's container held 95 GiB. TO CONFIRM FROM LAUNCH.md.
+  min_disk_gb: 2500
+  min_ram_gb: 128
+  device_model_specs:
+    # One engine on the whole machine: every layer spans the 32 chips (TP=32).
+    - device: BLACKHOLE_GALAXY
+      # TO CONFIRM FROM LAUNCH.md (preview: 8 users, the measured point).
+      max_concurrency: 8
+      # TO CONFIRM FROM LAUNCH.md (preview: one conversation of up to 1,048,576 positions;
+      # tenstorrent/tt-inference-server#5693 says the context stays 1,048,576).
+      max_context: 1048576  # 1024 * 1024
+      # TO CONFIRM FROM LAUNCH.md (preview: 314 frames of 8,192 positions). Without the MTP layer's
+      # weights and KV slot the pool may be larger.
+      max_tokens_all_users_override: 2572288
+      default_impl: true
+      # TO CONFIRM FROM LAUNCH.md (start times). Preview values: the workflows wait
+      # tensor_cache_timeout + 1800 s for /health; the first start on an empty volume also builds
+      # the expert files before vLLM's engine starts (see the preview entry for the budget).
+      tensor_cache_timeout: 7200.0
+      # As the preview: a SIGTERM during the engine build is held until /health answers, and the
+      # container gets the rest of the build plus the stop (3,600 + 7,200 + 900 + 60 s).
+      # TO CONFIRM FROM LAUNCH.md (if the start times differ, both change together).
+      hold_stop_until_ready: true
+      docker_stop_timeout: 11760
+      env_vars:
+        MESH_DEVICE: "(8,4)"
+        VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+        VLLM_ENGINE_READY_TIMEOUT_S: 7200  # TO CONFIRM FROM LAUNCH.md
+        VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS: 900
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: 120
+        OMP_NUM_THREADS: 8
+        TOKENIZERS_PARALLELISM: "false"
+        # TO CONFIRM FROM LAUNCH.md: the checkpoint's architecture is HYV4VLForConditionalGeneration,
+        # so the class the plugin registers (and the key of this override) may differ.
+        TT_MODEL_CLASS_OVERRIDES: "TTHYV4ForCausalLM=models.experimental.hy4_preview.fused.serve.generator_vllm_board:HYV4BoardEngine"
+        HY4_PREPARE_ON_IMPORT: 1
+        # TO CONFIRM FROM LAUNCH.md: the preview's arguments. draft_steps 2 drafts with the MTP
+        # layer, which Hy4 does not have.
+        HY4_VLLM_MODEL_ARGS: '{"layers": 78, "shared_layers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45], "check_every": 4096, "draft_steps": 2, "shard_tables": true, "pass_clock": true, "sync_before_read": false, "spin_wait": true, "prefill_grid": 512}'
+        # TO CONFIRM FROM LAUNCH.md (the loop's settings; preview values).
+        HY4_VLLM_SERVE: '{"policy": "guard", "policy_k": 256, "max_wait_s": 7, "queue": "sjf", "prefill_cap": 8, "block_max": 4, "block_rule": "short", "park_rows": 5, "park_short": 256, "park_max_s": 2.0}'
+        HY4_VLLM_ADMIN_PORT: 8001
+        # TO CONFIRM FROM LAUNCH.md: Hy4's RoPE is mrope (sections [12, 10, 10], interleaved).
+        HY4_ROPE_PAIRING: interleaved
+        # TO CONFIRM FROM LAUNCH.md: every switch below is the preview's serving form.
+        HY4_PREFILL_SHORT: 1024
+        HY4_SHORT_SCRATCH: shared
+        HY4_SHORT_WORK_MB: 350
+        HY4_PF_FUSE: "ihc,coef"
+        HY4_PROMPT_ENTRIES: 1
+        HY4_DM_PACK: 1
+        HY4_DM_WALK: 1
+        HY4_DM_TAIL_SPLIT: 1
+        HY4_ATTN_LIVE: 1
+        HY4_LINK2: 4
+        HY4_MLP_LINK2: 2
+        HY4_SHARED_TRIMS: "out,skip,xg,unit"
+        HY4_P1_XA1: 1
+        HY4_P1_QA2: 1
+        HY4_MLP2_PRE: 6
+        HY4_MLP2_ROOT_PRE: 0
+        HY4_MLP2_XSTREAM: 1
+        HY4_MLP_RELAY_PAUSE: 1
+        HY4_TOPK_HUB2: 2
+        HY4_TAIL_HEADS: 1
+        HY4_TAIL_GATHER: 1
+        HY4_TAIL_P1: 1
+        HY4_SM_CONVERTERS: 2
+        HY4_SM_K_RELAY: 1
+        HY4_SEL_ONE: 1
+        HY4_DRAFT_HEAD_BFP8: 1
+        HY4_SITE_SPLIT: 1
+        HY4_SITE_SPLIT_OS: np
+        HY4_SITE_PAD_P1: 3376
+        HY4_SITE_PAD_P2: 23616
+        HY4_SITE_PAD_P1U: 3072
+        HY4_SITE_PAD_MLP: 32
+        HY4_SITE_PAD_MLPH: 2960
+        HY4_SITE_PAD_HEAD: 3072
+        HY4_SITE_PAD_HEADR: 2928
+      # TO CONFIRM FROM LAUNCH.md (preview values).
+      override_tt_config:
+        trace_mode: decode_only
+        trace_region_size: 150994944  # 144 MB
+        l1_small_size: 32768
+        dispatch_core_axis: col
+        enable_model_warmup: false
+      # TO CONFIRM FROM LAUNCH.md (preview values; the served model name is tencent/Hy4).
+      vllm_args:
+        data_parallel_size: 1
+        max_num_seqs: 64
+        block_size: null
+        max_num_batched_tokens: null
+        no-async-scheduling: true
+        tokenizer-mode: hy4_incremental
+        renderer-num-workers: 4
+        enable_prompt_tokens_details: true
+        reasoning-parser: hy_v4
+        enable-auto-tool-choice: true
+        tool-call-parser: hy_v4
+        override_generation_config: '{"temperature": 0.0, "max_new_tokens": null}'
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  metadata:
+    tencent/Hy4:
+      reasoning_parser_name: hy_v4  # TO CONFIRM FROM LAUNCH.md
+      tool_call_parser_name: hy_v4  # TO CONFIRM FROM LAUNCH.md
+      # As the preview: the engine reads the checkpoint from HY4_HF_MODEL, and the start builds
+      # the expert files that are missing under TT_CACHE_PATH (HY4_PREPARE_ON_IMPORT=1 above).
+      model_path_env: HY4_HF_MODEL
+      # TO CONFIRM FROM LAUNCH.md: the directories the start writes (paths under TT_CACHE_PATH).
+      tt_cache_dir_envs:
+        HY4_MOE_STREAMS: weights/moe
+        HY4_SHARED_STREAMS: weights/moe_shared
+        # The preview's draft (MTP) layer. Hy4 has none: TO CONFIRM FROM LAUNCH.md whether the
+        # variable goes, or is reused for the drafter.
+        HY4_MTP_SHARED_STREAMS: weights/moe_mtp_shared
+        TT_METAL_CACHE: kernel-cache
+        PREFILL_TTNN_CACHE: prefill-cache/weights
+        # The preview's MTP token table: TO CONFIRM FROM LAUNCH.md as above.
+        HY4_MTP_TABLE_DIR: weights/mtp
+
+# GPU reference spec for tencent/Hy4 (bring-your-own vLLM server; see docs/gpu_workflows.md):
+# for collecting the GPU reference scores of the evals in reference_config/evals/eval_config.py
+# (none exist yet, tenstorrent/tt-inference-server#5693). The window matches the evals' 256K.
+- weights:
+    - tencent/Hy4
+  impl: tt_transformers
+  inference_engine: VLLM
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 262144  # 256 * 1024: the evals' window
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+
 # GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md).
 # No TT device entry yet.
 - weights:
