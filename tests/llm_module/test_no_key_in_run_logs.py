@@ -8,7 +8,8 @@ The run log is uploaded with the CI artifact, where GitHub's secret masking
 does not apply. Each case runs one tool up to the point where it launches its
 process, with the key set the way CI sets it, and fails if the key shows up in
 any log record or on stdout/stderr. That covers commands logged by
-``run_command`` and any command a tool logs on its own.
+``run_command`` and any command a tool logs on its own. A tool that prints its
+own arguments must not get the key as one of them.
 """
 
 from __future__ import annotations
@@ -248,3 +249,15 @@ def test_the_key_stays_out_of_the_run_log(
     for secret in (KEY, HF_KEY):
         assert secret not in caplog.text
         assert secret not in out + err
+
+
+def test_vllm_bench_gets_the_key_only_from_its_environment(
+    launched, tmp_path, monkeypatch
+):
+    """``vllm bench serve`` prints its parsed arguments at startup (``print(args)``
+    in ``vllm/benchmarks/serve.py``), and that output is in the run log."""
+    run_vllm_bench(tmp_path, monkeypatch)
+
+    [(cmd, env)] = launched
+    assert KEY not in " ".join(cmd)
+    assert env["OPENAI_API_KEY"] == KEY
