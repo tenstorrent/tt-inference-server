@@ -646,6 +646,23 @@
                 }
             }
         },
+        "Qwen/Qwen4-35B-A3B": {
+            "inference_engine": "vLLM",
+            "impl": "qwen4-35b-a3b-qb2-or1m",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ],
+                    "device-args": {
+                        "P300X2": {
+                            "additional-args": "--eval-tasks r1_gpqa_diamond --agentic-traces --agentic-traces-mode full"
+                        }
+                    }
+                }
+            }
+        },
         "ornith-ai/Ornith-1.5-9B": {
             "inference_engine": "vLLM",
             "impl": "ornith15-9b-qb2",

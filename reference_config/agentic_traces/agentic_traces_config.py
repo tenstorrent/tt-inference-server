@@ -504,6 +504,25 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # Qwen4-35B-A3B, the OpenRouter product on one QB2 (4 seats at 1M, host KV offload): full dataset, FULL mode, at
+    # c4 (the product's 4 clients) and c2, straight to vLLM (it queues fan-out beyond the 4 seats). expected_sweep:
+    # TTFT / TPOT ceilings, graded exactly = 1.15 x / 1.10 x the RC1.5 Shield Release means (run 48811037553).
+    AgenticTracesConfig(
+        model_id="id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=tuple(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=c,
+                expected_sweep=[
+                    {"concurrency": 2, "ttftMeanMs": 2774.0, "tpotMeanMs": 13.97},
+                    {"concurrency": 4, "ttftMeanMs": 3129.0, "tpotMeanMs": 14.19},
+                ],
+            )
+            for c in (4, 2)
+        ),
+    ),
     # Gemma-4 31B on SUPER_CLUSTER (dev catalog). InferenceX agentx replay
     # only; no SwarmOne scenario is recorded for this model. Same InferenceX
     # pin as Kimi above so numbers stay comparable across the two models.

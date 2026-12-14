@@ -297,3 +297,108 @@ def test_mmmu_pro_process_results(card_vision):
     assert out == {"id": "q", "answer": "H", "parsed_pred": "H"}
     out = card_vision.mmmu_pro_process_results(doc, ["no answer line"])["mmmu_acc"]
     assert out["parsed_pred"] == "Z"  # upstream's parse, unchanged
+
+
+@pytest.fixture
+def mmmu_val(monkeypatch):
+    """card_vision/mmmu_val_utils.py with lmms-eval's mmmu utils stubbed: the
+    upstream parser here always answers "Z" (multiple choice) or "z" (open), so
+    a test can tell which path chose the answer."""
+    import sys
+    import types
+
+    def choices(options):
+        letters = [chr(ord("A") + i) for i in range(len(options))]
+        return dict(zip(letters, options)), letters
+
+    def upstream(doc, results):
+        pred = [
+            "Z" if doc["question_type"] == "multiple-choice" else "z" for _ in results
+        ]
+        acc = {"id": doc["id"], "answer": doc["answer"], "parsed_pred": pred}
+        return {
+            "mmmu_acc": acc,
+            "mmmu_acc_pass_at_k": acc,
+            "submission": {doc["id"]: pred[0]},
+        }
+
+    mmmu = types.ModuleType("lmms_eval.tasks.mmmu.utils")
+    mmmu.get_multi_choice_info = choices
+    mmmu.mmmu_process_results = upstream
+    mmmu.parse_open_response = lambda s: [s.strip().lower()] if s.strip() else []
+    for name in (
+        "mmmu_aggregate_results",
+        "mmmu_doc_to_messages",
+        "mmmu_doc_to_text",
+        "mmmu_doc_to_visual",
+    ):
+        setattr(mmmu, name, None)
+    for name in ("lmms_eval", "lmms_eval.tasks", "lmms_eval.tasks.mmmu"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, mmmu.__name__, mmmu)
+    return _load("mmmu_val_utils", "card_vision/mmmu_val_utils.py")
+
+
+@pytest.mark.parametrize(
+    "reply, letter, rule",
+    [
+        # replies of Qwen4-35B-A3B (thinking), shortened
+        ("Since I_B is larger, the transistor saturates.\n\n**A**", "A", "tail"),
+        (
+            " C\n\nThe growths are produced by living organisms: **biotic**.\n\n**C**",
+            "C",
+            "tail",
+        ),
+        ("This matches option A.\n\nA", "A", "tail"),
+        ("These match option C.\n\n\\boxed{C}", "C", "boxed"),
+        ("Option A is wrong ...\n\\[ \\boxed{\\text{(B)}} \\]", "B", "boxed"),
+        ("✅ Final Answer: **D. 2,469.6**\n\n---", "D", "final"),
+        ("so the correct choice is **C**.", None, None),  # no rule reads "choice is"
+        ("the correct answer is: **A. 0**", "A", "final"),
+        (" B. A conflict crime", "B", "lead"),
+        (" D. Colle", "D", "lead"),
+        # not answers
+        ("A typical example is shown in the figure.", None, None),
+        ("The answer a student gives is wrong.", None, None),  # lowercase letter
+        ("Answer: Because the figure shows a cell.", None, None),
+        ("\\boxed{K}", None, None),  # not one of the options
+        ("", None, None),
+    ],
+)
+def test_mmmu_val_final_answer(mmmu_val, reply, letter, rule):
+    assert mmmu_val.final_answer_letter(reply, list("ABCDE")) == (letter, rule)
+
+
+def test_mmmu_val_process_results(mmmu_val):
+    mc = {
+        "id": "q",
+        "answer": "B",
+        "question_type": "multiple-choice",
+        "options": str(["0", "1", "2", "3"]),
+    }
+    out = mmmu_val.mmmu_val_process_results(mc, ["Reasoning...\n\n**B**"])
+    assert out["mmmu_acc"]["parsed_pred"] == ["B"]
+    assert (
+        out["submission"] == {"q": "B"} and out["mmmu_acc_pass_at_k"] is out["mmmu_acc"]
+    )
+    out = mmmu_val.mmmu_val_process_results(mc, ["no letter here"])
+    assert out["mmmu_acc"]["parsed_pred"] == ["Z"]  # upstream's parse, unchanged
+    assert out["mmmu_acc_upstream"]["parsed_pred"] == ["Z"]
+    # a thought left in the content (no reasoning parser): only the part after </think> counts
+    out = mmmu_val.mmmu_val_process_results(mc, ["<think>maybe **A**</think>\n\n**C**"])
+    assert out["mmmu_acc"]["parsed_pred"] == ["C"]
+    out = mmmu_val.mmmu_val_process_results(mc, ["<think>it is **A**</think>no letter"])
+    assert out["mmmu_acc"]["parsed_pred"] == ["Z"]
+    # open questions: the parse stays a list per reply (v0.4.1's str(parse[0]) is walked per character by eval_open)
+    op = {"id": "o", "answer": "42", "question_type": "open", "options": "[]"}
+    out = mmmu_val.mmmu_val_process_results(op, ["It is 41 or 42.\n\\boxed{ 42 }"])
+    assert out["mmmu_acc"]["parsed_pred"] == [["42"]]
+    assert out["mmmu_acc_upstream"]["parsed_pred"] == [
+        "z"
+    ]  # legacy column: upstream's parse, untouched
+    out = mmmu_val.mmmu_val_process_results(op, ["<think>41?</think>It is 42."])
+    assert out["mmmu_acc"]["parsed_pred"] == [
+        ["it is 42."]
+    ]  # no box: the open parser on the final part
+    out = mmmu_val.mmmu_val_process_results(op, [""])
+    assert out["mmmu_acc"]["parsed_pred"] == [[]]

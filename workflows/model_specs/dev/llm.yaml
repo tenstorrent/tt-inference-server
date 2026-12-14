@@ -8768,3 +8768,103 @@ templates:
       # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
       # spec-decode, agentic-traces) must trust remote code to load it.
       tokenizer_trust_remote_code: true
+# Qwen/Qwen4-35B-A3B on QB2 (P300X2), the OpenRouter product (impl qwen4-35b-a3b-qb2-or1m): 4 seats at 1,048,576,
+# KV pool 1,546,240 tokens, host KV offload 96 GB (vLLM OffloadingConnector + the package's TTOffloadingSpec), text +
+# image + video input. Served from the agentic-models image (image_source agentic-models); this row repeats the
+# package's src/agentic_models/models/qwen4_35b_a3b/vllm/tti_spec.yaml, and an agentic-models test keeps the two equal.
+# Model code: tt-metal models/autoports/qwen_qwen4_35b_a3b, as built into the image.
+- weights:
+  - Qwen/Qwen4-35B-A3B
+  impl: qwen4_35b_a3b_qb2_or1m
+  inference_engine: VLLM
+  min_disk_gb: 165
+  min_ram_gb: 96
+  model_type: LLM
+  supported_modalities:
+  - text
+  - image
+  device_model_specs:
+  - device: P300X2
+    max_concurrency: 4
+    max_context: 1048576
+    max_tokens_all_users_override: 1546240
+    default_impl: false
+    tensor_cache_timeout: 10800.0
+    env_vars:
+      MESH_DEVICE: P300x2
+      TT_MODEL_CLASS_OVERRIDES: Qwen4TTForCausalLM=models.autoports.qwen_qwen4_35b_a3b.tt.generator_vllm:Qwen4TTForCausalLM
+      TT_MESH_GRAPH_DESC_PATH: ../../tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qb2_1x4_ring_mgd.textproto
+      TT_METAL_TRACE_ALLOC_TRACKING: '1'
+      QWEN4_BACKEND: real
+      QWEN4_BUILD_CACHES: '1'
+      QWEN4_CACHE_IN_TT_CACHE_PATH: '1'
+      QWEN4_PLE_SOURCE: ckpt
+      QWEN4_PLE_FMT: bfp8
+      QWEN4_KV_FMT: bfp8
+      QWEN4_POOL_LONG_CORES: '1'
+      QWEN4_KV_POOL_TOKENS: '1546240'  # = max_tokens_all_users_override
+      QWEN4_OFFLOAD_GB: '96'
+      QWEN4_PF_CKPT_BLOCKS: '1'
+      QWEN4_PF_CKPT_ONE: '1'
+      QWEN4_VISION: '1'
+      QWEN4_VENC: device
+      QWEN4_VIDEO: '1'  # video input, opt-in per request (video content parts)
+      QMK_XP_IDDEAL: '0'
+      QWEN4_FAST_HOST_SAMPLER: '1'
+      QWEN4_PF_BUCKET_LIST: '128,512,1024,2048,3072,4096,5120,6144,8192'
+      QMK_QSA_SPLIT: '1'
+      QMK_QSA_SPLIT_MAXB: '4'
+      QMK_QSA_SPLIT_MIN: '65536'
+      QWEN4_DECODE_BUCKETS: auto
+      QWEN4_DECODE_ASYNC_READ: '1'
+      QSA_PF_KV_LATE: '1'
+      QSA_PF_SDPA_PRESCALE: '1'
+      QSA_PF_SPARSE_MIN: '65536'
+      QSA_PF_SPARSE_PAIR: '1'
+      QSA_PF_SCORE2: '1'
+      QSA_PF_SELBM: '1'
+      TT_METAL_OPERATION_TIMEOUT_SECONDS: '300.0'
+      VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: '600'
+    vllm_args:
+      revision: 849378c8db0d4537b7c6731738147378729d8920
+      tokenizer_revision: 849378c8db0d4537b7c6731738147378729d8920
+      trust-remote-code: true
+      hf-overrides: '{"architectures":["Qwen4TTForCausalLM"]}'
+      block_size: '32'
+      max_num_seqs: '4'
+      max_model_len: '1048576'
+      max_num_batched_tokens: '8192'
+      enable-prefix-caching: true
+      async-scheduling: true
+      override_generation_config: '{"top_k": 20, "max_new_tokens": 131072}'  # default and cap for max_tokens
+      max-num-queued-reqs: '48'  # beyond 48 queued + running: 429 with retry-after (ServeGuard)
+      # never add trust-request-mm-kwargs: per-request mm_processor_kwargs would bypass max_pixels (image check fails on it)
+      middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard
+      enable-prompt-tokens-details: true
+      limit-mm-per-prompt: '{"image": 8, "video": 1}'
+      mm-processor-kwargs: '{"max_pixels": 8388608}'  # 8 MP = 8192 image tokens, the encoder's largest bucket
+      sse-keep-alive-interval: '15'  # keeps queued / prefilling streams alive behind OpenRouter
+      chat-template: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_chat_template.jinja
+      reasoning_parser: qwen3
+      enable_auto_tool_choice: true
+      tool-parser-plugin: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_tool_parser.py
+      tool_call_parser: qwen4_coder
+      tool-strict-level: parameter
+      reasoning-effort-map: '{"max": "xhigh", "medium": "high", "minimal": "low"}'
+      kv-transfer-config: '{"kv_connector": "OffloadingConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"spec_name": "TTOffloadingSpec", "spec_module_path": "agentic_models.models.qwen4_35b_a3b.vllm.offload.tt_offload_spec2",
+        "block_size": 1024}}'
+    override_tt_config:
+      sample_on_device_mode: all
+      trace_mode: decode_only
+      trace_region_size: 268435456
+      fabric_config: FABRIC_2D_TORUS_X
+      worker_l1_size: 1268832
+      l1_small_size: 24576
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen4_coder
+      checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
+      tokenizer_trust_remote_code: true
