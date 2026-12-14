@@ -593,6 +593,13 @@ TtsConfig ttsEngineConfig() {
                                std::to_string(defaults::TTS_PAGE_WIDTH_MAX) +
                                "], or 0 to follow TTS_MAX_BATCH_SIZE");
     }
+    // Admission: the service takes a request while fewer than
+    // min(TTS_TASK_QUEUE_CAPACITY, TTS_MAX_USERS) are in flight, and answers
+    // 429 otherwise. TTS_MAX_USERS is the scheduler's slot count and must stay
+    // at or below the SpeechLM's --n-slots. With voice prompt reuse
+    // (TTS_PREFIX_REUSE=2) set TTS_TASK_QUEUE_CAPACITY to the concurrency you
+    // serve and TTS_MAX_USERS above it (about 1.5x): the spare slots keep voices
+    // warm for the next request. Without reuse, extra slots do nothing.
     cfg.maxUsers =
         static_cast<size_t>(envUlong("TTS_MAX_USERS", defaults::PM_MAX_USERS));
     cfg.connectTimeoutMs = static_cast<unsigned>(

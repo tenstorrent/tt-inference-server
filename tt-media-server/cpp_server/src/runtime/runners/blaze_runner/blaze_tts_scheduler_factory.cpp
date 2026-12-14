@@ -428,6 +428,9 @@ class RealTtsScheduler final : public tts_scheduler::ITtsScheduler {
     engineRequest.type = toEngineRequestType(request.type);
     engineRequest.request_id = static_cast<uint32_t>(request.requestId);
     engineRequest.slot_id = request.slotId;
+    if (request.type == tts_scheduler::RequestType::ALLOCATE) {
+      engineRequest.tokens = request.prefixTokens;
+    }
     return impl->push_request(engineRequest);
   }
 

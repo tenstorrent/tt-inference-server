@@ -26,6 +26,10 @@ struct SchedulerRequest {
   uint32_t requestId = 0;
   uint32_t taskId = 0;
   uint32_t slotId = INVALID_SLOT;
+  // ALLOCATE only: the prompt's voice prefix (the audio-prompt block), empty
+  // without speech IDs. The engine uses it to pick a slot that already holds
+  // this voice when TTS_PREFIX_REUSE=2 and ignores it otherwise.
+  std::vector<uint32_t> prefixTokens;
 };
 
 struct GenerationParams {

@@ -88,6 +88,9 @@ void BlazeTtsRunner::shutdownScheduler() {
 }
 
 void BlazeTtsRunner::run() {
+  // On this thread, before the first request, so loading the tokenizer does
+  // not delay that request's ALLOCATE.
+  voicePrefix({});
   TT_LOG_INFO("[BlazeTtsRunner] Entering TTS scheduler loop");
   while (!stopped.load(std::memory_order_acquire)) {
     step();
@@ -251,6 +254,7 @@ void BlazeTtsRunner::allocateTask(ipc::tts::TtsIpcTask task) {
   request.type = sched::RequestType::ALLOCATE;
   request.requestId = task.task_id;
   request.taskId = task.task_id;
+  request.prefixTokens = voicePrefix(task.promptTokens);
   if (!scheduler->pushRequest(request)) {
     TT_LOG_WARN("[BlazeTtsRunner] Scheduler queue full for ALLOCATE taskId={}",
                 task.task_id);
@@ -259,6 +263,32 @@ void BlazeTtsRunner::allocateTask(ipc::tts::TtsIpcTask task) {
     return;
   }
   pendingAllocations[task.task_id] = std::move(task);
+}
+
+// The leading prompt tokens every request with the same speech IDs shares. Both
+// prompt paths (compiled by the service, or here after voice encoding) reach
+// ALLOCATE through allocateTask, so this is the one place that covers both.
+std::vector<uint32_t> BlazeTtsRunner::voicePrefix(
+    const std::vector<uint32_t>& promptTokens) {
+  if (!voicePrefixIdsLooked) {
+    voicePrefixIdsLooked = true;
+    try {
+      voicePrefixIds = tt::utils::tts_prompt_compiler::voicePrefixTokenIds(
+          tt::utils::tts_tokenizer::tokenizerForPath(config.tokenizerPath));
+    } catch (const std::exception& e) {
+      TT_LOG_WARN(
+          "[BlazeTtsRunner] ALLOCATE will carry no voice prefix, so the "
+          "scheduler cannot pick a slot by voice: {}",
+          e.what());
+    }
+  }
+  if (!voicePrefixIds) {
+    return {};
+  }
+  const auto len = static_cast<std::ptrdiff_t>(
+      tt::utils::tts_prompt_compiler::voicePrefixLength(promptTokens,
+                                                        *voicePrefixIds));
+  return {promptTokens.begin(), promptTokens.begin() + len};
 }
 
 void BlazeTtsRunner::handleControl(uint32_t taskId) {
