@@ -607,10 +607,9 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
-    # tencent/Hy4 on BLACKHOLE_GALAXY (dev catalog; impl hy4, the preview's engine with the
-    # hy_v4_vl checkpoint's text backbone). The preview's replay: InferenceX agentx, full (1M)
-    # dataset, at the entry's 8 users (TO CONFIRM FROM LAUNCH.md with the entry's
-    # max_concurrency). Same InferenceX pin as the entries above.
+    # tencent/Hy4 on BLACKHOLE_GALAXY (dev catalog; impl hy4, the hy4/dev engine with the DFly2
+    # drafter). The preview's replay: InferenceX agentx, full (1M) dataset, at the entry's 8
+    # users (its 8 decode rows). Same InferenceX pin as the entries above.
     AgenticTracesConfig(
         model_id="id_hy4_Hy4_blackhole_galaxy",
         inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,

@@ -6,6 +6,7 @@
 """tencent/Hy4 resolves where tencent/Hy4-preview does: the Blackhole Galaxy entry of the
 dev catalog, its evals, its AgentX replay and its tool-call suite."""
 
+import json
 from pathlib import Path
 
 from reference_config.agentic_traces.agentic_traces_config import (
@@ -61,6 +62,79 @@ def test_the_galaxy_entry_keeps_the_previews_start_and_stop_rules():
     assert device_spec.hold_stop_until_ready is True
     assert device_spec.docker_stop_timeout == 11760
     assert str(device_spec.env_vars["HY4_PREPARE_ON_IMPORT"]) == "1"
+
+
+def test_the_galaxy_entry_is_the_dfly2_launch():
+    """The values of the 2026-12-14 launch (serve_hy4_vllm.sh, FORM=dfly2, hy4.env)."""
+    spec = _galaxy_spec()
+    device_spec = spec.device_model_spec
+    env = {k: str(v) for k, v in device_spec.env_vars.items()}
+    assert env["TT_MODEL_CLASS_OVERRIDES"] == (
+        "TTHYV4VLForConditionalGeneration="
+        "models.experimental.hy4_preview.fused.serve.generator_vllm_board:HYV4BoardEngine"
+    )
+    assert env["HY4_FAMILY"] == "hy4"
+    model_args = json.loads(env["HY4_VLLM_MODEL_ARGS"])
+    assert model_args["dfly2"] == "bf16" and model_args["block_max"] == 7
+    assert model_args["shared_layers"] == list(range(1, 46))
+    assert "draft_steps" not in model_args
+    serve = json.loads(env["HY4_VLLM_SERVE"])
+    assert serve["dfly2"] is True and serve["accept"] == "hy4_s4"
+    # Hy4 has no MTP layer: none of the preview's MTP-form settings is carried.
+    for name in (
+        "HY4_MTP_SHARED_STREAMS",
+        "HY4_MTP_TABLE_DIR",
+        "HY4_MTP_STREAMS",
+        "HY4_PROMPT_ENTRIES",
+        "HY4_DRAFT_HEAD_BFP8",
+        "HY4_MLP2_PRE",
+        "HY4_MLP2_ROOT_PRE",
+        "HY4_SITE_SPLIT",
+        "HY4_RING_EXTRA",
+    ):
+        assert name not in env, name
+    metadata = spec.metadata
+    assert set(metadata["tt_cache_dir_envs"]) == {
+        "HY4_MOE_STREAMS",
+        "HY4_SHARED_STREAMS",
+        "TT_METAL_CACHE",
+        "PREFILL_TTNN_CACHE",
+    }
+    # The drafter's conversion is made ahead of the start, so the launcher checks for it.
+    assert metadata["tt_cache_path_envs"] == {"HY4_DFLY2_WEIGHTS": "weights/dfly2"}
+    assert device_spec.override_tt_config["trace_region_size"] == 150994944
+    assert device_spec.max_tokens_all_users_override == 337 * 8192
+    assert device_spec.max_context == 1048576
+
+
+def test_the_switches_are_hy4_env():
+    """The 20 switches of tt-metal fused/serve/agentx/hy4.env (hy4/dev eac46f5416d)."""
+    hy4_env = {
+        "HY4_PREFILL_SHORT": "1024",
+        "HY4_SHORT_SCRATCH": "shared",
+        "HY4_SHORT_WORK_MB": "350",
+        "HY4_PF_FUSE": "ihc,coef",
+        "HY4_SHARED_TRIMS": "out,skip,xg,unit",
+        "HY4_LINK2": "4",
+        "HY4_MLP_LINK2": "2",
+        "HY4_ATTN_LIVE": "1",
+        "HY4_TOPK_HUB2": "2",
+        "HY4_SM_CONVERTERS": "2",
+        "HY4_SM_K_RELAY": "1",
+        "HY4_SEL_ONE": "1",
+        "HY4_P1_QA2": "1",
+        "HY4_MLP_RELAY_PAUSE": "1",
+        "HY4_P1_XA1": "1",
+        "HY4_MLP2_XSTREAM": "1",
+        "HY4_SITE_OS": "np",
+        "HY4_SITE_PAD_P1": "3072",
+        "HY4_SITE_PAD_MLP": "2960",
+        "HY4_SITE_PAD_P2": "23616",
+    }
+    env = {k: str(v) for k, v in _galaxy_spec().device_model_spec.env_vars.items()}
+    assert {k: env.get(k) for k in hy4_env} == hy4_env
+    site_pads = {k for k in env if k.startswith("HY4_SITE_PAD_")}
+    assert site_pads == {"HY4_SITE_PAD_P1", "HY4_SITE_PAD_MLP", "HY4_SITE_PAD_P2"}
 
 
 def test_a_gpu_entry_exists_for_the_reference_runs():

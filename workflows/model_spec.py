@@ -573,11 +573,9 @@ hy4_preview_impl = ImplSpec(
     code_path="models/experimental/hy4_preview",
 )
 
-# tencent/Hy4 on one Blackhole Galaxy: the text backbone of the hy_v4_vl checkpoint on the
-# Hy4-preview engine (no MTP layer; the DFly2 drafter and the vision tower are not served by the
-# first, text-only entry). The code path is the preview's engine until the serving launch of
-# tencent/Hy4 says otherwise (TO CONFIRM FROM LAUNCH.md); its tt-metal support is
-# tenstorrent/tt-metal#68936 (#69311, #69313 and the serving changes).
+# tencent/Hy4 on one Blackhole Galaxy: the text backbone of the hy_v4_vl checkpoint with its DFly2
+# drafter, on the hy4/dev engine (tt-metal models/experimental/hy4_preview, class sched), served through
+# tenstorrent/vllm-tt-plugin-hy4. Vision is not served. tenstorrent/tt-metal#68936.
 hy4_impl = ImplSpec(
     impl_id="hy4",
     impl_name="hy4",
