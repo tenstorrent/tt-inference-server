@@ -16124,8 +16124,10 @@ _QWEN4_VGI_TASK = EvalTask(
     limit_samples_map=_QWEN4_VIDEO_SMOKE,
     modalities=["video"],
 )
-# The OpenRouter tool-call harness and its gate (no format-class failures, <= 1 % unscored per run). Its scripts live
-# outside this repository (OR_HARNESS_DIR / TT_SHIELD_DIR); without them the task reports NOT RUN (N/A).
+# The OpenRouter tool-call harness and its gate (no format-class failures, <= 1 % unscored per run): tt-shield's own
+# openrouter-harness test (as for GLM / MiMo), run through its run.sh contract. Its scripts live outside this
+# repository: OR_HARNESS_DIR, else TT_SHIELD_DIR, else the tt-shield checkout a tt-shield job runs in
+# ($GITHUB_WORKSPACE); without them the task is NOT RUN, which grades FAIL (the release must not skip it).
 _QWEN4_TOOLCALL_TASK = EvalTask(
     task_name="qwen4_toolcall",
     workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
@@ -16138,7 +16140,7 @@ _QWEN4_TOOLCALL_TASK = EvalTask(
         tolerance=0.0,
     ),
     agentic_eval_config=ScriptEvalConfig(
-        entry="llm_module/script_evals/qwen4_toolcall/toolcall.sh", not_run_ok=True, timeout_sec=4 * 3600
+        entry="llm_module/script_evals/qwen4_toolcall/toolcall.sh", timeout_sec=4 * 3600
     ),
     limit_samples_map={},
 )

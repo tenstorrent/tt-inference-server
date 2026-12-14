@@ -7,9 +7,15 @@
 # which stands in for OpenRouter's router (path mapping, OpenRouter-only routing fields dropped, Responses events
 # patched to the fields OpenRouter's SDK requires).
 #
-# The harness scripts (run.sh, gate.py, defaults.env, proxy.ts) are not part of this repository. They are looked up in
-#   OR_HARNESS_DIR, else $TT_SHIELD_DIR/tests/exabox/openrouter_harness
-# and the task is NOT RUN (exit 3) when neither has them.
+# The harness is tt-shield's own 'openrouter-harness' test (tests/exabox/openrouter_harness: run.sh, gate.py,
+# defaults.env, proxy.ts; the one tt-shield's exabox tests run for GLM / MiMo), called through its run.sh contract
+# (TARGET, OUT, MODEL, OPENAI_API_KEY; verdict OUT/openrouter_harness.md). It is not part of this repository and is
+# looked up in, first match wins:
+#   OR_HARNESS_DIR
+#   $TT_SHIELD_DIR/tests/exabox/openrouter_harness
+#   $GITHUB_WORKSPACE/tests/exabox/openrouter_harness   (a tt-shield job: the workspace is the tt-shield checkout,
+#                                                       tt-inference-server is checked out below it)
+# and the task is NOT RUN (exit 3) when none has it.
 #
 # Env contract (ScriptEvalDriver): BASE_URL, API_KEY, MODEL, OUT_DIR (CACHE_DIR, LIMIT unused).
 # Writes OUT_DIR/openrouter_harness.md (the gate's verdict table) and OUT_DIR/result.json; exit 0 when the harness ran.
@@ -21,7 +27,10 @@ not_run() { echo "$1" > "$OUT_DIR/not_run.txt"; echo "toolcall: NOT RUN: $1"; ex
 
 hdir=${OR_HARNESS_DIR:-}
 [[ -z "$hdir" && -n "${TT_SHIELD_DIR:-}" ]] && hdir="$TT_SHIELD_DIR/tests/exabox/openrouter_harness"
-[[ -n "$hdir" ]] || not_run "no OpenRouter harness: set OR_HARNESS_DIR or TT_SHIELD_DIR"
+if [[ -z "$hdir" && -n "${GITHUB_WORKSPACE:-}" && -f "$GITHUB_WORKSPACE/tests/exabox/openrouter_harness/run.sh" ]]; then
+  hdir="$GITHUB_WORKSPACE/tests/exabox/openrouter_harness"
+fi
+[[ -n "$hdir" ]] || not_run "no OpenRouter harness: set OR_HARNESS_DIR or TT_SHIELD_DIR (or run in a tt-shield job)"
 for f in run.sh gate.py defaults.env; do
   [[ -f "$hdir/$f" ]] || not_run "OpenRouter harness incomplete: $hdir/$f missing"
 done

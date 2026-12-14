@@ -259,3 +259,47 @@ def test_toolcall_summary_follows_the_gate(tmp_path):
     assert mod.summarize(str(tmp_path), 1, "")["correct"] == 0
     assert mod.summarize(str(tmp_path / "missing"), 1, "") is None
     os.environ.pop("OR_HARNESS_REF", None)
+
+
+def _toolcall(tmp_path, **env):
+    import subprocess
+
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    script = (
+        Path(__file__).resolve().parents[2]
+        / "llm_module/script_evals/qwen4_toolcall/toolcall.sh"
+    )
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("OR_HARNESS_DIR", "TT_SHIELD_DIR", "GITHUB_WORKSPACE")
+    }
+    base.update(BASE_URL="http://127.0.0.1:9/v1", MODEL="m", OUT_DIR=str(out), **env)
+    return subprocess.run(
+        ["bash", str(script)], env=base, capture_output=True, text=True, timeout=120
+    ), out
+
+
+def test_toolcall_not_run_without_a_harness(tmp_path):
+    proc, out = _toolcall(
+        tmp_path, GITHUB_WORKSPACE=str(tmp_path)
+    )  # a workspace without tests/exabox
+    assert (
+        proc.returncode == 3
+        and "no OpenRouter harness" in (out / "not_run.txt").read_text()
+    )
+
+
+def test_toolcall_finds_the_tt_shield_workspace_harness(tmp_path):
+    h = tmp_path / "tests" / "exabox" / "openrouter_harness"
+    h.mkdir(parents=True)
+    (h / "run.sh").write_text("exit 0\n")
+    (h / "gate.py").write_text(
+        ""
+    )  # defaults.env missing: found, then reported incomplete
+    proc, out = _toolcall(tmp_path, GITHUB_WORKSPACE=str(tmp_path))
+    assert (
+        proc.returncode == 3
+        and f"{h}/defaults.env missing" in (out / "not_run.txt").read_text()
+    )

@@ -116,4 +116,4 @@ def test_release_script_evals_and_bars():
     assert count_bar(234, vmme.score.gpu_reference_score, vmme.score.tolerance) == 190
     assert count_bar(439, vgi.score.gpu_reference_score, vgi.score.tolerance) == 171
     assert not vmme.agentic_eval_config.report_only and vgi.agentic_eval_config.report_only
-    assert tc.agentic_eval_config.not_run_ok and not vmme.agentic_eval_config.not_run_ok
+    assert not tc.agentic_eval_config.not_run_ok and not vmme.agentic_eval_config.not_run_ok
