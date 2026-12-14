@@ -14647,6 +14647,24 @@ _eval_config_list = [
     ),
 ]
 
+# Amazon-FMR/Ergo: the MXFP4 checkpoint under its own name, as tt-shield's exabox 2P2D release serves it.
+# lm-eval sends hf_model_repo as the request's model, so the release needs a config of that name. Its GPQA task is
+# Ergo-bf16's (whose H200 reference ran these same MXFP4 weights, #5686) at the release's six users. Ergo-bf16's
+# agentic tasks are left out: they need the ergo parsers, which the release's stock tt-d-gen refuses.
+_ERGO_BF16_GPQA = next(
+    task
+    for config in _eval_config_list
+    if config.hf_model_repo == "Amazon-FMR/Ergo-bf16"
+    for task in config.tasks
+    if task.task_name == "gpqa_diamond_cot_zeroshot"
+)
+_eval_config_list.append(
+    EvalConfig(
+        hf_model_repo="Amazon-FMR/Ergo",
+        tasks=[replace(_ERGO_BF16_GPQA, max_concurrent=6)],
+    )
+)
+
 
 _eval_config_map = map_configs_by_attr(
     config_list=_eval_config_list, attr="hf_model_repo"

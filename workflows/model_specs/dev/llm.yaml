@@ -4291,6 +4291,26 @@ templates:
   env_vars:
     VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
 
+# Remote-served model: the same MXFP4 checkpoint under its own name, as tt-shield's exabox 2P2D release serves it
+# (tt-orchestration values.ergo.yaml: tt-d-gen P/D on two prefill and two decode galaxies, three users of 1,044,480
+# tokens on each decode), reached via `--server-url`. Its EvalConfig is Ergo-bf16's GPQA task (eval_config.py).
+# No parser names: the release runs stock tt-d-gen, whose workers refuse the ergo parsers.
+- weights:
+    - Amazon-FMR/Ergo
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 6
+      max_context: 1044480  # the release's context_window (/v1/models)
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    Amazon-FMR/Ergo:
+      remote_api_model: Amazon-FMR/Ergo
+
 - weights:
     - Qwen/Qwen3.5-27B
   impl: qwen36_blackhole  # the same model structure as 3.6
