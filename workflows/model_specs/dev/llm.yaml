@@ -8838,7 +8838,7 @@ templates:
       middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard  # 503 -> 429; messages [] -> 400
       enable-prompt-tokens-details: true
       limit-mm-per-prompt: '{"image": 8, "video": 1}'  # RC2.1: 8 images + 1 video per request (V2 patch 09)
-      # KNOWN ISSUE (RC2.2 x3): under mixed load video TTFT is +2.5-5 s (p50 short 3.2 -> 7.9 s) and text streams stall up to ~17 s while a video prefill runs (P: interleave)
+      # KNOWN ISSUES (RC2.2): x3: under mixed load video TTFT +2.5-5 s (p50 short 3.2 -> 7.9 s), text streams stall up to ~17 s while a video prefill runs (measured before SDPA; less with SDPA; P: interleave). SDPA: mixed video+image with thinking off, one near-tie empty answer (F-sdpa-video-mixed)
       mm-processor-kwargs: '{"max_pixels": 8388608, "videos_kwargs": {"max_pixels": 25165824}}'  # images: 8 MP cap = 8192 image tokens, the encoder's largest bucket; videos: 24 MP (RC2.2 x3, R MIXLOAD 13:50Z, COORD 13:44Z)
       sse-keep-alive-interval: '15'  # SSE comment every 15 s while queued / in prefill: OpenRouter cancels idle streams (counts as a timeout)
       chat-template: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_chat_template.jinja  # RC2: our copy, effort none -> off (Q2)
