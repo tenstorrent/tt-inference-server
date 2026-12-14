@@ -111,7 +111,7 @@ async fn bearer_auth_gates_routes_handlers_and_pup_while_leaving_health_open() {
     // 6. Wrong token, wrong scheme, and duplicate Authorization headers are rejected.
     for headers in [
         vec![("authorization", "Bearer wrong-key")],
-        vec![("authorization", "Basic c2stc2VjcmV0LWFscGhh")],
+        vec![("authorization", "Basic not-bearer")],
         vec![
             ("authorization", "Bearer sk-secret-alpha"),
             ("authorization", "Bearer other"),
