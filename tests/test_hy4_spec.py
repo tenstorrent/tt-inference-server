@@ -94,14 +94,16 @@ def test_the_galaxy_entry_is_the_dfly2_launch():
     ):
         assert name not in env, name
     metadata = spec.metadata
-    assert set(metadata["tt_cache_dir_envs"]) == {
-        "HY4_MOE_STREAMS",
-        "HY4_SHARED_STREAMS",
-        "TT_METAL_CACHE",
-        "PREFILL_TTNN_CACHE",
+    # Every directory is written by the start: the expert files and the drafter's conversion by its
+    # prepare step (prepare_on_start), the caches by the engine. Nothing is made ahead.
+    assert metadata["tt_cache_dir_envs"] == {
+        "HY4_MOE_STREAMS": "weights/moe",
+        "HY4_SHARED_STREAMS": "weights/moe_shared",
+        "HY4_DFLY2_WEIGHTS": "weights/dfly2",
+        "TT_METAL_CACHE": "kernel-cache",
+        "PREFILL_TTNN_CACHE": "prefill-cache",
     }
-    # The drafter's conversion is made ahead of the start, so the launcher checks for it.
-    assert metadata["tt_cache_path_envs"] == {"HY4_DFLY2_WEIGHTS": "weights/dfly2"}
+    assert not metadata.get("tt_cache_path_envs")
     assert device_spec.override_tt_config["trace_region_size"] == 150994944
     assert device_spec.max_tokens_all_users_override == 337 * 8192
     assert device_spec.max_context == 1048576

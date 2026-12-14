@@ -4085,12 +4085,13 @@ templates:
 # device pass (no --speculative-config), the serving loop in tenstorrent/vllm-tt-plugin-hy4. Text only: an image or
 # video part, or a vision token, gets HTTP 400 and the server keeps serving. tt-metal #68936; this repository #5693.
 # SOURCE: the launch of 2026-12-14, tt-metal fused/serve/agentx/serve_hy4_vllm.sh + hy4.env (local branch
-# hy4/vllm-dfly2 = hy4/dev eac46f5416d + 297a8674f3f) over fused/serve/serve_vllm.sh, plugin hy4/vllm-dfly2 (private
+# hy4/vllm-dfly2 = hy4/dev eac46f5416d + 297a8674f3f; the drafter's conversion at the start: hy4/dfly2-prepare-on-start
+# 73a90a31059 on top) over fused/serve/serve_vllm.sh, plugin hy4/vllm-dfly2 (private
 # vllm-tt-plugin-hy4 hy4/dev 163fcce + the public plugin's cache_salt merge e035c62 + e21ad8e + 00f2abb). This entry
 # carries in env_vars / metadata what those scripts export (the launcher's FORM=dfly2, HEAD=bf16, BLOCK_MAX=7,
 # ACCEPT=hy4_s4 defaults, the 20 switches of hy4.env, the family file's variables); the container route does not run
 # the scripts, so neither the family file nor hy4.env is needed on the runner.
-# THE IMAGE: scripts/build_single_docker.sh --build --tt-metal-commit <hy4/vllm-dfly2> --vllm-commit <plugin
+# THE IMAGE: scripts/build_single_docker.sh --build --tt-metal-commit <hy4/dfly2-prepare-on-start> --vllm-commit <plugin
 # hy4/vllm-dfly2, 40 hex> --vllm-plugin-source-dir <a checkout of it> (both branches are local today: see
 # /mnt/hy4_nvme0/hy4-runs/hy4-ci/README.md for what has to be published).
 # THE FILES under the cache volume (CI: <host volume>/volume_id_hy4-Hy4-v<VERSION>/, TT_CACHE_PATH =
@@ -4102,15 +4103,13 @@ templates:
 #                                   checkpoint's "model" record), 432.0 GB: built at the first start (prepare_on_start,
 #                                   HY4_PREPARE_ON_IMPORT=1), 1,376 s with 3 workers on the host where it was measured
 #   <TT_CACHE_PATH>/weights/dfly2   the drafter's conversion (dense / halves / tables, stamp.json last), 6.53 GB:
-#                                   NOT made at a start. Made ahead, on the simulated mesh, from shard 245 (135 s):
-#                                     TT_METAL_MOCK_CLUSTER_DESC_PATH=<tree>/tt_metal/third_party/umd/tests/
-#                                       cluster_descriptor_examples/blackhole_galaxy.yaml HY4_HF_MODEL=<weights/Hy4> \
-#                                     python -m models.experimental.hy4_preview.fused.dfly2.weights --out <this dir>
-#                                   (tt_cache_path_envs below: a start without it is refused before the device opens)
+#                                   converted and verified by the first start from shard 245 (prepare_on_start, the
+#                                   same step and lock as the expert files, simulated mesh, before the device opens;
+#                                   tt-metal 73a90a31059), about 100 s; a later start checks it (3 to 6 s)
 #   <TT_CACHE_PATH>/prefill-cache   the prefill stacks' converted weights (hy4/dev naming hy4_preview_bh_32dev/
 #                                   8x4_tp32), 195.7 GB: written by the first start (~23 min of it)
 #   <TT_CACHE_PATH>/kernel-cache    tt-metal's compiled kernels, 12.3 GB: written by the first start
-# START TIMES (measured, on a host with the expert files and the drafter already there): 32 min to /health with empty
+# START TIMES (measured, on a host with the expert files and the drafter already there; a first start adds both): 32 min to /health with empty
 # prefill and kernel caches (prefill stacks 1,466 s, decode model + captures 293 s), 11.5 min warm.
 - weights:
     - tencent/Hy4
@@ -4133,14 +4132,14 @@ templates:
       max_tokens_all_users_override: 2760704  # 337 * 8192
       default_impl: true
       # /health answers once the engine is built. Measured: 32 min cold (empty prefill and kernel caches, expert files
-      # and drafter present), 11.5 min warm. A CI first start also builds the expert files first (in vLLM's front,
-      # before the engine process, so VLLM_ENGINE_READY_TIMEOUT_S does not count it): 1,376 s measured; the
-      # preview's build took 1.27 x longer on the CI runner than off it (2,570 vs 2,028 s), so ~1,750 s is assumed
-      # there, inside the 3,600 s budget kept from the preview. ASSUMED for a cold runner: expert build <= 3,600 s,
-      # then the engine (prefill stacks converted from the checkpoint, drafter attached from its prepared files)
-      # ~32 min x 1.27 = ~41 min, far inside VLLM_ENGINE_READY_TIMEOUT_S (7,200 s, the launch's value). The
-      # workflows wait tensor_cache_timeout + 1800 = 9,000 s for /health: 3,600 + ~2,450 = ~6,050 s assumed. The
-      # drafter's conversion is not part of any start (made ahead, see THE FILES).
+      # and drafter present), 11.5 min warm. A CI first start also builds the expert files and converts the drafter
+      # first (prepare_on_start in vLLM's front, before the engine process, so VLLM_ENGINE_READY_TIMEOUT_S does not
+      # count it): 1,376 s + ~100 s measured; the preview's build took 1.27 x longer on the CI runner than off it
+      # (2,570 vs 2,028 s), so ~1,880 s is assumed there, inside the 3,600 s budget kept from the preview. ASSUMED
+      # for a cold runner: prepare step <= 3,600 s, then the engine (prefill stacks converted from the checkpoint,
+      # drafter attached) ~32 min x 1.27 = ~41 min, far inside VLLM_ENGINE_READY_TIMEOUT_S (7,200 s, the launch's
+      # value). The workflows wait tensor_cache_timeout + 1800 = 9,000 s for /health: ~1,880 + ~2,450 = ~4,330 s
+      # assumed (3,600 + ~2,450 = ~6,050 s at the budget).
       tensor_cache_timeout: 7200.0
       # ONE SIGTERM ends it cleanly (18 s measured for a ready server); a stop during the build is held until
       # /health. The container gets the rest of a build plus the stop: expert budget 3,600 + engine 7,200 + vLLM's
@@ -4172,7 +4171,7 @@ templates:
         # before the engine process starts.
         HY4_PREPARE_ON_IMPORT: 1
         # The family file's settings (hy4_family.sh): the guard on the checkpoint's family, RoPE pairing, decode split.
-        # Its paths are model_path_env / tt_cache_dir_envs / tt_cache_path_envs below; HY4_DFLY_SHARD is left unset:
+        # Its paths are model_path_env / tt_cache_dir_envs below; HY4_DFLY_SHARD is left unset:
         # the drafter's shard is found through HY4_HF_MODEL's index (fused/dfly2/weights.py).
         HY4_FAMILY: hy4
         HY4_ROPE_PAIRING: interleaved
@@ -4241,15 +4240,13 @@ templates:
       reasoning_parser_name: hy_v4
       tool_call_parser_name: hy_v4
       model_path_env: HY4_HF_MODEL
-      # Made ahead of the first start (nothing in a start makes them): checked before the server starts.
-      tt_cache_path_envs:
-        # The DFly2 drafter's conversion (6.53 GB; see THE FILES above for the command).
-        HY4_DFLY2_WEIGHTS: weights/dfly2
       # Written by the start itself (created when missing).
       tt_cache_dir_envs:
         # Layer 0's dense FFN (tp32) and layers 1 .. 77 in the shared order (tp8g4): 432.0 GB together.
         HY4_MOE_STREAMS: weights/moe
         HY4_SHARED_STREAMS: weights/moe_shared
+        # The DFly2 drafter's conversion (6.53 GB): converted and verified by the first start (~100 s).
+        HY4_DFLY2_WEIGHTS: weights/dfly2
         TT_METAL_CACHE: kernel-cache
         PREFILL_TTNN_CACHE: prefill-cache
 
