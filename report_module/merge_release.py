@@ -32,7 +32,7 @@ from typing import Dict, List, Optional, Sequence
 
 # Section order of the merged report (MiMo release-report layout).
 PART_ORDER = ("release", "bench", "agentx", "agentx-c4", "agentx-c2", "gpqa", "lb2", "lb2-0", "lb2-1", "tau3",
-              "tau3-1", "tau3-2", "mmmu", "mmmu_pro", "fuzz", "toolcall", "serve")
+              "tau3-1", "tau3-2", "mmmu", "mmmu_pro", "vgi", "videomme", "fuzz", "toolcall", "serve")
 # The parts a complete Qwen4 release has (Shield layout: the release job + LongBench2 shards + tau3)
 REQUIRED_PARTS = (("release",), ("lb2",))  # tau3 runs inside the release job
 # Per-part runs (lab hosts, ci/release_local.sh): each alternative set covers one release part; the last names it.
@@ -57,6 +57,9 @@ PART_TITLES = {
     # optional legs (ci/release_parts.json; the vision checks), not required for a complete release
     "mmmu": "MMMU val (final-answer extract)",
     "mmmu_pro": "MMMU-Pro",
+    # video legs run alone (agentic-models ci/release_parts.json vgi / videomme; inside mmmu / mmmu_pro they are after-steps)
+    "vgi": "VGI-Bench public 439 (video input, report-only)",
+    "videomme": "Video-MME short 234 (video input, card mode)",
 }
 # family, optional fix level, optional candidate label (qwen4-rc2-3k), optional -local
 _RC_RE = re.compile(r"^(?P<family>[a-z0-9_]+-rc\d+)(?:\.(?P<fix>\d+))?(?:-(?!local$)(?P<cand>[a-z0-9]+))?(?P<local>-local)?$")

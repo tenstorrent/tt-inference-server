@@ -144,3 +144,14 @@ def test_unmerged_lb2_shard_pair_covers_lb2(tmp_path):
     line = next(l for l in merge([_part(other, p) for p in parts if p != "lb2-1"]).splitlines()
                 if l.startswith("Parts not in this report:"))
     assert "LongBench v2" in line
+
+
+def test_video_parts_are_known_and_optional(tmp_path):
+    dirs = [_part(tmp_path, p) for p in ("release", "lb2", "mmmu", "mmmu_pro", "vgi", "videomme")]
+    text = merge(dirs)
+    assert text.index("## MMMU-Pro") < text.index("## VGI-Bench") < text.index("## Video-MME")
+    assert "Parts not in this report:" not in text
+    # a video-only run (e.g. a rerun of the two video legs) merges; the required parts are listed as missing
+    (tmp_path / "v").mkdir()
+    text = merge([_part(tmp_path / "v", p) for p in ("vgi", "videomme")])
+    assert "## VGI-Bench" in text and "## Video-MME" in text and "Parts not in this report:" in text
