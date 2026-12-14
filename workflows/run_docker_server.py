@@ -933,6 +933,13 @@ def generate_docker_run_command(
             runtime_config, model_spec
         ).items():
             docker_env_vars.setdefault(key, value)
+        # The spec may name a tt_dit cache for the Python server; these runners must
+        # not get one on the C++ server.
+        if (
+            docker_env_vars.get("SERVER_MODE") == "cpp"
+            and docker_env_vars.get("MODEL_RUNNER") in _CPP_VIDEO_NO_WEIGHT_CACHE
+        ):
+            docker_env_vars.pop("TT_DIT_CACHE_DIR", None)
         # Whether prompts are upsampled: the run's choice, which its evals read
         # too (workflows/prompt_upsampler.py), so it wins over the spec.
         docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))

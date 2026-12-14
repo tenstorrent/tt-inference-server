@@ -1700,6 +1700,31 @@ class TestMediaServerDockerEnvVars:
         assert "TT_DIT_CACHE_DIR" not in env_vars
         assert "MODEL" not in env_vars
 
+    def test_mochi_container_gets_no_weight_cache_from_its_spec(self):
+        # Mochi-1 makes noise when its weights come from the tt_dit cache, and its
+        # spec names one for the Python server.
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
+        assert "TT_DIT_CACHE_DIR" in model_spec.env_vars
+        runtime_config = RuntimeConfig(
+            model="mochi-1-preview",
+            workflow="server",
+            device="blackhole_galaxy",
+            docker_server=True,
+        )
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.short_uuid", return_value="test123"):
+            docker_command, _ = generate_docker_run_command(model_spec, runtime_config)
+
+        env_settings = [
+            docker_command[i + 1]
+            for i, arg in enumerate(docker_command[:-1])
+            if arg == "-e"
+        ]
+        assert "SERVER_MODE=cpp" in env_settings
+        assert not any(e.startswith("TT_DIT_CACHE_DIR=") for e in env_settings)
+
     @pytest.mark.parametrize(
         "model, runner",
         [
