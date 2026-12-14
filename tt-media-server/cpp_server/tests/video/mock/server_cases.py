@@ -7,16 +7,20 @@
 Run against a server started with MODEL_RUNNER_TYPE=video_mock.
 tests/video/mock/run_server_tests.sh starts the server once per --phase:
 
-  main        TT_VIDEO_MOCK_DELAY_MS=3000, TT_VIDEO_MOCK_WRITE_FILE=1,
+  main        (one device group: the runner runs in the server process)
+              TT_VIDEO_MOCK_DELAY_MS=3000, TT_VIDEO_MOCK_WRITE_FILE=1,
               MAX_QUEUE_SIZE=3 (--max-queue 3): 401, 409, cancel queued /
-              running, sync mode returns an mp4, async download, 429.
+              running, sync mode returns an mp4, stage metrics, async download,
+              429.
   sync-error  default mock (result is mock://, not a file): sync answers 500.
   limits      MAX_JOBS=2: the third job gets 503 (job limit).
   warmup      TT_VIDEO_MOCK_WARMUP_MS=6000: POST during warmup gets 503.
   cancel-race TT_MEDIA_TEST_PRECLAIM_DELAY_MS=1500 + TT_VIDEO_MOCK_DELAY_MS=3000:
               a cancel that lands after the worker popped the task but before
               CLAIMED must still stop it (the shell script then checks the
-              server log: "(after claim)" and no MockVideoRunner run).
+              server log: "(after claim)" and no MockVideoRunner run). It has two
+              device groups, so it is the worker process phase; the stage metrics
+              are checked there too.
 """
 
 import argparse
@@ -161,6 +165,63 @@ def check_queue_cancel_delete(base, token):
         )
         status, _, _ = raw(base, "DELETE", f"{GEN}/{jid}", token=token)
         note(status == 200, f"DELETE of cancelled job {label}", f"status={status}")
+
+
+def stage_series(base):
+    """{series: value} of the two stage histograms on /metrics."""
+    _, _, content = cc.http_call(base, "GET", "/metrics", None, {}, timeout=30)
+    series = {}
+    for line in content.decode().splitlines():
+        if line.startswith(("tt_video_denoise_seconds", "tt_video_vae_decode_seconds")):
+            key, _, value = line.rpartition(" ")
+            series[key] = float(value)
+    return series
+
+
+def check_stage_metrics(base, token):
+    """A finished job leaves one denoising and one VAE sample, labelled with the
+    device group and the size of the video. The mock reports 80 % and 10 % of its
+    delay as the two stages, so the denoising sum is 8 times the VAE sum."""
+    before = stage_series(base)
+    status, _, job = raw(
+        base,
+        "POST",
+        GEN,
+        {"prompt": "stages", "seed": 3, "width": 640, "height": 384},
+        token,
+    )
+    note(status == 202, "stage metrics: job accepted", f"status={status}")
+    done = wait_for(base, token, job.get("id"), ("completed",), timeout=30)
+    note(done, "stage metrics: job completed", f"id={job.get('id')}")
+    after = stage_series(base)
+
+    labels = '{device_id="mock",resolution="640x384"}'
+    deltas = {}
+    for name in ("tt_video_denoise_seconds", "tt_video_vae_decode_seconds"):
+        for part in ("count", "sum"):
+            key = f"{name}_{part}{labels}"
+            deltas[(name, part)] = after.get(key, 0.0) - before.get(key, 0.0)
+    for name in ("tt_video_denoise_seconds", "tt_video_vae_decode_seconds"):
+        note(
+            deltas[(name, "count")] == 1,
+            f"stage metrics: one {name} sample with device and resolution labels",
+            f"count delta={deltas[(name, 'count')]} (series {name}_count{labels})",
+        )
+    denoise = deltas[("tt_video_denoise_seconds", "sum")]
+    vae = deltas[("tt_video_vae_decode_seconds", "sum")]
+    note(
+        denoise > 0 and abs(denoise - 8 * vae) < 0.1,
+        "stage metrics: denoising is 8 times the VAE decode (mock 80 % / 10 %)",
+        f"denoise={denoise:.3f}s vae={vae:.3f}s",
+    )
+    # +Inf bucket: one sample of each, none lost to a missing bucket
+    for name in ("tt_video_denoise_seconds", "tt_video_vae_decode_seconds"):
+        inf_key = f'{name}_bucket{{device_id="mock",resolution="640x384",le="+Inf"}}'
+        note(
+            after.get(inf_key, 0.0) - before.get(inf_key, 0.0) == 1,
+            f"stage metrics: {name} has a +Inf bucket sample",
+            f"before={before.get(inf_key)} after={after.get(inf_key)}",
+        )
 
 
 def fetch_raw(base, path, token, method="GET", body=None):
@@ -817,6 +878,7 @@ def main():
             check_auth(base, token)
             check_queue_cancel_delete(base, token)
             check_sync_ok(base, token)
+            check_stage_metrics(base, token)
             check_download(base, token)
             if args.max_queue > 0:
                 check_queue_full(base, token, args.max_queue)
@@ -826,6 +888,9 @@ def main():
             check_job_limit(base, token)
         elif args.phase == "cancel-race":
             check_cancel_race(base, token)
+            # two device groups: the worker process mode, so the stage times
+            # travel from the worker to the server
+            check_stage_metrics(base, token)
         elif args.phase == "i2v":
             check_i2v(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
