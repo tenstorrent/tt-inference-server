@@ -102,6 +102,118 @@ templates:
       reasoning_parser_name: openai_gptoss
       tool_call_parser_name: openai
 
+# gpt-oss-20b batched DFlash for many concurrent users (agent traffic): up to 32 users per P300X2 on
+# GptOssBatchedDFlashForCausalLM (models/demos/gpt_oss/tt/dflash/vllm_batched.py, tt-metal branch
+# jerrywangTT/gptoss20b-agentx-serving). Rounds run in row lanes of 4/8/12/16/32 users; 1-3 users run the fused
+# batch-1 round (2 users one fused two-user round). Prompt lookup drafts, prefix caching with resumed prefill and
+# sliding-window rings (~3M KV tokens) are on. Greedy only: temperature 0 is the default.
+# Measured on Galaxy TP4 rings in P300X2 emulation (AgentX trace replay, tok/s/user p50, 3 rings):
+# 1 user per ring 537, 16 users per ring ~301, 32 users per ring ~94 (with the lane flags at the end).
+- weights:
+    - openai/gpt-oss-20b
+  impl: gpt_oss_dflash_batched
+  inference_engine: VLLM
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 32
+      max_context: 131072  # 128 * 1024
+      env_vars:
+        TT_MODEL_CLASS_OVERRIDES: "TTGptOssForCausalLM=models.demos.gpt_oss.tt.dflash.vllm_batched:GptOssBatchedDFlashForCausalLM"
+        # vllm-tt-plugin allocates this many extra KV slots per step, so a round queued ahead (DFLASH_LANE_EARLY)
+        # finds its anchor block allocated; needs the vllm-tt-plugin TT_SPEC_EXTRA_LOOKAHEAD change
+        TT_SPEC_EXTRA_LOOKAHEAD: 8
+        # serving core: lanes, batch-1 rows, pre-boot round, ahead-round reuse, fast add_request
+        DFLASH_LANES: "4,8,12,16,32"
+        DFLASH_LANE4: 32  # lane 32 verifies 4-row blocks
+        DFLASH_B1_ROWS: 3
+        DFLASH_B1TAB: 1
+        DFLASH_PRE_BOOT: 1
+        DFLASH_AHEAD_REMAP_LANE: 1
+        DFLASH_FASTADD: 1
+        DFLASH_NO_BATCHED_PREFILL: 1
+        DFLASH_DRAFT_DTYPE: bfp4
+        # prompt lookup drafts (batch-1 rounds, lanes, two-user rounds)
+        DFLASH_LOOKUP: 1
+        DFLASH_LOOKUP_MIN: 5
+        DFLASH_LANE4_LOOK: 1
+        DFLASH_B2_LOOK: 1
+        # KV pool, prefix caching with resumed prefill, sliding-window rings and snapshots
+        DFLASH_KV_TOKENS: 3000000
+        DFLASH_APC: 1
+        DFLASH_APC_ALIGN: 256
+        DFLASH_APC_WARM: "1280,1792,2048,2560,3072,3584,4096,5120,6144,7168,8192,10240,12288,14336,16384,20480,24576,28672,32768,65536"
+        DFLASH_SWR: 1
+        DFLASH_SWR_SNAP: 256
+        DFLASH_SWR_POOL: 8192
+        DFLASH_SWR_COARSE: 8192
+        DFLASH_SWR_RING_SNAP: 1
+        DFLASH_PT_PAD: 16
+        # prefill buckets (fresh and resumed) and no-pad fresh prefill; prefill SDPA stays HiFi2
+        DFLASH_PAD_Q: 4
+        DFLASH_PAD_MIN: 4096
+        DFLASH_PAD_MAX: 131072
+        DFLASH_PAD_SKIP: "114688,1536"  # buckets whose prefill programs clash in L1
+        DFLASH_PAD_RESUMED_MIN: 1024
+        DFLASH_PAD_RESUMED_STEP_MIN: 256
+        DFLASH_RESUME_MIN_CHUNK: "256,256"
+        DFLASH_PF_NOPAD: 1
+        DFLASH_FRESH_SDPA_MAP: "16383:0,0,0,HiFi2/131072:0,0,0,HiFi2"
+        DFLASH_RESUME_SDPA_FID: HiFi2
+        # block attention: sorted rows, dynamic slice split, tq2/ba3 kernels
+        DFLASH_BA_SORT: 1
+        DFLASH_BA_DYN: 1
+        DFLASH_BA_DYN_CAP: 4
+        DFLASH_BA_DYN_CAP_S: 1
+        DFLASH_BA_TQ2: 1
+        DFLASH_BA3: 1
+        BA_LMM: 1
+        BA3_G: 4
+        # lane small ops, fused all-reduce + residual + RMSNorm, tail fusion
+        DFLASH_COMBINE_1D_RT: 2
+        DFLASH_MM1D_RT: 2
+        DFLASH_AR_RN: 1
+        DFLASH_ARRN_HOPS: bal
+        DFLASH_ARRN_RN_PROG: 1
+        DFLASH_ARRN_RN_P1: init
+        DFLASH_ARRN_RN_XCH: faces
+        DFLASH_ARRN_RN_F32B: 1
+        DFLASH_ARRN_RN_LSUM: 1
+        DFLASH_TAIL_FUSE: 1
+        # batch-1 4-row verify and its block attention; two-user rounds
+        DFLASH_B1_V4: 1
+        DFLASH_B1_V4_T: 99
+        DFLASH_B1ATT: 1
+        DFLASH_B2: 1
+        DFLASH_B2_3: 1
+        DFLASH_B2_DEVIN: 1
+        # host scheduling: queue the next lane round from device-written inputs
+        DFLASH_LANE_EARLY: 1
+        # lane flags: +12% at 32 users per device, flat or negative at 16 (leave them off for ~16-user loads)
+        DFLASH_ARGMAX_FAST: 1
+        DFLASH_BA_LANE_PIPE: 1
+        DFLASH_TQ2_MIN_USERS: 16
+        DFLASH_INSKIP: 1
+        # for 1-8 users per device add DFLASH_EARLY=1, DFLASH_EARLY_B2=1, TT_METAL_OPERATION_TIMEOUT_SECONDS=3600
+        # (early batch-1 collect + spin-yield waits: +3% at 1 user, -5% at 32)
+      override_tt_config:
+        fabric_config: FABRIC_1D_RING
+        l1_small_size: 16384
+        trace_region_size: 100000000
+        worker_l1_size: 1411968  # dflash_demo.py WORKER_L1_SIZE
+        sample_on_device_mode: decode_only
+      vllm_args:
+        no-async-scheduling: true  # the model queues its next round itself
+        override_generation_config: '{"top_k": 32, "temperature": 0.0}'  # DFlash rounds decode by argmax
+        speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 7}'
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    openai/gpt-oss-20b:
+      reasoning_parser_name: openai_gptoss
+      tool_call_parser_name: openai
+
 - weights:
     - openai/gpt-oss-120b
   impl: gpt_oss

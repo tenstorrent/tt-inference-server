@@ -306,6 +306,15 @@ gpt_oss_dflash_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/gpt_oss",
 )
+# gpt-oss batched DFlash for up to 32 concurrent users (lanes, batch-1 and two-user rounds,
+# lookup drafts, prefix caching); the same models/demos/gpt_oss code, a separate impl so the
+# many-user entry sits next to the batch-1 DFlash entry for the same (model, device).
+gpt_oss_dflash_batched_impl = ImplSpec(
+    impl_id="gpt_oss_dflash_batched",
+    impl_name="gpt-oss-dflash-batched",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/gpt_oss",
+)
 deepseek_r1_galaxy_impl = ImplSpec(
     impl_id="deepseek_r1_galaxy",
     impl_name="deepseek-r1-galaxy",
@@ -507,6 +516,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen3_32b_galaxy": qwen3_32b_galaxy_impl,
     "gpt_oss": gpt_oss_impl,
     "gpt_oss_dflash": gpt_oss_dflash_impl,
+    "gpt_oss_dflash_batched": gpt_oss_dflash_batched_impl,
     "deepseek_r1_galaxy": deepseek_r1_galaxy_impl,
     "whisper": whisper_impl,
     "speecht5_tts": speecht5_impl,
