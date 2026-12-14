@@ -9,13 +9,13 @@ import pytest
 from report_module.merge_release import MergeError, main, merge, parse_rc
 
 
-def _part(tmp_path, part, rc="qwen4-rc1.1-local", image_id="sha256:aa", am="a" * 40, exit_code=0, body=None):
+def _part(tmp_path, part, rc="qwen4-rc1.1-local", image_id="sha256:aa", am="a" * 40, exit_code=0, body=None, tti="b" * 40):
     d = tmp_path / f"x_{part}_{rc}"
     d.mkdir()
     (d / f"{part}.md").write_text(body or f"### {part} table\n\n| a |\n|---|\n| 1 |\n")
     (d / "run_meta.json").write_text(json.dumps({
         "rc": rc, "part": part, "host": "qb2-p05t06", "admission": "direct to vLLM (no gate)",
-        "agentic_models": {"sha": am, "dirty_files": 0}, "tt_inference_server": {"sha": "b" * 40, "dirty_files": 0},
+        "agentic_models": {"sha": am, "dirty_files": 0}, "tt_inference_server": {"sha": tti, "dirty_files": 0},
         "image": {"tag": "ghcr.io/t/vllm-server:x", "id": image_id, "repo_digests": []},
         "exit_code": exit_code, "started_utc": "20261210T200000Z", "reports": [],
     }))
@@ -166,3 +166,10 @@ def test_slice_parts_of_one_release(tmp_path):
     text = merge([_part(tmp_path / "s", p) for p in ("core", "media")])
     line = next(x for x in text.splitlines() if x.startswith("Parts not in this report:"))
     assert "AgentX" in line and "tau3 banking 97" in line and "LongBench v2 256K-1M" in line
+
+
+def test_mixed_tti_commits_are_noted_not_refused(tmp_path):
+    same = merge([_part(tmp_path, "core"), _part(tmp_path, "media")])
+    assert "different tt-inference-server commits" not in same
+    mixed = merge([_part(tmp_path, "tau3tc", tti="c" * 40), _part(tmp_path, "lb2mp")])
+    assert "qwen4-rc1.1: parts ran on different tt-inference-server commits (lb2mp: bbbbbbbbbb; tau3tc: cccccccccc)" in mixed

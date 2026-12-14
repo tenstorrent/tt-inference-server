@@ -124,6 +124,12 @@ def check_rc(parts: Sequence[Dict[str, object]]) -> List[str]:
         if len(shas) > 1:
             raise MergeError(f"{level}: parts ran on different agentic-models commits {sorted(map(str, shas))}")
     notes = []
+    # tti is the harness, not the model: a mixed tti commit is allowed (a grading-only fix) but shown
+    for level, members in sorted(by_level.items()):
+        if len({_short((m.get("tt_inference_server") or {}).get("sha")) for m in members}) > 1:
+            notes.append(f"{level}: parts ran on different tt-inference-server commits (" + "; ".join(
+                f"{m['part']}: {_short((m.get('tt_inference_server') or {}).get('sha'))}"
+                for m in sorted(members, key=lambda m: str(m["part"]))) + ")")
     if len(by_level) > 1:
         notes.append("Mixed fix levels (a fix reran only the parts it affects): " + "; ".join(
             f"{lvl}: {', '.join(sorted(m['part'] for m in ms))}" for lvl, ms in sorted(by_level.items())))
