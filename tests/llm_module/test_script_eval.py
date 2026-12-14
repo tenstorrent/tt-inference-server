@@ -136,7 +136,7 @@ def test_infra_failure_is_a_failed_task(tmp_path):
 
 def test_report_only_is_should_priority(tmp_path):
     driver, outcome = _run(
-        _task(tmp_path, _WRITE % (439, 100, 0), report_only=True, ref=45.0, tol=0.10),
+        _task(tmp_path, _WRITE % (439, 100, 0), report_only=True, ref=43.3, tol=0.10),
         tmp_path,
     )
     block = driver.parse(outcome.raw)
@@ -144,13 +144,13 @@ def test_report_only_is_should_priority(tmp_path):
         block.data["accuracy_check"] == ReportCheckTypes.FAIL
         and block.data["priority"] == "should"
     )
-    assert block.data["report_only"] and block.data["pass_bar"] == 177
+    assert block.data["report_only"] and block.data["pass_bar"] == 171
 
 
 def test_count_bar_is_floor():
     assert (
         count_bar(234, 85.5, 0.05) == 190
-        and count_bar(439, 45.0, 0.10) == 177
+        and count_bar(439, 43.3, 0.10) == 171
         and count_bar(1, 100.0, 0.0) == 1
     )
 

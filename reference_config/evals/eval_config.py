@@ -16112,10 +16112,11 @@ _QWEN4_VGI_TASK = EvalTask(
     score=EvalTaskScore(
         published_score=None,
         published_score_ref=None,
-        gpu_reference_score=45.0,
-        gpu_reference_score_ref="TT provisional (60-question sample); report-only until the full-439 baseline",
+        gpu_reference_score=43.3,
+        gpu_reference_score_ref="TT measured: mean of 3 full-439 runs on the RC2.1 row 8c2f, 12-14 "
+        "(local 0.4624, CI 0.4214, V2 gated 0.4146)",
         score_func=score_task_single_key,
-        tolerance=0.10,  # ~1.96 SE at n=439: bar 177/439
+        tolerance=0.10,  # ~1.96 SE at n=439: bar 171/439
     ),
     agentic_eval_config=ScriptEvalConfig(
         entry="llm_module/script_evals/qwen4_video/vgi.sh", report_only=True, cache_subdir="", timeout_sec=5 * 3600

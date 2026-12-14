@@ -9,7 +9,7 @@
 # bridge gateway (free port; the client HEAD-checks the proxy first, so the mirror's 404s for videos without one are
 # expected). LIMIT=N: the first N questions of public.jsonl (smoke runs; the full video set is still verified).
 # Rule (graded by tt-inference-server from result.json): correct >= floor(n * ref * (1 - 0.10)), ref = TT's full-439
-# baseline on the released row (provisional 0.450 until it lands), plus the hard rules; REPORT-ONLY until then.
+# baseline on the released row (provisional 0.433 = mean of 3 full-439 runs), plus the hard rules; REPORT-ONLY in RC2.2.
 # Env contract and exit codes: common.sh.
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

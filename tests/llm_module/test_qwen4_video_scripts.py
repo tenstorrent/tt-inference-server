@@ -87,7 +87,7 @@ def test_vgi_result_json(tmp_path):
     assert res["task"] == "vgi_public" and res["n"] == 3 and res["correct"] == 1
     assert res["errors"] == 1 and res["http_5xx"] == 1 and res["truncated"] == 1 and res["empty"] == 1
     assert res["details"]["gated"] is False and res["details"]["script_verdict"] == "FAIL"
-    assert mod.bar(439, mod.VGI_REF, mod.VGI_TOL) == 177
+    assert mod.bar(439, mod.VGI_REF, mod.VGI_TOL) == 171
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="no bash")
