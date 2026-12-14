@@ -9,7 +9,7 @@ Two Qwen4-35B-A3B release eval tasks that run a client script against the releas
 
 Env contract, exit codes and caching: `common.sh`. Each entry writes `OUT_DIR/result.json`
 (`task n correct accuracy errors empty truncated http_5xx started_at finished_at report_md details`) and a markdown
-report (`videomme_report.md` / `vgi_report.md`). `LIMIT=N` runs N questions for smoke tests.
+report (`videomme_report.md` / `vgi_report.md`). `LIMIT=N` runs N questions for smoke tests (Video-MME: the first N of its seeded shuffle; VGI: N evenly spaced over the family-grouped file).
 
 Provenance: ported from the agentic-models Qwen4 release CI (`ci/video/`, commit bb347492; clients by workstreams
 V2 (video evals) and R (CI hooks)). Changes from there: no re-serve (the release server is used as it is), the env

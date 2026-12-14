@@ -5,7 +5,7 @@
 ResultsFile (score with `vgibench score`), and the same request as vgibench.run.ask_openai: one user message
 [video_url, text], temperature=0, no max_tokens, no system prompt. Differences: stream=True (+ include_usage),
 per-record ttft_s / video_url in a side file <out>.extra.jsonl. Downscaled proxy used where present (HEAD).
-usage: vgi_stream_run.py --data DIR/public.jsonl --base-url http://127.0.0.1:8000/v1 --video-base-url URL --out F.json [--limit N]"""
+usage: vgi_stream_run.py --data DIR/public.jsonl --base-url http://127.0.0.1:8000/v1 --video-base-url URL --out F.json [--limit N (evenly spaced)]"""
 import argparse, asyncio, json, os, time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,10 +21,11 @@ ap.add_argument("--data", type=Path, required=True); ap.add_argument("--base-url
 ap.add_argument("--video-base-url", required=True); ap.add_argument("--model", default="Qwen/Qwen4-35B-A3B")
 ap.add_argument("--conc", type=int, default=4); ap.add_argument("--timeout", type=float, default=3600)
 ap.add_argument("--out", type=Path, required=True); ap.add_argument("--original", action="store_true")
-ap.add_argument("--limit", type=int, default=0, help="0: all; else the first N records of public.jsonl (smoke runs)")
+ap.add_argument("--limit", type=int, default=0, help="0: all; else N records evenly spaced over public.jsonl (smoke runs: the file is grouped by question family)")
 a = ap.parse_args()
 recs = load_jsonl(a.data)
-if a.limit: recs = recs[: a.limit]
+# evenly spaced, not the first N: public.jsonl is grouped by question family, and its first ids are all one hard family
+if a.limit: recs = [recs[int((i + 0.5) * len(recs) / a.limit)] for i in range(min(a.limit, len(recs)))]
 man = json.loads((a.data.parent / "manifest.json").read_text())
 res = ResultsFile(meta=RunMeta(model=a.model, endpoint=a.base_url, split="public", dataset_version=man["dataset_version"],
     dataset_revision="v1.0.1", harness_version=HARNESS_VERSION, run_id=a.out.stem,

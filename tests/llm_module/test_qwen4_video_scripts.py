@@ -94,3 +94,9 @@ def test_vgi_result_json(tmp_path):
 @pytest.mark.parametrize("script", ["common.sh", "videomme.sh", "vgi.sh"])
 def test_entry_scripts_parse(script):
     subprocess.run(["bash", "-n", str(VIDEO_DIR / script)], check=True)
+
+
+def test_vgi_smoke_limit_is_evenly_spaced():
+    # public.jsonl is grouped by question family; the first ids are one hard family (0/10 on the RC2.1 row)
+    src = (VIDEO_DIR / "vgi_stream_run.py").read_text()
+    assert "recs[: a.limit]" not in src and "(i + 0.5) * len(recs) / a.limit" in src
