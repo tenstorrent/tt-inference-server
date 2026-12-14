@@ -68,7 +68,7 @@ const MAX_UPSAMPLER_REPLY: usize = 1 << 20;
 /// A response larger than this is passed through unchanged rather than buffered.
 const MAX_REWRITTEN_RESPONSE: usize = 1 << 20;
 
-const REASON_DISABLED: &str = "pup disabled by request";
+pub(crate) const REASON_DISABLED: &str = "pup disabled by request";
 const REASON_UNAVAILABLE: &str = "pup service unavailable";
 const REASON_BUSY: &str = "pup service busy";
 const REASON_REJECTED: &str = "pup service rejected the request";
@@ -267,15 +267,15 @@ pub fn status(url: &str) -> Value {
 
 /// What the request phase decided, handed to the response phase.
 #[derive(Debug, Clone)]
-struct Outcome {
-    original: Option<String>,
-    upsampled: Option<String>,
-    applied: bool,
-    reason: Option<&'static str>,
+pub(crate) struct Outcome {
+    pub(crate) original: Option<String>,
+    pub(crate) upsampled: Option<String>,
+    pub(crate) applied: bool,
+    pub(crate) reason: Option<&'static str>,
 }
 
 impl Outcome {
-    fn not_applied(original: Option<String>, reason: &'static str) -> Self {
+    pub(crate) fn not_applied(original: Option<String>, reason: &'static str) -> Self {
         Self {
             original,
             upsampled: None,
@@ -290,14 +290,14 @@ impl Outcome {
 struct Collecting(Vec<u8>);
 
 #[derive(Debug, PartialEq, Eq)]
-struct Options {
-    enabled: bool,
-    required: bool,
+pub(crate) struct Options {
+    pub(crate) enabled: bool,
+    pub(crate) required: bool,
 }
 
 /// Reads the client's `pup` value. Every error is a 400; a contradiction has
 /// its own code so a client can tell it from a malformed value.
-fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
+pub(crate) fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
     let (enabled, required) = match value {
         None => (true, false),
         Some(Value::Bool(b)) => (*b, false),
@@ -408,7 +408,7 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
 
 /// Why PUP was not applied to a request that asked for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// Down or slow: a retry may work.
     Unavailable,
     /// Up but full (a 429): a retry may work.
@@ -428,7 +428,7 @@ enum Failure {
 }
 
 impl Failure {
-    fn reason(self) -> &'static str {
+    pub(crate) fn reason(self) -> &'static str {
         match self {
             Failure::Unavailable => REASON_UNAVAILABLE,
             Failure::Busy => REASON_BUSY,
@@ -450,7 +450,7 @@ impl Failure {
     }
 
     /// The error for a request with `pup.required`.
-    fn refusal(self) -> ApiError {
+    pub(crate) fn refusal(self) -> ApiError {
         let reason = self.reason();
         if matches!(self, Failure::Unavailable | Failure::Busy) {
             ApiError::new(
@@ -826,36 +826,48 @@ impl Stage for PupStage {
     }
 
     async fn on_response(&self, resp: &mut ResponseCtx) -> Result<(), StageError> {
-        let json = matches!(resp.media_type().as_deref(),
-            Some(m) if m == "application/json" || m.ends_with("+json"));
-        if json && resp.status.is_success() && resp.request.ext.get::<Outcome>().is_some() {
-            resp.ext.insert(Collecting(Vec::new()));
-        }
+        report_start(resp);
         Ok(())
     }
 
     fn on_chunk(&self, resp: &mut ResponseCtx, chunk: Bytes) -> Result<Bytes, StageError> {
-        let Some(Collecting(buf)) = resp.ext.get_mut::<Collecting>() else {
-            return Ok(chunk);
-        };
-        if buf.len() + chunk.len() > MAX_REWRITTEN_RESPONSE {
-            let mut all = std::mem::take(buf);
-            all.extend_from_slice(&chunk);
-            resp.ext.remove::<Collecting>();
-            return Ok(Bytes::from(all));
-        }
-        buf.extend_from_slice(&chunk);
-        Ok(Bytes::new())
+        Ok(report_chunk(resp, chunk))
     }
 
     fn on_end(&self, resp: &mut ResponseCtx) -> Result<Option<Bytes>, StageError> {
-        let Some(Collecting(buf)) = resp.ext.remove::<Collecting>() else {
-            return Ok(None);
-        };
-        let outcome = resp.request.ext.get::<Outcome>();
-        let rewritten = outcome.and_then(|o| annotate_response(&buf, o));
-        Ok(Some(Bytes::from(rewritten.unwrap_or(buf))))
+        Ok(report_end(resp))
     }
+}
+
+/// Response phase of a stage that left an [`Outcome`]: starts collecting a
+/// successful JSON response so the report can be added at the end.
+pub(crate) fn report_start(resp: &mut ResponseCtx) {
+    let json = matches!(resp.media_type().as_deref(),
+        Some(m) if m == "application/json" || m.ends_with("+json"));
+    if json && resp.status.is_success() && resp.request.ext.get::<Outcome>().is_some() {
+        resp.ext.insert(Collecting(Vec::new()));
+    }
+}
+
+pub(crate) fn report_chunk(resp: &mut ResponseCtx, chunk: Bytes) -> Bytes {
+    let Some(Collecting(buf)) = resp.ext.get_mut::<Collecting>() else {
+        return chunk;
+    };
+    if buf.len() + chunk.len() > MAX_REWRITTEN_RESPONSE {
+        let mut all = std::mem::take(buf);
+        all.extend_from_slice(&chunk);
+        resp.ext.remove::<Collecting>();
+        return Bytes::from(all);
+    }
+    buf.extend_from_slice(&chunk);
+    Bytes::new()
+}
+
+pub(crate) fn report_end(resp: &mut ResponseCtx) -> Option<Bytes> {
+    let Collecting(buf) = resp.ext.remove::<Collecting>()?;
+    let outcome = resp.request.ext.get::<Outcome>();
+    let rewritten = outcome.and_then(|o| annotate_response(&buf, o));
+    Some(Bytes::from(rewritten.unwrap_or(buf)))
 }
 
 impl PupStage {

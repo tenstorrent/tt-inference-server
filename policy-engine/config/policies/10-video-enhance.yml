@@ -16,6 +16,12 @@
 # prefix, backed by the same handlers. Both spellings are listed: a policy only
 # sees the path it is given, so a client on the old path would otherwise skip
 # enhancement without anyone noticing.
+#
+# The client steers it with `pup`, as for FLUX.3 klein (25-pup.yml): on by
+# default, off with `"pup": false`, and mandatory with
+# `"pup": {"required": true}` (503 if the LLM is down, 422 if it cannot apply).
+# The response gains `original_prompt`, `upsampled_prompt` and `pup`, so the
+# stage is listed in both phases with the same settings.
 name: video-t2v-enhance
 description: Rewrite text-to-video prompts. Covers the media server and the Dynamo /v1/videos shape.
 priority: 100
@@ -28,12 +34,16 @@ match:
   content_type: json
 request:
   - stage: prompt_enhancer
-    with:
+    with: &t2v
       llm: enhancer
       style: video
       max_words: 120
       skip_above_words: 150    # already-rich prompts are left alone
       cache: { max_bytes: 64MiB, ttl: 1h }
+      client_switch: true
+response:
+  - stage: prompt_enhancer
+    with: *t2v
 ---
 name: video-i2v-enhance
 description: Rewrite image-to-video prompts so they describe motion, not the (already visible) scene.
@@ -46,7 +56,23 @@ match:
   content_type: json
 request:
   - stage: prompt_enhancer
-    with:
+    with: &i2v
       llm: enhancer
       style: video_i2v
       max_words: 100
+      client_switch: true
+response:
+  - stage: prompt_enhancer
+    with: *i2v
+---
+# Whether the enhancer LLM takes requests: available or unavailable. Always 200.
+name: video-enhance-status
+description: GET /v1/videos/pup/status reports the state of the video prompt enhancer.
+priority: 100
+match:
+  method: GET
+  path: /v1/videos/pup/status
+route:
+  handler: enhancer_status
+  with:
+    llm: enhancer
