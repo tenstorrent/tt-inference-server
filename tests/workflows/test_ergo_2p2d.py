@@ -28,7 +28,7 @@ from workflows.model_spec import (
     resolve_model_spec,
 )
 from workflows.utils import get_repo_root_path
-from workflows.workflow_types import DeviceTypes
+from workflows.workflow_types import DeviceTypes, EvalLimitMode
 
 ERGO = "Amazon-FMR/Ergo"
 ERGO_BF16 = "Amazon-FMR/Ergo-bf16"
@@ -77,9 +77,50 @@ def test_ergo_runs_ioannis_plan_gpqa_terminal_bench_and_tau3():
     ]
 
 
-def test_ergo_terminal_bench_is_ergo_bf16s_unchanged():
-    # the agent reaches the model through the run's own server and name, so nothing in it names Ergo-bf16
-    assert _task(ERGO, "terminal_bench_4_1") == _task(ERGO_BF16, "terminal_bench_4_1")
+# Terminal-Bench 4.1's tasks that ask for a GPU (task.toml environment.gpus = 1, H100; checked on every task.toml at
+# harbor-framework/terminal-bench tag v4.1.0, which has 66). The Kubernetes sandbox of KIX1 has none, and Harbor raises at
+# trial creation ("Task requires 1 GPU(s) but EnvironmentType.KUBERNETES ..."), which aborts the whole job: tt-shield
+# smoke run 49398852913 lost its two running trials 25 minutes in.
+TERMINAL_BENCH_GPU_TASKS = {
+    "terminal-bench/fp8-rmsnorm-gemm",
+    "terminal-bench/jax-speedrun-gpu",
+    "terminal-bench/math-eval-grader",
+}
+
+
+def test_ergo_terminal_bench_is_ergo_bf16s_without_the_gpu_tasks():
+    task, bf16_task = (
+        _task(ERGO, "terminal_bench_4_1"),
+        _task(ERGO_BF16, "terminal_bench_4_1"),
+    )
+    config, bf16_config = task.agentic_eval_config, bf16_task.agentic_eval_config
+    assert TERMINAL_BENCH_GPU_TASKS <= set(bf16_config.task_names)
+    assert not TERMINAL_BENCH_GPU_TASKS & set(config.task_names)
+    assert (
+        len(config.task_names)
+        == len(bf16_config.task_names) - len(TERMINAL_BENCH_GPU_TASKS)
+        == config.n_tasks
+    )
+    # the CI-nightly subset: Ioannis's first 20 tasks of the dataset have one GPU task (fp8-rmsnorm-gemm), which his
+    # H200 run left unscored, so 19 are graded (9 of them solved = 47.37); the first 19 without the GPU tasks are those
+    assert task.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 19
+    # the CI-long subset (seven tasks chosen by seed) has none of them
+    assert not TERMINAL_BENCH_GPU_TASKS & set(
+        config.task_names_map[EvalLimitMode.CI_LONG]
+    )
+    # everything else is Ergo-bf16's task unchanged: the agent reaches the model through the run's own server and name
+    restored = replace(
+        task,
+        agentic_eval_config=replace(
+            config, task_names=bf16_config.task_names, n_tasks=bf16_config.n_tasks
+        ),
+        limit_samples_map={**task.limit_samples_map, EvalLimitMode.CI_NIGHTLY: 20},
+    )
+    assert restored == bf16_task
+    # the order of the remaining tasks is the dataset's, as in Ergo-bf16's list
+    assert list(config.task_names) == [
+        t for t in bf16_config.task_names if t not in TERMINAL_BENCH_GPU_TASKS
+    ]
 
 
 def test_ergo_tau3_is_ergo_bf16s_with_the_user_simulator_and_verifier_on_our_name():

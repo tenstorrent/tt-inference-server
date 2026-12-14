@@ -14651,8 +14651,8 @@ _eval_config_list = [
 # lm-eval sends hf_model_repo as the request's model, so the release needs a config of that name. Its tasks are
 # Ergo-bf16's (whose H200 references ran these same MXFP4 weights, #5686), issue #5686's plan of record: GPQA at the
 # release's six users, and Terminal-Bench 4.1 and tau3 banking unchanged except that tau3's user simulator and
-# verifier call the model by this name. The agentic two need the ergo parsers (agentic-models #420's patched
-# tt-d-gen images); AA-Omniscience stays Ergo-bf16's.
+# verifier call the model by this name, and that Terminal-Bench leaves out its GPU tasks. The agentic two need the
+# ergo parsers (agentic-models #420's patched tt-d-gen images); AA-Omniscience stays Ergo-bf16's.
 _ERGO_BF16_TASKS = {
     task.task_name: task
     for config in _eval_config_list
@@ -14660,12 +14660,42 @@ _ERGO_BF16_TASKS = {
     for task in config.tasks
 }
 _ERGO_BF16_TAU3 = _ERGO_BF16_TASKS["tau3_bench_banking"]
+# Terminal-Bench 4.1's tasks that ask for a GPU (task.toml environment.gpus = 1, H100; checked on all 66 task.toml files at
+# harbor-framework/terminal-bench tag v4.1.0). The Kubernetes sandbox of KIX1 has no GPU, and Harbor raises at trial
+# creation ("Task requires 1 GPU(s) but EnvironmentType.KUBERNETES ..."), which aborts the whole job and cancels the
+# running trials (tt-shield smoke run 49398852913, 25 minutes in). Ioannis's H200 CI-nightly run took the dataset's first
+# 20 tasks, left the one GPU task among them (fp8-rmsnorm-gemm) unscored and graded 19; the first 19 tasks without the
+# GPU tasks are those 19.
+_ERGO_TERMINAL_BENCH_GPU_TASKS = frozenset(
+    {
+        "terminal-bench/fp8-rmsnorm-gemm",
+        "terminal-bench/jax-speedrun-gpu",
+        "terminal-bench/math-eval-grader",
+    }
+)
+_ERGO_BF16_TERMINAL_BENCH = _ERGO_BF16_TASKS["terminal_bench_4_1"]
+_ERGO_TERMINAL_BENCH_CPU_TASKS = [
+    name
+    for name in _ERGO_BF16_TERMINAL_BENCH.agentic_eval_config.task_names
+    if name not in _ERGO_TERMINAL_BENCH_GPU_TASKS
+]
 _eval_config_list.append(
     EvalConfig(
         hf_model_repo="Amazon-FMR/Ergo",
         tasks=[
             replace(_ERGO_BF16_TASKS["gpqa_diamond_cot_zeroshot"], max_concurrent=6),
-            _ERGO_BF16_TASKS["terminal_bench_4_1"],
+            replace(
+                _ERGO_BF16_TERMINAL_BENCH,
+                agentic_eval_config=replace(
+                    _ERGO_BF16_TERMINAL_BENCH.agentic_eval_config,
+                    task_names=_ERGO_TERMINAL_BENCH_CPU_TASKS,
+                    n_tasks=len(_ERGO_TERMINAL_BENCH_CPU_TASKS),
+                ),
+                limit_samples_map={
+                    **_ERGO_BF16_TERMINAL_BENCH.limit_samples_map,
+                    EvalLimitMode.CI_NIGHTLY: 19,
+                },
+            ),
             replace(
                 _ERGO_BF16_TAU3,
                 agentic_eval_config=replace(
