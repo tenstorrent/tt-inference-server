@@ -8782,7 +8782,7 @@ templates:
     max_context: 1048576
     max_tokens_all_users_override: 1546240
     default_impl: false
-    tensor_cache_timeout: 10800.0
+    tensor_cache_timeout: 14400.0  # RC2.2: a fresh volume builds ~115 GB + the rpb 4 GDN layers (~30 GB, ~30 min); server wait = this + 1800 s
     env_vars:
       MESH_DEVICE: P300x2
       TT_MODEL_CLASS_OVERRIDES: Qwen4TTForCausalLM=models.autoports.qwen_qwen4_35b_a3b.tt.generator_vllm:Qwen4TTForCausalLM
@@ -8803,6 +8803,8 @@ templates:
       QWEN4_VENC: device  # device vision encoder
       QWEN4_VIDEO: '1'  # RC2.1 video (V2 patch 09, gate 13:20Z): opt-in per request via video content parts
       QWEN4_VENC_ATT_SDPA: '1'  # RC2.2 (V2 gate PASS 13:14Z): vision-tower attention via SDPA; image stall 12.6 -> 6.3 s at 4.9 MP, same greedy answers (not bitwise)
+      QMK_RPB_GDN: '4'  # RC2.2 GDN rpb 4 (B gate PASS 14:23Z, patch qwen4-v5-10): served ITL -2..-6 %; a fresh volume builds the rpb 4 GDN layers once (QWEN4_BUILD_CACHES, ~30 GB, ~30 min)
+      QMK_MV_OUT_ALIGN: '1'  # needed by rpb 4 (CB_OUT NC-block fix)
       QMK_XP_IDDEAL: '0'  # RC2 cand. 2 (B, C G-dec PASS 22:29Z): experts dealt by union position at every B (not bitwise)
       QWEN4_FAST_HOST_SAMPLER: '1'  # RC2 cand. 2b (B PD9, C G-sampler PASS 00:56Z): host-sampled steps (penalties / min_p / logprobs / json_schema) ~5x faster; same mask + distribution, other random draws
       QWEN4_PF_BUCKET_LIST: '128,512,1024,2048,3072,4096,5120,6144,8192'  # RC2 cand. 3 (A PF-BUCKETS, C truth-proxy PASS 05:26Z): + 3072/5120/6144 prefill buckets, less padding; env only

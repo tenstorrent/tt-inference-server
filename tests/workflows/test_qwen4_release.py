@@ -132,3 +132,15 @@ def test_release_script_evals_and_bars():
     assert count_bar(439, vgi.score.gpu_reference_score, vgi.score.tolerance) == 171
     assert not vmme.agentic_eval_config.report_only and vgi.agentic_eval_config.report_only
     assert not tc.agentic_eval_config.not_run_ok and not vmme.agentic_eval_config.not_run_ok
+
+
+def test_or1m_rc22_row_levers_and_cache_budget():
+    """RC2.2 row: SDPA vision tower, x3 video pixels, GDN rpb 4 (its GDN layers are built once by ensure_caches under
+    QWEN4_BUILD_CACHES, so the first-boot budget covers ~115 GB + ~30 GB)."""
+    spec = _or1m_spec()
+    env = spec.env_vars
+    assert env["QWEN4_VENC_ATT_SDPA"] == "1"
+    assert env["QMK_RPB_GDN"] == "4" and env["QMK_MV_OUT_ALIGN"] == "1"
+    assert env["QWEN4_BUILD_CACHES"] == "1" and env["QWEN4_CACHE_IN_TT_CACHE_PATH"] == "1"
+    assert spec.device_model_spec.tensor_cache_timeout >= 14400
+    assert '"videos_kwargs": {"max_pixels": 25165824}' in spec.device_model_spec.vllm_args["mm-processor-kwargs"]
