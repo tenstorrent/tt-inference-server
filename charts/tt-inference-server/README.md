@@ -292,6 +292,7 @@ All fields under `defaults` apply to every model/engine/device/impl unless overr
 | `DeepSeek-R1-0528` | galaxy |
 | `DeepSeek-R1-Distill-Llama-70B` | galaxy, p150x4, p150x8, p300x2, t3k |
 | `K2-Horizon-7B` | p300x2 |
+| `K2-Horizon-MoVA-36B-A4B` | p300x2 |
 | `Kolibri-1-BF16` | p300x2 |
 | `Llama-3.1-70B` | galaxy, p150x4, p150x8, p300x2, t3k |
 | `Llama-3.1-70B-Instruct` | galaxy, p150x4, p150x8, p300x2, t3k |
@@ -304,6 +305,9 @@ All fields under `defaults` apply to every model/engine/device/impl unless overr
 | `Llama-3.3-70B-Instruct` | galaxy, p150x4, p150x8, p300x2, t3k |
 | `Mistral-7B-Instruct-v0.3` | n150, n300, t3k |
 | `Muse-Glimmer-30B` | p300x2 |
+| `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | p300x2 |
+| `Ornith-1.5-35B-A3B` | p300x2 |
+| `Ornith-1.5-9B` | p300x2 |
 | `QwQ-32B` | galaxy, t3k |
 | `Qwen2.5-72B` | galaxy, t3k |
 | `Qwen2.5-72B-Instruct` | galaxy, t3k |
@@ -315,6 +319,7 @@ All fields under `defaults` apply to every model/engine/device/impl unless overr
 | `Qwen3-VL-32B-Instruct` | t3k |
 | `Qwen3.5-27B` | p150x4 |
 | `Qwen3.6-27B` | p150x4, p300x2 |
+| `Qwen3.6-35B-A3B` | p300x2 |
 | `Qwen3.8-27B` | p300x2 |
 | `diffusiongemma-26B-A4B-it` | p300x2 |
 | `gemma-3-27b-it` | galaxy |

@@ -1242,7 +1242,8 @@ add_executable(video_generate_request_test
     tests/unit/api/video_job_store_test.cpp
     tests/unit/api/media_url_policy_test.cpp
     tests/unit/api/wan_generations_test.cpp
-    tests/unit/api/minimax_generations_test.cpp)
+    tests/unit/api/minimax_generations_test.cpp
+    tests/unit/api/video_stage_timings_test.cpp)
 target_link_libraries(video_generate_request_test PRIVATE
     JsonCpp::JsonCpp
     GTest::gtest_main
@@ -1259,6 +1260,7 @@ add_executable(dit_runner_test
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
     src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/utils/logger.cpp)
@@ -1440,6 +1442,7 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
     src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
@@ -1597,6 +1600,7 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
     src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
@@ -2145,6 +2149,7 @@ set(SOURCES
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
     src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp

@@ -48,10 +48,26 @@ std::string MockVideoRunner::run(
       request.imagePrompts ? request.imagePrompts->size() : 0);
   // Test hook: TT_VIDEO_MOCK_DELAY_MS makes the mock behave like a slow device
   // so queued / running / cancelled states can be exercised without a chip.
+  long delayMs = 0;
   if (const char* delay = std::getenv("TT_VIDEO_MOCK_DELAY_MS");
       delay && *delay) {
-    const long ms = std::strtol(delay, nullptr, 10);
-    if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    delayMs = std::strtol(delay, nullptr, 10);
+    if (delayMs > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    }
+  }
+  // The mock "times" its stages as fractions of the delay (see the header).
+  {
+    constexpr int mockWidth = 832;
+    constexpr int mockHeight = 480;
+    tt::domain::video::VideoStageTimings timings;
+    const double delaySeconds = delayMs > 0 ? delayMs / 1000.0 : 0.0;
+    timings.denoiseSeconds = 0.8 * delaySeconds;
+    timings.vaeSeconds = 0.1 * delaySeconds;
+    timings.device = "mock";
+    timings.resolution = tt::domain::video::VideoStageTimings::formatResolution(
+        request.width.value_or(mockWidth), request.height.value_or(mockHeight));
+    stageTimings = std::move(timings);
   }
   // Test hook: TT_VIDEO_MOCK_WRITE_FILE=1 returns a small real file (an mp4
   // header, not playable) instead of a mock:// reference, so download and the

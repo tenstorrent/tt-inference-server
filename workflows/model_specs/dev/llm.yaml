@@ -409,6 +409,7 @@ templates:
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 4
         data_parallel_external_lb: true  # one vLLM engine per (1, 8) row behind vllm-router (cache_aware policy): a long agentic prefill on one row no longer stalls the other three rows' decode, and a follow-up turn lands on the row that holds its prefix
+        enable_scale_out: true  # vLLM 0.34 serves /v1/chat/completions/render only with this flag (else HTTP 403); vllm-router's cache_aware policy keys its prefix tree on those tokens and without them routes each request to the least-loaded engine. AgentX full c32 (2026-12-10, vLLM 0.34 image): prefix hit 71.4 -> 94.4 %, total 33,863 -> 56,924 tok/s
         max_num_seqs: 32  # per-engine; max_concurrency above is whole-box
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
         # "model_owned_drafter" is the plugin's sentinel: the model proposes and verifies on device.
@@ -551,6 +552,13 @@ templates:
       max_concurrency: 32
       max_context: 204800  # 200 * 1024; native ctx is 256K but a single H100 NVL (94GB, bf16 KV) caps servable ctx at ~205K (KV cache = 210,605 tokens)
       default_impl: true
+      vllm_args:
+        # The TT entries' chat frontend, so GPU references answer chat requests
+        # alike: thinking on by default, reasoning and tool calls split out.
+        enable-auto-tool-choice: true
+        tool-call-parser: gemma4
+        default-chat-template-kwargs: '{"enable_thinking": true}'
+        reasoning-parser: gemma4
   status: COMPLETE
   supported_modalities:
     - text
@@ -1387,6 +1395,7 @@ templates:
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 8
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy): the global KV head sits on 4 chips per copy instead of 8 and twice the engines prefill and decode; per-engine settings from the 12B P300X2 entry (4-chip blocks)
+        enable_scale_out: true  # vllm-router prefix routing on vLLM 0.34, see the 31B Galaxy entry
         max_num_seqs: 32  # per-engine; max_concurrency above is whole-box
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
         # "model_owned_drafter" is the plugin's sentinel: the model proposes and verifies on device.
@@ -2376,6 +2385,35 @@ templates:
     Qwen/Qwen3.8-27B:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
+
+# Qwen3.8-27B GPU reference, handwritten (the gpu-ref sweep leaves alone any
+# model with a GPU spec outside its generated block). It differs from the
+# derived row in one way: it serves images, so the lmms-eval vision eval
+# (chartqapro) gets a GPU reference. The TT rows above serve the text
+# decoder only, so they skip that task (llm_module/eval_configs.py). Text
+# prompts are served exactly as before.
+- weights:
+    - Qwen/Qwen3.8-27B
+  impl: quetzal
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 262144  # quetzal P300X2 row max_context 262144, native 262144
+      default_impl: true
+      vllm_args:
+        revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
+        tokenizer_revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
+        # ChartQA Pro sends one chart per question; no video evals.
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+        reasoning_parser: qwen3
+  status: EXPERIMENTAL
 
 - weights:
     - Qwen/Qwen3-32B
@@ -3613,6 +3651,7 @@ templates:
       vllm_args:
         data_parallel_size: 8  # the eight engines
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy), each with the 26B P300X2 entry's 4-chip settings: every engine prefills and decodes on its own (the fracture entry ran one 32-chip instance, one prefill at a time)
+        enable_scale_out: true  # vllm-router prefix routing on vLLM 0.34, see the 31B Galaxy entry
         max_num_seqs: 32  # per engine; max_concurrency above is whole-box
         prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy entry): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 (2026-12-02) -> 16384 (2026-12-03): total 104,313 -> 106,928 tok/s, prefix hit 91.1 -> 92.2 % (theoretical 94.9), TTFT p99 64.6 -> 49.8 s
         # 128-token blocks: prefix-cache hits land on the SDPA chunk alignment, so a continuation never
@@ -7003,24 +7042,6 @@ templates:
       reasoning_parser: qwen3
   status: EXPERIMENTAL
 - weights:
-  - Qwen/Qwen3.8-27B
-  impl: quetzal
-  inference_engine: VLLM
-  device_model_specs:
-  - device: GPU
-    max_concurrency: 32
-    max_context: 262144  # quetzal P300X2 row max_context 262144, native 262144
-    default_impl: true
-    vllm_args:
-      revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
-      tokenizer_revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
-      # text only, as the TT row serves the text decoder
-      limit_mm_per_prompt: {"image": 0, "video": 0}
-      enable_auto_tool_choice: true
-      tool_call_parser: qwen3_coder
-      reasoning_parser: qwen3
-  status: EXPERIMENTAL
-- weights:
   - TinyLlama/TinyLlama-1.1B-Chat-v1.0
   impl: quetzal
   inference_engine: VLLM
@@ -8372,6 +8393,8 @@ templates:
   model_type: LLM
   supported_modalities:
     - text
+    - image
+    - video
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 8
@@ -8380,8 +8403,11 @@ templates:
       default_impl: true
       tensor_cache_timeout: 14400.0
       env_vars:
-        TT_MODEL_CLASS_OVERRIDES: "Glm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,Glm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM"
+        TT_MODEL_CLASS_OVERRIDES: "Glm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForConditionalGeneration,TTGlm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForConditionalGeneration,Glm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM"
         GLM53_MESH_SHAPE: "8,4"
+        GLM53_STACK_MM: "1"  # image input: the embedding table's extra rows (one 8192-token bucket)
+        GLM53_STACK_MM_ENCODER: device  # vision tower on the same mesh
+        GLM53_STACK_MM_TOWER_PATCHES: "4096"  # patch buckets warmed at boot (4 patches per image token)
         GLM53_STACK_PREFIX: "1"
         GLM53_STACK_PREFIX_EXACT: "1"
         GLM53_PREFIX_HOST_BYTES: "68719476736"
@@ -8446,6 +8472,9 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
+        limit-mm-per-prompt: '{"image": 8, "video": 1}'  # MMMU items carry up to 7 images
+        mm-processor-kwargs: '{"images_kwargs": {"max_image_tokens": 1024}}'  # images only: a video keeps vLLM's 30,000-token video limit, cut across prefill steps
+        mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
   has_builtin_warmup: true
   env_vars:
@@ -8453,6 +8482,8 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
 
 - weights:
@@ -8535,6 +8566,8 @@ templates:
         GLM53_STACK_MM_TOWER_PATCHES: "4096"  # patch buckets warmed at boot (4 patches per image token)
         GLM53_MESH_SHAPE: "8,4"
         GLM53_STACK_PREFIX: "1"
+        GLM53_PF_PACKED: "2048:8"  # prompts <= 2048 tokens prefill packed, up to 8 per replay (image prompts too)
+        GLM53_PF_PACKED_DEVMASK: "1"
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill chunks exceed the 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D
@@ -8560,7 +8593,7 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
-        limit-mm-per-prompt: '{"image": 4, "video": 0}'
+        limit-mm-per-prompt: '{"image": 8, "video": 0}'  # MMMU items carry up to 7 images
         mm-processor-kwargs: '{"max_image_tokens": 1024}'
         mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
@@ -8570,4 +8603,104 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
+
+# Remote-served model: blaze deployment reached via `--server-url`.
+- weights:
+    - tencent/Hy4-flash
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 9
+      max_context: 1048576
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    tencent/Hy4-flash:
+      remote_api_model: tencent/Hy4-flash
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md).
+# 8xH200 TP8 serving tencent/Hy4-flash-FP8 with DFly2 (5 drafts), per
+# recipes.vllm.ai/tencent/Hy4-flash?hardware=h200, but at the checkpoint's full
+# 1M context instead of the recipe's 8K. Served as tencent/Hy4-flash.
+- weights:
+    - tencent/Hy4-flash
+  impl: tt_transformers
+  inference_engine: VLLM
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 16
+      max_context: 1048576  # 1024 * 1024, native max_position_embeddings
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    tencent/Hy4-flash:
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md):
+# 8xH200 TP8 serving amd/Mistral-Large-4-1T-A52B-Quark-MXFP4 (MXFP4 routed
+# experts; the recipe's FP8 checkpoint needs two H200 nodes) with DSpark spec
+# decode, under the served name mistralai/Mistral-Large-4-1T-A52B. It serves
+# images so ChartQA Pro runs.
+- weights:
+    - mistralai/Mistral-Large-4-1T-A52B
+  impl: tt_transformers
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 1048576  # checkpoint's full 1M; the recipe validates only 256K, where TB 4.1 trials overflow
+      default_impl: true
+      vllm_args:
+        tokenizer_mode: mistral
+        config_format: mistral
+        load_format: mistral
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: mistral
+        reasoning_parser: mistral
+  status: EXPERIMENTAL
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md)
+# for Kimi-K3.1-Pro, served under its HF repo name. The checkpoint ships
+# MXFP4 weights (quantization-aware trained). It serves images so ChartQA Pro
+# runs.
+- weights:
+    - moonshotai/Kimi-K3.1-Pro
+  impl: tt_transformers
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 1048576  # 1024 * 1024
+      default_impl: true
+      vllm_args:
+        trust_remote_code: true
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: kimi_k3
+        reasoning_parser: kimi_k3
+  status: EXPERIMENTAL
+  metadata:
+    moonshotai/Kimi-K3.1-Pro:
+      # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
+      # spec-decode, agentic-traces) must trust remote code to load it.
+      tokenizer_trust_remote_code: true
