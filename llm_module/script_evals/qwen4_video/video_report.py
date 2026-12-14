@@ -20,9 +20,9 @@ import sys
 from datetime import datetime, timezone
 
 VGI_N, VGI_MIN_ANSWERED_FRAC, VGI_MAX_BAD = 439, 0.90, 0.02
-# reference: mean of 3 TT full-439 runs on the RC2.1 row (203/185/182; provisional)
+# reference: mean of 3 TT full-439 runs on the RC2.1 row (203/185/182)
 VGI_REF, VGI_TOL, VGI_GATED = 0.433, 0.10, False  # tolerance 0.10 ~ 1.96 SE at n=439, until a repeat-run spread exists
-VGI_REF_SOURCE = "PROVISIONAL: V2 60-question sample on the RC2.1 row (TT full-439 baseline pending)"
+VGI_REF_SOURCE = "TT measured: mean of 3 full-439 runs on the RC2.1 row 8c2f, 12-14 (local 0.4624, CI 0.4214, V2 gated 0.4146)"
 VMME_N, VMME_REF, VMME_TOL = 234, 0.855, 0.05  # TT-measured reference (V2); tolerance 0.05 ~ 1.96 SE at n=234
 VMME_REF_SOURCE = "TT measured: RC2.1 gate 8c2f, 234 q card sampling, 12-13"
 RESULT_KEYS = ("task", "n", "correct", "accuracy", "errors", "empty", "truncated", "http_5xx", "started_at",

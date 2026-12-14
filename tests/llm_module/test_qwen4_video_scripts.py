@@ -100,3 +100,14 @@ def test_vgi_smoke_limit_is_evenly_spaced():
     # public.jsonl is grouped by question family; the first ids are one hard family (0/10 on the RC2.1 row)
     src = (VIDEO_DIR / "vgi_stream_run.py").read_text()
     assert "recs[: a.limit]" not in src and "(i + 0.5) * len(recs) / a.limit" in src
+
+
+def test_vgi_report_reference_matches_the_tti_task():
+    """The script's own report states the same reference as the tti vgi_public task (12-14: mean of 3 full runs)."""
+    from reference_config.evals.eval_config import _QWEN4_VGI_TASK
+
+    spec = importlib.util.spec_from_file_location("video_report", VIDEO_DIR / "video_report.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert round(mod.VGI_REF * 100, 1) == _QWEN4_VGI_TASK.score.gpu_reference_score
+    assert mod.VGI_REF_SOURCE in str(_QWEN4_VGI_TASK.score.gpu_reference_score_ref)
