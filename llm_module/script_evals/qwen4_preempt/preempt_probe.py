@@ -10,7 +10,8 @@ Grading data written to OUT_DIR/result.json (ScriptEvalDriver contract):
   counters = errors (request errors), http_5xx (HTTP or in-stream 5xx), empty (200 without tokens),
              truncated (users with fewer than DECODE tokens), engine_dead (/health not 200 at any sample after start),
              no_preemption (1 if vllm:num_preemptions never rose),
-             design_error (requests the server rejected with 4xx = the task sized something wrong, not a server result)
+             design_error (requests the server rejected with a 4xx other than 429 = the task sized something wrong),
+             throttled (429s: with 5 requests on a 4-seat row the overload gate must not fire, so this is a server finding)
 Every prompt is sized with the server's /tokenize on the exact chat messages (same chat_template_kwargs as the
 request) and checked before any load is sent: user prompt + DECODE and big prompt + 64 stay >= 1024 tokens under
 max_model_len, 4 user prompts fit the pool (all 4 admitted) and 4 x (prompt + DECODE) overflows it (decode growth
@@ -259,10 +260,11 @@ def ok(r):
     return (r.get("completion") or 0) >= (DEC if r["kind"] == "user" else 1)
 
 
-is4xx = lambda r: isinstance(r.get("status"), int) and 400 <= r["status"] < 500
+is4xx = lambda r: isinstance(r.get("status"), int) and 400 <= r["status"] < 500 and r["status"] != 429
 counters = {
-    "errors": sum(1 for r in all_res if (r.get("status") != 200 or r.get("err")) and not is4xx(r)),
+    "errors": sum(1 for r in all_res if (r.get("status") != 200 or r.get("err")) and not is4xx(r) and r.get("status") != 429),
     "design_error": sum(1 for r in all_res if is4xx(r)),
+    "throttled": sum(1 for r in all_res if r.get("status") == 429),
     "http_5xx": sum(1 for r in all_res if r.get("http_5xx")),
     "empty": sum(1 for r in all_res if r.get("status") == 200 and not r.get("err") and not r.get("completion")),
     "truncated": sum(1 for r in all_res if r["kind"] == "user" and r.get("status") == 200 and not r.get("err")
@@ -282,7 +284,7 @@ result = {"n": n_expected, "correct": correct, "accuracy": correct / n_expected,
           "rounds": ROUNDS, "started_at": STARTED, "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
           "report_md": report, "details": [{k: r.get(k) for k in ("name", "status", "ttft_s", "e2e_s", "completion", "err", "id", "tail")} for r in all_res]}
 json.dump(result, open(os.path.join(OUT, "result.json"), "w"), indent=1)
-rec(event="summary", **{k: result[k] for k in ("n", "correct", "errors", "design_error", "http_5xx", "empty", "truncated", "engine_dead", "no_preemption", "preempt_delta", "health_after")})
+rec(event="summary", **{k: result[k] for k in ("n", "correct", "errors", "design_error", "throttled", "http_5xx", "empty", "truncated", "engine_dead", "no_preemption", "preempt_delta", "health_after")})
 if counters["design_error"]:
     not_run(f"task design error: {counters['design_error']} request(s) rejected with 4xx (first: "
             + next((r.get("err") or "")[:200] for r in all_res if is4xx(r)) + "); result.json kept for inspection")

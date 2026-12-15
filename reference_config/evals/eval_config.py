@@ -16164,7 +16164,7 @@ _QWEN4_PREEMPT_TASK = EvalTask(
         entry="llm_module/script_evals/qwen4_preempt/preempt.sh",
         cache_subdir="",
         timeout_sec=2 * 3600,
-        zero_counters=("errors", "empty", "truncated", "http_5xx", "engine_dead", "no_preemption", "design_error"),
+        zero_counters=("errors", "empty", "truncated", "http_5xx", "engine_dead", "no_preemption", "design_error", "throttled"),
     ),
     limit_samples_map={EvalLimitMode.SMOKE_TEST: 1},
 )
