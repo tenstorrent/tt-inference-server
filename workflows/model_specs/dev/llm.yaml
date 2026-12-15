@@ -8819,6 +8819,7 @@ templates:
       QSA_PF_SPARSE_PAIR: '1'
       QSA_PF_SCORE2: '1'
       QSA_PF_SELBM: '1'
+      QSA_PF_KVRM_V3: '1'  # RC2.3 (B, KVAB identity PASS, bitwise): bfp8 KV rows decoded on all RISCs in the prefill reader
       TT_METAL_OPERATION_TIMEOUT_SECONDS: '300.0'
       VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: '600'
     vllm_args:
@@ -8857,6 +8858,9 @@ templates:
       fabric_config: FABRIC_2D_TORUS_X
       worker_l1_size: 1268832
       l1_small_size: 24576
+      # RC2.3 (P): 1 prefill step per 4 decode steps while a prompt prefills (plugin default 2:1)
+      decode_interleave_prefill_steps: 1
+      decode_interleave_decode_steps: 4
   status: FUNCTIONAL
   has_builtin_warmup: true
   metadata:
