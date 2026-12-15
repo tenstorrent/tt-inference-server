@@ -54,6 +54,13 @@ QUAD_MESH_GRAPH_DESCRIPTOR = (
 )
 # In a media worker container: the rank variables, saved at start for its ranks to source.
 RANK_ENV_FILE = "/tmp/tt_rank_env.sh"
+# Run as root before the multi-host entrypoint, which replaces the image's
+# docker-entrypoint.sh. A new named volume is root's, and the ranks, as
+# CONTAINER_USER, write the tt_dit weight cache under it. A host directory keeps its owner.
+OWN_CACHE_ROOT = (
+    '[ -d "$CACHE_ROOT" ] && [ "$(stat -c %u "$CACHE_ROOT")" = 0 ] && '
+    f'chown {CONTAINER_USER}: "$CACHE_ROOT"; '
+)
 
 
 def _short_uuid():
@@ -670,7 +677,7 @@ class MultiHostOrchestrator:
         # The ranks on the other hosts do not get mpirun's -x variables, so the
         # worker saves them, by name, before sshd takes over.
         save_env = (
-            f"(umask 077; for n in {env_names}; do "
+            OWN_CACHE_ROOT + f"(umask 077; for n in {env_names}; do "
             '[ -n "${!n+x}" ] && printf "export %s=%q\\n" "$n" "${!n}"; '
             f"done > {RANK_ENV_FILE}); chown {CONTAINER_USER} {RANK_ENV_FILE}; "
             "exec /usr/local/bin/multihost_entrypoint.sh"
@@ -765,9 +772,10 @@ class MultiHostOrchestrator:
             "--mount", f"type=bind,src={self.shared_storage_root},dst={self.shared_storage_root}",
             "-e", "MULTIHOST_ROLE=controller",
             "-e", "SSH_CONFIG_SRC=/tmp/ssh_config",
-            "--entrypoint", "/usr/local/bin/multihost_entrypoint.sh",
+            "--entrypoint", "bash",
             self.docker_image,
-            "bash", "-c", launch,
+            "-c", OWN_CACHE_ROOT
+            + f"exec /usr/local/bin/multihost_entrypoint.sh bash -c {shlex.quote(launch)}",
         ]
         # fmt: on
 

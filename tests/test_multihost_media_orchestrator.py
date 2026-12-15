@@ -92,8 +92,20 @@ def test_worker_saves_the_rank_variables_its_ranks_source(
     assert f"> {multihost_orchestrator.RANK_ENV_FILE})" in save_env
     assert "umask 077" in save_env
     assert "do-not-print" not in " ".join(worker)
-    rank_command = controller[-1].split(" bash -c ")[1]
+    rank_command = controller[-1].split(" bash -c ")[-1]
     assert f". {multihost_orchestrator.RANK_ENV_FILE};" in rank_command
+
+
+def test_every_container_owns_its_cache_root_before_the_entrypoint(
+    tmp_path, single_host_command, dotenv
+):
+    orchestrator = _orchestrator(tmp_path)
+    worker, _ = orchestrator.generate_worker_docker_command("host-1", rank=1)
+    controller, _ = orchestrator.generate_controller_docker_command()
+
+    for command in (worker, controller):
+        assert command[command.index("--entrypoint") + 1] == "bash"
+        assert command[-1].startswith(multihost_orchestrator.OWN_CACHE_ROOT)
 
 
 def test_controller_starts_every_rank_under_tt_run(
@@ -103,10 +115,8 @@ def test_controller_starts_every_rank_under_tt_run(
 
     assert name.startswith("tt-controller-")
     assert "MULTIHOST_ROLE=controller" in command
-    assert command[command.index("--entrypoint") + 1].endswith(
-        "multihost_entrypoint.sh"
-    )
-    assert command[-4:-1] == [IMAGE, "bash", "-c"]
+    assert command[-3:-1] == [IMAGE, "-c"]
+    assert "exec /usr/local/bin/multihost_entrypoint.sh bash -c " in command[-1]
     launch = command[-1]
     assert "tt-run" in launch
     assert "32x4_quad_bh_galaxy_torus_xy_graph_descriptor.textproto" in launch
