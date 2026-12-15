@@ -2176,6 +2176,10 @@ templates:
         QB2_PF_TRACE: "1"
         QB2_SLOT_TRACE: "1"
         QB2_PF_TRACE_KEYS: "256:0,512:0,1024:0"
+      known_issues:
+        - workflow_type: SPEC_TESTS
+          task_name: test_non_uniform_seeding
+          reason: "Same-seed requests under 32-way concurrent load can return different (coherent) text: decode samples on device per batch slot, so a seed reproduces only within the same batch layout (as qwen36_27b_qb2 and ornith15_35b_a3b_qb2). Lone-request seed reproducibility passes (test_seed_reproducibility, test_determinism_parameters); spec_tests run 49526963396 passed the other 8 cases."
       override_tt_config:
         sample_on_device_mode: decode_only
         trace_region_size: 536870912
