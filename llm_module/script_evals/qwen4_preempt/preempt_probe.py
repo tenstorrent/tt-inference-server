@@ -84,10 +84,13 @@ except requests.RequestException as e:
     not_run(f"/metrics not reachable ({type(e).__name__})")
 if metric(mt, "vllm:num_preemptions_total") is None and metric(mt, "vllm:num_preemptions") is None:
     not_run("/metrics has no vllm:num_preemptions counter")
-pool_m = re.search(r'kv_cache_size_tokens="(\d+)"', mt)  # vllm:cache_config_info label
+# the device pool: vllm:cache_config_info's kv_cache_size_tokens label only. \b keeps vllm:kv_offload_config_info's
+# cpu_kv_cache_size_tokens (the host tier, ~9.3M on RC2.3) out: matching it sized each user > max_model_len (all 400)
+pool_m = re.search(r'^vllm:cache_config_info\{[^}]*\bkv_cache_size_tokens="(\d+)"', mt, re.M)
 POOL = int(os.environ.get("PREEMPT_POOL") or (pool_m.group(1) if pool_m else 1546240))
-PER = int(POOL * 0.239)  # 4 x (PER + DEC) > POOL; 370K on the 4-seat or1m row (pool 1546240)
-BIG = min(int(os.environ.get("PREEMPT_BIG", 1000000)), int(models.get("max_model_len") or 1048576) - 2048)
+MAXLEN = int(models.get("max_model_len") or 1048576)
+PER = min(int(POOL * 0.239), MAXLEN - DEC - 4096)  # 4 x (PER + DEC) > POOL; 370K on the 4-seat or1m row (pool 1546240)
+BIG = min(int(os.environ.get("PREEMPT_BIG", 1000000)), MAXLEN - 2048)
 
 WORDS = ("harbor lantern granite tide ledger compass beacon gull rope anchor cedar storm north mast keel "
          "signal shoal pilot ember fathom drift quay weather slate brine cormorant").split()
