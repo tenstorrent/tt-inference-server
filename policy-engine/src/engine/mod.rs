@@ -250,6 +250,7 @@ impl Engine {
                 policies: Vec::new(),
                 stages: Vec::new(),
                 upstream_ttfb: None,
+                overhead: None,
                 outcome: "ok",
                 error: None,
                 fields: Vec::new(),
@@ -802,6 +803,12 @@ fn outcome_name(o: StageOutcome) -> &'static str {
 
 fn seal(reply: Reply, mut completion: Completion) -> Response<Body> {
     completion.record.status = reply.response.status().as_u16();
+    let head = completion.started.elapsed();
+    let overhead = head.saturating_sub(completion.record.upstream_ttfb.unwrap_or_default());
+    completion
+        .route_metrics
+        .observe_overhead(overhead.as_secs_f64());
+    completion.record.overhead = Some(overhead);
     let (parts, body) = reply.response.into_parts();
     let tap = Tap::new(body, reply.chunk_stages, reply.rctx, reply.idle, completion);
     Response::from_parts(parts, boxed(tap))
