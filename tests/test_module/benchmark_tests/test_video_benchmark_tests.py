@@ -210,6 +210,7 @@ def test_every_dev_wan_i2v_variant_but_prodia_has_a_step_profile():
     [
         ("Wan-AI/Wan2.2-I2V-A14B-Diffusers", "GALAXY", (81, 1280, 720)),
         ("Wan-AI/Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY", (81, 1280, 720)),
+        ("Wan-AI/Wan2.2-T2V-A14B-Diffusers", "QUAD_GALAXY", (81, 1280, 720)),
         ("Wan-AI/Wan2.2-T2V-A14B-Diffusers", "T3K", (81, 832, 480)),
         ("Wan-AI/Wan2.2-I2V-A14B-Diffusers", "P300X2", (81, 832, 480)),
         ("genmo/mochi-1-preview", "T3K", None),

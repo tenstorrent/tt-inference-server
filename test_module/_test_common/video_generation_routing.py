@@ -92,13 +92,24 @@ def uses_generations_api(model_name: str) -> bool:
     return model_name.split("/")[-1] in GENERATIONS_API_SUBMIT_ENDPOINTS
 
 
+WAN22_720P_DEVICES = frozenset({"BLACKHOLE_GALAXY", "QUAD_GALAXY"})
+
+
 def wan_size_for_device(device: Any) -> str:
-    """Wan2.2's size tier on ``device``: 720p on a Blackhole Galaxy, the only
-    mesh whose tt_dit preset serves it, and 480p elsewhere. The tests send
+    """Wan2.2's size tier on ``device``: 720p on a Blackhole Galaxy or the quad,
+    the meshes whose tt_dit preset serves it, and 480p elsewhere. The tests send
     16:9, the one aspect ratio every preset serves."""
     return (
-        "720p" if device is not None and device.name == "BLACKHOLE_GALAXY" else "480p"
+        "720p" if device is not None and device.name in WAN22_720P_DEVICES else "480p"
     )
+
+
+def wan_i2v_served_shapes(device: Any) -> list[tuple[int, int]]:
+    """Wan2.2 I2V shapes ``device`` serves: 720p only on the quad, whose
+    tt-metal SDPA chunk table has no 480p entry; every shape elsewhere."""
+    if device is not None and device.name == "QUAD_GALAXY":
+        return [s for s, (_, size) in WAN22_I2V_SHAPES.items() if size == "720p"]
+    return list(WAN22_I2V_SHAPES)
 
 
 def _load_fixture_image_base64() -> str:
