@@ -139,6 +139,8 @@ future security stages to `reject`.
     skip_above_words: 150      # leave already-rich prompts alone
     max_input_chars: 4000      # longer prompts pass through
     cache: { enabled: true, max_bytes: 64MiB, ttl: 1h }
+    client_switch: true        # the client's `pup` key turns it off or makes it required, as for klein;
+                               # list the stage under `response:` too for the report in the reply
     # system_prompt / system_prompt_file / user_template / temperature / max_tokens /
     # refusal_patterns / strip_reasoning / expose_header / max_body_bytes: see src/stages/enhancer.rs and prompt_enhancer.rs
 ```
@@ -223,7 +225,7 @@ uploads simply does not match), `all`, `any`, `not`,
 [config/policies/25-pup.yml](config/policies/25-pup.yml); opt-in policies for the sync
 `/v1/images/*` routes are in [config/examples/pup-sync](config/examples/pup-sync); list it under both `request:` and
 `response:`; a browser demo is in [examples/pup-demo](examples/pup-demo)), `request_headers` / `response_headers`
-(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
+(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `enhancer_status` (enhancer LLM breaker state), `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
 
 ## Extending it
 

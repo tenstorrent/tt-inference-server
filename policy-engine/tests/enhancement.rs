@@ -642,3 +642,263 @@ async fn enhancement_is_visible_in_metrics_and_the_access_log() {
     assert!(text.contains(r#"policy_enhancer_results_total{policy="video-enhance",result="cached",stage="prompt_enhancer"} 1"#));
     assert!(text.contains(r#"policy_llm_requests_total{llm="enhancer",outcome="ok"} 1"#));
 }
+
+// `client_switch`: the client steers the stage with `pup`, as for FLUX.3 klein.
+
+fn switched_policy() -> String {
+    r#"
+policies:
+  - name: video-enhance
+    match: { method: POST, path: /v1/videos/generations, content_type: json }
+    request:
+      - stage: prompt_enhancer
+        with: &e { llm: enhancer, style: video, skip_above_words: 5, client_switch: true }
+    response:
+      - stage: prompt_enhancer
+        with: *e
+  - name: video-enhance-status
+    match: { method: GET, path: /v1/videos/pup/status }
+    route:
+      handler: enhancer_status
+      with: { llm: enhancer }
+"#
+    .to_string()
+}
+
+#[tokio::test]
+async fn switched_enhancement_is_reported_in_the_response() {
+    let h = Harness::with_policies(&switched_policy()).await;
+    let resp = h
+        .post_json("/v1/videos/generations", r#"{"prompt":"a cat","seed":7}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        h.mock.state.last_upstream().json(),
+        serde_json::json!({"prompt": "ENHANCED[a cat]", "seed": 7})
+    );
+    let v = resp.json();
+    assert_eq!(v["original_prompt"], "a cat");
+    assert_eq!(v["upsampled_prompt"], "ENHANCED[a cat]");
+    assert_eq!(
+        v["pup"],
+        serde_json::json!({"applied": true, "reason": null})
+    );
+}
+
+#[tokio::test]
+async fn pup_false_turns_enhancement_off_and_never_reaches_the_upstream() {
+    let h = Harness::with_policies(&switched_policy()).await;
+    let resp = h
+        .post_json(
+            "/v1/videos/generations",
+            r#"{"prompt":"a cat","pup":false}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(h.mock.state.llm_call_count(), 0);
+    assert_eq!(
+        h.mock.state.last_upstream().json(),
+        serde_json::json!({"prompt": "a cat"})
+    );
+    assert_eq!(resp.header("x-policy-prompt-enhanced"), Some("disabled"));
+    assert_eq!(
+        resp.json()["pup"],
+        serde_json::json!({"applied": false, "reason": "pup disabled by request"})
+    );
+}
+
+#[tokio::test]
+async fn required_and_llm_down_is_a_503() {
+    let h = Harness::with_policies(&switched_policy()).await;
+    h.mock.state.set_llm(LlmBehavior {
+        status: 500,
+        ..Default::default()
+    });
+    let resp = h
+        .post_json(
+            "/v1/videos/generations",
+            r#"{"prompt":"a cat","pup":{"required":true}}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp.json()["error"]["code"], "pup_unavailable");
+    assert!(h.mock.state.upstream_requests().is_empty());
+
+    // Without `required` the original prompt goes through, as before.
+    let resp = h
+        .post_json("/v1/videos/generations", r#"{"prompt":"a cat"}"#)
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        h.mock.state.last_upstream().json(),
+        serde_json::json!({"prompt": "a cat"})
+    );
+    assert_eq!(
+        resp.json()["pup"],
+        serde_json::json!({"applied": false, "reason": "pup service unavailable"})
+    );
+}
+
+#[tokio::test]
+async fn shipped_video_policies_cover_the_generation_api() {
+    let h = Harness::builder()
+        .top("policies_dir: policies\n")
+        .file(
+            "policies/10-video-enhance.yml",
+            include_str!("../config/policies/10-video-enhance.yml"),
+        )
+        .start()
+        .await;
+    let system = |h: &Harness| {
+        h.mock.state.last_llm().json()["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    for path in [
+        "/v1/generations/Lightricks/LTX-2.3-Fast",
+        "/v1/generations/fastvideo/minimax-h3-t2va-fasth3",
+        "/v1/generations/minimaxai/minimax-h3-fl2va",
+    ] {
+        let resp = h.post_json(path, r#"{"prompt":"a cat"}"#).await;
+        assert_eq!(resp.json()["pup"]["applied"], true, "{path}");
+        assert!(!system(&h).contains("not what it looks like"), "{path}");
+    }
+
+    for (path, body) in [
+        (
+            "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+            r#"{"prompt":"a dog","first_frame":{"url":"x"}}"#,
+        ),
+        (
+            "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
+            r#"{"prompt":"a horse","last_frame":{"url":"x"}}"#,
+        ),
+        (
+            "/v1/generations/wan-ai/wan2.2-i2v-a14b",
+            r#"{"prompt":"a goat","image":{"url":"x"}}"#,
+        ),
+    ] {
+        let calls = h.mock.state.llm_call_count();
+        let resp = h.post_json(path, body).await;
+        assert_eq!(resp.json()["pup"]["applied"], true, "{path}");
+        assert_eq!(
+            h.mock.state.llm_call_count(),
+            calls + 1,
+            "{path}: one rewrite"
+        );
+        assert!(system(&h).contains("not what it looks like"), "{path}");
+    }
+
+    let calls = h.mock.state.llm_call_count();
+    h.post_json(
+        "/v1/generations/minimaxai/minimax-h3-ref2va",
+        r#"{"prompt":"a bird"}"#,
+    )
+    .await;
+    assert_eq!(
+        h.mock.state.llm_call_count(),
+        calls,
+        "Ref2VA is not matched"
+    );
+}
+
+#[tokio::test]
+async fn required_and_a_refusal_or_bad_request_is_a_422() {
+    let h = Harness::with_policies(&switched_policy()).await;
+    let body = r#"{"prompt":"a cat","pup":{"required":true}}"#;
+    h.mock.state.set_llm(LlmBehavior {
+        reply: LlmReply::Text("I'm sorry, but I can't help with that request.".into()),
+        ..Default::default()
+    });
+    let resp = h.post_json("/v1/videos/generations", body).await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(resp.json()["error"]["code"], "pup_not_applicable");
+    assert_eq!(resp.header("retry-after"), None);
+
+    h.mock.state.set_llm(LlmBehavior {
+        status: 400,
+        ..Default::default()
+    });
+    let resp = h.post_json("/v1/videos/generations", body).await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn required_but_not_applicable_is_a_422() {
+    let h = Harness::with_policies(&switched_policy()).await;
+    let resp = h
+        .post_json(
+            "/v1/videos/generations",
+            r#"{"prompt":"one two three four five six","pup":{"required":true}}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(resp.json()["error"]["code"], "pup_not_applicable");
+
+    let resp = h
+        .post_json(
+            "/v1/videos/generations",
+            r#"{"seed":1,"pup":{"required":true}}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(h.mock.state.llm_call_count(), 0);
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_bad_pup_value_is_a_400() {
+    let h = Harness::with_policies(&switched_policy()).await;
+    let resp = h
+        .post_json(
+            "/v1/videos/generations",
+            r#"{"prompt":"a cat","pup":"yes"}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
+async fn without_the_switch_pup_is_not_read() {
+    let h = Harness::with_policies(&video_policy("")).await;
+    let resp = h
+        .post_json(
+            "/v1/videos/generations",
+            r#"{"prompt":"a cat","pup":false}"#,
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        h.mock.state.last_upstream().json(),
+        serde_json::json!({"prompt": "ENHANCED[a cat]", "pup": false})
+    );
+}
+
+#[tokio::test]
+async fn enhancer_status_follows_the_llm_breaker() {
+    let h = Harness::builder()
+        .llm("breaker: { failure_threshold: 1, cooldown: 60s }")
+        .policies(&switched_policy())
+        .start()
+        .await;
+    let status = h.get("/v1/videos/pup/status").await.json();
+    assert_eq!(status["state"], "available");
+    assert_eq!(status["breaker_open"], false);
+    assert_eq!(status["llm"], "enhancer");
+
+    h.mock.state.set_llm(LlmBehavior {
+        status: 500,
+        ..Default::default()
+    });
+    h.post_json("/v1/videos/generations", r#"{"prompt":"a cat"}"#)
+        .await;
+    let resp = h.get("/v1/videos/pup/status").await;
+    assert_eq!(resp.status, StatusCode::OK);
+    let status = resp.json();
+    assert_eq!(status["state"], "unavailable");
+    assert_eq!(status["breaker_open"], true);
+}

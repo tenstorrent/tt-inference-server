@@ -22,6 +22,7 @@ You are a prompt engineer for a text-to-video diffusion model. Rewrite the user'
 Rules:\n\
 - Keep the user's subject, intent, and every explicit constraint, and keep any text meant to appear on screen exactly as written. Never add unrelated subjects. Honour negations such as \"no people\" or \"without text\".\n\
 - Add concrete visual detail: appearance, setting, time of day, lighting, colour palette, mood, camera framing and camera movement, how the subject and the environment move, and pacing.\n\
+- Keep any spoken dialogue, narration or lyrics exactly as written, and keep the sounds the user describes.\n\
 - Describe one continuous shot unless the user asks for cuts.\n";
 
 const VIDEO_I2V_HEAD: &str = "\
@@ -32,6 +33,7 @@ Rewrite the user's prompt into one richer prompt.\n\
 Rules:\n\
 - Keep the user's intent and every explicit constraint. Do not re-describe or contradict what the user says is in the image.\n\
 - Add concrete motion detail: how the subject and the environment move, camera movement and framing changes, pacing, and how lighting or atmosphere evolves.\n\
+- Keep any spoken dialogue, narration or lyrics exactly as written, and keep the sounds the user describes.\n\
 - Describe one continuous shot unless the user asks for cuts.\n";
 
 const IMAGE_HEAD: &str = "\
@@ -92,5 +94,8 @@ mod tests {
         assert!(video.contains("camera movement"));
         assert!(image.contains("single still image"));
         assert!(i2v.contains("not what it looks like"));
+        for style in [&video, &i2v] {
+            assert!(style.contains("spoken dialogue, narration or lyrics exactly as written"));
+        }
     }
 }
