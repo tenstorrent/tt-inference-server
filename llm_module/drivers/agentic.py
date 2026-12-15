@@ -29,6 +29,9 @@ from .base import DriverResult, LLMDriver
 
 logger = logging.getLogger(__name__)
 
+# ``extra_docker_compose`` paths in the eval config are relative to it.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
 
 def _openai_model_name(model: str) -> str:
     """Add LiteLLM's provider prefix to the server's model ID.
@@ -273,6 +276,9 @@ def build_harbor_config(
         environment_kwargs=(
             cfg.environment_kwargs if cfg.environment_type == "kubernetes" else {}
         ),
+        extra_docker_compose=[
+            _REPO_ROOT / path for path in getattr(cfg, "extra_docker_compose", [])
+        ],
         harbor_timeout_sec=cfg.harbor_timeout_sec,
         llm_timeout_sec=cfg.llm_timeout_sec,
         per_task_overhead_sec=cfg.per_task_overhead_sec,

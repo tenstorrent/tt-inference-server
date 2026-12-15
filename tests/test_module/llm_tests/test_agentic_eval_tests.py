@@ -950,6 +950,82 @@ class TestHarborHarness:
             assert run_harbor(cfg) == 124
 
 
+@patch.object(harbor, "_docker_host_address", return_value="172.17.0.1")
+class TestTau3UserLlmArgsOverlay:
+    """tencent/Hy4's tau3 eval hands the user simulator its own LLM args
+    through a compose overlay; no other eval changes."""
+
+    @staticmethod
+    def _harbor_config(model: str, task_name: str, tmp_path) -> Dict[str, Any]:
+        from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+
+        (task,) = [t for t in ALL_EVAL_CONFIGS[model].tasks if t.task_name == task_name]
+        cfg = build_harbor_config(
+            task,
+            _server(),
+            DriverContext(output_dir=tmp_path, device="N150"),
+            n_tasks=1,
+        )
+        return json.loads(harbor._write_harbor_config(cfg).read_text())
+
+    def test_hy4_tau3_carries_the_overlay_and_the_args(self, _host, tmp_path):
+        from reference_config.evals.eval_config import TAU3_USER_LLM_ARGS_COMPOSE
+
+        environment = self._harbor_config(
+            "tencent/Hy4", "tau3_bench_banking", tmp_path
+        )["environment"]
+        repo_root = Path(__file__).resolve().parents[3]
+        overlay = repo_root / TAU3_USER_LLM_ARGS_COMPOSE
+        assert environment["extra_docker_compose"] == [str(overlay)]
+        assert overlay.is_file()
+        args = json.loads(environment["env"]["TAU2_USER_LLM_ARGS_JSON"])
+        assert args == {
+            "extra_body": {"chat_template_kwargs": {"reasoning_effort": "no_think"}},
+            "max_tokens": 8192,
+        }
+        # vLLM lets a top-level reasoning_effort override chat_template_kwargs.
+        assert "reasoning_effort" not in args
+
+    def test_the_overlay_adds_only_the_args_to_the_simulator(self, _host):
+        import yaml
+
+        from reference_config.evals.eval_config import TAU3_USER_LLM_ARGS_COMPOSE
+
+        repo_root = Path(__file__).resolve().parents[3]
+        overlay = yaml.safe_load((repo_root / TAU3_USER_LLM_ARGS_COMPOSE).read_text())
+        assert overlay == {
+            "services": {
+                "tau3-runtime": {
+                    "environment": [
+                        "TAU2_USER_LLM_ARGS_JSON=${TAU2_USER_LLM_ARGS_JSON:-}"
+                    ]
+                }
+            }
+        }
+
+    def test_hy4_preview_tau3_is_unchanged(self, _host, tmp_path):
+        environment = self._harbor_config(
+            "tencent/Hy4-preview", "tau3_bench_banking", tmp_path
+        )["environment"]
+        assert "extra_docker_compose" not in environment
+        assert "TAU2_USER_LLM_ARGS_JSON" not in environment.get("env", {})
+
+    def test_no_other_eval_sets_the_overlay_or_the_args(self, _host):
+        from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+
+        found = [
+            (model, task.task_name)
+            for model, config in ALL_EVAL_CONFIGS.items()
+            for task in config.tasks
+            if task.agentic_eval_config is not None
+            and (
+                task.agentic_eval_config.extra_docker_compose
+                or "TAU2_USER_LLM_ARGS_JSON" in task.agentic_eval_config.environment_env
+            )
+        ]
+        assert found == [("tencent/Hy4", "tau3_bench_banking")]
+
+
 class TestMiniSweAgentParity:
     """The mini-swe-agent backend gets the standalone SWE-bench harness's model
     defaults injected so a run through Harbor matches the old harness."""

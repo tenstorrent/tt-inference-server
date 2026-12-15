@@ -168,6 +168,12 @@ def test_the_five_evals_and_only_the_published_reference():
         assert not task.score.mode_reference_scores
     tau3 = tasks["tau3_bench_banking"].agentic_eval_config
     assert tau3.environment_env["TAU2_USER_MODEL"] == "openai/tencent/Hy4"
+    # The simulated customer runs with no_think, passed to it by the overlay.
+    user_args = json.loads(tau3.environment_env["TAU2_USER_LLM_ARGS_JSON"])
+    assert user_args["extra_body"]["chat_template_kwargs"] == {
+        "reasoning_effort": "no_think"
+    }
+    assert tau3.extra_docker_compose == [ec.TAU3_USER_LLM_ARGS_COMPOSE]
     assert tau3.verifier_env["TAU2_NL_ASSERTIONS_MODEL"] == "openai/tencent/Hy4"
     longbench = tasks["longbench2_generate"]
     assert longbench.custom_dataset_kwargs["pretrained"] == "tencent/Hy4"

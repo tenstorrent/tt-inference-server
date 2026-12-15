@@ -105,6 +105,10 @@ class HarborRunConfig:
     # ... for the ``kubernetes`` environment). Only expressible through the
     # config file, so a non-empty value forces that path.
     environment_kwargs: dict[str, Any] = field(default_factory=dict)
+    # Compose files Harbor layers onto every task's own docker-compose.yaml
+    # (``environment.extra_docker_compose``), e.g. to pass an ``environment_env``
+    # variable into a sidecar service the task's compose file does not list.
+    extra_docker_compose: list[Path] = field(default_factory=list)
     # Per-request LLM read timeout, injected into a mini-swe-agent run as
     # ``model.model_kwargs.timeout`` (see ``_apply_mini_swe_agent_defaults``).
     # litellm's OpenAI-compatible path otherwise defaults to an infinite read
@@ -334,6 +338,10 @@ def _write_harbor_config(config: HarborRunConfig) -> Path:
         )
     if config.environment_kwargs:
         environment_config["kwargs"] = config.environment_kwargs
+    if config.extra_docker_compose:
+        environment_config["extra_docker_compose"] = [
+            str(path) for path in config.extra_docker_compose
+        ]
 
     agent_config: dict[str, Any] = {
         "model_name": config.model_name,
@@ -403,6 +411,7 @@ def _needs_config_file(config: HarborRunConfig) -> bool:
         or bool(config.environment_env)
         or bool(config.verifier_env)
         or bool(config.environment_kwargs)
+        or bool(config.extra_docker_compose)
         # The Hub ref is only expressible in the config file's datasets block.
         or bool(config.dataset_ref)
     )

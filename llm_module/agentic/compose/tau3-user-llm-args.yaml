@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Tenstorrent AI ULC
+#
+# Harbor compose overlay for tau3-bench tasks (HarborEvalConfig.extra_docker_compose).
+# The task's docker-compose.yaml passes only OPENAI_API_KEY, OPENAI_BASE_URL,
+# TAU2_USER_MODEL and TAU2_USER_REASONING_EFFORT into the user simulator's
+# service; this adds TAU2_USER_LLM_ARGS_JSON (set in environment_env), which
+# replaces the simulator's LLM args. Unset, it stays empty and the simulator
+# keeps its defaults.
+services:
+  tau3-runtime:
+    environment:
+      - TAU2_USER_LLM_ARGS_JSON=${TAU2_USER_LLM_ARGS_JSON:-}

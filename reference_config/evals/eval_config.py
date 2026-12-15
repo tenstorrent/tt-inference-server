@@ -150,6 +150,13 @@ def _harbor_enforce_agent_deadline() -> bool:
     )
 
 
+# tau3's task compose file passes only four named variables into the
+# ``tau3-runtime`` service (the user simulator); this overlay adds
+# ``TAU2_USER_LLM_ARGS_JSON`` from ``environment_env``. For
+# ``HarborEvalConfig.extra_docker_compose``.
+TAU3_USER_LLM_ARGS_COMPOSE = "llm_module/agentic/compose/tau3-user-llm-args.yaml"
+
+
 @dataclass(frozen=True)
 class ModeReferenceScore:
     """Reference score measured on a specific EvalLimitMode's fixed subset.
@@ -320,6 +327,11 @@ class HarborEvalConfig:
     environment_env: Dict[str, str] = field(default_factory=dict)
     verifier_env: Dict[str, str] = field(default_factory=dict)
     environment_kwargs: Dict[str, Any] = field(default_factory=_harbor_env_kwargs)
+    # Compose files, as paths from the repository root, that Harbor layers onto
+    # every task's own docker-compose.yaml (``environment.extra_docker_compose``;
+    # applied by the docker environment and by both Kubernetes compose
+    # strategies). See ``TAU3_USER_LLM_ARGS_COMPOSE``.
+    extra_docker_compose: List[str] = field(default_factory=list)
     harbor_timeout_sec: Optional[float] = field(default_factory=_harbor_timeout_sec)
     # Per-request LLM read timeout for the mini-swe-agent backend, injected into
     # the generated mini config as ``model.model_kwargs.timeout``. Brings a
@@ -14821,7 +14833,28 @@ _eval_config_list = [
                     },
                     environment_env={
                         "TAU2_USER_MODEL": "openai/tencent/Hy4",
+                        # The simulated customer's args. Hy4's chat template
+                        # takes only reasoning_effort no_think or high (default
+                        # high), and the simulator's default "low" never reaches
+                        # the server, so every customer turn reasoned for
+                        # thousands of tokens and no trial got past its first
+                        # turn. no_think goes through chat_template_kwargs only:
+                        # a top-level reasoning_effort overrides it, and anything
+                        # but no_think or high makes the template fail (HTTP 400).
+                        "TAU2_USER_LLM_ARGS_JSON": json.dumps(
+                            {
+                                "extra_body": {
+                                    "chat_template_kwargs": {
+                                        "reasoning_effort": "no_think"
+                                    }
+                                },
+                                "max_tokens": 8192,
+                            }
+                        ),
                     },
+                    # The task's compose file does not pass
+                    # TAU2_USER_LLM_ARGS_JSON to the simulator; this adds it.
+                    extra_docker_compose=[TAU3_USER_LLM_ARGS_COMPOSE],
                     # Every trial's environment builds FROM it; on the Galaxy
                     # runner the four CI trials' concurrent pulls all failed.
                     prepull_images=["python:3.12-slim"],
