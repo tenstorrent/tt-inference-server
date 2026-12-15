@@ -388,6 +388,17 @@ with the same layout (`policy-engine.yml`, `policies/`, any `system_prompt_file`
 host); the build and run steps were replayed in the `rust:1.96.1-bookworm` and
 `debian:bookworm-slim` root filesystems and work there.
 
+**Queueing generation requests.** To absorb bursts and slow servers, point the engine at the
+[request portal](../request-portal) instead of the media server for the calls that *start* work:
+the portal's sender looks like an inference server and parks each call on Redpanda until a
+processor has run it. The engine only needs an upstream and a routing policy; prompt enhancement
+and every other stage still run first. See
+[config/examples/request-portal](config/examples/request-portal) (`policy-engine check -c
+config/examples/request-portal/policy-engine.yml`). Set the upstream's `response_timeout` to at
+least the longest portal route timeout, and list the job-submitting paths explicitly rather than
+with a `**` glob so that polling, downloading and cancelling a video job still reach the media
+server directly.
+
 ## Performance
 
 Measured on a shared 32-core host with the engine, a mock backend and the load generator (`oha`)

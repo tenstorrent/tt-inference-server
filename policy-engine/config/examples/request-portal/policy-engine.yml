@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# The request portal below the policy engine: image and video generation calls
+# are queued on Redpanda/Kafka by the portal's sender (which looks like an
+# inference server) and run by its processors on the media server. Everything
+# else (chat, models, polling a video job, cancelling it) goes where it always
+# went.
+#
+#   cargo run -- check -c config/examples/request-portal/policy-engine.yml
+#   cargo run -- explain -c config/examples/request-portal/policy-engine.yml \
+#       POST /v1/images/generations -H 'content-type: application/json'
+#   # -> prompt enhancement runs first, then the request goes to the portal.
+#
+# The portal side is in ../../../../request-portal (sender listening on 8090).
+
+version: 1
+
+server:
+  listen: ${POLICY_ENGINE_LISTEN:-0.0.0.0:8080}
+  admin_listen: ${POLICY_ENGINE_ADMIN_LISTEN:-127.0.0.1:9901}
+  max_body_bytes: 64MiB
+
+logging:
+  level: info
+  format: json
+  access_log: { enabled: true, sample: 1.0 }
+
+upstreams:
+  media:
+    url: ${MEDIA_SERVER_URL:-http://tt-media-server:8000}
+    response_timeout: 15m
+  dynamo:
+    url: ${DYNAMO_FRONTEND_URL:-http://dynamo-frontend:8000}
+  portal:
+    url: ${REQUEST_PORTAL_URL:-http://request-portal-sender:8090}
+    # The sender keeps the call open until the result is ready, so this must be
+    # at least the longest `timeout` of the portal's routes (30m for videos in
+    # request-portal/config/request-portal.yml), or the policy engine gives up first.
+    response_timeout: 35m
+
+default_upstream: media
+
+llms:
+  enhancer:
+    url: ${ENHANCER_LLM_URL:-http://dynamo-frontend:8000/v1/chat/completions}
+    model: ${ENHANCER_LLM_MODEL:-meta-llama/Llama-3.1-8B-Instruct}
+    timeout: 8s
+    max_concurrency: 128
+    queue_timeout: 250ms
+    breaker: { failure_threshold: 5, cooldown: 10s }
+
+policies_dir:
+  - ../../policies   # the shipped policies: universal, prompt enhancement, Dynamo routes
+  - policies         # the portal routing below

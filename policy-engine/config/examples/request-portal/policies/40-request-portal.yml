@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Send the calls that SUBMIT work to the request portal, which queues them on
+# Redpanda and runs them on the media server. The first applicable policy that
+# has a `route` wins, and request stages run before routing, so the prompt
+# enhancers (priority 100) still rewrite the prompt on its way to the queue.
+#
+# Only calls that start work are listed, and each path is listed explicitly
+# rather than as `/v1/videos/**`: polling a video job (GET .../generations/{id}),
+# downloading it, listing jobs, and CANCELLING one (POST .../{id}/cancel) must
+# reach the media server directly. Queued behind the backlog, a cancel would
+# arrive after the job it was meant to stop.
+#
+# The portal has its own route table (config/request-portal.yml there) that
+# picks the topic: this policy decides *whether* a call is queued, that file
+# decides *which queue*. A priority lane is a header away: add
+# `request_headers: { set: { x-priority: high } }` in a policy for the tenants
+# that should get it.
+name: request-portal
+description: Image and video generation is queued by the request portal instead of going straight to the media server.
+priority: 60
+match:
+  method: POST
+  path:
+    - /v1/images/generations
+    - /v1/images/edits
+    - /v1/images/image-to-image
+    - /image/generations        # deprecated aliases, served by the same media-server handlers
+    - /image/edits
+    - /v1/videos/generations
+    - /v1/videos/generations/i2v
+    - /v1/videos/generations/i2v/upload
+    - /v1/videos/generations/ref2va
+    - /video/generations
+route:
+  proxy: portal
