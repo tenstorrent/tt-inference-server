@@ -27,6 +27,7 @@
 #include "dynamo/worker_server.hpp"
 #include "metrics/metrics.hpp"
 #include "profiling/tracy.hpp"
+#include "runtime/runners/video_multihost.hpp"
 #include "runtime/worker/blaze_worker_metrics_renderer.hpp"
 #include "runtime/worker/single_process_worker_metrics.hpp"
 #include "runtime/worker/tts_worker_metrics_renderer.hpp"
@@ -89,6 +90,7 @@ tt::worker::MetricsLayout metricsLayoutFromConfig() {
     case tt::config::ModelService::TTS:
       return tt::worker::MetricsLayout::TTS_RUNNER;
     case tt::config::ModelService::IMAGE:
+    case tt::config::ModelService::VIDEO:
       return tt::worker::MetricsLayout::UNKNOWN;
   }
   return tt::worker::MetricsLayout::UNKNOWN;
@@ -196,6 +198,24 @@ int main(int argc, char* argv[]) {
   // Initialize logger first
   tt::utils::ZeroOverheadLogger::initialize(tt::config::logInstanceTag());
 
+  // tt-run ranks 1..N-1 mirror rank 0's device calls and never bind the port.
+  if (tt::runners::isFollowerRank()) {
+    if (!tt::config::isVideoService()) {
+      TT_LOG_CRITICAL(
+          "[Main] MPI follower ranks are implemented for MODEL_SERVICE=video");
+      return 1;
+    }
+    return tt::runners::runVideoFollowerRank();
+  }
+  if (tt::runners::isMultihostLaunch() && tt::config::isVideoService() &&
+      tt::config::numWorkers() != 1) {
+    TT_LOG_CRITICAL(
+        "[Main] Multihost video uses one mesh and one worker. "
+        "Set DEVICE_IDS to a single group, for example (0).");
+    return 1;
+  }
+  tt::runners::startLauncherWatch();
+
   // Setup signal handlers
   std::signal(SIGINT, signalHandler);
   std::signal(SIGTERM, signalHandler);
@@ -236,7 +256,16 @@ int main(int argc, char* argv[]) {
   const size_t numWorkers = tt::config::numWorkers();
   auto shm = tt::worker::WorkerMetricsShm::create(shmName, numWorkers);
 
-  tt::utils::service_factory::initializeServices();
+  // A refused configuration (for example an unknown MODEL_RUNNER_TYPE) is
+  // thrown from here. Left uncaught it ends in std::terminate, which runs no
+  // destructors and leaves the metrics shm segment behind; returning lets
+  // `shm` unlink it.
+  try {
+    tt::utils::service_factory::initializeServices();
+  } catch (const std::exception& e) {
+    TT_LOG_ERROR("[Main] Service initialization failed: {}", e.what());
+    return 1;
+  }
 
   // Start the configured service on the main thread. Services whose start()
   // is slow (e.g. image warmup) own their own background thread internally;

@@ -43,7 +43,8 @@ def test_remote_console_uses_base_url_and_skips_ready_check():
     assert set(json.loads(cmd[cmd.index("--extra-body") + 1])) == {"cache_salt"}
     header_values = cmd[cmd.index("--header") + 1 :]
     assert "Accept-Encoding=identity" in header_values
-    assert "Authorization=Bearer sk-test" in header_values
+    # The key goes by OPENAI_API_KEY: vllm bench serve prints its argv.
+    assert not any("sk-test" in arg for arg in cmd)
 
 
 def test_local_server_uses_host_port_and_truncation():

@@ -4275,6 +4275,43 @@ models:
                 value: '900000'
               - name: VLLM_TARGET_DEVICE
                 value: tt
+          qwen36_27b_qb2:
+            progressDeadlineSeconds: 7200
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.27.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 67Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: QWEN_VLLM_HOST_COMPATIBILITY
+                value: '1'
+              - name: QWEN_VLLM_KV_POOL_TOKENS
+                value: '1048576'
+              - name: QWEN_VLLM_PREFIX_CACHE
+                value: '32'
+              - name: QWEN_VLLM_SPEC_K
+                value: '3'
+              - name: QWEN_VLLM_TELEMETRY
+                value: '0'
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TTNN_RESHAPE_TILED_COMPACT_MAPPING
+                value: '1'
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '0'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: TTQwen3_5ForConditionalGeneration=agentic_models.models.qwen3_6_27b.vllm.tt.generator_vllm:QwenVLLM
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '900000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
       p150x4:
         defaultImpl: qwen36_blackhole
         impls:
@@ -4497,6 +4534,31 @@ models:
                 value: '1'
               - name: VLLM_RPC_TIMEOUT
                 value: '900000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+          gemma4_12b_qb2:
+            progressDeadlineSeconds: 5400
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.27.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 30Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: EXTRA_MODELS_DIR
+                value: /home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: VLLM_ALLOW_LONG_MAX_MODEL_LEN
+                value: '1'
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '300000'
               - name: VLLM_TARGET_DEVICE
                 value: tt
       blackhole_galaxy:
@@ -4960,4 +5022,195 @@ models:
                 value: tt
               - name: WH_ARCH_YAML
                 value: wormhole_b0_80_arch_eth_dispatch.yaml
+    defaultEngine: vllm
+  K2-Horizon-MoVA-36B-A4B:
+    vllm:
+      p300x2:
+        defaultImpl: k2_horizon_mova_qb2
+        impls:
+          k2_horizon_mova_qb2:
+            progressDeadlineSeconds: 5400
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.27.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 10Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: EXTRA_MODELS_DIR
+                value: /home/container_app_user/agentic-models/src/agentic_models/models/k2_horizon_mova_36b_a4b
+              - name: K2_VLLM_HOST_COMPAT
+                value: '1'
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: VLLM_ALLOW_LONG_MAX_MODEL_LEN
+                value: '1'
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '300000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+    defaultEngine: vllm
+  Qwen3.6-35B-A3B:
+    vllm:
+      p300x2:
+        defaultImpl: qwen36_35b_a3b_qb2
+        impls:
+          qwen36_35b_a3b_qb2:
+            progressDeadlineSeconds: 5400
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.27.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 7Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: QWEN_FAST
+                value: '1'
+              - name: QWEN_KV_POOL_TOKENS
+                value: '655360'
+              - name: QWEN_PREFILL_ROWS
+                value: '2048'
+              - name: QWEN_PREFIX_CACHE
+                value: '1'
+              - name: QWEN_PREFIX_SNAPSHOTS
+                value: '32'
+              - name: QWEN_SPEC
+                value: '3'
+              - name: QWEN_SPEC_MAX_ROWS
+                value: '4'
+              - name: QWEN_VLLM_ASYNC
+                value: '1'
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_DECODE_SLOT_ORDER
+                value: '1'
+              - name: TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE
+                value: '0'
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '0'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: TTQwen3_5MoeForConditionalGeneration=agentic_models.models.qwen3_6_35b_a3b.vllm.tt.generator_vllm:QwenForCausalLM
+              - name: TT_PREFILL_WAIT_FOR_GRID
+                value: '1'
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '300000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+    defaultEngine: vllm
+  Ornith-1.5-9B:
+    vllm:
+      p300x2:
+        defaultImpl: ornith15_9b_qb2
+        impls:
+          ornith15_9b_qb2:
+            progressDeadlineSeconds: 9000
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.27.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 22Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE
+                value: '0'
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '0'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: TTQwen3_5ForConditionalGeneration=agentic_models.models.ornith_1_5_9b.vllm.tt.generator_vllm:OrnithForCausalLM
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '7200000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+    defaultEngine: vllm
+  Ornith-1.5-35B-A3B:
+    vllm:
+      p300x2:
+        defaultImpl: ornith15_35b_a3b_qb2
+        impls:
+          ornith15_35b_a3b_qb2:
+            progressDeadlineSeconds: 7200
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.27.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 7Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: ORNITH_VLLM_TRACE_EVENTS
+                value: '0'
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_METAL_TRACE_ALLOC_SKIP_PROGRAM_CACHE
+                value: '0'
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '0'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: TTQwen3_5MoeForConditionalGeneration=agentic_models.models.ornith_1_5_35b_a3b.vllm.tt.generator_vllm:OrnithForCausalLM
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '1800000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+    defaultEngine: vllm
+  NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16:
+    vllm:
+      p300x2:
+        defaultImpl: nemotron35_lightning_qb2
+        impls:
+          nemotron35_lightning_qb2:
+            progressDeadlineSeconds: 5400
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.27.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 7Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: NEMOTRON_KV_POOL_TOKENS
+                value: '4194304'
+              - name: NEMOTRON_PREFIX_CACHE
+                value: '1'
+              - name: NEMOTRON_VLLM_HOST_COMPAT
+                value: '1'
+              - name: NEMOTRON_VLLM_SERIAL_PREFILL
+                value: '1'
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: TTNemotronHForCausalLM=agentic_models.models.nemotron_3_5_lightning_30b_a3b.vllm.tt.generator_vllm:NemotronForCausalLM
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '300000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
     defaultEngine: vllm

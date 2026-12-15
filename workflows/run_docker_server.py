@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import List, Tuple
 
 from utils.pinned_artifacts import get_pinned_revision
+from utils.submesh_engines import (
+    SUBMESH_ENGINE_HOST_ENV,
+    submesh_engine_count,
+    submesh_engine_port,
+)
+from workflows.kernel_cache import KERNEL_CACHE_CONTAINER_DIR, KERNEL_CACHE_ENV
 from workflows.log_setup import clean_log_file
 from workflows.multihost_orchestrator import (
     MultiHostOrchestrator,
@@ -26,6 +32,7 @@ from workflows.multihost_orchestrator import (
     is_multihost_deployment,
     setup_multihost_config,
 )
+from workflows.prompt_upsampler import prompt_upsampler_env_vars
 from workflows.quetzal_package import (
     quetzal_package_env,
     resolve_quetzal_package_mount,
@@ -107,6 +114,29 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 }
 
 
+# Video models on the cpp_server backend: model name -> (MODEL_RUNNER, devices it
+# runs on). The devices are those of the runner's mesh table in
+# cpp_server/src/runtime/dit/dit_registry.cpp; a device outside it stays on the
+# Python server.
+_CPP_VIDEO_RUNNERS = {
+    "LTX-2.3-distilled": (
+        "tt-ltx-2.3-distilled",
+        frozenset({"galaxy", "blackhole_galaxy"}),
+    ),
+}
+
+# device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS). The C++ binary
+# runs the whole mesh as one device-id group in its own process; the groups mirror
+# constants.py::ModelConfigs.
+_CPP_VIDEO_DEVICE_DEFAULTS = {
+    "galaxy": ("galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
+    "blackhole_galaxy": (
+        "bh-galaxy",
+        "(" + ",".join(str(i) for i in range(32)) + ")",
+    ),
+}
+
+
 # One deployment per Qwen3-TTS release; the C++ server derives it from HF_MODEL.
 _CPP_TTS_RUNNER_BY_MODEL_NAME = {
     "Qwen3-TTS-12Hz-1.7B-Base": "tt_qwen3_tts",
@@ -146,6 +176,8 @@ def _is_cpp_media_spec(model_spec) -> bool:
         return device in _CPP_EMBEDDING_DEVICE_IDS
     if model_name in _CPP_TTS_RUNNER_BY_MODEL_NAME:
         return device in _CPP_TTS_DEVICE_IDS
+    if model_name in _CPP_VIDEO_RUNNERS:
+        return device in _CPP_VIDEO_RUNNERS[model_name][1]
     return False
 
 
@@ -243,8 +275,39 @@ def _get_cpp_tts_server_docker_env_vars(model_spec):
     return env_vars
 
 
+def _get_cpp_video_server_docker_env_vars(model_spec):
+    """Build the env-var set the cpp_server video service needs.
+
+    The C++ parent needs the service, the runner, the machine class (DEVICE, as the
+    C++ mesh table names it) and the worker layout (DEVICE_IDS, one group with every
+    chip). MODEL must NOT be set: like the other cpp_server services it does not take
+    the Python server's model name. The tt_dit weight cache lives on the persistent
+    cache_root volume, so the compiled weights survive a container restart.
+    """
+    device = model_spec.device_type.name.lower()
+    runner = _CPP_VIDEO_RUNNERS[model_spec.model_name][0]
+    cpp_device, device_ids = _CPP_VIDEO_DEVICE_DEFAULTS[device]
+    env_vars = {
+        "SERVER_MODE": "cpp",
+        "MODEL_SERVICE": "video",
+        "MODEL_RUNNER": runner,
+        "DEVICE": cpp_device,
+        "DEVICE_IDS": device_ids,
+        "CACHE_ROOT": "/home/container_app_user/cache_root",
+        "HF_HOME": "/home/container_app_user/cache_root/huggingface",
+        "TT_DIT_CACHE_DIR": "/home/container_app_user/cache_root/tt_dit_cache",
+    }
+    logger.info(
+        f"cpp_server environment variables: MODEL_SERVICE=video, "
+        f"MODEL_RUNNER={runner}, DEVICE={cpp_device}, DEVICE_IDS={device_ids}"
+    )
+    return env_vars
+
+
 def _get_cpp_server_docker_env_vars(model_spec):
     """Dispatch to the per-service env-var builder for the cpp_server backend."""
+    if model_spec.model_name in _CPP_VIDEO_RUNNERS:
+        return _get_cpp_video_server_docker_env_vars(model_spec)
     if model_spec.model_name in _CPP_EMBEDDING_RUNNER_BY_MODEL_NAME:
         return _get_cpp_embedding_server_docker_env_vars(model_spec)
     if model_spec.model_name in _CPP_TTS_RUNNER_BY_MODEL_NAME:
@@ -270,6 +333,19 @@ def _media_server_dev_mounts(repo_root_path, user_home_path, model_spec) -> List
             f"type=bind,src={entry},dst={dst_root}/{entry.name}",
         ]
     return mounts
+
+
+def get_dev_mode_media_server_env_vars(runtime_config):
+    """Media server environment that only --dev-mode runs (local and CI) get.
+
+    The server fetches no image URLs until a deployment allows some hosts, so
+    on its defaults the spec tests never reach its fetch (422) or
+    private-address (400) checks. Dev runs allow any public host; private,
+    loopback and metadata addresses stay blocked. Prod runs keep the defaults.
+    """
+    if not runtime_config.dev_mode:
+        return {}
+    return {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
 
 
 def get_media_server_docker_env_vars(model_spec):
@@ -542,6 +618,10 @@ def _resolve_training_store_root(setup_config) -> str:
 
 
 _DEFAULT_CPP_MEDIA_SHM_SIZE = "8g"
+# The C++ media server opens every chip of the mesh in one process, and tt-metal
+# keeps a seat lock file open per chip ("Too many open files" at device open on a
+# 32-chip galaxy otherwise), so it gets a high open-file limit.
+_CPP_MEDIA_NOFILE_ULIMIT = "1048576:1048576"
 
 
 def _media_pre_downloaded_weights_path(setup_config, model_spec):
@@ -574,6 +654,14 @@ def _docker_ipc_args(model_spec) -> List[str]:
     if shm_size:
         return ["--ipc", "private", "--shm-size", str(shm_size)]
     return ["--ipc", "host"]
+
+
+def _docker_ulimit_args(model_spec) -> List[str]:
+    """Open-file limit for the container: raised for the C++ media server (see
+    ``_CPP_MEDIA_NOFILE_ULIMIT``)."""
+    if _is_cpp_media_spec(model_spec):
+        return ["--ulimit", f"nofile={_CPP_MEDIA_NOFILE_ULIMIT}"]
+    return []
 
 
 def generate_docker_run_command(
@@ -625,10 +713,12 @@ def generate_docker_run_command(
         *( ["--user", str(runtime_config.image_user)] if runtime_config.image_user and str(runtime_config.image_user) != "1000" else []),
         "--env-file", str(default_dotenv_path),
         *_docker_ipc_args(model_spec),
+        *_docker_ulimit_args(model_spec),
         *device_map_strs,
         "--mount", "type=bind,src=/dev/hugepages-1G,dst=/dev/hugepages-1G",
     ]
 
+    submesh_engines = 0
     if model_spec.inference_engine in (
         InferenceEngine.MEDIA.value,
         InferenceEngine.FORGE.value,
@@ -644,6 +734,14 @@ def generate_docker_run_command(
             "--publish",
             f"{runtime_config.bind_host}:{runtime_config.service_port}:{runtime_config.service_port}",
         ]
+        # Submesh engines (utils.submesh_engines): vllm-router on service_port does not proxy the engines' /metrics,
+        # so each engine port is published on the host's loopback only, for the metric scrapes.
+        submesh_engines = (
+            submesh_engine_count(model_spec.device_model_spec.vllm_args) or 0
+        )
+        for index in range(submesh_engines):
+            engine_port = submesh_engine_port(runtime_config.service_port, index)
+            docker_command += ["--publish", f"127.0.0.1:{engine_port}:{engine_port}"]
 
     # setup_config-dependent mounts (cache_root volume)
     if setup_config:
@@ -686,11 +784,19 @@ def generate_docker_run_command(
                 f"dst={auxiliary.runtime_root},readonly",
             ])
 
+    if runtime_config.kernel_cache_dir:
+        docker_command.extend([
+            "--mount", f"type=bind,src={runtime_config.kernel_cache_dir},dst={KERNEL_CACHE_CONTAINER_DIR}",
+        ])
+
     if runtime_config.interactive:
         docker_command.append("-itd")
     # fmt: on
 
     docker_env_vars = {}
+    if submesh_engines:
+        # A published port reaches the container's address, not its loopback: the engines bind all its interfaces.
+        docker_env_vars[SUBMESH_ENGINE_HOST_ENV] = "0.0.0.0"
     if quetzal_package_mount:
         docker_env_vars.update(
             quetzal_package_env(quetzal_package_mount, local_server=False)
@@ -725,6 +831,12 @@ def generate_docker_run_command(
         # effect. Runtime-derived values below override these.
         docker_env_vars.update({k: str(v) for k, v in model_spec.env_vars.items()})
         docker_env_vars.update(get_media_server_docker_env_vars(model_spec))
+        # A spec's own env_vars win over the dev-mode defaults.
+        for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
+            docker_env_vars.setdefault(key, value)
+        # Whether prompts are upsampled: the run's choice, which its evals read
+        # too (workflows/prompt_upsampler.py), so it wins over the spec.
+        docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))
         if (
             _is_cpp_media_spec(model_spec)
             and model_spec.model_name in _CPP_SDXL_RUNNER_BY_MODEL_NAME
@@ -773,7 +885,15 @@ def generate_docker_run_command(
             "No runtime model spec JSON path provided while in dev mode, using default model spec."
         )
 
-    if runtime_config.dev_mode:
+    if runtime_config.kernel_cache_dir:
+        docker_env_vars[KERNEL_CACHE_ENV] = KERNEL_CACHE_CONTAINER_DIR
+
+    if runtime_config.dev_mode and runtime_config.no_source_mounts:
+        logger.info(
+            "Dev mode without source mounts: the container runs the server code "
+            "of its image."
+        )
+    elif runtime_config.dev_mode:
         # fmt: off
         docker_command += [
             "--mount", f"type=bind,src={repo_root_path}/reference_config,dst={user_home_path}/app/reference_config",
