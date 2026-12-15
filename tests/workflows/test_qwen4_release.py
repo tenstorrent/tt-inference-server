@@ -16,7 +16,7 @@ OR1M_ID = "id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2"
 # The whole release set: tt-shield's Release job runs all of it; CI parts are slices (--eval-tasks / --eval-shard).
 RELEASE_TASKS = (
     "r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate", "mmmu_val_extract", "mmmu_pro_standard_cot_shuffled",
-    "videomme_short_card", "vgi_public", "qwen4_toolcall",
+    "videomme_short_card", "vgi_public", "qwen4_toolcall", "qwen4_preempt",
 )
 
 
@@ -102,6 +102,9 @@ def test_release_variant_runs_full_sets_under_shield_ci_mode():
         assert EvalLimitMode.CI_NIGHTLY not in t.limit_samples_map
         if name != "qwen4_toolcall":  # the harness has no subset knob
             assert t.limit_samples_map.get(EvalLimitMode.SMOKE_TEST)  # smoke-test keeps its cap
+    assert cfg.tasks[-1].task_name == "qwen4_preempt"  # it can kill a broken engine: always last
+    pre = tasks["qwen4_preempt"].agentic_eval_config
+    assert {"engine_dead", "no_preemption", "http_5xx"} <= set(pre.zero_counters)
     tau3 = tasks["tau3_bench_banking"]
     assert resolve_task_names(tau3, nightly) == ["sierra-research/tau3-bench__tau3-banking_knowledge-*"]
     assert resolve_n_tasks(tau3, nightly) == tau3.agentic_eval_config.n_tasks
