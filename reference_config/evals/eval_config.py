@@ -802,6 +802,16 @@ TERMINAL_BENCH_4_1_TASKS = (
     "terminal-bench/wal-recovery-ordering",
     "terminal-bench/wdm-design",
 )
+# The tasks whose task.toml asks for a GPU (gpus = 1, H100) at TERMINAL_BENCH_4_1_DATASET_REF.
+TERMINAL_BENCH_4_1_GPU_TASKS = (
+    "terminal-bench/fp8-rmsnorm-gemm",
+    "terminal-bench/jax-speedrun-gpu",
+    "terminal-bench/math-eval-grader",
+)
+# Ergo runs the 63 tasks that need no GPU.
+ERGO_TERMINAL_BENCH_TASKS = tuple(
+    t for t in TERMINAL_BENCH_4_1_TASKS if t not in TERMINAL_BENCH_4_1_GPU_TASKS
+)
 # Ergo's ci-long subset: random.Random(20261205).sample(7) of the 66 tasks.
 ERGO_TERMINAL_BENCH_SUBSET = (
     "terminal-bench/batched-eval-parity",
@@ -14532,15 +14542,17 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=49.0,
                     published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-                    gpu_reference_score=52.38,
-                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
-                    # CI nightly runs the dataset's first 20 tasks (registry
-                    # order, not alphabetical); fp8-rmsnorm-gemm needs a GPU and
-                    # errors unscored, so 19 are graded.
+                    # The H200 run's 66 tasks re-scored without the three GPU
+                    # tasks: 33 of the 62 that scored (cumulative-layout-shift
+                    # errored unscored).
+                    gpu_reference_score=53.23,
+                    gpu_reference_score_ref="H200 run without TERMINAL_BENCH_4_1_GPU_TASKS: 33/62, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                    # CI nightly runs the first 20 non-GPU tasks in registry
+                    # order (not alphabetical).
                     mode_reference_scores={
                         EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                            score=47.37,
-                            ref="H200 run on the first 20 tasks: 9 of 19 scored; needs 8/19, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                            score=45.0,
+                            ref="H200 run on the first 20 non-GPU tasks: 9/20; needs 8/20, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
                             tolerance=0.10,
                         ),
                     },
@@ -14554,11 +14566,11 @@ _eval_config_list = [
                     dataset="terminal-bench/terminal-bench",
                     dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
                     agent="mini-swe-agent",
-                    n_concurrent_trials=3,
+                    n_concurrent_trials=6,
                     n_attempts=1,
                     n_attempts_map={EvalLimitMode.CI_LONG: 3},
-                    n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
-                    task_names=list(TERMINAL_BENCH_4_1_TASKS),
+                    n_tasks=len(ERGO_TERMINAL_BENCH_TASKS),
+                    task_names=list(ERGO_TERMINAL_BENCH_TASKS),
                     task_names_map={
                         EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_SUBSET)
                     },

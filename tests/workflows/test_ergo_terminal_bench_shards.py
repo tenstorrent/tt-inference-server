@@ -2,8 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-"""Ergo's Terminal-Bench 4.1: the 66 pinned task names, their --eval-shard split
-and the merge that grades only a complete set of shards."""
+"""Ergo's Terminal-Bench 4.1: the 66 pinned task names, the 63 it runs without
+the GPU tasks, their --eval-shard split and the merge that grades only a
+complete set of shards."""
 
 import json
 import urllib.error
@@ -19,7 +20,9 @@ from llm_module.drivers.agentic import (
 )
 from reference_config.evals.eval_config import (
     ERGO_TERMINAL_BENCH_SUBSET,
+    ERGO_TERMINAL_BENCH_TASKS,
     TERMINAL_BENCH_4_1_DATASET_REF,
+    TERMINAL_BENCH_4_1_GPU_TASKS,
     TERMINAL_BENCH_4_1_TASKS,
     _eval_config_map,
 )
@@ -34,8 +37,8 @@ HUB_API = "https://api.harborframework.com/functions/v1/api/v1/packages"
 HUB_API_VERSION = "2026-09-10.preview"
 
 
-def _task():
-    (task,) = [t for t in _eval_config_map[MODEL].tasks if t.task_name == TASK]
+def _task(name=TASK):
+    (task,) = [t for t in _eval_config_map[MODEL].tasks if t.task_name == name]
     return task
 
 
@@ -66,11 +69,24 @@ def test_task_list_is_66_sorted_unique_and_holds_the_subset():
     assert set(ERGO_TERMINAL_BENCH_SUBSET) <= set(TERMINAL_BENCH_4_1_TASKS)
 
 
-def test_full_run_is_every_task_once():
+def test_gpu_tasks_are_left_out():
+    assert set(TERMINAL_BENCH_4_1_GPU_TASKS) <= set(TERMINAL_BENCH_4_1_TASKS)
+    assert len(ERGO_TERMINAL_BENCH_TASKS) == 63
+    assert not set(ERGO_TERMINAL_BENCH_TASKS) & set(TERMINAL_BENCH_4_1_GPU_TASKS)
+    assert not set(ERGO_TERMINAL_BENCH_SUBSET) & set(TERMINAL_BENCH_4_1_GPU_TASKS)
+
+
+def test_concurrency_is_six_for_terminal_bench_and_three_for_tau3():
+    assert _task().agentic_eval_config.n_concurrent_trials == 6
+    tau3 = _task("tau3_bench_banking")
+    assert tau3.agentic_eval_config.n_concurrent_trials == 3
+
+
+def test_full_run_is_every_non_gpu_task_once():
     task = _task()
-    assert resolve_task_names(task, _runtime()) == list(TERMINAL_BENCH_4_1_TASKS)
+    assert resolve_task_names(task, _runtime()) == list(ERGO_TERMINAL_BENCH_TASKS)
     assert resolve_n_attempts(task, _runtime()) == 1
-    assert resolve_n_tasks(task, _runtime()) == 66
+    assert resolve_n_tasks(task, _runtime()) == 63
 
 
 def test_ci_long_stays_the_subset_at_three_attempts():
@@ -84,15 +100,15 @@ def test_ci_long_stays_the_subset_at_three_attempts():
 @pytest.mark.parametrize("count", range(1, 9))
 def test_shards_partition_the_tasks(count):
     if count == 1:
-        shards = [shard_doc_ids(TERMINAL_BENCH_4_1_TASKS, 0, 1)]
+        shards = [shard_doc_ids(ERGO_TERMINAL_BENCH_TASKS, 0, 1)]
     else:
         shards = [
             resolve_task_names(_task(), _runtime(eval_shard=f"{index}/{count}"))
             for index in range(count)
         ]
     flat = [name for shard in shards for name in shard]
-    assert len(flat) == len(set(flat)) == 66
-    assert sorted(flat) == list(TERMINAL_BENCH_4_1_TASKS)
+    assert len(flat) == len(set(flat)) == 63
+    assert sorted(flat) == list(ERGO_TERMINAL_BENCH_TASKS)
     assert max(map(len, shards)) - min(map(len, shards)) <= 1
 
 
@@ -144,7 +160,7 @@ def _write_job(root, stamp, rewards, *, ref="sha256:abc", finished=True):
 def _shard_dirs(tmp_path, count, rewards):
     dirs = []
     for index in range(count):
-        names = shard_doc_ids(TERMINAL_BENCH_4_1_TASKS, index, count)
+        names = shard_doc_ids(ERGO_TERMINAL_BENCH_TASKS, index, count)
         shard = tmp_path / f"shard{index}"
         _write_job(shard, f"20261206T00000{index}", {n: rewards[n] for n in names})
         dirs.append(shard)
@@ -152,21 +168,21 @@ def _shard_dirs(tmp_path, count, rewards):
 
 
 def _rewards():
-    rewards = {name: 0.0 for name in TERMINAL_BENCH_4_1_TASKS}
-    rewards.update({name: 1.0 for name in TERMINAL_BENCH_4_1_TASKS[:11]})
-    rewards[TERMINAL_BENCH_4_1_TASKS[-1]] = None
+    rewards = {name: 0.0 for name in ERGO_TERMINAL_BENCH_TASKS}
+    rewards.update({name: 1.0 for name in ERGO_TERMINAL_BENCH_TASKS[:11]})
+    rewards[ERGO_TERMINAL_BENCH_TASKS[-1]] = None
     return rewards
 
 
 def test_merge_scores_a_complete_set(tmp_path):
     dirs = _shard_dirs(tmp_path, 3, _rewards())
     doc = merge_eval_shards.merge_harbor_shards(
-        dirs, TASK, DATASET, TERMINAL_BENCH_4_1_TASKS
+        dirs, TASK, DATASET, ERGO_TERMINAL_BENCH_TASKS
     )
-    assert (doc["n_passed"], doc["n_tasks"]) == (11, 66)
-    assert doc["accuracy"] == 11 / 66
+    assert (doc["n_passed"], doc["n_tasks"]) == (11, 63)
+    assert doc["accuracy"] == 11 / 63
     assert doc["rewards"] == _rewards()
-    assert doc["exceptions"] == {TERMINAL_BENCH_4_1_TASKS[-1]: "Timeout"}
+    assert doc["exceptions"] == {ERGO_TERMINAL_BENCH_TASKS[-1]: "Timeout"}
 
 
 def test_merge_cli_writes_the_merged_result(tmp_path):
@@ -175,7 +191,7 @@ def test_merge_cli_writes_the_merged_result(tmp_path):
     argv = ["--model", MODEL, "--task", TASK, "--out", str(out), *map(str, dirs)]
     assert merge_eval_shards.main(argv) == 0
     doc = json.loads((out / merge_eval_shards.MERGED_RESULTS_NAME).read_text())
-    assert doc["accuracy"] == 11 / 66
+    assert doc["accuracy"] == 11 / 63
 
 
 def test_merge_refuses_a_missing_shard(tmp_path):
@@ -188,10 +204,10 @@ def test_merge_refuses_a_missing_shard(tmp_path):
 
 def test_merge_refuses_a_task_run_twice(tmp_path):
     dirs = _shard_dirs(tmp_path, 2, _rewards())
-    _write_job(dirs[0], "20261206T010000", {TERMINAL_BENCH_4_1_TASKS[0]: 1.0})
+    _write_job(dirs[0], "20261206T010000", {ERGO_TERMINAL_BENCH_TASKS[0]: 1.0})
     with pytest.raises(ShardError, match="repeated"):
         merge_eval_shards.merge_harbor_shards(
-            dirs, TASK, DATASET, TERMINAL_BENCH_4_1_TASKS
+            dirs, TASK, DATASET, ERGO_TERMINAL_BENCH_TASKS
         )
 
 
@@ -202,18 +218,18 @@ def test_merge_refuses_an_unfinished_job(tmp_path):
     _write_job(other, "20261206T020000", {}, finished=False)
     with pytest.raises(ShardError, match="did not finish"):
         merge_eval_shards.merge_harbor_shards(
-            [*dirs, other], TASK, DATASET, TERMINAL_BENCH_4_1_TASKS
+            [*dirs, other], TASK, DATASET, ERGO_TERMINAL_BENCH_TASKS
         )
 
 
 def test_merge_refuses_mixed_dataset_refs(tmp_path):
     rewards = _rewards()
-    names = list(TERMINAL_BENCH_4_1_TASKS)
-    _write_job(tmp_path / "a", "20261206T000000", {n: rewards[n] for n in names[:33]})
+    names = list(ERGO_TERMINAL_BENCH_TASKS)
+    _write_job(tmp_path / "a", "20261206T000000", {n: rewards[n] for n in names[:32]})
     _write_job(
         tmp_path / "b",
         "20261206T000001",
-        {n: rewards[n] for n in names[33:]},
+        {n: rewards[n] for n in names[32:]},
         ref="sha256:def",
     )
     with pytest.raises(ShardError, match="different dataset refs"):
