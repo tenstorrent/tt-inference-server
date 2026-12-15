@@ -107,7 +107,8 @@
       "ornith-ai/Ornith-1.5-9B",
       "Qwen/Qwen3.6-27B",
       "ornith-ai/Ornith-1.5-35B-A3B",
-      "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+      "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "thinkingmachines/Inkling-2-Mini"
     ]
   },
   "available_markers": {
@@ -1154,6 +1155,16 @@
       "id_name": "nvidia--NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
       "weights": [
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+      ]
+    },
+    "thinkingmachines/Inkling-2-Mini": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "thinkingmachines--Inkling-2-Mini",
+      "weights": [
+        "thinkingmachines/Inkling-2-Mini"
       ]
     }
   },
