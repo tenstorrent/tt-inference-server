@@ -312,8 +312,8 @@ trantor::ConcurrentTaskQueue& mediaDownloadQueue() {
  *  check threads. Past this a request is refused (429) instead of queued, so
  *  slow URLs or a flood of clip uploads cannot pile up requests (and their
  *  bodies) behind four threads. */
-constexpr int kMaxPendingDownloads = 16;
-constexpr int kMaxPendingMediaChecks = 16;
+constexpr int MAX_PENDING_DOWNLOADS = 16;
+constexpr int MAX_PENDING_MEDIA_CHECKS = 16;
 std::atomic<int> pendingDownloads{0};
 std::atomic<int> pendingMediaChecks{0};
 
@@ -504,7 +504,8 @@ void VideoController::handle(
   auto pending = std::make_shared<Pending>(
       Pending{std::move(callback), std::move(*request)});
   std::atomic<int>& queued = hasUrls ? pendingDownloads : pendingMediaChecks;
-  const int maxQueued = hasUrls ? kMaxPendingDownloads : kMaxPendingMediaChecks;
+  const int maxQueued =
+      hasUrls ? MAX_PENDING_DOWNLOADS : MAX_PENDING_MEDIA_CHECKS;
   if (queued.fetch_add(1) >= maxQueued) {
     queued.fetch_sub(1);
     pending->callback(refusal(
