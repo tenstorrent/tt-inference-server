@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 # ``external_kv_transfer`` a KV-offload tier, ``local_compute`` the rest.
 PROMPT_TOKENS_BY_SOURCE_ALIASES: Tuple[str, ...] = ("vllm:prompt_tokens_by_source",)
 _CACHE_HIT_TOKEN_SOURCE = "local_cache_hit"
+_EXTERNAL_HIT_TOKEN_SOURCE = "external_kv_transfer"
 
 
 @dataclass(frozen=True)
@@ -744,10 +745,18 @@ def _parse_prefix_cache_metrics(
     by_source = _counter_total_by_label(PROMPT_TOKENS_BY_SOURCE_ALIASES, "source")
     prefilled_tokens = sum(by_source.values())
     if prefilled_tokens > 0:
-        cached = by_source.get(_CACHE_HIT_TOKEN_SOURCE, 0.0)
+        # Host/disk offload restores (KV connector) are cache hits too: vLLM defines
+        # cached = local_cache_hit + external_kv_transfer (v1/metrics/stats.py).
+        cached = by_source.get(_CACHE_HIT_TOKEN_SOURCE, 0.0) + by_source.get(_EXTERNAL_HIT_TOKEN_SOURCE, 0.0)
+        device_cached = by_source.get(_CACHE_HIT_TOKEN_SOURCE, 0.0)
         return _with_endpoints(
             {
                 "measured_prefix_cache_hit_pct": 100.0 * cached / prefilled_tokens,
+                # The on-device prefix cache alone (local_cache_hit), reported
+                # beside the total so offload restores stay visible as such.
+                "measured_device_prefix_cache_hit_pct": 100.0
+                * device_cached
+                / prefilled_tokens,
                 "prefix_cache_hit_tokens_measured": cached,
                 "prefix_cache_prompt_tokens_measured": prefilled_tokens,
             }
