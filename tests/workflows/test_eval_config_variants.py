@@ -185,10 +185,11 @@ def test_qwen4_profiles_split_the_shared_tasks():
         "qwen4-35b-a3b-qb2-release": [
             "r1_gpqa_diamond", "tau3_bench_banking", "longbench2_generate", "mmmu_val_extract",
             "mmmu_pro_standard_cot_shuffled", "videomme_short_card", "vgi_public", "qwen4_toolcall",
+            "qwen4_preempt",
         ],
     }
     # every shared task is some profile's; GPQA is both the agentic profile's and the release's; the release adds
-    # its image, video and tool-call tasks
+    # its image, video, tool-call and preemption tasks
     assert set(shared) <= set(sum(split.values(), []))
 
 

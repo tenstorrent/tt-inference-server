@@ -42,6 +42,29 @@
       ]
     },
     {
+      "devices": [
+        "p300x2"
+      ],
+      "impls": [
+        "qwen4_35b_a3b_qb2_or1m"
+      ],
+      "models": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "test_cases": [
+        {
+          "enabled": true,
+          "template": "VLLMParamConformanceTest",
+          "description": "vLLM chat/completions parameter conformance (Qwen4 OpenRouter release row)",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
+    },
+    {
       "models": [
         "qwen3_32b",
         "llama_3_1_8b",
