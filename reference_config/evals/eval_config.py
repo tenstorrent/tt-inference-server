@@ -16145,6 +16145,29 @@ _QWEN4_TOOLCALL_TASK = EvalTask(
     limit_samples_map={},
 )
 
+# The preemption test (Q's preempt_probe, findings F18 / F19 / F20): drive the row into a vLLM KV-pressure preemption
+# (4 users x ~24 % of the pool decoding 40K tokens each, then a ~1M-token arrival; round 2 reloads the prefixes from
+# host offload) and require that every request completes, the engine stays healthy and at least one preemption
+# happened (otherwise the test proved nothing). It can kill a broken engine, so it runs last. ~35 min at full clock.
+_QWEN4_PREEMPT_TASK = EvalTask(
+    task_name="qwen4_preempt",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=100.0,
+        gpu_reference_score_ref="all requests complete + preemption seen + /health 200 (n of n)",
+        score_func=score_task_single_key,
+        tolerance=0.0,
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_preempt/preempt.sh",
+        cache_subdir="",
+        timeout_sec=2 * 3600,
+        zero_counters=("errors", "empty", "truncated", "http_5xx", "engine_dead", "no_preemption"),
+    ),
+    limit_samples_map={EvalLimitMode.SMOKE_TEST: 1},
+)
 
 EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     # glm53-flash-mm: the shared GLM-5.3-Flash tasks plus MMMU, for the profiles that take images
@@ -16370,6 +16393,7 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 _QWEN4_VIDEOMME_TASK,
                 _QWEN4_VGI_TASK,
                 _QWEN4_TOOLCALL_TASK,
+                _QWEN4_PREEMPT_TASK,  # last: it can kill a broken engine
             ]
         ],
     ),
