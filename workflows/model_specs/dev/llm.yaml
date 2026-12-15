@@ -4085,14 +4085,14 @@ templates:
 # device pass (no --speculative-config), the serving loop in tenstorrent/vllm-tt-plugin-hy4. Text only: an image or
 # video part, or a vision token, gets HTTP 400 and the server keeps serving. tt-metal #68936; this repository #5693.
 # SOURCE: the launch of 2026-12-14, tt-metal fused/serve/agentx/serve_hy4_vllm.sh + hy4.env (local branch
-# hy4/vllm-dfly2 = hy4/dev eac46f5416d + 297a8674f3f; the drafter's conversion at the start: hy4/dfly2-prepare-on-start
-# 73a90a31059 on top) over fused/serve/serve_vllm.sh, plugin hy4/vllm-dfly2 (private
+# hy4/vllm-dfly2 = hy4/dev eac46f5416d + 297a8674f3f; the drafter's conversion at the start: 73a90a31059 on top, now
+# merged into tt-metal hy4/dev by #69784, 2220a4c9846) over fused/serve/serve_vllm.sh, plugin hy4/vllm-dfly2 (private
 # vllm-tt-plugin-hy4 hy4/dev 163fcce + the public plugin's cache_salt merge e035c62 + e21ad8e + 00f2abb). This entry
 # carries in env_vars / metadata what those scripts export (the launcher's FORM=dfly2, HEAD=bf16, BLOCK_MAX=7,
 # ACCEPT=hy4_s4 defaults, the 20 switches of hy4.env, the family file's variables); the container route does not run
 # the scripts, so neither the family file nor hy4.env is needed on the runner.
-# THE IMAGE: scripts/build_single_docker.sh --build --tt-metal-commit <hy4/dfly2-prepare-on-start> --vllm-commit <plugin
-# hy4/vllm-dfly2, 40 hex> --vllm-plugin-source-dir <a checkout of it> (both branches are local today: see
+# THE IMAGE: scripts/build_single_docker.sh --build --tt-metal-commit <tt-metal hy4/dev> --vllm-commit <plugin
+# hy4/vllm-dfly2, 40 hex> --vllm-plugin-source-dir <a checkout of it> (the plugin branch is local today: see
 # /mnt/hy4_nvme0/hy4-runs/hy4-ci/README.md for what has to be published).
 # THE FILES under the cache volume (CI: <host volume>/volume_id_hy4-Hy4-v<VERSION>/, TT_CACHE_PATH =
 # tt_metal_cache/cache_Hy4/BH-Galaxy), sizes measured 2026-12-14:
