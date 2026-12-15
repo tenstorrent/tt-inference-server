@@ -335,6 +335,20 @@ class TestPrefixCacheColumns:
         assert "| Cache Hit %" not in health
         assert "Theo. Cache Hit %" in health
 
+    def test_device_only_hit_rate_is_its_own_column(self):
+        """With KV offload the total includes external restores; the on-device
+        share sits beside it, and the column is absent when not measured."""
+        health = _render(
+            _record(
+                measured_prefix_cache_hit_pct=95.0,
+                measured_device_prefix_cache_hit_pct=81.25,
+            )
+        ).split("#### Run Health")[1]
+        assert "| Device Cache Hit %" in health
+        assert health.index("| Cache Hit %") < health.index("| Device Cache Hit %")
+        assert "81.25" in health
+        assert "Device Cache Hit %" not in _render(_record())
+
 
 class TestMultipleRuns:
     def test_rows_sort_by_source_then_concurrency(self):
