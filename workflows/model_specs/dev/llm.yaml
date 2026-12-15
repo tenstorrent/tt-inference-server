@@ -111,7 +111,9 @@ templates:
 # sliding-window rings (~3M KV tokens) are on. Requests are sampled at their own temperature (DFLASH_SAMPLE).
 # Measured on Galaxy TP4 rings in P300X2 emulation (AgentX trace replay, tok/s/user p50, 3 rings):
 # greedy 1 user per ring 537, 16 users per ring ~301, 32 users per ring ~94 (with the lane flags at the end);
-# temperature 1: 1 user ~541, 8 users 370-383, 16 users 200-248, 32 users 53-63.
+# temperature 1: 1 user ~541, 8 users 370-383, 16 users 200-248, 32 users 53-63. Those runs had the gpt-oss-20b release
+# settings off; tt-metal main turns them on on a QuietBox 2. With them on (this entry end to end, tt-metal main with the
+# AgentX branch, 8 users, one 300 s run): greedy 471, temperature 1 310.
 - weights:
     - openai/gpt-oss-20b
   impl: gpt_oss_dflash_batched
@@ -212,8 +214,12 @@ templates:
         DFLASH_BA_LANE_PIPE: 1
         DFLASH_TQ2_MIN_USERS: 16
         DFLASH_INSKIP: 1
-        # for 1-8 users per device add DFLASH_EARLY=1, DFLASH_EARLY_B2=1, TT_METAL_OPERATION_TIMEOUT_SECONDS=3600
-        # (early batch-1 collect + spin-yield waits: +3% at 1 user, -5% at 32)
+        # batch-1 and two-user rounds queue the next round from device-written inputs (as DFLASH_LANE_EARLY); at
+        # temperature 1 neutral at 8, 16 and 32 users per device (+3% greedy at 1 user). Its spin-yield waits need a
+        # long op timeout.
+        DFLASH_EARLY: 1
+        DFLASH_EARLY_B2: 1
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "3600.0"  # the early waits, and long-context prefill past the 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D_RING
         l1_small_size: 16384
