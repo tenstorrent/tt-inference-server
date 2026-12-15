@@ -237,6 +237,27 @@ impl Stage for PromptEnhancerStage {
     }
 }
 
+/// A 503 tells the client to retry, so only an outage or a full LLM gets one. A refusal or
+/// an unusable reply comes back the same on every retry: it is a 422.
+fn failure_of(e: &EnhanceError) -> pup::Failure {
+    match e {
+        EnhanceError::Llm(LlmError::Saturated(_))
+        | EnhanceError::Llm(LlmError::Status { status: 429, .. }) => pup::Failure::Busy,
+        EnhanceError::Llm(LlmError::Status {
+            status: 400 | 413 | 422,
+            snippet,
+        }) => {
+            if snippet.contains("context_length") {
+                pup::Failure::TooLong
+            } else {
+                pup::Failure::Rejected
+            }
+        }
+        EnhanceError::Unusable(_) => pup::Failure::Rejected,
+        EnhanceError::Llm(_) => pup::Failure::Unavailable,
+    }
+}
+
 impl PromptEnhancerStage {
     /// `on_request` when the client steers the stage with `pup`.
     async fn on_request_switched(&self, req: &mut RequestCtx) -> Result<Action, StageError> {
@@ -321,10 +342,7 @@ impl PromptEnhancerStage {
                 self.refuse_or_forward(req, &options, failure, Some(reason), original)
             }
             Err(e) => {
-                let failure = match e {
-                    EnhanceError::Llm(LlmError::Saturated(_)) => pup::Failure::Busy,
-                    _ => pup::Failure::Unavailable,
-                };
+                let failure = failure_of(&e);
                 if options.required {
                     req.log("enhancer.error", e.to_string());
                     return self.refuse_or_forward(req, &options, failure, None, original);

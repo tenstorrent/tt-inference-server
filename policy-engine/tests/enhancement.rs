@@ -740,6 +740,28 @@ async fn required_and_llm_down_is_a_503() {
 }
 
 #[tokio::test]
+async fn required_and_a_refusal_or_bad_request_is_a_422() {
+    let h = Harness::with_policies(&switched_policy()).await;
+    let body = r#"{"prompt":"a cat","pup":{"required":true}}"#;
+    h.mock.state.set_llm(LlmBehavior {
+        reply: LlmReply::Text("I'm sorry, but I can't help with that request.".into()),
+        ..Default::default()
+    });
+    let resp = h.post_json("/v1/videos/generations", body).await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(resp.json()["error"]["code"], "pup_not_applicable");
+    assert_eq!(resp.header("retry-after"), None);
+
+    h.mock.state.set_llm(LlmBehavior {
+        status: 400,
+        ..Default::default()
+    });
+    let resp = h.post_json("/v1/videos/generations", body).await;
+    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(h.mock.state.upstream_requests().is_empty());
+}
+
+#[tokio::test]
 async fn required_but_not_applicable_is_a_422() {
     let h = Harness::with_policies(&switched_policy()).await;
     let resp = h
