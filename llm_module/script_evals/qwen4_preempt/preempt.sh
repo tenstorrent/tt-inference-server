@@ -13,9 +13,11 @@
 #
 # Env contract (ScriptEvalDriver): BASE_URL, API_KEY, MODEL, OUT_DIR, LIMIT (any value = smoke: 1 round, else 2).
 # Optional: PREEMPT_POOL (tokens; default: the server's kv_cache_size_tokens from /metrics), PREEMPT_DECODE (40000),
-#           PREEMPT_BIG (1000000, capped at max_model_len - 2048), PREEMPT_ROUNDS.
+#           PREEMPT_BIG (1000000, capped at max_model_len - 64 - 4096), PREEMPT_ROUNDS. Prompts are sized with /tokenize.
 # Writes OUT_DIR/preempt.jsonl (every request + 5 s /metrics and /health samples) and OUT_DIR/result.json;
-# exit 0 when the test ran (graded by the driver), 3 when /metrics has no preemption counter (NOT RUN).
+# exit 0 when the test ran (graded by the driver); 3 = NOT RUN with the reason in not_run.txt: no preemption counter,
+# no /tokenize to size prompts exactly, a design check that cannot hold on this server (4 prompts must fit the pool,
+# 4 x (prompt + decode) must overflow it, every request under max_model_len), or any 4xx from the server.
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${BASE_URL:?}" "${OUT_DIR:?}"
