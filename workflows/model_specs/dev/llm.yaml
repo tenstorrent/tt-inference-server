@@ -8820,6 +8820,7 @@ templates:
       QSA_PF_SCORE2: '1'
       QSA_PF_SELBM: '1'
       QSA_PF_KVRM_V3: '1'  # RC2.3 (B, KVAB identity PASS, bitwise): bfp8 KV rows decoded on all RISCs in the prefill reader
+      QWEN4_GDN_IMP_DEV: '1'  # RC2.3 n1216 (P J4IMP, bitwise): GDN state import on the device, -12 ms per agent turn
       TT_METAL_OPERATION_TIMEOUT_SECONDS: '300.0'
       VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: '600'
     vllm_args:
