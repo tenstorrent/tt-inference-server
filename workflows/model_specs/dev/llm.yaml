@@ -78,8 +78,10 @@ templates:
     - device: P300X2
       max_concurrency: 1  # one drafter session on the fused batch-1 decode
       max_context: 131072  # 128 * 1024
+      benchmark_endpoint: completions  # the same Harmony model as the plain entry: see its benchmark_endpoint
       env_vars:
         TT_MODEL_CLASS_OVERRIDES: "TTGptOssForCausalLM=models.demos.gpt_oss.tt.dflash.vllm_model:GptOssDFlashForCausalLM"
+        GPT_OSS_FORCE_MODEL_LOAD: 1  # as the plain entry: the weight-cache marker does not record the release settings
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill ops exceed the launcher's 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D_RING
