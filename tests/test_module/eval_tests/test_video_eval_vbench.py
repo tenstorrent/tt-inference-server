@@ -269,6 +269,38 @@ def test_videos_the_eval_could_not_make_fail_it_whatever_the_gate_says(
     assert block.data["rejected"] == "v: wrong shape"
 
 
+def test_missing_videos_block_acceptance_even_for_an_experimental_model(
+    monkeypatch, ctx
+):
+    from report_module.acceptance_criteria import _check_evals
+    from report_module.schema import ReportSchema
+
+    _section, block = eval_block(
+        monkeypatch,
+        ctx,
+        generation={
+            "num_prompts": 5,
+            "num_generated": 0,
+            "min_generated": 5,
+            "accuracy_check": mod.ReportCheckTypes.FAIL,
+        },
+    )
+    assert block.data["incomplete"] is True
+    assert block.data["reason"] == "0 of 5 videos generated"
+    result = _check_evals(
+        ReportSchema(metadata={}, sections=[block]), model_status="EXPERIMENTAL"
+    )
+    assert result.status == "FAIL"
+    assert result.blockers and not result.waived
+
+
+def test_an_eval_that_made_every_video_is_not_incomplete():
+    data = mod._generation_data(
+        {"num_prompts": 5, "num_generated": 5, "min_generated": 5}
+    )
+    assert "incomplete" not in data
+
+
 def test_a_model_the_gate_does_not_name_is_scored_without_references(monkeypatch, ctx):
     # The references are of the base model; a distilled variant runs another schedule.
     ctx.model_spec.hf_model_repo = "Wan-AI/Wan2.2-I2V-Lightning"
