@@ -167,6 +167,7 @@ class VideoGenerationEvalsTest(BaseTest):
             "model": request.model_name,
             "num_prompts": request.num_prompts,
             "num_generated": num_generated,
+            "min_generated": min_required,
             "num_inference_steps": request.num_inference_steps,
             "clip_results": clip_results,
             "accuracy_check": accuracy_check,
