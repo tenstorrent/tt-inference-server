@@ -52,6 +52,8 @@ QUAD_MESH_GRAPH_DESCRIPTOR = (
     f"{CONTAINER_HOME}/tt-metal/tt_metal/fabric/mesh_graph_descriptors/"
     "32x4_quad_bh_galaxy_torus_xy_graph_descriptor.textproto"
 )
+# In a media worker container: the rank variables, saved at start for its ranks to source.
+RANK_ENV_FILE = "/tmp/tt_rank_env.sh"
 
 
 def _short_uuid():
@@ -664,14 +666,24 @@ class MultiHostOrchestrator:
         self, container_name: str, remote_public_key_path: str
     ) -> List[str]:
         options = self._media_container_options(container_name)
+        env_names = " ".join(self._media_rank_env_names(options))
+        # The ranks on the other hosts do not get mpirun's -x variables, so the
+        # worker saves them, by name, before sshd takes over.
+        save_env = (
+            f"(umask 077; for n in {env_names}; do "
+            '[ -n "${!n+x}" ] && printf "export %s=%q\\n" "$n" "${!n}"; '
+            f"done > {RANK_ENV_FILE}); chown {CONTAINER_USER} {RANK_ENV_FILE}; "
+            "exec /usr/local/bin/multihost_entrypoint.sh"
+        )
         # fmt: off
         return options[:2] + ["-d"] + options[2:] + [
             "--mount", f"type=bind,src={self.shared_storage_root},dst={self.shared_storage_root}",
             "--mount", f"type=bind,src={remote_public_key_path},dst=/tmp/authorized_keys.pub,readonly",
             "-e", "MULTIHOST_ROLE=worker",
             "-e", f"SSH_PORT={WORKER_SSH_PORT}",
-            "--entrypoint", "/usr/local/bin/multihost_entrypoint.sh",
+            "--entrypoint", "bash",
             self.docker_image,
+            "-c", save_env,
         ]
         # fmt: on
 
@@ -679,7 +691,8 @@ class MultiHostOrchestrator:
         """Names of the variables every rank needs.
 
         A rank starts in an sshd session, which has none of its container's
-        environment, so mpirun forwards these from the controller by name.
+        environment, so these reach it by name: mpirun's -x for the controller's
+        rank, the worker's RANK_ENV_FILE for the others.
         """
         names = ["PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHON_ENV_DIR"]
         names += [
@@ -718,6 +731,7 @@ class MultiHostOrchestrator:
                 f"exec uvicorn main:app --host 0.0.0.0 --lifespan on --port {port}"
             )
         rank_command = (
+            f"[ -f {RANK_ENV_FILE} ] && . {RANK_ENV_FILE}; "
             '[ -f "$PYTHON_ENV_DIR/bin/activate" ] && . "$PYTHON_ENV_DIR/bin/activate"; '
             + server
         )

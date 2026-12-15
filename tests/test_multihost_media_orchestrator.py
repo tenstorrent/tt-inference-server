@@ -74,7 +74,26 @@ def test_worker_runs_sshd_with_the_media_container_options(
     assert command[command.index("--net") + 1] == "host"
     assert "MULTIHOST_ROLE=worker" in command
     assert "DEVICE=quad_galaxy" in command
-    assert command[-1] == IMAGE
+    assert command[-3:-1] == [IMAGE, "-c"]
+    assert command[-1].endswith("exec /usr/local/bin/multihost_entrypoint.sh")
+
+
+def test_worker_saves_the_rank_variables_its_ranks_source(
+    tmp_path, single_host_command, dotenv
+):
+    orchestrator = _orchestrator(tmp_path)
+    worker, _ = orchestrator.generate_worker_docker_command("host-1", rank=1)
+    controller, _ = orchestrator.generate_controller_docker_command()
+    save_env = worker[-1]
+    names = save_env.split("for n in ")[1].split("; do")[0].split()
+
+    for name in ("MODEL", "DEVICE", "API_KEY", "HF_TOKEN", "PYTHON_ENV_DIR"):
+        assert name in names
+    assert f"> {multihost_orchestrator.RANK_ENV_FILE})" in save_env
+    assert "umask 077" in save_env
+    assert "do-not-print" not in " ".join(worker)
+    rank_command = controller[-1].split(" bash -c ")[1]
+    assert f". {multihost_orchestrator.RANK_ENV_FILE};" in rank_command
 
 
 def test_controller_starts_every_rank_under_tt_run(
