@@ -1016,9 +1016,6 @@ class TTMiniMaxH3HyperFlowFlashRef2VARunner(
 ):
     """MiniMax-H3 Ref2VA with HyperFlow H3 Flash."""
 
-    # Flash's ref2va transformer is ~26 GB, under half of transformer_ref, so it fits resident on each chip.
-    dit_fsdp = False
-
 
 class TTMiniMaxH3FastOmniRef2VARunner(TTMiniMaxH3Ref2VARunner):
     """MiniMax-H3 Ref2VA with FastVideo's FastH3 OmniRef PDD export in ``MINIMAX_H3_PDD_EXPORT``.

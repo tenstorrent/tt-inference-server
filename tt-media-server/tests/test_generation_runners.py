@@ -1096,12 +1096,9 @@ def test_h3_flash_keeps_the_base_task(name, base, task):
     assert cls.pipeline_task == task
 
 
-def test_h3_flash_ref2va_keeps_its_transformer_resident():
-    assert runners.TTMiniMaxH3HyperFlowFlashRef2VARunner.dit_fsdp is False
-    assert (
-        runners.TTMiniMaxH3HyperFlowFlashRunner.dit_fsdp
-        == runners.TTMiniMaxH3Runner.dit_fsdp
-    )
+@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
+def test_h3_flash_leaves_the_transformer_residency_to_its_base(name, base, task):
+    assert getattr(runners, name).dit_fsdp == getattr(runners, base).dit_fsdp
 
 
 def _fake_sol_attn(monkeypatch, config):
