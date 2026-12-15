@@ -106,9 +106,10 @@ templates:
 # GptOssBatchedDFlashForCausalLM (models/demos/gpt_oss/tt/dflash/vllm_batched.py, tt-metal branch
 # jerrywangTT/gptoss20b-agentx-serving). Rounds run in row lanes of 4/8/12/16/32 users; 1-3 users run the fused
 # batch-1 round (2 users one fused two-user round). Prompt lookup drafts, prefix caching with resumed prefill and
-# sliding-window rings (~3M KV tokens) are on. Greedy only: temperature 0 is the default.
+# sliding-window rings (~3M KV tokens) are on. Requests are sampled at their own temperature (DFLASH_SAMPLE).
 # Measured on Galaxy TP4 rings in P300X2 emulation (AgentX trace replay, tok/s/user p50, 3 rings):
-# 1 user per ring 537, 16 users per ring ~301, 32 users per ring ~94 (with the lane flags at the end).
+# greedy 1 user per ring 537, 16 users per ring ~301, 32 users per ring ~94 (with the lane flags at the end);
+# temperature 1: 1 user ~541, 8 users 370-383, 16 users 200-248, 32 users 53-63.
 - weights:
     - openai/gpt-oss-20b
   impl: gpt_oss_dflash_batched
@@ -186,6 +187,20 @@ templates:
         DFLASH_B2: 1
         DFLASH_B2_3: 1
         DFLASH_B2_DEVIN: 1
+        # two-user rounds draft both users in one 8-row drafter pass (two-user round -14%, natural 2 users +3.6%)
+        DFLASH_B2_JOINT: 1
+        DFLASH_B2_R8_LT: 3.6
+        # temperature sampling: each request is sampled with its own temperature / top_k / top_p / seed (temperature 0
+        # takes the argmax as before). Drafts are verified by exact speculative sampling (the drafter samples from its
+        # top-32 q, the verify accepts with min(1, p/q), else draws from the residual), so the output distribution is
+        # the target's. The other four flags are exact speedups of the sampler.
+        DFLASH_SAMPLE: 1
+        DFLASH_SAMPLE_LEV: 1
+        DFLASH_SAMPLE_FOLD: 4
+        DFLASH_SAMPLE_PSEED: 1
+        DFLASH_SAMPLE_NOX16: 1
+        DFLASH_SAMPLE_2RISC: 1
+        DFLASH_SAMPLE_SEG: 4
         # host scheduling: queue the next lane round from device-written inputs
         DFLASH_LANE_EARLY: 1
         # lane flags: +12% at 32 users per device, flat or negative at 16 (leave them off for ~16-user loads)
@@ -203,7 +218,7 @@ templates:
         sample_on_device_mode: decode_only
       vllm_args:
         no-async-scheduling: true  # the model queues its next round itself
-        override_generation_config: '{"top_k": 32, "temperature": 0.0}'  # DFlash rounds decode by argmax
+        override_generation_config: '{"top_k": 32}'  # the sampler keeps each row's top 32
         speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 7}'
   status: EXPERIMENTAL
   has_builtin_warmup: true
