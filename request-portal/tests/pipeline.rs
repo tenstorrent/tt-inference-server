@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+//! The request path end to end: HTTP in, queue, processor, inference server,
+//! completion, HTTP out. Real sockets and real sender and processor code on an
+//! in-process bus (the Redpanda tests are in `redpanda.rs`).
+
+mod common;
+
+use bytes::Bytes;
+use common::{Answer, Harness, MockInference, send};
+use http::{Method, StatusCode};
+use request_portal::bus::SendError;
+
+#[tokio::test]
+async fn a_request_round_trips_through_the_queue_unchanged() {
+    let mock = MockInference::start(|req| {
+        Answer::ok(format!(
+            r#"{{"echo":{}}}"#,
+            String::from_utf8_lossy(&req.body)
+        ))
+        .header("x-generation-time", "1.5")
+    })
+    .await;
+    let h = Harness::builder().mock(mock).start().await;
+
+    let r = h
+        .request(
+            "POST",
+            "/v1/images/generations?n=2&size=512x512",
+            &[
+                ("content-type", "application/json"),
+                ("authorization", "Bearer caller-key"),
+                ("x-tag", "a"),
+                ("x-tag", "b"),
+            ],
+            r#"{"prompt":"a cat"}"#,
+        )
+        .await;
+
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["echo"]["prompt"], "a cat");
+    assert_eq!(
+        r.header("x-generation-time"),
+        "1.5",
+        "response headers are replayed"
+    );
+    assert_eq!(r.header("content-type"), "application/json");
+
+    let seen = h.mock.seen();
+    assert_eq!(seen.len(), 1, "the inference server ran it exactly once");
+    let s = &seen[0];
+    assert_eq!(s.method, Method::POST);
+    assert_eq!(
+        s.target, "/v1/images/generations?n=2&size=512x512",
+        "path and query survive"
+    );
+    assert_eq!(s.headers["content-type"], "application/json");
+    assert_eq!(s.headers["authorization"], "Bearer caller-key");
+    let tags: Vec<_> = s
+        .headers
+        .get_all("x-tag")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(tags, ["a", "b"], "repeated headers stay repeated, in order");
+    assert_eq!(s.body, r#"{"prompt":"a cat"}"#);
+    assert_eq!(
+        s.headers["x-portal-id"],
+        r.header("x-portal-id"),
+        "one id follows the request everywhere"
+    );
+    assert_eq!(s.headers["x-request-id"], s.headers["x-portal-id"]);
+
+    // Timing is exposed, and the offset is committed once the completion went out.
+    r.header("x-portal-exec-ms").parse::<u64>().unwrap();
+    r.header("x-portal-queue-ms").parse::<u64>().unwrap();
+    h.eventually("the task to be acknowledged", |h| h.bus.acked().len() == 1)
+        .await;
+}
+
+#[tokio::test]
+async fn bodies_are_never_interpreted_so_binary_and_empty_bodies_survive() {
+    let h = Harness::builder().start().await;
+
+    let binary: Vec<u8> = (0..=255u8).cycle().take(2 * 1024 * 1024).collect();
+    let r = h
+        .request(
+            "POST",
+            "/upload",
+            &[("content-type", "application/octet-stream")],
+            binary.clone(),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.body,
+        Bytes::from(binary),
+        "2 MiB of every byte value, untouched"
+    );
+
+    let r = h.request("GET", "/v1/models", &[], Bytes::new()).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.is_empty());
+    assert_eq!(h.mock.seen().last().unwrap().method, Method::GET);
+}
+
+#[tokio::test]
+async fn the_inference_servers_answer_is_replayed_whatever_its_status() {
+    let mock = MockInference::start(|_| {
+        Answer::status(
+            422,
+            r#"{"detail":[{"loc":["body","prompt"],"msg":"field required"}]}"#,
+        )
+        .header("set-cookie", "a=1")
+        .header("set-cookie", "b=2")
+        .header("x-portal-id", "forged-by-upstream")
+    })
+    .await;
+    let h = Harness::builder().mock(mock).start().await;
+
+    let r = h.post("/v1/images/generations", "{}").await;
+
+    assert_eq!(
+        r.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a 4xx from the server is the caller's answer, not a portal error"
+    );
+    assert_eq!(r.json()["detail"][0]["msg"], "field required");
+    let cookies: Vec<_> = r
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(cookies, ["a=1", "b=2"]);
+    assert_ne!(
+        r.header("x-portal-id"),
+        "forged-by-upstream",
+        "the portal's own header channel cannot be forged from below"
+    );
+    assert_eq!(
+        h.metric(r#"portal_processor_tasks_total{result="ok",topic="image"}"#),
+        Some(1.0),
+        "a 422 is a successful task"
+    );
+}
+
+#[tokio::test]
+async fn routes_choose_the_topic_and_each_topic_is_served() {
+    let h = Harness::builder()
+        .topics("{ image: { upstream: mock }, image-priority: { upstream: mock }, video: { upstream: mock } }")
+        .routes(
+            "[ { name: priority, match: { method: POST, path: '/v1/images/**', headers: [{ name: x-priority, equals: high }] }, topic: image-priority }, \
+               { name: images, match: { method: POST, path: ['/v1/images/**', '/image/**'] }, topic: image }, \
+               { name: videos, match: { path: '/v1/videos/**' }, topic: video } ]",
+        )
+        .start()
+        .await;
+
+    let normal = h.post("/v1/images/generations", "1").await;
+    let alias = h.post("/image/generations", "2").await;
+    let urgent = h
+        .request(
+            "POST",
+            "/v1/images/generations",
+            &[("x-priority", "high")],
+            "3",
+        )
+        .await;
+    let video = h.request("POST", "/v1/videos/generations", &[], "4").await;
+    for r in [&normal, &alias, &urgent, &video] {
+        assert_eq!(r.status, StatusCode::OK);
+    }
+
+    let on = |topic: &str| -> Vec<(String, String)> {
+        h.bus
+            .sent(topic)
+            .iter()
+            .map(|d| {
+                (
+                    String::from_utf8_lossy(&d.payload).into_owned(),
+                    d.headers.get_str("tt-route").unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        on("image"),
+        [("1".into(), "images".into()), ("2".into(), "images".into())]
+    );
+    assert_eq!(on("image-priority"), [("3".into(), "priority".into())]);
+    assert_eq!(on("video"), [("4".into(), "videos".into())]);
+    assert_eq!(h.mock.calls(), 4, "every topic has a processor");
+}
+
+#[tokio::test]
+async fn a_request_no_route_accepts_is_a_404_and_never_queued() {
+    let h = Harness::builder()
+        .routes("[ { match: { method: POST, path: '/v1/images/**' }, topic: image } ]")
+        .start()
+        .await;
+
+    let r = h.request("GET", "/v1/models", &[], Bytes::new()).await;
+
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.json()["error"]["code"], "no_route");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("GET /v1/models")
+    );
+    assert!(h.bus.sent("image").is_empty());
+    assert_eq!(h.mock.calls(), 0);
+    assert_eq!(
+        h.metric(r#"portal_sender_rejections_total{reason="no_route"}"#),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn paths_are_normalized_before_routing_and_before_the_call() {
+    let h = Harness::builder()
+        .routes("[ { match: { path: '/v1/images/**' }, topic: image } ]")
+        .start()
+        .await;
+
+    // Routed and forwarded on the canonical path.
+    let r = h.post("//v1/./images/%67enerations", "x").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(h.mock.seen()[0].target, "/v1/images/generations");
+
+    // Climbing out of the routed prefix must not smuggle a request past the routes.
+    let r = h.post("/v1/images/../models", "x").await;
+    assert_eq!(
+        r.status,
+        StatusCode::NOT_FOUND,
+        "it is /v1/models, which no route covers"
+    );
+    assert_eq!(h.mock.calls(), 1);
+
+    // Ambiguous encodings are refused outright.
+    let r = h.post("/v1/images/a%2Fb", "x").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.json()["error"]["code"], "invalid_path");
+    assert_eq!(h.mock.calls(), 1);
+}
+
+#[tokio::test]
+async fn oversized_bodies_are_never_buffered_and_the_client_still_hears_the_413() {
+    let h = Harness::builder()
+        .sender("{ request_timeout: 10s, admin_listen: null, max_body_bytes: 1KiB }")
+        .start()
+        .await;
+
+    // Declared length over the limit: no part of it is buffered, but it is read
+    // to the end so that the client, still sending, receives the answer instead
+    // of a broken pipe.
+    let r = h.post("/x", vec![b'a'; 600 * 1024]).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(r.json()["error"]["code"], "body_too_large");
+
+    // A body that fits is fine, and a chunked one has no declared length to
+    // check: it is cut off while it arrives.
+    assert_eq!(h.post("/x", vec![b'a'; 1024]).await.status, StatusCode::OK);
+    let status = chunked_post(&h.base, 4096).await;
+    assert_eq!(status, 413);
+    assert!(
+        h.bus.sent("image").len() == 1,
+        "only the one that fit was queued"
+    );
+}
+
+/// POST a chunked body (no Content-Length) over a raw socket; returns the status.
+async fn chunked_post(base: &str, total: usize) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = base.trim_start_matches("http://");
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!("POST /x HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await
+    .unwrap();
+    let chunk = vec![b'b'; 512];
+    for _ in 0..total / 512 {
+        if s.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+            .await
+            .is_err()
+            || s.write_all(&chunk).await.is_err()
+            || s.write_all(b"\r\n").await.is_err()
+        {
+            break; // the sender already answered and closed
+        }
+    }
+    let _ = s.write_all(b"0\r\n\r\n").await;
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out).await;
+    let head = String::from_utf8_lossy(&out);
+    head.split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn problems_with_the_queue_are_503_413_and_never_leak_broker_details() {
+    let h = Harness::builder().start().await;
+
+    h.bus.fail_next_sends(1, SendError::QueueFull);
+    let r = h.post("/x", "1").await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.json()["error"]["code"], "queue_full");
+    assert_eq!(r.header("retry-after"), "1");
+
+    h.bus.fail_next_sends(1, SendError::TooLarge);
+    let r = h.post("/x", "2").await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    h.bus.fail_next_sends(
+        1,
+        SendError::Failed("broker 10.2.3.4:9092 refused the connection".into()),
+    );
+    let r = h.post("/x", "3").await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.json()["error"]["code"], "queue_unavailable");
+    assert!(
+        !r.text().contains("10.2.3.4"),
+        "internal addresses stay internal: {}",
+        r.text()
+    );
+
+    assert_eq!(
+        h.post("/x", "4").await.status,
+        StatusCode::OK,
+        "and it recovers"
+    );
+    assert_eq!(
+        h.sender.parked(),
+        0,
+        "failed requests are not left registered"
+    );
+}
+
+#[tokio::test]
+async fn the_error_body_carries_the_request_id_that_the_logs_use() {
+    let h = Harness::builder()
+        .routes("[ { match: { path: '/only' }, topic: image } ]")
+        .start()
+        .await;
+    let r = send(&h.base, "GET", "/other", &[], Bytes::new()).await;
+    assert_eq!(r.json()["error"]["request_id"], r.header("x-portal-id"));
+}

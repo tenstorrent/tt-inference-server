@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+//! What happens when things are slow, busy, absent or concurrent: retries,
+//! timeouts, expiry, backpressure, correlation under load, shared reply
+//! partitions, lanes, and shutdown.
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use common::{Answer, Harness, MockInference, send};
+use http::StatusCode;
+use request_portal::bus::{Bus as _, Headers, OutRecord};
+use request_portal::envelope::{Completion, Outcome};
+use tokio::task::JoinSet;
+
+#[tokio::test]
+async fn a_busy_inference_server_is_retried_until_it_accepts() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = attempts.clone();
+    let mock = MockInference::start(move |_| {
+        if seen.fetch_add(1, Ordering::SeqCst) < 2 {
+            Answer::status(503, r#"{"detail":"busy"}"#).header("retry-after", "0")
+        } else {
+            Answer::ok("done")
+        }
+    })
+    .await;
+    let h = Harness::builder()
+        .mock(mock)
+        .topics(
+            "{ image: { upstream: mock, retry: { initial_backoff: 10ms, max_backoff: 50ms } } }",
+        )
+        .start()
+        .await;
+
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.text(), "done", "the caller never saw the 503s");
+    assert_eq!(h.mock.calls(), 3);
+    assert_eq!(
+        h.metric(r#"portal_processor_retries_total{reason="status",topic="image"}"#),
+        Some(2.0)
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_stays_busy_has_its_last_answer_relayed() {
+    let mock = MockInference::start(|_| Answer::status(503, r#"{"detail":"still busy"}"#)).await;
+    let h = Harness::builder()
+        .mock(mock)
+        .topics("{ image: { upstream: mock, retry: { max_attempts: 3, initial_backoff: 5ms, max_backoff: 10ms } } }")
+        .start()
+        .await;
+
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        r.json()["detail"],
+        "still busy",
+        "the server's own answer, not a portal error"
+    );
+    assert_eq!(h.mock.calls(), 3, "exactly max_attempts");
+}
+
+#[tokio::test]
+async fn an_unreachable_inference_server_is_a_502_after_the_connection_retries() {
+    let h = Harness::builder()
+        .upstreams("{ mock: { url: 'http://127.0.0.1:1', connect_timeout: 200ms } }")
+        .topics("{ image: { upstream: mock, retry: { max_attempts: 3, initial_backoff: 5ms, max_backoff: 10ms } } }")
+        .start()
+        .await;
+
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(r.json()["error"]["code"], "upstream_unreachable");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("connect")
+    );
+    assert_eq!(
+        h.metric(r#"portal_processor_retries_total{reason="connect",topic="image"}"#),
+        Some(2.0)
+    );
+    assert_eq!(
+        h.metric(r#"portal_processor_tasks_total{result="upstream_unreachable",topic="image"}"#),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_slow_inference_server_is_cut_off_and_not_retried() {
+    let mock = MockInference::start(|_| Answer::ok("late").delay(Duration::from_secs(3))).await;
+    let h = Harness::builder()
+        .mock(mock)
+        .topics("{ image: { upstream: mock, request_timeout: 200ms } }")
+        .start()
+        .await;
+
+    let started = Instant::now();
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(r.json()["error"]["code"], "upstream_timeout");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        h.mock.calls(),
+        1,
+        "a request that may be running is never repeated"
+    );
+}
+
+#[tokio::test]
+async fn with_no_processor_the_caller_times_out_and_nothing_stays_registered() {
+    let h = Harness::builder()
+        .processors(0)
+        .sender("{ request_timeout: 300ms, admin_listen: null }")
+        .start()
+        .await;
+
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(r.json()["error"]["code"], "timeout");
+    assert_eq!(h.sender.parked(), 0, "the waiter removed itself");
+    assert_eq!(
+        h.bus.backlog("image"),
+        1,
+        "the task is still queued, for whenever a processor appears"
+    );
+    assert_eq!(
+        h.metric(r#"portal_sender_rejections_total{reason="timeout"}"#),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn tasks_whose_caller_has_gone_are_skipped_not_run() {
+    let mut h = Harness::builder()
+        .processors(0)
+        .sender("{ request_timeout: 200ms, admin_listen: null }")
+        .start()
+        .await;
+    assert_eq!(h.post("/x", "1").await.status, StatusCode::GATEWAY_TIMEOUT);
+
+    // The processor starts late and finds a request nobody is waiting for.
+    h.start_processor(None).await;
+    h.eventually("the stale task to be skipped", |h| {
+        h.metric(r#"portal_processor_tasks_total{result="expired",topic="image"}"#) == Some(1.0)
+    })
+    .await;
+
+    assert_eq!(
+        h.mock.calls(),
+        0,
+        "no inference time spent on an abandoned request"
+    );
+    h.eventually("the stale task to be acknowledged", |h| {
+        h.bus.acked().len() == 1
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_topic_never_runs_more_tasks_at_once_than_its_concurrency() {
+    let mock = MockInference::start(|_| Answer::ok("ok").delay(Duration::from_millis(100))).await;
+    let h = Harness::builder()
+        .mock(mock)
+        .topics("{ image: { upstream: mock, concurrency: 3 } }")
+        .start()
+        .await;
+
+    let mut set = JoinSet::new();
+    for i in 0..20 {
+        let base = h.base.clone();
+        set.spawn(async move { send(&base, "POST", "/x", &[], format!("{i}")).await.status });
+    }
+    while let Some(status) = set.join_next().await {
+        assert_eq!(status.unwrap(), StatusCode::OK);
+    }
+
+    let max = h.mock.max_concurrent.load(Ordering::SeqCst);
+    assert!(max <= 3, "ran {max} at once with concurrency 3");
+    assert!(max >= 2, "but did use the slots: {max}");
+    assert_eq!(h.mock.calls(), 20);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thousands_of_concurrent_requests_each_get_their_own_answer() {
+    const N: usize = 3000;
+    let h = Harness::builder()
+        .routes("[ { name: all, topic: image } ]")
+        .topics("{ image: { upstream: mock, concurrency: 128 } }")
+        .processors(2)
+        .start()
+        .await;
+
+    let window = Arc::new(tokio::sync::Semaphore::new(300));
+    let mut set = JoinSet::new();
+    for i in 0..N {
+        let (base, window) = (h.base.clone(), window.clone());
+        set.spawn(async move {
+            let _slot = window.acquire().await.unwrap();
+            let body = format!("request-{i}-{}", "x".repeat(i % 97));
+            let r = send(&base, "POST", "/x", &[], body.clone()).await;
+            (r.status, r.text() == body)
+        });
+    }
+    let mut mixed_up = 0;
+    while let Some(done) = set.join_next().await {
+        let (status, own) = done.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        mixed_up += usize::from(!own);
+    }
+
+    assert_eq!(mixed_up, 0, "a response went to the wrong request");
+    assert_eq!(h.sender.parked(), 0);
+    assert_eq!(
+        h.metric(r#"portal_sender_requests_total{class="2xx",route="all"}"#),
+        Some(N as f64)
+    );
+    assert_eq!(
+        h.metric(r#"portal_sender_completions_total{result="matched"}"#),
+        Some(N as f64)
+    );
+    assert_eq!(h.mock.calls(), N, "each ran exactly once");
+    h.eventually("every task to be acknowledged", |h| {
+        h.bus.acked().len() == N
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn senders_sharing_a_reply_partition_only_see_their_own_completions() {
+    let mut h = Harness::builder()
+        .sender("{ request_timeout: 10s, admin_listen: null, reply_partition: 1 }")
+        .start()
+        .await;
+    let other = h.add_sender("sender-b").await;
+    assert_eq!(
+        h.sender.reply().partition,
+        other.sender.reply().partition,
+        "they collide on purpose"
+    );
+
+    let mut set = JoinSet::new();
+    for i in 0..100 {
+        let base = if i % 2 == 0 {
+            h.base.clone()
+        } else {
+            other.base.clone()
+        };
+        set.spawn(async move {
+            let body = format!("body-{i}");
+            let r = send(&base, "POST", "/x", &[], body.clone()).await;
+            (r.status, r.text() == body)
+        });
+    }
+    while let Some(done) = set.join_next().await {
+        let (status, own) = done.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert!(own, "a response crossed over to the other sender");
+    }
+
+    assert!(
+        h.metric(r#"portal_sender_completions_total{result="foreign"}"#)
+            .unwrap_or(0.0)
+            > 0.0
+    );
+    assert!(
+        other
+            .metrics
+            .render()
+            .contains(r#"portal_sender_completions_total{result="foreign"}"#)
+    );
+    assert_eq!((h.sender.parked(), other.sender.parked()), (0, 0));
+}
+
+#[tokio::test]
+async fn parked_requests_finish_when_the_sender_is_told_to_shut_down() {
+    let mock =
+        MockInference::start(|_| Answer::ok("finished").delay(Duration::from_millis(400))).await;
+    let mut h = Harness::builder().mock(mock).start().await;
+
+    let base = h.base.clone();
+    let parked = tokio::spawn(async move { send(&base, "POST", "/x", &[], "1").await });
+    h.eventually("the request to be parked", |h| h.sender.parked() == 1)
+        .await;
+
+    h.shutdown_sender().await;
+
+    let r = parked.await.unwrap();
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "a draining sender still delivers what it accepted"
+    );
+    assert_eq!(r.text(), "finished");
+}
+
+#[tokio::test]
+async fn a_stopping_processor_finishes_its_running_task_and_leaves_the_rest_queued() {
+    let mock = MockInference::start(|_| Answer::ok("done").delay(Duration::from_millis(300))).await;
+    let mut h = Harness::builder()
+        .mock(mock)
+        .topics("{ image: { upstream: mock, concurrency: 1 } }")
+        .start()
+        .await;
+
+    let (a, b) = (h.base.clone(), h.base.clone());
+    let first = tokio::spawn(async move { send(&a, "POST", "/x", &[], "first").await });
+    h.eventually("the first task to start", |h| h.mock.calls() == 1)
+        .await;
+    let second = tokio::spawn(async move { send(&b, "POST", "/x", &[], "second").await });
+    h.eventually("the second to be queued", |h| {
+        h.bus.sent("image").len() == 2
+    })
+    .await;
+
+    h.shutdown_processors().await;
+
+    assert_eq!(
+        first.await.unwrap().status,
+        StatusCode::OK,
+        "the running task was allowed to finish"
+    );
+    assert_eq!(h.bus.acked().len(), 1, "and only it was acknowledged");
+    assert_eq!(
+        h.bus.backlog("image"),
+        1,
+        "the other is still queued, for the next processor"
+    );
+    assert_eq!(h.mock.calls(), 1);
+    second.abort();
+}
+
+#[tokio::test]
+async fn a_priority_lane_is_not_held_up_by_a_backlog_in_the_normal_lane() {
+    let mock = MockInference::start(|req| {
+        if req.target.starts_with("/slow") {
+            Answer::ok("slow").delay(Duration::from_millis(300))
+        } else {
+            Answer::ok("fast")
+        }
+    })
+    .await;
+    let h = Harness::builder()
+        .mock(mock)
+        .topics("{ image: { upstream: mock, concurrency: 1 }, image-priority: { upstream: mock, concurrency: 2 } }")
+        .routes("[ { match: { path: '/fast/**' }, topic: image-priority }, { topic: image } ]")
+        .start()
+        .await;
+
+    let slow_done = Arc::new(AtomicUsize::new(0));
+    let mut slow = JoinSet::new();
+    for i in 0..5 {
+        let (base, done) = (h.base.clone(), slow_done.clone());
+        slow.spawn(async move {
+            let r = send(&base, "POST", &format!("/slow/{i}"), &[], "x").await;
+            done.fetch_add(1, Ordering::SeqCst);
+            r.status
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let started = Instant::now();
+    let r = h.request("POST", "/fast/1", &[], "x").await;
+    let fast_took = started.elapsed();
+    let slow_finished_by_then = slow_done.load(Ordering::SeqCst);
+
+    assert_eq!(r.text(), "fast");
+    assert!(
+        slow_finished_by_then <= 1,
+        "the backlog was still queued: {slow_finished_by_then} done"
+    );
+    assert!(
+        fast_took < Duration::from_millis(250),
+        "the priority lane waited {fast_took:?}"
+    );
+    while let Some(status) = slow.join_next().await {
+        assert_eq!(
+            status.unwrap(),
+            StatusCode::OK,
+            "the backlog is served too, just later"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_envelope_is_answered_when_its_reply_address_is_intact() {
+    let h = Harness::builder().start().await;
+    let completions_topic = h.config.completions.topic.clone();
+    let replies = h.bus.completions(&completions_topic, 2).await.unwrap();
+
+    let mut headers = Headers::default();
+    for (k, v) in [
+        ("tt-v", "1"),
+        ("tt-kind", "request"),
+        ("tt-id", "0199c2a0-0000-7000-8000-000000000001"),
+        // tt-method is missing
+        ("tt-path", "/x"),
+        ("tt-deadline", "99999999999999"),
+        ("tt-reply-topic", completions_topic.as_str()),
+        ("tt-reply-partition", "2"),
+        ("tt-reply-to", "ghost"),
+    ] {
+        headers.push(k.to_string(), Bytes::from(v.to_string()));
+    }
+    let record = |headers: Headers| OutRecord {
+        topic: "image".into(),
+        partition: None,
+        key: Bytes::from_static(b"k"),
+        headers,
+        payload: Bytes::from_static(b"{}"),
+        timestamp_ms: 1,
+    };
+    h.bus.producer().send(record(headers)).await.unwrap();
+
+    let d = tokio::time::timeout(Duration::from_secs(5), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = Completion::from_delivery(&d).unwrap();
+    assert_eq!(c.outcome, Outcome::Internal);
+    assert_eq!(c.status, 502);
+    assert_eq!(c.reply_to, "ghost");
+    assert!(c.detail.unwrap().contains("not a valid envelope"));
+
+    // One with no reply address at all cannot be answered, but must not wedge the queue.
+    h.bus
+        .producer()
+        .send(record(Headers::default()))
+        .await
+        .unwrap();
+    h.eventually("both records to be acknowledged", |h| {
+        h.bus.acked().len() == 2
+    })
+    .await;
+    assert_eq!(
+        h.metric(r#"portal_processor_tasks_total{result="invalid",topic="image"}"#),
+        Some(2.0)
+    );
+    assert_eq!(h.mock.calls(), 0);
+}

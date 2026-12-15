@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Request portal configuration. One file serves both modes:
+#
+#   request-portal sender    -c request-portal.yml     # HTTP in -> queue -> HTTP out
+#   request-portal processor -c request-portal.yml     # queue -> inference server -> completion
+#
+# `kafka`, `topics`, `completions` and `logging` are shared. `routes` and
+# `sender` belong to the sender; `upstreams`, `processor` and the per-topic
+# `upstream` / `concurrency` / `request_timeout` / `retry` belong to the
+# processor. A mode ignores what it does not use, so the same ConfigMap can be
+# mounted into both.
+#
+# ${NAME} and ${NAME:-default} are expanded from the environment. Unknown keys
+# are errors, so a typo cannot silently turn a setting off.
+#
+#   request-portal check -c request-portal.yml                       # validate
+#   request-portal explain POST /v1/images/generations -H 'x-priority: high'
+#   request-portal topics create -c request-portal.yml               # provision
+
+version: 1
+
+kafka:
+  # Redpanda or Kafka bootstrap servers.
+  brokers: ${REQUEST_PORTAL_KAFKA_BROKERS:-redpanda:9092}
+
+  # Plaintext by default. For a secured cluster:
+  #   security:
+  #     protocol: sasl_ssl
+  #     sasl: { mechanism: SCRAM-SHA-512, username_env: KAFKA_USER, password_env: KAFKA_PASSWORD }
+  #     tls: { ca_file: /etc/ssl/redpanda-ca.pem }
+
+  producer:
+    # How long the producer waits to fill a batch before sending. 0ms sends at
+    # once and still batches under load, which is what keeps the portal's own
+    # overhead under a millisecond when idle (measured: 0ms adds ~0.6 ms per
+    # request, 1ms adds ~2.8 ms, capacity at saturation is the same). Raise it
+    # only to save broker work at a very high rate of tiny requests.
+    linger: ${REQUEST_PORTAL_LINGER:-0ms}
+    compression: none          # none | lz4 | zstd | snappy | gzip
+
+# The queues. A route can only point at one of these, a processor only drains
+# these, and `topics create` provisions these. On a multi-node cluster also set
+# `replication_factor: 3` on each (the default, 1, suits a single node).
+#
+# `max_message_bytes` is the largest request the topic carries. tt-media-server
+# accepts up to 64,000,000 characters of inline base64 media per request (a 30 MB
+# image is 40 MB as base64), so topics that carry such requests get 64MiB. A
+# topic with no setting gets 32MiB.
+topics:
+  # Interactive image generation.
+  image:
+    partitions: 12             # >= the number of processor instances you will run
+    retention: 1h              # a task is only useful until its caller gives up
+    max_message_bytes: 64MiB   # request body + headers must fit
+    upstream: media            # where a processor runs this topic's tasks
+    concurrency: 8             # tasks in flight per processor instance
+    request_timeout: 10m       # longest one task may run, retries included
+
+  # A separate lane for urgent work: its own queue, so a backlog of normal
+  # requests never delays it, and its own capacity.
+  image-priority:
+    partitions: 6
+    retention: 1h
+    max_message_bytes: 64MiB
+    upstream: media
+    concurrency: 4
+    request_timeout: 10m
+
+  video:
+    partitions: 6
+    retention: 1h
+    max_message_bytes: 64MiB   # image-to-video bodies carry base64 media too
+    upstream: media
+    concurrency: 2
+    request_timeout: 30m
+    retry: { max_attempts: 20, initial_backoff: 1s, max_backoff: 30s }   # the server says 429/503 when its queue is full
+
+# Where processors send their answers. Each sender instance reads ONE partition
+# of this topic, picked from its instance id, so give it comfortably more
+# partitions than you will have sender instances.
+completions:
+  topic: request-portal.completions
+  partitions: 32
+  retention: 15m
+  max_message_bytes: 64MiB     # response bodies (base64 images) ride on it
+
+# API -> topic. The first matching route wins, so put the specific ones first.
+# A request that matches nothing is answered 404.
+routes:
+  # The policy engine (or a client) marks urgent requests with a header.
+  - name: image-priority
+    match:
+      method: POST
+      path: ['/v1/images/**', '/image/**']
+      headers: [{ name: x-priority, equals: high }]
+    topic: image-priority
+
+  - name: images
+    match:
+      method: POST
+      path: ['/v1/images/**', '/image/**']     # '{id}' / '*' = one segment, trailing '**' = the rest
+    topic: image
+
+  - name: videos
+    match:
+      method: POST
+      path: ['/v1/videos/**', '/video/**']
+    topic: video
+    timeout: 30m               # how long the caller is kept waiting for this route
+
+# The inference servers processors call. A base path is allowed.
+upstreams:
+  media:
+    url: ${MEDIA_SERVER_URL:-http://tt-media-server:8000}
+    # headers: { authorization: "Bearer ${MEDIA_API_KEY}" }   # the processor's own credentials
+
+sender:
+  listen: ${REQUEST_PORTAL_LISTEN:-0.0.0.0:8090}
+  admin_listen: ${REQUEST_PORTAL_ADMIN_LISTEN:-0.0.0.0:9902}   # healthz, readyz, metrics: keep it internal
+  instance_id: ${HOSTNAME:-}                                  # readable logs; empty = random
+  request_timeout: 5m          # default wait for a result (a route can override it)
+  max_body_bytes: 64MiB        # a ceiling; each route is also limited by its topic's max_message_bytes
+  max_buffered_bytes: 1GiB     # request bytes held in memory at once, over all requests; beyond it, 503. Plan for ~3x this in memory
+  max_inflight_requests: 100000
+  # drop_request_headers: [authorization]    # keep credentials off the brokers if the processor holds its own
+
+processor:
+  admin_listen: ${REQUEST_PORTAL_PROCESSOR_ADMIN_LISTEN:-0.0.0.0:9903}
+  instance_id: ${HOSTNAME:-}
+  consumer_group: request-portal          # consumer groups are "<this>.<topic>"
+  graceful_shutdown: 60s                  # running tasks may finish after SIGTERM
+  max_response_bytes: 64MiB               # also limited by completions.max_message_bytes
+
+logging:
+  level: info                  # RUST_LOG overrides
+  format: json                 # json | text
