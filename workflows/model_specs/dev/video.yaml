@@ -51,6 +51,18 @@ templates:
       default_impl: true
       env_vars:
         TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+  metadata:
+    genmo/mochi-1-preview:
+      # The pipeline loads each component from its subfolder; model_index.json is not read.
+      hf_required_globs:
+        - "transformer/config.json"
+        - "transformer/*.safetensors"
+        - "text_encoder/config.json"
+        - "text_encoder/*.safetensors"
+        - "tokenizer/*"
+        - "vae/config.json"
+        - "vae/*.safetensors"
+        - "scheduler/scheduler_config.json"
   status: COMPLETE
 
 - weights:

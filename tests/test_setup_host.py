@@ -1673,3 +1673,47 @@ class TestSpecDrivenHfDownload:
         partial.mkdir(parents=True)
         (partial / "abc.incomplete").write_text("")
         assert manager.check_model_weights_dir(root) is False
+
+
+def _hub_without_the_repo(url, method="GET", headers=None):
+    if "whoami-v2" in url:
+        return b'{"name": "test_user"}', 200, {}
+    return b'{"error": "Repository not found"}', 404, {}
+
+
+def _hf_cache_with_snapshot(root, files):
+    snapshot = (
+        root
+        / "hub"
+        / "models--hf-internal-testing--tiny-random-gpt2"
+        / "snapshots"
+        / ("a" * 40)
+    )
+    snapshot.mkdir(parents=True)
+    (snapshot.parents[1] / "refs").mkdir()
+    (snapshot.parents[1] / "refs" / "main").write_text("a" * 40)
+    for name in files:
+        (snapshot / name).write_text("present")
+    return snapshot
+
+
+def test_repo_gone_from_the_hub_serves_complete_cached_weights(
+    tmp_path, tiny_model_spec
+):
+    _hf_cache_with_snapshot(
+        tmp_path, ["model.safetensors", "config.json", "tokenizer.json"]
+    )
+    manager = HostSetupManager(model_spec=tiny_model_spec, host_hf_cache=str(tmp_path))
+
+    with patch("workflows.setup_host.http_request", side_effect=_hub_without_the_repo):
+        assert manager.check_hf_access("hf_test_token_123456")
+
+
+def test_repo_gone_from_the_hub_fails_without_complete_cached_weights(
+    tmp_path, tiny_model_spec
+):
+    _hf_cache_with_snapshot(tmp_path, ["config.json"])
+    manager = HostSetupManager(model_spec=tiny_model_spec, host_hf_cache=str(tmp_path))
+
+    with patch("workflows.setup_host.http_request", side_effect=_hub_without_the_repo):
+        assert not manager.check_hf_access("hf_test_token_123456")

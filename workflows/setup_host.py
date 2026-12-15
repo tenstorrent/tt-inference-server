@@ -58,7 +58,8 @@ def _dir_bytes(path: Path) -> int:
 # Optional keys of a spec's `metadata` that shape a host-volume weight download:
 #   hf_download_excludes: extra `hf download --exclude` globs, on top of `original/**`.
 #   hf_required_globs: globs that must each match under the weights dir before it counts as
-#     complete; the generic format check accepts any one safetensors file.
+#     complete. They replace the generic format check, which accepts any one safetensors file
+#     and misses layouts such as a diffusers checkpoint without model_index.json.
 #   hf_extra_files: [{repo, filename, local_subdir}] single files from other repos, fetched
 #     into <weights dir>/<local_subdir>/ after the snapshot.
 def _hf_download_exclude_args(model_spec: ModelSpec) -> list:
@@ -377,6 +378,11 @@ class HostSetupManager:
                 f"missing or partial: {missing}"
             )
             return False
+        if self.model_spec.metadata.get("hf_required_globs"):
+            logger.info(
+                f"✅ Setup already completed for model {self.model_spec.model_name}."
+            )
+            return True
 
         # Define supported model formats
         model_formats = [
@@ -566,6 +572,13 @@ class HostSetupManager:
         data, status, _ = http_request(
             model_url, headers={"Authorization": f"Bearer {token}"}
         )
+        # A repo can leave the Hub; weights already complete on this host still serve.
+        if status != 200 and self._local_weights_complete():
+            logger.warning(
+                f"⚠️ Hugging Face answers HTTP {status} for "
+                f"{self.model_spec.hf_weights_repo}; using the complete weights on this host."
+            )
+            return True
         try:
             json_data = json.loads(data.decode("utf-8"))
         except json.JSONDecodeError:
@@ -588,6 +601,18 @@ class HostSetupManager:
             return False
         logger.info("✅ HF_TOKEN is valid.")
         return True
+
+    def _local_weights_complete(self) -> bool:
+        """Whether the pre-downloaded weights that run.py mounts readonly are complete."""
+        if self.setup_config.host_hf_cache:
+            return self.check_model_weights_dir(
+                self.setup_config.host_model_weights_snapshot_dir
+            )
+        if self.setup_config.host_weights_dir:
+            return self.check_model_weights_dir(
+                Path(self.setup_config.host_weights_dir)
+            )
+        return False
 
     def setup_model_environment(self):
         assert self.check_ram(), "⛔ Insufficient host RAM."
