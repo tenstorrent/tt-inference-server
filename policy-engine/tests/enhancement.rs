@@ -740,6 +740,71 @@ async fn required_and_llm_down_is_a_503() {
 }
 
 #[tokio::test]
+async fn shipped_video_policies_cover_the_generation_api() {
+    let h = Harness::builder()
+        .top("policies_dir: policies\n")
+        .file(
+            "policies/10-video-enhance.yml",
+            include_str!("../config/policies/10-video-enhance.yml"),
+        )
+        .start()
+        .await;
+    let system = |h: &Harness| {
+        h.mock.state.last_llm().json()["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    for path in [
+        "/v1/generations/Lightricks/LTX-2.3-Fast",
+        "/v1/generations/fastvideo/minimax-h3-t2va-fasth3",
+        "/v1/generations/minimaxai/minimax-h3-fl2va",
+    ] {
+        let resp = h.post_json(path, r#"{"prompt":"a cat"}"#).await;
+        assert_eq!(resp.json()["pup"]["applied"], true, "{path}");
+        assert!(!system(&h).contains("not what it looks like"), "{path}");
+    }
+
+    for (path, body) in [
+        (
+            "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+            r#"{"prompt":"a dog","first_frame":{"url":"x"}}"#,
+        ),
+        (
+            "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
+            r#"{"prompt":"a horse","last_frame":{"url":"x"}}"#,
+        ),
+        (
+            "/v1/generations/wan-ai/wan2.2-i2v-a14b",
+            r#"{"prompt":"a goat","image":{"url":"x"}}"#,
+        ),
+    ] {
+        let calls = h.mock.state.llm_call_count();
+        let resp = h.post_json(path, body).await;
+        assert_eq!(resp.json()["pup"]["applied"], true, "{path}");
+        assert_eq!(
+            h.mock.state.llm_call_count(),
+            calls + 1,
+            "{path}: one rewrite"
+        );
+        assert!(system(&h).contains("not what it looks like"), "{path}");
+    }
+
+    let calls = h.mock.state.llm_call_count();
+    h.post_json(
+        "/v1/generations/minimaxai/minimax-h3-ref2va",
+        r#"{"prompt":"a bird"}"#,
+    )
+    .await;
+    assert_eq!(
+        h.mock.state.llm_call_count(),
+        calls,
+        "Ref2VA is not matched"
+    );
+}
+
+#[tokio::test]
 async fn required_and_a_refusal_or_bad_request_is_a_422() {
     let h = Harness::with_policies(&switched_policy()).await;
     let body = r#"{"prompt":"a cat","pup":{"required":true}}"#;
