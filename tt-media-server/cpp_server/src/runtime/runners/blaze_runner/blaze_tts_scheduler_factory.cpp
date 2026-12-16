@@ -499,6 +499,7 @@ class RealTtsScheduler final : public tts_scheduler::ITtsScheduler {
     output.samplesBf16 = std::move(audio.samples_bf16);
     output.sampleRateHz = audioSampleRateHz;
     output.channels = audioChannels;
+    output.emitUs = audio.emit_us;
     output.last = isLastAudioOutput(audio);
     return true;
   }

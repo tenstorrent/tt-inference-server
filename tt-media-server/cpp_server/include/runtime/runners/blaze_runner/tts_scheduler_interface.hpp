@@ -81,6 +81,7 @@ struct AudioOutput {
   std::vector<uint16_t> samplesBf16;
   uint32_t sampleRateHz = 0;
   uint16_t channels = 0;
+  uint64_t emitUs = 0;  // see domain::tts::TtsAudioChunk::emitUs
   bool last = false;
   domain::tts::TtsFinishReason finishReason =
       domain::tts::TtsFinishReason::Completed;

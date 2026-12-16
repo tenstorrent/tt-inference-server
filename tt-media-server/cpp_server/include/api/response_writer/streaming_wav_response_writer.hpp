@@ -17,6 +17,7 @@
 
 #include "api/response_writer/tts_response_gate.hpp"
 #include "domain/tts/tts_types.hpp"
+#include "utils/tts_delivery_lag.hpp"
 
 namespace tt::api {
 
@@ -54,7 +55,9 @@ class StreamingWavResponseWriter
                              StreamingWavResponseWriterParams params);
 
   drogon::HttpResponsePtr buildResponse();
-  void onAudioInLoop(std::string bytes, std::size_t samples);
+  void onAudioInLoop(std::string bytes, std::size_t samples, uint64_t emitUs);
+  // Counts one chunk handed to the connection for the delivery-lag meter.
+  void noteHanded(uint64_t emitUs, std::size_t samples);
   void onFinishInLoop(tt::domain::tts::TtsFinishReason reason);
   void abort();
 
@@ -66,6 +69,9 @@ class StreamingWavResponseWriter
       std::make_shared<drogon::ResponseStreamPtr>();
   std::shared_ptr<std::vector<std::string>> earlyBuffer =
       std::make_shared<std::vector<std::string>>();
+  // Emit time and sample count of each earlyBuffer entry. Event loop only.
+  std::vector<std::pair<uint64_t, std::size_t>> earlyMeta;
+  tt::utils::TtsPlaybackClock playback;  // event loop only
   std::atomic<bool> done{false};
 };
 

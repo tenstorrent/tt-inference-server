@@ -3,6 +3,7 @@
 
 #include "api/response_writer/streaming_wav_response_writer.hpp"
 
+#include <algorithm>
 #include <utility>
 #include <variant>
 
@@ -74,8 +75,9 @@ void StreamingWavResponseWriter::handleEvent(
     }
     loop->queueInLoop(
         [self, bytes = tt::utils::audio_codec::audioChunkToPcm16Bytes(*chunk),
-         samples = chunk->samplesBf16.size()]() mutable {
-          self->onAudioInLoop(std::move(bytes), samples);
+         samples = chunk->samplesBf16.size(),
+         emitUs = chunk->emitUs]() mutable {
+          self->onAudioInLoop(std::move(bytes), samples, emitUs);
         });
     return;
   }
@@ -86,7 +88,8 @@ void StreamingWavResponseWriter::handleEvent(
 }
 
 void StreamingWavResponseWriter::onAudioInLoop(std::string bytes,
-                                               std::size_t samples) {
+                                               std::size_t samples,
+                                               uint64_t emitUs) {
   if (done.load()) {
     return;
   }
@@ -97,12 +100,39 @@ void StreamingWavResponseWriter::onAudioInLoop(std::string bytes,
   if (*streamPtr) {
     if (!(*streamPtr)->send(bytes)) {
       abort();
+      return;
     }
+    noteHanded(emitUs, samples);
     return;
   }
   earlyBuffer->push_back(std::move(bytes));
+  earlyMeta.emplace_back(emitUs, samples);
   if (first && respond) {
     respond(buildResponse());
+  }
+}
+
+void StreamingWavResponseWriter::noteHanded(uint64_t emitUs,
+                                            std::size_t samples) {
+  const uint64_t nowUs = tt::utils::steadyNowUs();
+  const uint64_t perSecond =
+      static_cast<uint64_t>(params.sampleRateHz) *
+      std::max<uint64_t>(params.channels, 1);
+  const uint64_t audioUs =
+      perSecond == 0 ? 0 : static_cast<uint64_t>(samples) * 1000000 / perSecond;
+  auto& lag = tt::utils::TtsDeliveryLag::instance();
+  lag.record(emitUs, nowUs, playback.onHanded(nowUs, audioUs));
+  // Whichever stream first finds the interval over writes the line.
+  if (auto p = lag.takeIfDue(nowUs, 10ULL * 1000 * 1000)) {
+    const auto drain = tt::utils::TtsDrainMeter::instance().take(nowUs);
+    TT_LOG_INFO(
+        "TTS_DELIVERY chunks={} lag_p50_ms={} lag_p99_ms={} lag_max_ms={:.1f} "
+        "late_chunks={} late_max_ms={:.1f} drain_cpu_pct={:.1f} "
+        "drain_msgs_s={} drain_peak_msgs_s={}",
+        p->chunks, p->lagP50Ms, p->lagP99Ms,
+        static_cast<double>(p->lagMaxUs) / 1000.0, p->lateChunks,
+        static_cast<double>(p->lateMaxUs) / 1000.0, drain.cpuPct,
+        drain.msgsPerSecond, drain.peakPerSecond);
   }
 }
 
@@ -113,6 +143,7 @@ void StreamingWavResponseWriter::onFinishInLoop(TtsFinishReason reason) {
     case TtsResponseGate::End::ErrorStatus: {
       done.store(true);
       earlyBuffer->clear();
+      earlyMeta.clear();
       TT_LOG_WARN(
           "[StreamingWavResponseWriter] TTS task {} ended with no audio "
           "({}); answering with an error status",
@@ -134,6 +165,7 @@ void StreamingWavResponseWriter::onFinishInLoop(TtsFinishReason reason) {
           params.task_id, finishReasonLabel(reason), gate.samples());
       done.store(true);
       earlyBuffer->clear();
+      earlyMeta.clear();
       if (auto conn = params.connection.lock()) {
         conn->forceClose();
         streamPtr->reset();
@@ -184,13 +216,18 @@ drogon::HttpResponsePtr StreamingWavResponseWriter::buildResponse() {
           self->abort();
           return;
         }
-        for (const auto& chunk : *self->earlyBuffer) {
-          if (!(*self->streamPtr)->send(chunk)) {
+        for (size_t i = 0; i < self->earlyBuffer->size(); ++i) {
+          if (!(*self->streamPtr)->send((*self->earlyBuffer)[i])) {
             self->abort();
             return;
           }
+          if (i < self->earlyMeta.size()) {
+            self->noteHanded(self->earlyMeta[i].first,
+                             self->earlyMeta[i].second);
+          }
         }
         self->earlyBuffer->clear();
+        self->earlyMeta.clear();
         if (self->done.load()) {
           (*self->streamPtr)->close();
         }

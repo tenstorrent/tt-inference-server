@@ -13,6 +13,7 @@
 
 #include "services/tts_admission.hpp"
 #include "utils/logger.hpp"
+#include "utils/tts_delivery_lag.hpp"
 #include "utils/tts_traffic_log.hpp"
 
 namespace tt::services {
@@ -276,8 +277,11 @@ void TtsService::audioLoop(size_t workerIndex) {
               workerIndex);
   auto& queue = queueManager->audioQueues.at(workerIndex);
   tt::ipc::tts::TtsAudioChunkMessage message;
+  auto& drainMeter = tt::utils::TtsDrainMeter::instance();
+  auto* drainSlot = drainMeter.registerThisThread();
   while (running.load(std::memory_order_acquire) &&
          queue->blockingPop(message)) {
+    tt::utils::TtsDrainMeter::onMessage(drainSlot, tt::utils::steadyNowUs());
     if (cancelForwarder) {
       cancelForwarder->retry();
     }
@@ -287,6 +291,7 @@ void TtsService::audioLoop(size_t workerIndex) {
     }
     deliverEvent(message.task_id, message.toDomainChunk());
   }
+  drainMeter.unregister(drainSlot);
   TT_LOG_INFO("[TtsService] Audio drain thread stopped for worker {}",
               workerIndex);
 }

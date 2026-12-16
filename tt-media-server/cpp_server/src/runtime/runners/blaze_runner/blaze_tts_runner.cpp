@@ -499,6 +499,7 @@ void BlazeTtsRunner::handleAudioOutput(const sched::AudioOutput& output) {
     message.chunkIndex = output.chunkIndex;
     message.sampleRateHz = output.sampleRateHz;
     message.channels = output.channels;
+    message.emitUs = output.emitUs;
     message.samplesBf16 = output.samplesBf16;
     // A full queue holds the chunk; the stream goes on.
     outbox.send({std::move(message), std::nullopt});

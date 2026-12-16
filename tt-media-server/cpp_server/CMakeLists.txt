@@ -1098,6 +1098,12 @@ target_include_directories(tts_queued_cancels_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+add_executable(tts_delivery_lag_test tests/unit/utils/tts_delivery_lag_test.cpp)
+target_link_libraries(tts_delivery_lag_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_delivery_lag_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
 add_executable(sequence_test tests/unit/model/sequence_test.cpp)
 target_link_libraries(sequence_test PRIVATE
     llm_runner_lib
@@ -1496,6 +1502,7 @@ gtest_discover_tests(tts_outbox_test)
 gtest_discover_tests(tts_queued_cancels_test)
 gtest_discover_tests(tts_admission_test)
 gtest_discover_tests(lease_pool_test)
+gtest_discover_tests(tts_delivery_lag_test)
 gtest_discover_tests(lockfree_queue_test)
 gtest_discover_tests(tokenizer_test)
 gtest_discover_tests(tts_prompt_compiler_test)
