@@ -8,7 +8,7 @@ import logging
 import math
 import os
 from dataclasses import dataclass, field, is_dataclass, replace
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from reference_config.evals.eval_utils import (
     score_multilevel_keys_mean,
@@ -438,6 +438,37 @@ DEEPSWE_TEST_WORKER_ENV = {
     "VITEST_MIN_FORKS": "1",
     "VITEST_MAX_WORKERS": "1",
 }
+
+
+@dataclass(frozen=True)
+class ScriptEvalConfig:
+    """An eval that a vendored client script runs against the already-running server (no harness of its own), e.g.
+    video QA sets whose media are fetched by the server. Runs in the agentic child (``workflow_venv_type`` stays
+    EVALS_AGENTIC), so a release and ``--eval-tasks`` pick it up like any agentic task.
+
+    The driver runs ``bash <repo>/<entry>`` with BASE_URL, API_KEY, MODEL, OUT_DIR, CACHE_DIR and LIMIT (empty = the
+    full set, else the number of items for a limit mode) in the environment. The script writes OUT_DIR/result.json:
+    ``{n, correct, accuracy (0..1), errors, empty, truncated, http_5xx, started_at, finished_at, report_md, details}``
+    and exits 0 when the set ran (graded here, not by the script), 3 when a prerequisite is missing (NOT RUN, reason in
+    OUT_DIR/not_run.txt), anything else on an infrastructure failure.
+
+    Grading: PASS iff correct >= floor(n * reference * (1 - tolerance)) and every counter in ``zero_counters`` is 0.
+    ``report_only`` tasks are graded and reported but never block acceptance (priority "should").
+    """
+
+    entry: str
+    report_only: bool = False
+    n_tasks: Optional[int] = None
+    task_names: List[str] = field(default_factory=list)
+    task_names_map: Dict[EvalLimitMode, List[str]] = field(default_factory=dict)
+    env: Dict[str, str] = field(default_factory=dict)
+    # CACHE_DIR = <--host-volume>/<cache_subdir> (persistent across runs on a runner), else
+    # ~/.cache/tt-inference-server/script_evals/<cache_subdir>
+    cache_subdir: str = "script_evals"
+    timeout_sec: Optional[int] = None
+    zero_counters: Tuple[str, ...] = ("errors", "empty", "truncated", "http_5xx")
+    # A NOT RUN (exit 3) grades FAIL unless this is set (then N/A): for a task whose prerequisite some runners lack.
+    not_run_ok: bool = False
 
 
 @dataclass(frozen=True)
@@ -1001,6 +1032,73 @@ _QWEN4_MMMU_PRO_TASK = replace(
         "top_k": 20,
         "chat_template_kwargs": {"reasoning_effort": "high"},
     },
+)
+
+# Qwen4 release script evals (ScriptEvalConfig): run in the release's agentic child against its own server. The
+# pass rule is a count bar, correct >= floor(n * reference * (1 - tolerance)), plus zero errors / empty / truncated /
+# server 5xx. Video media are fetched by the server (VGI: http from a host mirror on the docker bridge; Video-MME: data
+# URLs); the datasets are downloaded once per runner into CACHE_DIR (--host-volume) and checked against pinned sha256s.
+_QWEN4_VIDEO_SMOKE = {EvalLimitMode.SMOKE_TEST: 10}
+_QWEN4_VIDEOMME_TASK = EvalTask(
+    task_name="videomme_short_card",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=85.5,
+        gpu_reference_score_ref="TT measured: RC2.1 gate (234 short questions, card sampling, thinking), 2026-12-13",
+        score_func=score_task_single_key,
+        tolerance=0.05,  # ~1.96 SE at n=234: bar 190/234
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_video/videomme.sh",
+        n_tasks=None,
+        cache_subdir="",
+        timeout_sec=3 * 3600,
+    ),
+    limit_samples_map=_QWEN4_VIDEO_SMOKE,
+    modalities=["video"],
+)
+_QWEN4_VGI_TASK = EvalTask(
+    task_name="vgi_public",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=43.3,
+        gpu_reference_score_ref="TT measured: mean of 3 full-439 runs on the RC2.1 row 8c2f, 12-14 "
+        "(local 0.4624, CI 0.4214, V2 gated 0.4146)",
+        score_func=score_task_single_key,
+        tolerance=0.10,  # ~1.96 SE at n=439: bar 171/439
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_video/vgi.sh",
+        report_only=True,
+        cache_subdir="",
+        timeout_sec=5 * 3600,
+    ),
+    limit_samples_map=_QWEN4_VIDEO_SMOKE,
+    modalities=["video"],
+)
+# The OpenRouter tool-call harness and its gate (no format-class failures, <= 1 % unscored per run): tt-shield's own
+# openrouter-harness test (as for GLM / MiMo), run through its run.sh contract. Its scripts live outside this
+# repository: OR_HARNESS_DIR, else TT_SHIELD_DIR, else the tt-shield checkout a tt-shield job runs in
+# ($GITHUB_WORKSPACE); without them the task is NOT RUN, which grades FAIL (the release must not skip it).
+_QWEN4_TOOLCALL_TASK = EvalTask(
+    task_name="qwen4_toolcall",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=100.0,
+        gpu_reference_score_ref="harness gate verdict (PASS = 1 of 1)",
+        score_func=score_task_single_key,
+        tolerance=0.0,
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_toolcall/toolcall.sh", timeout_sec=4 * 3600
+    ),
+    limit_samples_map={},
 )
 
 
@@ -13309,7 +13407,8 @@ _eval_config_list = [
         ],
     ),
     # Qwen/Qwen4-35B-A3B on QB2 (impl qwen4-35b-a3b-qb2-or1m: 4 seats at 1M). The Shield release job runs GPQA-198
-    # (models-ci-config --eval-tasks); tau3, LongBench v2, MMMU and MMMU-Pro run with --eval-tasks <task>.
+    # (models-ci-config --eval-tasks); tau3, LongBench v2, MMMU, MMMU-Pro, Video-MME, VGI and the tool-call gate run
+    # with --eval-tasks <task>.
     EvalConfig(
         hf_model_repo="Qwen/Qwen4-35B-A3B",
         tasks=[
@@ -13442,6 +13541,9 @@ _eval_config_list = [
             ),
             _QWEN4_MMMU_EXTRACT_TASK,
             _QWEN4_MMMU_PRO_TASK,
+            _QWEN4_VIDEOMME_TASK,
+            _QWEN4_VGI_TASK,
+            _QWEN4_TOOLCALL_TASK,
         ],
     ),
     EvalConfig(

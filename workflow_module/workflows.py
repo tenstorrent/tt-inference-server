@@ -88,13 +88,23 @@ def _run_sweep_task(logger, label: str, run_sweep) -> TaskOutcome:
     return TaskOutcome(label, 0, elapsed, block_kind)
 
 
+def _selected_eval_task_names(ctx):
+    """--eval-tasks as a set of names, or None when the run does not narrow the eval set."""
+    raw = getattr(getattr(ctx, "runtime_config", None), "eval_tasks", None)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return {name.strip() for name in raw.split(",") if name.strip()} or None
+
+
 def _has_agentic_tasks(ctx) -> bool:
-    """True if the run's eval tasks include any EVALS_AGENTIC task."""
+    """True if the run's eval tasks include any EVALS_AGENTIC task (with --eval-tasks: any selected one)."""
     from .engine_types import WorkflowVenvType
 
     tasks = getattr(getattr(ctx, "all_params", None), "tasks", None) or []
+    selected = _selected_eval_task_names(ctx)
     return any(
         getattr(t, "workflow_venv_type", None) == WorkflowVenvType.EVALS_AGENTIC
+        and (selected is None or getattr(t, "task_name", None) in selected)
         for t in tasks
     )
 
@@ -105,7 +115,27 @@ class EvalsWorkflow(WorkflowExecution):
 
     def run_tasks(self) -> List[TaskOutcome]:
         if self.ctx.model_spec.model_type in _LLM_LIKE_TYPES:
-            return [self._run_llm_eval_task()]
+            outcomes = [self._run_llm_eval_task()]
+            # --eval-tasks naming agentic / script tasks: run them here too, so one `evals` run covers any slice of
+            # the model's eval set (a release split into parts). Without --eval-tasks, agentic stays its own workflow.
+            # (a release adds its own agentic child, so not again from its evals child)
+            in_release = (
+                getattr(getattr(self.ctx, "runtime_config", None), "workflow", None)
+                == "release"
+            )
+            if (
+                not in_release
+                and _selected_eval_task_names(self.ctx) is not None
+                and _has_agentic_tasks(self.ctx)
+            ):
+                outcomes.extend(
+                    AgenticWorkflow(
+                        self.ctx,
+                        accumulator=self.accumulator,
+                        orchestrator_metadata=self.orchestrator_metadata,
+                    ).run_tasks()
+                )
+            return outcomes
         return super().run_tasks()
 
     def _run_llm_eval_task(self) -> TaskOutcome:

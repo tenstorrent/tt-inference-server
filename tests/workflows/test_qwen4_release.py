@@ -89,8 +89,8 @@ def test_agentx_errors_zero_and_cache_hit_floor():
 
 
 def test_release_evals_run_full_sets_under_ci_mode():
-    """tt-shield's Release runs --ci-mode: GPQA-198, all 97 tau3 tasks and all of MMMU still run;
-    MMMU-Pro keeps its 120-question CI subset on purpose."""
+    """tt-shield's Release runs --ci-mode: GPQA-198, all 97 tau3 tasks, all of MMMU and the script evals
+    (Video-MME, VGI, tool-call gate) still run; MMMU-Pro keeps its 120-question CI subset on purpose."""
     nightly = SimpleNamespace(limit_samples_mode="ci-nightly")
     tasks = {
         t.task_name: t
@@ -102,8 +102,14 @@ def test_release_evals_run_full_sets_under_ci_mode():
         "longbench2_generate",
         "mmmu_val_extract",
         "mmmu_pro_standard_cot_shuffled",
+        "videomme_short_card",
+        "vgi_public",
+        "qwen4_toolcall",
     }
     for name, t in tasks.items():
+        if name == "qwen4_toolcall":  # the harness gate has no sample cap
+            assert not t.limit_samples_map
+            continue
         assert t.limit_samples_map.get(
             EvalLimitMode.SMOKE_TEST
         )  # smoke-test keeps its cap

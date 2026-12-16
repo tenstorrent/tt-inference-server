@@ -903,7 +903,27 @@ def _engine_dependency_venv_types(
         # EVALS_AGENTIC venv, so it must exist before the engine subprocess runs.
         if _llm_release_includes_agentic(model_spec):
             venv_types.append(WorkflowVenvType.EVALS_AGENTIC)
+    # `--workflow evals --eval-tasks` naming an agentic task runs the agentic child in-process too (EvalsWorkflow).
+    if (
+        wf == WorkflowType.EVALS
+        and model_spec.model_type in _LLM_LIKE_TYPES
+        and _evals_names_agentic_task(model_spec, runtime_config)
+    ):
+        venv_types.append(WorkflowVenvType.EVALS_AGENTIC)
     return venv_types
+
+
+def _evals_names_agentic_task(model_spec, runtime_config) -> bool:
+    from llm_module.eval_configs import eval_task_names
+
+    names = set(eval_task_names(runtime_config) or ())
+    cfg = _eval_config_for(model_spec)
+    if not names or cfg is None:
+        return False
+    return any(
+        t.workflow_venv_type == WorkflowVenvType.EVALS_AGENTIC and t.task_name in names
+        for t in cfg.tasks
+    )
 
 
 def _warn_on_unsupported_args(runtime_config) -> None:

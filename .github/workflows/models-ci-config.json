@@ -657,7 +657,7 @@
                     ],
                     "device-args": {
                         "P300X2": {
-                            "additional-args": "--eval-tasks r1_gpqa_diamond --agentic-traces --agentic-traces-mode full"
+                            "additional-args": "--agentic-traces --agentic-traces-mode full"
                         }
                     }
                 }

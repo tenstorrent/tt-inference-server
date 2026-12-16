@@ -292,6 +292,11 @@ def make_agentic_driver(task: Any, *, runtime_config: Any = None) -> AgenticEval
 
     if isinstance(task.agentic_eval_config, AutomationBenchEvalConfig):
         return AutomationBenchAgenticDriver(task, runtime_config=runtime_config)
+
+    if type(task.agentic_eval_config).__name__ == "ScriptEvalConfig":
+        from .script_eval import ScriptEvalDriver
+
+        return ScriptEvalDriver(task, runtime_config=runtime_config)
     return HarborAgenticDriver(task, runtime_config=runtime_config)
 
 

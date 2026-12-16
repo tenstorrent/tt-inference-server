@@ -129,6 +129,14 @@ def _select_agentic_tasks(ctx: MediaContext) -> list:
     if device is not None:
         pack = get_target_pack()
         agentic = [pack.resolve_eval_task_for_device(t, device) for t in agentic]
+    # --eval-tasks narrows every eval kind (the standard path validates the names against all configured tasks)
+    named = getattr(getattr(ctx, "runtime_config", None), "eval_tasks", None)
+    if isinstance(named, str) and named.strip():
+        wanted = {n.strip() for n in named.split(",") if n.strip()}
+        agentic = [t for t in agentic if t.task_name in wanted]
+        logger.info(
+            "--eval-tasks selecting agentic task(s): %s", [t.task_name for t in agentic]
+        )
     return agentic
 
 
