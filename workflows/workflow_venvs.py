@@ -98,6 +98,18 @@ SEED_TTS_SV_CKPT_NAME = "wavlm_large_finetune.pth"
 SEED_TTS_SV_CKPT_SHA256 = (
     "51f07e3b94d9e0262a6a675ef5a087be3dd09e8c62e9d886827f44f82fe7f94b"
 )
+# tau2-bench v2.0.0 for the tau2 voice evals (test_module/eval_tests/tau2_voice/):
+# installed from this export, with data/ (domains, voice noise) kept beside it
+# for TAU2_DATA_DIR. Separate from Harbor's tau3-bench pin (EVALS_AGENTIC).
+TAU2_BENCH_REPO = "https://github.com/sierra-research/tau2-bench.git"
+TAU2_BENCH_COMMIT = "989d3285ae669e49503324bdb9981bf14fccedeb"  # v2.0.0
+TAU2_BENCH_DIR_NAME = "tau2-bench"
+TAU2_BENCH_PATHS = ("src", "data", "pyproject.toml", "README.md", "LICENSE")
+# Reference clips the TTS server clones for the caller and agent (voices.py).
+TAU2_VOICES_DIR_NAME = "voices"
+TAU2_VOICES_SCRIPT = (
+    get_repo_root_path() / "test_module" / "eval_tests" / "tau2_voice" / "voices.py"
+)
 TARBALL_TIMEOUT_S = 300
 # Written next to the exported files: the commit they came from.
 SOURCE_COMMIT_FILE = ".source_commit"
@@ -598,6 +610,44 @@ def _patch_agentic_warmup(repo_dir: Path, git_ref: str) -> bool:
     return True
 
 
+def setup_evals_tau2_voice(
+    venv_config: VenvConfig,
+    model_spec: "ModelSpec",  # noqa: F821
+) -> bool:
+    """Hook for EVALS_TAU2_VOICE: tau2-bench v2.0.0 and the reference voices.
+
+    Exports tau2-bench at its pinned commit and installs it together with
+    requirements/evals-tau2-voice.txt, in one resolution so tau2's own
+    dependencies cannot move those pins. Its data/ stays in the export, where
+    the runner points TAU2_DATA_DIR. Then extracts the caller and agent
+    reference clips from LibriTTS-R, unless they are already there.
+    """
+    venv = venv_config.venv_path
+    source = venv / TAU2_BENCH_DIR_NAME
+    if not export_repo_commit(
+        source, TAU2_BENCH_REPO, TAU2_BENCH_COMMIT, TAU2_BENCH_PATHS
+    ):
+        return False
+    requirements = REQUIREMENTS_DIR / venv_config.requirements_file
+    if (
+        run_command(
+            f"{UV_EXEC} pip install --managed-python "
+            f"--python {venv_config.venv_python} '{source}' -r {requirements}",
+            logger=logger,
+        )
+        != 0
+    ):
+        return False
+    return (
+        run_command(
+            f"{venv_config.venv_python} {TAU2_VOICES_SCRIPT} "
+            f"{venv / TAU2_VOICES_DIR_NAME}",
+            logger=logger,
+        )
+        == 0
+    )
+
+
 def setup_agentic_traces(
     venv_config: VenvConfig,
     model_spec: "ModelSpec",  # noqa: F821
@@ -1079,6 +1129,13 @@ _venv_config_list = [
         venv_type=WorkflowVenvType.EVALS_SEED_TTS,
         requirements_file="evals-seed-tts.txt",
         setup_function=setup_evals_seed_tts,
+    ),
+    # 3.12: tau2-bench v2.0.0 requires >=3.12,<3.14.
+    VenvConfig(
+        venv_type=WorkflowVenvType.EVALS_TAU2_VOICE,
+        requirements_file="evals-tau2-voice.txt",
+        python_version="3.12",
+        setup_function=setup_evals_tau2_voice,
     ),
     VenvConfig(
         venv_type=WorkflowVenvType.REPORTS_RUN_SCRIPT,

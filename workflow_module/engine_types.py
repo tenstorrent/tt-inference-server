@@ -281,3 +281,4 @@ class WorkflowVenvType(IntEnum):
     LLM_VLLM_TOKEN_TIMING = auto()
     MINIMAX_VERIFIER = auto()
     EVALS_SEED_TTS = auto()
+    EVALS_TAU2_VOICE = auto()

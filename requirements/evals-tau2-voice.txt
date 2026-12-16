@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+#
+# Dependencies for the EVALS_TAU2_VOICE workflow venv (Python 3.12).
+# Used by: setup_evals_tau2_voice() in workflows/workflow_venvs.py
+#
+# tau2-bench v2.0.0 itself is NOT listed: the setup hook exports it at its
+# pinned commit and installs it, because runs also need its data/ directory,
+# which the package does not ship. Its own dependencies come with it.
+#
+# These are the voice-path packages tau2 leaves to its `voice` extra, at the
+# versions tau2's uv.lock records. The rest of that extra is not needed: the
+# agent and caller run on our servers (test_module/eval_tests/tau2_voice/),
+# not on Deepgram, Google, AWS or ElevenLabs, and PyAudio (local playback,
+# needs PortAudio to build) is stubbed.
+livekit-agents==1.5.1
+livekit-plugins-openai==1.5.1
+openai==2.20.0
+litellm==1.81.11
+elevenlabs==2.23.0
+scipy==1.16.3
+pydub==0.25.1
+jiwer==4.0.0
+aiohttp==3.14.5
+websockets==15.0.1
+tqdm==4.67.1
+httpx==0.28.1
+numpy==2.3.5
+# livekit-agents exports traces with these; tau2's lock keeps them in step.
+opentelemetry-api==1.39.1
+opentelemetry-sdk==1.39.1
+# Not in tau2's lock: Silero cuts the caller's speech into utterances for
+# the ASR server (tau2's cascade relies on Deepgram's VAD instead).
+livekit-plugins-silero==1.5.1
+# Reference voices, extracted from LibriTTS-R once at setup (voices.py).
+huggingface-hub==1.1.4
+pyarrow==25.0.1
+soundfile==0.13.1
