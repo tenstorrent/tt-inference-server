@@ -7,4 +7,6 @@ requests
 imageio
 imageio-ffmpeg
 jsonschema
+# A fake S3 for the media server's output store tests.
+moto[s3]
 ruamel.yaml==0.18.6

@@ -9,6 +9,8 @@ asyncio
 # tt-metal models/tt_dit/pipelines/ltx/requirements.txt; av has no deps of its
 # own, so unlike diffusers it needs no --no-deps handling here.
 av==17.0.1
+# The S3 output store (output_store=s3).
+boto3
 colorama
 fastapi
 faster_fifo
