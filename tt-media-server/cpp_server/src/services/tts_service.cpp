@@ -63,6 +63,13 @@ void TtsService::start() {
     return;
   }
 
+  std::vector<TtsCancelForwarder::TryPush> cancelQueues;
+  for (auto& queue : queueManager->cancelQueues) {
+    cancelQueues.emplace_back(
+        [queue](uint32_t taskId) { return queue->tryPush(taskId); });
+  }
+  cancelForwarder = std::make_unique<TtsCancelForwarder>(std::move(cancelQueues));
+
   workerManager->start();
   audioThreads.reserve(queueManager->audioQueues.size());
   for (size_t workerIndex = 0; workerIndex < queueManager->audioQueues.size();
@@ -214,9 +221,17 @@ void TtsService::cancel(uint32_t taskId) {
   }
 
   TT_LOG_DEBUG("[TtsService] Cancel requested for TTS task {}", taskId);
-  if (queueManager) {
-    for (auto& queue : queueManager->cancelQueues) {
-      queue->push(taskId);
+  if (cancelForwarder) {
+    // A full cancel queue holds the cancel for a retry: dropping it would
+    // leave the stream generating for a client that is gone.
+    cancelForwarder->retry();
+    const uint64_t before = cancelForwarder->deferred();
+    cancelForwarder->send(taskId);
+    const uint64_t after = cancelForwarder->deferred();
+    if (after != before && before % 1000 == 0) {  // first, then every 1000th
+      TT_LOG_WARN(
+          "[TtsService] Cancel queue full; holding cancels for retry ({} so far)",
+          after);
     }
   }
   if (callback) {
@@ -250,6 +265,9 @@ void TtsService::audioLoop(size_t workerIndex) {
   tt::ipc::tts::TtsAudioChunkMessage message;
   while (running.load(std::memory_order_acquire) &&
          queue->blockingPop(message)) {
+    if (cancelForwarder) {
+      cancelForwarder->retry();
+    }
     if (message.isFinal()) {
       finishRequest(message.task_id, message.finishReason());
       continue;

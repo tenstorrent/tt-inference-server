@@ -34,6 +34,8 @@ class CancelQueue : public tt::ipc::ICancelQueue {
     }
   }
 
+  bool tryPush(uint32_t taskId) override { return queue_->tryPush(taskId); }
+
   void tryPopAll(std::vector<uint32_t>& out) override {
     queue_->tryPopAll(out);
   }
