@@ -1110,6 +1110,21 @@ target_include_directories(tts_main_fence_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+# Every TTS environment variable and the setting it reaches. Reads the server
+# sources (and the engine's, when they are part of this build) to keep the
+# table complete.
+add_executable(tts_env_table_test tests/unit/config/tts_env_table_test.cpp)
+target_link_libraries(tts_env_table_test PRIVATE llm_runner_lib GTest::gtest_main)
+target_include_directories(tts_env_table_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_definitions(tts_env_table_test PRIVATE
+    TT_MEDIA_SERVER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(_TT_LLM_ENGINE_ROOT)
+    target_compile_definitions(tts_env_table_test PRIVATE
+        TT_LLM_ENGINE_SOURCE_DIR_FOR_TESTS="${_TT_LLM_ENGINE_ROOT}")
+endif()
+
 add_executable(sequence_test tests/unit/model/sequence_test.cpp)
 target_link_libraries(sequence_test PRIVATE
     llm_runner_lib
