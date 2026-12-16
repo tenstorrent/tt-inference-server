@@ -946,8 +946,9 @@ class _MiniMaxH3HyperFlowMixin(_MiniMaxH3TurboMixin):
 
 
 class _MiniMaxH3FlashMixin:
-    """HyperFlow H3 Flash weights, a clone of the repo in ``MINIMAX_H3_FLASH_PATH``. They replace the
-    transformer instead of adapting it, so the base snapshot only supplies the text encoder and the VAEs."""
+    """HyperFlow H3 Flash weights, a clone of the repo in ``MINIMAX_H3_FLASH_PATH`` that the pipeline resolves itself.
+    They replace the transformer instead of adapting it, so the base snapshot only supplies the text encoder and the
+    VAEs."""
 
     def _pipeline_factory(self):
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_flash import (
@@ -955,15 +956,6 @@ class _MiniMaxH3FlashMixin:
         )
 
         return MiniMaxH3FlashPipeline
-
-    def _create_pipeline_kwargs(self) -> dict:
-        flash_path = os.environ.get("MINIMAX_H3_FLASH_PATH")
-        if not flash_path or not os.path.isdir(flash_path):
-            raise ValueError(
-                f"{type(self).__name__} needs MINIMAX_H3_FLASH_PATH set to a clone of "
-                f"VideoRebirthAI/hyperflow-h3-flash; got {flash_path!r}"
-            )
-        return {"flash_path": flash_path}
 
 
 class _MiniMaxH3FastMixin(_MiniMaxH3TurboMixin):

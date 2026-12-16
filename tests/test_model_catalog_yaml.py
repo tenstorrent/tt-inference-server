@@ -619,21 +619,19 @@ def test_benchmark_endpoint_rejects_unknown_values():
 
 
 @pytest.mark.parametrize(
-    "weights, runner, partition",
+    "weights, runner",
     [
         (
             "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash",
             "tt-minimax-h3-fl2va-hyperflow-flash",
-            "fl2va_bf16",
         ),
         (
             "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash",
             "tt-minimax-h3-ref2va-hyperflow-flash",
-            "ref2va_bf16",
         ),
     ],
 )
-def test_minimax_h3_flash_dev_spec_serves_the_flash_runner(weights, runner, partition):
+def test_minimax_h3_flash_dev_spec_serves_the_flash_runner(weights, runner):
     templates = load_templates_from_yaml(MODEL_SPECS_DIR / "dev" / "video.yaml")
     template = next(t for t in templates if t.weights == [weights])
     (spec,) = template.expand_to_specs()
@@ -649,21 +647,10 @@ def test_minimax_h3_flash_dev_spec_serves_the_flash_runner(weights, runner, part
     weights_dir = f"/home/container_app_user/cache_root/weights/{spec.model_name}"
     assert env["MINIMAX_H3_MODEL_PATH"] == weights_dir
 
-    # The partition path the runner reads is where setup_host puts the extra files.
-    extras = spec.metadata["hf_extra_files"]
-    assert {e["repo"] for e in extras} == {"VideoRebirthAI/hyperflow-h3-flash"}
-    assert {e["local_subdir"] for e in extras} == {"hyperflow-h3-flash"}
+    # The two paths are filled outside the server: tt-metal checks the base snapshot and the Flash partition.
     assert env["MINIMAX_H3_FLASH_PATH"] == f"{weights_dir}/hyperflow-h3-flash"
-    filenames = {e["filename"] for e in extras}
-    assert all(name.startswith(f"{partition}/") for name in filenames)
-    assert f"{partition}/config.json" in filenames
-    assert any(name.endswith(".safetensors.index.json") for name in filenames)
-
-    # Flash replaces the transformer: the base repo's transformer partitions are never fetched.
-    assert {"transformer/*", "transformer_ref/*"} <= set(
-        spec.metadata["hf_download_excludes"]
-    )
-    assert not any("transformer" in glob for glob in spec.metadata["hf_required_globs"])
+    assert env["TT_VIDEO_EXPORT_PRESET"] == "superfast"
+    assert spec.device_model_spec.tensor_cache_timeout == 3600.0
     for pinned in (
         "MINIMAX_H3_LORA_PATH",
         "MINIMAX_H3_NUM_INFERENCE_STEPS",

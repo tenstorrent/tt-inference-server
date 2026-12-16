@@ -1128,11 +1128,10 @@ def test_h3_sol_attn_passes_its_config_on_the_eager_path(monkeypatch):
 
 
 @pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
-def test_h3_sol_attn_reaches_create_pipeline_once(name, base, task, tmp_path, monkeypatch):
+def test_h3_sol_attn_reaches_create_pipeline_once(name, base, task, monkeypatch):
     config = object()
     monkeypatch.setenv("MINIMAX_H3_SOL_ATTN", "1")
     monkeypatch.setenv("MINIMAX_H3_TRACE_DENOISE", "1")
-    monkeypatch.setenv("MINIMAX_H3_FLASH_PATH", str(tmp_path))
     _fake_sol_attn(monkeypatch, config)
     factory = Mock()
     runner = _h3_runner(name)
@@ -1154,23 +1153,6 @@ def test_h3_flash_builds_the_flash_pipeline(name, base, task, monkeypatch):
         module,
     )
     assert _h3_runner(name)._pipeline_factory() == "MiniMaxH3FlashPipeline"
-
-
-@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
-def test_h3_flash_passes_its_clone_to_the_pipeline(name, base, task, tmp_path, monkeypatch):
-    monkeypatch.setenv("MINIMAX_H3_FLASH_PATH", str(tmp_path))
-    assert _h3_runner(name)._create_pipeline_kwargs() == {"flash_path": str(tmp_path)}
-
-
-@pytest.mark.parametrize("name, base, task", H3_FLASH_RUNNERS)
-@pytest.mark.parametrize("missing", ["unset", "not_a_directory"])
-def test_h3_flash_needs_its_clone(name, base, task, missing, tmp_path, monkeypatch):
-    if missing == "unset":
-        monkeypatch.delenv("MINIMAX_H3_FLASH_PATH", raising=False)
-    else:
-        monkeypatch.setenv("MINIMAX_H3_FLASH_PATH", str(tmp_path / "absent"))
-    with pytest.raises(ValueError, match="MINIMAX_H3_FLASH_PATH"):
-        _h3_runner(name)._create_pipeline_kwargs()
 
 
 @pytest.mark.parametrize(
