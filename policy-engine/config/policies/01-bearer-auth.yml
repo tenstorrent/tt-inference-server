@@ -13,7 +13,7 @@
 # with no request-body buffering, so unauthenticated requests are rejected
 # with 401 before touching any upstream or upsampler.
 # GET/HEAD /health stay open for liveness probes and tunnel health checks;
-# every other route (including /v1/pup/status and /v1/prompts/enhance)
+# every other route (including /v1/prompt-enhancement/status and /v1/prompts/enhance)
 # requires `Authorization: Bearer <POLICY_ENGINE_API_KEY>`.
 #
 # Upstream auth: by default the client's `Authorization` header is forwarded

@@ -49,7 +49,7 @@ policies:
     priority: 100
     match:
       method: GET
-      path: /v1/pup/status
+      path: /v1/prompt-enhancement/status
     route:
       handler: pup_status
       with:
@@ -104,8 +104,10 @@ async fn bearer_auth_gates_routes_handlers_and_pup_while_leaving_health_open() {
         "upstream must not receive unauthenticated requests"
     );
 
-    // 5. Own handler (/v1/pup/status) is also gated.
-    let resp = h.request("GET", "/v1/pup/status", &[], "").await;
+    // 5. Own handler (/v1/prompt-enhancement/status) is also gated.
+    let resp = h
+        .request("GET", "/v1/prompt-enhancement/status", &[], "")
+        .await;
     assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
 
     // 6. Wrong token, wrong scheme, and duplicate Authorization headers are rejected.
@@ -125,7 +127,7 @@ async fn bearer_auth_gates_routes_handlers_and_pup_while_leaving_health_open() {
     let resp = h
         .request(
             "GET",
-            "/v1/pup/status",
+            "/v1/prompt-enhancement/status",
             &[("authorization", "bearer sk-secret-alpha")],
             "",
         )
@@ -388,7 +390,10 @@ fn shipped_config_enables_bearer_auth_via_env_and_exempts_health() {
     assert_eq!(verdict(Method::GET, "/health"), Tri::No);
     assert_eq!(verdict(Method::HEAD, "/health"), Tri::No);
     assert_eq!(verdict(Method::POST, "/health"), Tri::Yes);
-    assert_eq!(verdict(Method::GET, "/v1/pup/status"), Tri::Yes);
+    assert_eq!(
+        verdict(Method::GET, "/v1/prompt-enhancement/status"),
+        Tri::Yes
+    );
     assert_eq!(
         verdict(
             Method::POST,

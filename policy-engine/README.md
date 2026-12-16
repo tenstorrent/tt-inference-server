@@ -112,7 +112,7 @@ config/policies/
   01-bearer-auth.yml      # opt-in Bearer API-key auth (POLICY_ENGINE_AUTH_ENABLED=true)
   10-video-enhance.yml    # video prompt enhancement
   20-image-enhance.yml    # image prompt enhancement
-  25-pup.yml              # FLUX.3 klein prompt upsampling + /v1/pup/status
+  25-pup.yml              # FLUX.3 klein prompt upsampling + /v1/prompt-enhancement/status
   26-ideogram46-pup.yml   # Ideogram 4.6 prompt upsampling
   30-dynamo-routes.yml    # chat, completions, embeddings and Dynamo's video API → Dynamo
   90-own-api.yml          # POST /v1/prompts/enhance, served by the engine itself
@@ -142,7 +142,7 @@ future security stages to `reject`.
     skip_above_words: 150      # leave already-rich prompts alone
     max_input_chars: 4000      # longer prompts pass through
     cache: { enabled: true, max_bytes: 64MiB, ttl: 1h }
-    client_switch: true        # the client's `pup` key turns it off or makes it required, as for klein;
+    client_switch: true        # the client's `prompt_enhancement` key turns it off or makes it required, as for klein;
                                # list the stage under `response:` too for the report in the reply
     # system_prompt / system_prompt_file / user_template / temperature / max_tokens /
     # refusal_patterns / strip_reasoning / expose_header / max_body_bytes: see src/stages/enhancer.rs and prompt_enhancer.rs

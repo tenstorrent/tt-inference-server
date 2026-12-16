@@ -13,12 +13,13 @@
 //! failing LLM is governed by `on_error`, which defaults to `continue`
 //! (forward the original prompt).
 //!
-//! With `client_switch: true` the client steers it with a `pup` key, as for
-//! the `pup` stage: `"pup": false` turns it off, `"pup": {"required": true}`
-//! makes a failure a 503 (LLM down) or 422 (cannot apply) instead of the
-//! original prompt. The key is removed before the request goes upstream, and a
-//! successful JSON response gains `original_prompt`, `upsampled_prompt` and
-//! `pup: {applied, reason}`; list the stage under `response:` as well for that.
+//! With `client_switch: true` the client steers it with a `prompt_enhancement`
+//! key, as for the `pup` stage: `"prompt_enhancement": false` turns it off,
+//! `"prompt_enhancement": {"required": true}` makes a failure a 503 (LLM down)
+//! or 422 (cannot apply) instead of the original prompt. The key is removed
+//! before the request goes upstream, and a successful JSON response gains
+//! `original_prompt`, `enhanced_prompt` and `prompt_enhancement: {applied,
+//! reason}`; list the stage under `response:` as well for that.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -53,7 +54,7 @@ struct StageSettings {
     expose_header: bool,
     /// Largest body this stage will buffer; the server-wide ceiling if unset.
     max_body_bytes: Option<Size>,
-    /// Let the client steer the stage with a `pup` key (see the module docs).
+    /// Let the client steer the stage with a `prompt_enhancement` key (see the module docs).
     client_switch: bool,
 }
 
@@ -259,15 +260,15 @@ fn failure_of(e: &EnhanceError) -> pup::Failure {
 }
 
 impl PromptEnhancerStage {
-    /// `on_request` when the client steers the stage with `pup`.
+    /// `on_request` when the client steers the stage with `prompt_enhancement`.
     async fn on_request_switched(&self, req: &mut RequestCtx) -> Result<Action, StageError> {
         let Some(bytes) = req.body().cloned() else {
-            // An encoded body cannot be read, so `pup.required` cannot be honoured and the
-            // `pup` key would reach the upstream.
+            // An encoded body cannot be read, so `prompt_enhancement.required` cannot be honoured
+            // and the `prompt_enhancement` key would reach the upstream.
             if req.headers.contains_key(http::header::CONTENT_ENCODING) {
                 return Ok(Action::Deny(ApiError::new(
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                    "pup_unsupported_encoding",
+                    "prompt_enhancement_unsupported_encoding",
                     "send the request body without Content-Encoding",
                 )));
             }
@@ -282,11 +283,11 @@ impl PromptEnhancerStage {
             self.annotate(req, "skipped", "skipped", Some("not_json"));
             return Ok(Action::Continue);
         };
-        let options = match pup::parse_options(obj.get("pup")) {
+        let options = match pup::parse_options(obj.get("prompt_enhancement")) {
             Ok(o) => o,
             Err(error) => return Ok(Action::Deny(error)),
         };
-        let body = if obj.remove("pup").is_some() {
+        let body = if obj.remove("prompt_enhancement").is_some() {
             let body = Bytes::from(serde_json::to_vec(&root).unwrap_or_default());
             req.set_body(body.clone());
             body
@@ -357,7 +358,8 @@ impl PromptEnhancerStage {
         }
     }
 
-    /// Not enhanced: `pup.required` decides between an error and the original prompt.
+    /// Not enhanced: `prompt_enhancement.required` decides between an error and the original
+    /// prompt.
     fn refuse_or_forward(
         &self,
         req: &mut RequestCtx,
