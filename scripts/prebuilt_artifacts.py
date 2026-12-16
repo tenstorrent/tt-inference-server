@@ -1360,7 +1360,8 @@ def checkpoint_in_hf_cache(spec, hf_cache: Path) -> tuple[dict, dict]:
     extra file is there. Returns what model-info writes of that, per repo, and
     {path in the checkpoint folder: file of the cache} of what a build copies.
     The cache lists no file it never fetched, so a file no glob requires is
-    not missed. Nothing is written.
+    not missed. min_disk_gb is the free disk space, in GiB, host setup wants
+    before the download, or None when the spec names none. Nothing is written.
     """
     from workflows.setup_host import _hf_download_exclude_args
 
@@ -1435,6 +1436,7 @@ def checkpoint_in_hf_cache(spec, hf_cache: Path) -> tuple[dict, dict]:
         "complete": all(entry["complete"] for entry in (checkpoint, *extra_files)),
         "checkpoint": checkpoint,
         "extra_files": extra_files,
+        "min_disk_gb": spec.min_disk_gb,
     }
     return report, files
 
@@ -1737,8 +1739,9 @@ def checkpoint_seed(args, info: dict, spec, cached: dict) -> argparse.Namespace:
     """What a build copies from a Hugging Face home before its first start.
 
     An error when the cache lacks a file of the checkpoint, when it holds
-    another commit than --source-revision names, and when the checkpoint
-    folder of the host volume holds files: the copy would mix with them.
+    another commit than --source-revision names, when the checkpoint folder
+    of the host volume holds files, as the copy would mix with them, and when
+    the disk of the host volume has less free space than host setup wants.
     """
     held = info["hf_cache"]
     lacking = [
@@ -1767,9 +1770,35 @@ def checkpoint_seed(args, info: dict, spec, cached: dict) -> argparse.Namespace:
             "is copied there, so give a --host-volume without it, or leave "
             "--host-hf-cache out to use those files"
         )
+    check_disk_of_the_copy(args.host_volume, held["min_disk_gb"], info["model"])
     return argparse.Namespace(
         spec=spec, files=cached, folder=folder, commit=commit, cache=held["dir"]
     )
+
+
+def check_disk_of_the_copy(host_volume: Path, min_disk_gb, model: str) -> None:
+    """Refuse a host volume on a disk host setup would not download the checkpoint to.
+
+    Before a download host setup wants min_disk_gb of the spec free, in whole
+    GiB (check_disk_space of workflows/setup_host.py). It does not ask once
+    the checkpoint folder is complete, which the copy makes it, so the same is
+    asked here, before the copy. A host volume that is not there yet is on
+    the disk of the nearest folder above it. A spec without min_disk_gb asks
+    for nothing.
+    """
+    if min_disk_gb is None:
+        return
+    folder = Path(host_volume).expanduser().resolve()
+    existing = next(path for path in (folder, *folder.parents) if path.exists())
+    _, _, free = shutil.disk_usage(existing)
+    free_gb = free // 1024**3
+    if free_gb < min_disk_gb:
+        raise CliError(
+            f"the disk of --host-volume {folder} has {free_gb} GB free and the "
+            f"model spec of {model} requires {min_disk_gb} GB (min_disk_gb), as "
+            "host setup does before a download, so nothing was copied and no "
+            "server was started"
+        )
 
 
 def seed_checkpoint(args, seed) -> None:
@@ -2457,8 +2486,9 @@ def build_parser() -> argparse.ArgumentParser:
         "run.py --host-hf-cache takes it. The JSON then also holds hf_cache: "
         "for the repo of the checkpoint and of each extra file, whether the "
         "cache holds what host setup would download for the model (complete), "
-        f"what it lacks (missing) and the commit of refs/{HF_CACHE_BRANCH}. "
-        "The cache is only read",
+        f"what it lacks (missing) and the commit of refs/{HF_CACHE_BRANCH}, "
+        "and min_disk_gb, the free disk space in GiB the spec asks for before "
+        "a download, or null. The cache is only read",
     )
 
     image_info = command(
@@ -2545,8 +2575,10 @@ def build_parser() -> argparse.ArgumentParser:
         "are copied into --host-volume before the first start, the cache is "
         f"only read and the commit of refs/{HF_CACHE_BRANCH} is recorded as "
         "the source revision. Refused before any start when the cache lacks a "
-        "file (model-info --host-hf-cache tells) or the checkpoint folder of "
-        "--host-volume already holds files",
+        "file (model-info --host-hf-cache tells), the checkpoint folder of "
+        "--host-volume already holds files or the disk of --host-volume has "
+        "less free space than min_disk_gb of the spec, as host setup asks "
+        "before a download",
     )
     build.add_argument(
         "--tt-weights-repo",

@@ -28,8 +28,10 @@ from workflows.kernel_cache import (
 from workflows.model_spec import (
     MODEL_SPEC_CATALOG_FILES,
     get_model_spec_map,
+    get_runtime_model_spec,
     load_templates_from_yaml,
 )
+from workflows.setup_host import HostSetupManager
 from workflows.utils import get_repo_root_path
 
 MODEL_SPECS_DIR = get_repo_root_path() / "workflows" / "model_specs"
@@ -3323,6 +3325,13 @@ def frozen(home):
     return state(home)
 
 
+def use_cached_model(tmp_path, monkeypatch, **fields):
+    """Make the catalog the model that downloads from the home; a field given here replaces that of its entry."""
+    path = tmp_path / "cached_model.yaml"
+    path.write_text(json.dumps({"templates": [{**CACHED_MODEL, **fields}]}))
+    use_catalog(monkeypatch, load_templates_from_yaml(path, env="dev"))
+
+
 @pytest.fixture
 def hf_home(request, tmp_path, monkeypatch):
     """The Hugging Face home, and the catalog with the model that downloads from it.
@@ -3331,9 +3340,7 @@ def hf_home(request, tmp_path, monkeypatch):
     """
     if "host" in request.fixturenames:
         request.getfixturevalue("host")
-    path = tmp_path / "cached_model.yaml"
-    path.write_text(json.dumps({"templates": [CACHED_MODEL]}))
-    use_catalog(monkeypatch, load_templates_from_yaml(path, env="dev"))
+    use_cached_model(tmp_path, monkeypatch)
     home, shared_blobs = tmp_path / "hf_home", getattr(request, "param", False)
     files = {**DOWNLOADED, **NOT_DOWNLOADED}
     write_hf_repo(home, CHECKPOINT_REPO, CACHE_COMMIT, files, shared_blobs)
@@ -3376,6 +3383,7 @@ def held(home, checkpoint=(), adapter=(), **fields):
         "complete": not (checkpoint or adapter),
         "checkpoint": {**checkpoint_repo, **fields},
         "extra_files": [adapters_repo],
+        "min_disk_gb": None,
     }
 
 
@@ -3527,6 +3535,36 @@ def test_model_info_names_a_refs_main_it_cannot_read(hf_home, tmp_path):
     ]
     assert (info["checkpoint"]["commit"], info["complete"]) == (None, False)
     assert state(hf_home) == before
+
+
+# What the spec of the model asks of the disk a download goes to, and one GiB.
+MIN_DISK_GB, GIB = 300, 1024**3
+
+
+def disk_with(monkeypatch, free):
+    """Give every disk that many free bytes; returns the folders whose disk was asked."""
+    asked = []
+
+    def disk_usage(folder):
+        asked.append(Path(folder))
+        return 2 * free, free, free
+
+    monkeypatch.setattr(prebuilt_artifacts.shutil, "disk_usage", disk_usage)
+    return asked
+
+
+def test_model_info_names_the_disk_space_host_setup_asks_for(
+    hf_home, tmp_path, monkeypatch
+):
+    """min_disk_gb of the spec; the disk itself is not asked."""
+    use_cached_model(tmp_path, monkeypatch, min_disk_gb=MIN_DISK_GB)
+    before, asked = frozen(hf_home), disk_with(monkeypatch, 0)
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+
+    info = json.loads((tmp_path / "model_info.json").read_text())
+    assert info["hf_cache"] == {**held(hf_home), "min_disk_gb": MIN_DISK_GB}
+    assert asked == [] and state(hf_home) == before
 
 
 def checkpoint_folder(tmp_path):
@@ -3728,6 +3766,80 @@ def test_build_removes_a_copy_that_did_not_end(
     assert all(str(target).endswith(".incomplete") for target in copied)
     assert not checkpoint_folder(tmp_path).exists() and host.starts == []
     assert state(hf_home) == before
+
+
+def host_setup_downloads(tmp_path):
+    """Whether host setup's own check of the disk lets a download into the host volume begin."""
+    spec, _, _ = get_runtime_model_spec(model=MODEL, device=DEVICE)
+    setup = HostSetupManager(
+        model_spec=spec, automatic=True, host_volume=str(tmp_path / "volume")
+    )
+    return setup.check_disk_space()
+
+
+def test_build_from_a_hugging_face_cache_takes_a_disk_host_setup_would_download_to(
+    host, hf_home, tmp_path, monkeypatch
+):
+    """The free space of the disk of the host volume is min_disk_gb of the spec, to the byte."""
+    use_cached_model(tmp_path, monkeypatch, min_disk_gb=MIN_DISK_GB)
+    before, asked = frozen(hf_home), disk_with(monkeypatch, MIN_DISK_GB * GIB)
+
+    assert main(cached_build_argv(tmp_path, hf_home)) == 0
+
+    assert asked == [tmp_path.resolve() / "volume"]
+    assert tree(checkpoint_folder(tmp_path)) == CHECKPOINT and len(host.starts) == 2
+    assert state(hf_home) == before
+    assert host_setup_downloads(tmp_path) is True
+
+
+@pytest.mark.parametrize(
+    "volume, disk_of",
+    [("volume", "volume"), ("run/of/today/volume", "")],
+    ids=["volume-that-exists", "volume-that-is-not-there-yet"],
+)
+def test_build_refuses_a_disk_host_setup_would_not_download_to(
+    host, hf_home, tmp_path, monkeypatch, capsys, volume, disk_of
+):
+    """One byte less than min_disk_gb: nothing is copied or started, as host setup would download nothing.
+
+    The copy makes the checkpoint folder complete, and host setup does not ask
+    the disk of a complete folder. A host volume that is not there yet is on
+    the disk of the nearest folder above it.
+    """
+    use_cached_model(tmp_path, monkeypatch, min_disk_gb=MIN_DISK_GB)
+    before = frozen(hf_home)
+    argv = cached_build_argv(tmp_path, hf_home, host_volume=str(tmp_path / volume))
+    in_the_volume, copied = state(tmp_path / "volume"), []
+    asked = disk_with(monkeypatch, MIN_DISK_GB * GIB - 1)
+    monkeypatch.setattr(
+        prebuilt_artifacts.shutil, "copyfile", lambda *paths: copied.append(paths)
+    )
+
+    assert main(argv) == 1
+
+    assert capsys.readouterr().err == (
+        f"error: the disk of --host-volume {tmp_path.resolve() / volume} has 299 "
+        f"GB free and the model spec of {MODEL} requires 300 GB (min_disk_gb), "
+        "as host setup does before a download, so nothing was copied and no "
+        "server was started\n"
+    )
+    assert asked == [tmp_path.resolve() / disk_of] and copied == []
+    assert (host.starts, host.pushed, host.hub.head) == ([], [], "0")
+    assert state(tmp_path / "volume") == in_the_volume and state(hf_home) == before
+    assert not (tmp_path / "run").exists() and not (tmp_path / "out").exists()
+    assert not prebuilt_artifacts.DOTENV.exists()
+    assert host_setup_downloads(tmp_path) is False
+
+
+def test_build_from_a_hugging_face_cache_asks_no_disk_for_a_spec_without_min_disk_gb(
+    host, hf_home, tmp_path, monkeypatch
+):
+    asked = disk_with(monkeypatch, 0)
+
+    assert main(cached_build_argv(tmp_path, hf_home)) == 0
+
+    assert asked == [] and tree(checkpoint_folder(tmp_path)) == CHECKPOINT
+    assert len(host.starts) == 2
 
 
 @pytest.mark.parametrize(

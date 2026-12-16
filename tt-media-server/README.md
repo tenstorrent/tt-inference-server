@@ -1438,6 +1438,7 @@ One job can build the image and another test it. `kernel-cache build-image` with
 - The cache is only read, so it can be mounted read-only. `--host-volume` can be an empty folder of the run that is removed afterwards; it needs room for the copy.
 - The commit of `refs/main` in the cache is recorded as the source revision of the weights, so `--source-revision` is not needed.
 - It stops before any start and names what is missing when the cache lacks a file the spec requires, an extra file or the blob of a file, and when the checkpoint folder of `--host-volume` already holds files.
+- It also stops before the copy when the disk of `--host-volume` has less free space, in whole GiB, than `min_disk_gb` of the spec: host setup asks that before a download and no longer asks it once the checkpoint is there. `model-info --host-hf-cache <dir>` writes the number as `hf_cache.min_disk_gb`, null when the spec names none.
 - `model-info --host-hf-cache <dir>` tells the same without copying: its JSON gets `hf_cache`, with `complete`, `missing` and `commit` for the checkpoint repo and for the repo of each extra file. A cache lists only what was fetched into it, so a file that no `hf_required_globs` pattern of the spec requires is not missed.
 
 # Profiling
