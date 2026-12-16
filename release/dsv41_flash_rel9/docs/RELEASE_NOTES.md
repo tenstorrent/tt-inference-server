@@ -4,6 +4,18 @@ Start-up and benchmark commands: `GETTING_STARTED.md`. Build: `BUILD_FROM_SOURCE
 
 Tags: [M] measured, [C] computed from measured values, [E] estimate, [code] read from code or the catalog.
 
+## 0.28.1 (rel9.1): correctness fix for pre-bound users
+
+0.28.1 is 0.28.0 with one fix. Everything else is unchanged: the decode settings, the plugin (`0bddb60`), the prefill path, the request length limit and the AgentX client.
+
+**The bug (0.28.0).** The release entries pre-bind a request with a prefix-cache hit to its user's slot at a decode step, before its first prefill chunk (`TT_PREFILL_PREBIND=1`). If that user is not live in a speculative verify round in the meantime, the round runs the user's row at position 0. The row's writes then land on positions 0 to k of the user's cached state: the key slab that the bind has just restored (the indexer key slab of layer 14, rows 0 to 32, in our device test), its pages and its ring [M]. The request then reads that state, and the prefix-cache records saved from it carry it to later requests.
+- Effect: outputs drift from the model. In a device test, only the pre-bind order changed the request's prefill logits (all 129,280 of them) [M]. In a 64-session greedy replay, the 0.28.0 path picked tokens that a CPU reference forward of the checkpoint rejects by 1.4 to 1.7 logits at three of three confident decision points [M].
+- The 0.28.0 evals passed their gates with the bug.
+
+**The fix.** `DSV41_ADMIT_PREBIND_PARK=1`, now set in the B=4, B=8 and B=16 entries (both env blocks). A pre-bound user that is not live in a verify round runs at its bound position (its prefix-cache hit) instead of 0, so the round's writes land on positions its first prefill chunk rewrites [code]. Pre-binds stay on. Live rows and the plain decode step are unchanged [code, CPU test]. With the flag on and pre-binds on, the greedy replay lands with the CPU reference [M]. The flag is read by tt-metal branch `ssinghal/dsv4.1-rel9.1` and is off by default in code.
+
+The 0.28.0 sections below are kept as released.
+
 The release is branch `ssinghal/dsv4.1-rel9` in three repositories: tenstorrent/tt-metal `637c81e34d5`, tenstorrent/vllm-tt-plugin `0bddb60`, tenstorrent/tt-inference-server `6a2d01f5d`. The image holds tt-inference-server `6a2d01f5d`; the branch adds these docs and the from-source build changes on top of it.
 
 Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.0-637c81e-0bddb60` (digest `sha256:1a613c348b982fb7cea0b69dc6a7e4b7ddbe12259d5eac95b8a91d6ac77ad9cc`). Get it with `docker pull <that tag>`. The package belongs to the tenstorrent organization on ghcr.io; if the pull is refused, run `docker login ghcr.io` with an account that has read access. The same image was built locally as `dsv41-flash-local:rel9-637c81e34d5-0bddb60-6a2d01f5d` (image id `sha256:1a613c348b982fb7cea0b69dc6a7e4b7ddbe12259d5eac95b8a91d6ac77ad9cc`); to build it yourself, see BUILD_FROM_SOURCE.md.

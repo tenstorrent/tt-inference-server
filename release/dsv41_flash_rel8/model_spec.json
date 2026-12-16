@@ -1,6 +1,6 @@
 {
  "schema_version": "0.1.0",
- "release_version": "0.28.0",
+ "release_version": "0.28.1",
  "model_specs": {
   "openai/gpt-oss-20b": {
    "T3K": {
@@ -19529,7 +19529,8 @@
         "DSV41_QKH_KVFUSE": "1",
         "DSV41_S2_POST": "1",
         "DSV41_SCHED_KEEP_PREV": "1",
-        "DSV41_MOE_RC_MINMAX": "1"
+        "DSV41_MOE_RC_MINMAX": "1",
+        "DSV41_ADMIT_PREBIND_PARK": "1"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -19887,7 +19888,8 @@
        "DSV41_QKH_KVFUSE": "1",
        "DSV41_S2_POST": "1",
        "DSV41_SCHED_KEEP_PREV": "1",
-       "DSV41_MOE_RC_MINMAX": "1"
+       "DSV41_MOE_RC_MINMAX": "1",
+       "DSV41_ADMIT_PREBIND_PARK": "1"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
@@ -20330,7 +20332,8 @@
         "DSV41_FT_RED_FAST": "2",
         "DSV41_QKH_KVFUSE": "1",
         "DSV41_S2_POST": "1",
-        "DSV41_SCHED_KEEP_PREV": "1"
+        "DSV41_SCHED_KEEP_PREV": "1",
+        "DSV41_ADMIT_PREBIND_PARK": "1"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -20700,7 +20703,8 @@
        "DSV41_FT_RED_FAST": "2",
        "DSV41_QKH_KVFUSE": "1",
        "DSV41_S2_POST": "1",
-       "DSV41_SCHED_KEEP_PREV": "1"
+       "DSV41_SCHED_KEEP_PREV": "1",
+       "DSV41_ADMIT_PREBIND_PARK": "1"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
@@ -21137,7 +21141,8 @@
         "DSV41_QKH_KVFUSE": "1",
         "DSV41_S2_POST": "1",
         "DSV41_SCHED_KEEP_PREV": "1",
-        "DSV41_MOE_RC_MINMAX": "1"
+        "DSV41_MOE_RC_MINMAX": "1",
+        "DSV41_ADMIT_PREBIND_PARK": "1"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -21501,7 +21506,8 @@
        "DSV41_QKH_KVFUSE": "1",
        "DSV41_S2_POST": "1",
        "DSV41_SCHED_KEEP_PREV": "1",
-       "DSV41_MOE_RC_MINMAX": "1"
+       "DSV41_MOE_RC_MINMAX": "1",
+       "DSV41_ADMIT_PREBIND_PARK": "1"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
