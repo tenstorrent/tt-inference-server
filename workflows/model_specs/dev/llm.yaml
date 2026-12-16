@@ -175,6 +175,9 @@ templates:
         DFLASH_PF_NOPAD: 1
         DFLASH_FRESH_SDPA_MAP: "16383:0,0,0,HiFi2/131072:0,0,0,HiFi2"
         DFLASH_RESUME_SDPA_FID: HiFi2
+        # resumed prefill SDPA "S:q,k,s" (first entry with suffix length <= S): s = K split, s cores share each (head,
+        # Q chunk) over 1/s of the cached prefix. AgentX temperature 1, 16 users: tok/s/user x1.081, TTFT p50 -9%
+        DFLASH_RESUME_SDPA_MAP: "128:128,512,7/2048:256,512,7/131072:256,512,4"
         # block attention: sorted rows, dynamic slice split, tq2/ba3 kernels
         DFLASH_BA_SORT: 1
         DFLASH_BA_DYN: 1
