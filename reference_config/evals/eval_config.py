@@ -10722,6 +10722,106 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
+            # tau2-bench v2.0.0 (sierra-research/tau2-bench, MIT) phone calls whose
+            # agent hears the caller through this server (test_module/eval_tests/
+            # tau2_voice/): tau2's cascaded voice agent with this ASR, an LLM agent
+            # (Qwen/Qwen3-32B) and a Qwen3-TTS voice; a simulated caller
+            # (zai-org/GLM-5.3) speaking through Qwen3-TTS; judges
+            # moonshotai/Kimi-K3.1-Pro. LLMs on console.tenstorrent.com. Score: pass
+            # rate (reward 1). The simulation clock stops while the agent is busy, so
+            # server speed does not change the score. Opt-in
+            # (--workflow-args eval_opt_in=tau2): it needs a Qwen3-TTS server
+            # (vLLM-Omni /v1/audio/speech, Base model) in TAU2_TTS_BASE_URL, and the
+            # console key in TT_CONSOLE_API_KEY (CI:
+            # TT_CONSOLE_API_KEY=SECRET_TEST_TT_CONSOLE_API_TOKEN). Not comparable to
+            # the leaderboard, whose agents, callers and voices differ.
+            #
+            # tau-Entity: 200 outbound calls that collect one exact value (a name,
+            # code, phone number, date, email, medication...), scored on the final
+            # record with no LLM judge; tau2's default agent-directed strategy.
+            # Limited runs spread their tasks over the ten entity families.
+            EvalTask(
+                task_name="tau2_entity",
+                eval_class="tau2_voice",
+                max_concurrent=3,
+                seed=300,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_TAU2_VOICE,
+                priority="should",
+                model_kwargs={
+                    "opt_in": "tau2",
+                    "domain": "intake",
+                    "task_split_name": "base",
+                },
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://github.com/sierra-research/tau2-bench/blob/v2.0.0/docs/elicitation.md",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["pass_rate"], "unit": "percent"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.05,
+                },
+            ),
+            # The scaffolded ablation, the one tau-Entity strategy that also runs in
+            # text: the same tasks in text with the same agent and caller give
+            # text_score, so score - text_score is what the voice channel (this ASR,
+            # turn taking, spoken-only complications) costs.
+            EvalTask(
+                task_name="tau2_entity_scaffolded",
+                eval_class="tau2_voice",
+                max_concurrent=3,
+                seed=300,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_TAU2_VOICE,
+                priority="should",
+                model_kwargs={
+                    "opt_in": "tau2",
+                    "domain": "intake",
+                    "task_split_name": "base",
+                    "elicitation_strategy": "scaffolded",
+                    "text_baseline": True,
+                },
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://github.com/sierra-research/tau2-bench/blob/v2.0.0/docs/elicitation.md",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["pass_rate"], "unit": "percent"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.05,
+                },
+            ),
+            # voice-v1: the English voice frame (airline 50, retail 114, telecom
+            # 114 calls), judged with the console judge. tau2 refuses partial
+            # voice-v1 runs, so a limited run samples the airline domain instead.
+            EvalTask(
+                task_name="tau2_voice_v1",
+                eval_class="tau2_voice",
+                max_concurrent=3,
+                seed=300,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_TAU2_VOICE,
+                priority="should",
+                model_kwargs={
+                    "opt_in": "tau2",
+                    "benchmark": "voice-v1",
+                    "sample_domain": "airline",
+                    "sample_split": "base",
+                },
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://github.com/sierra-research/tau2-bench/blob/v2.0.0/docs/running-the-benchmark.md",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["pass_rate"], "unit": "percent"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.04,
+                },
+            ),
         ],
     ),
     EvalConfig(

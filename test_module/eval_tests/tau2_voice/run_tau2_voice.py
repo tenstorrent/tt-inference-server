@@ -29,6 +29,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -83,6 +84,41 @@ THIRD_PARTY_KEYS = (
     "LIVEKIT_API_SECRET",
 )
 TAU2_MAIN = "import sys; from tau2.cli import main; sys.argv[0] = 'tau2'; main()"
+# τ-entity task ids: intake_<family>_<easy|hard>_<NN>, ten per family and tier.
+ENTITY_TASK_ID = re.compile(r"^(?P<family>.+)_(?P<tier>easy|hard)_(?P<n>\d+)$")
+
+
+def split_task_ids(data_dir: Path, domain: str, split: str) -> list[str]:
+    """The task ids of a domain's split, in tau2's order."""
+    path = Path(data_dir) / "tau2" / "domains" / domain / "split_tasks.json"
+    return list(json.loads(path.read_text())[split])
+
+
+def sample_task_ids(task_ids: Sequence[str], fraction: float) -> list[str]:
+    """A fraction of a split, at least one task, spread over its task families.
+
+    A prefix of a τ-entity split is one or two families (tau2 groups tasks by
+    family), so for τ-entity ids this takes the n-th task of each family in
+    turn, alternating difficulty tiers between families and between rounds:
+    10 tasks cover every family, 40 tasks two of each family and tier. Other
+    ids are taken from the front, as tau2's --num-tasks would.
+    """
+    n = max(1, round(fraction * len(task_ids)))
+    groups: dict[tuple[str, str], list[str]] = {}
+    for task_id in task_ids:
+        match = ENTITY_TASK_ID.match(task_id)
+        if match is None:
+            return list(task_ids[:n])
+        groups.setdefault((match["family"], match["tier"]), []).append(task_id)
+    families = list(dict.fromkeys(family for family, _ in groups))
+    tiers = ("easy", "hard")
+    picked = []
+    for round_ in range(2 * max(len(ids) for ids in groups.values())):
+        for f, family in enumerate(families):
+            ids = groups.get((family, tiers[(f + round_) % 2]), [])
+            if round_ // 2 < len(ids):
+                picked.append(ids[round_ // 2])
+    return picked[:n]
 
 
 def thinking_off(model: str) -> Optional[dict]:
@@ -121,8 +157,10 @@ def tau2_command(
     settings: Settings,
     *,
     mode: str,
-    domain: str,
+    domain: Optional[str],
     save_dir: Path,
+    benchmark: str = "none",
+    elicitation_strategy: Optional[str] = None,
     task_ids: Sequence[str] = (),
     num_tasks: Optional[int] = None,
     task_split_name: Optional[str] = None,
@@ -132,8 +170,12 @@ def tau2_command(
     speech_complexity: str = "control",
     extra: Sequence[str] = (),
 ) -> list[str]:
-    command = [python, "-c", TAU2_MAIN, "run", "--domain", domain]
-    command += ["--benchmark", "none", "--save-to", str(save_dir)]
+    command = [python, "-c", TAU2_MAIN, "run"]
+    if domain:
+        command += ["--domain", domain]
+    elif benchmark == "none":
+        raise ValueError("a custom run (--benchmark none) needs a domain")
+    command += ["--benchmark", benchmark, "--save-to", str(save_dir)]
     command += ["--user-llm", litellm_model(settings.caller_llm)]
     command += ["--user-llm-args", json.dumps({"temperature": 0.0})]
     command += ["--num-trials", str(num_trials)]
@@ -151,6 +193,8 @@ def tau2_command(
         command += ["--agent-llm-args", json.dumps(agent_args)]
     else:
         raise ValueError(f"mode must be voice or text, got {mode!r}")
+    if elicitation_strategy:
+        command += ["--elicitation-strategy", elicitation_strategy]
     if task_ids:
         command += ["--task-ids", *task_ids]
     if num_tasks is not None:
@@ -201,8 +245,21 @@ def summarize(save_dir: Path) -> dict:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--mode", choices=("voice", "text"), default="voice")
-    parser.add_argument("--domain", required=True)
+    parser.add_argument(
+        "--benchmark",
+        default="none",
+        help="a released tau2 benchmark (voice-v1, entity, ...); none for a custom run",
+    )
+    parser.add_argument("--domain", help="needed for a custom run")
+    parser.add_argument(
+        "--elicitation-strategy", choices=("agent_directed", "scaffolded")
+    )
     parser.add_argument("--task-ids", nargs="+", default=())
+    parser.add_argument(
+        "--sample-fraction",
+        type=float,
+        help="run this fraction of --task-split-name, spread over task families",
+    )
     parser.add_argument("--num-tasks", type=int)
     parser.add_argument("--task-split-name")
     parser.add_argument("--num-trials", type=int, default=1)
@@ -257,22 +314,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         judge_llm=opts.judge_llm,
         real_time=opts.real_time,
     )
+    task_ids = list(opts.task_ids)
+    if opts.sample_fraction is not None:
+        if not (opts.domain and opts.task_split_name and opts.tau2_data_dir):
+            parser.error(
+                "--sample-fraction needs --domain, --task-split-name and --tau2-data-dir"
+            )
+        task_ids = sample_task_ids(
+            split_task_ids(opts.tau2_data_dir, opts.domain, opts.task_split_name),
+            opts.sample_fraction,
+        )
     save_dir = opts.save_dir.resolve()
-    command = tau2_command(
-        sys.executable,
-        settings,
-        mode=opts.mode,
-        domain=opts.domain,
-        save_dir=save_dir,
-        task_ids=opts.task_ids,
-        num_tasks=opts.num_tasks,
-        task_split_name=opts.task_split_name,
-        num_trials=opts.num_trials,
-        max_concurrency=opts.max_concurrency,
-        seed=opts.seed,
-        speech_complexity=opts.speech_complexity,
-        extra=opts.tau2_args,
-    )
+    try:
+        command = tau2_command(
+            sys.executable,
+            settings,
+            mode=opts.mode,
+            domain=opts.domain,
+            save_dir=save_dir,
+            benchmark=opts.benchmark,
+            elicitation_strategy=opts.elicitation_strategy,
+            task_ids=task_ids,
+            num_tasks=opts.num_tasks,
+            task_split_name=opts.task_split_name,
+            num_trials=opts.num_trials,
+            max_concurrency=opts.max_concurrency,
+            seed=opts.seed,
+            speech_complexity=opts.speech_complexity,
+            extra=opts.tau2_args,
+        )
+    except ValueError as e:
+        parser.error(str(e))
     save_dir.parent.mkdir(parents=True, exist_ok=True)
     logger.info("tau2: %s", " ".join(command[3:]))
     completed = subprocess.run(
@@ -285,7 +357,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return completed.returncode
     summary = {
         "mode": opts.mode,
+        "benchmark": opts.benchmark,
         "domain": opts.domain,
+        "elicitation_strategy": opts.elicitation_strategy,
         "tau2": TAU2_VERSION,
         "results_dir": str(save_dir),
         **summarize(save_dir),

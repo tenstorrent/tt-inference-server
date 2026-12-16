@@ -137,6 +137,94 @@ def test_text_runs_give_the_agent_llm_through_litellm():
         )
 
 
+def test_released_benchmarks_and_strategies_reach_tau2():
+    settings = _settings()
+
+    args = run_tau2_voice.tau2_command(
+        "p", settings, mode="voice", domain=None, save_dir=Path("/o"),
+        benchmark="voice-v1",
+    )  # fmt: skip
+    assert "--domain" not in args
+    assert args[args.index("--benchmark") + 1] == "voice-v1"
+
+    args = run_tau2_voice.tau2_command(
+        "p", settings, mode="text", domain="intake", save_dir=Path("/o"),
+        elicitation_strategy="scaffolded",
+    )  # fmt: skip
+    assert args[args.index("--elicitation-strategy") + 1] == "scaffolded"
+    with pytest.raises(ValueError):  # a custom run needs its domain
+        run_tau2_voice.tau2_command(
+            "p", settings, mode="voice", domain=None, save_dir=Path("/o")
+        )
+
+
+_ENTITY_FAMILIES = (
+    "person_names", "codes", "phones", "dates", "times",
+    "addresses", "properties", "emails", "medications", "coined",
+)  # fmt: skip
+_ENTITY_IDS = [
+    f"intake_{family}_{tier}_{n:02d}"
+    for family in _ENTITY_FAMILIES
+    for tier in ("easy", "hard")
+    for n in range(1, 11)
+]
+
+
+def test_entity_samples_cover_every_family_and_tier():
+    smoke = run_tau2_voice.sample_task_ids(_ENTITY_IDS, 0.05)
+    assert len(smoke) == 10
+    families = [t.split("_")[1] for t in smoke]
+    assert len(set(families)) == 10  # one task of each family...
+    tiers = [t.rsplit("_", 2)[1] for t in smoke]
+    assert tiers.count("easy") == tiers.count("hard") == 5  # ...both tiers
+
+    nightly = run_tau2_voice.sample_task_ids(_ENTITY_IDS, 0.2)
+    assert len(nightly) == len(set(nightly)) == 40
+    groups = {t.rsplit("_", 1)[0] for t in nightly}
+    assert len(groups) == 20  # two of each family and tier
+    assert sorted(run_tau2_voice.sample_task_ids(_ENTITY_IDS, 1.0)) == sorted(
+        _ENTITY_IDS
+    )
+
+
+def test_other_samples_are_a_prefix_of_at_least_one_task():
+    ids = [str(i) for i in range(50)]
+    assert run_tau2_voice.sample_task_ids(ids, 0.04) == ["0", "1"]
+    assert run_tau2_voice.sample_task_ids(ids, 0.001) == ["0"]
+
+
+def test_main_samples_the_split_from_the_data_dir(tmp_path, monkeypatch):
+    seen = {}
+    data = tmp_path / "data"
+    split = data / "tau2" / "domains" / "intake" / "split_tasks.json"
+    split.parent.mkdir(parents=True)
+    split.write_text(json.dumps({"base": _ENTITY_IDS}))
+
+    def run(command, env, cwd):
+        seen["command"] = command
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(run_tau2_voice.subprocess, "run", run)
+    monkeypatch.setenv("TT_CONSOLE_API_KEY", "console-key")
+    common = [
+        "--asr-base-url", "u", "--asr-model", "m", "--tts-base-url", "u",
+        "--tts-model", "t", "--voices-dir", "v", "--save-dir", str(tmp_path / "r"),
+        "--out", str(tmp_path / "o.json"), "--sample-fraction", "0.05",
+    ]  # fmt: skip
+
+    assert run_tau2_voice.main([
+        "--domain", "intake", "--task-split-name", "base",
+        "--tau2-data-dir", str(data), *common,
+    ]) == 1  # fmt: skip
+    command = seen["command"]
+    start = command.index("--task-ids") + 1
+    assert command[start : start + 10] == run_tau2_voice.sample_task_ids(
+        _ENTITY_IDS, 0.05
+    )
+    with pytest.raises(SystemExit):  # no split to sample
+        run_tau2_voice.main(["--domain", "intake", *common])
+
+
 def test_qwen3_agents_answer_without_thinking():
     assert run_tau2_voice.thinking_off("Qwen/Qwen3-32B") == {
         "chat_template_kwargs": {"enable_thinking": False}

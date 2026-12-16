@@ -396,6 +396,9 @@ _NON_OPTION_MODEL_KWARGS = frozenset({"add_bos_token", "opt_in"})
 # eval_class of tasks scored through the server's /v1/audio/transcriptions
 # (openai_asr_wer.py); any ASR server that speaks the OpenAI API can use them.
 OPENAI_TRANSCRIPTIONS = "openai_transcriptions"
+# eval_class of tau2-bench voice calls whose agent hears through the server's
+# /v1/audio/transcriptions (tau2_voice/); scored by tau2's pass rate.
+TAU2_VOICE = "tau2_voice"
 
 
 # A task whose model_kwargs name an "opt_in" group runs only when --workflow-args
@@ -415,12 +418,13 @@ def _opted_in_groups(ctx: MediaContext) -> set:
     return groups
 
 
-def _openai_transcription_tasks(ctx: MediaContext) -> list:
+def _server_eval_tasks(ctx: MediaContext) -> list:
+    """The run's tasks scored through the server's OpenAI API, opt-in ones if asked."""
     tasks = getattr(ctx.all_params, "tasks", None) or []
     opted_in = _opted_in_groups(ctx)
     selected = []
     for task in tasks:
-        if getattr(task, "eval_class", None) != OPENAI_TRANSCRIPTIONS:
+        if getattr(task, "eval_class", None) not in _TASK_RUNNERS:
             continue
         group = (getattr(task, "model_kwargs", None) or {}).get("opt_in")
         if group and group not in opted_in:
@@ -505,10 +509,159 @@ def _run_openai_wer_eval(ctx: MediaContext, task) -> Block:
     return _wer_block(ctx, task, error_rate, extra)
 
 
+# The tau2 voice evals' TTS server (both voices) and the key of the LLM server
+# the agent, caller and judges run on (console.tenstorrent.com by default).
+TAU2_TTS_URL_ENV = "TAU2_TTS_BASE_URL"
+TAU2_TTS_MODEL_ENV = "TAU2_TTS_MODEL"
+TAU2_TTS_KEY_ENV = "TAU2_TTS_API_KEY"
+DEFAULT_TAU2_TTS_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+TAU2_LLM_KEY_ENV = "TT_CONSOLE_API_KEY"
+TAU2_RUNNER = Path(__file__).with_name("tau2_voice") / "run_tau2_voice.py"
+# model_kwargs of a tau2_voice task passed on as runner options.
+_TAU2_OPTIONS = (
+    "benchmark",
+    "domain",
+    "task_split_name",
+    "elicitation_strategy",
+    "num_trials",
+    "agent_llm",
+    "caller_llm",
+    "judge_llm",
+)
+
+
+def _tau2_runner_args(ctx: MediaContext, task, options: dict) -> list:
+    """Runner options of a tau2_voice task; a sample run when limited.
+
+    A released benchmark (voice-v1) refuses partial runs, so its sample is a
+    custom run of ``sample_domain`` (``sample_split``) instead.
+    """
+    options = dict(options)
+    limit = _sample_limit(ctx, task)
+    if limit is not None:
+        if options.get("benchmark", "none") != "none":
+            options["benchmark"] = "none"
+            options["domain"] = options.get("sample_domain")
+            options["task_split_name"] = options.get("sample_split")
+        options["sample_fraction"] = limit
+    args = []
+    for key in (*_TAU2_OPTIONS, "sample_fraction"):
+        if options.get(key) is not None:
+            args += [f"--{key.replace('_', '-')}", str(options[key])]
+    return args
+
+
+def _run_tau2(command: list, env: dict, out: Path) -> dict:
+    import subprocess
+
+    subprocess.run(command, env=env, check=True)
+    return json.loads(out.read_text())
+
+
+def _run_tau2_voice_eval(ctx: MediaContext, task) -> Block:
+    """tau2-bench calls whose agent hears the caller through this ASR server.
+
+    The score is the voice pass rate. With model_kwargs text_baseline, the same
+    tasks also run in text with the same agent and caller: text_score, what
+    the agent scores when nothing is lost to speech.
+    """
+    import os
+
+    from workflow_module.engine_types import WorkflowVenvType
+    from workflow_module.venv_provisioner import get_venv_provisioner
+    from workflows.workflow_venvs import TAU2_BENCH_DIR_NAME, TAU2_VOICES_DIR_NAME
+
+    from .tts_client import auth_headers
+
+    tts_url = os.environ.get(TAU2_TTS_URL_ENV)
+    if not tts_url:
+        return _audio_eval_fail_block(
+            ctx, task, f"{TAU2_TTS_URL_ENV} must name the TTS server's /v1 URL"
+        )
+    if not os.environ.get(TAU2_LLM_KEY_ENV):
+        return _audio_eval_fail_block(
+            ctx, task, f"{TAU2_LLM_KEY_ENV} must hold the LLM server's key"
+        )
+    provisioner = get_venv_provisioner()
+    venv_type = WorkflowVenvType.EVALS_TAU2_VOICE
+    try:
+        if not provisioner.provision(venv_type, ctx.model_spec):
+            raise RuntimeError(f"Failed to provision the {venv_type.name} venv")
+    except Exception as e:
+        logger.exception("%s: venv setup failed", task.task_name)
+        return _audio_eval_fail_block(ctx, task, str(e))
+    venv = Path(provisioner.venv_path(venv_type))
+    options = getattr(task, "model_kwargs", None) or {}
+    out_dir = Path(ctx.output_path) / "tau2" / task.task_name
+    command = [
+        provisioner.venv_python(venv_type),
+        str(TAU2_RUNNER),
+        "--asr-base-url", f"{ctx.base_url}/v1",
+        "--asr-model", ctx.model_spec.hf_model_repo,
+        "--tts-base-url", tts_url,
+        "--tts-model", os.environ.get(TAU2_TTS_MODEL_ENV) or DEFAULT_TAU2_TTS_MODEL,
+        "--voices-dir", str(venv / TAU2_VOICES_DIR_NAME),
+        "--tau2-data-dir", str(venv / TAU2_BENCH_DIR_NAME / "data"),
+        "--max-concurrency", str(task.max_concurrent),
+        "--seed", str(task.seed),
+        *_tau2_runner_args(ctx, task, options),
+    ]  # fmt: skip
+    token = auth_headers()["Authorization"].removeprefix("Bearer ")
+    env = {
+        **os.environ,
+        "TT_ASR_API_KEY": token,
+        "TT_TTS_API_KEY": os.environ.get(TAU2_TTS_KEY_ENV) or token,
+    }
+
+    def run(mode: str) -> dict:
+        save, out = out_dir / mode, out_dir / f"{mode}_summary.json"
+        return _run_tau2(
+            [*command, "--mode", mode, "--save-dir", str(save), "--out", str(out)],
+            env,
+            out,
+        )
+
+    try:
+        voice = run("voice")
+        if voice.get("pass_rate") is None:
+            raise RuntimeError("tau2 ran no simulations")
+    except Exception as e:
+        logger.exception("%s: tau2 voice run failed", task.task_name)
+        return _audio_eval_fail_block(ctx, task, str(e))
+    settings = voice.get("settings") or {}
+    extra = {
+        "metric": "pass_rate",
+        "mean_reward": voice.get("mean_reward"),
+        "tasks": voice.get("tasks"),
+        "simulations": voice.get("simulations"),
+        "unscored": voice.get("unscored"),
+        "termination_reasons": voice.get("termination_reasons"),
+        "agent_llm": settings.get("agent_llm_model"),
+        "caller_llm": settings.get("caller_llm"),
+        "judge_llm": settings.get("judge_llm"),
+        "tts_model": settings.get("tts_model"),
+        "results_file": str(out_dir / "voice_summary.json"),
+    }
+    if options.get("text_baseline"):
+        try:
+            text = run("text")
+            extra["text_score"] = text.get("pass_rate")
+        except Exception as e:
+            logger.exception("%s: tau2 text baseline failed", task.task_name)
+            extra["text_error"] = str(e)
+    return _score_block(ctx, task, float(voice["pass_rate"]), extra)
+
+
 def _wer_block(
     ctx: MediaContext, task, wer: float, extra: Optional[dict] = None
 ) -> Block:
-    score = 100.0 - wer
+    """Score 100 - WER (or CER), checked against the task's reference."""
+    return _score_block(ctx, task, 100.0 - wer, {"wer": wer, **(extra or {})})
+
+
+def _score_block(
+    ctx: MediaContext, task, score: float, extra: Optional[dict] = None
+) -> Block:
     published = task.score.published_score
     reference = getattr(task.score, "gpu_reference_score", None) or published
     tolerance = task.score.tolerance if task.score.tolerance is not None else 0.05
@@ -523,8 +676,8 @@ def _wer_block(
         accuracy_check = ReportCheckTypes.NA
 
     logger.info(
-        "Audio eval WER=%.4f score=%.4f published=%s tolerance=%s check=%s",
-        wer,
+        "Audio eval %s score=%.4f published=%s tolerance=%s check=%s",
+        task.task_name,
         score,
         published,
         tolerance,
@@ -547,7 +700,6 @@ def _wer_block(
             "tolerance": tolerance,
             "published_score": published,
             "score": score,
-            "wer": wer,
             "published_score_ref": task.score.published_score_ref,
             "accuracy_check": accuracy_check,
             **(extra or {}),
@@ -564,9 +716,9 @@ def run_audio_eval(ctx: MediaContext) -> Block:
 
     if _is_whisper(ctx):
         return _run_whisper_lmms_eval(ctx)
-    openai_tasks = _openai_transcription_tasks(ctx)
-    if openai_tasks:
-        blocks = [_run_openai_wer_eval(ctx, task) for task in openai_tasks]
+    server_tasks = _server_eval_tasks(ctx)
+    if server_tasks:
+        blocks = [_TASK_RUNNERS[task.eval_class](ctx, task) for task in server_tasks]
         if len(blocks) > 1:
             accept_blocks(blocks[:-1], envelope=sweep_envelope(ctx))
         return blocks[-1]
@@ -612,5 +764,11 @@ def run_audio_eval(ctx: MediaContext) -> Block:
         },
     )
 
+
+# Runners of the tasks scored through the server's OpenAI API, by eval_class.
+_TASK_RUNNERS = {
+    OPENAI_TRANSCRIPTIONS: _run_openai_wer_eval,
+    TAU2_VOICE: _run_tau2_voice_eval,
+}
 
 __all__ = ["run_audio_eval"]
