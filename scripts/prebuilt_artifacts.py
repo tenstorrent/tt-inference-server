@@ -1311,58 +1311,14 @@ def write_release_file(args) -> None:
     step(f"release file: {args.out}")
 
 
-def readable_file(path: Path) -> bool:
-    return path.is_file() and os.access(path, os.R_OK)
-
-
-def snapshot_files(snapshot: Path) -> tuple[dict, list]:
-    """{repo path: file} of the files a snapshot has the bytes of, and the repo paths of the others.
-
-    A file of a snapshot is a link to a blob, and with newer versions of
-    huggingface_hub that blob is a link too. A file whose blob the cache does
-    not hold, or that this user cannot read, is one of the others.
-    """
-
-    def unreadable(error: OSError):
-        raise CliError(f"cannot read {error.filename}: {error.strerror}")
-
-    held, others = {}, []
-    for directory, folders, names in os.walk(snapshot, onerror=unreadable):
-        folders.sort()
-        for name in sorted(names):
-            path = Path(directory) / name
-            relative = path.relative_to(snapshot).as_posix()
-            if readable_file(path):
-                held[relative] = path
-            else:
-                others.append(relative)
-    return held, others
-
-
 def checkpoint_in_hf_cache(spec, host_volume: Path, hf_cache: Path) -> tuple:
     """What run.py --host-volume --host-hf-cache finds of a model's checkpoint in a Hugging Face home.
 
-    Host setup decides, as for a server start: it takes the newest snapshot of
-    the checkpoint repo and, for each file of metadata.hf_extra_files, the
-    newest snapshot of its repo that holds the file, and it downloads into the cache
-    unless its own check takes them as complete. Returns what model-info
-    writes of that, per repo, and where the files are, or None when the cache
-    has no snapshot of the checkpoint repo. A file with no readable blob is
-    missing too: the server and the upload read it.
-
-    files and bytes count what host setup would download: the snapshot without
-    the files the spec excludes. host_volume_min_disk_gb is the free disk space,
-    in GiB, a build that reads this checkpoint in place asks of the disk of
-    its host volume: min_disk_gb of the spec, which host setup asks for the
-    checkpoint and all a start writes, less the size of the checkpoint and the
-    extra files in whole GiB. It is None when the spec names no min_disk_gb
-    or the cache is not complete. Nothing is written.
+    Host setup decides all of it, as at a server start. Returns what model-info
+    writes as hf_cache, and where the files are, or None when the cache has
+    no snapshot of the checkpoint repo. Nothing is written.
     """
-    from workflows.setup_host import (
-        HostSetupManager,
-        _hf_download_exclude_args,
-        _missing_spec_files,
-    )
+    from workflows.setup_host import HostSetupManager, _missing_spec_files
 
     try:
         setup = HostSetupManager(
@@ -1379,50 +1335,22 @@ def checkpoint_in_hf_cache(spec, host_volume: Path, hf_cache: Path) -> tuple:
     except ValueError as error:
         raise CliError(str(error).lstrip("⛔ ")) from error
     config = setup.setup_config
-
-    # The values of host setup's --exclude options, matched as hf download
-    # matches them: a pattern that ends in / takes everything below.
-    excludes = [
-        pattern + "*" * pattern.endswith("/")
-        for pattern in _hf_download_exclude_args(spec)[1::2]
-    ]
-
-    def downloaded(path: str) -> bool:
-        return not any(fnmatch.fnmatchcase(path, pattern) for pattern in excludes)
-
+    if config.hf_cache_extra_files is None:
+        raise CliError(
+            f"MODEL_SOURCE is {config.model_source} in the environment: run.py "
+            "reads a Hugging Face cache only when it is unset or huggingface"
+        )
     snapshot = config.host_model_weights_snapshot_dir
     if not (snapshot and snapshot.is_dir()):
         snapshot = None
-    files, missing = {}, []
+    complete = setup.check_setup()
+    missing = [f"no snapshot of the repo in {hf_cache}"]
     if snapshot:
-        held, others = snapshot_files(snapshot)
-        files = {path: file for path, file in held.items() if downloaded(path)}
-        # The globs the spec requires; the extra files are listed with their repo.
-        missing += _missing_spec_files(spec, snapshot)
-        missing += [f"{path} (no readable blob)" for path in others if downloaded(path)]
-    else:
-        missing.append(f"no snapshot of the repo in {hf_cache}")
-    checkpoint = {
-        "repo": spec.hf_weights_repo,
-        "commit": snapshot.name if snapshot else None,
-        "complete": False,
-        "missing": missing,
-        "files": len(files),
-        "bytes": sum(file.stat().st_size for file in files.values()),
-    }
-
+        missing = _missing_spec_files(spec, snapshot)
     extra_files, elsewhere = [], {}
     for extra in config.hf_cache_extra_files:
         path = (PurePosixPath(extra.local_subdir) / extra.filename).as_posix()
-        if not relative_path(path) or not relative_path(extra.filename):
-            raise CliError(
-                f"metadata.hf_extra_files of the model spec of {spec.hf_model_repo} "
-                f"names a file outside the checkpoint folder: {path}"
-            )
-        problem = None
-        if not (extra.host_path and readable_file(extra.host_path)):
-            problem = extra.filename
-        else:
+        if extra.host_path:
             elsewhere[path] = extra.host_path
         extra_files.append(
             {
@@ -1430,37 +1358,26 @@ def checkpoint_in_hf_cache(spec, host_volume: Path, hf_cache: Path) -> tuple:
                 "filename": extra.filename,
                 "path": path,
                 "commit": extra.host_snapshot_dir and extra.host_snapshot_dir.name,
-                "complete": False,
-                "missing": [problem] if problem else [],
-                "bytes": 0 if problem else extra.host_path.stat().st_size,
+                "complete": bool(extra.host_path),
+                "missing": [] if extra.host_path else [extra.filename],
             }
         )
-    entries = (checkpoint, *extra_files)
-    if not any(entry["missing"] for entry in entries) and not setup.check_setup():
-        # A weights format it does not know, or a pinned revision, which it
-        # verifies with a download at every start.
+    if not complete and not missing and len(elsewhere) == len(extra_files):
+        # A weights format host setup does not know, or a pinned revision,
+        # which it verifies with a download at every start.
         missing.append("what host setup's own check of the snapshot asks for")
-    for entry in entries:
-        entry["complete"] = not entry["missing"]
-    complete = all(entry["complete"] for entry in entries)
-    size = sum(entry["bytes"] for entry in entries)
-    in_place = None
-    if complete and spec.min_disk_gb is not None:
-        in_place = max(0, spec.min_disk_gb - size // 1024**3)
     report = {
         "dir": str(hf_cache),
         "complete": complete,
-        "checkpoint": checkpoint,
+        "checkpoint": {
+            "repo": spec.hf_weights_repo,
+            "commit": snapshot and snapshot.name,
+            "complete": not missing,
+            "missing": missing,
+        },
         "extra_files": extra_files,
-        "min_disk_gb": spec.min_disk_gb,
-        "host_volume_min_disk_gb": in_place,
     }
     return report, snapshot and OriginalCheckpoint(snapshot, elsewhere, links=True)
-
-
-def model_info(args) -> dict:
-    """What model-info writes: the first of resolved_model."""
-    return resolved_model(args)[0]
 
 
 def resolved_model(args) -> tuple:
@@ -1529,6 +1446,8 @@ def resolved_model(args) -> tuple:
         + WEIGHTS_REPO_SUFFIX,
         "converted_weights_dir": str(spec.env_vars["TT_DIT_CACHE_DIR"]),
         "original_dir": str(setup.container_model_weights_path),
+        # Free disk space, in GiB, host setup asks for before it downloads the checkpoint.
+        "min_disk_gb": spec.min_disk_gb,
     }
     if args.host_volume:
         # The server sees the model's folder of the host volume as its cache root.
@@ -1545,14 +1464,14 @@ def resolved_model(args) -> tuple:
             )
     cached = None
     if args.host_hf_cache:
-        # The folder as host setup takes it from run.py --host-hf-cache.
-        hf_cache = Path(args.host_hf_cache).expanduser().resolve()
-        info["hf_cache"], cached = checkpoint_in_hf_cache(spec, host_volume, hf_cache)
+        info["hf_cache"], cached = checkpoint_in_hf_cache(
+            spec, host_volume, args.host_hf_cache
+        )
     return info, cached
 
 
 def write_model_info(args) -> None:
-    write_json(args.out, model_info(args))
+    write_json(args.out, resolved_model(args)[0])
     step(f"model info: {args.out}")
 
 
@@ -1752,18 +1671,17 @@ def checked_build(args, upload_token: str) -> argparse.Namespace:
 def check_checkpoint_in_hf_cache(args, info: dict) -> None:
     """Refuse, before any server start, a build that cannot read its checkpoint in a Hugging Face home.
 
-    An error when host setup would not take the cache as complete, as run.py
-    would then download into it, when the snapshot it mounts is of another
-    commit than --source-revision names, and when the disk of the host volume
-    has less free space than the build asks of it.
+    An error when host setup does not take the cache as complete, as run.py
+    would then download into it, and when the snapshot it mounts is of another
+    commit than --source-revision names.
     """
     held = info["hf_cache"]
-    lacking = [
-        f"{entry['repo']}: {', '.join(entry['missing'])}"
-        for entry in (held["checkpoint"], *held["extra_files"])
-        if entry["missing"]
-    ]
-    if lacking:
+    if not held["complete"]:
+        lacking = [
+            f"{entry['repo']}: {', '.join(entry['missing'])}"
+            for entry in (held["checkpoint"], *held["extra_files"])
+            if entry["missing"]
+        ]
         raise CliError(
             f"the Hugging Face cache {held['dir']} does not hold the checkpoint "
             f"of {info['model']} and run.py would download into it, so no "
@@ -1775,21 +1693,24 @@ def check_checkpoint_in_hf_cache(args, info: dict) -> None:
             f"--source-revision {args.source_revision} is not the commit of the "
             f"checkpoint in the Hugging Face cache, {commit}; leave it out"
         )
-    needed = held["host_volume_min_disk_gb"]
-    if not needed:
+
+
+def check_snapshot_read(plan, container: dict) -> None:
+    """Fail when a start read another snapshot of the cache than the one the build recorded.
+
+    run.py resolves the snapshot again at each start, and a cache can get a
+    newer one in between. container is what docker inspect says of the server.
+    """
+    if not plan.checkpoint:
         return
-    # A host volume that is not there yet is on the disk of the nearest folder above it.
-    folder = Path(args.host_volume).expanduser().resolve()
-    existing = next(path for path in (folder, *folder.parents) if path.exists())
-    _, _, free = shutil.disk_usage(existing)
-    free_gb = free // 1024**3
-    if free_gb < needed:
+    env = container["Config"]["Env"] or []
+    env = dict(entry.split("=", 1) for entry in env if "=" in entry)
+    read = PurePosixPath(env.get("MODEL_WEIGHTS_DIR", "")).name
+    if read != plan.checkpoint.folder.name:
         raise CliError(
-            f"the disk of --host-volume {folder} has {free_gb} GB free and the "
-            f"build needs {needed} GB there: the {held['min_disk_gb']} GB the "
-            f"model spec of {info['model']} requires (min_disk_gb) less the "
-            f"{held['min_disk_gb'] - needed} GB of the checkpoint, which stays "
-            "in the Hugging Face cache; no server was started"
+            f"the server read the snapshot '{read}' of the checkpoint, not "
+            f"{plan.checkpoint.folder.name}, which the build recorded: the "
+            "Hugging Face cache changed during the build"
         )
 
 
@@ -1830,10 +1751,8 @@ def start_server(args, image: str, options: list[str], server_env: dict) -> tupl
     command += ["--override-docker-image", image]
     command += ["--host-volume", str(args.host_volume)]
     if args.host_hf_cache:
-        # The server reads the original checkpoint there, in the folder the
-        # checks of the build read.
-        hf_cache = Path(args.host_hf_cache).expanduser().resolve()
-        command += ["--host-hf-cache", str(hf_cache)]
+        # The server reads the original checkpoint there.
+        command += ["--host-hf-cache", str(args.host_hf_cache)]
     command += options
     # run.py waits for /health only when it may retry the start.
     run_env = {
@@ -1939,12 +1858,13 @@ def captured_kernels(args, plan) -> tuple:
     plan.cache.mkdir()
     plan.cache.chmod(0o777)
     step(f"capture: starting the server from {base_image}")
-    _, _, server_logs, specs = start_server(
+    container, _, server_logs, specs = start_server(
         args,
         base_image,
         ["--kernel-cache-dir", str(plan.cache)],
         {**SERVER_ENV, **CAPTURE_ENV},
     )
+    check_snapshot_read(plan, container)
     take_ownership(base_image, plan.cache)
     cache, plan.cache = plan.cache, None
     capture_log = joined_log(server_logs, work / "capture_server.log")
@@ -2004,6 +1924,7 @@ def checked_image(args, plan, cache, kernel_manifest, weights_manifest) -> tuple
             f"the check start ran another image than the one built as "
             f"{plan.local_image}; nothing was pushed"
         )
+    check_snapshot_read(plan, check)
     check_log_file = joined_log(server_logs, plan.work / "check_server.log")
     if check_log(argparse.Namespace(server_log=check_log_file)):
         raise CliError(
@@ -2038,7 +1959,7 @@ def run_build(args, plan) -> None:
         )
         if plan.checkpoint:
             # The commit of the snapshot the server read: a cache has no download records.
-            upload.source_revision = info["hf_cache"]["checkpoint"]["commit"]
+            upload.source_revision = plan.checkpoint.folder.name
         upload_tt_weights(upload, plan.hub, plan.checkpoint)
         weights = read_json(weights_manifest)
 
@@ -2118,6 +2039,11 @@ def build_prebuilt(args) -> None:
         shutil.rmtree(plan.work, ignore_errors=True)
         if plan.work.exists():
             step(f"left: {plan.work} could not be removed")
+
+
+def hf_cache_argument(value: str) -> Path:
+    """The folder of a --host-hf-cache option, as host setup takes it from run.py."""
+    return path_argument(value).expanduser().resolve()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2401,9 +2327,11 @@ def build_parser() -> argparse.ArgumentParser:
         f"implementation, and writes a JSON file with model, device, variant "
         f"(the model name without its org, in lowercase), weights_repo_name "
         f"(the name of the spec's hf_weights_repo and {WEIGHTS_REPO_SUFFIX}), "
-        f"converted_weights_dir (the spec's TT_DIT_CACHE_DIR) and original_dir "
-        f"(where host setup puts the original checkpoint with --host-volume); "
-        f"the last two are container paths. Exits 1 with one line when the "
+        f"converted_weights_dir (the spec's TT_DIT_CACHE_DIR), original_dir "
+        f"(where host setup puts the original checkpoint with --host-volume) "
+        f"and min_disk_gb (the free disk space in GiB the spec asks for before "
+        f"a download of the checkpoint, or null); the two folders are container "
+        f"paths. Exits 1 with one line when the "
         f"model is not in the catalog on that device or its spec has no "
         f"metadata.{SPEC_METADATA_KEY}. Needs PyYAML, as run.py does.",
     )
@@ -2436,19 +2364,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     info.add_argument(
         "--host-hf-cache",
-        type=path_argument,
+        type=hf_cache_argument,
         help="Hugging Face home of the host, the folder that holds hub/, as "
         "run.py --host-hf-cache takes it. The JSON then also holds hf_cache: "
-        "for the repo of the checkpoint and of each extra file, whether run.py "
-        "with --host-volume and --host-hf-cache would take the cache as it is "
-        "and download nothing (complete), what it lacks (missing) and the "
-        "commit of the snapshot it would mount; min_disk_gb, the free disk "
-        "space in GiB the spec asks for before a download, or null; and "
-        "host_volume_min_disk_gb, the free disk space in GiB build "
-        "--host-hf-cache asks of the disk of --host-volume: min_disk_gb less "
-        "the size of the checkpoint, which stays in the cache, or null when "
-        "the cache is not complete or the spec names no min_disk_gb. The cache "
-        "is only read",
+        "whether run.py with --host-volume and --host-hf-cache would take the "
+        "cache as it is and download nothing (complete) and, for the repo of "
+        "the checkpoint and of each extra file, what it lacks (missing) and "
+        "the commit of the snapshot it would mount. The cache is only read",
     )
 
     image_info = command(
@@ -2530,7 +2452,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     build.add_argument(
         "--host-hf-cache",
-        type=path_argument,
+        type=hf_cache_argument,
         help="Hugging Face home of the host, the folder that holds hub/, that "
         "holds the original checkpoint. Both starts get it as run.py "
         "--host-hf-cache next to --host-volume, so the server reads the "
@@ -2538,9 +2460,8 @@ def build_parser() -> argparse.ArgumentParser:
         "upload reads the original files there too. The cache is only read and "
         "the commit of the snapshot run.py mounts is recorded as the source "
         "revision. Refused before any start when run.py would not take the "
-        "cache as complete and would download into it, or when the disk of "
-        "--host-volume has less free space than host_volume_min_disk_gb "
-        "(model-info --host-hf-cache tells both)",
+        "cache as complete and would download into it (model-info "
+        "--host-hf-cache tells)",
     )
     build.add_argument(
         "--tt-weights-repo",

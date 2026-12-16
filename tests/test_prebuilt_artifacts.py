@@ -171,14 +171,10 @@ class FakeHub:
         ignore_patterns=None,
         delete_patterns=None,
     ):
-        folder = Path(folder_path)
-        paths = (path.relative_to(folder).as_posix() for path in folder.rglob("*"))
         added = {
-            f"{path_in_repo}/{path}": (folder / path).read_bytes()
-            for path in sorted(paths)
-            if (folder / path).is_file()
-            and matches(path, allow_patterns)
-            and not matches(path, ignore_patterns)
+            f"{path_in_repo}/{path}": data
+            for path, data in tree(Path(folder_path)).items()
+            if matches(path, allow_patterns) and not matches(path, ignore_patterns)
         }
         deleted = [f"{path_in_repo}/{pattern}" for pattern in delete_patterns or ()]
         files = self.files().items()
@@ -1323,6 +1319,7 @@ def test_model_info_writes_what_ci_takes_from_the_spec(
         "weights_repo_name": weights_repo_name,
         "converted_weights_dir": CONTAINER_CACHE,
         "original_dir": f"/home/container_app_user/cache_root/weights/{name}",
+        "min_disk_gb": None,
     }
 
 
@@ -1468,6 +1465,7 @@ def test_model_info_names_the_host_folders_of_a_host_volume(tmp_path, made_up_ca
         "weights_repo_name": "Example-Model-tt-weights",
         "converted_weights_dir": CONTAINER_CACHE,
         "original_dir": "/home/container_app_user/cache_root/weights/Example-Model-One",
+        "min_disk_gb": None,
     }
 
 
@@ -2522,7 +2520,7 @@ class FakeHost(FakeDocker):
         self.push_failures, self.digest, self.repo_digests = 0, DIGEST, []
         self.compiled, self.exit_codes = {BASE_IMAGE: 2, LOCAL_IMAGE: 0}, {}
         self.containers, self.writes_logs, self.sleeps = 1, True, []
-        self.started_as = {}
+        self.started_as, self.before_start = {}, lambda number: None
 
     def __call__(self, command, capture_output=False, text=False, env=None, cwd=None):
         seen = os.environ if env is None else env
@@ -2580,6 +2578,13 @@ class FakeHost(FakeDocker):
         start.dotenv, start.dotenv_mode = dotenv.read_text(), dotenv.stat().st_mode
         self.starts.append(start)
         number, compiled = len(self.starts), self.compiled[image]
+        self.before_start(number)
+        container_env = []
+        if option("--host-hf-cache"):
+            # As run.py sets it: the snapshot host setup mounts at this start.
+            setup = mounted_by_run_py(self.root, option("--host-hf-cache"))
+            weights_dir = setup.container_model_weights_path
+            container_env = ["PATH=/usr/bin", f"MODEL_WEIGHTS_DIR={weights_dir}"]
         in_first = compiled if cache is None else min(compiled, 1)
         loads = [f"INFO | loading cache at '{CONTAINER_CACHE}/{SHARED}'."]
         loads.append(f"INFO | Writing cache to '{CONTAINER_CACHE}/{OWN[VARIANT]}'.")
@@ -2607,6 +2612,7 @@ class FakeHost(FakeDocker):
             self.running[f"tt-inference-server-{number}-{index}"] = {
                 "Image": self.started_as.get(image, self.image_ids[image]),
                 "State": {"StartedAt": f"{started:%Y-%m-%dT%H:%M:%S}.123456789Z"},
+                "Config": {"Env": container_env},
             }
         return SimpleNamespace(returncode=self.exit_codes.get(image, 0))
 
@@ -3371,15 +3377,13 @@ BLOB_LAYOUTS = pytest.mark.parametrize(
 )
 
 
-def held(home, checkpoint=(), adapter=(), **fields):
+def held(home, checkpoint=(), adapter=()):
     """hf_cache of model-info for the home; checkpoint and adapter are what each repo lacks."""
     checkpoint_repo = {
         "repo": CHECKPOINT_REPO,
         "commit": CACHE_COMMIT,
         "complete": not checkpoint,
         "missing": list(checkpoint),
-        "files": len(DOWNLOADED),
-        "bytes": sum(map(len, DOWNLOADED.values())),
     }
     adapters_repo = {
         "repo": ADAPTERS_REPO,
@@ -3388,20 +3392,20 @@ def held(home, checkpoint=(), adapter=(), **fields):
         "commit": None if adapter else ADAPTERS_COMMIT,
         "complete": not adapter,
         "missing": list(adapter),
-        "bytes": 0 if adapter else len(VARIANT),
     }
     return {
         "dir": str(home.resolve()),
         "complete": not (checkpoint or adapter),
-        "checkpoint": {**checkpoint_repo, **fields},
+        "checkpoint": checkpoint_repo,
         "extra_files": [adapters_repo],
-        "min_disk_gb": None,
-        "host_volume_min_disk_gb": None,
     }
 
 
-def mounted_by_run_py(tmp_path, home):
-    """Host setup's paths for run.py --host-volume --host-hf-cache, as a server start resolves them."""
+def mounted_by_run_py(tmp_path, home, check=False):
+    """Host setup's paths for run.py --host-volume --host-hf-cache, as a server start resolves them.
+
+    With check, whether host setup takes the cache as complete instead.
+    """
     spec, _, _ = get_runtime_model_spec(model=MODEL, device=DEVICE)
     setup = HostSetupManager(
         model_spec=spec,
@@ -3409,7 +3413,7 @@ def mounted_by_run_py(tmp_path, home):
         host_volume=str(tmp_path / "volume"),
         host_hf_cache=str(home),
     )
-    return setup.setup_config
+    return setup.check_setup() if check else setup.setup_config
 
 
 @BLOB_LAYOUTS
@@ -3450,44 +3454,33 @@ def without_repo(repo):
     return lambda home: shutil.rmtree(repo_folder(home, repo))
 
 
-NO_BLOB = "text_encoder/model-00002-of-00002.safetensors"
 # No glob of the spec requires it; host setup knows no weights format without it.
 NO_FORMAT = "what host setup's own check of the snapshot asks for"
-# Per change of the home: what the repo of the checkpoint and of the adapter
-# lack, and the fields of the checkpoint that differ from those of a full home.
+# Per change of the home: what the repo of the checkpoint and of the adapter lack.
 CACHE_LACKS = {
     "partial-repo-without-a-required-file": (
         without_file("transformer/diffusion_pytorch_model.safetensors"),
         ["transformer/*.safetensors"],
         [],
-        {"files": len(DOWNLOADED) - 1, "bytes": sum(map(len, DOWNLOADED.values())) - 3},
-    ),
-    "dangling-link": (
-        without_blob(NO_BLOB),
-        [f"{NO_BLOB} (no readable blob)"],
-        [],
-        {"files": len(DOWNLOADED) - 1, "bytes": sum(map(len, DOWNLOADED.values())) - 6},
     ),
     "partial-repo-that-host-setup-takes-for-no-checkpoint": (
         without_file("model_index.json"),
         [NO_FORMAT],
         [],
-        {"files": len(DOWNLOADED) - 1, "bytes": sum(map(len, DOWNLOADED.values())) - 2},
     ),
     "extra-file-not-fetched": (
         without_file(ADAPTER, ADAPTERS_REPO, ADAPTERS_COMMIT),
         [],
         [ADAPTER],
-        {},
     ),
 }
 
 
 @pytest.mark.parametrize(
-    "change, checkpoint, adapter, fields", CACHE_LACKS.values(), ids=CACHE_LACKS.keys()
+    "change, checkpoint, adapter", CACHE_LACKS.values(), ids=CACHE_LACKS.keys()
 )
 def test_model_info_names_what_a_hugging_face_cache_lacks(
-    hf_home, tmp_path, change, checkpoint, adapter, fields
+    hf_home, tmp_path, change, checkpoint, adapter
 ):
     """Whatever makes host setup download into the cache at a server start."""
     change(hf_home)
@@ -3496,35 +3489,27 @@ def test_model_info_names_what_a_hugging_face_cache_lacks(
     assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
 
     info = json.loads((tmp_path / "model_info.json").read_text())
-    assert info["hf_cache"] == held(hf_home, checkpoint, adapter, **fields)
+    assert info["hf_cache"] == held(hf_home, checkpoint, adapter)
     assert info["hf_cache"]["complete"] is False and state(hf_home) == before
-    spec, _, _ = get_runtime_model_spec(model=MODEL, device=DEVICE)
-    setup = HostSetupManager(
-        model_spec=spec,
-        automatic=True,
-        host_volume=str(tmp_path / "volume"),
-        host_hf_cache=str(hf_home),
-    )
-    # Only the dangling link is something host setup's own check does not see.
-    assert setup.check_setup() is (checkpoint == [f"{NO_BLOB} (no readable blob)"])
 
 
 @pytest.mark.parametrize(
     "change",
     [without_file("vae/config.json"), without_blob("docs/guide.md")],
-    ids=["partial-repo-with-what-is-required", "dangling-link-of-an-excluded-file"],
+    ids=["partial-repo-with-what-is-required", "dangling-link"],
 )
-def test_model_info_takes_a_hugging_face_cache_that_lacks_what_no_start_needs(
+def test_model_info_takes_a_hugging_face_cache_that_host_setup_takes(
     hf_home, tmp_path, change
 ):
-    """The cache does not list what it never fetched: only a glob the spec requires tells."""
+    """Host setup's check is the only one: a file no glob of the spec requires is not missed."""
     change(hf_home)
     frozen(hf_home)
 
     assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
 
-    info = json.loads((tmp_path / "model_info.json").read_text())
-    assert info["hf_cache"]["complete"] is True
+    info = json.loads((tmp_path / "model_info.json").read_text())["hf_cache"]
+    setup = mounted_by_run_py(tmp_path, hf_home, check=True)
+    assert info["complete"] is setup is True
 
 
 @pytest.mark.parametrize(
@@ -3594,86 +3579,36 @@ def test_model_info_tells_of_the_snapshot_run_py_mounts(hf_home, tmp_path, files
     assert state(hf_home) == before
 
 
-# What the spec of the model asks of the disk a download goes to, and one GiB.
-MIN_DISK_GB, GIB = 300, 1024**3
-# A file of the checkpoint that no start with converted weights reads.
-LARGE_FILE = "transformer/diffusion_pytorch_model.safetensors"
-
-
-def grow_checkpoint(home, size):
-    """Make the checkpoint and the extra file of the home that many bytes in all.
-
-    The file that grows gets a blob of its own, as files of one content share
-    one, and has no bytes on the disk beyond its first ones.
-    """
-    link = snapshot(home) / LARGE_FILE
-    blob = link.resolve().with_name("large")
-    blob.write_bytes(DOWNLOADED[LARGE_FILE])
-    link.unlink()
-    link.symlink_to(os.path.relpath(blob, link.parent))
-    others = sum(map(len, DOWNLOADED.values())) - len(DOWNLOADED[LARGE_FILE])
-    os.truncate(blob, size - others - len(VARIANT))
-
-
-def disk_with(monkeypatch, free):
-    """Give every disk that many free bytes; returns the folders whose disk was asked."""
-    asked = []
-
-    def disk_usage(folder):
-        asked.append(Path(folder))
-        return 2 * free, free, free
-
-    monkeypatch.setattr(prebuilt_artifacts.shutil, "disk_usage", disk_usage)
-    return asked
-
-
-@pytest.mark.parametrize(
-    "min_disk_gb, size, asked_of_the_volume",
-    [
-        (MIN_DISK_GB, 3 * GIB - 1, MIN_DISK_GB - 2),
-        (MIN_DISK_GB, 3 * GIB, MIN_DISK_GB - 3),
-        (MIN_DISK_GB, GIB - 1, MIN_DISK_GB),
-        (2, 3 * GIB, 0),
-        (None, 3 * GIB, None),
-    ],
-    ids=[
-        "checkpoint-rounded-down-to-whole-gib",
-        "checkpoint-of-whole-gib",
-        "checkpoint-below-one-gib",
-        "checkpoint-above-min-disk-gb",
-        "spec-without-min-disk-gb",
-    ],
-)
-def test_model_info_names_the_disk_space_a_build_asks_of_the_host_volume(
-    hf_home, tmp_path, monkeypatch, min_disk_gb, size, asked_of_the_volume
+@pytest.mark.parametrize("min_disk_gb", [300, None])
+def test_model_info_names_the_disk_space_the_spec_asks_for(
+    hf_home, tmp_path, monkeypatch, min_disk_gb
 ):
-    """min_disk_gb of the spec, less the checkpoint that stays in the cache; the disk itself is not asked."""
+    """A fact of the spec, with or without a cache; hf_cache tells of the cache only."""
     use_cached_model(tmp_path, monkeypatch, min_disk_gb=min_disk_gb)
-    grow_checkpoint(hf_home, size)
-    before, asked = frozen(hf_home), disk_with(monkeypatch, 0)
+    out = tmp_path / "model_info.json"
 
+    assert main(model_info_argv(tmp_path)) == 0
+    without_a_cache = json.loads(out.read_text())
     assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
 
-    info = json.loads((tmp_path / "model_info.json").read_text())["hf_cache"]
-    counted = info["checkpoint"]["bytes"] + info["extra_files"][0]["bytes"]
-    assert (info["complete"], counted) == (True, size)
-    assert info["min_disk_gb"] == min_disk_gb
-    assert info["host_volume_min_disk_gb"] == asked_of_the_volume
-    assert asked == [] and state(hf_home) == before
+    info = json.loads(out.read_text())
+    assert info["min_disk_gb"] == without_a_cache["min_disk_gb"] == min_disk_gb
+    assert info.pop("hf_cache") == held(hf_home) and info == without_a_cache
 
 
-def test_model_info_names_no_disk_space_for_a_cache_no_build_reads_in_place(
-    hf_home, tmp_path, monkeypatch
+@pytest.mark.parametrize("model_source", ["local", "noaction", "other"])
+def test_model_info_refuses_a_cache_run_py_would_not_read(
+    hf_home, tmp_path, monkeypatch, capsys, model_source
 ):
-    """An incomplete cache: the build downloads, and min_disk_gb of the spec is what that asks."""
-    use_cached_model(tmp_path, monkeypatch, min_disk_gb=MIN_DISK_GB)
-    without_file(ADAPTER, ADAPTERS_REPO, ADAPTERS_COMMIT)(hf_home)
+    """run.py takes the weights from elsewhere with MODEL_SOURCE set to another source."""
+    monkeypatch.setenv("MODEL_SOURCE", model_source)
 
-    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 1
 
-    info = json.loads((tmp_path / "model_info.json").read_text())["hf_cache"]
-    assert (info["complete"], info["min_disk_gb"]) == (False, MIN_DISK_GB)
-    assert info["host_volume_min_disk_gb"] is None
+    error = capsys.readouterr().err
+    assert error.startswith("error: ") and error.count("\n") == 1
+    assert ("MODEL_SOURCE is" in error) is (model_source != "other")
+    assert not (tmp_path / "model_info.json").exists()
 
 
 def checkpoint_folder(tmp_path):
@@ -3873,11 +3808,6 @@ CACHED_BUILDS_REFUSED = {
         f"{NO_CHECKPOINT}{CHECKPOINT_REPO}: transformer/*.safetensors; "
         f"{ADAPTERS_REPO}: {ADAPTER}\n",
     ),
-    "cache-with-a-dangling-link": (
-        without_blob(NO_BLOB),
-        {},
-        f"{NO_CHECKPOINT}{CHECKPOINT_REPO}: {NO_BLOB} (no readable blob)\n",
-    ),
     "cache-that-host-setup-takes-for-no-checkpoint": (
         without_file("model_index.json"),
         {},
@@ -3926,69 +3856,26 @@ def test_build_refuses_a_hugging_face_cache_before_it_starts_a_server(
     assert not prebuilt_artifacts.DOTENV.exists() and not (tmp_path / "out").exists()
 
 
-def test_build_reads_in_place_with_the_free_space_the_host_volume_needs(
-    host, hf_home, tmp_path, monkeypatch
+@pytest.mark.parametrize("start, published", [(1, False), (2, True)])
+def test_build_fails_when_a_start_read_another_snapshot_than_it_recorded(
+    host, hf_home, tmp_path, capsys, start, published
 ):
-    """To the byte: min_disk_gb of the spec less the whole GiB of the checkpoint in the cache."""
-    use_cached_model(tmp_path, monkeypatch, min_disk_gb=MIN_DISK_GB)
-    grow_checkpoint(hf_home, 3 * GIB - 1)
-    before = frozen(hf_home)
-    asked = disk_with(monkeypatch, (MIN_DISK_GB - 2) * GIB)
+    """run.py resolves the snapshot again at each start; the cache got a newer one before this start."""
+    argv = cached_build_argv(tmp_path, hf_home)
 
-    assert main(cached_build_argv(tmp_path, hf_home)) == 0
+    def cache_changes(number):
+        if number == start:
+            with_a_newer_snapshot(hf_home, DOWNLOADED)
 
-    assert asked == [tmp_path.resolve() / "volume"]
-    assert len(host.starts) == 2 and state(hf_home) == before
-    remote = set(host.hub.files()) - {f"manifests/{VARIANT}.json"}
-    assert remote == set(published(VARIANT))
-
-
-@pytest.mark.parametrize(
-    "volume, disk_of",
-    [("volume", "volume"), ("run/of/today/volume", "")],
-    ids=["volume-that-exists", "volume-that-is-not-there-yet"],
-)
-def test_build_refuses_a_host_volume_without_the_free_space_it_needs(
-    host, hf_home, tmp_path, monkeypatch, capsys, volume, disk_of
-):
-    """One byte less: no server is started. Host setup asks no disk once the checkpoint is complete.
-
-    A host volume that is not there yet is on the disk of the nearest folder
-    above it.
-    """
-    use_cached_model(tmp_path, monkeypatch, min_disk_gb=MIN_DISK_GB)
-    grow_checkpoint(hf_home, 3 * GIB - 1)
-    before = frozen(hf_home)
-    argv = cached_build_argv(tmp_path, hf_home, host_volume=str(tmp_path / volume))
-    in_the_volume = state(tmp_path / "volume")
-    asked = disk_with(monkeypatch, (MIN_DISK_GB - 2) * GIB - 1)
+    host.before_start = cache_changes
 
     assert main(argv) == 1
 
     assert capsys.readouterr().err == (
-        f"error: the disk of --host-volume {tmp_path.resolve() / volume} has 297 "
-        f"GB free and the build needs 298 GB there: the 300 GB the model spec of "
-        f"{MODEL} requires (min_disk_gb) less the 2 GB of the checkpoint, which "
-        "stays in the Hugging Face cache; no server was started\n"
+        f"error: the server read the snapshot '{NEWER_COMMIT}' of the checkpoint, "
+        f"not {CACHE_COMMIT}, which the build recorded: the Hugging Face cache "
+        "changed during the build\n"
     )
-    assert asked == [tmp_path.resolve() / disk_of]
-    assert (host.starts, host.pushed, host.hub.head) == ([], [], "0")
-    assert state(tmp_path / "volume") == in_the_volume and state(hf_home) == before
-    assert not (tmp_path / "run").exists() and not (tmp_path / "out").exists()
-    assert not prebuilt_artifacts.DOTENV.exists()
-
-
-@pytest.mark.parametrize(
-    "min_disk_gb", [None, 2], ids=["spec-without-min-disk-gb", "smaller-checkpoint"]
-)
-def test_build_asks_no_disk_when_the_host_volume_needs_no_free_space(
-    host, hf_home, tmp_path, monkeypatch, min_disk_gb
-):
-    """A spec without min_disk_gb, or one that asks for no more than the checkpoint takes."""
-    use_cached_model(tmp_path, monkeypatch, min_disk_gb=min_disk_gb)
-    grow_checkpoint(hf_home, 3 * GIB)
-    asked = disk_with(monkeypatch, 0)
-
-    assert main(cached_build_argv(tmp_path, hf_home)) == 0
-
-    assert asked == [] and len(host.starts) == 2
+    assert len(host.starts) == start and host.pushed == []
+    assert (host.hub.head != "0") is published
+    assert_nothing_is_left(host, tmp_path)
