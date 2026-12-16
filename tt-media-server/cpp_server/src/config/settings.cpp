@@ -613,6 +613,11 @@ TtsConfig ttsEngineConfig() {
         "TTS_AUDIO_QUEUE_CAPACITY", defaults::TTS_AUDIO_QUEUE_CAPACITY));
     cfg.cancelQueueCapacity = static_cast<size_t>(
         envUlong("TTS_CANCEL_QUEUE_CAPACITY", defaults::CANCEL_QUEUE_CAPACITY));
+    cfg.preprocessTokenizers = static_cast<size_t>(envUlong(
+        "TTS_PREPROCESS_TOKENIZERS", defaults::TTS_PREPROCESS_TOKENIZERS));
+    if (cfg.preprocessTokenizers == 0) {
+      throw std::runtime_error("[Config] TTS_PREPROCESS_TOKENIZERS must be >= 1");
+    }
 
     // Chunk ramp: first / second / steady. The ceiling is TTS_CHUNK_TOKENS_MAX
     // (the 1 s audio-quality cap), NOT TTS_CHUNK_TOKENS -- bounding by the

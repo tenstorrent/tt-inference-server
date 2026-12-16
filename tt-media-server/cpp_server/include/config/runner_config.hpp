@@ -112,6 +112,10 @@ struct TtsConfig : RunnerConfigBase {
   size_t audioQueueCapacity = defaults::TTS_AUDIO_QUEUE_CAPACITY;
   size_t cancelQueueCapacity = defaults::CANCEL_QUEUE_CAPACITY;
 
+  // Tokenizers the main process builds at start-up and shares between its
+  // HTTP threads for prompt preparation (TTS_PREPROCESS_TOKENIZERS).
+  size_t preprocessTokenizers = defaults::TTS_PREPROCESS_TOKENIZERS;
+
   // Chunk contract shared by the API, runner, and scheduler. Three sizes: the
   // first chunk is short so audio starts quickly, the second is transitional,
   // and the third onward is steady state. See defaults.hpp for the ramp.

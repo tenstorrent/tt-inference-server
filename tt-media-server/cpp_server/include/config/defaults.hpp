@@ -184,6 +184,11 @@ constexpr size_t TTS_PAGE_WIDTH = 0;
 // blaze_tts_scheduler_factory.cpp static_asserts the two against each other.
 constexpr size_t TTS_PAGE_WIDTH_MAX = 8;
 constexpr size_t TTS_AUDIO_QUEUE_CAPACITY = 1024;
+// Tokenizers shared by the HTTP threads for prompt preparation, built in
+// parallel before the server listens. A request holds one for one encode
+// (about 2 ms): 32 keep a warm burst of about 500 requests queueing for about
+// 35 ms at most, and are still fewer than the one per HTTP thread they replace.
+constexpr size_t TTS_PREPROCESS_TOKENIZERS = 32;
 // Chunk ramp. The v2 contract sends a short first chunk to get audio out
 // quickly, a transitional second chunk, then a steady size. Each is separate
 // because the deadline a chunk earns is the audio it RETURNS, and the first
