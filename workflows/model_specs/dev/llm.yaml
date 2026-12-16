@@ -219,6 +219,10 @@ templates:
         DFLASH_SAMPLE_NOX16: 1
         DFLASH_SAMPLE_2RISC: 1
         DFLASH_SAMPLE_SEG: 4
+        # batch-1 rounds at temperature > 0: when the drafter's first-position top weight is below 0.9, verify a
+        # 2-candidate tree [t0, a, a2, b] (b the second depth-1 candidate) with recursive rejection sampling instead
+        # of a 3-draft chain (exact; greedy rounds are unchanged). 8 users per device +1.3..3.2% (4 swapped pairs)
+        DFLASH_TREE: 1
         # host scheduling: queue the next lane round from device-written inputs
         DFLASH_LANE_EARLY: 1
         # lane flags: +12% at 32 users per device, flat or negative at 16 (leave them off for ~16-user loads)
