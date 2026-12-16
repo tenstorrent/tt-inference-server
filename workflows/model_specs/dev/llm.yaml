@@ -114,6 +114,15 @@ templates:
 # temperature 1: 1 user ~541, 8 users 370-383, 16 users 200-248, 32 users 53-63. Those runs had the gpt-oss-20b release
 # settings off; tt-metal main turns them on on a QuietBox 2. With them on (this entry end to end, tt-metal main with the
 # AgentX branch, 8 users, one 300 s run): greedy 471, temperature 1 310.
+# Prefill / TTFT switches available on the branch, all off here (each is off unless set). Bit-exact: TT_ROPE_KC1=1
+# (prefill rope reads cos / sin once per sequence tile), URX_ROW_WEIGHTS=1 (routed expert groups balanced by grid row),
+# URX_FUSE_RS_MIN=16384 (combine fused with the ring reduce-scatter), DFLASH_PCR_OUT=1, URX_RS_CPS_UNSET=1; plugin
+# VLLM_DETOK_PRIME_TAIL=64 and VLLM_HARM_CACHE=1 (API-server detokenizer priming, Harmony render cache). Prefill
+# numerics change: TT_LN_RMS_BLOCKSQ=1 (wide RMS norms on the single-read kernel; greedy text unchanged in the package
+# A/B) and DFLASH_B1_DEAD=1 with DFLASH_B2_R8_IL_DRAM=0, DFLASH_DEAD_CHECK=0, DFLASH_L1_FENCE=32768
+# (DFLASH_PF_L1END_FORCE=900928 then keeps today's prefill numerics). The rope, detokenizer and Harmony levers together
+# cut AgentX TTFT p50 24-37% but tok/s/user to 0.953x (pooled, 16 users, temperature 1): faster prefill puts more users
+# in decode at once.
 - weights:
     - openai/gpt-oss-20b
   impl: gpt_oss_dflash_batched
