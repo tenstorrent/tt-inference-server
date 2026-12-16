@@ -7,11 +7,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "utils/logger.hpp"
@@ -94,6 +98,11 @@ std::string voiceHash(const std::vector<int16_t>& pcm, uint32_t rateHz, uint16_t
 // rather than hiding, but it must not grow without bound on a long-lived
 // server, so the oldest open records are dropped past this and counted.
 constexpr size_t kMaxOpenRecords = 4096;
+
+// Records waiting for the writer thread. Past this the writer is far behind
+// (a stalled file system): new records are dropped and counted, because the
+// threads that finish requests also deliver audio and must never wait on it.
+constexpr size_t kMaxPendingWrites = 4096;
 
 struct Record {
   uint64_t arrivalWallUs = 0;
@@ -184,10 +193,83 @@ class TrafficLog {
       record = std::move(it->second);
       open_.erase(it);
     }
-    write(taskId, record, outcome, monoNowUs() - record.arrivalMonoUs);
+    const uint64_t totalUs = monoNowUs() - record.arrivalMonoUs;
+    write(taskId, std::move(record), outcome, totalUs);
   }
 
-  void write(uint32_t taskId, const Record& r, const char* outcome, uint64_t totalUs) {
+  // Hands the record to the writer thread, which formats and writes it. The
+  // caller never touches the file and never waits for it.
+  void write(uint32_t taskId, Record r, const char* outcome, uint64_t totalUs) {
+    {
+      std::lock_guard<std::mutex> lock(writeMutex_);
+      if (pending_.size() >= kMaxPendingWrites) {
+        writesDropped_.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+      pending_.push_back({taskId, std::move(r), outcome, totalUs});
+    }
+    writeReady_.notify_one();
+  }
+
+  uint64_t writesDropped() const { return writesDropped_.load(std::memory_order_relaxed); }
+
+  ~TrafficLog() {
+    {
+      std::lock_guard<std::mutex> lock(writeMutex_);
+      stopping_ = true;
+    }
+    writeReady_.notify_one();
+    if (writer_.joinable()) {
+      writer_.join();
+    }
+  }
+
+ private:
+  struct PendingWrite {
+    uint32_t taskId;
+    Record record;
+    std::string outcome;
+    uint64_t totalUs;
+  };
+
+  void writerLoop() {
+    std::deque<PendingWrite> batch;
+    uint64_t reportedDrops = 0;
+    while (true) {
+      {
+        std::unique_lock<std::mutex> lock(writeMutex_);
+        writeReady_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+        if (pending_.empty()) {
+          return;  // stopping, and everything is written
+        }
+        batch.swap(pending_);
+      }
+      for (const PendingWrite& p : batch) {
+        if (out_.is_open()) {
+          out_ << formatLine(p.taskId, p.record, p.outcome.c_str(), p.totalUs) << '\n';
+        }
+      }
+      batch.clear();
+      // Flushed per batch: this is capture for later analysis, so losing the
+      // tail of the file to a crash would cost more than the flush does.
+      if (out_.is_open()) {
+        out_.flush();
+        if (!out_) {
+          TT_LOG_ERROR("[tts-traffic] write to {} failed; disabling capture", path_);
+          enabled_.store(false, std::memory_order_release);
+          out_.close();
+        }
+      }
+      const uint64_t drops = writesDropped();
+      if (drops != reportedDrops) {
+        TT_LOG_WARN("[tts-traffic] {} records dropped: the file writes fell behind",
+                    drops - reportedDrops);
+        reportedDrops = drops;
+      }
+    }
+  }
+
+  std::string formatLine(uint32_t taskId, const Record& r, const char* outcome, uint64_t totalUs) const {
     Json::Value j(Json::objectValue);
     j["task_id"] = taskId;
     if (!r.clientRequestId.empty()) {
@@ -257,25 +339,9 @@ class TrafficLog {
     builder["indentation"] = "";  // one record per line
     builder["commentStyle"] = "None";
     builder["emitUTF8"] = true;   // keep non-ASCII text readable, not \u-escaped
-    const std::string line = Json::writeString(builder, j);
-
-    std::lock_guard<std::mutex> lock(fileMutex_);
-    if (!out_.is_open()) {
-      return;
-    }
-    out_ << line << '\n';
-    // Flushed per record: this is capture for later analysis, and one line per
-    // request is nowhere near a throughput concern, so losing the tail of the
-    // file to a crash would cost more than the flush does.
-    out_.flush();
-    if (!out_) {
-      TT_LOG_ERROR("[tts-traffic] write to {} failed; disabling capture", path_);
-      enabled_.store(false, std::memory_order_release);
-      out_.close();
-    }
+    return Json::writeString(builder, j);
   }
 
- private:
   TrafficLog() {
     const char* file = std::getenv("TTS_TRAFFIC_LOG");
     if (file == nullptr || *file == '\0') {
@@ -290,6 +356,7 @@ class TrafficLog {
     const char* text = std::getenv("TTS_TRAFFIC_LOG_TEXT");
     capturePayload_ = !(text != nullptr && text[0] == '0' && text[1] == '\0');
     enabled_.store(true, std::memory_order_release);
+    writer_ = std::thread([this] { writerLoop(); });
     TT_LOG_INFO("[tts-traffic] capturing to {} (payload: {})", path_,
                 capturePayload_ ? "included" : "hashes and lengths only");
   }
@@ -297,9 +364,14 @@ class TrafficLog {
   std::atomic<bool> enabled_{false};
   bool capturePayload_ = true;
   std::string path_;
-  std::ofstream out_;
-  std::mutex fileMutex_;
+  std::ofstream out_;  // writer thread only, once it runs
   std::mutex mutex_;
+  std::mutex writeMutex_;  // pending_ and stopping_
+  std::condition_variable writeReady_;
+  std::deque<PendingWrite> pending_;
+  bool stopping_ = false;
+  std::atomic<uint64_t> writesDropped_{0};
+  std::thread writer_;
   std::unordered_map<uint32_t, Record> open_;
   size_t dropped_ = 0;
 };
@@ -413,11 +485,14 @@ void onRejected(const ArrivalInfo& info, const char* reason) {
     return;
   }
   try {
-    const Record r = makeRecord(info);
-    log.write(info.taskId, r, reason, monoNowUs() - r.arrivalMonoUs);
+    Record r = makeRecord(info);
+    const uint64_t totalUs = monoNowUs() - r.arrivalMonoUs;
+    log.write(info.taskId, std::move(r), reason, totalUs);
   } catch (const std::exception& e) {
     TT_LOG_WARN("[tts-traffic] onRejected failed for task {}: {}", info.taskId, e.what());
   }
 }
+
+uint64_t droppedRecords() { return TrafficLog::instance().writesDropped(); }
 
 }  // namespace tt::utils::tts_traffic
