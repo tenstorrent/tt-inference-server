@@ -1,5 +1,5 @@
 {
-    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.26.1-37178622051a06321789c9962d1c4b9b753a8131-f6fe76b-2665224778430831",
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.27.0-37178622051a06321789c9962d1c4b9b753a8131-f6fe76b-203720010122416",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
@@ -673,6 +673,18 @@
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": {
             "inference_engine": "vLLM",
             "impl": "nemotron35-lightning-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "thinkingmachines/Inkling-2-Mini": {
+            "inference_engine": "vLLM",
+            "impl": "inkling2-mini-qb2",
             "image_source": "agentic-models",
             "ci": {
                 "release": {
