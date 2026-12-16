@@ -50,6 +50,8 @@
       "Lightricks/LTX-2.3-distilled",
       "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
       "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
       "MiniMaxAI/MiniMax-H3-FL2VA",
       "MiniMaxAI/MiniMax-H3-Ref2VA"
     ],
@@ -189,6 +191,8 @@
       "ltx_distilled": "LTX-2.3 22B distilled generation API tests",
       "minimax_h3_fl2va_lightx2v": "MiniMax-H3 FL2VA LightX2V generation API tests",
       "minimax_h3_ref2va_lightx2v": "MiniMax-H3 Ref2VA LightX2V generation API tests",
+      "minimax_h3_fl2va_hyperflow": "MiniMax-H3 FL2VA HyperFlow generation API tests",
+      "minimax_h3_ref2va_hyperflow": "MiniMax-H3 Ref2VA HyperFlow generation API tests",
       "minimax_h3_fl2va": "MiniMax-H3 FL2VA generation API tests",
       "minimax_h3_ref2va": "MiniMax-H3 Ref2VA generation API tests"
     }
@@ -1341,6 +1345,26 @@
       "compatible_devices": [
         "blackhole_galaxy",
         "quad_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va_hyperflow": {
+      "id_name": "minimax-h3-fl2va-hyperflow",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_hyperflow": {
+      "id_name": "minimax-h3-ref2va-hyperflow",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
       ]
     },
     "minimax_h3_fl2va": {
