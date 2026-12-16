@@ -95,6 +95,8 @@ BENCHMARK_ISL_OSL_PAIRS = [
     (2048, 128),
     (4096, 128),
     (8192, 128),
+    (8192, 1024),
+    (10000, 1024),
     (16384, 128),
     (32768, 128),
     (65536, 128),
@@ -110,15 +112,63 @@ BENCHMARK_ISL_OSL_PAIRS = [
 # pairs here; they will be automatically filtered by the per-model context cap.
 SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS = [
     (196608, 128),  # 192K
-    (245760, 128),  # 240K
+    (256000 - 128, 128),  # 240K
+    (1024000 - 128, 128),  # 1M: GLM-5.3's 1,024,000-token window
 ]
 # Remote SUPER_CLUSTER endpoints serve high-ISL sweep points at full
 # concurrency, but get_num_prompts scales prompts as a small multiple of
 # concurrency, so long-sequence points issue too few requests (e.g. 1x = 64)
 # to characterize steady-state throughput. Floor the prompt count so each
-# SUPER_CLUSTER sweep point sends at least this many requests.
-SUPER_CLUSTER_MIN_NUM_PROMPTS = 256
+# SUPER_CLUSTER sweep point sends at least this many multiples of the model's
+# batch size (the spec's max_concurrency).
+SUPER_CLUSTER_MIN_NUM_PROMPTS_BATCH_MULTIPLE = 2
+# Model-scoped sweep extensions for models whose context exceeds the standard
+# 131072 top point. Keyed by model_name, appended to the standard pairs and
+# still filtered by ``isl + osl <= max_context``. Scoped per model so other
+# long-context specs keep their existing sweeps.
+MODEL_EXTRA_ISL_OSL_PAIRS = {
+    # 1 M-context GLM-5.3-Flash on the Blackhole Galaxy (the persistent stack of models/demos/glm53_flash): the
+    # advertised point, 1 047 612 + 160 <= 1 048 576, at 1 and at the default 1 M profile's 8 resident users.
+    "GLM-5.3-Flash": [
+        (1047612, 160),
+    ],
+    # MiMo-V2.6-Flash-MOPD (Blaze d-gen P/D on exabox, a 1,044,480-token window): the 512K point and one that fills the
+    # window once the chat template is added (1,044,224 + 128, with 128 tokens left for the template, which adds 7),
+    # measured at 1 user and at every user the deployment serves. The standard sweep stops at 128K;
+    # SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS adds 192K, 240K and 1M (1,024,000), which -RL gets too.
+    "MiMo-V2.6-Flash-MOPD": [
+        (524288 - 128, 128),  # 512K
+        (1044480 - 128 - 128, 128),  # the window, less 128 tokens for the chat template
+    ],
+    # 512K-context autoport: extend the sweep to its full window.
+    "K2-Horizon-7B": [
+        # Decode across a page-table capacity bucket (4096 -> 8192 at 32 users,
+        # 32768 -> 65536 single-user): the adapter rebuilds its resident decode
+        # state from device inputs under reload contract v1 (tt-metal #59517).
+        (4000, 256),
+        (32700, 256),
+        (196608, 128),  # 192K
+        (262144 - 128, 128),  # 256K
+        (393216, 128),  # 384K
+        (524288 - 128, 128),  # 512K
+    ],
+    "Kimi-K3.1-Pro": [
+        (1018880 - 4096, 128),  # 1M
+    ],
+}
+# Longest input a model's endpoint accepts when that is below its max_context,
+# keyed by model_name. A sweep point with a longer input is left out.
+MODEL_MAX_ISL = {
+    # Disaggregated prefill -> decode: a soft limit on the prefill side. The spec's
+    # 1,048,576 max_context is the decode window.
+    "Kimi-K3.1-Pro": 1018880,
+}
 SMOKE_TEST_BENCHMARK_PAIR = (16, 4)
+# Caps the sweep's concurrency below the spec's max_concurrency, e.g. 1 for an
+# endpoint that serves one user at a time. Unset keeps the spec's value; a value
+# above it is ignored. Perf reference rows are never lowered; those above the
+# cap are left out.
+BENCHMARK_MAX_CONCURRENCY_ENV = "BENCHMARK_MAX_CONCURRENCY"
 
 
 # Image resolution pairs for multimodal benchmarks
@@ -282,6 +332,10 @@ def calculate_vision_tokens(
     # Gemma-3 models: Fixed 256 tokens per image
     if "gemma-3" in model_name_lower or "medgemma" in model_name_lower:
         tokens_per_image = 256
+    # Gemma-4 models (gemma-4-31B-it / -12B-it / -26B-A4B-it): fixed 280 soft tokens per image
+    # (processor image_seq_length / max_soft_tokens). The hyphen keeps medgemma-4b-it on its rule.
+    elif "gemma-4-" in model_name_lower:
+        tokens_per_image = 280
     # Qwen2.5-VL models
     elif "qwen2.5-vl" in model_name_lower or "qwen2-5-vl" in model_name_lower:
         tokens_per_image = (image_height // 28) * (image_width // 28)
@@ -334,6 +388,22 @@ def get_benchmark_max_concurrency(
     return min(max_concurrency_by_context, model_max_concurrency)
 
 
+def benchmark_max_concurrency(spec_max_concurrency: int) -> int:
+    """The sweep's top concurrency: the spec's, capped by BENCHMARK_MAX_CONCURRENCY."""
+    value = os.getenv(BENCHMARK_MAX_CONCURRENCY_ENV, "").strip()
+    if not value:
+        return spec_max_concurrency
+    try:
+        cap = int(value)
+    except ValueError:
+        cap = 0
+    if cap < 1:
+        raise ValueError(
+            f"{BENCHMARK_MAX_CONCURRENCY_ENV} must be a positive integer, got {value!r}"
+        )
+    return min(cap, spec_max_concurrency)
+
+
 def powers_of_two_up_to(max_value: int) -> List[int]:
     """
     Return [1, 2, 4, ...] up to and including max_value.
@@ -368,7 +438,14 @@ def select_smoke_test_benchmark_config(
 ) -> BenchmarkConfig:
     if benchmark_config.tasks:
         benchmark_target_task = benchmark_config.tasks[0]
-        benchmark_targets = benchmark_target_task.param_map.get(device)
+        # Rows without targets are informational (e.g. MiniMax-M3's long-context
+        # sweep points) and can be very large, so a smoke test only runs the
+        # rows that carry targets and otherwise falls back to the tiny pair.
+        benchmark_targets = [
+            params
+            for params in benchmark_target_task.param_map.get(device) or []
+            if params.targets
+        ]
         if benchmark_targets:
             benchmark_target_param_map = dict(benchmark_target_task.param_map)
             benchmark_target_param_map[device] = list(benchmark_targets)
@@ -568,8 +645,10 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
 
     # Since each ModelConfig now represents a single device, use that device and its max_concurrency
     device = model_spec.device_type
-    model_max_concurrency = model_spec.device_model_spec.max_concurrency
+    spec_max_concurrency = model_spec.device_model_spec.max_concurrency
+    model_max_concurrency = benchmark_max_concurrency(spec_max_concurrency)
     max_context = model_spec.device_model_spec.max_context
+    max_isl = MODEL_MAX_ISL.get(model_spec.model_name, max_context)
     max_tokens_all_users = model_spec.device_model_spec.max_tokens_all_users
     perf_reference = model_spec.device_model_spec.perf_reference
 
@@ -578,23 +657,34 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
     # filtering still applies below.
     text_isl_osl_pairs = list(BENCHMARK_ISL_OSL_PAIRS)
     sweep_min_num_prompts = 0
+    text_isl_osl_pairs += MODEL_EXTRA_ISL_OSL_PAIRS.get(model_spec.model_name, [])
     if device == DeviceTypes.SUPER_CLUSTER:
         text_isl_osl_pairs += SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS
-        sweep_min_num_prompts = SUPER_CLUSTER_MIN_NUM_PROMPTS
+        sweep_min_num_prompts = (
+            SUPER_CLUSTER_MIN_NUM_PROMPTS_BATCH_MULTIPLE * model_max_concurrency
+        )
 
     vllm_benchmark_venv = select_vllm_benchmark_venv(model_spec)
 
-    # Apply capping to each perf reference entry (including vision tokens for VLM models)
+    # Apply capping to each perf reference entry (including vision tokens for VLM models).
+    # BENCHMARK_MAX_CONCURRENCY never lowers a row, because its targets belong to
+    # its concurrency: rows above the cap are left out instead.
     capped_perf_reference = [
         cap_benchmark_params(
             params,
             max_context,
             max_tokens_all_users,
-            model_max_concurrency,
+            spec_max_concurrency,
             model_spec.model_name,
         )
         for params in perf_reference
     ]
+    if model_max_concurrency < spec_max_concurrency:
+        capped_perf_reference = [
+            params
+            for params in capped_perf_reference
+            if (params.max_concurrency or 1) <= model_max_concurrency
+        ]
 
     # Create performance reference task with capped values
     if model_spec.model_type == ModelType.CNN:
@@ -649,7 +739,7 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
                     device: [
                         expanded_params
                         for isl, osl in text_isl_osl_pairs
-                        if isl + osl <= max_context
+                        if isl + osl <= max_context and isl <= max_isl
                         for expanded_params in _expand_text_sweep_params(
                             isl=isl,
                             osl=osl,
@@ -708,6 +798,37 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
         )
 
     return BenchmarkConfig(model_id=model_spec.model_id, tasks=tasks)
+
+
+def apply_concurrency_sweeps(
+    config: BenchmarkConfig, model_spec, device
+) -> BenchmarkConfig:
+    """``config`` for ``--concurrency-sweeps``: each sweep point also runs at every
+    power of two up to the largest concurrency its ISL/OSL allows. The first task,
+    the perf reference targets, is left as it is."""
+    device_model_spec = model_spec.device_model_spec
+    model_max_concurrency = benchmark_max_concurrency(device_model_spec.max_concurrency)
+    min_num_prompts = (
+        SUPER_CLUSTER_MIN_NUM_PROMPTS_BATCH_MULTIPLE * model_max_concurrency
+        if device == DeviceTypes.SUPER_CLUSTER
+        else 0
+    )
+    tasks = list(config.tasks[:1])
+    for task in config.tasks[1:]:
+        if device not in task.param_map:
+            tasks.append(task)
+            continue
+        expanded = expand_concurrency_sweep_params(
+            task.param_map[device],
+            max_context=device_model_spec.max_context,
+            max_tokens_all_users=device_model_spec.max_tokens_all_users,
+            model_max_concurrency=model_max_concurrency,
+            model_name=model_spec.model_name,
+            candidate_concurrencies=powers_of_two_up_to(model_max_concurrency),
+            min_num_prompts=min_num_prompts,
+        )
+        tasks.append(replace(task, param_map={**task.param_map, device: expanded}))
+    return replace(config, tasks=tasks)
 
 
 def get_benchmark_config(model_spec) -> BenchmarkConfig:

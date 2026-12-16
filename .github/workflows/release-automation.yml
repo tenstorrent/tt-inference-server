@@ -1,59 +1,86 @@
-name: Release Automation (promote specs, docs & helm)
+name: Release Automation (promote specs, docs, helm & docker images)
 
 run-name: ${{ inputs.version && format('Release automation v{0}', inputs.version) || 'Release automation (push)' }}
 
 # ---------------------------------------------------------------------------
-# Automates the release pipeline:
+# Automates the release pipeline (dispatch-only). In order:
+#   - Guard: only the sanctioned release branch may run.
+#   - Read scripts/release/release_input.yaml: the release ships the entries it
+#     lists, each matched against a release flag in models-ci-config.json. Stops on
+#     an empty list, a list left from another version, or an entry that matches no
+#     release candidate.
+#   - Validate inputs: version == VERSION file; tt-metal-commit present when the
+#     release ships a model built from this repository and vllm-commit when it
+#     ships a built vLLM model; both match the tt-shield run. For an entry served
+#     from the agentic-models image nothing is typed: the image is the agentic_image
+#     line of models-ci-config.json, its pins are in its tag, and the tt-shield run
+#     must have tested exactly that image.
 #   1. promote_dev_spec_to_prod.py  (dev -> prod model specs, release-scoped)
+#   1b. assert no shadowed duplicate model_id in the promoted prod catalogue
 #   2. export_model_spec.py         (docs/model_support + release_model_spec.json)
 #   3. python -m workflows.helm_generator  (charts/.../values.yaml)
 #   4. helm-docs                    (chart README / supported-models docs)
-# then, from the runner:
-#   git add . && git commit -m "v<version><suffix>" && git push
-#   git tag v<version><suffix> && git push origin v<version><suffix>
-# finally:
-#   create branch post-release-v<version><post-suffix> off main, carrying this
-#   branch's VERSION + models-ci-config.json onto it, re-run all 4 steps from above and push it.
+#   - commit the generated files (local commit: stable takes changes only by pull
+#     request, so the commit is not pushed to it).
+#   - build the release-artifacts zip from the tt-shield run (upload artifact).
+#   - resolve tt-shield source images -> map to release images -> crane copy
+#     (publish) -> re-bake the prod catalogue into the vLLM image -> verify.
+#     The agentic-models image is copied by the digest the run tested, to its own
+#     release name, and gets the same kind of catalogue layer (holding only the
+#     entries that name this image) and the same verification.
+#   - create post-release-v<version> off main (carry VERSION + models-ci-config,
+#     re-run the 4 generators) and open a draft PR to main (a re-run reuses the
+#     open PR).
+#   - push the branch v<version> at the release commit, create the draft Release
+#     with its assets, and push the tag v<version> as the very last step. The
+#     branch and the tag keep the release commit (its content reaches main through
+#     the post-release PR). A pushed v* tag cannot be moved or deleted, so nothing
+#     that can fail runs after it: a run that fails earlier leaves no tag and can
+#     be re-run.
+# Suffixes (tag-suffix / post-release-suffix) mark testing artifacts; empty = real release.
+# dry-run runs every step but writes nothing outside this run: no git push,
+# tag, crane copy/append, PR or GitHub Release. The branch guard lets it run
+# from any branch, but the tt-shield token (OSPO Vault) and the environment
+# release-automation accept only runs from 'stable'.
 # ---------------------------------------------------------------------------
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version for the run title, e.g. 0.18.0 (must match the VERSION file, which stays the source of truth)"
+        description: "Release version for the run title, e.g. 0.21.0 - must match the VERSION"
         required: true
-        default: "0.18.0"
-        type: string
-      tt-metal-commit:
-        description: "tt-metal commit SHA pinned into the promoted prod specs"
-        required: true
-        default: "c49bb76"
-        type: string
-      vllm-commit:
-        description: "vLLM commit SHA (needed for LLM / VLLM models)"
-        required: false
-        default: "6b4a3a7"
         type: string
       tt-shield-run-id:
-        description: "tt-shield Release run ID (reserved for the later artifact step; NOT used by the four commands here)"
+        description: "tt-shield Release run ID"
+        required: true
+        type: string
+      tt-metal-commit:
+        description: "tt-metal commit SHA pinned into the prod catalogue (needed when release_input.yaml lists a model built from this repository; leave empty for agentic-models entries only)"
         required: false
-        default: "29037835062"
+        type: string
+      vllm-commit:
+        description: "vLLM commit SHA (needed when release_input.yaml lists a vLLM model built from this repository; leave empty for agentic-models entries only)"
+        required: false
         type: string
       tag-suffix:
-        description: "Suffix appended to the commit message & tag. Keep '-temp' while testing; clear it for a real release."
+        description: "Suffix appended to the commit message & tag. Empty for a real release; set e.g. '-temp' while testing."
         required: false
-        default: "-temp"
+        default: ""
         type: string
       post-release-suffix:
-        description: "Suffix for the post-release branch (post-release-v<version><suffix>). Keep '-test' while testing; clear it for a real release."
+        description: "Suffix for the post-release branch. Empty for a real release; set e.g. '-test' while testing."
         required: false
-        default: "-test"
+        default: ""
         type: string
+      dry-run:
+        description: "Run every step but publish nothing (no push, tag, image copy, PR or Release). Allowed from any branch."
+        required: false
+        default: false
+        type: boolean
 
-# The pipeline commits generated files + a tag to the branch and opens a draft PR.
-permissions:
-  contents: write
-  pull-requests: write
+# The job sets its own permissions.
+permissions: {}
 
 concurrency:
   group: release-automation-${{ github.ref }}
@@ -69,9 +96,35 @@ jobs:
     name: Promote specs, regenerate docs & helm, then commit + tag
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The short-lived tt-shield token (OSPO Vault) works only for runs from
+    # 'stable' in this environment.
+    environment: release-automation
+    permissions:
+      contents: write       # branches, tag, draft Release
+      packages: write       # crane copy / append to the release images
+      id-token: write       # Vault login (tt-shield token, post-release PR token)
     env:
       PYTHONPATH: ${{ github.workspace }}
+      DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
     steps:
+      # Refuse to run from anywhere but the sanctioned release branches. Runs
+      # first (before checkout) so a wrong branch (e.g. main) fails immediately.
+      - name: "Guard: allowed release branch only"
+        env:
+          REF: ${{ github.ref_name }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: branch '$REF' allowed, nothing will be published."
+            exit 0
+          fi
+          case "$REF" in
+            stable | vcankovic/improve-release-automation)
+              echo "Branch '$REF' is allowed — proceeding." ;;
+            *)
+              echo "::error::Release automation may only run from 'stable', 'vcankovic/stable-automated-release-pipeline', or 'vcankovic/automated-release-pipeline'. Refusing to run on '$REF'."
+              exit 1 ;;
+          esac
+
       - name: Checkout
         uses: actions/checkout@v5
         with:
@@ -88,7 +141,7 @@ jobs:
       - name: Install Python dependencies
         # requirements-dev.txt provides ruamel.yaml + jsonschema for the helm
         # generator and PyYAML for the promote /
-        # export scripts. 
+        # export scripts.
         # One environment serves all four commands — CI does not .venv.
         run: |
           python -m pip install --upgrade pip
@@ -104,7 +157,6 @@ jobs:
 
       - name: Resolve inputs
         env:
-          EVENT_NAME: ${{ github.event_name }}
           IN_VERSION: ${{ github.event.inputs.version }}
           IN_TT_METAL_COMMIT: ${{ github.event.inputs['tt-metal-commit'] }}
           IN_VLLM_COMMIT: ${{ github.event.inputs['vllm-commit'] }}
@@ -112,6 +164,24 @@ jobs:
           IN_TAG_SUFFIX: ${{ github.event.inputs['tag-suffix'] }}
           IN_POST_RELEASE_SUFFIX: ${{ github.event.inputs['post-release-suffix'] }}
         run: |
+          # Check the form of each input first. The values go to GITHUB_ENV
+          # below, where a line break would set other variables for the later
+          # steps, and those steps hold the tt-shield token. Bash `[[ =~ ]]`
+          # with ^...$ matches the whole value, so a line break never passes.
+          bad() { echo "::error::input $1 has a form that is not allowed: $2"; exit 1; }
+          [[ "$IN_VERSION" =~ ^[0-9A-Za-z.+_-]{0,64}$ ]] \
+            || bad version "use letters, digits and . + _ -"
+          [[ "$IN_TT_SHIELD_RUN_ID" =~ ^[0-9]{1,20}$ ]] \
+            || bad tt-shield-run-id "use the run ID, a number"
+          [[ "$IN_TT_METAL_COMMIT" =~ ^([0-9a-fA-F]{7,40})?$ ]] \
+            || bad tt-metal-commit "use a commit SHA, 7 to 40 hex characters, or leave it empty"
+          [[ "$IN_VLLM_COMMIT" =~ ^([0-9a-fA-F]{7,40})?$ ]] \
+            || bad vllm-commit "use a commit SHA, 7 to 40 hex characters, or leave it empty"
+          [[ "$IN_TAG_SUFFIX" =~ ^[0-9A-Za-z._-]{0,40}$ ]] \
+            || bad tag-suffix "use letters, digits and . _ -"
+          [[ "$IN_POST_RELEASE_SUFFIX" =~ ^[0-9A-Za-z._-]{0,40}$ ]] \
+            || bad post-release-suffix "use letters, digits and . _ -"
+
           # The VERSION file is the source of truth (checkout runs first, so it
           # is present). The `version` input is only for the run title; require
           # it to match the file so the title can never misrepresent the release.
@@ -123,38 +193,197 @@ jobs:
             echo "::error::version input ('$IN_VERSION') does not match the VERSION file ('$RELEASE_VERSION'). Update the input or the VERSION file so they agree."
             exit 1
           fi
+          if [ -z "$IN_TT_SHIELD_RUN_ID" ]; then
+            echo "::error::tt-shield-run-id is required"; exit 1
+          fi
+          # What this release ships: the entries release_input.yaml lists, each
+          # matched against a release flag in models-ci-config.json. The script
+          # stops the run on an empty list, a list left from another version, an
+          # entry that matches no release candidate, or a listed agentic-models
+          # entry without a pinned image. It prints KEY=VALUE lines; they go to
+          # GITHUB_ENV below, so anything but one plain line per key is refused.
+          PLAN="$(python3 scripts/release/release_input.py plan --version "${RELEASE_VERSION}")"
+          echo "$PLAN"
+          if grep -qvE '^(RELEASE_ENTRIES|RELEASE_FAMS|AGENTIC_IMAGE|AGENTIC_RELEASE_IMAGE)=[A-Za-z0-9 ./:_-]*$' <<< "$PLAN"; then
+            echo "::error::release_input.py printed a line that may not go to GITHUB_ENV"
+            exit 1
+          fi
+          # The image families of the listed entries: vllm, media and forge are built
+          # from this repository by the tt-shield run, agentic is the prebuilt
+          # agentic-models image. Every later step uses this one value.
+          RELEASE_FAMS="$(sed -n 's/^RELEASE_FAMS=//p' <<< "$PLAN")"
+          echo "Release image families: ${RELEASE_FAMS:-<none>}"
+          # The steps after the post-release branch switch run on a checkout of main,
+          # whose list is empty, so every step reads this copy.
+          cp scripts/release/release_input.yaml "${RUNNER_TEMP}/release_input.yaml"
+
+          # If this release ships any vLLM model built here, vllm-commit is mandatory:
+          # an empty value would pin an empty vllm_commit in prod and produce a
+          # malformed image tag '<ver>-<ttm>-'.
+          case " ${RELEASE_FAMS} " in
+            *" vllm "*)
+              if [ -z "$IN_VLLM_COMMIT" ]; then
+                echo "::error::this release ships vLLM models (families: ${RELEASE_FAMS}) but vllm-commit is empty — provide it."
+                exit 1
+              fi ;;
+          esac
+          # tt-metal-commit pins every entry built from this repository. An entry
+          # served from the agentic-models image takes its pins from the image tag.
+          case " ${RELEASE_FAMS} " in
+            *" vllm "* | *" media "* | *" forge "*)
+              if [ -z "$IN_TT_METAL_COMMIT" ]; then
+                echo "::error::this release ships models built from this repository (families: ${RELEASE_FAMS}) but tt-metal-commit is empty — provide it."
+                exit 1
+              fi ;;
+            *)
+              if [ -n "$IN_TT_METAL_COMMIT" ] || [ -n "$IN_VLLM_COMMIT" ]; then
+                echo "::warning::tt-metal-commit and vllm-commit are not used: this release lists no model built from this repository (families: ${RELEASE_FAMS})."
+              fi
+              IN_TT_METAL_COMMIT=""
+              IN_VLLM_COMMIT="" ;;
+          esac
           {
             echo "RELEASE_VERSION=${RELEASE_VERSION}"
-            echo "TT_METAL_COMMIT=${IN_TT_METAL_COMMIT:-c49bb76}"
-            echo "VLLM_COMMIT=${IN_VLLM_COMMIT:-6b4a3a7}"
-            echo "TT_SHIELD_RUN_ID=${IN_TT_SHIELD_RUN_ID:-29037835062}"
+            echo "TT_METAL_COMMIT=${IN_TT_METAL_COMMIT}"
+            echo "VLLM_COMMIT=${IN_VLLM_COMMIT}"
+            echo "TT_SHIELD_RUN_ID=${IN_TT_SHIELD_RUN_ID}"
+            echo "RELEASE_INPUT=${RUNNER_TEMP}/release_input.yaml"
+            echo "$PLAN"
           } >> "$GITHUB_ENV"
-          # Suffixes: on dispatch use the inputs verbatim (may be empty for a
-          # real release); on push default to the testing suffixes.
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            echo "TAG_SUFFIX=${IN_TAG_SUFFIX}" >> "$GITHUB_ENV"
-            echo "POST_RELEASE_SUFFIX=${IN_POST_RELEASE_SUFFIX}" >> "$GITHUB_ENV"
-          else
-            echo "TAG_SUFFIX=-temp" >> "$GITHUB_ENV"
-            echo "POST_RELEASE_SUFFIX=-test" >> "$GITHUB_ENV"
-          fi
+          # Suffixes: use the dispatch inputs verbatim (empty = real release).
+          {
+            echo "TAG_SUFFIX=${IN_TAG_SUFFIX}"
+            echo "POST_RELEASE_SUFFIX=${IN_POST_RELEASE_SUFFIX}"
+          } >> "$GITHUB_ENV"
 
       - name: Show effective parameters
         run: |
           echo "version          = ${RELEASE_VERSION}"
+          echo "release entries  = ${RELEASE_ENTRIES} (families: ${RELEASE_FAMS})"
           echo "tt-metal-commit  = ${TT_METAL_COMMIT}"
           echo "vllm-commit      = ${VLLM_COMMIT}"
-          echo "tt-shield-run-id = ${TT_SHIELD_RUN_ID}  (not used here)"
+          echo "agentic image    = ${AGENTIC_IMAGE:-<not in this release>}"
+          echo "  published as   = ${AGENTIC_RELEASE_IMAGE:-<not in this release>}"
+          echo "tt-shield-run-id = ${TT_SHIELD_RUN_ID}"
           echo "commit/tag       = v${RELEASE_VERSION}${TAG_SUFFIX}"
           echo "post-release br  = post-release-v${RELEASE_VERSION}${POST_RELEASE_SUFFIX} (from main)"
 
-      # ----- Step 1: promote dev model specs -> prod (release-scoped only) -----
+      # A pushed v* tag cannot be moved or deleted (repository ruleset). A real run
+      # refuses a tag that already exists before it publishes anything. A dry run only
+      # warns, so a finished release can be replayed.
+      - name: "Guard: the release tag must not exist yet"
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1 || rc=$?
+          if [ "$rc" = 0 ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::Tag '${TAG}' already exists. A real run would stop here: use another tag-suffix."
+            else
+              echo "::error::Tag '${TAG}' already exists and a pushed v* tag cannot be moved. Use another tag-suffix."
+              exit 1
+            fi
+          elif [ "$rc" = 2 ]; then
+            echo "Tag '${TAG}' does not exist yet."
+          else
+            echo "::error::Could not check the tags on origin (git ls-remote exit code ${rc})."
+            exit 1
+          fi
+
+      # ----- The last steps of this job work on a branch cut from main: they run
+      #       main's release scripts with this release's list. By then the images
+      #       are published. So it is checked here, where a problem still costs
+      #       nothing, that main has those scripts and knows their flags.
+      - name: "Guard: main can finish this release"
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin main
+          missing=""
+          for script in scripts/release/release_input.py scripts/release/agentic_models.py; do
+            git cat-file -e "FETCH_HEAD:${script}" 2>/dev/null || missing="${missing} ${script}"
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error::main does not have${missing}. The post-release branch is cut from main and runs main's release scripts with the release list, after the images are published. Bring that change to main first."
+            exit 1
+          fi
+          # The same for the flags that step gives main's promotion.
+          unknown=""
+          for flag in --release-input --agentic-image --agentic-code-revision; do
+            git show FETCH_HEAD:scripts/release/promote_dev_spec_to_prod.py 2>/dev/null \
+              | grep -q -F -- "\"${flag}\"" || unknown="${unknown} ${flag}"
+          done
+          if [ -n "${unknown}" ]; then
+            echo "::error::promote_dev_spec_to_prod.py on main does not know${unknown}. The post-release branch is cut from main and runs main's promotion with it, after the images are published. Bring that change to main first."
+            exit 1
+          fi
+
+      # ----- Cross-check the hand-typed commits against what the tt-shield run
+      #       actually built, BEFORE any promote/commit/tag/publish. Fails fast on
+      #       a typo'd tt-metal-commit / vllm-commit (wrong pins + wrong image
+      #       tags). Empty vllm-commit is ignored here (guarded above by #8).
+      #       When the release lists an agentic-models entry, the run must also
+      #       have tested exactly the image models-ci-config.json pins here: the
+      #       line can change after the chosen run. Nothing is asked of the
+      #       server code inside that image (its own vllm-tt-metal/src and
+      #       utils): tt-shield tests the image as it is, with that code, so
+      #       the tested image is the published one whatever tt-inference-server
+      #       commit the code was taken from. The step prints that commit. -----
+      # tt-shield is private: github.token of this repository cannot read it.
+      # Actions read and metadata read on tenstorrent/tt-shield only, from the
+      # OSPO Vault. Short-lived, revoked in the last step of the job. Only the
+      # steps that read the tt-shield run get it. If the job ever takes longer
+      # than the token lives (15 minutes), call the action again before the
+      # later tt-shield steps.
+      - name: Get a token to read the tt-shield release run
+        id: shield_token
+        timeout-minutes: 10
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.1.0
+        with:
+          role: release-automation
+          github-token: shield-actions-read
+
+      - name: "Validate input commits against the tt-shield run"
+        env:
+          GH_TOKEN: ${{ steps.shield_token.outputs.token }}
+        run: |
+          EXPECT_ARGS=(--expect "ttm=${TT_METAL_COMMIT},vllm=${VLLM_COMMIT}")
+          if [ -n "${AGENTIC_IMAGE}" ]; then
+            EXPECT_ARGS+=(--expect-agentic-image "${AGENTIC_IMAGE}")
+            EXPECT_ARGS+=(--json-out "${RUNNER_TEMP}/tested_images.json")
+          fi
+          python3 scripts/release/resolve_release_source_images.py \
+            --run-id "${TT_SHIELD_RUN_ID}" \
+            "${EXPECT_ARGS[@]}"
+
+          # The agentic-models commit the tested image was built from. Its tag does
+          # not name it; tt-shield read it from the image (a label). The entries
+          # served from the image get it for their code links (Step 1), so a link
+          # shows the code inside the released image. Empty when no such entry is
+          # released, or when the image has no label: those entries then link at the
+          # revision the catalogue names for their implementation.
+          AGENTIC_CODE_REVISION=""
+          if [ -n "${AGENTIC_IMAGE}" ]; then
+            AGENTIC_CODE_REVISION=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['detail']['agentic'].get('agentic_models_commit') or '')" "${RUNNER_TEMP}/tested_images.json")
+            if [ -z "${AGENTIC_CODE_REVISION}" ]; then
+              echo "::warning::The tested agentic-models image names no agentic-models commit (label com.tenstorrent.agentic-models.revision). The code links of its entries use the revision the catalogue names for their implementation, which can be older than the code in the image."
+            fi
+          fi
+          echo "AGENTIC_CODE_REVISION=${AGENTIC_CODE_REVISION}" >> "$GITHUB_ENV"
+
+      # ----- Step 1: promote dev model specs -> prod (release-scoped only).
+      #       Listed entries only. Built entries get the typed commits; an
+      #       agentic-models entry gets the commits in the tag of AGENTIC_IMAGE and,
+      #       as code_revision, the agentic-models commit that image was built from
+      #       (AGENTIC_CODE_REVISION, from the check above). -----
       - name: "Step 1 — promote dev specs to prod"
         run: |
           python3 scripts/release/promote_dev_spec_to_prod.py \
             --version "${RELEASE_VERSION}" \
+            --release-input "${RELEASE_INPUT}" \
             --tt-metal-commit "${TT_METAL_COMMIT}" \
-            --vllm-commit "${VLLM_COMMIT}"
+            --vllm-commit "${VLLM_COMMIT}" \
+            --agentic-image "${AGENTIC_IMAGE}" \
+            --agentic-code-revision "${AGENTIC_CODE_REVISION}"
 
       # ----- Step 2: regenerate model-support docs + release_model_spec.json ----
       - name: "Step 2 — export model spec (docs + JSON)"
@@ -191,37 +420,28 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ----- Commit + push + tag, from the pipeline (only if steps 1-4 ok) -----
+      # ----- Commit, from the pipeline (only if steps 1-4 ok). stable takes changes only
+      #       by pull request, so the release commit is NOT pushed to it. It stays local
+      #       until the branch v<version> and the tag v<version> are pushed at the end of
+      #       this job. -----
       - name: Configure git identity for push operation
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: "git add + git commit on stable branch"
+      - name: "git add + git commit (release commit, local)"
         run: |
           TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
           git add .
           if git diff --cached --quiet; then
             echo "No changes produced by the release-prep scripts — nothing to commit."
-            echo "COMMITTED=false" >> "$GITHUB_ENV"
           else
             git commit -m "${TAG}"
             echo "Committed as '${TAG}'."
-            echo "COMMITTED=true" >> "$GITHUB_ENV"
           fi
-
-      - name: "git push on stable branch"
-        if: env.COMMITTED == 'true'
-        run: git push origin "HEAD:${{ github.ref_name }}"
-
-      - name: "git tag + git push origin <tag>"
-        # Force so re-runs of the pipeline re-point/replace the (temp) tag
-        # instead of failing on an already-existing tag.
-        run: |
-          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
-          git tag -f "${TAG}"
-          git push -f origin "refs/tags/${TAG}"
-          echo "Tagged HEAD and pushed '${TAG}'."
+          # The branch and the tag are taken from this commit later, after the
+          # post-release steps have moved HEAD.
+          echo "RELEASE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       # Preserve the generated files so they can be inspected / downloaded.
       - name: "Upload generated changes as an artifact"
@@ -241,12 +461,13 @@ jobs:
 
       - name: "Build release artifacts zip (download from tt-shield)"
         env:
-          GH_TOKEN: ${{ secrets.TMP_VCANKOVIC_SHIELD_CRANE_PAT }}
+          GH_TOKEN: ${{ steps.shield_token.outputs.token }}
         run: |
           mkdir -p "${RUNNER_TEMP}/release_artifacts"
           python3 scripts/release/build_release_artifacts.py \
             --run-id "${TT_SHIELD_RUN_ID}" \
             --version "v${RELEASE_VERSION}" \
+            --release-input "${RELEASE_INPUT}" \
             --output-dir "${RUNNER_TEMP}/release_artifacts"
 
       - name: "Upload release artifacts zip"
@@ -259,22 +480,31 @@ jobs:
           retention-days: 7
 
       # ----- Resolve the source dev images (vllm/media/forge) built by the
-      #       tt-shield run, and expose them as STEP OUTPUTS for later steps
-      #       plus a run-summary table.
-      - name: "Resolve source docker images (vllm/media/forge)"
+      #       tt-shield run, and the agentic-models image it tested (tag and
+      #       digest), and expose them as STEP OUTPUTS for later steps plus a
+      #       run-summary table.
+      - name: "Resolve source docker images (vllm/media/forge/agentic)"
         id: source-images
         env:
-          GH_TOKEN: ${{ secrets.TMP_VCANKOVIC_SHIELD_CRANE_PAT }}
+          GH_TOKEN: ${{ steps.shield_token.outputs.token }}
         run: |
           python3 scripts/release/resolve_release_source_images.py \
             --run-id "${TT_SHIELD_RUN_ID}" --json > "${RUNNER_TEMP}/source_images.json"
           cat "${RUNNER_TEMP}/source_images.json"
 
-          # Expose one output per engine family (value or the literal "None").
-          for fam in vllm media forge; do
+          # Expose one output per image family (value or the literal "None").
+          for fam in vllm media forge agentic; do
             val=$(python3 -c "import json;print(json.load(open('${RUNNER_TEMP}/source_images.json'))['images']['$fam'] or 'None')")
             echo "${fam}=${val}" >> "$GITHUB_OUTPUT"
           done
+          # The digest the run resolved the agentic-models tag to and tested.
+          AGENTIC_DIGEST=$(python3 -c "import json;print(json.load(open('${RUNNER_TEMP}/source_images.json'))['detail']['agentic']['digest'] or 'None')")
+          echo "agentic_digest=${AGENTIC_DIGEST}" >> "$GITHUB_OUTPUT"
+          # The tt-inference-server commit the server code inside that image was
+          # taken from. A record only: the run tested the image with that code.
+          AGENTIC_SERVER_CODE=$(python3 -c "import json;print(json.load(open('${RUNNER_TEMP}/source_images.json'))['detail']['agentic'].get('tt_inference_server_commit') or 'None')")
+          # The agentic-models commit the image was built from: the code of its models.
+          AGENTIC_MODELS_CODE=$(python3 -c "import json;print(json.load(open('${RUNNER_TEMP}/source_images.json'))['detail']['agentic'].get('agentic_models_commit') or 'None')")
 
           # Human-readable summary on the run page.
           {
@@ -282,10 +512,20 @@ jobs:
             echo
             echo "| Engine | Source dev image |"
             echo "|--------|------------------|"
-            for fam in vllm media forge; do
+            for fam in vllm media forge agentic; do
               val=$(python3 -c "import json;print(json.load(open('${RUNNER_TEMP}/source_images.json'))['images']['$fam'] or 'None')")
               echo "| ${fam} | \`${val}\` |"
             done
+            echo
+            echo "agentic-models image digest tested by the run: \`${AGENTIC_DIGEST}\`"
+            if [ "${AGENTIC_SERVER_CODE}" != "None" ]; then
+              echo
+              echo "Server code inside the agentic-models image (\`vllm-tt-metal/src\`, \`utils\`), as the run tested it: tt-inference-server \`${AGENTIC_SERVER_CODE}\`"
+            fi
+            if [ "${AGENTIC_MODELS_CODE}" != "None" ]; then
+              echo
+              echo "Model code inside the agentic-models image: agentic-models \`${AGENTIC_MODELS_CODE}\` (the code links of the released entries use it)"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ----- Map each source dev image to the tt-inference-server RELEASE image
@@ -294,12 +534,16 @@ jobs:
       #         vllm  -> ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:<ver>-<ttm>-<vllm>
       #         media -> ghcr.io/tenstorrent/tt-media-inference-server:<ver>-<ttm>
       #         forge -> ghcr.io/tenstorrent/tt-media-inference-server-forge:<ver>-<ttm>
+      #         agentic -> ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:<ver>-<ttm>-<vllm>,
+      #                    with the tt-metal and vLLM commits of the image's own tag
       - name: "Map source -> target docker images to publish"
         id: image-mapping
         env:
           SRC_VLLM: ${{ steps.source-images.outputs.vllm }}
           SRC_MEDIA: ${{ steps.source-images.outputs.media }}
           SRC_FORGE: ${{ steps.source-images.outputs.forge }}
+          SRC_AGENTIC: ${{ steps.source-images.outputs.agentic }}
+          AGENTIC_DIGEST: ${{ steps.source-images.outputs.agentic_digest }}
         run: |
           # Destination tags built from the release inputs (mirrors
           # generate_default_docker_link; commits truncated to 12 like it does).
@@ -314,19 +558,51 @@ jobs:
           [ "$SRC_VLLM" = "None" ] && DST_VLLM="None"
           [ "$SRC_MEDIA" = "None" ] && DST_MEDIA="None"
           [ "$SRC_FORGE" = "None" ] && DST_FORGE="None"
+          # A family the release does not ship gets no release name either. The
+          # copy, the catalogue layer and the verification all act on these names,
+          # so none of them touches an image this release does not publish, such
+          # as the one an earlier, failed run of the same version copied. A release
+          # of agentic-models entries only ships no built family (and types no
+          # commit). The agentic-models name below follows the same rule.
+          in_release() { for f in $RELEASE_FAMS; do [ "$f" = "$1" ] && return 0; done; return 1; }
+          in_release vllm || DST_VLLM="None"
+          in_release media || DST_MEDIA="None"
+          in_release forge || DST_FORGE="None"
+
+          # The agentic-models image, only when the release lists an entry served
+          # from it (AGENTIC_IMAGE is set then, and the run was checked to have
+          # tested it). The source is the digest the run tested, never the tag. The
+          # destination comes from the same naming rule that names the image in the
+          # released specs (AGENTIC_RELEASE_IMAGE, release_input.py).
+          SRC_AGENTIC_PINNED="None"
+          DST_AGENTIC="None"
+          if [ -n "${AGENTIC_IMAGE}" ]; then
+            # The specs this release publishes name DST_AGENTIC, so a release that
+            # has no image to copy there must stop, never skip the copy. The step
+            # that validated the run read the job log once; this is the second
+            # read, checked the same way.
+            if [ "$SRC_AGENTIC" != "${AGENTIC_IMAGE}" ] || [[ ! "$AGENTIC_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::The release lists an agentic-models entry, but the tt-shield run gave no image to publish for it: expected ${AGENTIC_IMAGE} and its digest, got image '${SRC_AGENTIC}' and digest '${AGENTIC_DIGEST}'. Nothing was published. Start the run again."
+              exit 1
+            fi
+            SRC_AGENTIC_PINNED="${SRC_AGENTIC%:*}@${AGENTIC_DIGEST}"
+            DST_AGENTIC="${AGENTIC_RELEASE_IMAGE}"
+          fi
 
           # Publish plan as step outputs (source + destination per family).
           {
             echo "vllm_source=$SRC_VLLM";   echo "vllm_dest=$DST_VLLM"
             echo "media_source=$SRC_MEDIA"; echo "media_dest=$DST_MEDIA"
             echo "forge_source=$SRC_FORGE"; echo "forge_dest=$DST_FORGE"
+            echo "agentic_source=$SRC_AGENTIC_PINNED"; echo "agentic_dest=$DST_AGENTIC"
           } >> "$GITHUB_OUTPUT"
 
           echo "vllm : $SRC_VLLM -> $DST_VLLM"
           echo "media: $SRC_MEDIA -> $DST_MEDIA"
           echo "forge: $SRC_FORGE -> $DST_FORGE"
+          echo "agentic: $SRC_AGENTIC_PINNED -> $DST_AGENTIC"
 
-          # Summary table + crane-copy preview (NOT executed here).
+          # Summary table + publish plan (source -> destination).
           {
             echo "## Release image publish plan (v${VER})"
             echo
@@ -335,8 +611,9 @@ jobs:
             echo "| vllm  | \`$SRC_VLLM\` | \`$DST_VLLM\` |"
             echo "| media | \`$SRC_MEDIA\` | \`$DST_MEDIA\` |"
             echo "| forge | \`$SRC_FORGE\` | \`$DST_FORGE\` |"
+            echo "| agentic | \`$SRC_AGENTIC_PINNED\` | \`$DST_AGENTIC\` |"
             echo
-            echo "_Release-scoped crane copy commands are shown by the 'crane copy simulation' step below._"
+            echo "_Release-scoped crane copy commands are run by the 'crane copy (publish release images)' step below._"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ----- Install crane (google/go-containerregistry) — used to promote the
@@ -347,23 +624,24 @@ jobs:
             | sudo tar -xzf - -C /usr/local/bin crane
           crane version
 
-      # ----- REAL crane login to ghcr.io (README_MANUAL pattern), as
-      #       vcankovicTT with the TMP_VCANKOVIC_SHIELD_CRANE_PAT secret (a PAT
-      #       with read:packages for tt-shield + write:packages for
-      #       tt-inference-server). Login is real (the crane copy below is only
-      #       simulated). Verifies the login and, if a source image resolved,
-      #       that the token can actually PULL it (needs read:packages) — a read
-      #       failure is warned, not fatal, since this iteration only simulates. -----
+      # ----- crane login to ghcr.io with github.token (job permission
+      #       packages: write). The tt-shield source packages give this
+      #       repository read access and the release packages give it write
+      #       access (package settings, "Manage Actions access"). Verifies the
+      #       login and, if a source image resolved, that the token can PULL it
+      #       — an early diagnostic; the real crane copy below hard-fails if
+      #       auth is insufficient. -----
       - name: "crane login to ghcr.io (real) + verify"
         env:
-          CRANE_USER: vcankovicTT
-          CRANE_PAT: ${{ secrets.TMP_VCANKOVIC_SHIELD_CRANE_PAT }}
+          CRANE_USER: ${{ github.actor }}
+          CRANE_TOKEN: ${{ github.token }}
           SRC_VLLM: ${{ steps.image-mapping.outputs.vllm_source }}
           SRC_MEDIA: ${{ steps.image-mapping.outputs.media_source }}
           SRC_FORGE: ${{ steps.image-mapping.outputs.forge_source }}
+          SRC_AGENTIC: ${{ steps.image-mapping.outputs.agentic_source }}
         run: |
           # Password via stdin so the token is never in the process args.
-          printf '%s' "$CRANE_PAT" | crane auth login ghcr.io -u "$CRANE_USER" --password-stdin
+          printf '%s' "$CRANE_TOKEN" | crane auth login ghcr.io -u "$CRANE_USER" --password-stdin
           echo "✅ crane auth login ghcr.io succeeded as ${CRANE_USER}"
 
           # Prove the token can pull a real source image (needs read:packages).
@@ -372,18 +650,49 @@ jobs:
             if crane manifest "$src" >/dev/null 2>&1; then
               echo "✅ verified pull: $src"
             else
-              echo "::warning::crane could not pull '$src' — the PAT likely lacks read:packages; crane copy would fail."
+              echo "::warning::crane could not pull '$src' — the package likely gives this repository no read access; crane copy would fail."
             fi
             break
           done
 
-      # ----- SIMULATION: print the crane copy commands that WOULD publish the
-      #       release images, gated by which ENGINE FAMILIES the current release
-      #       actually ships (from models-ci-config.json release entries, via the
-      #       InferenceEngine enum — same rule as generate_default_docker_link).
-      #       A family is copied only if it is in the release AND a source image
-      #       was built. Nothing is executed (dry-run). -----
-      - name: "crane copy preparation (dry-run)"
+          # The agentic-models image lives in another package (agentic-models/vllm-server),
+          # with its own access list. Without read access the copy below fails, and a
+          # dry run, which copies nothing, would not notice. So this check stops the
+          # run, in a dry run as well.
+          if [ "$SRC_AGENTIC" != "None" ] && [ -n "$SRC_AGENTIC" ]; then
+            if crane manifest "$SRC_AGENTIC" >/dev/null 2>&1; then
+              echo "✅ verified pull: $SRC_AGENTIC"
+            else
+              echo "::error::crane cannot read '$SRC_AGENTIC'. The package agentic-models/vllm-server must give this repository read access (package settings, 'Manage Actions access')."
+              exit 1
+            fi
+          fi
+
+      # ----- The re-bake below adds the catalogue file to a published vLLM image
+      #       as a layer owned by user id 1000. The image built from this
+      #       repository runs as that id. The agentic-models image must too: a
+      #       layer decides the owner of every folder on the path of a file it
+      #       adds, so with another id the home folder would no longer belong to
+      #       the user the server runs as. Checked here, before anything is
+      #       published, and in a dry run as well. Reads the image configuration
+      #       only, no layer.
+      - name: "Guard: the agentic-models image runs as user id 1000"
+        if: steps.image-mapping.outputs.agentic_source != 'None'
+        env:
+          SRC_AGENTIC: ${{ steps.image-mapping.outputs.agentic_source }}
+        run: |
+          set -euo pipefail
+          crane config "$SRC_AGENTIC" > "${RUNNER_TEMP}/agentic_image_config.json"
+          python3 scripts/release/agentic_models.py check-image-user \
+            --config "${RUNNER_TEMP}/agentic_image_config.json"
+
+      # ----- Publish the release images: crane copy each source -> destination,
+      #       gated by which IMAGE FAMILIES the current release actually ships
+      #       (RELEASE_FAMS: the entries release_input.yaml lists, resolved in
+      #       "Resolve inputs"). A family is copied only if it is in the release
+      #       AND a source image was built (agentic: tested by the run). -----
+      - name: "crane copy (publish release images)"
+        id: crane-plan
         env:
           SRC_VLLM: ${{ steps.image-mapping.outputs.vllm_source }}
           DST_VLLM: ${{ steps.image-mapping.outputs.vllm_dest }}
@@ -391,21 +700,23 @@ jobs:
           DST_MEDIA: ${{ steps.image-mapping.outputs.media_dest }}
           SRC_FORGE: ${{ steps.image-mapping.outputs.forge_source }}
           DST_FORGE: ${{ steps.image-mapping.outputs.forge_dest }}
+          SRC_AGENTIC: ${{ steps.image-mapping.outputs.agentic_source }}
+          DST_AGENTIC: ${{ steps.image-mapping.outputs.agentic_dest }}
         run: |
-          # Engine families the current release ships (reuses InferenceEngine).
-          # Single-line python so YAML block indentation can't corrupt it.
-          RELEASE_FAMS=$(python3 -c "import json,sys; sys.path.insert(0,'.'); from workflows.workflow_types import InferenceEngine as E; c=json.load(open('.github/workflows/models-ci-config.json')); print(' '.join(sorted({E.from_string(i['inference_engine']).value.lower() for _n,e in c['models'].items() for i in e.get('implementations',[e]) if i.get('ci',{}).get('release')})))")
-          echo "Release engine families: ${RELEASE_FAMS:-<none>}"
+          # Image families the current release ships (from "Resolve inputs").
+          echo "Release image families: ${RELEASE_FAMS:-<none>}"
           echo
 
           in_release() { for f in $RELEASE_FAMS; do [ "$f" = "$1" ] && return 0; done; return 1; }
 
           copy_cmds=""
-          for fam in vllm media forge; do
+          promoted=""   # just the destination images that will be published
+          for fam in vllm media forge agentic; do
             case "$fam" in
               vllm)  src="$SRC_VLLM";  dst="$DST_VLLM";;
               media) src="$SRC_MEDIA"; dst="$DST_MEDIA";;
               forge) src="$SRC_FORGE"; dst="$DST_FORGE";;
+              agentic) src="$SRC_AGENTIC"; dst="$DST_AGENTIC";;
             esac
             if ! in_release "$fam"; then
               echo "# skip ${fam}: no ${fam} models in this release"
@@ -415,46 +726,280 @@ jobs:
               cmd="crane copy ${src} ${dst}"
               echo "${cmd}"
               copy_cmds="${copy_cmds}${cmd}"$'\n'
+              promoted="${promoted}${dst}"$'\n'
+              if [ "$DRY_RUN" = true ]; then
+                echo "  (dry run: not copied)"
+              else
+                crane copy "${src}" "${dst}" || { echo "::error::crane copy failed: ${src} -> ${dst}"; exit 1; }
+              fi
             fi
           done
 
+          # Single source of truth for the publish list: expose the destination
+          # images (release-scoped + source built) so the PR step can list them
+          # under 'Images Promoted from Models CI'.
           {
-            echo "## crane copy simulation — release-scoped (v${RELEASE_VERSION}, DRY-RUN)"
+            echo "promoted_images<<PROMOTED_EOF"
+            printf '%s' "$promoted"
+            echo "PROMOTED_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## crane copy — release-scoped publish (v${RELEASE_VERSION})"
             echo
-            echo "Release engine families: \`${RELEASE_FAMS:-<none>}\`"
+            echo "Release image families: \`${RELEASE_FAMS:-<none>}\`"
             echo
-            echo "Commands that WOULD run (not executed):"
+            if [ "$DRY_RUN" = true ]; then echo "Dry run, commands NOT executed:"; else echo "Commands executed:"; fi
             echo '```bash'
             if [ -n "$copy_cmds" ]; then printf '%s' "$copy_cmds"; else echo "# (nothing to publish)"; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ===== TEMPORARY — REMOVE AFTER A SUCCESSFUL TEST RUN ==================
-      # One REAL crane copy (actually pushes) of the media source image to a
-      # throwaway tt-inference-server test repo, purely to confirm crane copy /
-      # write:packages works end-to-end. It uses the login from the crane-login
-      # step above (persisted in ~/.docker/config.json within this job). It does
-      # NOT read or change the real media mapping/simulation — the destination is
-      # hardcoded here. Delete this whole step once the copy is verified.
-      - name: "TEMP: real crane copy test (media -> tt-media-server-dev test repo)"
+      # ----- Re-bake the model catalogue into the published vLLM image.
+      #       crane copy re-labels, it does not rebuild. The tt-shield source
+      #       image was built BEFORE this run promoted dev->prod, so its baked
+      #       /home/container_app_user/model_specs/model_spec.json holds the
+      #       PREVIOUS release's catalogue. Anything promoted in this release is
+      #       missing from it, so the container either dies with
+      #       "No model spec found" or silently serves the old config.
+      #       Affected v0.17.0 through v0.20.0 (gemma-4-31B-it, gpt-oss-120b,
+      #       Qwen3.6-27B, Llama-3.1-8B).
+      #       Appending the fresh catalogue as a new top layer leaves every other
+      #       layer byte-identical, so no model re-validation is needed.
+      #       vLLM only: media/forge containers take their config from host env
+      #       vars and bake no catalogue.
+      #       The agentic-models image is a vLLM server image too: it reads its
+      #       catalogue from the same path (MODEL_SPECS_JSON_PATH) and ships none,
+      #       so it gets the same layer, with one difference. Its file holds only
+      #       the entries that name this image. The server in an image is told the
+      #       model and the device (run.py passes nothing else outside dev mode)
+      #       and takes the default implementation of the two. In the whole
+      #       catalogue that default can belong to the other image: gemma-4-12B-it
+      #       on P300X2 defaults to tt-transformers, so the agentic-models image
+      #       would start that one and not gemma4-12b-qb2, which the release
+      #       tested on it.
+      #       NOTE: must run AFTER the real `crane copy`.
+      - name: "Re-bake model catalogue into the published vLLM image"
         env:
-          SRC_MEDIA: ${{ steps.image-mapping.outputs.media_source }}
+          DST_VLLM: ${{ steps.image-mapping.outputs.vllm_dest }}
+          SRC_VLLM: ${{ steps.image-mapping.outputs.vllm_source }}
+          DST_AGENTIC: ${{ steps.image-mapping.outputs.agentic_dest }}
+          SRC_AGENTIC: ${{ steps.image-mapping.outputs.agentic_source }}
         run: |
-          if [ -z "$SRC_MEDIA" ] || [ "$SRC_MEDIA" = "None" ]; then
-            echo "No media source image resolved — skipping crane copy test."
+          set -euo pipefail
+
+          # Generate from the promoted prod/ catalogue in this workspace, once.
+          BAKED_VER=""
+          build_catalogue() {
+            if [ -n "${BAKED_VER}" ]; then
+              return 0
+            fi
+            python3 -c "from scripts.build_docker_images import generate_model_specs_json; generate_model_specs_json()"
+            BAKED_VER=$(python3 -c "import json; print(json.load(open('model_spec.json'))['release_version'])")
+            if [ "${BAKED_VER}" != "${RELEASE_VERSION}" ]; then
+              echo "::error::generated catalogue says ${BAKED_VER}, expected ${RELEASE_VERSION} - wrong branch or VERSION not bumped"
+              exit 1
+            fi
+          }
+
+          # Sets CATALOGUE to the file that goes into the image $1. $2 says which
+          # entries it holds: "all", or "own" for only those that name the image.
+          # Then checks the file against what the release publishes on the image:
+          # every released entry that names it must be in the file, and the image,
+          # told a model and a device, must start that entry or another one of its
+          # own (that one only warns: it starts with --impl). Checked here, before
+          # anything is appended and in a dry run too; the verification below
+          # checks the file the image really carries once more.
+          CATALOGUE=""
+          catalogue_for() {
+            build_catalogue
+            CATALOGUE="model_spec.json"
+            if [ "$2" = "own" ]; then
+              CATALOGUE="${RUNNER_TEMP}/model_spec.own.json"
+              python3 scripts/release/agentic_models.py image-catalogue \
+                --catalogue model_spec.json --image "$1" --out "${CATALOGUE}"
+            fi
+            python3 scripts/release/agentic_models.py check-image-catalogue \
+              --catalogue "${CATALOGUE}" --published release_model_spec.json --image "$1"
+          }
+
+          # $1 = published image, $2 = its source (for the rollback line), $3 = its
+          # name in messages, $4 = the entries of its catalogue: "all" or "own".
+          rebake() {
+            local DST="$1" SRC="$2" LABEL="$3" ENTRIES="$4"
+            if [ -z "${DST}" ] || [ "${DST}" = "None" ]; then
+              echo "No ${LABEL} image published this release - nothing to re-bake."
+              return 0
+            fi
+            if [ "$DRY_RUN" = true ]; then
+              catalogue_for "${DST}" "${ENTRIES}"
+              echo "Dry run: catalogue v${BAKED_VER} built; would append it to ${DST}."
+              return 0
+            fi
+            # A release name is set only for an image the copy step published, so
+            # the image has to be there. Skipping would release it with the
+            # catalogue it was built with: the previous release's, or none.
+            if ! crane manifest "${DST}" >/dev/null 2>&1; then
+              echo "::error::${DST} cannot be read from the registry right after it was copied there, so this release's catalogue cannot be added to it. The release stops; nothing is tagged. Start the run again."
+              exit 1
+            fi
+
+            local REPO="${DST%%:*}"
+
+            # The published tag is an OCI index (amd64 image + buildkit
+            # attestation); crane append needs a single image. A tag that was
+            # pushed as a single image is its own base.
+            local AMD64
+            AMD64=$(crane manifest "${DST}" | python3 -c "import json,sys; m=json.load(sys.stdin); print(([x['digest'] for x in m['manifests'] if x['platform']['architecture']=='amd64'] or [''])[0] if 'manifests' in m else 'single')")
+            if [ "${AMD64}" = "single" ]; then
+              AMD64=$(crane digest "${DST}")
+            fi
+            if [ -z "${AMD64}" ]; then
+              echo "::error::could not resolve an amd64 manifest for ${DST}"; exit 1
+            fi
+            echo "amd64 base: ${REPO}@${AMD64}"
+
+            catalogue_for "${DST}" "${ENTRIES}"
+
+            # Pack at the exact path the image reads the catalogue from, as the
+            # directory tree owned by uid/gid 1000 = container_app_user, so the
+            # new layer masks the stale file. A layer decides the owner of every
+            # directory on the path of a file it adds: the one the layer states,
+            # or root when the layer leaves the directory out. So the tree gives
+            # the home folder the owner it already has (and /home with it, as
+            # this layer always did). Both images create container_app_user as
+            # user id 1000; for the agentic-models image the guard step above
+            # checked it before anything was published.
+            local STAGE="${RUNNER_TEMP}/catalog"
+            rm -rf "${STAGE}"
+            mkdir -p "${STAGE}/home/container_app_user/model_specs"
+            cp "${CATALOGUE}" "${STAGE}/home/container_app_user/model_specs/model_spec.json"
+            tar --owner=1000 --group=1000 -C "${STAGE}" -cf "${RUNNER_TEMP}/catalog-layer.tar" home
+
+            crane append -b "${REPO}@${AMD64}" -f "${RUNNER_TEMP}/catalog-layer.tar" -t "${DST}"
+            local NEW_DIGEST
+            NEW_DIGEST=$(crane digest "${DST}")
+            echo "Re-baked ${DST} -> ${NEW_DIGEST}"
+
+            {
+              echo "## Model catalogue re-baked into the published ${LABEL} image"
+              echo
+              echo "- image: \`${DST}\`"
+              echo "- catalogue release_version: \`${BAKED_VER}\`"
+              echo "- new digest: \`${NEW_DIGEST}\`"
+              echo "- rollback: \`crane copy ${SRC} ${DST}\`"
+              echo
+              echo "> Tag unchanged; the digest changes and the buildkit attestation is dropped."
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          rebake "${DST_VLLM}" "${SRC_VLLM}" "vLLM" all
+          rebake "${DST_AGENTIC}" "${SRC_AGENTIC}" "agentic-models" own
+
+      # ----- The gate: fail the release if the published image cannot resolve
+      #       every spec that points at it, or would start another image's
+      #       implementation for one. Catches both known causes above and any
+      #       future one.
+      - name: "Verify published vLLM image resolves every spec pinned to it"
+        # Dry run publishes nothing, and an existing image with this tag is not ours to verify.
+        if: env.DRY_RUN != 'true'
+        env:
+          DST_VLLM: ${{ steps.image-mapping.outputs.vllm_dest }}
+          DST_AGENTIC: ${{ steps.image-mapping.outputs.agentic_dest }}
+        run: |
+          set -euo pipefail
+          # The vLLM image built from this repository and the agentic-models image:
+          # each must resolve every released spec that names it.
+          IMAGES=""
+          for dst in "${DST_VLLM}" "${DST_AGENTIC}"; do
+            if [ -z "${dst}" ] || [ "${dst}" = "None" ]; then
+              continue
+            fi
+            # As in the re-bake: a name stands only for an image this release
+            # published, so one that cannot be read is never skipped.
+            if ! crane manifest "${dst}" >/dev/null 2>&1; then
+              echo "::error::${dst} cannot be read from the registry, so it cannot be verified. The release stops; nothing is tagged. Start the run again."
+              exit 1
+            fi
+            IMAGES="${IMAGES} ${dst}"
+          done
+          if [ -z "${IMAGES}" ]; then
+            echo "No vLLM image published this release - nothing to verify."
             exit 0
           fi
-          DST_TEST="ghcr.io/tenstorrent/tt-inference-server/tt-media-server-dev-ubuntu-22.04-amd64:${RELEASE_VERSION}-${TT_METAL_COMMIT}"
-          echo "TEST crane copy:"
-          echo "  src: ${SRC_MEDIA}"
-          echo "  dst: ${DST_TEST}"
-          crane copy "${SRC_MEDIA}" "${DST_TEST}"
-          echo "✅ crane copy test succeeded -> ${DST_TEST}"
-      # ===== END TEMPORARY ==================================================
+          export IMAGES
+          python3 - <<'PY'
+          import io, json, os, subprocess, sys, tarfile
+
+          expected = os.environ["RELEASE_VERSION"]
+
+          def sh(args):
+              p = subprocess.run(args, capture_output=True)
+              if p.returncode:
+                  sys.exit(p.stderr.decode(errors="replace")[:300])
+              return p.stdout
+
+          def verify(dst):
+              repo = dst.rsplit(":", 1)[0]
+              idx = json.loads(sh(["crane", "manifest", dst]))
+              ref = dst
+              if "manifests" in idx:
+                  ref = repo + "@" + next(m["digest"] for m in idx["manifests"]
+                                          if m.get("platform", {}).get("architecture") == "amd64")
+
+              man = json.loads(sh(["crane", "manifest", ref]))
+              baked = None
+              for layer in reversed(man["layers"]):
+                  if layer["size"] > 3_000_000:
+                      continue
+                  try:
+                      with tarfile.open(
+                          fileobj=io.BytesIO(sh(["crane", "blob", f"{repo}@{layer['digest']}"])),
+                          mode="r:gz",
+                      ) as tf:
+                          m = next((m for m in tf.getmembers()
+                                    if m.name.endswith("model_specs/model_spec.json")), None)
+                          if m is None:
+                              continue
+                          baked = json.load(tf.extractfile(m))
+                  except Exception:
+                      continue
+                  break
+
+              if baked is None:
+                  sys.exit(f"::error::no baked model_spec.json found in {dst}")
+              if baked["release_version"] != expected:
+                  sys.exit(f"::error::{dst} bakes catalogue v{baked['release_version']}, expected v{expected}")
+
+              # The check the re-bake ran before the file went in, now on the file
+              # the image carries: every released entry that names the image is in
+              # it (model, device, engine, implementation), and the image starts
+              # that entry or another one of its own. The re-bake gave the warnings.
+              carried = os.path.join(os.environ["RUNNER_TEMP"], "catalogue_in_image.json")
+              with open(carried, "w") as f:
+                  json.dump(baked, f)
+              sys.stdout.flush()
+              check = subprocess.run([
+                  sys.executable, "scripts/release/agentic_models.py", "check-image-catalogue",
+                  "--catalogue", carried, "--published", "release_model_spec.json",
+                  "--image", dst, "--errors-only",
+              ])
+              if check.returncode:
+                  sys.exit(f"the catalogue inside {dst} does not start what the release publishes on it")
+              print(f"OK - {dst}: catalogue v{baked['release_version']}, every spec pinned to this image is in it and starts")
+
+          for image in os.environ["IMAGES"].split():
+              verify(image)
+          PY
 
       # ----- Post-release branch off main. Branches from origin/main, carries this branch's VERSION
       #       + models-ci-config.json onto it, RE-RUNS the same four generators
       #       there, then commits everything in ONE commit and pushes.
+      #       The configuration travels whole, the agentic_image line included: after
+      #       the pull request main names the image this release published, and a
+      #       line that differed on main is a changed line in that pull request.
+      #       release_input.yaml does not travel: main keeps its empty list, and the
+      #       steps read the copy in RELEASE_INPUT.
       - name: "Post-release: branch from main + carry VERSION/config"
         env:
           SRC_REF: ${{ github.ref_name }}
@@ -482,10 +1027,16 @@ jobs:
       - name: "Post-release: regenerate artifacts (same 4 steps, on post-release branch)"
         run: |
           python -m pip install -r requirements-dev.txt
+          # The same list, the same agentic-models image and the same code commit
+          # of that image as the release itself. They are handed over, not read
+          # from this branch: its release_input.yaml is main's empty list.
           python3 scripts/release/promote_dev_spec_to_prod.py \
             --version "${RELEASE_VERSION}" \
+            --release-input "${RELEASE_INPUT}" \
             --tt-metal-commit "${TT_METAL_COMMIT}" \
-            --vllm-commit "${VLLM_COMMIT}"
+            --vllm-commit "${VLLM_COMMIT}" \
+            --agentic-image "${AGENTIC_IMAGE}" \
+            --agentic-code-revision "${AGENTIC_CODE_REVISION}"
           python3 scripts/release/export_model_spec.py
           python -m workflows.helm_generator
           helm-docs \
@@ -503,18 +1054,192 @@ jobs:
           else
             git commit -m "post-release v${RELEASE_VERSION}${POST_RELEASE_SUFFIX}: carry VERSION/models-ci-config.json + regenerate prod specs, docs & helm (from ${POST_RELEASE_SRC_REF})"
           fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would push '${POST_RELEASE_BRANCH}'."; exit 0
+          fi
           git push -f origin "${POST_RELEASE_BRANCH}"
           echo "Pushed '${POST_RELEASE_BRANCH}'."
+
+      # GitHub Actions may not open pull requests in this repository, so
+      # github.token cannot open the post-release PR. A short-lived token from
+      # the OSPO Vault (ITSEC-562) does it: pull requests write on this
+      # repository, no contents write, so it cannot merge or push. Only the
+      # next step uses it, only for `gh pr create`. A dry run opens no PR and
+      # gets no token. Revoked in the last step of the job.
+      - name: Get a token to open the post-release PR
+        id: pr_token
+        if: env.DRY_RUN != 'true'
+        timeout-minutes: 10
+        uses: tenstorrent/.github/actions/vault-secrets@8909e7247ace56b203bb0db68cc9dc8fd095c6bc # vault-secrets-v1.1.0
+        with:
+          role: release-automation
+          github-token: post-release-pr
 
       # ----- FINAL step: open the draft "Post release v<version>" PR
       #       (post-release branch -> main) in the PR #4398 format.
       - name: "Post-release: open draft PR -> main"
         env:
-          GH_TOKEN: ${{ github.token }}
-          TMP_VCANKOVIC_SHIELD_CRANE_PAT: ${{ secrets.TMP_VCANKOVIC_SHIELD_CRANE_PAT }}
+          # The Vault PR token opens the PR (empty on a dry run, which opens
+          # no PR); the tt-shield token reads the tt-shield jobs and job logs
+          # (CI job links, SW versions).
+          GH_TOKEN: ${{ steps.pr_token.outputs.token }}
+          TT_SHIELD_TOKEN: ${{ steps.shield_token.outputs.token }}
+          # Release-scoped publish list from the crane-plan step; rendered under
+          # 'Images Promoted from Models CI' in the PR body.
+          PROMOTED_IMAGES: ${{ steps.crane-plan.outputs.promoted_images }}
         run: |
           cp "${RUNNER_TEMP}/create_post_release_pr.py" scripts/release/create_post_release_pr.py
+          DRY_ARGS=()
+          if [ "$DRY_RUN" = true ]; then
+            DRY_ARGS=(--dry-run --output "${RUNNER_TEMP}/post_release_pr_body.md")
+          fi
           python3 scripts/release/create_post_release_pr.py \
             --tt-shield-run-id "${TT_SHIELD_RUN_ID}" \
+            --release-input "${RELEASE_INPUT}" \
             --head-branch "${POST_RELEASE_BRANCH}" \
-            --base main
+            --base main \
+            --promoted-images "${PROMOTED_IMAGES}" \
+            "${DRY_ARGS[@]}"
+
+      - name: "Dry run: upload the post-release PR body"
+        if: always() && env.DRY_RUN == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: dry-run-post-release-pr-body
+          path: ${{ runner.temp }}/post_release_pr_body.md
+          if-no-files-found: warn
+          retention-days: 7
+
+      # ----- Push the branch v<version> at the release commit. stable takes changes only
+      #       by pull request, so the release commit is not pushed to it: this branch and
+      #       (at the very end of the job) the tag keep it, and its content reaches main
+      #       through the post-release PR above. The branch goes first because the draft
+      #       Release below needs the commit on the remote. RELEASE_COMMIT is used because
+      #       the post-release steps moved HEAD. -----
+      - name: "git branch <tag> at the release commit + push"
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would create and push branch '${TAG}' at ${RELEASE_COMMIT}."; exit 0
+          fi
+          # Force so a re-run re-points the branch (branches have no rule).
+          git branch -f "${TAG}" "${RELEASE_COMMIT}"
+          git push -f origin "refs/heads/${TAG}"
+          echo "Created branch '${TAG}' at ${RELEASE_COMMIT} and pushed it (stable left intact)."
+
+      # ----- Create a DRAFT GitHub Release named after the version. The tag does not
+      #       exist yet (it is pushed last): a draft does not create it, and --target
+      #       names the commit the tag will point at (it is on the remote through the
+      #       branch above). Body is intentionally EMPTY (filled in later, e.g. from
+      #       the PR notes). Idempotent: skips if a Release for the tag already
+      #       exists (GitHub allows only one Release per tag), so a re-run reuses the
+      #       draft and its assets (--clobber). -----
+      - name: "Create draft GitHub Release (v<version>)"
+        if: env.DRY_RUN != 'true'
+        env:
+          # github.token: the Release is created by github-actions[bot] —
+          # matches publish-release.yml. Needs contents: write.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "::warning::Release '${TAG}' already exists — skipping creation."
+            exit 0
+          fi
+          gh release create "${TAG}" \
+            --repo "${{ github.repository }}" \
+            --draft \
+            --target "${RELEASE_COMMIT}" \
+            --title "${TAG}" \
+            --notes ""
+          echo "Created draft Release '${TAG}' for ${RELEASE_COMMIT} (tag pushed last, empty body)."
+
+      # ----- Attach the release-artifacts zip to the Release as an asset. The zip
+      #       built earlier lives at ${RUNNER_TEMP}/release_artifacts/ (outside the
+      #       repo, so it survives the branch switches) and is uploaded DIRECTLY —
+      #       NOT via actions/upload-artifact, which wraps files in another zip.
+      #       So the asset is v<version>-release_artifacts.zip (single zip), not the
+      #       double-zipped release-artifacts-v<version>.zip. --clobber overwrites
+      #       the asset on re-runs. -----
+      - name: "Upload release-artifacts zip as a Release asset"
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          ASSET="${RUNNER_TEMP}/release_artifacts/v${RELEASE_VERSION}-release_artifacts.zip"
+          if [ ! -f "${ASSET}" ]; then
+            # Fall back to any single zip in the dir if the exact name ever changes.
+            ASSET="$(ls "${RUNNER_TEMP}/release_artifacts/"*.zip 2>/dev/null | head -1 || true)"
+          fi
+          if [ -z "${ASSET}" ] || [ ! -f "${ASSET}" ]; then
+            echo "::warning::no release-artifacts zip under ${RUNNER_TEMP}/release_artifacts - nothing to upload."
+            exit 0
+          fi
+          gh release upload "${TAG}" "${ASSET}" --repo "${{ github.repository }}" --clobber
+          echo "Uploaded $(basename "${ASSET}") as an asset on Release '${TAG}'."
+
+      - name: "Upload release manifest as a Release asset"
+        if: env.DRY_RUN != 'true'
+        env:
+          # github.token uploads the asset; the Vault token reads the
+          # tt-shield jobs and job logs (CI job links).
+          GH_TOKEN: ${{ github.token }}
+          TT_SHIELD_TOKEN: ${{ steps.shield_token.outputs.token }}
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          ASSET="${RUNNER_TEMP}/v${RELEASE_VERSION}-release-manifest.json"
+          python3 scripts/release/build_release_manifest.py \
+            --generated "$(date -u +%Y-%m-%d)" \
+            live \
+            --version "${RELEASE_VERSION}" \
+            --tt-shield-run-id "${TT_SHIELD_RUN_ID}" \
+            --release-input "${RELEASE_INPUT}" \
+            --output "${ASSET}"
+          if [ ! -f "${ASSET}" ]; then
+            echo "::warning::release manifest was not generated - nothing to upload."
+            exit 0
+          fi
+          gh release upload "${TAG}" "${ASSET}" --repo "${{ github.repository }}" --clobber
+          echo "Uploaded v${RELEASE_VERSION}-release-manifest.json as an asset on Release '${TAG}'."
+
+      # ----- LAST step that can fail: push the tag at the release commit. A pushed v*
+      #       tag cannot be moved or deleted (repository ruleset), so nothing that can
+      #       fail runs after it. If a step above fails there is no tag, and the run can
+      #       be started again with the same version: the open post-release PR, the draft
+      #       Release and its assets are reused. -----
+      - name: "git tag + git push origin <tag>"
+        run: |
+          TAG="v${RELEASE_VERSION}${TAG_SUFFIX}"
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would tag ${RELEASE_COMMIT} and push '${TAG}'."; exit 0
+          fi
+          # No force: a pushed v* tag cannot be moved or deleted. The guard at the
+          # start of the job already refused a tag that exists.
+          git tag "${TAG}" "${RELEASE_COMMIT}"
+          git push origin "refs/tags/${TAG}"
+          echo "Tagged ${RELEASE_COMMIT} and pushed '${TAG}'."
+
+      # The action does not revoke the tokens. Revoke them here so that they
+      # do not outlive the job. Keep these steps last.
+      - name: Revoke the token
+        if: always() && steps.shield_token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.shield_token.outputs.token }}
+        run: |
+          curl -fsS --max-time 30 -X DELETE \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/installation/token \
+            || echo "::warning::Token revoke failed; the token ends within 1 hour."
+
+      - name: Revoke the post-release PR token
+        if: always() && steps.pr_token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.pr_token.outputs.token }}
+        run: |
+          curl -fsS --max-time 30 -X DELETE \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/installation/token \
+            || echo "::warning::Token revoke failed; the token ends within 1 hour."

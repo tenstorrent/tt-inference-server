@@ -26,7 +26,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from llm_module import ServerConnection
 from llm_module.config import DriverContext
@@ -42,6 +42,7 @@ from llm_module.spec_decode import (
 from report_module.schema import Block
 from workflow_module import accept_blocks
 
+from .._test_common import report_model_fields
 from ..context import MediaContext
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ def run_spec_decode(
     preset: str = "full",
     warmup_requests: int = DEFAULT_WARMUP_REQUESTS,
     auth_token: str = "",
+    metrics_urls: Sequence[str] = (),
     venv_python: Optional[Path] = None,
     output_subdir: str = "spec_decode",
     inter_run_sleep_s: float = 2.0,
@@ -73,13 +75,24 @@ def run_spec_decode(
         every SPEED-Bench qualitative category plus the whole throughput
         ISL x concurrency grid; ``ci`` runs only the ``coding``
         qualitative category plus ``speed_bench_throughput_32k`` at
-        concurrency 1/16/64.
+        concurrency 1/16/64; ``throughput`` runs only the throughput grid.
+        The ``SPEC_DECODE_ISLS`` / ``SPEC_DECODE_CONCURRENCIES`` env vars
+        replace the preset's throughput ISLs / concurrencies (see
+        :func:`llm_module.spec_decode.build_runs`).
     warmup_requests:
         Short chat-completion requests sent before the sweep (matches v1
         behavior; 0 disables).
     auth_token:
         Bearer token sent to the inference server (JWT, OPENAI_API_KEY).
         Empty string disables auth.
+    metrics_urls:
+        Worker Prometheus ``/metrics`` endpoints holding the
+        ``vllm:spec_decode_*`` counters (``--spec-decode-metrics-url``),
+        scraped by the driver before/after each AIPerf run instead of the
+        load target. Repeatable for multi-worker (KV-routed) deployments;
+        before/after deltas are summed across endpoints. Empty scrapes
+        ``ctx.server_host`` — in a Dynamo deployment that is the
+        spec-decode-unaware frontend, which does not expose the counters.
     venv_python:
         Python interpreter that has ``aiperf`` installed. Falls back to
         ``sys.executable``.
@@ -98,7 +111,12 @@ def run_spec_decode(
         :func:`workflow_module.accept_blocks` so the unified report
         generator picks them up.
     """
-    runs = build_spec_decode_runs(preset)
+    # Concurrency above the server's user slots measures rejected requests,
+    # not throughput, so the preset's sweep is capped at the spec's slots.
+    device_spec = getattr(ctx.model_spec, "device_model_spec", None)
+    runs = build_spec_decode_runs(
+        preset, max_concurrency=getattr(device_spec, "max_concurrency", None)
+    )
     if not runs:
         logger.error("Spec-decode sweep is empty (preset=%s); nothing to run.", preset)
         return []
@@ -136,6 +154,7 @@ def run_spec_decode(
         tokenizer=model_repo,
         auth_token=auth_token,
         tokenizer_trust_remote_code=tokenizer_trust_remote_code,
+        spec_decode_metrics_urls=tuple(metrics_urls or ()),
     )
     context = DriverContext(output_dir=output_root, device=device_label)
 
@@ -150,13 +169,22 @@ def run_spec_decode(
 
     parser = AIPerfSpecDecodeParser()
     blocks: List[Block] = []
+    sweep_start = time.monotonic()
+    failed: List[str] = []
     for i, run in enumerate(runs, 1):
-        logger.info("[spec-decode] Running %d/%d: %s", i, len(runs), run.slug)
+        logger.info(
+            "[spec-decode] Running %d/%d: %s (sweep elapsed %.0f min)",
+            i,
+            len(runs),
+            run.slug,
+            (time.monotonic() - sweep_start) / 60,
+        )
         if i > 1 and inter_run_sleep_s:
             time.sleep(inter_run_sleep_s)
 
         outcome: SpecDecodeDriverResult = driver.run(run, server, context)
         if outcome.return_code != 0 or outcome.payload is None:
+            failed.append(run.slug)
             logger.error(
                 "[spec-decode] %s failed (rc=%d); continuing.",
                 run.slug,
@@ -166,6 +194,14 @@ def run_spec_decode(
 
         blocks.append(parser.parse(outcome.payload, device=device_label))
 
+    logger.info(
+        "[spec-decode] Sweep finished in %.0f min: %d ok, %d failed%s",
+        (time.monotonic() - sweep_start) / 60,
+        len(blocks),
+        len(failed),
+        f" ({', '.join(failed)})" if failed else "",
+    )
+
     if not blocks:
         logger.error("[spec-decode] No blocks produced -- sweep had zero successes.")
         return []
@@ -173,7 +209,7 @@ def run_spec_decode(
     accept_blocks(
         blocks,
         envelope={
-            "model_name": getattr(spec, "model_name", "") or model_repo,
+            **report_model_fields(spec),
             "device": device_label,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         },
@@ -192,22 +228,82 @@ def _wait_for_url_healthy(
     auth_token: str = "",
     timeout: float = 600.0,
     interval: float = 5.0,
+    log_every: float = 30.0,
 ) -> bool:
-    """Poll ``{base_url}/health`` until it returns 200 or the deadline expires."""
+    """Poll until the endpoint is ready or the deadline expires.
+
+    Ready means ``/health`` returns 200 and ``/v1/models`` lists at least one
+    model. A Dynamo frontend answers ``/health`` with 200 before any worker
+    registers, and lists no models until one does. Gateways in front of the
+    server (e.g. tt-console) may not expose ``/health``, so an absent one
+    (404, 405 or 501) leaves the model listing to decide. Any other
+    ``/health`` status keeps waiting: vLLM answers 503 once its engine has
+    died but still lists the model. The last probe results are logged every
+    ``log_every`` seconds so a stuck wait is visible in CI logs.
+    """
+    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    root = base_url.rstrip("/")
+    health_url, models_url = root + "/health", root + "/v1/models"
+    last_seen = {}
+    logger.info("[spec-decode] waiting up to %.0fs for %s to be healthy", timeout, root)
+    start = last_log = time.time()
+    while time.time() < start + timeout:
+        if _probe_ready(health_url, models_url, headers, last_seen):
+            logger.info(
+                "[spec-decode] %s ready after %.0fs: %s",
+                root,
+                time.time() - start,
+                last_seen,
+            )
+            return True
+        if time.time() - last_log >= log_every:
+            last_log = time.time()
+            logger.info(
+                "[spec-decode] still waiting for %s (%.0fs): %s",
+                root,
+                last_log - start,
+                last_seen,
+            )
+        time.sleep(interval)
+    logger.error(
+        "[spec-decode] %s not healthy after %.0fs: %s", root, timeout, last_seen
+    )
+    return False
+
+
+_HEALTH_ABSENT_STATUSES = (404, 405, 501)
+
+
+def _probe_ready(
+    health_url: str, models_url: str, headers: dict, last_seen: dict
+) -> bool:
+    """One round of the health wait; records each probe's result in ``last_seen``."""
     import requests
 
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
-    health_url = base_url.rstrip("/") + "/health"
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            response = requests.get(health_url, headers=headers, timeout=10)
-            if response.status_code == 200:
-                return True
-        except requests.exceptions.RequestException as exc:
-            logger.debug("health probe to %s failed: %s", health_url, exc)
-        time.sleep(interval)
-    return False
+    try:
+        response = requests.get(health_url, headers=headers, timeout=10)
+    except requests.exceptions.RequestException as exc:
+        last_seen[health_url] = f"{type(exc).__name__}: {exc}"
+        return False
+    last_seen[health_url] = f"HTTP {response.status_code}"
+    if response.status_code not in (200, *_HEALTH_ABSENT_STATUSES):
+        return False
+    try:
+        response = requests.get(models_url, headers=headers, timeout=10)
+    except requests.exceptions.RequestException as exc:
+        last_seen[models_url] = f"{type(exc).__name__}: {exc}"
+        return False
+    last_seen[models_url] = f"HTTP {response.status_code}"
+    if response.status_code != 200:
+        return False
+    try:
+        models = response.json().get("data")
+    except (ValueError, AttributeError):
+        models = None
+    if not models:
+        last_seen[models_url] = "HTTP 200, no models listed"
+        return False
+    return True
 
 
 def _warmup_endpoint(

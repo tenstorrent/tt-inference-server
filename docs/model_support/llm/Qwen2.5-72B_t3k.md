@@ -5,7 +5,7 @@ Supported weights variants for this model implementation are:
 - `Qwen2.5-72B`: [Qwen/Qwen2.5-72B](https://huggingface.co/Qwen/Qwen2.5-72B) **(default)** 
 - `Qwen2.5-72B-Instruct`: [Qwen/Qwen2.5-72B-Instruct](https://huggingface.co/Qwen/Qwen2.5-72B-Instruct)
 
-To use non-default weights, replace `Qwen2.5-72B` in commands below.
+To use non-default weights, replace `Qwen/Qwen2.5-72B` in commands below.
 
 #### Useful links
 
@@ -33,15 +33,15 @@ docker run \
   --device /dev/tenstorrent \
   --mount type=bind,src=/dev/hugepages-1G,dst=/dev/hugepages-1G \
   --volume volume_id_Qwen2.5-72B:/home/container_app_user/cache_root \
-  ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-13f44c5-0edd242 \
-  --model Qwen2.5-72B \
+  ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.3.0-13f44c5-0edd242 \
+  --model Qwen/Qwen2.5-72B \
   --tt-device t3k
 ```
 
 **via run.py command**
 
 ```bash
-python3 run.py --model Qwen2.5-72B --device t3k --workflow server --docker-server
+python3 run.py --model Qwen/Qwen2.5-72B --device t3k --workflow server --docker-server
 ```
 For details on the run.py command, see the [run.py CLI Options](../../workflows_user_guide.md#runpy-cli-options) section of the User Guide.
 
@@ -56,4 +56,4 @@ For details on the run.py command, see the [run.py CLI Options](../../workflows_
 | Implementation Code | [tt-transformers](https://github.com/tenstorrent/tt-metal/tree/13f44c5/models/tt_transformers) |
 | tt-metal Commit | `13f44c5` |
 | vLLM Commit | `0edd242` |
-| Docker Image | `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-13f44c5-0edd242` |
+| Docker Image | `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.3.0-13f44c5-0edd242` |

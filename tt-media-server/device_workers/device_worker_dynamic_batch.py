@@ -6,7 +6,7 @@ import asyncio
 from multiprocessing import Queue
 
 from config.constants import SHUTDOWN_SIGNAL, CanaryProbeRequest
-from device_workers.worker_utils import initialize_device_worker
+from device_workers.worker_utils import claim_job_for_worker, initialize_device_worker
 from model_services.queues.memory_queue import SharedMemoryChunkQueue
 from model_services.queues.tt_queue import TTQueue
 from tt_model_runners.base_device_runner import BaseDeviceRunner
@@ -21,6 +21,8 @@ def device_worker(
     error_queue: Queue,
     result_queue_name: str = None,
     cancel_queue: Queue = None,
+    retirement_event=None,
+    claim_lock=None,
 ):
     logger = TTLogger()
     # Map of in-flight asyncio tasks keyed by request._task_id. Populated when
@@ -47,7 +49,7 @@ def device_worker(
         if not device_runner:
             return
     except Exception as e:
-        error_queue.put((worker_id, -1, str(e)))
+        error_queue.put((worker_id, -1, str(e) or type(e).__name__))
         return
 
     logger.info(f"Worker {worker_id} started with device runner: {device_runner}")
@@ -180,10 +182,14 @@ def device_worker(
                     _track(request, asyncio.create_task(handle_canary(request)))
                 elif hasattr(request, "stream") and request.stream:
                     # Fire and forget streaming task - runs concurrently
-                    _track(request, asyncio.create_task(handle_streaming(request)))
+                    if claim_job_for_worker(request, worker_id):
+                        _track(request, asyncio.create_task(handle_streaming(request)))
                 else:
                     # Fire and forget non-streaming task - runs concurrently in event loop
-                    _track(request, asyncio.create_task(handle_non_streaming(request)))
+                    if claim_job_for_worker(request, worker_id):
+                        _track(
+                            request, asyncio.create_task(handle_non_streaming(request))
+                        )
 
     try:
         loop.run_until_complete(request_feeder())

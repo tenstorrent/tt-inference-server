@@ -9,8 +9,6 @@
 `mochi-1-preview` is also supported on hardware:
 
 - [BH LoudBox](mochi-1-preview_p150x8.md)
-- [BH 4xP150](mochi-1-preview_p150x4.md)
-- [BH QuietBox 2](mochi-1-preview_p300x2.md)
 - [WH LoudBox/QuietBox](mochi-1-preview_t3k.md)
 
 ## Quickstart - Deploy mochi-1-preview Inference Server on WH Galaxy
@@ -22,7 +20,7 @@ This model is supported by [tt-media-server](../../../tt-media-server/README.md)
 **via run.py command**
 
 ```bash
-python3 run.py --model mochi-1-preview --device galaxy --workflow server --docker-server
+python3 run.py --model genmo/mochi-1-preview --device galaxy --workflow server --docker-server
 ```
 For details on the run.py command, see the [run.py CLI Options](../../workflows_user_guide.md#runpy-cli-options) section of the User Guide.
 

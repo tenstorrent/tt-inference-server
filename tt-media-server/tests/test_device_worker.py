@@ -52,6 +52,7 @@ class MockImageGenerateRequest:
         self.prompt = prompt
         self.num_inference_steps = num_inference_steps
         self.stream = False  # Default to non-streaming
+        self._start_event = Mock()
 
 
 _orig_image_generate_request = sys.modules.get("domain.image_generate_request")
@@ -208,13 +209,18 @@ class TestDeviceWorker:
         mock_loop.run_until_complete.assert_called_once()
         warmup_signals_queue.put.assert_called_once_with("worker_0", timeout=2.0)
 
-    def test_device_worker_initialization_failure(self, mock_queues):
-        """Test worker initialization failure"""
+    @pytest.mark.parametrize(
+        "error, reported",
+        [
+            (Exception("Device initialization failed"), "Device initialization failed"),
+            (asyncio.TimeoutError(), "TimeoutError"),
+        ],
+    )
+    def test_device_worker_initialization_failure(self, mock_queues, error, reported):
+        """Test worker initialization failure; an error without text reports its type"""
         task_queue, result_queue, warmup_signals_queue, error_queue = mock_queues
 
-        mock_get_device_runner = Mock(
-            side_effect=Exception("Device initialization failed")
-        )
+        mock_get_device_runner = Mock(side_effect=error)
 
         with patch(
             "device_workers.worker_utils.get_device_runner", mock_get_device_runner
@@ -227,9 +233,7 @@ class TestDeviceWorker:
                 error_queue,
             )
 
-        error_queue.put.assert_called_once_with(
-            ("worker_0", -1, "Device initialization failed")
-        )
+        error_queue.put.assert_called_once_with(("worker_0", -1, reported))
 
     @patch("device_workers.device_worker.threading.Timer")
     def test_device_worker_successful_inference(
@@ -273,6 +277,8 @@ class TestDeviceWorker:
         assert len(call_args) == 2
         assert call_args[0]._task_id == "task_1"
         assert call_args[1]._task_id == "task_2"
+        for request in mock_requests:
+            request._start_event.set.assert_called()
 
         mock_timer_instance.start.assert_called_once()
         mock_timer_instance.cancel.assert_called_once()
@@ -591,3 +597,57 @@ def reset_mocks():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--timeout=10"])
+
+
+class TestDeviceWorkerShutdownAndEncode:
+    """Shutdown closes the device; video results go through the encode stage."""
+
+    def _run_worker(self, runner, batches, mock_queues):
+        from config.constants import SHUTDOWN_SIGNAL
+
+        task_queue, result_queue, warmup_signals_queue, error_queue = mock_queues
+        task_queue.get_many.side_effect = create_get_many_side_effect(
+            batches + [[SHUTDOWN_SIGNAL]]
+        )
+        mock_loop = Mock()
+        mock_loop.run_until_complete = Mock(return_value=None)
+        with patch(
+            "device_workers.worker_utils.get_device_runner", return_value=runner
+        ):
+            with patch("asyncio.new_event_loop", return_value=mock_loop):
+                with patch("asyncio.set_event_loop", Mock()):
+                    with patch("device_workers.device_worker.threading.Timer"):
+                        device_worker(
+                            "worker_0",
+                            task_queue,
+                            result_queue,
+                            warmup_signals_queue,
+                            error_queue,
+                        )
+        return mock_loop
+
+    def test_shutdown_closes_device(self, mock_queues):
+        runner = Mock()
+        mock_loop = self._run_worker(runner, [], mock_queues)
+        runner.close_device.assert_called_once()
+        mock_loop.close.assert_called_once()
+
+    def test_video_results_go_through_encode_stage(self, mock_queues):
+        _, result_queue, _, _ = mock_queues
+        runner = Mock()
+        runner.run.return_value = ["frames_1", "frames_2"]
+        stage = Mock()
+        with patch("device_workers.device_worker.EncodeStage") as encode_stage_cls:
+            encode_stage_cls.for_runner.return_value = stage
+            self._run_worker(
+                runner,
+                [[MockImageGenerateRequest("t1"), MockImageGenerateRequest("t2")]],
+                mock_queues,
+            )
+        assert [c.args for c in stage.submit.call_args_list] == [
+            ("t1", "frames_1"),
+            ("t2", "frames_2"),
+        ]
+        result_queue.put_many.assert_not_called()
+        stage.close.assert_called_once()
+        runner.close_device.assert_called_once()

@@ -4,21 +4,35 @@
 
 import asyncio
 import os
+import signal
 import time
+from multiprocessing import Event as ProcessEvent
+from multiprocessing import Lock as ProcessLock
 from multiprocessing import Process  # Need multiprocessing queues
 from multiprocessing import Queue as Queue
+from threading import Lock
+from typing import Any
 
-from config.constants import CANARY_TASK_IDS, SHUTDOWN_SIGNAL, QueueType
+from config.constants import CANARY_TASK_IDS, SHUTDOWN_SIGNAL, ModelServices, QueueType
 from config.settings import get_settings
 from device_workers.device_worker import device_worker
 from device_workers.device_worker_dynamic_batch import (
     device_worker as device_worker_dynamic_batch,
 )
+from domain.worker_replacement import WorkerReplacementOutcome
 from fastapi import HTTPException
+from multihost import is_multihost_launch
 from telemetry.multiprocess_setup import mark_worker_dead
 from utils.decorators import log_execution_time
 from utils.logger import TTLogger
 from utils.simple_queue_factory import get_queue, get_task_queue
+
+WORKER_CLAIM_BARRIER_TIMEOUT_SECONDS = 1.0
+WORKER_TERMINATION_GRACE_PERIOD_SECONDS = 5.0
+STARTUP_ERROR_MAX_CHARS = 500
+# "error" of a failed startup; the first is cpp_server's for no live worker.
+NO_WORKERS_ALIVE = "no workers are alive"
+STARTUP_TIMED_OUT = "startup timed out"
 
 
 class Scheduler:
@@ -26,6 +40,8 @@ class Scheduler:
     def __init__(self):
         self.settings = get_settings()
         self.logger = TTLogger()
+        self._worker_retirement_lock = Lock()
+        self._worker_replacement_lock = Lock()
         self._setup_initial_variables()
         self._start_queues()
 
@@ -34,7 +50,8 @@ class Scheduler:
         # Task queue must use a standard queue that can serialize arbitrary objects
         # SharedMemoryChunkQueue is only for result streaming
         self.task_queue = get_task_queue(
-            queue_type=self.settings.queue_for_multiprocessing, size=10000
+            queue_type=self.settings.queue_for_multiprocessing,
+            size=self._get_max_queue_size(),
         )
         self.warmup_signals_queue = Queue(worker_count)
 
@@ -66,7 +83,17 @@ class Scheduler:
         return self.worker_count
 
     def _setup_initial_variables(self):
+        # Rank 0 of a multi-host (tt-run) launch: a restarted worker can't
+        # rejoin the other ranks, so worker failures end the whole job.
+        self.is_multihost = is_multihost_launch()
         self.is_ready = False
+        # Startup state of the current set of workers (see get_startup_state).
+        self.startup_time = None
+        self.first_ready_time = None
+        self.init_errors = {}
+        self.start_error = None
+        self.startup_failure_logged = False
+        self.startup_timeout_logged = False
         self.listener_running = True
         self.device_warmup_listener_running = True
         self.workers_to_open = []
@@ -141,6 +168,87 @@ class Scheduler:
 
         return True
 
+    def get_startup_state(self) -> dict:
+        """Startup state of the current workers, for /health and /tt-liveness."""
+        ready_time = self.first_ready_time
+        seconds = 0.0
+        if self.startup_time is not None:
+            end = time.monotonic() if ready_time is None else ready_time
+            seconds = end - self.startup_time
+        state = {
+            "ever_ready": ready_time is not None,
+            "startup_failed": False,
+            "startup_seconds": round(seconds, 1),
+        }
+        error, reason = NO_WORKERS_ALIVE, self._workers_failed_reason()
+        if reason is None:
+            error, reason = STARTUP_TIMED_OUT, self._startup_timeout_reason(seconds)
+        if reason is not None:
+            state.update(
+                startup_failed=True,
+                error=error,
+                startup_error=reason[:STARTUP_ERROR_MAX_CHARS],
+            )
+        return state
+
+    def _workers_failed_reason(self) -> str | None:
+        """First failure once no worker can become ready, logged once; None while
+        a worker is alive, not started yet, or being replaced."""
+        if self.first_ready_time is not None or self._worker_replacement_lock.locked():
+            return None
+        failures = dict(self.init_errors)
+        for worker_id, info in list(self.worker_info.items()):
+            if worker_id in failures:
+                continue
+            process = info["process"]
+            if not process.is_alive():
+                failures[worker_id] = self._exit_reason(worker_id, process.exitcode)
+        # After a failed start the remaining workers are never started.
+        expected = len(self.worker_info) if self.start_error else self.worker_count
+        if len(failures) < expected:
+            return None
+        reason = self.start_error or next(iter(failures.values()))
+        if not self.startup_failure_logged:
+            self.startup_failure_logged = True
+            self.logger.error(
+                f"All {self.worker_count} device worker(s) failed during startup; "
+                f"the server will not become ready. First error: {reason}"
+            )
+        return reason
+
+    @staticmethod
+    def _exit_reason(worker_id: str, exitcode: int | None) -> str:
+        """How a worker process ended before it was ready."""
+        if not exitcode:
+            return f"worker {worker_id} exited before it was ready"
+        if exitcode > 0:
+            return f"worker {worker_id} ended with exit code {exitcode}"
+        try:
+            name = f" ({signal.Signals(-exitcode).name})"
+        except ValueError:
+            name = ""
+        return f"worker {worker_id} was killed by signal {-exitcode}{name}"
+
+    def _startup_timeout_reason(self, seconds: float) -> str | None:
+        """Reason once startup_timeout_seconds passed with no ready worker."""
+        timeout = self.settings.startup_timeout_seconds
+        if timeout <= 0 or self.first_ready_time is not None or seconds <= timeout:
+            return None
+        if not self.startup_timeout_logged:
+            self.startup_timeout_logged = True
+            self.logger.error(
+                f"No device worker was ready after {timeout} seconds "
+                "(startup_timeout_seconds); reporting the startup as failed."
+            )
+        return f"not ready after {timeout} seconds (startup_timeout_seconds)"
+
+    def _record_init_failure(self, worker_id, error) -> None:
+        """Keep a worker's reported init error and check whether the startup failed."""
+        self.init_errors.setdefault(
+            worker_id, str(error) or f"worker {worker_id} failed to initialize"
+        )
+        self._workers_failed_reason()
+
     @log_execution_time("Scheduler - starting workers")
     async def start_workers(self):
         # keep result listener in the main event loop
@@ -154,9 +262,34 @@ class Scheduler:
         self.error_queue_listener_ref = asyncio.create_task(self.error_listener())
 
         self.logger.info(f"Workers to start: {self.worker_count}")
+        self.startup_time = time.monotonic()
 
         # Start workers and wait for completion
-        await self._start_workers_in_sequence()
+        try:
+            await self._start_workers_in_sequence()
+        except Exception as e:
+            text = str(e) or type(e).__name__
+            self.start_error = f"failed to start the workers: {text}"
+            self._workers_failed_reason()
+            raise
+
+        if self.is_multihost:
+            # worker_health_monitor only starts once a worker is ready; this
+            # covers a worker that dies (e.g. crashes) during startup.
+            self.multihost_startup_watch_ref = asyncio.create_task(
+                self._multihost_startup_watch()
+            )
+
+    async def _multihost_startup_watch(self):
+        while not self.is_ready and self.monitor_running:
+            dead = [
+                worker_id
+                for worker_id, info in self.worker_info.items()
+                if not info["process"].is_alive()
+            ]
+            if dead:
+                self._exit_multihost_job(f"worker(s) {dead} died during startup")
+            await asyncio.sleep(1.0)
 
     async def _start_workers_in_sequence(self):
         """Start workers one by one with a delay to avoid overload"""
@@ -177,6 +310,8 @@ class Scheduler:
         When restarting, pass queue_index from the worker's existing info so the
         correct result queue is used (worker_info is not reduced on restart).
         """
+        self._validate_training_worker_configuration()
+
         if worker_id is None:
             worker_id = (
                 self.workers_to_open.pop(0)
@@ -186,6 +321,10 @@ class Scheduler:
         worker_id = worker_id.lstrip("(").rstrip(")")
 
         self.logger.info(f"Starting worker {worker_id}")
+
+        # A (re)started worker may still become ready.
+        self.init_errors.pop(worker_id, None)
+        self.startup_failure_logged = False
 
         # Use existing queue index when restarting; otherwise assign by order
         if queue_index is not None:
@@ -198,6 +337,12 @@ class Scheduler:
             result_queue = self.result_queues_by_worker[worker_index]
         else:
             result_queue = self.result_queues_by_worker[0]
+
+        supports_worker_retirement = (
+            self.settings.model_service == ModelServices.TRAINING.value
+        )
+        retirement_event = ProcessEvent() if supports_worker_retirement else None
+        claim_lock = ProcessLock() if supports_worker_retirement else None
 
         p = Process(
             target=device_worker_dynamic_batch
@@ -214,6 +359,8 @@ class Scheduler:
                 == QueueType.MemoryQueue.value
                 else None,
                 self.cancel_queue,
+                retirement_event,
+                claim_lock,
             ),
             name=f"DeviceWorker-{worker_id}",
         )
@@ -226,46 +373,185 @@ class Scheduler:
             "is_ready": False,
             "error_count": 0,
             "queue_index": worker_index,  # ✅ Track which queue this worker uses
+            "retirement_event": retirement_event,
+            "claim_lock": claim_lock,
         }
 
         self.logger.info(f"Started worker {worker_id} with PID {p.pid}")
 
-    def restart_worker(self, worker_id: str):
-        """Restart a dead worker"""
-        old_info = self.worker_info.get(worker_id, {})
+    def _validate_training_worker_configuration(self) -> None:
+        if self.settings.model_service != ModelServices.TRAINING.value:
+            return
+        if self.settings.use_dynamic_batcher or self.settings.max_batch_size != 1:
+            raise ValueError(
+                "Training workers require use_dynamic_batcher=False and "
+                "max_batch_size=1 so force-deleting one job cannot terminate "
+                "unrelated jobs"
+            )
 
-        if old_info == {}:
-            raise ValueError(f"Worker ID {worker_id} not found in worker info")
-
-        restart_count = old_info.get("restart_count", 0) + 1
-
-        self.logger.warning(
-            f"Restarting dead worker {worker_id} (restart #{restart_count})"
+    def restart_worker(
+        self, worker_id: str, expected_process: Process | None = None
+    ) -> bool:
+        """Restart a failed worker, ignoring stale health-monitor observations."""
+        return self._perform_worker_replacement(
+            worker_id,
+            count_as_failure=True,
+            expected_process=expected_process,
         )
 
-        # Clean up old process if it exists
-        old_pid = None
-        if worker_id in self.worker_info:
+    def replace_worker(
+        self,
+        worker_id: str,
+        expected_pid: int | None = None,
+        worker_assignment: Any = None,
+    ) -> WorkerReplacementOutcome:
+        """Intentionally replace the expected worker without recording a failure."""
+        if worker_assignment is not None:
+            validation_outcome = self._validate_worker_retirement(
+                worker_id, expected_pid, worker_assignment
+            )
+            if validation_outcome is not None:
+                return validation_outcome
+
+        replaced = self._perform_worker_replacement(
+            worker_id,
+            count_as_failure=False,
+            expected_pid=expected_pid,
+        )
+        if replaced:
+            return WorkerReplacementOutcome.REPLACED
+
+        self._clear_expected_worker_assignment(
+            worker_assignment, (worker_id, expected_pid)
+        )
+        return WorkerReplacementOutcome.WORKER_MISMATCH
+
+    def mark_worker_retiring(self, worker_id: str, expected_pid: int) -> bool:
+        """Stop an expected worker from dequeuing more work."""
+        with self._worker_retirement_lock:
+            worker_info = self.worker_info.get(worker_id)
+            if worker_info is None or worker_info["process"].pid != expected_pid:
+                return False
+
+            retirement_event = worker_info.get("retirement_event")
+            if retirement_event is None:
+                return False
+
+            retirement_event.set()
+            return True
+
+    def _validate_worker_retirement(
+        self,
+        worker_id: str,
+        expected_pid: int,
+        worker_assignment: Any,
+    ) -> WorkerReplacementOutcome | None:
+        """Confirm behind the claim barrier that the job still owns the worker."""
+        expected_identity = (worker_id, expected_pid)
+        with self._worker_retirement_lock:
+            worker_info = self.worker_info.get(worker_id)
+            if worker_info is None or worker_info["process"].pid != expected_pid:
+                self._clear_expected_worker_assignment(
+                    worker_assignment, expected_identity
+                )
+                return WorkerReplacementOutcome.WORKER_MISMATCH
+            if (
+                worker_info.get("retirement_event") is None
+                or worker_info.get("claim_lock") is None
+            ):
+                return WorkerReplacementOutcome.RETRY_REQUIRED
+            retirement_event = worker_info["retirement_event"]
+            claim_lock = worker_info["claim_lock"]
+
+        acquired = claim_lock.acquire(timeout=WORKER_CLAIM_BARRIER_TIMEOUT_SECONDS)
+        if not acquired:
+            self.logger.warning(
+                f"Timed out waiting for worker {worker_id} claim to finish; "
+                "leaving it retired so force-delete can retry"
+            )
+            return WorkerReplacementOutcome.RETRY_REQUIRED
+
+        try:
+            with self._worker_retirement_lock:
+                current_info = self.worker_info.get(worker_id)
+                if current_info is not worker_info:
+                    self._clear_expected_worker_assignment(
+                        worker_assignment, expected_identity
+                    )
+                    return WorkerReplacementOutcome.WORKER_MISMATCH
+                if worker_assignment.identity != expected_identity:
+                    retirement_event.clear()
+                    return WorkerReplacementOutcome.ASSIGNMENT_RELEASED
+                return None
+        except Exception:
+            retirement_event.clear()
+            raise
+        finally:
+            claim_lock.release()
+
+    @staticmethod
+    def _clear_expected_worker_assignment(
+        worker_assignment: Any,
+        expected_identity: tuple[str, int | None],
+    ) -> None:
+        if (
+            worker_assignment is not None
+            and worker_assignment.identity == expected_identity
+        ):
+            worker_assignment.identity = None
+
+    def _perform_worker_replacement(
+        self,
+        worker_id: str,
+        count_as_failure: bool,
+        expected_process: Process | None = None,
+        expected_pid: int | None = None,
+    ) -> bool:
+        """Serialize termination and replacement of a worker process."""
+        with self._worker_replacement_lock:
+            old_info = self.worker_info.get(worker_id, {})
+            if not old_info:
+                raise ValueError(f"Worker ID {worker_id} not found in worker info")
+            if (
+                expected_process is not None
+                and old_info["process"] is not expected_process
+            ):
+                return False
+            if expected_pid is not None and old_info["process"].pid != expected_pid:
+                return False
+
+            restart_count = old_info.get("restart_count", 0) + (
+                1 if count_as_failure else 0
+            )
+            action = "Restarting" if count_as_failure else "Replacing"
+            self.logger.warning(f"{action} worker {worker_id}")
+
+            old_process = old_info["process"]
+            old_pid = old_process.pid
             try:
-                old_process = self.worker_info[worker_id]["process"]
-                old_pid = old_process.pid
                 if old_process.is_alive():
                     old_process.terminate()
-                    old_process.join(timeout=5.0)
+                    old_process.join(timeout=WORKER_TERMINATION_GRACE_PERIOD_SECONDS)
+                if old_process.is_alive():
+                    self.logger.warning(
+                        f"Worker {worker_id} did not terminate; killing it"
+                    )
+                    old_process.kill()
+                    old_process.join(timeout=WORKER_TERMINATION_GRACE_PERIOD_SECONDS)
+                if old_process.is_alive():
+                    raise RuntimeError(f"Worker {worker_id} could not be stopped")
             except Exception as e:
                 self.logger.error(f"Error cleaning up old worker {worker_id}: {e}")
-                self.logger.info(f"Old worker {worker_id} process does not exist")
+                raise
 
-        mark_worker_dead(old_pid)
+            mark_worker_dead(old_pid)
 
-        # Use same queue index so worker reuses its result queue
-        existing_queue_index = old_info.get("queue_index")
-
-        # Start new worker
-        self._start_worker(worker_id, queue_index=existing_queue_index)
-        self.worker_info[worker_id]["restart_count"] = restart_count
-        # pass the error count from old worker -1 to give it a chance to recover
-        self.worker_info[worker_id]["error_count"] = old_info.get("error_count", 1) - 1
+            self._start_worker(worker_id, queue_index=old_info.get("queue_index"))
+            self.worker_info[worker_id]["restart_count"] = restart_count
+            self.worker_info[worker_id]["error_count"] = (
+                max(old_info.get("error_count", 1) - 1, 0) if count_as_failure else 0
+            )
+            return True
 
     async def result_listener(self):
         """✅ Read from ALL worker queues in parallel using batch reads"""
@@ -339,6 +625,12 @@ class Scheduler:
                     self.listener_running = False
                     break
 
+                if self.is_multihost and result_key == -1:
+                    # Worker init failed; the other ranks wait for it forever.
+                    self._exit_multihost_job(
+                        f"worker {worker_id} failed to start: {error}"
+                    )
+
                 self.worker_info[worker_id]["error_count"] += 1
 
                 self.logger.warning(
@@ -346,6 +638,9 @@ class Scheduler:
                 )
 
                 self.logger.error(f"Error in worker {result_key}: {error}")
+
+                if result_key == -1:
+                    self._record_init_failure(worker_id, error)
 
                 # ``device_worker`` pushes ``(worker_id, -1, error)`` when init
                 # itself fails (see device_workers/device_worker.py). The int
@@ -379,13 +674,6 @@ class Scheduler:
                 if device_id is None:  # Shutdown signal
                     break
 
-                # "Worker reported ready" rather than "Device is warmed up":
-                # for SHM-proxy runners (SPRunner) this only confirms the
-                # Python worker side is up — the actual model-bearing peer
-                # may still be loading. The runner is responsible for
-                # delaying this signal until it has positively verified
-                # downstream readiness (see ``SPRunner.warmup`` and
-                # ``SP_REQUIRE_WARMUP_PING``).
                 self.logger.info(f"Worker {device_id} reported ready")
 
                 # Thread-safe device tracking
@@ -395,6 +683,7 @@ class Scheduler:
                 # Set ready as soon as first device is available
                 if not self.is_ready:
                     self.is_ready = True
+                    self.first_ready_time = time.monotonic()
                     self.logger.info(
                         f"First worker ({device_id}) reported ready; "
                         "starting worker health monitor and flipping /health to 200"
@@ -557,41 +846,73 @@ class Scheduler:
         """Monitor worker health and restart dead workers"""
         while self.monitor_running and self.is_ready:
             try:
-                dead_workers = []
+                workers_to_restart = {}
 
                 for worker_id, info in self.worker_info.items():
                     try:
                         process = info["process"]
                         if not process.is_alive():
-                            dead_workers.append(worker_id)
+                            workers_to_restart[worker_id] = process
                     except Exception as e:
                         self.logger.error(
                             f"Error checking worker {worker_id} health: {e}"
                         )
-                        dead_workers.append(worker_id)
+                        workers_to_restart[worker_id] = info["process"]
 
-                # check for any workers that have too many errors
+                # check for any workers that have too many errors. Not in
+                # multi-host mode: request errors (e.g. an invalid aspect
+                # ratio) count too, and there a restart means ending the job.
                 for worker_id, info in self.worker_info.items():
                     if (
-                        info.get("error_count", 0)
+                        not self.is_multihost
+                        and info.get("error_count", 0)
                         > self.settings.max_worker_restart_count
                     ):
-                        dead_workers.append(worker_id)
+                        workers_to_restart.setdefault(worker_id, info["process"])
                         self.logger.error(
                             f"Worker {worker_id} has too many errors ({info['error_count']}), restarting"
                         )
 
                 self.logger.info(
-                    f"Worker health check: {len(dead_workers)} dead workers found"
+                    f"Worker health check: {len(workers_to_restart)} "
+                    "workers need restart"
                 )
 
+                if self.is_multihost and workers_to_restart:
+                    self._exit_multihost_job(
+                        f"worker(s) {list(workers_to_restart)} died"
+                    )
+
                 # Restart dead workers (one failure must not block restarting others)
-                for worker_id in dead_workers:
-                    restart_count = self.worker_info[worker_id].get("restart_count", 0)
+                for worker_id, expected_process in workers_to_restart.items():
+                    worker_info = self.worker_info[worker_id]
+                    restart_count = worker_info.get("restart_count", 0)
+                    retirement_event = worker_info.get("retirement_event")
+                    is_retiring = (
+                        retirement_event is not None and retirement_event.is_set()
+                    )
+
+                    if is_retiring:
+                        try:
+                            await asyncio.to_thread(
+                                self.replace_worker,
+                                worker_id,
+                                expected_pid=expected_process.pid,
+                            )
+                        except Exception as e:
+                            self.logger.error(
+                                f"Failed to replace retired worker {worker_id}: {e}"
+                            )
+                            worker_info["is_ready"] = False
+                        continue
 
                     if restart_count < self.settings.max_worker_restart_count:
                         try:
-                            self.restart_worker(worker_id)
+                            await asyncio.to_thread(
+                                self.restart_worker,
+                                worker_id,
+                                expected_process=expected_process,
+                            )
                         except Exception as e:
                             self.logger.error(
                                 f"Failed to restart worker {worker_id}: {e}"
@@ -618,6 +939,23 @@ class Scheduler:
 
         self.logger.info("Worker health monitor stopped")
 
+    def _exit_multihost_job(self, reason: str) -> None:
+        """Stop this rank with a non-zero code so tt-run stops every rank.
+
+        The job is then relaunched cleanly; the ranks can't be re-synchronised
+        in place.
+        """
+        self.logger.error(f"Multi-host job cannot continue: {reason}. Exiting.")
+        for info in self.worker_info.values():
+            try:
+                process = info["process"]
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=5.0)
+            except Exception as e:
+                self.logger.error(f"Failed to kill worker during exit: {e}")
+        os._exit(1)
+
     async def deep_restart_workers(self):
         """Restart all workers"""
         self.logger.info("Deep restarting all workers")
@@ -639,12 +977,16 @@ class Scheduler:
         self.logger.info("Restarting queues after reset")
 
         self._setup_initial_variables()
+        # _setup_initial_variables() clears workers_to_open; recompute it (as __init__
+        # does) so there are actually workers to (re)start after the reset.
+        self.worker_count = self._calculate_worker_count()
         self._start_queues()
 
         self.logger.info("Starting new workers after reset")
 
-        # Start new workers
-        self.start_workers()
+        # Start new workers (start_workers is a coroutine; must be awaited or the
+        # new workers are never actually spawned -> model stays not-ready forever).
+        await self.start_workers()
 
         self.logger.info("All workers restarted successfully")
 

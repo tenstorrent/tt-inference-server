@@ -13,7 +13,7 @@ suite's ``defaults.env``. ``--limit-samples-mode`` selects a knob
 preset (see :mod:`presets`); a value already exported by the caller
 still wins.
 
-Result JSONs land under ``<ctx.output_path>/serving_bench/<suite>/``;
+Result JSONs land under ``<ctx.output_path>/serving_bench/<suite>/<attempt>/``;
 one ``Block(kind="serving_bench")`` per suite points at them so the
 unified report records the run. Forwarded to
 :func:`workflow_module.accept_blocks` like the other llm_tests runners.
@@ -25,12 +25,15 @@ import logging
 import os
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
 from report_module.schema import Block
+
+from test_module._test_common import report_model_fields
 
 from .presets import preset_env_for_mode
 
@@ -93,8 +96,13 @@ def run_serving_bench(ctx, suites: Optional[str] = None) -> List[ServingBenchRes
     results: List[ServingBenchResult] = []
     blocks: List[Block] = []
     for i, name in enumerate(names, 1):
-        out_dir = Path(ctx.output_path) / "serving_bench" / name
-        out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir = (
+            Path(ctx.output_path)
+            / "serving_bench"
+            / name
+            / f"attempt-{uuid.uuid4().hex}"
+        )
+        out_dir.mkdir(parents=True)
         logger.info(
             "[serving_bench] Running %d/%d: %s -> %s", i, len(names), name, target
         )
@@ -143,7 +151,7 @@ def run_serving_bench(ctx, suites: Optional[str] = None) -> List[ServingBenchRes
     accept_blocks(
         blocks,
         envelope={
-            "model_name": getattr(ctx.model_spec, "model_name", ""),
+            **report_model_fields(ctx.model_spec),
             "device": ctx.device.name
             if hasattr(ctx.device, "name")
             else str(ctx.device),

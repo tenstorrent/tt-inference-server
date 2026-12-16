@@ -14,8 +14,21 @@ from workflows.utils import get_repo_root_path
 from workflows.workflow_types import ModelType, WorkflowType
 
 
-def _spec(model_type, name="Llama-3.1-8B-Instruct"):
-    return SimpleNamespace(model_type=model_type, model_name=name)
+def _spec(model_type, name="Llama-3.1-8B-Instruct", hf_model_repo=None):
+    if hf_model_repo is None:
+        # EVAL_CONFIGS is keyed by the full HF repo id; map the default LLM
+        # name to its real repo so the routing lookups resolve.
+        hf_model_repo = (
+            "meta-llama/Llama-3.1-8B-Instruct"
+            if name == "Llama-3.1-8B-Instruct"
+            else name
+        )
+    return SimpleNamespace(
+        model_type=model_type,
+        model_name=name,
+        hf_model_repo=hf_model_repo,
+        device_model_spec=SimpleNamespace(vllm_args={}),
+    )
 
 
 def _rc(workflow="benchmarks", **kw):
@@ -32,6 +45,9 @@ def _rc(workflow="benchmarks", **kw):
         spec_decode=False,
         spec_decode_preset="full",
         spec_decode_warmup_requests=None,
+        spec_decode_metrics_url=None,
+        agentic_benchmark=None,
+        repeat_evals=1,
         agentic_traces_mode="full",
         agentic_traces_sources=None,
         agentic_traces_duration=None,
@@ -221,6 +237,21 @@ def test_selected_eval_tasks_eval_samples_filters_to_requested():
     assert [t.task_name for t in sel] == ["longbench_single_e"]
 
 
+def test_selected_eval_tasks_eval_tasks_selects_full_tasks():
+    from workflows.workflow_types import WorkflowVenvType as V
+
+    tasks = [
+        _ev_task("aime25", V.EVALS_COMMON),
+        _ev_task("gpqa_diamond_cot_zeroshot", V.EVALS_COMMON),
+        _ev_task("mmlu_generative", V.EVALS_COMMON),
+    ]
+    rc = SimpleNamespace(
+        eval_tasks="aime25", eval_samples=None, limit_samples_mode=None
+    )
+    sel = workflow_dispatch._selected_eval_tasks(tasks, rc)
+    assert [t.task_name for t in sel] == ["aime25"]
+
+
 def test_selected_eval_tasks_smoke_keeps_first_only():
     from workflows.workflow_types import WorkflowVenvType as V
 
@@ -273,6 +304,8 @@ def test_any_image_model_routes_to_v2(model_name, workflow):
         "Wan2.2-I2V-AniSora-V3.2",
         "Wan2.2-I2V-Distill-LightX2V",
         "Wan2.2-I2V-LoRA",
+        "MiniMax-H3-FL2VA-LightX2V",
+        "MiniMax-H3-Ref2VA-LightX2V",
     ],
 )
 @pytest.mark.parametrize("workflow", ["benchmarks", "evals", "spec_tests", "release"])
@@ -461,6 +494,19 @@ def test_agentic_traces_forwards_each_metrics_url_separately(monkeypatch, tmp_pa
     ]
     assert forwarded == ["worker-a:9000", "worker-b:9000/metrics"]
 
+    # unset, with submesh engines behind vllm-router: the engines' own /metrics (the router has none)
+    spec.device_model_spec.vllm_args = {
+        "data_parallel_size": 2,
+        "data_parallel_external_lb": True,
+    }
+    rc.agentic_traces_metrics_url = None
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+    assert [
+        argv[i + 1]
+        for i, token in enumerate(argv)
+        if token == "--agentic-traces-metrics-url"
+    ] == ["http://127.0.0.1:8001/metrics", "http://127.0.0.1:8002/metrics"]
+
 
 def test_release_child_forwards_the_metrics_urls(monkeypatch, tmp_path):
     spec = _spec(ModelType.LLM, name="Kimi-K2.7-Code")
@@ -489,7 +535,10 @@ def _patch_eval_configs(monkeypatch, *, agentic):
     venv = WorkflowVenvType.EVALS_AGENTIC if agentic else WorkflowVenvType.EVALS_COMMON
     cfg = SimpleNamespace(tasks=[SimpleNamespace(workflow_venv_type=venv)])
     monkeypatch.setattr(
-        eval_config, "EVAL_CONFIGS", {"Llama-3.1-8B-Instruct": cfg}, raising=False
+        eval_config,
+        "EVAL_CONFIGS",
+        {"meta-llama/Llama-3.1-8B-Instruct": cfg},
+        raising=False,
     )
 
 
@@ -576,6 +625,7 @@ def test_release_forwards_prefix_cache_and_spec_decode_flags(monkeypatch, tmp_pa
         spec_decode=True,
         spec_decode_preset="ci",
         spec_decode_warmup_requests=2,
+        spec_decode_metrics_url=["worker-a:9000"],
     )
     _patch_engine_dispatch(monkeypatch, tmp_path)
 
@@ -595,6 +645,51 @@ def test_release_forwards_prefix_cache_and_spec_decode_flags(monkeypatch, tmp_pa
     assert "--spec-decode" in argv
     assert argv[argv.index("--spec-decode-preset") + 1] == "ci"
     assert argv[argv.index("--spec-decode-warmup-requests") + 1] == "2"
+    assert argv[argv.index("--spec-decode-metrics-url") + 1] == "worker-a:9000"
+
+
+def test_spec_decode_forwards_each_metrics_url_separately(monkeypatch, tmp_path):
+    """Stringifying the list would forward a bogus "['http://...']" URL."""
+    spec = _spec(ModelType.LLM, name="Kimi-K2.7-Code")
+    rc = _rc(
+        workflow="benchmarks",
+        spec_decode=True,
+        spec_decode_metrics_url=["worker-a:9000", "worker-b:9000/metrics"],
+    )
+    monkeypatch.setattr(
+        workflow_dispatch, "get_default_workflow_root_log_dir", lambda: tmp_path
+    )
+
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+
+    def forwarded(argv):
+        return [
+            argv[i + 1]
+            for i, token in enumerate(argv)
+            if token == "--spec-decode-metrics-url"
+        ]
+
+    assert forwarded(argv) == ["worker-a:9000", "worker-b:9000/metrics"]
+
+    # Submesh engines behind vllm-router (its service port has no /metrics): unset URLs default to the engines'
+    # ports, explicit ones win, and a remote server keeps none (the engine ports are loopback-only on its host).
+    spec.device_model_spec.vllm_args = {
+        "data_parallel_size": 2,
+        "data_parallel_external_lb": True,
+    }
+    rc.spec_decode_metrics_url = None
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+    assert forwarded(argv) == [
+        "http://127.0.0.1:8001/metrics",
+        "http://127.0.0.1:8002/metrics",
+    ]
+    assert rc.spec_decode_metrics_url is None  # the caller's config is unchanged
+    rc.spec_decode_metrics_url = ["worker-a:9000"]
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+    assert forwarded(argv) == ["worker-a:9000"]
+    rc.spec_decode_metrics_url, rc.server_url = None, "https://remote.example"
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+    assert forwarded(argv) == []
 
 
 def test_release_forwards_agentic_traces_flags(monkeypatch, tmp_path):
@@ -622,6 +717,50 @@ def test_release_forwards_agentic_traces_flags(monkeypatch, tmp_path):
     )
 
 
+def test_agentic_forwards_benchmark_selection(monkeypatch, tmp_path):
+    spec = _spec(ModelType.LLM, name="Kimi-K2.7-Code")
+    rc = _rc(workflow="agentic", agentic_benchmark="tau3")
+    monkeypatch.setattr(
+        workflow_dispatch, "get_default_workflow_root_log_dir", lambda: tmp_path
+    )
+
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+
+    assert "run_agentic.py" in argv[0]
+    assert argv[argv.index("--agentic-benchmark") + 1] == "tau3"
+
+
+def test_agentic_omits_benchmark_when_unset(monkeypatch, tmp_path):
+    spec = _spec(ModelType.LLM, name="Kimi-K2.7-Code")
+    rc = _rc(workflow="agentic")
+    monkeypatch.setattr(
+        workflow_dispatch, "get_default_workflow_root_log_dir", lambda: tmp_path
+    )
+
+    argv = workflow_dispatch.build_engine_commands(spec, rc, "/tmp/spec.json")[0].argv
+
+    assert "--agentic-benchmark" not in argv
+
+
+def test_evals_forwards_repeat_as_engine_repeat(monkeypatch, tmp_path):
+    spec, rc = _spec(ModelType.LLM), _rc(workflow="evals", repeat_evals=3)
+    _patch_engine_dispatch(monkeypatch, tmp_path)
+
+    workflow_dispatch.dispatch_workflows(spec, rc, str(tmp_path / "spec.json"))
+
+    argv = _FakeRunner.captured[0].argv
+    assert argv[argv.index("--repeat") + 1] == "3"
+
+
+def test_evals_omits_repeat_when_one(monkeypatch, tmp_path):
+    spec, rc = _spec(ModelType.LLM), _rc(workflow="evals", repeat_evals=1)
+    _patch_engine_dispatch(monkeypatch, tmp_path)
+
+    workflow_dispatch.dispatch_workflows(spec, rc, str(tmp_path / "spec.json"))
+
+    assert "--repeat" not in _FakeRunner.captured[0].argv
+
+
 def test_release_without_the_opt_in_forwards_nothing_agentic_traces(
     monkeypatch, tmp_path
 ):
@@ -635,6 +774,41 @@ def test_release_without_the_opt_in_forwards_nothing_agentic_traces(
 
     argv = _FakeRunner.captured[0].argv
     assert not any(a.startswith("--agentic-traces") for a in argv)
+
+
+def test_argv_with_canonical_model_rewrites_bare_flag():
+    spec = _spec(
+        ModelType.AUDIO,
+        name="whisper-large-v3",
+        hf_model_repo="openai/whisper-large-v3",
+    )
+    argv = [
+        "run.py",
+        "--model",
+        "whisper-large-v3",
+        "--workflow",
+        "release",
+        "--device",
+        "p150",
+    ]
+    out = workflow_dispatch._argv_with_canonical_model(argv, spec)
+    assert out[out.index("--model") + 1] == "openai/whisper-large-v3"
+
+
+def test_engine_env_records_canonical_model_in_run_command(monkeypatch):
+    spec = _spec(
+        ModelType.AUDIO,
+        name="whisper-large-v3",
+        hf_model_repo="openai/whisper-large-v3",
+    )
+    monkeypatch.setattr(
+        workflow_dispatch.sys,
+        "argv",
+        ["run.py", "--model", "whisper-large-v3", "--workflow", "release"],
+    )
+    env = workflow_dispatch._engine_env(spec)
+    assert "--model openai/whisper-large-v3" in env["TT_RUN_COMMAND"]
+    assert "--model whisper-large-v3 " not in env["TT_RUN_COMMAND"] + " "
 
 
 if __name__ == "__main__":

@@ -9,15 +9,15 @@ import time as _time
 from typing import Annotated, Optional
 
 from config.constants import (
-    I2V_MODEL_NAMES,
     I2V_MODEL_RUNNERS,
     JobTypes,
-    ModelNames,
     ModelRunners,
 )
 from config.settings import settings
 from domain.video_generate_request import VideoGenerateRequest
 from domain.video_i2v_generate_request import (
+    MAX_BASE64_IMAGE_LEN,
+    MAX_IMAGE_BYTES,
     ImagePromptEntry,
     VideoI2VGenerateRequest,
 )
@@ -34,10 +34,21 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, JSONResponse
 from model_services.base_job_service import BaseJobService
+from pydantic import ValidationError
 from resolver.service_resolver import service_resolver
 from security.api_key_checker import get_api_key
+from starlette.background import BackgroundTask
 from telemetry.telemetry_client import TelemetryEvent
 from utils.decorators import log_execution_time
+from utils.image_manager import ImageManager
+from utils.media_downloader import (
+    MediaDownloadFetchError,
+    MediaDownloadPolicyError,
+    MediaDownloadTooLargeError,
+    download_media_url,
+    is_media_url,
+    redact_url,
+)
 from utils.video_manager import VideoManager
 
 router = APIRouter()
@@ -52,9 +63,17 @@ _OPENAPI_IMAGE_PLACEHOLDER = (
 )
 
 # Multipart safety knobs — same shape as Stability/Runway/OpenAI image edits.
-_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+_MAX_UPLOAD_BYTES = MAX_IMAGE_BYTES
 _UPLOAD_READ_CHUNK = 64 * 1024
 _ALLOWED_IMAGE_CONTENT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+
+
+def _unlink_quietly(path: str) -> None:
+    """Best-effort delete of a served temp file; never fail a response over cleanup."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def _validate_image_content_type(upload: UploadFile) -> None:
@@ -92,14 +111,33 @@ async def _read_capped_upload(upload: UploadFile) -> bytes:
     return b"".join(chunks)
 
 
+# "basic" omits steps and shape fields so it is valid on every model.
 _T2V_EXAMPLES = {
     "basic": {
-        "summary": "Text-to-video",
+        "summary": "Text-to-video (server defaults)",
         "value": {
             "prompt": "A serene mountain landscape with flowing water",
             "negative_prompt": "blurry, low quality",
-            "num_inference_steps": 20,
             "seed": 42,
+        },
+    },
+    "explicit_shape": {
+        "summary": "Text-to-video pinning the served shape explicitly",
+        "description": (
+            "Shape fields are validated against the shape this deployment "
+            "serves, not honoured as free variables -- the pipeline's traces "
+            "are captured for one shape at startup. A mismatch is a 422 that "
+            "names the served shape. `duration` is in seconds and is snapped to "
+            "the nearest legal frame count ((num_frames - 1) %% 8 == 0) before "
+            "the check, so 6 and 6.12 both resolve to 153 frames at 25 fps."
+        ),
+        "value": {
+            "prompt": "A serene mountain landscape with flowing water",
+            "seed": 42,
+            "duration": 6,
+            "fps": 25,
+            "height": 1088,
+            "width": 1920,
         },
     },
 }
@@ -109,7 +147,6 @@ _I2V_EXAMPLES = {
         "summary": "I2V with one conditioning image at frame 0",
         "value": {
             "prompt": "A serene mountain landscape with flowing water",
-            "num_inference_steps": 12,
             "seed": 42,
             "image_prompts": [
                 {"image": _OPENAPI_IMAGE_PLACEHOLDER, "frame_pos": 0},
@@ -120,11 +157,10 @@ _I2V_EXAMPLES = {
         "summary": "I2V with two conditioning images (start + end)",
         "value": {
             "prompt": "A serene mountain landscape with flowing water",
-            "num_inference_steps": 12,
             "seed": 42,
             "image_prompts": [
                 {"image": _OPENAPI_IMAGE_PLACEHOLDER, "frame_pos": 0},
-                {"image": _OPENAPI_IMAGE_PLACEHOLDER, "frame_pos": 80},
+                {"image": _OPENAPI_IMAGE_PLACEHOLDER, "frame_pos": -1},
             ],
         },
     },
@@ -138,24 +174,7 @@ def _is_i2v_only_deployment() -> bool:
     except ValueError:
         return False
 
-    if runner in I2V_MODEL_RUNNERS:
-        return True
-
-    # Every video runner except SP_RUNNER maps 1:1 to its model, so the check
-    # above is already conclusive for them and MODEL must not override it —
-    # a stale env var should never make a T2V deployment reject text prompts.
-    # SP_RUNNER proxies to a multihost peer and serves either T2V or I2V, so it
-    # is the one case where MODEL carries information the runner does not.
-    if runner is not ModelRunners.SP_RUNNER:
-        return False
-
-    model_env = os.getenv("MODEL")
-    if not model_env:
-        return False
-    try:
-        return ModelNames(model_env) in I2V_MODEL_NAMES
-    except ValueError:
-        return False
+    return runner in I2V_MODEL_RUNNERS
 
 
 def reject_text_to_video_on_i2v_deployment() -> None:
@@ -179,20 +198,116 @@ def reject_text_to_video_on_i2v_deployment() -> None:
     )
 
 
+async def _resolve_image_prompt_urls(request: VideoGenerateRequest) -> None:
+    """Download URL-valued image prompts and replace them with base64 (#4974).
+
+    Runs at the API layer, before the job is enqueued, so runners and workers
+    keep seeing base64 exactly as with inline submissions. Fetch failures map
+    to request-scoped HTTP statuses here instead of surfacing as a 500 from a
+    worker mid-job.
+    """
+    image_prompts = getattr(request, "image_prompts", None) or []
+    # One download budget for the whole request: 81 URL entries must not hold
+    # the connection open for 81 full timeouts.
+    deadline = _time.monotonic() + settings.media_url_timeout_seconds
+    for entry in image_prompts:
+        if not is_media_url(entry.image):
+            continue
+        try:
+            media_bytes = await download_media_url(entry.image, deadline=deadline)
+        except MediaDownloadPolicyError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except MediaDownloadTooLargeError as e:
+            raise HTTPException(status_code=413, detail=str(e))
+        except MediaDownloadFetchError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
+        image_b64 = base64.b64encode(media_bytes).decode("ascii")
+        # Assignment below bypasses field validation, but SP-runner workers
+        # re-validate ImagePromptEntry mid-job — enforce the field cap here so
+        # an operator-raised media_url_max_bytes fails at submit, not in the
+        # worker.
+        if len(image_b64) > MAX_BASE64_IMAGE_LEN:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"Downloaded media base64-encodes to {len(image_b64)} "
+                    f"chars, over the {MAX_BASE64_IMAGE_LEN}-char image cap"
+                ),
+            )
+        entry.image = image_b64
+
+
+# Request body cap for inline images. URL assets do not count: they are not in the body.
+MAX_INLINE_MEDIA_LEN = 64_000_000
+
+
+def _enforce_inline_media_total(request: VideoGenerateRequest) -> None:
+    lengths = [
+        len(entry.image)
+        for entry in getattr(request, "image_prompts", None) or []
+        if not is_media_url(entry.image)
+    ]
+    total = sum(lengths)
+    if total > MAX_INLINE_MEDIA_LEN:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"Inline media totals {total} base64 chars, over the "
+                f"{MAX_INLINE_MEDIA_LEN}-char cap; send large assets by URL"
+            ),
+        )
+
+
+def _decoded_image_size(b64: str, name: str) -> tuple[int, int]:
+    try:
+        return ImageManager().base64_to_pil_image(b64).size
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{name} is not a decodable image "
+                "(supported formats: PNG, JPEG, WebP, etc.)"
+            ),
+        ) from exc
+
+
+def _check_request_media(request: VideoGenerateRequest) -> None:
+    """Decode every image once, after URL downloads, so an unreadable image is
+    a 422 at submit rather than a failed job."""
+    for index, entry in enumerate(getattr(request, "image_prompts", None) or []):
+        _decoded_image_size(entry.image, f"image_prompts[{index}]")
+
+
+def _redact_media_urls(parameters: dict) -> None:
+    """Strip credentials from media URLs in a request dump; it is stored and echoed on every poll."""
+    for entry in parameters.get("image_prompts") or []:
+        if is_media_url(entry["image"]):
+            entry["image"] = redact_url(entry["image"])
+
+
 async def _submit_video_request(
     request: VideoGenerateRequest,
     service: BaseJobService,
 ):
-    """Shared submit logic for T2V and I2V generation endpoints.
-
-    Both endpoints behave identically once the request is parsed: the only
-    difference is the request schema (presence of ``image_prompts`` for I2V).
-    Keeping the body in one place avoids drift between the two code paths.
-    """
+    """Shared submit logic for the T2V and I2V generation endpoints."""
     try:
         service.scheduler.check_is_model_ready()
     except Exception:
-        raise HTTPException(status_code=405, detail="Model is not ready")
+        # 503, not 405: not-ready is temporary, and a 405 is never retried.
+        raise HTTPException(
+            status_code=503,
+            detail="Model is not ready",
+            headers={"Retry-After": "30"},
+        )
+
+    _enforce_inline_media_total(request)
+    # Echo the request as the client sent it: resolution below swaps URLs for
+    # their downloaded base64, which must not be returned on every job poll.
+    client_parameters = request.model_dump(mode="json")
+    _redact_media_urls(client_parameters)
+    await _resolve_image_prompt_urls(request)
+    _check_request_media(request)
 
     try:
         # Synchronous mode: process and return video directly
@@ -232,7 +347,9 @@ async def _submit_video_request(
             )
 
         # Async mode: create job and return job metadata
-        job_data = await service.create_job(JobTypes.VIDEO, request)
+        job_data = await service.create_job(
+            JobTypes.VIDEO, request, request_parameters=client_parameters
+        )
         return JSONResponse(content=job_data, status_code=202)
     except HTTPException:
         raise
@@ -311,13 +428,24 @@ async def submit_generate_video_i2v_upload(
     _validate_image_content_type(image)
     image_bytes = await _read_capped_upload(image)
     image_b64 = base64.b64encode(image_bytes).decode("ascii")
-    request = VideoI2VGenerateRequest(
-        prompt=prompt,
-        negative_prompt=negative_prompt,
-        num_inference_steps=num_inference_steps,
-        seed=seed,
-        image_prompts=[ImagePromptEntry(image=image_b64, frame_pos=frame_pos)],
-    )
+    # Unlike the JSON /i2v path (where FastAPI parses the body and returns 422),
+    # a validation error in this manual construction would surface as an
+    # unhandled 500 — so translate it to a 422.
+    try:
+        request = VideoI2VGenerateRequest(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            seed=seed,
+            num_inference_steps=num_inference_steps,
+            image_prompts=[ImagePromptEntry(image=image_b64, frame_pos=frame_pos)],
+        )
+    except ValidationError as e:
+        # e.errors() embeds the original ValueError in each entry's ``ctx``, which
+        # HTTPException's plain JSONResponse can't serialize (it would 500 while
+        # rendering the 422). Drop ctx/url so the detail is JSON-safe.
+        raise HTTPException(
+            status_code=422, detail=e.errors(include_url=False, include_context=False)
+        )
     return await _submit_video_request(request, service)
 
 
@@ -361,8 +489,10 @@ def get_jobs_metadata(
     return JSONResponse(content=job_data)
 
 
-@log_execution_time("Downloading video content", TelemetryEvent.DOWNLOAD_RESULT, None)
+# log_execution_time must sit below router.get(), or the router serves the
+# unwrapped function.
 @router.get("/generations/{job_id}/download")
+@log_execution_time("Downloading video content", TelemetryEvent.DOWNLOAD_RESULT, None)
 def download_video_content(
     job_id: str,
     request: Request,
@@ -386,14 +516,18 @@ def download_video_content(
     ):
         raise HTTPException(status_code=404, detail="Video content not available")
 
-    # Create a faststart temp file before serving
+    # Per-request faststart copy; deleted once the response is sent.
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
         faststart_path = tmp.name
     try:
         VideoManager.ensure_faststart(file_path, faststart_path)
         serve_path = faststart_path
+        cleanup = BackgroundTask(_unlink_quietly, faststart_path)
     except Exception:
+        # Remux failed: serve the original and drop the empty stub.
+        _unlink_quietly(faststart_path)
         serve_path = file_path
+        cleanup = None
 
     return FileResponse(
         serve_path,
@@ -402,6 +536,7 @@ def download_video_content(
         headers={
             "Content-Disposition": f"attachment; filename={os.path.basename(file_path)}"
         },
+        background=cleanup,
     )
 
 
@@ -412,7 +547,12 @@ def cancel_video_job(
     api_key: str = Security(get_api_key),
 ):
     """
-    Permanently cancel a video job and its stored assets.
+    Cancel a queued or running video job.
+
+    The job record is kept (its status moves to ``cancelling`` / ``cancelled``)
+    so it can still be listed and inspected. To remove the record and any
+    stored video file, call ``DELETE /generations/{job_id}`` once the job has
+    reached a terminal state.
 
     Returns:
         JSONResponse: Cancelled video job metadata.
@@ -425,3 +565,35 @@ def cancel_video_job(
         raise HTTPException(status_code=404, detail="Video job not found")
 
     return JSONResponse(content=status)
+
+
+@router.delete("/generations/{job_id}")
+async def delete_video_job(
+    job_id: str,
+    service: BaseJobService = Depends(service_resolver),
+    api_key: str = Security(get_api_key),
+):
+    """
+    Permanently delete a finished video job and its stored video file.
+
+    Only jobs in a terminal state (``completed``, ``failed``, ``cancelled``)
+    can be deleted. For a queued or running job, call
+    ``POST /generations/{job_id}/cancel`` first and delete once it has
+    reached a terminal state.
+
+    Returns:
+        JSONResponse: ``{"id": <job_id>, "object": "video", "deleted": true}``
+
+    Raises:
+        HTTPException: 404 if the job does not exist, 409 if it is still active.
+    """
+    try:
+        deleted = await service.delete_job(job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Video job not found")
+
+    return JSONResponse(
+        content={"id": job_id, "object": JobTypes.VIDEO.value, "deleted": True}
+    )

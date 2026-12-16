@@ -11,6 +11,7 @@ Each test verifies SetupConfig fields, setup_host() completion, and docker comma
 import json
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
@@ -19,11 +20,12 @@ import pytest
 
 from workflows.utils import get_repo_root_path
 from workflows.runtime_config import RuntimeConfig
-from workflows.validate_setup import validate_runtime_args
+from workflows.validate_setup import validate_custom_weights, validate_runtime_args
 from workflows.model_spec import (
     DeviceModelSpec,
     ImplSpec,
     ModelSpec,
+    derive_custom_weights_spec,
 )
 from workflows.run_docker_server import (
     generate_docker_run_command,
@@ -35,6 +37,7 @@ from workflows.workflow_types import (
     DeviceTypes,
     InferenceEngine,
     ModelSource,
+    ModelType,
 )
 
 # A tiny public HF model (~500KB, no auth required) for testing
@@ -76,6 +79,25 @@ def tiny_model_spec(tiny_impl, tiny_device_model_spec):
         tt_metal_commit="v1.0.0",
         vllm_commit="abc123",
         inference_engine=InferenceEngine.VLLM.value,
+        device_model_spec=tiny_device_model_spec,
+        docker_image="test-image:latest",
+        min_disk_gb=1,
+        min_ram_gb=1,
+    )
+
+
+@pytest.fixture
+def training_model_spec(tiny_impl, tiny_device_model_spec):
+    return ModelSpec(
+        device_type=DeviceTypes.N150,
+        impl=tiny_impl,
+        hf_model_repo=TINY_HF_REPO,
+        model_id=f"id_tt-transformers_{TINY_MODEL_NAME}_n150",
+        model_name=TINY_MODEL_NAME,
+        model_type=ModelType.TRAINING,
+        tt_metal_commit="v1.0.0",
+        vllm_commit="abc123",
+        inference_engine=InferenceEngine.MEDIA.value,
         device_model_spec=tiny_device_model_spec,
         docker_image="test-image:latest",
         min_disk_gb=1,
@@ -345,6 +367,20 @@ class TestSetupHostCombinations:
         )
         assert manager.check_setup() is False
 
+    def test_training_host_volume_check_setup_returns_true(
+        self, training_model_spec, temp_dir
+    ):
+        """Training + host volume: check_setup() returns True (the server's
+        from_pretrained fetches into its own HF cache)."""
+        manager = HostSetupManager(
+            model_spec=training_model_spec,
+            automatic=True,
+            jwt_secret="test_jwt",
+            hf_token="hf_test_token",
+            host_volume=str(temp_dir / "persistent_volume"),
+        )
+        assert manager.check_setup() is True
+
     def test_host_weights_dir_check_setup_with_valid_weights(
         self, tiny_model_spec, temp_dir
     ):
@@ -398,6 +434,43 @@ class TestSetupHostRunSetup:
 
         assert setup_config.host_model_volume_root is None
         assert setup_config.host_model_weights_mount_dir is None
+
+    def test_admitted_package_skips_hf_weight_setup_and_ram_heuristic(
+        self, tiny_model_spec, temp_dir
+    ):
+        """A package-backed launch uses package weights, not the HF host path."""
+        with patch.object(
+            HostSetupManager, "check_ram", side_effect=AssertionError("must not run")
+        ), patch.object(
+            HostSetupManager,
+            "setup_weights_huggingface",
+            side_effect=AssertionError("must not download"),
+        ):
+            setup_config = setup_host(
+                model_spec=tiny_model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="",
+                automatic_setup=True,
+                host_volume=str(temp_dir / "persistent_volume"),
+                package_provides_weights=True,
+            )
+
+        assert setup_config.model_source == ModelSource.NOACTION.value
+        assert setup_config.host_model_weights_mount_dir is None
+
+    def test_native_host_volume_still_enforces_ram_heuristic(
+        self, tiny_model_spec, temp_dir
+    ):
+        """The package exception must not weaken native/HF launch checks."""
+        with patch.object(HostSetupManager, "check_ram", return_value=False):
+            with pytest.raises(AssertionError, match="Insufficient host RAM"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="hf_test_token_123456",
+                    automatic_setup=True,
+                    host_volume=str(temp_dir / "persistent_volume"),
+                )
 
     def test_host_volume_mode_calls_setup_weights(
         self,
@@ -567,6 +640,73 @@ class TestSetupHostDockerCommand:
                 tiny_model_spec, runtime_config, config, json_fpath
             )
 
+    # What run.py --dev-mode binds from the checkout into a vLLM container
+    # (the helper above puts the checkout at /tmp).
+    DEV_SOURCE_MOUNTS = (
+        "src=/tmp/reference_config,dst=/home/container_app_user/app/reference_config",
+        "src=/tmp/utils,dst=/home/container_app_user/app/utils",
+        "src=/tmp/tests,dst=/home/container_app_user/app/tests",
+        "src=/tmp/vllm-tt-metal/src,dst=/home/container_app_user/app/src",
+    )
+
+    def test_dev_mode_mounts_the_checkout_source_over_the_image(
+        self, tiny_model_spec, mock_cli_args, temp_dir
+    ):
+        mock_cli_args.dev_mode = True
+        config = SetupConfig(model_spec=tiny_model_spec)
+        json_fpath = self._make_json_fpath(temp_dir)
+
+        docker_command, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+
+        cmd_str = _join_docker_cmd(docker_command)
+        for mount in self.DEV_SOURCE_MOUNTS:
+            assert mount in cmd_str
+
+    def test_dev_mode_without_source_mounts_runs_the_code_of_the_image(
+        self, tiny_model_spec, mock_cli_args, temp_dir
+    ):
+        """An image that is tested as it will be published keeps its own server code.
+
+        The exact spec still reaches the container: that part of dev mode stays.
+        """
+        mock_cli_args.dev_mode = True
+        mock_cli_args.no_source_mounts = True
+        config = SetupConfig(model_spec=tiny_model_spec)
+        json_fpath = self._make_json_fpath(temp_dir)
+
+        docker_command, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+
+        cmd_str = _join_docker_cmd(docker_command)
+        assert "/home/container_app_user/app/" not in cmd_str
+        assert (
+            f"type=bind,src={json_fpath},"
+            f"dst=/home/container_app_user/model_specs/{json_fpath.name},readonly"
+        ) in cmd_str
+        assert (
+            _find_env_var(docker_command, "RUNTIME_MODEL_SPEC_JSON_PATH")
+            == f"/home/container_app_user/model_specs/{json_fpath.name}"
+        )
+
+    def test_no_source_mounts_changes_nothing_outside_dev_mode(
+        self, tiny_model_spec, mock_cli_args, temp_dir
+    ):
+        config = SetupConfig(model_spec=tiny_model_spec)
+        json_fpath = self._make_json_fpath(temp_dir)
+
+        plain, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+        mock_cli_args.no_source_mounts = True
+        with_switch, _ = self._generate_cmd(
+            tiny_model_spec, mock_cli_args, config, json_fpath
+        )
+
+        assert with_switch == plain
+
     def test_default_mode_docker_command(
         self, tiny_model_spec, mock_cli_args, temp_dir
     ):
@@ -713,6 +853,29 @@ class TestVllmOverrideCliArgs:
 
     def test_false_and_null_omitted(self):
         assert _vllm_override_cli_args('{"a": false, "b": null}') == []
+
+    def test_list_stays_a_single_json_token(self):
+        # The host cannot see vLLM's nargs, so it never splits; the container
+        # entrypoint does. --allowed-origins (nargs=None, type=json.loads) only
+        # parses in this form.
+        assert _vllm_override_cli_args(
+            '{"allowed-origins": ["https://a.example", "https://b.example"]}'
+        ) == [
+            "--allowed-origins",
+            '["https://a.example", "https://b.example"]',
+        ]
+        assert _vllm_override_cli_args(
+            '{"served-model-name": ["Llama-3.1-8B-Instruct", "local-llm"]}'
+        ) == [
+            "--served-model-name",
+            '["Llama-3.1-8B-Instruct", "local-llm"]',
+        ]
+
+    def test_dict_stays_a_single_json_token(self):
+        assert _vllm_override_cli_args('{"hf-overrides": {"max_seq_len": 4096}}') == [
+            "--hf-overrides",
+            '{"max_seq_len": 4096}',
+        ]
 
     def test_none_and_empty_and_malformed_return_empty(self):
         assert _vllm_override_cli_args(None) == []
@@ -936,3 +1099,577 @@ class TestSetupWeightsHostVolumeResume:
             mock_run.return_value.returncode = 1
             with pytest.raises(AssertionError):
                 manager.setup_weights_huggingface()
+
+
+CUSTOM_LABEL_HF = "myorg/llama-3.1-8b-finetune"
+CUSTOM_LABEL_HF_NAME = "llama-3.1-8b-finetune"
+CUSTOM_LABEL_LOCAL = "my-local-finetune"
+
+
+class TestDeriveCustomWeightsSpec:
+    """derive_custom_weights_spec re-keys a base spec onto a custom identity."""
+
+    def test_identity_fields_overridden(self, tiny_model_spec):
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_HF)
+
+        assert derived.model_name == CUSTOM_LABEL_HF_NAME
+        assert derived.hf_model_repo == CUSTOM_LABEL_HF
+        assert derived.hf_weights_repo == CUSTOM_LABEL_HF
+        assert derived.model_id == (
+            f"id_{tiny_model_spec.impl.impl_name}_{CUSTOM_LABEL_HF_NAME}_n150"
+        )
+        # Custom-alone (no local path): vLLM --model is the label (a real HF repo),
+        # and /v1/models reports the label via served_model_name.
+        assert derived.device_model_spec.vllm_args["model"] == CUSTOM_LABEL_HF
+        assert (
+            derived.device_model_spec.vllm_args["served_model_name"] == CUSTOM_LABEL_HF
+        )
+
+    def test_local_model_path_points_vllm_model_at_mount(self, tiny_model_spec):
+        """local_model_path sets vLLM --model to the mount; label stays the served name."""
+        container_path = "/home/container_app_user/readonly_weights_mount/my_weights"
+        derived = derive_custom_weights_spec(
+            tiny_model_spec, CUSTOM_LABEL_LOCAL, local_model_path=container_path
+        )
+        assert derived.device_model_spec.vllm_args["model"] == container_path
+        assert (
+            derived.device_model_spec.vllm_args["served_model_name"]
+            == CUSTOM_LABEL_LOCAL
+        )
+        # Identity/cache key is still the basename, independent of the model path.
+        assert derived.model_name == CUSTOM_LABEL_LOCAL
+        assert derived.hf_model_repo == CUSTOM_LABEL_LOCAL
+
+    def test_inherits_base_fields(self, tiny_model_spec):
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_HF)
+
+        # impl / device / engine / image inherited from the base spec.
+        assert derived.impl == tiny_model_spec.impl
+        assert derived.device_type == tiny_model_spec.device_type
+        assert derived.inference_engine == tiny_model_spec.inference_engine
+        assert derived.docker_image == tiny_model_spec.docker_image
+        assert (
+            derived.device_model_spec.max_context
+            == tiny_model_spec.device_model_spec.max_context
+        )
+
+    def test_base_spec_unmutated(self, tiny_model_spec):
+        base_name = tiny_model_spec.model_name
+        base_repo = tiny_model_spec.hf_model_repo
+        base_model_arg = tiny_model_spec.device_model_spec.vllm_args["model"]
+
+        derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_HF)
+
+        assert tiny_model_spec.model_name == base_name
+        assert tiny_model_spec.hf_model_repo == base_repo
+        assert tiny_model_spec.device_model_spec.vllm_args["model"] == base_model_arg
+
+    def test_bare_label_uses_basename(self, tiny_model_spec):
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_LOCAL)
+        assert derived.model_name == CUSTOM_LABEL_LOCAL
+        assert derived.hf_model_repo == CUSTOM_LABEL_LOCAL
+
+    def test_empty_label_raises(self, tiny_model_spec):
+        with pytest.raises(ValueError, match="non-empty"):
+            derive_custom_weights_spec(tiny_model_spec, "   ")
+
+
+class TestCustomWeightsIdentitySeparation:
+    """The derived model_name gives custom weights their own volume/cache subtree."""
+
+    def test_distinct_volume_id_and_cache_dir_from_base(
+        self, tiny_model_spec, temp_dir
+    ):
+        host_volume = str(temp_dir / "persistent_volume")
+        base_config = SetupConfig(model_spec=tiny_model_spec, host_volume=host_volume)
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_HF)
+        custom_config = SetupConfig(model_spec=derived, host_volume=host_volume)
+
+        assert base_config.docker_volume_name != custom_config.docker_volume_name
+        assert CUSTOM_LABEL_HF_NAME in custom_config.docker_volume_name
+        assert (
+            base_config.container_tt_metal_cache_dir
+            != custom_config.container_tt_metal_cache_dir
+        )
+        assert (
+            base_config.host_tt_metal_cache_dir != custom_config.host_tt_metal_cache_dir
+        )
+        assert custom_config.container_tt_metal_cache_dir == (
+            custom_config.cache_root
+            / "tt_metal_cache"
+            / f"cache_{CUSTOM_LABEL_HF_NAME}"
+        )
+
+    def test_two_labels_coexist_in_distinct_subtrees(self, tiny_model_spec, temp_dir):
+        host_volume = str(temp_dir / "persistent_volume")
+        spec_a = derive_custom_weights_spec(tiny_model_spec, "myorg/finetune-a")
+        spec_b = derive_custom_weights_spec(tiny_model_spec, "myorg/finetune-b")
+        config_a = SetupConfig(model_spec=spec_a, host_volume=host_volume)
+        config_b = SetupConfig(model_spec=spec_b, host_volume=host_volume)
+
+        assert config_a.docker_volume_name != config_b.docker_volume_name
+        assert config_a.host_model_volume_root != config_b.host_model_volume_root
+        assert config_a.host_tt_metal_cache_dir != config_b.host_tt_metal_cache_dir
+
+    def test_custom_plus_host_weights_binds_local_and_skips_hf(
+        self, tiny_model_spec, temp_dir
+    ):
+        """custom + --host-weights-dir loads local bytes (bind mount), never HF."""
+        weights_dir = temp_dir / "custom_weights"
+        weights_dir.mkdir()
+        (weights_dir / "config.json").write_text("{}")
+
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_LOCAL)
+        config = SetupConfig(model_spec=derived, host_weights_dir=str(weights_dir))
+
+        # Local bytes: bind mount, container path is the mount (not a HF snapshot).
+        assert config.host_model_weights_mount_dir.resolve() == weights_dir.resolve()
+        assert config.container_model_weights_path == (
+            config.container_readonly_model_weights_dir / weights_dir.name
+        )
+        assert config.host_model_weights_snapshot_dir is None
+
+    def test_custom_plus_host_weights_does_not_hit_hf(self, tiny_model_spec, temp_dir):
+        """setup_weights_huggingface early-returns for host_weights_dir: no download."""
+        weights_dir = temp_dir / "custom_weights"
+        weights_dir.mkdir()
+        (weights_dir / "config.json").write_text("{}")
+
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_LOCAL)
+        manager = HostSetupManager(
+            model_spec=derived,
+            automatic=True,
+            jwt_secret="test_jwt",
+            hf_token="hf_test_token",
+            host_weights_dir=str(weights_dir),
+        )
+        with patch("subprocess.run") as mock_run:
+            manager.setup_weights_huggingface()
+        mock_run.assert_not_called()
+
+
+class TestValidateCustomWeights:
+    """validate_custom_weights fail-fast checks for source-of-bytes consistency."""
+
+    def _config(self, **overrides):
+        defaults = {
+            "model": TINY_MODEL_NAME,
+            "device": "n150",
+            "workflow": "server",
+            "docker_server": True,
+            "custom_weights": None,
+            "host_weights_dir": None,
+        }
+        defaults.update(overrides)
+        return RuntimeConfig(**defaults)
+
+    def test_noop_when_custom_weights_unset(self, tiny_model_spec):
+        # Should not raise and not require any weights.
+        validate_custom_weights(tiny_model_spec, self._config())
+
+    def test_host_weights_valid_dir_passes(self, tiny_model_spec, temp_dir):
+        weights_dir = temp_dir / "weights"
+        weights_dir.mkdir()
+        (weights_dir / "config.json").write_text("{}")
+        (weights_dir / "tokenizer.json").write_text("{}")
+        (weights_dir / "model.safetensors").write_bytes(b"\x00" * 8)
+
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_LOCAL)
+        cfg = self._config(
+            custom_weights=CUSTOM_LABEL_LOCAL, host_weights_dir=str(weights_dir)
+        )
+        validate_custom_weights(derived, cfg)
+
+    def test_host_weights_missing_dir_raises(self, tiny_model_spec):
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_LOCAL)
+        cfg = self._config(
+            custom_weights=CUSTOM_LABEL_LOCAL,
+            host_weights_dir="/nonexistent/weights/path",
+        )
+        with pytest.raises(ValueError, match="does not exist"):
+            validate_custom_weights(derived, cfg)
+
+    def test_host_weights_incomplete_dir_raises(self, tiny_model_spec, temp_dir):
+        weights_dir = temp_dir / "empty_weights"
+        weights_dir.mkdir()
+
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_LOCAL)
+        cfg = self._config(
+            custom_weights=CUSTOM_LABEL_LOCAL, host_weights_dir=str(weights_dir)
+        )
+        with pytest.raises(ValueError, match="recognizable model weights layout"):
+            validate_custom_weights(derived, cfg)
+
+    def test_bare_label_without_host_weights_raises(self, tiny_model_spec):
+        """A non-repo-like label with no --host-weights-dir cannot be an HF repo."""
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_LOCAL)
+        cfg = self._config(custom_weights=CUSTOM_LABEL_LOCAL, host_weights_dir=None)
+        with pytest.raises(ValueError, match="form 'org/name'"):
+            validate_custom_weights(derived, cfg)
+
+    def test_repo_label_without_host_weights_passes(self, tiny_model_spec):
+        """An org/name label is accepted as an HF repo id (Hub access checked later)."""
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_HF)
+        cfg = self._config(custom_weights=CUSTOM_LABEL_HF, host_weights_dir=None)
+        validate_custom_weights(derived, cfg)
+
+
+class TestCustomWeightsDockerCommand:
+    """Custom-weights deploys mount the derived runtime spec into the container."""
+
+    def _make_json_fpath(self, temp_dir):
+        json_fpath = temp_dir / "runtime_model_spec.json"
+        json_fpath.write_text("{}")
+        return json_fpath
+
+    def _generate_cmd(self, model_spec, runtime_config, config, json_fpath):
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path",
+            return_value=Path("/tmp"),
+        ), patch("workflows.run_docker_server.DeviceTypes"), patch(
+            "workflows.run_docker_server.short_uuid", return_value="test123"
+        ):
+            return generate_docker_run_command(
+                model_spec, runtime_config, config, json_fpath
+            )
+
+    def test_runtime_spec_mounted_without_dev_mode(
+        self, tiny_model_spec, mock_cli_args, temp_dir
+    ):
+        """Runtime spec is mounted even when dev_mode is off, so the container
+        uses the derived spec instead of the (absent) label."""
+        derived = derive_custom_weights_spec(tiny_model_spec, CUSTOM_LABEL_HF)
+        mock_cli_args.custom_weights = CUSTOM_LABEL_HF
+        mock_cli_args.dev_mode = False
+        config = SetupConfig(model_spec=derived)
+        json_fpath = self._make_json_fpath(temp_dir)
+
+        docker_command, _ = self._generate_cmd(
+            derived, mock_cli_args, config, json_fpath
+        )
+
+        cmd_str = _join_docker_cmd(docker_command)
+        assert str(json_fpath) in cmd_str
+        assert _find_env_var(docker_command, "RUNTIME_MODEL_SPEC_JSON_PATH") is not None
+        # No dev source mounts when dev_mode is off.
+        assert "/app/src" not in cmd_str
+
+
+@pytest.mark.parametrize("storage", ["host_volume", "host_hf_cache"])
+@pytest.mark.parametrize("shared", [False, True])
+def test_pinned_host_download_mounts_exact_snapshot_readonly(
+    storage, shared, tmp_path, mock_cli_args, monkeypatch, tiny_model_spec
+):
+    from workflows.workflow_types import WorkflowVenvType
+
+    spec = tiny_model_spec
+    spec.device_model_spec.vllm_args.update(
+        revision="a" * 40, tokenizer_revision="a" * 40
+    )
+    spec.metadata["checkpoint_index"] = "model.safetensors.index.json"
+    manager = HostSetupManager(
+        model_spec=spec, hf_token="test-token", **{storage: str(tmp_path / "store")}
+    )
+    config = manager.setup_config
+    revision = spec.device_model_spec.vllm_args["revision"]
+    snapshot = config.host_model_weights_snapshot_dir
+    assert snapshot.name == revision
+    # An old mutable download cannot bypass the pinned checkpoint preparation.
+    old = tmp_path / "store" / "weights" / spec.model_name
+    old.mkdir(parents=True)
+    for filename in ("model.safetensors", "config.json", "tokenizer.json"):
+        (old / filename).write_text("old")
+    assert not manager.check_setup()
+
+    venv = MagicMock()
+    venv.venv_path = tmp_path / "venv"
+    (venv.venv_path / "bin").mkdir(parents=True)
+    (venv.venv_path / "bin/hf").touch()
+    commands = []
+
+    def download(command):
+        commands.append(command)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        blobs = snapshot.parents[1] / "blobs"
+        blobs.mkdir(exist_ok=True)
+        for filename in ("model.safetensors", "config.json", "tokenizer.json"):
+            if shared and filename == "model.safetensors":
+                shared_file = snapshot.parents[2] / "blobs" / "ab" / "abcdef"
+                shared_file.parent.mkdir(parents=True)
+                shared_file.write_text("pinned")
+                (blobs / filename).symlink_to("../../blobs/ab/abcdef")
+            else:
+                (blobs / filename).write_text("pinned")
+            (snapshot / filename).symlink_to(Path("../../blobs") / filename)
+        (snapshot / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {"weight": "model.safetensors"}})
+        )
+        return MagicMock(returncode=0)
+
+    monkeypatch.setenv("HF_TOKEN", "test-token")
+    with patch(
+        "workflows.setup_host.VENV_CONFIGS", {WorkflowVenvType.HF_SETUP: venv}
+    ), patch("workflows.setup_host.subprocess.run", side_effect=download):
+        manager.setup_weights_huggingface()
+    command = commands[0]
+    assert command[command.index("--revision") + 1] == revision
+    assert command[command.index("--cache-dir") + 1] == str(snapshot.parents[2])
+    assert "--local-dir" not in command
+    assert (snapshot / "model.safetensors").read_text() == "pinned"
+    assert not manager.check_setup()  # verify/resume even after an earlier download
+
+    json_path = tmp_path / "model_spec.json"
+    json_path.write_text("{}")
+    docker, _ = TestSetupHostDockerCommand()._generate_cmd(
+        spec, mock_cli_args, config, json_path
+    )
+    assert _find_env_var(docker, "MODEL_WEIGHTS_DIR") == str(
+        config.container_model_weights_path
+    )
+    assert str(config.container_model_weights_path).endswith("/snapshots/" + revision)
+    mount = f"type=bind,src={snapshot.parents[1]},dst={config.container_model_weights_mount_dir},readonly"
+    assert mount in docker  # includes snapshot and its relative blob symlinks
+
+    # Recreate only the generated read-only mounts under a fresh root. This
+    # reproduces Docker's path visibility without requiring a Docker daemon.
+    container_root = tmp_path / "container"
+    for arg in docker:
+        if (
+            isinstance(arg, str)
+            and arg.startswith("type=bind,")
+            and arg.endswith(",readonly")
+        ):
+            fields = dict(part.split("=", 1) for part in arg.split(",") if "=" in part)
+            source = Path(fields["src"])
+            target = container_root / fields["dst"].lstrip("/")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target, symlinks=True)
+            else:
+                shutil.copy2(source, target)
+    container_snapshot = container_root / str(
+        config.container_model_weights_path
+    ).lstrip("/")
+    assert (container_snapshot / "model.safetensors").read_text() == "pinned"
+
+
+@pytest.mark.parametrize("broken_symlink", [False, True])
+def test_pinned_checkpoint_rejects_missing_indexed_shard(
+    tmp_path, broken_symlink, tiny_model_spec
+):
+
+    spec = tiny_model_spec
+    spec.device_model_spec.vllm_args.update(
+        revision="a" * 40, tokenizer_revision="a" * 40
+    )
+    spec.metadata["checkpoint_index"] = "model.safetensors.index.json"
+    manager = HostSetupManager(
+        model_spec=spec, hf_token="test-token", host_volume=str(tmp_path)
+    )
+    for name in ("model-1.safetensors", "config.json", "tokenizer.json"):
+        (tmp_path / name).write_text("present")
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {"weight_map": {"a": "model-1.safetensors", "b": "model-2.safetensors"}}
+        )
+    )
+    if broken_symlink:
+        (tmp_path / "model-2.safetensors").symlink_to("missing-blob")
+    assert not manager.check_model_weights_dir(tmp_path)
+
+
+def test_pinned_failed_host_download_cannot_fall_back_to_other_weights(
+    tmp_path, monkeypatch, tiny_model_spec
+):
+    from workflows.workflow_types import WorkflowVenvType
+
+    spec = tiny_model_spec
+    spec.device_model_spec.vllm_args.update(
+        revision="a" * 40, tokenizer_revision="a" * 40
+    )
+    spec.metadata["checkpoint_index"] = "model.safetensors.index.json"
+    manager = HostSetupManager(
+        model_spec=spec, hf_token="test-token", host_volume=str(tmp_path)
+    )
+    venv = MagicMock()
+    venv.venv_path = tmp_path / "venv"
+    (venv.venv_path / "bin").mkdir(parents=True)
+    (venv.venv_path / "bin/hf").touch()
+    monkeypatch.setenv("HF_TOKEN", "test-token")
+    with patch(
+        "workflows.setup_host.VENV_CONFIGS", {WorkflowVenvType.HF_SETUP: venv}
+    ), patch(
+        "workflows.setup_host.subprocess.run", return_value=MagicMock(returncode=1)
+    ), patch.object(manager, "check_model_weights_dir", return_value=True):
+        with pytest.raises(RuntimeError, match="Pinned checkpoint download failed"):
+            manager.setup_weights_huggingface()
+
+
+def test_unpinned_host_hf_cache_does_not_mount_shared_blobs(
+    tmp_path, tiny_model_spec, mock_cli_args
+):
+    root = tmp_path / "cache"
+    snapshot = (
+        root
+        / "hub"
+        / "models--hf-internal-testing--tiny-random-gpt2"
+        / "snapshots"
+        / ("a" * 40)
+    )
+    snapshot.mkdir(parents=True)
+    refs = snapshot.parents[1] / "refs"
+    refs.mkdir()
+    (refs / "main").write_text("a" * 40)
+    shared = root / "hub" / "blobs"
+    shared.mkdir()
+    config = SetupConfig(model_spec=tiny_model_spec, host_hf_cache=str(root))
+    assert config.host_model_weights_snapshot_dir == snapshot
+    json_path = tmp_path / "model_spec.json"
+    json_path.write_text("{}")
+    docker, _ = TestSetupHostDockerCommand()._generate_cmd(
+        tiny_model_spec, mock_cli_args, config, json_path
+    )
+    assert not any(f"src={shared}," in arg for arg in docker)
+
+
+def test_pinned_unsharded_checkpoint_uses_normal_format_validation(
+    tmp_path, tiny_model_spec
+):
+    tiny_model_spec.device_model_spec.vllm_args.update(
+        revision="a" * 40, tokenizer_revision="a" * 40
+    )
+    manager = HostSetupManager(model_spec=tiny_model_spec, host_volume=str(tmp_path))
+    for name in ("model.safetensors", "config.json", "tokenizer.json"):
+        (tmp_path / name).write_text("present")
+    assert manager.check_model_weights_dir(tmp_path)
+
+
+def test_pinned_checkpoint_accepts_legacy_safetensors_shard_prefix(
+    tmp_path, tiny_model_spec
+):
+    """K2-Horizon-7B ships pytorch_model-*.safetensors shards with an HF index."""
+    tiny_model_spec.device_model_spec.vllm_args.update(
+        revision="a" * 40, tokenizer_revision="a" * 40
+    )
+    manager = HostSetupManager(model_spec=tiny_model_spec, host_volume=str(tmp_path))
+    shards = [f"pytorch_model-0000{i}-of-00002.safetensors" for i in (1, 2)]
+    for name in shards + ["config.json", "tokenizer.json"]:
+        (tmp_path / name).write_text("present")
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"a": shards[0], "b": shards[1]}})
+    )
+    assert manager.check_model_weights_dir(tmp_path)
+    assert manager.setup_config.model_weights_format == "hf"
+
+
+H3_LX2V_ADAPTER = "minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16.safetensors"
+H3_LX2V_METADATA = {
+    "hf_download_excludes": ["FL2VA/*", "Ref2VA/*", "transformer_ref/*"],
+    "hf_required_globs": ["transformer/config.json", "transformer/*.safetensors"],
+    "hf_extra_files": [
+        {
+            "repo": "lightx2v/Minimax-h3-Turbo",
+            "filename": H3_LX2V_ADAPTER,
+            "local_subdir": "lightx2v",
+        }
+    ],
+}
+
+
+class TestSpecDrivenHfDownload:
+    """A spec's metadata narrows the snapshot download, adds single-file downloads from
+    other repos, and gates the completeness check on both."""
+
+    @pytest.fixture
+    def manager(self, tiny_model_spec, temp_dir):
+        import dataclasses
+
+        spec = dataclasses.replace(tiny_model_spec, metadata=H3_LX2V_METADATA)
+        mgr = HostSetupManager(
+            model_spec=spec,
+            hf_token="hf_test_token_123456",
+            host_volume=str(temp_dir / "persistent_volume"),
+        )
+        venv = MagicMock()
+        venv.venv_path = temp_dir / "fake_venv"
+        (venv.venv_path / "bin").mkdir(parents=True, exist_ok=True)
+        (venv.venv_path / "bin" / "hf").write_text("#!/bin/bash")
+        with patch("workflows.setup_host.VENV_CONFIGS") as mock_venv_configs:
+            mock_venv_configs.__getitem__ = MagicMock(return_value=venv)
+            yield mgr
+
+    @staticmethod
+    def _weights_dir(manager):
+        return (
+            manager.setup_config.host_model_volume_root
+            / "weights"
+            / manager.model_spec.model_name
+        )
+
+    @classmethod
+    def _write_complete_snapshot(cls, manager):
+        root = cls._weights_dir(manager)
+        (root / "transformer").mkdir(parents=True)
+        (root / "transformer" / "config.json").write_text("{}")
+        (root / "transformer" / "model-00001.safetensors").write_text("w")
+        (root / "model_index.json").write_text("{}")
+        (root / "lightx2v").mkdir()
+        (root / "lightx2v" / H3_LX2V_ADAPTER).write_text("w")
+        return root
+
+    def test_snapshot_download_adds_metadata_excludes(self, manager):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            manager.setup_weights_huggingface()
+        snapshot_cmd = mock_run.call_args_list[0].args[0]
+        excludes = [
+            snapshot_cmd[i + 1]
+            for i, arg in enumerate(snapshot_cmd)
+            if arg == "--exclude"
+        ]
+        assert excludes == ["original/**", "FL2VA/*", "Ref2VA/*", "transformer_ref/*"]
+
+    def test_extra_files_download_into_weights_subdir(self, manager):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            manager.setup_weights_huggingface()
+        assert mock_run.call_count == 2
+        extra_cmd = mock_run.call_args_list[1].args[0]
+        assert extra_cmd[1:4] == [
+            "download",
+            "lightx2v/Minimax-h3-Turbo",
+            H3_LX2V_ADAPTER,
+        ]
+        assert extra_cmd[extra_cmd.index("--local-dir") + 1] == str(
+            self._weights_dir(manager) / "lightx2v"
+        )
+
+    def test_extra_file_download_failure_raises(self, manager):
+        with patch("subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0),
+                MagicMock(returncode=1),
+            ]
+            with pytest.raises(AssertionError):
+                manager.setup_weights_huggingface()
+
+    def test_complete_snapshot_passes(self, manager):
+        root = self._write_complete_snapshot(manager)
+        assert manager.check_model_weights_dir(root) is True
+
+    def test_missing_required_glob_is_incomplete(self, manager):
+        root = self._write_complete_snapshot(manager)
+        (root / "transformer" / "config.json").unlink()
+        assert manager.check_model_weights_dir(root) is False
+
+    def test_missing_extra_file_is_incomplete(self, manager):
+        root = self._write_complete_snapshot(manager)
+        (root / "lightx2v" / H3_LX2V_ADAPTER).unlink()
+        assert manager.check_model_weights_dir(root) is False
+
+    def test_interrupted_download_is_incomplete(self, manager):
+        root = self._write_complete_snapshot(manager)
+        partial = root / ".cache" / "huggingface" / "download" / "transformer"
+        partial.mkdir(parents=True)
+        (partial / "abc.incomplete").write_text("")
+        assert manager.check_model_weights_dir(root) is False

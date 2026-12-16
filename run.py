@@ -27,6 +27,7 @@ from workflows.log_setup import setup_run_logger  # noqa: E402
 from workflows.model_spec import (  # noqa: E402
     MODEL_SPECS,
     ModelSpec,
+    derive_custom_weights_spec,
     export_model_specs_json,
     get_runtime_model_spec,
 )
@@ -36,11 +37,20 @@ from workflows.multihost_orchestrator import (
     is_multihost_deployment,
     setup_multihost_config,
 )
+from workflows.quetzal_package import resolve_quetzal_package_mount  # noqa: E402
+from workflows.requirements_cli import (
+    add_requirements_argument,
+    apply_requirements,
+    register_requirements_providers,
+    requirements_mode_in_argv,
+)
 from workflows.run_docker_server import (
+    collect_tt_triage_logs,
     format_docker_command,
     generate_docker_run_command,
 )
 from workflows.runtime_config import RuntimeConfig
+from workflows.eval_shard import parse_eval_shard  # noqa: E402
 from workflows.setup_host import setup_host
 from workflows.utils import (
     ensure_readwriteable_dir,
@@ -84,9 +94,9 @@ def _placeholder_llm(device):
     if device:
         want = device.lower()
         match = next((s for s in llms if s.device_type.name.lower() == want), None)
-        return (match.model_name, device) if match else None
+        return (match.hf_model_repo, device) if match else None
     spec = llms[0]
-    return spec.model_name, spec.device_type.name.lower()
+    return spec.hf_model_repo, spec.device_type.name.lower()
 
 
 def parse_arguments():
@@ -94,27 +104,49 @@ def parse_arguments():
     valid_devices = {device.name.lower() for device in DeviceTypes}
     valid_engines = {engine.to_string() for engine in InferenceEngine}
 
-    # Build valid models set, including full HF repo names for whisper models
+    # Build valid models set. The canonical model identifier is the full HF
+    # repo id (e.g. "meta-llama/Llama-3.1-8B-Instruct"); the bare basename
+    # (e.g. "Llama-3.1-8B-Instruct") is still accepted for backwards
+    # compatibility. Only full repo ids are listed as "Available models".
+    full_repo_models = set()
     valid_models = set()
     for _, config in MODEL_SPECS.items():
+        full_repo_models.add(config.hf_model_repo)
+        valid_models.add(config.hf_model_repo)
         valid_models.add(config.model_name)
 
     valid_impls = {config.impl.impl_name for _, config in MODEL_SPECS.items()}
+
+    # A requirements-driven run supplies the model from the document, which may
+    # name a model the catalog has never heard of, so the ``choices`` gate is
+    # dropped when --requirements-json is present.
+    requirements_mode = requirements_mode_in_argv()
+
     # required
     parser = argparse.ArgumentParser(
         description="A CLI for running workflows with optional docker, device, and workflow-args.",
-        epilog="\nAvailable models:\n  " + "\n  ".join(valid_models),
+        epilog="\nAvailable models:\n  " + "\n  ".join(sorted(full_repo_models)),
         formatter_class=argparse.RawTextHelpFormatter,
     )
+    # Not required at the argparse level: prefill_decode serves a mock stack
+    # chosen by --served-model and only needs a placeholder spec. Every other
+    # workflow still requires it -- enforced after parsing, where the
+    # workflow is known.
     parser.add_argument(
         "--model",
         required=False,
         default=None,
-        choices=valid_models,
-        help="Model to run. Required for every workflow except prefill_decode, "
-        "which serves a mock stack chosen by --served-model and only needs a "
-        "placeholder spec (auto-picked when --model is omitted).",
+        choices=None if requirements_mode else valid_models,
+        # metavar because `choices` holds every full HF repo id; without it
+        # argparse prints all of them in the usage line.
+        metavar="MODEL",
+        help="Model to run (full HF repo id, e.g. meta-llama/Llama-3.1-8B-Instruct). "
+        "Required for every workflow except prefill_decode, which serves a mock "
+        "stack chosen by --served-model and only needs a placeholder spec "
+        "(auto-picked when --model is omitted). Defaults from the document "
+        "when --requirements-json is given.",
     )
+    add_requirements_argument(parser)
     parser.add_argument(
         "--workflow",
         required=True,
@@ -169,15 +201,17 @@ def parse_arguments():
     parser.add_argument(
         "--service-port",
         type=str,
-        help="SERVICE_PORT",
-        default=os.getenv("SERVICE_PORT", "8000"),
+        default=None,
+        help="SERVICE_PORT. Defaults to the SERVICE_PORT env var, then 443 when "
+        "--server-url is an https URL without an explicit port, else 8000.",
     )
     parser.add_argument(
         "--server-url",
         type=str,
         default=None,
         help="Base URL of an already-running inference server to target (e.g. 'http://192.168.1.10'). "
-        "Overrides the default http://127.0.0.1. Use together with --service-port when not using --docker-server or --local-server.",
+        "Overrides the default http://127.0.0.1. Use together with --service-port when not using --docker-server or --local-server. "
+        "An explicit port in the URL wins; an https URL without a port defaults to 443 unless --service-port is given.",
     )
     parser.add_argument(
         "--bind-host",
@@ -210,6 +244,17 @@ def parse_arguments():
             "host source dirs (reference_config/, utils/, tests/, plus "
             "vllm-tt-metal/src or tt-media-server/) so live host edits are "
             "picked up. Has no effect when --runtime-model-spec-json is given."
+        ),
+    )
+    parser.add_argument(
+        "--no-source-mounts",
+        action="store_true",
+        help=(
+            "With --dev-mode and --docker-server: do not bind-mount the host "
+            "source dirs, so the container runs the server code of its image. "
+            "The spec is still resolved from the dev catalog and forwarded. For "
+            "an image that is tested as it will be published, one that was not "
+            "built from this checkout."
         ),
     )
     parser.add_argument(
@@ -279,6 +324,34 @@ def parse_arguments():
         "Text/LLM evals only.",
     )
     parser.add_argument(
+        "--eval-tasks",
+        type=str,
+        default=None,
+        help="Comma-separated eval task names: run only these of the model's eval "
+        "tasks, every sample of each (no --samples filter). For splitting a long eval "
+        "set across separate runs. Mutually exclusive with --eval-samples.",
+    )
+    parser.add_argument(
+        "--eval-shard",
+        type=str,
+        default=None,
+        help="Run shard i of N (0-based, 'i/N') of each selected eval task: every "
+        "N-th doc, from position i, of each leaf task's doc set (its configured "
+        "doc_ids, else the whole dataset), with no sample caps. The N shards are "
+        "disjoint and cover exactly that set; only `python -m "
+        "report_module.merge_eval_shards` over all N can grade a task PASS. "
+        "Mutually exclusive with --eval-samples and --limit-samples-mode.",
+    )
+    parser.add_argument(
+        "--repeat-evals",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Run --workflow evals N times, keeping each run's report under "
+        "run_NN/ and writing an aggregated summary/ (reuses the workflow engine's "
+        "--repeat). Default 1 (no summary).",
+    )
+    parser.add_argument(
         "--skip-system-sw-validation",
         action="store_true",
         help="Skips the system software validation step (no tt-smi or tt-topology verification)",
@@ -309,7 +382,7 @@ def parse_arguments():
         type=str,
         choices=["vllm", "genai", "aiperf", "guidellm"],
         default="vllm",
-        help="Benchmarking tool to use: 'vllm' for vLLM benchmark_serving.py (default), "
+        help="Benchmarking tool to use: 'vllm' for vLLM `vllm bench serve` (default), "
         "'genai' for genai-perf (Triton SDK), 'aiperf' for AIPerf (https://github.com/ai-dynamo/aiperf), "
         "'guidellm' for GuideLLM (https://github.com/vllm-project/guidellm). ",
     )
@@ -370,6 +443,35 @@ def parse_arguments():
         default=None,
         help="Host directory containing pre-downloaded model weights. "
         "For --local-server, tensor cache/logs still use the host volume path.",
+    )
+    parser.add_argument(
+        "--quetzal-package-root",
+        type=str,
+        default=None,
+        help=(
+            "Host path to the selected immutable Quetzal package directory. "
+            "Required with --impl quetzal for Docker and local servers; Docker "
+            "mounts it read-only at the model spec's QUETZAL_PACKAGE_ROOT."
+        ),
+    )
+    parser.add_argument(
+        "--kernel-cache-dir",
+        type=str,
+        default=None,
+        help="Host directory bind-mounted read-write as the container's tt-metal "
+        "kernel cache (TT_METAL_CACHE), so the kernels compiled in this run can "
+        "be baked into an image. Created if missing. Requires --docker-server. "
+        "Models served by the cpp server set their own TT_METAL_CACHE, so the "
+        "folder stays empty for them.",
+    )
+    parser.add_argument(
+        "--custom-weights",
+        type=str,
+        default=None,
+        help="Label giving custom weights their own identity, derived from the "
+        "base --model spec. Gets its own volume/cache subtree. With "
+        "--host-weights-dir the bytes come from local disk; without it the label "
+        "is the HuggingFace repo to download. Requires --model.",
     )
     parser.add_argument(
         "--image-user",
@@ -465,6 +567,24 @@ def parse_arguments():
         "tt-media-server/cpp_server/tokenizers/. Overrides the model derived from "
         "--model; lets you serve a model with no catalog entry. Defaults to the "
         "--model's HF repo, then run_stack.sh's built-in default.",
+    )
+
+    agentic_group = parser.add_argument_group(
+        "Agentic evals",
+        "Arguments for --workflow agentic (accuracy evals: tau3 / terminal-bench / "
+        "swe-bench), routed to the workflow engine",
+    )
+    agentic_group.add_argument(
+        "--agentic-benchmark",
+        type=str,
+        default=None,
+        help="Comma-separated agentic benchmark(s) to run under --workflow agentic, "
+        "or by the agentic child of --workflow release. "
+        "Aliases: tau3 (tau3_bench_*), tb2.0 (terminal_bench_2), tb2.1 "
+        "(terminal_bench_2_1), automationbench (automation_bench), swebench "
+        "(swe_bench_*). Raw task names are also "
+        "accepted. When unset (or 'all'), runs every EVALS_AGENTIC task configured "
+        "for the model.",
     )
 
     agentic_traces_group = parser.add_argument_group(
@@ -629,9 +749,12 @@ def parse_arguments():
     spec_decode_group.add_argument(
         "--spec-decode-preset",
         type=str,
-        choices=["ci", "full"],
+        choices=["ci", "full", "throughput"],
         default="full",
-        help="Preset for --spec-decode (default: full). 'ci' is a short regression sweep.",
+        help="Preset for --spec-decode (default: full). 'ci' is a short regression sweep; "
+        "'throughput' skips the qualitative categories and runs only the throughput grid. "
+        "SPEC_DECODE_ISLS / SPEC_DECODE_CONCURRENCIES (comma-separated env vars) replace "
+        "the preset's throughput ISLs / concurrencies.",
     )
     spec_decode_group.add_argument(
         "--spec-decode-warmup-requests",
@@ -639,6 +762,20 @@ def parse_arguments():
         default=None,
         help="Short chat-completion warmup requests sent before the spec-decode sweep "
         "(default: 4; 0 disables).",
+    )
+    spec_decode_group.add_argument(
+        "--spec-decode-metrics-url",
+        type=str,
+        action="append",
+        default=None,
+        metavar="URL",
+        help="Worker /metrics endpoint with the vllm:spec_decode_* counters, scraped "
+        "directly by the spec-decode driver before/after each AIPerf run (load stays "
+        "on the frontend). Accepts a full URL, host:port, or host:port/metrics. "
+        "Repeatable for multi-worker deployments; before/after deltas are summed "
+        "across endpoints. Without it the scrape hits --service-port, which in a "
+        "Dynamo deployment is the spec-decode-unaware frontend and yields 0/null "
+        "acceptance metrics.",
     )
 
     args = parser.parse_args()
@@ -649,6 +786,12 @@ def parse_arguments():
             "Use only one of them."
         )
     args.device = args.tt_device or args.device
+
+    # Before any model/device defaulting below: the document supplies both, and
+    # an off-catalog model would fail infer_default_device().
+    args.requirements_doc = None
+    if args.requirements_json:
+        apply_requirements(args, parser)
 
     if args.server_url and (args.docker_server or args.local_server):
         parser.error(
@@ -662,6 +805,36 @@ def parse_arguments():
             args.server_url = normalize_server_url(args.server_url)
         except ValueError as e:
             parser.error(str(e))
+    if args.service_port is None:
+        # Precedence: explicit --service-port > SERVICE_PORT env > 443 for an
+        # https --server-url without a port > 8000.
+        from utils.url_helpers import default_service_port
+
+        args.service_port = os.getenv("SERVICE_PORT") or default_service_port(
+            args.server_url
+        )
+    if args.custom_weights is not None:
+        if not args.custom_weights.strip():
+            parser.error("--custom-weights cannot be empty.")
+        if args.model is None:
+            parser.error(
+                "--custom-weights requires a base --model to inherit its spec "
+                "(impl, device configs, engine, docker image) from."
+            )
+        if args.runtime_model_spec_json:
+            parser.error(
+                "--custom-weights cannot be combined with --runtime-model-spec-json; "
+                "the runtime spec JSON is used as-is and already fixes the model identity."
+            )
+    if args.kernel_cache_dir:
+        if not args.docker_server:
+            parser.error("--kernel-cache-dir requires --docker-server.")
+        args.kernel_cache_dir = str(Path(args.kernel_cache_dir).expanduser().resolve())
+        if "," in args.kernel_cache_dir:
+            parser.error(
+                f"--kernel-cache-dir resolves to {args.kernel_cache_dir}, which "
+                "contains a comma; docker --mount separates its fields with commas."
+            )
     args.engine = (
         InferenceEngine.from_string(args.engine).value if args.engine else None
     )
@@ -700,13 +873,33 @@ def parse_arguments():
 
     # indirectly set additional flags for CI-mode
     if args.ci_mode:
-        if "--limit-samples-mode" not in args:
+        # An explicit --limit-samples-mode (e.g. ci-long) wins; --ci-mode only
+        # supplies the ci-nightly default. (The old membership test checked the
+        # Namespace's attribute names, so it never matched and always overrode.)
+        if not args.limit_samples_mode:
             args.limit_samples_mode = "ci-nightly"
-        if "--skip-system-sw-validation" not in args:
+        if not args.skip_system_sw_validation:
             args.skip_system_sw_validation = True
 
     if args.eval_samples and args.limit_samples_mode:
         parser.error("--eval-samples and --limit-samples-mode are mutually exclusive.")
+    if args.eval_tasks and args.eval_samples:
+        parser.error("--eval-tasks and --eval-samples are mutually exclusive.")
+    if args.eval_shard is not None:
+        try:
+            parse_eval_shard(args.eval_shard)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.eval_samples:
+            parser.error("--eval-shard and --eval-samples are mutually exclusive.")
+        if args.limit_samples_mode:
+            parser.error(
+                "--eval-shard and --limit-samples-mode are mutually exclusive."
+            )
+    if args.eval_tasks is not None and not all(
+        name.strip() for name in args.eval_tasks.split(",")
+    ):
+        parser.error("--eval-tasks must be a comma-separated list of task names.")
 
     if args.prefix_cache and args.workflow not in ("benchmarks", "release"):
         parser.error(
@@ -729,6 +922,23 @@ def parse_arguments():
     if args.served_model and args.workflow != "prefill_decode":
         parser.error(
             "--served-model requires --workflow prefill_decode "
+            f"(got --workflow {args.workflow})."
+        )
+
+    if args.agentic_benchmark and args.workflow not in ("agentic", "release"):
+        parser.error(
+            "--agentic-benchmark selects which agentic eval(s) to run and requires "
+            f"--workflow agentic or --workflow release (got --workflow {args.workflow})."
+        )
+
+    if args.repeat_evals is not None and args.repeat_evals < 1:
+        parser.error(
+            f"--repeat-evals must be a positive integer (got {args.repeat_evals})."
+        )
+
+    if args.repeat_evals and args.repeat_evals > 1 and args.workflow != "evals":
+        parser.error(
+            "--repeat-evals applies to --workflow evals "
             f"(got --workflow {args.workflow})."
         )
 
@@ -801,6 +1011,7 @@ def handle_secrets(runtime_config):
         WorkflowType.SPEC_TESTS,
         WorkflowType.SERVING_BENCH,
         WorkflowType.PREFILL_DECODE,
+        WorkflowType.AGENTIC,
     }
     # --docker-server requires the HF_TOKEN env var to be available
     huggingface_required = (
@@ -882,6 +1093,9 @@ def format_cli_args_summary(runtime_config):
         "",
         "Optional args:",
         f"  dev_mode:                   {runtime_config.dev_mode}",
+        f"  no_source_mounts:           {runtime_config.no_source_mounts}"
+        if runtime_config.no_source_mounts
+        else None,
         f"  docker_server:              {runtime_config.docker_server}",
         f"  local_server:               {runtime_config.local_server}",
         f"  no_auth:                    {runtime_config.no_auth}",
@@ -898,12 +1112,21 @@ def format_cli_args_summary(runtime_config):
         f"  workflow_args:              {runtime_config.workflow_args}",
         f"  limit_samples_mode:         {runtime_config.limit_samples_mode}",
         f"  eval_samples:               {runtime_config.eval_samples}",
+        f"  eval_tasks:                 {runtime_config.eval_tasks}",
+        f"  eval_shard:                 {runtime_config.eval_shard}",
         f"  skip_system_sw_validation:  {runtime_config.skip_system_sw_validation}",
         "",
         "Host Storage Options:",
         f"  host_volume:                {runtime_config.host_volume}",
         f"  host_hf_cache:              {runtime_config.host_hf_cache}",
         f"  host_weights_dir:           {runtime_config.host_weights_dir}",
+        f"  quetzal_package_root:       {runtime_config.quetzal_package_root}",
+        f"  kernel_cache_dir:           {runtime_config.kernel_cache_dir}"
+        if runtime_config.kernel_cache_dir
+        else None,
+        f"  custom_weights:             {runtime_config.custom_weights}"
+        if runtime_config.custom_weights
+        else None,
         f"  image_user:                 {runtime_config.image_user}",
         "",
     ]
@@ -945,14 +1168,65 @@ def resolve_runtime(args):
             f"{args.runtime_model_spec_json}"
         )
         model_spec = ModelSpec.from_json(args.runtime_model_spec_json)
-        runtime_config = RuntimeConfig.from_args(args)
-    else:
-        model_spec, resolved_impl, resolved_engine = get_runtime_model_spec(
-            model=args.model,
-            device=args.device,
-            engine=args.engine,
-            impl=args.impl,
+        runtime_config = RuntimeConfig.from_args(
+            args,
+            impl=model_spec.impl.impl_name,
+            engine=model_spec.inference_engine,
         )
+        if model_spec.hf_model_repo:
+            args.model = model_spec.hf_model_repo
+    else:
+        try:
+            model_spec, resolved_impl, resolved_engine = get_runtime_model_spec(
+                model=args.model,
+                device=args.device,
+                engine=args.engine,
+                impl=args.impl,
+            )
+        except ValueError:
+            # A requirements document may name a model the catalog has no entry
+            # for: wrap the registered provider with the requirements-backed one
+            # (which synthesizes a spec from the document's context length +
+            # concurrency) and register it for the rest of this process.
+            # Catalog models still resolve above, so non-requirements runs keep
+            # failing loudly.
+            if args.requirements_doc is None:
+                raise
+            from workflow_module.model_catalog import (
+                get_model_spec_provider,
+                register_model_spec_provider,
+            )
+            from workflows.requirements_target_pack import (
+                RequirementsModelSpecProvider,
+            )
+
+            provider = RequirementsModelSpecProvider(
+                get_model_spec_provider(), args.requirements_doc
+            )
+            register_model_spec_provider(provider)
+            model_spec = provider.resolve(args.model, args.device)
+            resolved_impl = model_spec.impl.impl_name
+            resolved_engine = model_spec.inference_engine
+        # Canonicalize bare --model to the HF identity so RuntimeConfig /
+        # run_command / report metadata all carry the same spelling.
+        if model_spec.hf_model_repo:
+            args.model = model_spec.hf_model_repo
+        if args.custom_weights:
+            # With --host-weights-dir, point vLLM's --model at the container
+            # mount so weights load offline (the label is not a real HF repo).
+            # Must match setup_host's readonly weights mount path.
+            local_model_path = None
+            if args.host_weights_dir:
+                from workflows.setup_host import SetupConfig
+
+                local_model_path = str(
+                    SetupConfig.containter_user_home
+                    / "readonly_weights_mount"
+                    / Path(args.host_weights_dir).name
+                )
+            model_spec = derive_custom_weights_spec(
+                model_spec, args.custom_weights, local_model_path=local_model_path
+            )
         runtime_config = RuntimeConfig.from_args(
             args, impl=resolved_impl, engine=resolved_engine
         )
@@ -962,6 +1236,16 @@ def resolve_runtime(args):
     runtime_config.runtime_model_spec = model_spec.get_serialized_dict()
 
     return runtime_config, model_spec
+
+
+def should_mount_runtime_model_spec(model_spec, runtime_config):
+    """Whether Docker must consume the exact spec resolved by this invocation."""
+    return bool(
+        runtime_config.dev_mode
+        or runtime_config.custom_weights
+        or runtime_config.runtime_model_spec_json
+        or model_spec.impl.impl_id == "quetzal"
+    )
 
 
 def handle_maintenance_args(args):
@@ -978,6 +1262,11 @@ def handle_maintenance_args(args):
 def main():
     # step 00: handle maintenance args
     args = parse_arguments()
+    if args.requirements_doc is not None:
+        # Overlay the document before anything resolves a spec or looks up
+        # validation content; the dispatched child processes register it again
+        # from --requirements-json, which is forwarded in their argv.
+        register_requirements_providers(args.requirements_doc)
     handle_maintenance_args(args)
     # Export repo-root model_spec.json from pristine MODEL_SPECS
     repo_root = Path(__file__).resolve().parent
@@ -995,7 +1284,8 @@ def main():
     tt_inference_server_sha = get_current_commit_sha()
 
     # step 3: setup logging and finalize run_id
-    run_timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    run_start = datetime.now()
+    run_timestamp = run_start.strftime("%Y-%m-%d_%H-%M-%S")
     run_id = get_run_id(
         timestamp=run_timestamp,
         model_id=model_id,
@@ -1038,6 +1328,10 @@ def main():
             logger.info("Running inference server in Docker container ...")
         else:
             logger.info("Resolving local-server host storage ...")
+        # Validation above admits the immutable Quetzal package and all of its
+        # auxiliary roots.  Such a package supplies the runtime device weights,
+        # so host setup must not apply Hugging Face weight-download sizing to it.
+        package_mount = resolve_quetzal_package_mount(model_spec, runtime_config)
         setup_config = setup_host(
             model_spec=model_spec,
             jwt_secret=os.getenv("JWT_SECRET"),
@@ -1050,6 +1344,7 @@ def main():
                 runtime_config.image_user if runtime_config.docker_server else None
             ),
             local_server=runtime_config.local_server,
+            package_provides_weights=package_mount is not None,
         )
 
     # step 4: optionally run inference server. Server bring-up runs as a
@@ -1066,7 +1361,10 @@ def main():
     server_launch = None
     if runtime_config.docker_server:
         docker_json_fpath = None
-        if runtime_config.dev_mode:
+        # A Quetzal launch must bind the exact host-resolved spec. The selected
+        # implementation can be absent from the image's baked catalog, and the
+        # immutable package identity belongs to this invocation.
+        if should_mount_runtime_model_spec(model_spec, runtime_config):
             docker_json_fpath = json_fpath
         if runtime_config.print_docker_cmd:
             if is_multihost_deployment(runtime_config):
@@ -1158,7 +1456,19 @@ def main():
         )
         main_return_code = 0
     else:
-        main_return_code = WorkflowRunner(commands).run()
+        runner = WorkflowRunner(commands)
+        main_return_code = runner.run()
+        if runtime_config.docker_server:
+            # tt-metal writes a tt-triage report into the cache_root volume when
+            # it detects a device hang; copy it under workflow_logs/ so CI's
+            # existing artifact upload picks it up. Runs on success too -- the
+            # report is simply absent when nothing hung.
+            collect_tt_triage_logs(
+                setup_config=setup_config,
+                model_spec=model_spec,
+                dest_dir=log_path / "tt_triage",
+                since_ts=run_start.timestamp(),
+            )
     if main_return_code == 0:
         logger.info("Completed run.py.")
     else:

@@ -8,9 +8,9 @@ import json
 import os
 import re
 import yaml
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple, Union
 
 from workflows.utils import (
     get_repo_root_path,
@@ -51,12 +51,25 @@ def generate_docker_tag(
         return f"{version}-{tt_metal_commit[:max_tag_len]}"
 
 
-def generate_code_link(
-    repo_url: str, tt_metal_commit: Optional[str], code_path: str
-) -> str:
-    if tt_metal_commit is None:
-        raise ValueError("Cannot generate code link: tt_metal_commit is None")
-    return f"{repo_url}/tree/{tt_metal_commit}/{code_path}"
+def generate_code_link(repo_url: str, revision: Optional[str], code_path: str) -> str:
+    """``code_path`` at ``revision`` of ``repo_url`` (see ``ImplSpec.source_revision``)."""
+    if revision is None:
+        raise ValueError("Cannot generate code link: revision is None")
+    return f"{repo_url}/tree/{revision}/{code_path}"
+
+
+# Implementations whose code lives in tenstorrent/agentic-models are served by the vLLM
+# server image that repository builds, not by the image built from this one. A release
+# publishes that image under its own package, so the two never share a name.
+AGENTIC_MODELS_REPO_URL = "https://github.com/tenstorrent/agentic-models"
+AGENTIC_MODELS_RELEASE_IMAGE = (
+    "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server"
+)
+
+
+def is_agentic_models_impl(impl: Optional["ImplSpec"]) -> bool:
+    """Whether an implementation's code lives in tenstorrent/agentic-models."""
+    return impl is not None and impl.repo_url == AGENTIC_MODELS_REPO_URL
 
 
 def generate_default_docker_link(
@@ -65,8 +78,16 @@ def generate_default_docker_link(
     vllm_commit: Optional[str],
     inference_engine: str = "",
     multihost: bool = False,
+    impl: Optional["ImplSpec"] = None,
 ) -> str:
     _default_docker_tag = generate_docker_tag(version, tt_metal_commit, vllm_commit)
+    if is_agentic_models_impl(impl):
+        if not vllm_commit:
+            raise ValueError(
+                "Cannot generate docker link: an agentic-models implementation is "
+                "served by a vLLM image, vllm_commit is required"
+            )
+        return f"{AGENTIC_MODELS_RELEASE_IMAGE}:{_default_docker_tag}"
     if vllm_commit is not None:
         if multihost:
             _default_docker_repo = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-multihost-ubuntu-22.04-amd64"
@@ -98,10 +119,12 @@ model_performance_reference = read_performance_reference_json()
 
 
 def get_perf_reference_map(
-    model_name: str, perf_targets_map: Dict[str, float]
+    hf_model_repo: str,
+    perf_targets_map: Dict[str, float],
+    impl_id: Optional[str] = None,
 ) -> Dict[DeviceTypes, List[BenchmarkTaskParams]]:
     perf_reference_map: Dict[DeviceTypes, List[BenchmarkTaskParams]] = {}
-    model_data = model_performance_reference.get(model_name, {})
+    model_data = model_performance_reference.get(hf_model_repo, {})
 
     for device_str, benchmarks in model_data.items():
         device_type = DeviceTypes.from_string(device_str)
@@ -109,6 +132,10 @@ def get_perf_reference_map(
         params_list: List[BenchmarkTaskParams] = []
 
         for bench in benchmarks:
+            # Measured references can differ between implementations of one
+            # checkpoint. Unscoped entries retain their shared legacy behavior.
+            if bench.get("impl") is not None and bench["impl"] != impl_id:
+                continue
             # Parse performance targets under the "reference" key.
             target_dict = {}
             targets = bench.get("targets", {})
@@ -129,8 +156,23 @@ def get_perf_reference_map(
                             else None,
                         )
 
+            # A "measured" block gates acceptance instead of the theoretical
+            # ceiling: measured/theoretical is 0.35 on Galaxy and 0.48 on T3K,
+            # so a "target" tier at 100% of theoretical can never pass.
+            # theoretical still yields the functional/complete tiers, so the
+            # ceiling stays visible. Mirrors how evals use gpu_reference_score.
+            measured = targets.get("measured")
+            if measured:
+                target_dict["target"] = PerformanceTarget(
+                    ttft_ms=measured.get("ttft_ms"),
+                    tput_user=measured.get("tput_user"),
+                    tput=measured.get("tput"),
+                    tolerance=measured.get("tolerance", 0.05),
+                )
+
             # Create the BenchmarkTaskParams instance.
             benchmark_task = BenchmarkTaskParams(
+                data_parallel=bench.get("data_parallel"),
                 isl=bench.get("isl"),
                 osl=bench.get("osl"),
                 max_concurrency=bench.get("max_concurrency"),
@@ -156,10 +198,16 @@ def scale_llm_perf_targets(
         scaled_targets[target_name] = PerformanceTarget(
             ttft_ms=target.ttft_ms,
             tput_user=target.tput_user,
-            tput=target.tput * data_parallel if target.tput else None,
+            # Concurrency is deliberately left unscaled at 1 (see below), so
+            # the aggregate must not be scaled either: with one user only one
+            # data-parallel group is active, so aggregate == per-user.
+            tput=target.tput * data_parallel
+            if target.tput and task.max_concurrency != 1
+            else target.tput,
             tolerance=target.tolerance,
         )
     return BenchmarkTaskParams(
+        data_parallel=task.data_parallel,
         isl=task.isl,
         osl=task.osl,
         max_concurrency=task.max_concurrency
@@ -181,17 +229,31 @@ def scale_llm_perf_targets(
 def get_perf_reference(device_model_spec, perf_reference_map):
     # Migrated to vLLM API for data parallelism
     data_parallel = device_model_spec.vllm_args.get("data_parallel_size")
+    own_entries = perf_reference_map.get(device_model_spec.device, [])
 
     if data_parallel:
-        # need to adjust perf target device for data_parallel factor
+        # Prefer entries this device declares for THIS data_parallel. Their
+        # targets already describe the whole device, so they are used verbatim:
+        # no subdevice remap and no scaling. This keeps Galaxy numbers under
+        # "galaxy" rather than silently reading (and requiring edits to) the
+        # t3k row, which was the single most confusing thing about this file.
+        direct = [t for t in own_entries if t.data_parallel == data_parallel]
+        if direct:
+            return direct
+
+        # Legacy fallback: a Galaxy at DP=4 runs as four T3K-sized groups, so
+        # read the subdevice row and scale it. Kept for models that have no
+        # explicit data_parallel entries yet.
         dp_device = device_model_spec.device.get_data_parallel_subdevice(data_parallel)
-        perf_reference = perf_reference_map.get(dp_device, [])
+        perf_reference = [
+            t for t in perf_reference_map.get(dp_device, []) if t.data_parallel is None
+        ]
         if perf_reference:
             perf_reference = [
                 scale_llm_perf_targets(task, data_parallel) for task in perf_reference
             ]
     else:
-        perf_reference = perf_reference_map.get(device_model_spec.device, [])
+        perf_reference = [t for t in own_entries if t.data_parallel is None]
     return perf_reference
 
 
@@ -224,6 +286,20 @@ class ImplSpec:
     impl_name: str
     repo_url: str
     code_path: str
+    # The revision of repo_url that holds code_path. None: the spec's tt_metal_commit,
+    # right for an implementation in tt-metal; one in another repository sets its own.
+    code_revision: Optional[str] = None
+
+    def source_revision(
+        self, tt_metal_commit: Optional[str], released: Optional[str] = None
+    ) -> Optional[str]:
+        """The revision source links use.
+
+        ``released`` is the one a release recorded for an entry (a prod template's
+        ``code_revision``: the commit its image was built from). Else this
+        implementation's own ``code_revision``, else ``tt_metal_commit``.
+        """
+        return released or self.code_revision or tt_metal_commit
 
 
 tt_transformers_impl = ImplSpec(
@@ -238,6 +314,12 @@ llama3_70b_galaxy_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/llama3_70b_galaxy",
 )
+llama31_8b_qb2_impl = ImplSpec(
+    impl_id="llama31_8b_qb2",
+    impl_name="llama31-8b-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/llama31_8b_qb2",
+)
 qwen3_32b_galaxy_impl = ImplSpec(
     impl_id="qwen3_32b_galaxy",
     impl_name="qwen3-32b-galaxy",
@@ -247,6 +329,15 @@ qwen3_32b_galaxy_impl = ImplSpec(
 gpt_oss_impl = ImplSpec(
     impl_id="gpt_oss",
     impl_name="gpt-oss",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/gpt_oss",
+)
+# gpt-oss DFlash on the plugin's speculative contract (z-lab drafter, vLLM-scheduled
+# drafts); the same models/demos/gpt_oss code, a separate impl so a model spec can
+# offer it next to plain decode for the same (model, device).
+gpt_oss_dflash_impl = ImplSpec(
+    impl_id="gpt_oss_dflash",
+    impl_name="gpt-oss-dflash",
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/gpt_oss",
 )
@@ -268,6 +359,18 @@ speecht5_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/experimental/speecht5_tts",
 )
+tt_tts_impl = ImplSpec(
+    impl_id="tt_tts",
+    impl_name="tt-tts",
+    repo_url="https://github.com/tenstorrent/tt-inference-server",
+    code_path="tt-media-server/cpp_server",
+)
+qwen3_tts_impl = ImplSpec(
+    impl_id="qwen3_tts",
+    impl_name="qwen3-tts",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/audio/qwen3_tts",
+)
 forge_vllm_plugin_impl = ImplSpec(
     impl_id="forge_vllm_plugin",
     impl_name="forge-vllm-plugin",
@@ -288,11 +391,49 @@ sdxl_forge_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-inference-server",
     code_path="tt-media-server/tt_model_runners/forge_runners/sdxl_forge_runner.py",
 )
+# --- Qwen3.5/3.6 on Blackhole: one tt-metal code path, several serving profiles ---
+#
+# All three impls below point at the SAME tt-metal code (repo_url + code_path are
+# identical: models/demos/blackhole/qwen36, which serves the whole Qwen3.5/3.6
+# family, text and vision, config-driven). They are NOT separate implementations.
+#
+# Why separate impl_id/impl_name entries then? Because a model spec is keyed by
+# get_model_id() = f"id_{impl_name}_{model_name}_{device}". To offer more than one
+# serving profile for the SAME (model_name, device) pair -- e.g. Qwen3.6-27B on
+# P150X4 as text-only, as vision (VLM), or as batch=8 -- each profile needs a
+# distinct impl_name so its model_id does not collide in the catalog. The impl_id
+# is therefore a selection/name-spacing key (chosen at launch via --impl), not a
+# different codebase. The per-profile differences (model_type, supported_modalities,
+# vllm_args, trace_region_size, release pins, ...) live in the dev/prod *.yaml specs,
+# not here.
+#
+# Profiles:
+#   qwen36_blackhole       -> text-only (LLM). Default profile for chat/tool use;
+#                             lighter trace / no mm processor. Kept even though the
+#                             VLM profile could also serve text, so text-only
+#                             workloads and their benchmarks/release pins stay isolated.
+#   qwen36_blackhole_vlm   -> native vision (VLM); model_type=VLM, modalities
+#                             text+image+video, larger trace_region for the vision tower.
 qwen36_blackhole_impl = ImplSpec(
     impl_id="qwen36_blackhole",
     impl_name="qwen36-blackhole",
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/blackhole/qwen36",
+)
+# Same tt-metal code as qwen36_blackhole; distinct impl_id only so the VLM (vision)
+# spec gets its own model_id and does not collide with the text spec on the same
+# (model_name, device). Selectable via --impl qwen36-blackhole-vlm.
+qwen36_blackhole_vlm_impl = ImplSpec(
+    impl_id="qwen36_blackhole_vlm",
+    impl_name="qwen36-blackhole-vlm",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/blackhole/qwen36",
+)
+diffusion_gemma_impl = ImplSpec(
+    impl_id="diffusion_gemma",
+    impl_name="diffusion-gemma",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/experimental/diffusion_gemma",
 )
 training_lora_impl = ImplSpec(
     impl_id="training_lora",
@@ -300,28 +441,269 @@ training_lora_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-inference-server",
     code_path="tt-media-server/tt_model_runners/forge_training_runners/training_lora_runner.py",
 )
-# Same impl as qwen36_blackhole; separate impl_id so the batch=8 spec is selectable via --impl.
-qwen36_blackhole_b8_impl = ImplSpec(
-    impl_id="qwen36_blackhole_b8",
-    impl_name="qwen36-blackhole-b8",
+# tt-blacksmith-backed LoRA runner (CrankLLMTrainer). Distinct impl_id so it does
+# not collide with the legacy `training_lora` on the same (model_name, device);
+# selectable via --impl trainer-training-lora.
+trainer_training_lora_impl = ImplSpec(
+    impl_id="trainer_training_lora",
+    impl_name="trainer-training-lora",
+    repo_url="https://github.com/tenstorrent/tt-inference-server",
+    code_path="tt-media-server/tt_model_runners/forge_training_runners/trainer_training_lora_runner.py",
+)
+
+quetzal_impl = ImplSpec(
+    impl_id="quetzal",
+    impl_name="quetzal",
+    repo_url="https://github.com/tenstorrent/tt-quetzalcoatlus",
+    code_path="serving",
+)
+
+# The 31B dFlash drafter (z-lab block-diffusion checkpoint) on the plugin's
+# speculative contract: a non-default candidate over models/demos/gemma4 (the
+# tt_transformers code path), measured by the shield release flow against the
+# MTP default of the tt_transformers entries; the better one becomes the 31B
+# default. Selected with --impl gemma4-dflash-contract.
+gemma4_dflash_contract_impl = ImplSpec(
+    impl_id="gemma4_dflash_contract",
+    impl_name="gemma4-dflash-contract",
     repo_url="https://github.com/tenstorrent/tt-metal",
-    code_path="models/demos/blackhole/qwen36",
+    code_path="models/demos/gemma4",
+)
+# Dedicated Gemma 4 31B QB2 implementation from tt-metal PR #56765: a separate
+# code path (models/demos/gemma4_31b_qb2, architectures TTGemma4QB2ForCausalLM),
+# not a profile over models/demos/gemma4 (tt_transformers, gemma4_dflash_contract).
+gemma4_31b_qb2_impl = ImplSpec(
+    impl_id="gemma4_31b_qb2",
+    impl_name="gemma4-31b-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/gemma4_31b_qb2",
+)
+gemma4_26b_a4b_qb2_impl = ImplSpec(
+    impl_id="gemma4_26b_a4b_qb2",
+    impl_name="gemma4-26b-a4b-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/gemma4_26b_a4b_qb2",
+)
+granite42_30b_qb2_impl = ImplSpec(
+    impl_id="granite42_30b_qb2",
+    impl_name="granite42-30b-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/granite42_30b_qb2",
+)
+qwen38_27b_qb2_impl = ImplSpec(
+    impl_id="qwen38_27b_qb2",
+    impl_name="qwen38-27b-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/qwen38_27b_qb2",
+)
+# Aleph-Alpha/Kolibri-1 TP4 autoport produced by the tt-model-bringup pipeline. Like
+# other autoports, the code_path lives under models/autoports/ and exists only on a
+# tt-metal branch (vkovacevic/kolibri-1-qb2-model), not on main.
+kolibri_1_qb2_impl = ImplSpec(
+    impl_id="kolibri_1_qb2",
+    impl_name="kolibri-1-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/autoports/aleph_alpha_kolibri_1_bf16",
+)
+# tenstorrent/agentic-models main at the merge of tenstorrent/agentic-models#300, the first
+# commit that holds all seven QB2 packages these impls serve (source links use it, not the
+# spec's tt_metal_commit, which names a tt-metal commit).
+AGENTIC_MODELS_QB2_REVISION = "3d7200253f6f5415849d02f926513517ba8febb2"
+# google/gemma-4-12B-it TP4 on QB2 served from the tenstorrent/agentic-models package
+# gemma_4_12b_it (architecture TTGemma4_12BQB2ForCausalLM, registered from the package's
+# vllm_metadata.json through EXTRA_MODELS_DIR), produced by the tt-model-bringup pipeline.
+gemma4_12b_qb2_impl = ImplSpec(
+    impl_id="gemma4_12b_qb2",
+    impl_name="gemma4-12b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/gemma_4_12b_it/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# C++ Blaze media server. Remote SUPER_CLUSTER catalog entries use this.
+blaze_impl = ImplSpec(
+    impl_id="blaze",
+    impl_name="blaze",
+    repo_url="https://github.com/tenstorrent/tt-inference-server",
+    code_path="tt-media-server/cpp_server",
+)
+
+# IFM/K2-Horizon-7B TP4 on QB2: dedicated implementation under
+# models/demos/k2_horizon_7b_qb2 (architecture TTK2HorizonForCausalLM), produced by
+# the tt-model-bringup pipeline.
+k2_horizon_7b_qb2_impl = ImplSpec(
+    impl_id="k2_horizon_7b_qb2",
+    impl_name="k2-horizon-7b-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/k2_horizon_7b_qb2",
+)
+# IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 on QB2 served from the tenstorrent/agentic-models package
+# k2_horizon_mova_36b_a4b (architecture TTK2HorizonMoVAQB2ForCausalLM, registered from the
+# package's vllm_metadata.json through EXTRA_MODELS_DIR), produced by the tt-model-bringup pipeline.
+k2_horizon_mova_qb2_impl = ImplSpec(
+    impl_id="k2_horizon_mova_qb2",
+    impl_name="k2-horizon-mova-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/k2_horizon_mova_36b_a4b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+
+# Five QB2 (P300X2, 1x4 mesh) tt-model-bringup ports served from tenstorrent/agentic-models
+# packages (src/agentic_models/models/<package>/vllm). Each registers through
+# TT_MODEL_CLASS_OVERRIDES on the checkpoint's own TT-prefixed architecture (dev/llm.yaml),
+# not EXTRA_MODELS_DIR.
+# Qwen/Qwen3.6-35B-A3B TP4/EP4
+qwen36_35b_a3b_qb2_impl = ImplSpec(
+    impl_id="qwen36_35b_a3b_qb2",
+    impl_name="qwen36-35b-a3b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen3_6_35b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# ornith-ai/Ornith-1.5-9B TP4
+ornith15_9b_qb2_impl = ImplSpec(
+    impl_id="ornith15_9b_qb2",
+    impl_name="ornith15-9b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/ornith_1_5_9b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# Qwen/Qwen3.6-27B TP4 (a separate code path from qwen36_blackhole)
+qwen36_27b_qb2_impl = ImplSpec(
+    impl_id="qwen36_27b_qb2",
+    impl_name="qwen36-27b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen3_6_27b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# ornith-ai/Ornith-1.5-35B-A3B TP4/EP4
+ornith15_35b_a3b_qb2_impl = ImplSpec(
+    impl_id="ornith15_35b_a3b_qb2",
+    impl_name="ornith15-35b-a3b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/ornith_1_5_35b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+# nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 TP4
+nemotron35_lightning_qb2_impl = ImplSpec(
+    impl_id="nemotron35_lightning_qb2",
+    impl_name="nemotron35-lightning-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nemotron_3_5_lightning_30b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_QB2_REVISION,
+)
+
+# meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
+# produced by the tt-model-bringup pipeline.
+muse_glimmer_30b_qb2_impl = ImplSpec(
+    impl_id="muse_glimmer_30b_qb2",
+    impl_name="muse-glimmer-30b-qb2",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/muse_glimmer_30b_qb2",
+)
+
+# --- GLM-5.3-Flash on the Blackhole Galaxy: six serving profiles, one code path ---
+#
+# Same profile pattern as above: every profile points at models/demos/glm53_flash
+# (the persistent stack, tt-metal PR #64931). Each fixes the stack's slot
+# geometry (decode slots x context per slot) and its decode features, which one
+# (model_name, device) spec cannot express (dev/llm.yaml has the details):
+#   glm53-flash (default)  1 M x 8 users on the B 16 build, plain decode
+#   glm53-flash-mtp        1 M x 4 users, the lone-user MTP speculative step
+#   glm53-flash-mtp-mu     1 M x 16 users, the multi-user MTP steps
+#   glm53-flash-1m         1 M x 8 users on the B 16 build: narrow width 4, exact
+#                          prefix snapshots + host tier, the multi-user MTP
+#                          steps, 4 device steps per verify
+#   glm53-flash-128k       128 K x 16 users, plain decode, packed short prefills
+#   glm53-flash-128k-mm    glm53-flash-128k with image input
+# Selectable via --impl <impl_name>.
+glm53_flash_impl = ImplSpec(
+    impl_id="glm53_flash",
+    impl_name="glm53-flash",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+glm53_flash_128k_impl = ImplSpec(
+    impl_id="glm53_flash_128k",
+    impl_name="glm53-flash-128k",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+# the 128 K profile with image input (the adapter's multimodal class): --impl glm53-flash-128k-mm
+glm53_flash_128k_mm_impl = ImplSpec(
+    impl_id="glm53_flash_128k_mm",
+    impl_name="glm53-flash-128k-mm",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+# the 1 M profile with the stack's MTP speculative step (a lone greedy request; synchronous scheduling)
+glm53_flash_mtp_impl = ImplSpec(
+    impl_id="glm53_flash_mtp",
+    impl_name="glm53-flash-mtp",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+
+# the B 16 1 M build with the multi-user MTP step (G users x (K + 1) verify rows in one launch; synchronous)
+glm53_flash_mtp_mu_impl = ImplSpec(
+    impl_id="glm53_flash_mtp_mu",
+    impl_name="glm53-flash-mtp-mu",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+
+# the 1 M agentic-loop profile: the B 16 1 M build with narrow width 4, exact prefix snapshots + the host tier, and the
+# sparse multi-user MTP steps (4 x 3, 8 x 1, a lone user's 1 x 3, and the 8-row halves 2 x 3 / 4 x 1 when the live
+# users all sit on one half; the MTP state in the snapshots; synchronous)
+glm53_flash_1m_impl = ImplSpec(
+    impl_id="glm53_flash_1m",
+    impl_name="glm53-flash-1m",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
 )
 
 _IMPL_REGISTRY: Dict[str, ImplSpec] = {
+    "quetzal": quetzal_impl,
     "tt_transformers": tt_transformers_impl,
+    "gemma4_dflash_contract": gemma4_dflash_contract_impl,
+    "gemma4_31b_qb2": gemma4_31b_qb2_impl,
+    "gemma4_12b_qb2": gemma4_12b_qb2_impl,
+    "gemma4_26b_a4b_qb2": gemma4_26b_a4b_qb2_impl,
+    "granite42_30b_qb2": granite42_30b_qb2_impl,
+    "qwen38_27b_qb2": qwen38_27b_qb2_impl,
+    "kolibri_1_qb2": kolibri_1_qb2_impl,
+    "k2_horizon_7b_qb2": k2_horizon_7b_qb2_impl,
+    "k2_horizon_mova_qb2": k2_horizon_mova_qb2_impl,
+    "qwen36_35b_a3b_qb2": qwen36_35b_a3b_qb2_impl,
+    "ornith15_9b_qb2": ornith15_9b_qb2_impl,
+    "qwen36_27b_qb2": qwen36_27b_qb2_impl,
+    "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
+    "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
+    "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
+    "glm53_flash": glm53_flash_impl,
+    "glm53_flash_128k": glm53_flash_128k_impl,
+    "glm53_flash_128k_mm": glm53_flash_128k_mm_impl,
+    "glm53_flash_mtp": glm53_flash_mtp_impl,
+    "glm53_flash_mtp_mu": glm53_flash_mtp_mu_impl,
+    "glm53_flash_1m": glm53_flash_1m_impl,
     "llama3_70b_galaxy": llama3_70b_galaxy_impl,
+    "llama31_8b_qb2": llama31_8b_qb2_impl,
     "qwen3_32b_galaxy": qwen3_32b_galaxy_impl,
     "gpt_oss": gpt_oss_impl,
+    "gpt_oss_dflash": gpt_oss_dflash_impl,
     "deepseek_r1_galaxy": deepseek_r1_galaxy_impl,
     "whisper": whisper_impl,
     "speecht5_tts": speecht5_impl,
+    "tt_tts": tt_tts_impl,
+    "qwen3_tts": qwen3_tts_impl,
     "forge_vllm_plugin": forge_vllm_plugin_impl,
     "tt_vllm_plugin": tt_vllm_plugin_impl,
     "sdxl_forge": sdxl_forge_impl,
     "qwen36_blackhole": qwen36_blackhole_impl,
+    "qwen36_blackhole_vlm": qwen36_blackhole_vlm_impl,
+    "diffusion_gemma": diffusion_gemma_impl,
     "training_lora": training_lora_impl,
-    "qwen36_blackhole_b8": qwen36_blackhole_b8_impl,
+    "trainer_training_lora": trainer_training_lora_impl,
+    "blaze": blaze_impl,
 }
 
 
@@ -360,6 +742,13 @@ class KnownIssue:
         return task_name is not None and self.task_name == task_name
 
 
+# vllm bench serve (backend, endpoint) per DeviceModelSpec.benchmark_endpoint.
+BENCHMARK_ENDPOINTS = {
+    "chat": ("openai-chat", "/v1/chat/completions"),
+    "completions": ("openai", "/v1/completions"),
+}
+
+
 @dataclass(frozen=True)
 class DeviceModelSpec:
     """
@@ -378,6 +767,14 @@ class DeviceModelSpec:
     override_tt_config: Dict[str, str] = field(default_factory=dict)
     env_vars: Dict[str, str] = field(default_factory=dict)
     tensor_cache_timeout: float = 3600.0
+    # When set, the docker server runs this entry in a private IPC namespace with a /dev/shm of
+    # this size (docker --ipc private --shm-size) instead of sharing the host's (--ipc host). Use it
+    # where the host prunes /dev/shm under running jobs: vLLM's engine<->worker ring buffers and
+    # multiprocessing semaphores live there, and a multi-engine (data-parallel) server attaches to
+    # them only after model load.
+    # TODO: address https://github.com/tenstorrent/tt-inference-server/issues/5388 (map this field into the
+    # auto-generated Helm chart values)
+    docker_shm_size: Optional[str] = None
     system_requirements: Optional[SystemRequirements] = None
     known_issues: List[KnownIssue] = field(default_factory=list)
     # When set, run_evals appends max_retries=<N> to lm-eval --model_args.
@@ -386,6 +783,16 @@ class DeviceModelSpec:
     # num_calls = num_batches * max_concurrency.
     # Uniform default of 3 across all image models; override per model in the YAML spec
     image_benchmark_num_batches: int = 3
+    # OpenAI endpoint the LLM benchmark (vllm bench serve) drives: "chat"
+    # (/v1/chat/completions, the default) or "completions" (/v1/completions,
+    # no chat template or chat-output parsing). gpt-oss uses "completions": the
+    # benchmark's ignore_eos generates past the Harmony stop token, which the
+    # chat parser rejects (vllm-project/vllm#59254, fixed in vLLM 0.32).
+    benchmark_endpoint: str = "chat"
+    # Modalities this device profile serves when narrower than the template's
+    # ``supported_modalities`` (a board that serves the text model only inside
+    # a multimodal entry). None inherits the template's list.
+    supported_modalities: Optional[List[str]] = None
 
     def __post_init__(self):
         self.validate_data()
@@ -393,7 +800,23 @@ class DeviceModelSpec:
 
     def validate_data(self):
         """Validate that required specification is present."""
-        pass
+        if self.benchmark_endpoint not in BENCHMARK_ENDPOINTS:
+            raise ValueError(
+                f"benchmark_endpoint must be one of {sorted(BENCHMARK_ENDPOINTS)}, "
+                f"got {self.benchmark_endpoint!r}"
+            )
+
+        # vllm_args.data_parallel_external_lb (vLLM's one server per DP rank behind an external load balancer): the
+        # launcher (vllm-tt-metal/src/run_vllm_api_server.py) runs data_parallel_size independent engines, one per
+        # device group it discovers as vllm-tt-plugin's standard DP does (a Galaxy's 1 x 8 rows for 4), behind
+        # vllm-router on the service port. vllm_args keep the whole server's data_parallel_size and each engine's
+        # max_num_seqs.
+        if self.vllm_args.get("data_parallel_external_lb"):
+            data_parallel_size = self.vllm_args.get("data_parallel_size")
+            assert isinstance(data_parallel_size, int) and data_parallel_size >= 2, (
+                "data_parallel_external_lb runs one engine per data-parallel rank: vllm_args.data_parallel_size "
+                f"must be at least 2 (got {data_parallel_size})"
+            )
 
     def _infer_data(self):
         """Infer missing data fields from other specification values."""
@@ -526,6 +949,15 @@ class ModelSpec:
         }
         object.__setattr__(self, "env_vars", merged_env_vars)
 
+        # A device profile that serves fewer modalities than the template
+        # (text-only board in a multimodal entry) narrows the spec's list.
+        if self.device_model_spec.supported_modalities is not None:
+            object.__setattr__(
+                self,
+                "supported_modalities",
+                list(self.device_model_spec.supported_modalities),
+            )
+
         # order of precedence: default_vllm_args, device_model_spec.vllm_args
         default_vllm_args = {
             "model": self.hf_model_repo,
@@ -594,16 +1026,19 @@ class ModelSpec:
                 self.vllm_commit,
                 inference_engine=self.inference_engine,
                 multihost=self.device_type.is_multihost(),
+                impl=self.impl,
             )
             object.__setattr__(self, "docker_image", _default_docker_link)
 
-        # Generate code link. Needs tt_metal_commit; skip when absent (dev specs).
-        if not self.code_link and self.tt_metal_commit is not None:
+        # Generate code link at the implementation's source revision (its own
+        # code_revision, else tt_metal_commit); skip when neither is set (dev specs).
+        code_revision = self.impl.source_revision(self.tt_metal_commit)
+        if not self.code_link and code_revision is not None:
             object.__setattr__(
                 self,
                 "code_link",
                 generate_code_link(
-                    self.impl.repo_url, self.tt_metal_commit, self.impl.code_path
+                    self.impl.repo_url, code_revision, self.impl.code_path
                 ),
             )
 
@@ -946,8 +1381,11 @@ class ModelSpecTemplate:
     supported_modalities: List[str] = field(default_factory=lambda: ["text"])
     repacked: int = 0
     perf_targets_map: Dict[str, float] = field(default_factory=dict)
+    # Dev entries may select an already-reviewed image only by immutable OCI
+    # digest. Tags and source/build release pins remain prod-only.
+    docker_image: Optional[str] = None
     # True when the catalog explicitly pinned the image via `version` or
-    # `docker_image` (prod templates always do; dev never does). When neither is
+    # `docker_image`. When neither is
     # set, no docker tag is synthesized, so these specs are excluded from
     # IMAGE_PINNED_MODEL_SPECS (the list the helm chart generator consumes).
     # Set by _build_template from YAML key presence; defaults True for directly
@@ -962,6 +1400,10 @@ class ModelSpecTemplate:
     )
     has_builtin_warmup: bool = False
     metadata: Dict[str, Dict] = field(default_factory=dict)
+    # Leaf-granular prod entries retain their source model family, which a
+    # single-weight entry cannot imply. This keeps documentation grouping
+    # stable; performance targets are looked up per weight and do not use it.
+    model_display_name: Optional[str] = None
 
     def __post_init__(self):
         self._validate_data()
@@ -1000,13 +1442,10 @@ class ModelSpecTemplate:
         """Expand this template into individual ModelSpec instances."""
         specs = []
 
-        # Generate performance reference map
-        main_model_name = model_weights_to_model_name(self.weights[0])
-        perf_reference_map = get_perf_reference_map(
-            main_model_name, self.perf_targets_map
-        )
-
         for weight in self.weights:
+            template_reference_map = get_perf_reference_map(
+                weight, self.perf_targets_map, impl_id=self.impl.impl_id
+            )
             for device_model_spec in self.device_model_specs:
                 device_type = device_model_spec.device
                 model_name = Path(weight).name
@@ -1014,29 +1453,39 @@ class ModelSpecTemplate:
                     self.impl.impl_name, model_name, device_type.name.lower()
                 )
 
+                # A device may be graded against a different fraction of
+                # theoretical than the rest of the template -- one board where
+                # this impl is known to reach less. Its map overrides the
+                # template's tier by tier, so a device can loosen `complete`
+                # without restating the others, and the theoretical reference
+                # itself stays shared (it is a property of the model and the
+                # hardware, not of the stack). Recomputed only when the device
+                # actually overrides; otherwise this is one map per weight.
+                if device_model_spec.perf_targets_map:
+                    perf_reference_map = get_perf_reference_map(
+                        weight,
+                        {
+                            **self.perf_targets_map,
+                            **device_model_spec.perf_targets_map,
+                        },
+                        impl_id=self.impl.impl_id,
+                    )
+                else:
+                    perf_reference_map = template_reference_map
+
                 # Perf reference for this device accounting for impl features
                 # e.g. data parallelism factor
                 perf_reference = get_perf_reference(
                     device_model_spec, perf_reference_map
                 )
 
-                # Create a new device_model_spec with performance reference data
-                device_model_spec_with_perf = DeviceModelSpec(
-                    device=device_model_spec.device,
-                    max_concurrency=device_model_spec.max_concurrency,
-                    max_context=device_model_spec.max_context,
-                    max_tokens_all_users_override=device_model_spec.max_tokens_all_users_override,
-                    perf_targets_map=device_model_spec.perf_targets_map,
-                    default_impl=device_model_spec.default_impl,
-                    perf_reference=perf_reference,
-                    vllm_args=device_model_spec.vllm_args,
-                    override_tt_config=device_model_spec.override_tt_config,
-                    env_vars=device_model_spec.env_vars,
-                    tensor_cache_timeout=device_model_spec.tensor_cache_timeout,
-                    system_requirements=device_model_spec.system_requirements,
-                    known_issues=device_model_spec.known_issues,
-                    eval_max_retries=device_model_spec.eval_max_retries,
+                device_model_spec_with_perf = replace(
+                    device_model_spec, perf_reference=perf_reference
                 )
+                # A release can record the commit an entry's image was built from
+                # (prod only, see ProdModelSpecTemplate.code_revision). Its link names
+                # that commit; without one ModelSpec links as the implementation says.
+                released_revision = getattr(self, "code_revision", None)
                 spec = ModelSpec(
                     # Core identity
                     device_type=device_type,
@@ -1060,6 +1509,11 @@ class ModelSpecTemplate:
                     repacked=self.repacked,
                     version=getattr(self, "version", None),
                     docker_image=getattr(self, "docker_image", None),
+                    code_link=generate_code_link(
+                        self.impl.repo_url, released_revision, self.impl.code_path
+                    )
+                    if released_revision
+                    else None,
                     status=self.status,
                     override_tt_config=device_model_spec.override_tt_config,
                     supported_modalities=self.supported_modalities,
@@ -1088,7 +1542,12 @@ class ProdModelSpecTemplate(ModelSpecTemplate):
     tt_metal_commit: str
     version: str
     vllm_commit: Optional[str] = None
-    docker_image: Optional[str] = None
+    # The commit of impl.repo_url the released image was built from, when the
+    # release knows it. Written for an entry served from the agentic-models image:
+    # the image tag names the tt-metal and vLLM commits but not the agentic-models
+    # one, and the revision the implementation names (ImplSpec.code_revision) is
+    # typed once while the image moves on. Source links prefer this value.
+    code_revision: Optional[str] = None
 
 
 # Catalog data lives in workflows/model_specs/catalog.yaml.
@@ -1111,6 +1570,11 @@ def _build_system_requirements(data: Optional[Dict]) -> Optional["SystemRequirem
 def _build_device_model_spec(data: Dict) -> "DeviceModelSpec":
     kwargs = dict(data)
     kwargs["device"] = DeviceTypes.from_string(kwargs["device"])
+    if "perf_reference" in kwargs:
+        raise ValueError(
+            "Catalog YAML must not define perf_reference; it is derived from "
+            "model_performance_reference.json"
+        )
     if "system_requirements" in kwargs:
         kwargs["system_requirements"] = _build_system_requirements(
             kwargs["system_requirements"]
@@ -1137,6 +1601,14 @@ def _build_template(data: Dict, env: str = "prod") -> "ModelSpecTemplate":
     with the offending weights for a readable, catalog-scoped message.
     """
     kwargs = dict(data)
+    if env != "prod" and (docker_image := data.get("docker_image")) is not None:
+        if (
+            not isinstance(docker_image, str)
+            or re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", docker_image) is None
+        ):
+            raise ValueError(
+                "dev docker_image must be an immutable OCI repo@sha256 digest"
+            )
     impl_id = kwargs["impl"]
     if impl_id not in _IMPL_REGISTRY:
         raise ValueError(
@@ -1169,12 +1641,23 @@ def _build_template(data: Dict, env: str = "prod") -> "ModelSpecTemplate":
         raise ValueError(f"{env} template {weights}: {exc}") from exc
 
 
-def load_templates_from_yaml(path: Path) -> List["ModelSpecTemplate"]:
+def load_templates_from_yaml(
+    path: Path, env: Optional[str] = None
+) -> List["ModelSpecTemplate"]:
+    """Load one catalog file as templates for the given catalog environment.
+
+    ``env`` selects the template contract -- "prod" requires release pins, dev
+    rejects them -- so callers that already know which catalog they are reading
+    should pass it. It defaults to the parent directory name because the runtime
+    catalogs live in ``model_specs/<env>/``, but relying on that default makes
+    the contract depend on where a file happens to sit.
+    """
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
     if not data or "templates" not in data:
         raise ValueError(f"YAML file {path} is empty or missing 'templates' key")
-    env = path.parent.name
+    if env is None:
+        env = path.parent.name
     return [_build_template(t, env) for t in data["templates"]]
 
 
@@ -1191,8 +1674,9 @@ if _MODEL_SPECS_ENV not in _VALID_MODEL_SPECS_ENVS:
     )
 
 # One catalog file per model category. Load order determines spec_templates
-# order, which in turn determines MODEL_SPECS dict insertion order.
-_CATALOG_FILES = (
+# order, which in turn determines MODEL_SPECS dict insertion order. Release
+# resolution uses this same list so it cannot discover specs runtime ignores.
+MODEL_SPEC_CATALOG_FILES = (
     "llm.yaml",
     "vlm.yaml",
     "video.yaml",
@@ -1205,11 +1689,57 @@ _CATALOG_FILES = (
 
 spec_templates: List["ModelSpecTemplate"] = [
     template
-    for fname in _CATALOG_FILES
+    for fname in MODEL_SPEC_CATALOG_FILES
     for template in load_templates_from_yaml(
-        _MODEL_SPECS_DIR / _MODEL_SPECS_ENV / fname
+        _MODEL_SPECS_DIR / _MODEL_SPECS_ENV / fname, env=_MODEL_SPECS_ENV
     )
 ]
+
+
+def model_spec_leaf_identity(spec: ModelSpec) -> Tuple[str, str, str, str]:
+    """Return the exact identity of one expanded catalog leaf."""
+    return (
+        spec.hf_model_repo,
+        spec.device_type.to_string(),
+        spec.inference_engine,
+        spec.impl.impl_id,
+    )
+
+
+def validate_model_specs(specs: List[ModelSpec]) -> None:
+    """Reject catalog identities that would resolve or collapse ambiguously."""
+    specs_by_identity: Dict[Tuple[str, str, str, str], ModelSpec] = {}
+    identities_by_model_id: Dict[str, Tuple[str, str, str, str]] = {}
+
+    for spec in specs:
+        identity = model_spec_leaf_identity(spec)
+        if identity in specs_by_identity:
+            raise ValueError(f"Duplicate model spec leaf identity: {identity!r}")
+        specs_by_identity[identity] = spec
+
+        previous_identity = identities_by_model_id.get(spec.model_id)
+        if previous_identity is not None and previous_identity != identity:
+            raise ValueError(
+                f"Model ID {spec.model_id!r} maps to multiple leaf identities: "
+                f"{previous_identity!r} and {identity!r}"
+            )
+        identities_by_model_id[spec.model_id] = identity
+
+    defaults_by_group: Dict[Tuple[str, str, str], List[str]] = {}
+    for spec in specs:
+        if not spec.device_model_spec.default_impl:
+            continue
+        # Implementation alternatives share everything but impl_id, so trimming
+        # it off the leaf identity yields the group that must hold one default.
+        group = model_spec_leaf_identity(spec)[:3]
+        defaults_by_group.setdefault(group, []).append(spec.impl.impl_id)
+
+    for group, impl_ids in defaults_by_group.items():
+        if len(impl_ids) > 1:
+            raise ValueError(
+                f"Multiple default implementations for model spec group {group!r}: "
+                f"{impl_ids!r}"
+            )
 
 
 def get_model_spec_map(
@@ -1224,11 +1754,9 @@ def get_model_spec_map(
     Returns:
         Dictionary mapping model_id to ModelSpec instances
     """
-    model_spec_map = {}
-    for template in templates:
-        for spec in template.expand_to_specs():
-            model_spec_map[spec.model_id] = spec
-    return model_spec_map
+    specs = [spec for template in templates for spec in template.expand_to_specs()]
+    validate_model_specs(specs)
+    return {spec.model_id: spec for spec in specs}
 
 
 def export_model_specs_json(model_specs: dict, output_path: Path) -> int:
@@ -1295,6 +1823,104 @@ IMAGE_PINNED_MODEL_SPECS: List[ModelSpec] = [
 ]
 
 
+def resolve_model_spec(
+    specs: Iterable[ModelSpec],
+    *,
+    model: str,
+    device: Union[str, DeviceTypes],
+    engine: Optional[Union[str, InferenceEngine]] = None,
+    impl: Optional[str] = None,
+    catalog_name: str = "catalog",
+) -> ModelSpec:
+    """Resolve one model request from an explicit set of expanded specs."""
+    if not isinstance(model, str) or not model:
+        raise ValueError(
+            f"Model selector must be a non-empty string for {catalog_name}"
+        )
+    model_name = Path(model).name
+    try:
+        device_type = (
+            device
+            if isinstance(device, DeviceTypes)
+            else DeviceTypes.from_string(device)
+        )
+    except (AttributeError, ValueError) as exc:
+        raise ValueError(f"Invalid device {device!r} for {catalog_name}") from exc
+
+    try:
+        engine_value = (
+            engine.value
+            if isinstance(engine, InferenceEngine)
+            else InferenceEngine.from_string(engine).value
+            if engine
+            else None
+        )
+    except (AttributeError, KeyError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid inference engine {engine!r} for {catalog_name}"
+        ) from exc
+
+    spec_list = list(specs)
+    if "/" in model:
+        model_specs = [spec for spec in spec_list if spec.hf_model_repo == model]
+    else:
+        model_specs = [spec for spec in spec_list if spec.model_name == model_name]
+        hf_repos = sorted({spec.hf_model_repo for spec in model_specs})
+        if len(hf_repos) > 1:
+            raise ValueError(
+                f"Model basename {model_name!r} is ambiguous in {catalog_name}; "
+                f"matching Hugging Face repositories: {hf_repos!r}; "
+                "use the full Hugging Face repository"
+            )
+
+    candidates = [
+        spec
+        for spec in model_specs
+        if spec.device_type == device_type
+        and (engine_value is None or spec.inference_engine == engine_value)
+        and (impl is None or spec.impl.impl_name == impl)
+    ]
+    query = (
+        f"model={model_name!r}, device={device_type.to_string()!r}, "
+        f"engine={engine_value!r}, impl={impl!r}"
+    )
+    if not candidates:
+        raise ValueError(f"No model spec matches {query} in {catalog_name}")
+
+    default_specs = [spec for spec in candidates if spec.device_model_spec.default_impl]
+
+    # Preserve the existing no-engine runtime behavior. Defaults in different
+    # engines are valid and engine inference historically follows catalog order.
+    if engine_value is None:
+        selected_spec = next(iter(default_specs), None)
+        if selected_spec is not None:
+            return selected_spec
+        if impl is not None:
+            return candidates[0]
+        raise ValueError(
+            f"Model {model_name!r} does not have a default impl for "
+            f"device={device_type.to_string()!r} in {catalog_name}; "
+            "pass --impl or --engine"
+        )
+
+    if len(default_specs) == 1:
+        return default_specs[0]
+    if len(default_specs) > 1:
+        identities = sorted(model_spec_leaf_identity(spec) for spec in default_specs)
+        raise ValueError(
+            f"Multiple default implementations match {query} in {catalog_name}: "
+            f"{identities!r}"
+        )
+    if len(candidates) == 1:
+        return candidates[0]
+
+    identities = sorted(model_spec_leaf_identity(spec) for spec in candidates)
+    raise ValueError(
+        f"No unique default implementation matches {query} in {catalog_name}; "
+        f"candidates: {identities!r}"
+    )
+
+
 def get_runtime_model_spec(
     model: str,
     device: str,
@@ -1314,40 +1940,61 @@ def get_runtime_model_spec(
     Returns ``(model_spec, resolved_impl, resolved_engine)`` so the caller
     can construct a fully-initialised RuntimeConfig in one step.
     """
-    device_type = DeviceTypes.from_string(device)
-
-    candidate_specs = [
-        spec
-        for spec in MODEL_SPECS.values()
-        if spec.model_name == model
-        and spec.device_type == device_type
-        and (not engine or spec.inference_engine == engine)
-        and (not impl or spec.impl.impl_name == impl)
-    ]
-
-    if not candidate_specs:
-        engine_msg = f", engine={engine}" if engine else ""
-        impl_msg = f", impl={impl}" if impl else ""
-        raise ValueError(
-            f"Model:={model} does not support device:={device}{engine_msg}{impl_msg} "
-            f"in the {_MODEL_SPECS_ENV!r} catalog"
-        )
-
-    default_spec = next(
-        (spec for spec in candidate_specs if spec.device_model_spec.default_impl),
-        None,
+    model_spec = resolve_model_spec(
+        MODEL_SPECS.values(),
+        model=model,
+        device=device,
+        engine=engine,
+        impl=impl,
+        catalog_name=f"{_MODEL_SPECS_ENV!r} catalog",
     )
-    selected_spec = default_spec or (candidate_specs[0] if (impl or engine) else None)
-
-    if selected_spec is None:
-        raise ValueError(
-            f"Model:={model} does not have a default impl for "
-            f"device:={device}, engine:={engine} in the {_MODEL_SPECS_ENV!r} catalog; "
-            f"you must pass --impl or --engine"
-        )
-
-    resolved_impl = selected_spec.impl.impl_name
-    resolved_engine = engine if engine else selected_spec.inference_engine
-
-    model_spec = MODEL_SPECS[selected_spec.model_id]
+    resolved_impl = model_spec.impl.impl_name
+    resolved_engine = model_spec.inference_engine
     return model_spec, resolved_impl, resolved_engine
+
+
+def derive_custom_weights_spec(
+    base_spec: ModelSpec,
+    custom_weights: str,
+    *,
+    local_model_path: Optional[str] = None,
+) -> ModelSpec:
+    """Re-key a resolved base spec onto a custom-weights identity.
+
+    Inherits the base's impl/device/engine/env_vars/image but sets model_name to
+    basename(custom_weights), hf_model_repo/hf_weights_repo to the label, and
+    regenerates model_id. Since all persistent paths (docker volume, tt-metal
+    cache, weights dir) key off model_name, the derived spec gets its own subtree.
+
+    custom_weights must be a valid HF repo id when downloading from the Hub, but
+    can be any label when paired with --host-weights-dir (bytes come from disk).
+
+    vllm_args: served_model_name always exposes the label on the API. model is
+    set to local_model_path (the container weights mount) when given so weights
+    load offline; otherwise it stays the label, which is the HF repo id.
+    """
+    if not custom_weights or not custom_weights.strip():
+        raise ValueError("custom_weights must be a non-empty string")
+
+    custom_weights = custom_weights.strip()
+    model_name = model_weights_to_model_name(custom_weights)
+    model_id = get_model_id(
+        base_spec.impl.impl_name, model_name, base_spec.device_type.name.lower()
+    )
+
+    # __post_init__ baked vllm_args["model"] from the base hf_model_repo; rebuild it.
+    new_vllm_args = dict(base_spec.device_model_spec.vllm_args)
+    new_vllm_args["model"] = local_model_path if local_model_path else custom_weights
+    new_vllm_args["served_model_name"] = custom_weights
+    new_device_model_spec = replace(
+        base_spec.device_model_spec, vllm_args=new_vllm_args
+    )
+
+    return replace(
+        base_spec,
+        model_id=model_id,
+        model_name=model_name,
+        hf_model_repo=custom_weights,
+        hf_weights_repo=custom_weights,
+        device_model_spec=new_device_model_spec,
+    )

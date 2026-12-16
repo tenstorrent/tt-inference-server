@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import urlparse
 
+from llm_module.goodput import GoodputSlo
+
 
 @dataclass(frozen=True)
 class LLMRunConfig:
@@ -33,6 +35,42 @@ class LLMRunConfig:
     max_concurrency: int
     num_prompts: int
     targets: dict = field(default_factory=dict, compare=False)
+    # Models that commit more than one token per engine step use block-level
+    # latency/throughput as their primary benchmark semantics.
+    output_block_size: int = 1
+    # Opt in only when references use first-to-last nonempty content timing.
+    token_timing: bool = False
+    # Opt in when every declared metric is required for release qualification.
+    require_complete_metrics: bool = False
+    # Fixed measured references require a complete warmup and independent repeats.
+    full_workload_warmup: bool = False
+    repetitions: int = 1
+    # When set, the vLLM driver runs ``--dataset-name custom`` against this
+    # file instead of ``--dataset-name random``. Selection happens when the
+    # sweep is built, not inside the driver.
+    custom_dataset_path: Optional[Path] = None
+    # Acceptance severity ("must"/"should") for this sweep point, propagated
+    # from the benchmark params to the emitted block. None => default (must).
+    priority: Optional[str] = field(default=None, compare=False)
+    # Per-metric severity keyed by PerformanceTarget attribute; lets a block
+    # mixing must/should targets downgrade individual metric failures.
+    target_priorities: Optional[dict] = field(default=None, compare=False)
+    # Tool-neutral SLO bars (see llm_module.goodput); each driver renders its
+    # own vocabulary. None = not measured.
+    goodput: Optional[GoodputSlo] = field(default=None, compare=False)
+    # Per-request prefix-cache isolation. Benchmarks measure prefill, not the
+    # prefix cache, but the serving entries keep prefix caching on, and vLLM's
+    # random dataset makes prompt i at a longer ISL an extension of prompt i at
+    # a shorter ISL (same seed), so later sweep points would otherwise report
+    # cache-assisted TTFTs. vLLM scopes a request's cache keys by its
+    # ``cache_salt``; the driver sends one unique to this sweep point and
+    # driver invocation, so no benchmark request can hit blocks from another
+    # point, an earlier run, or the evals. None = generate; set to pin.
+    cache_salt: Optional[str] = None
+    # OpenAI endpoint the vLLM benchmark drives: "chat" (/v1/chat/completions)
+    # or "completions" (/v1/completions), from
+    # DeviceModelSpec.benchmark_endpoint.
+    endpoint: str = "chat"
 
 
 @dataclass(frozen=True)
@@ -60,6 +98,16 @@ class ServerConnection:
     # ``decode=``) so the prefix-cache driver reports each cache separately
     # instead of blending them. A tuple keeps this frozen dataclass hashable.
     prefix_cache_metrics_urls: Tuple[str, ...] = ()
+    # Worker Prometheus ``/metrics`` endpoints holding the
+    # ``vllm:spec_decode_*`` counters, scraped directly by the spec-decode
+    # driver (before/after each AIPerf run) instead of the load target.
+    # Same Dynamo motivation as ``prefix_cache_metrics_urls``: the frontend
+    # is spec-decode-unaware and does not aggregate the worker counters.
+    # Each entry is a URL, ``host:port``, or ``host:port/metrics``;
+    # repeatable for multi-worker (KV-routed) deployments, with before/after
+    # deltas summed across endpoints. Empty scrapes the load target in
+    # ``base_url`` (the pre-flag behavior).
+    spec_decode_metrics_urls: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.tokenizer:
@@ -86,6 +134,28 @@ class ServerConnection:
             normalized = f"http://{normalized}"
         host, _ = resolve_host_port(normalized, self.service_port)
         return host
+
+
+# The sweep's per-run timeout scales with the point's token volume: the default (``DriverContext.per_run_timeout_s``,
+# 2 h) suits the standard points, but a long-context point can approach it: GLM-5.3-Flash's 16 x 1 047 612-token
+# point (glm53_flash_mtp_mu, 16.8 M prompt tokens) prefills one prompt at a time for ~61-92 min on its Galaxy (a cold
+# 1 M prefill: 229.5 s served, 345 s in the e2e), and a slower build or a larger point passes it. The plan assumes
+# these conservative aggregate rates and keeps the larger of the default and the plan.
+BENCHMARK_MIN_PREFILL_TOK_S = 1000.0
+BENCHMARK_MIN_DECODE_TOK_S_PER_USER = 4.0
+BENCHMARK_TIMEOUT_HEADROOM_S = 600.0
+
+
+def sweep_point_timeout_s(cfg: LLMRunConfig, base: Optional[float]) -> Optional[float]:
+    """The per-run timeout for sweep point ``cfg``: the larger of ``base`` (None = no timeout) and the point's
+    planned duration at the conservative rates above."""
+    if base is None:
+        return None
+    users = max(1, cfg.max_concurrency)
+    planned = cfg.isl * cfg.num_prompts / BENCHMARK_MIN_PREFILL_TOK_S
+    planned += cfg.osl * cfg.num_prompts / (BENCHMARK_MIN_DECODE_TOK_S_PER_USER * users)
+    planned += BENCHMARK_TIMEOUT_HEADROOM_S
+    return max(float(base), planned)
 
 
 @dataclass(frozen=True)

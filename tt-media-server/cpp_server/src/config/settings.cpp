@@ -4,6 +4,8 @@
 #include "config/settings.hpp"
 
 #include <json/json.h>
+#include <spdlog/fmt/fmt.h>
+#include <spdlog/fmt/ranges.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -19,10 +21,12 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "config/defaults.hpp"
+#include "config/qwen3_tts.hpp"
 #include "config/runner_config.hpp"
 #include "config/types.hpp"
 #include "utils/logger.hpp"
@@ -65,6 +69,8 @@ std::string resolveBlazeSocketDescriptorPrefix() {
       return "glm";
     case ModelType::DEEPSEEK_V4_PRO:
       return "deepseek";
+    case ModelType::GEMMA_4_31B_IT:
+      return "gemma";
   }
   throw std::runtime_error("Unsupported model type for Blaze socket prefix");
 }
@@ -86,6 +92,8 @@ uint32_t resolveBlazeNumberOfPipelineStages() {
     case ModelType::GLM_5_1:
     case ModelType::GLM_5_2:
       return 80;
+    case ModelType::GEMMA_4_31B_IT:
+      return 62;
     default:
       return defaults::BLAZE_NUMBER_OF_PIPELINE_STAGES;
   }
@@ -181,35 +189,15 @@ bool isImageService() { return modelService() == ModelService::IMAGE; }
 
 bool isTtsService() { return modelService() == ModelService::TTS; }
 
+bool isVideoService() { return modelService() == ModelService::VIDEO; }
+
 std::string runnerType() { return toString(modelService()); }
 
 size_t numWorkers() { return deviceIdsParsed().size(); }
 
-size_t callbackPoolThreads() {
-  static const size_t cached = [] {
-    // CALLBACK_POOL_THREADS=N picks an explicit size; 0 or unset auto-scales.
-    const size_t fromEnv =
-        static_cast<size_t>(envUlong("CALLBACK_POOL_THREADS", 0));
-    if (fromEnv > 0) {
-      return std::min(fromEnv, defaults::CALLBACK_POOL_THREADS_MAX);
-    }
-    // Auto: at least the legacy floor, never less than the per-deploy worker
-    // count so HTTP dispatch threads never silently cap below DEVICE_IDS
-    // (the root cause of 16-wide serialization on 32-chip Galaxy SDXL).
-    return std::min(
-        std::max<size_t>(numWorkers(), defaults::CALLBACK_POOL_THREADS_MIN),
-        defaults::CALLBACK_POOL_THREADS_MAX);
-  }();
-  return cached;
-}
-
 unsigned batchTimeoutMs() {
   return static_cast<unsigned>(
       envUlong("MAX_BATCH_DELAY_TIME_MS", defaults::MAX_BATCH_DELAY_TIME_MS));
-}
-
-std::string pythonPath() {
-  return envString("TT_PYTHON_PATH", defaults::TT_PYTHON_PATH);
 }
 
 static std::filesystem::path tokenizersDir() {
@@ -300,6 +288,11 @@ unsigned outputHangTimeoutMs() {
       envUlong("OUTPUT_HANG_TIMEOUT_MS", defaults::OUTPUT_HANG_TIMEOUT_MS));
 }
 
+unsigned embeddingWarmupTimeoutMs() {
+  return static_cast<unsigned>(envUlong("EMBEDDING_WARMUP_TIMEOUT_MS",
+                                        defaults::EMBEDDING_WARMUP_TIMEOUT_MS));
+}
+
 std::string ttTaskQueueName() {
   return envString("TT_TASK_QUEUE", defaults::TT_TASK_QUEUE);
 }
@@ -322,6 +315,16 @@ std::string ttMediaTaskQueueName() {
 
 std::string ttMediaResultQueueName() {
   return envString("TT_MEDIA_RESULT_QUEUE", defaults::TT_MEDIA_RESULT_QUEUE);
+}
+
+std::string ttEmbeddingTaskQueueName() {
+  return envString("TT_EMBEDDING_TASK_QUEUE",
+                   defaults::TT_EMBEDDING_TASK_QUEUE);
+}
+
+std::string ttEmbeddingResultQueueName() {
+  return envString("TT_EMBEDDING_RESULT_QUEUE",
+                   defaults::TT_EMBEDDING_RESULT_QUEUE);
 }
 
 std::string ttWarmupSignalsQueueName() {
@@ -511,6 +514,219 @@ void readMediaRunnerConfig(MediaRunnerConfigBase& cfg) {
   cfg.visible_devices = visibleDevicesForWorker(0);
 }
 
+// ---------------------------------------------------------------------------
+// Embedding model catalog.
+//
+// C++ is the single config authority for the embedding path: the runner
+// drives tt-metal directly (ttnn + the model's generator class), so the
+// per-(model, device) facts Python's ModelConfigs used to resolve live here.
+// The numbers mirror config/constants.py rows for the same models so the two
+// servers behave identically; there is no runtime handshake left to catch
+// drift, so keep them in sync when constants.py changes.
+//
+// To onboard a model: add a ModelRunnerType enumerator with its toString
+// case, one row here, and a model impl in embedding_runner.cpp (module path,
+// constructor kwargs, output extraction).
+struct EmbeddingDeviceEntry {
+  std::string_view device;  // DEVICE value, e.g. "n150"
+  size_t max_batch_size;
+  size_t max_seq_len;  // vLLM max_model_length for this device
+  std::vector<size_t> mesh_shape;
+};
+
+struct EmbeddingModelEntry {
+  ModelRunnerType runner_type;
+  std::string_view hf_model_id;
+  // ttnn.open_mesh_device knobs the model's Python runner used to pass.
+  // num_command_queues 0 = don't pass the kwarg (ttnn default).
+  size_t num_command_queues;
+  size_t trace_region_size;
+  std::vector<EmbeddingDeviceEntry> devices;
+};
+
+// Python Settings' default trace_region_size; no embedding row overrides it.
+constexpr size_t EMBEDDING_TRACE_REGION_SIZE = 34541598;
+
+constexpr ModelRunnerType DEFAULT_EMBEDDING_MODEL =
+    ModelRunnerType::TT_BGE_LARGE_EN;
+
+const std::vector<EmbeddingModelEntry>& embeddingModels() {
+  static const std::vector<EmbeddingModelEntry> kModels = {
+      {ModelRunnerType::TT_BGE_LARGE_EN,
+       "BAAI/bge-large-en-v1.5",
+       2,
+       EMBEDDING_TRACE_REGION_SIZE,
+       {{"n150", 8, 384, {1, 1}},
+        {"n300", 16, 384, {2, 1}},
+        {"t3k", 16, 384, {2, 1}},
+        {"galaxy", 8, 384, {1, 1}}}},
+      {ModelRunnerType::TT_BGE_M3,
+       "BAAI/bge-m3",
+       2,
+       EMBEDDING_TRACE_REGION_SIZE,
+       {{"n150", 32, 8192, {1, 1}},
+        {"n300", 12, 8192, {2, 1}},
+        {"t3k", 32, 8192, {2, 1}},
+        {"galaxy", 32, 8192, {1, 1}}}},
+
+      {ModelRunnerType::TT_QWEN_EMBEDDING_8B,
+       "Qwen/Qwen3-Embedding-8B",
+       0,
+       EMBEDDING_TRACE_REGION_SIZE,
+       {{"n150", 1, 1024, {1, 1}},
+        {"n300", 2, 4096, {2, 1}},
+        {"t3k", 2, 4096, {2, 1}},
+        {"galaxy", 1, 1024, {1, 1}}}},
+
+      {ModelRunnerType::EMBEDDING_MOCK,
+       "BAAI/bge-large-en-v1.5",
+       0,
+       0,
+       {{"", 8, 384, {1, 1}},
+        {"n150", 8, 384, {1, 1}},
+        {"n300", 16, 384, {1, 1}},
+        {"t3k", 16, 384, {1, 1}},
+        {"galaxy", 8, 384, {1, 1}}}},
+  };
+  return kModels;
+}
+
+std::string joinNames(const std::vector<std::string>& names) {
+  return fmt::format("{}", fmt::join(names, ", "));
+}
+
+const EmbeddingModelEntry& findEmbeddingModelOrThrow(
+    const std::string& runnerName) {
+  for (const auto& entry : embeddingModels()) {
+    if (toString(entry.runner_type) == runnerName) return entry;
+  }
+  std::vector<std::string> valid;
+  for (const auto& entry : embeddingModels()) {
+    valid.push_back(toString(entry.runner_type));
+  }
+  throw std::runtime_error("[Config] Unknown embedding MODEL_RUNNER_TYPE='" +
+                           runnerName +
+                           "'; expected one of: " + joinNames(valid));
+}
+
+const EmbeddingDeviceEntry& deviceEntryOrThrow(const EmbeddingModelEntry& model,
+                                               const std::string& device) {
+  for (const auto& entry : model.devices) {
+    if (entry.device == device) return entry;
+  }
+  std::vector<std::string> valid;
+  for (const auto& entry : model.devices) {
+    if (!entry.device.empty()) valid.push_back(std::string(entry.device));
+  }
+  throw std::runtime_error(
+      "[Config] DEVICE='" + device + "' is not supported by " +
+      toString(model.runner_type) + "; expected one of: " + joinNames(valid) +
+      ". DEVICE describes the machine and cannot be derived, so it must be "
+      "set.");
+}
+
+bool envIsSet(const char* name) {
+  const char* v = std::getenv(name);
+  return v != nullptr && *v != '\0';
+}
+
+/** A rate Qwen3-TTS fixes at 24 kHz: defaulted to it, refused otherwise. */
+uint32_t qwen3FixedRate(const char* envName) {
+  const auto rate = static_cast<uint32_t>(
+      envUlong(envName, defaults::TTS_QWEN3_SAMPLE_RATE_HZ));
+  if (rate != defaults::TTS_QWEN3_SAMPLE_RATE_HZ) {
+    throw std::runtime_error(
+        std::string("[Config] ") + envName + "=" + std::to_string(rate) +
+        " is not supported by tt_qwen3_tts, whose codec works at " +
+        std::to_string(defaults::TTS_QWEN3_SAMPLE_RATE_HZ) + " Hz; unset it");
+  }
+  return rate;
+}
+
+/** The Qwen3-TTS half of ttsEngineConfig(). */
+void applyQwen3TtsConfig(TtsConfig& cfg) {
+  namespace qwen3 = tt::config::qwen3_tts;
+
+  // The codec is 24 kHz mono; any other TTS_* rate would mislabel the audio.
+  cfg.voiceSampleRateHz = qwen3FixedRate("TTS_VOICE_SAMPLE_RATE_HZ");
+  cfg.audioSampleRateHz = qwen3FixedRate("TTS_AUDIO_SAMPLE_RATE_HZ");
+  if (cfg.voiceChannels != 1 || cfg.audioChannels != 1) {
+    throw std::runtime_error(
+        "[Config] tt_qwen3_tts is mono; unset TTS_VOICE_CHANNELS / "
+        "TTS_AUDIO_CHANNELS");
+  }
+
+  // Batch 1: capacity scales with DEVICE_IDS groups; TTS_MAX_USERS overrides.
+  if (cfg.maxBatchSize != 1) {
+    TT_LOG_WARN(
+        "[Config] TTS_MAX_BATCH_SIZE={} ignored: tt_qwen3_tts runs batch 1",
+        cfg.maxBatchSize);
+    cfg.maxBatchSize = 1;
+  }
+  if (!envIsSet("TTS_MAX_USERS")) {
+    cfg.maxUsers = std::max<size_t>(numWorkers(), 1);
+  }
+
+  const std::string ckptDir = envString("QWEN3_TTS_CKPT", "");
+  const std::string hfModel = envString("HF_MODEL", "");
+  const std::string configPath = qwen3::findCheckpointConfig(
+      ckptDir, hfModel, qwen3::huggingFaceHubCacheDir());
+  const auto checkpoint = qwen3::readCheckpointConfig(configPath);
+
+  const auto resolved = qwen3::resolveRelease(
+      {.explicitRelease = envString("TTS_QWEN3_RELEASE", ""),
+       .explicitSize = envString("TTS_QWEN3_MODEL_SIZE", ""),
+       .ckptDir = ckptDir,
+       .hfModel = hfModel,
+       .checkpoint = checkpoint});
+  cfg.qwen3.emplace();
+  cfg.qwen3->release = resolved.release;
+  cfg.qwen3->modelSize = resolved.size;
+  cfg.qwen3->checkpointDir = ckptDir;
+  cfg.qwen3->hfModel = hfModel;
+  if (checkpoint) {
+    cfg.qwen3->speakers = checkpoint->speakers;
+    cfg.qwen3->languages = checkpoint->languages;
+  }
+
+  cfg.qwen3->maxFrames = static_cast<uint32_t>(
+      envUlong("TTS_QWEN3_MAX_FRAMES", defaults::TTS_QWEN3_MAX_FRAMES));
+  if (cfg.qwen3->maxFrames == 0) {
+    throw std::runtime_error("[Config] TTS_QWEN3_MAX_FRAMES must be >= 1");
+  }
+  if (const std::string seed = envString("TTS_QWEN3_SEED", ""); !seed.empty()) {
+    try {
+      size_t used = 0;
+      cfg.qwen3->seed = std::stoull(seed, &used);
+      if (used != seed.size()) throw std::invalid_argument(seed);
+    } catch (const std::exception&) {
+      throw std::runtime_error("[Config] TTS_QWEN3_SEED='" + seed +
+                               "' is not a non-negative integer");
+    }
+  }
+  cfg.qwen3->maxReferenceSeconds = static_cast<uint32_t>(
+      envUlong("TTS_QWEN3_MAX_REFERENCE_SECONDS",
+               defaults::TTS_QWEN3_MAX_REFERENCE_SECONDS));
+  if (cfg.qwen3->maxReferenceSeconds == 0 ||
+      cfg.qwen3->maxReferenceSeconds >
+          defaults::TTS_QWEN3_MAX_REFERENCE_SECONDS_LIMIT) {
+    throw std::runtime_error(
+        "[Config] TTS_QWEN3_MAX_REFERENCE_SECONDS must be in [1, " +
+        std::to_string(defaults::TTS_QWEN3_MAX_REFERENCE_SECONDS_LIMIT) +
+        "] (a longer clip does not fit one TTS task message)");
+  }
+
+  TT_LOG_INFO(
+      "[Config] Qwen3-TTS release={} size={} checkpoint={} speakers={} "
+      "languages={} max_frames={} seed={} max_users={}",
+      toString(cfg.qwen3->release), toString(cfg.qwen3->modelSize),
+      configPath.empty() ? "(not on local disk yet)" : configPath,
+      cfg.qwen3->speakers.size(), cfg.qwen3->languages.size(),
+      cfg.qwen3->maxFrames,
+      cfg.qwen3->seed ? std::to_string(*cfg.qwen3->seed) : "unseeded",
+      cfg.maxUsers);
+}
+
 }  // namespace
 
 ImageConfig imageEngineConfig() {
@@ -542,6 +758,32 @@ ImageConfig imageEngineConfig() {
   return cached;
 }
 
+VideoConfig videoEngineConfig() {
+  static const VideoConfig cached = [] {
+    VideoConfig cfg;
+    const std::string runner =
+        envStringLower("MODEL_RUNNER_TYPE", "video_device");
+    if (runner == "video_mock") {
+      cfg.runner_type = ModelRunnerType::VIDEO_MOCK;
+    } else if (runner == "video_device") {
+      cfg.runner_type = ModelRunnerType::VIDEO_DEVICE;
+      cfg.pythonRunner = envString("MODEL_RUNNER", "");
+      if (cfg.pythonRunner.empty()) {
+        throw std::runtime_error(
+            "[Config] MODEL_RUNNER is required when MODEL_RUNNER_TYPE="
+            "video_device. Example: MODEL_RUNNER=tt-wan2.2");
+      }
+    } else {
+      throw std::runtime_error("[Config] Unknown video MODEL_RUNNER_TYPE='" +
+                               runner +
+                               "'; expected one of: video_device, video_mock");
+    }
+    readMediaRunnerConfig(cfg);
+    return cfg;
+  }();
+  return cached;
+}
+
 TtsConfig ttsEngineConfig() {
   static const TtsConfig cached = [] {
     TtsConfig cfg;
@@ -550,10 +792,14 @@ TtsConfig ttsEngineConfig() {
       cfg.runner_type = ModelRunnerType::TT_TTS;
     } else if (runner == "mock_tts") {
       cfg.runner_type = ModelRunnerType::MOCK_SCHEDULER;
+    } else if (runner == "tt_qwen3_tts") {
+      cfg.runner_type = ModelRunnerType::TT_QWEN3_TTS;
     } else {
-      throw std::runtime_error("[Config] Unknown TTS MODEL_RUNNER_TYPE='" +
-                               runner + "'; expected one of: tt_tts, mock_tts");
+      throw std::runtime_error(
+          "[Config] Unknown TTS MODEL_RUNNER_TYPE='" + runner +
+          "'; expected one of: tt_tts, mock_tts, tt_qwen3_tts");
     }
+    const bool isQwen3 = cfg.runner_type == ModelRunnerType::TT_QWEN3_TTS;
 
     cfg.maxBatchSize = static_cast<size_t>(
         envUlong("TTS_MAX_BATCH_SIZE", defaults::TTS_MAX_BATCH_SIZE));
@@ -580,6 +826,33 @@ TtsConfig ttsEngineConfig() {
     }
     cfg.tokenizerPath = envString(
         "TTS_TOKENIZER_PATH", tokenizerPath(ModelType::LLAMA_3_1_8B_INSTRUCT));
+
+    // Resolve the prompt-leading BOS from the tokenizer_config.json beside the
+    // tokenizer, the same source the LLM tokenizers use
+    if (!cfg.tokenizerPath.empty()) {
+      const std::filesystem::path configPath =
+          std::filesystem::path(cfg.tokenizerPath).parent_path() /
+          "tokenizer_config.json";
+      try {
+        const auto tokenizerCfg =
+            utils::tokenizers::getTokenizerConfig(configPath.string());
+        if (tokenizerCfg.add_bos_token) {
+          cfg.bosToken = tokenizerCfg.bos_token;
+        }
+      } catch (const std::exception& e) {
+        TT_LOG_WARN("[Config] TTS BOS lookup failed ({}): {}",
+                    configPath.string(), e.what());
+      }
+    }
+    if (cfg.bosToken.empty()) {
+      TT_LOG_WARN(
+          "[Config] TTS prompt has no leading BOS; the reference compiler "
+          "prepends one (e.g. <|begin_of_text|>). Check bos_token / "
+          "add_bos_token in the tokenizer_config.json next to {}",
+          cfg.tokenizerPath);
+    } else {
+      TT_LOG_INFO("[Config] TTS prompt BOS = '{}'", cfg.bosToken);
+    }
     cfg.voiceSampleRateHz = static_cast<uint32_t>(envUlong(
         "TTS_VOICE_SAMPLE_RATE_HZ", defaults::TTS_VOICE_SAMPLE_RATE_HZ));
     cfg.voiceChannels = static_cast<uint16_t>(
@@ -599,6 +872,32 @@ TtsConfig ttsEngineConfig() {
         envString("TTS_DECODER_SOCKET_DESCRIPTOR_PREFIX",
                   defaults::TTS_DECODER_SOCKET_DESCRIPTOR_PREFIX);
 
+    if (isQwen3) {
+      applyQwen3TtsConfig(cfg);
+    }
+    return cfg;
+  }();
+  return cached;
+}
+
+EmbeddingConfig embeddingEngineConfig() {
+  static const EmbeddingConfig cached = [] {
+    const std::string runner =
+        envStringLower("MODEL_RUNNER_TYPE", toString(DEFAULT_EMBEDDING_MODEL));
+    const EmbeddingModelEntry& model = findEmbeddingModelOrThrow(runner);
+
+    EmbeddingConfig cfg;
+    cfg.runner_type = model.runner_type;
+    cfg.hf_model_id = model.hf_model_id;
+    cfg.num_command_queues = model.num_command_queues;
+    cfg.trace_region_size = model.trace_region_size;
+    cfg.device = envStringLower("DEVICE", "");
+    cfg.visible_devices = visibleDevicesForWorker(0);
+    const EmbeddingDeviceEntry& deviceEntry =
+        deviceEntryOrThrow(model, cfg.device);
+    cfg.max_batch_size = deviceEntry.max_batch_size;
+    cfg.max_seq_len = deviceEntry.max_seq_len;
+    cfg.mesh_shape = deviceEntry.mesh_shape;
     return cfg;
   }();
   return cached;
@@ -612,12 +911,24 @@ RunnerConfig workerRunnerConfig(size_t workerIndex) {
       cfg.visible_devices = visibleDevicesForWorker(workerIndex);
       return cfg;
     }
-    case ModelService::TTS: {
-      auto cfg = ttsEngineConfig();
+    case ModelService::VIDEO: {
+      auto cfg = videoEngineConfig();
+      cfg.worker_id = workerIndex;
+      cfg.visible_devices = visibleDevicesForWorker(workerIndex);
       return cfg;
     }
-    case ModelService::EMBEDDING:
-      return EmbeddingConfig{};
+    case ModelService::TTS: {
+      auto cfg = ttsEngineConfig();
+      cfg.workerId = workerIndex;
+      cfg.visibleDevices = visibleDevicesForWorker(workerIndex);
+      return cfg;
+    }
+    case ModelService::EMBEDDING: {
+      auto cfg = embeddingEngineConfig();
+      cfg.worker_id = workerIndex;
+      cfg.visible_devices = visibleDevicesForWorker(workerIndex);
+      return cfg;
+    }
     case ModelService::LLM:
     default:
       return blazeConfig();
@@ -638,6 +949,7 @@ ModelType modelType() {
     if (m == "zai-org/GLM-5.1") return ModelType::GLM_5_1;
     if (m == "zai-org/GLM-5.2") return ModelType::GLM_5_2;
     if (m == "deepseek-ai/DeepSeek-V4-Pro") return ModelType::DEEPSEEK_V4_PRO;
+    if (m == "google/gemma-4-31B-it") return ModelType::GEMMA_4_31B_IT;
     return ModelType::DEEPSEEK_R1_0528;
   }();
   return cached;
@@ -1076,6 +1388,29 @@ std::string dynamoPodNamespace() {
     return ns;
   }
   return "";
+}
+
+/**
+ * Sentry distributed tracing (issue #4778).
+ */
+std::string sentryDsn() {
+  return envString("SENTRY_DSN", defaults::SENTRY_DSN);
+}
+
+std::string sentryEnvironment() {
+  const std::string env =
+      envString("SENTRY_ENVIRONMENT", defaults::SENTRY_ENVIRONMENT);
+  return env.empty() ? defaults::SENTRY_ENVIRONMENT : env;
+}
+
+std::string sentryRelease() {
+  return envString("SENTRY_RELEASE", defaults::SENTRY_RELEASE);
+}
+
+bool sentryDebug() { return envBool("SENTRY_DEBUG", defaults::SENTRY_DEBUG); }
+
+std::string sentryServerName() {
+  return envString("SENTRY_SERVER_NAME", defaults::SENTRY_SERVER_NAME);
 }
 
 /**

@@ -21,19 +21,24 @@
 
 #include "api/error_response.hpp"
 #include "api/route_registry.hpp"
+#include "config/build_info.hpp"
 #include "config/defaults.hpp"
 #include "config/settings.hpp"
 #include "dynamo/worker_server.hpp"
 #include "metrics/metrics.hpp"
 #include "profiling/tracy.hpp"
+#include "runtime/runners/video_multihost.hpp"
 #include "runtime/worker/blaze_worker_metrics_renderer.hpp"
 #include "runtime/worker/single_process_worker_metrics.hpp"
+#include "runtime/worker/tts_worker_metrics_renderer.hpp"
 #include "runtime/worker/worker_manager.hpp"
 #include "runtime/worker/worker_metrics_aggregator.hpp"
 #include "runtime/worker/worker_metrics_shm.hpp"
 #include "services/llm_pipeline.hpp"
 #include "services/llm_service.hpp"
 #include "services/service_container.hpp"
+#include "services/tts_service.hpp"
+#include "telemetry/sentry_tracing.hpp"
 #include "utils/logger.hpp"
 #include "utils/service_factory.hpp"
 
@@ -41,6 +46,7 @@ namespace {
 
 volatile std::sig_atomic_t gShutdownRequested = 0;
 volatile std::sig_atomic_t gSignalCount = 0;
+volatile std::sig_atomic_t gFatalServiceError = 0;
 
 // Returns true if the port is available, false if already in use.
 bool probePort(const std::string& host, uint16_t port) {
@@ -81,8 +87,10 @@ tt::worker::MetricsLayout metricsLayoutFromConfig() {
       return tt::worker::MetricsLayout::BLAZE_RUNNER;
     case tt::config::ModelService::EMBEDDING:
       return tt::worker::MetricsLayout::EMBEDDING;
-    case tt::config::ModelService::IMAGE:
     case tt::config::ModelService::TTS:
+      return tt::worker::MetricsLayout::TTS_RUNNER;
+    case tt::config::ModelService::IMAGE:
+    case tt::config::ModelService::VIDEO:
       return tt::worker::MetricsLayout::UNKNOWN;
   }
   return tt::worker::MetricsLayout::UNKNOWN;
@@ -101,20 +109,51 @@ void startWorker(int workerId) {
   tt::worker::SingleProcessWorker worker(cfg);
 
   static std::atomic<bool> workerShutdown{false};
+  std::atomic<bool> runnerLoopExited{false};
   std::signal(SIGTERM, [](int) { workerShutdown.store(true); });
   std::signal(SIGINT, [](int) { workerShutdown.store(true); });
 
-  std::thread shutdownMonitor([&worker] {
+  std::thread shutdownMonitor([&worker, &runnerLoopExited, workerId] {
+    namespace defs = tt::config::defaults;
     while (!workerShutdown.load()) {
       std::this_thread::sleep_for(
-          std::chrono::milliseconds(tt::config::defaults::SHUTDOWN_POLL_MS));
+          std::chrono::milliseconds(defs::SHUTDOWN_POLL_MS));
     }
     worker.stop();
+    // stop() only raises a flag; the runner loop sees it between tasks. If a
+    // run() is still in flight (or wedged) after the parent died, nobody
+    // will SIGKILL us, so exit here rather than keep the device open.
+    for (unsigned waited = 0; waited < defs::WORKER_SHUTDOWN_GRACE_MS;
+         waited += defs::SHUTDOWN_POLL_MS) {
+      if (runnerLoopExited.load()) return;
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(defs::SHUTDOWN_POLL_MS));
+    }
+    TT_LOG_CRITICAL(
+        "[Main] Worker {} runner loop did not exit within {}ms of stop(); "
+        "exiting",
+        workerId, defs::WORKER_SHUTDOWN_GRACE_MS);
+    std::_Exit(1);
   });
 
-  worker.start();
+  int exitCode = 0;
+  try {
+    worker.start();
+  } catch (const std::exception& e) {
+    TT_LOG_CRITICAL("[Main] Worker {} exiting after fatal error: {}", workerId,
+                    e.what());
+    exitCode = 1;
+  } catch (...) {
+    TT_LOG_CRITICAL("[Main] Worker {} exiting after unknown fatal error",
+                    workerId);
+    exitCode = 1;
+  }
+  runnerLoopExited.store(true);
   workerShutdown.store(true);
   if (shutdownMonitor.joinable()) shutdownMonitor.join();
+  if (exitCode != 0) {
+    std::exit(exitCode);
+  }
   return;
 }
 
@@ -159,18 +198,27 @@ int main(int argc, char* argv[]) {
   // Initialize logger first
   tt::utils::ZeroOverheadLogger::initialize(tt::config::logInstanceTag());
 
+  // tt-run ranks 1..N-1 mirror rank 0's device calls and never bind the port.
+  if (tt::runners::isFollowerRank()) {
+    if (!tt::config::isVideoService()) {
+      TT_LOG_CRITICAL(
+          "[Main] MPI follower ranks are implemented for MODEL_SERVICE=video");
+      return 1;
+    }
+    return tt::runners::runVideoFollowerRank();
+  }
+  if (tt::runners::isMultihostLaunch() && tt::config::isVideoService() &&
+      tt::config::numWorkers() != 1) {
+    TT_LOG_CRITICAL(
+        "[Main] Multihost video uses one mesh and one worker. "
+        "Set DEVICE_IDS to a single group, for example (0).");
+    return 1;
+  }
+  tt::runners::startLauncherWatch();
+
   // Setup signal handlers
   std::signal(SIGINT, signalHandler);
   std::signal(SIGTERM, signalHandler);
-
-  std::thread shutdownThread([&]() {
-    while (gShutdownRequested == 0) {
-      std::this_thread::sleep_for(
-          std::chrono::milliseconds(tt::config::defaults::SHUTDOWN_POLL_MS));
-    }
-    drogon::app().quit();
-  });
-  shutdownThread.detach();
 
   auto modelSvc = tt::config::modelService();
   std::string serviceName = tt::config::toString(modelSvc);
@@ -208,7 +256,16 @@ int main(int argc, char* argv[]) {
   const size_t numWorkers = tt::config::numWorkers();
   auto shm = tt::worker::WorkerMetricsShm::create(shmName, numWorkers);
 
-  tt::utils::service_factory::initializeServices();
+  // A refused configuration (for example an unknown MODEL_RUNNER_TYPE) is
+  // thrown from here. Left uncaught it ends in std::terminate, which runs no
+  // destructors and leaves the metrics shm segment behind; returning lets
+  // `shm` unlink it.
+  try {
+    tt::utils::service_factory::initializeServices();
+  } catch (const std::exception& e) {
+    TT_LOG_ERROR("[Main] Service initialization failed: {}", e.what());
+    return 1;
+  }
 
   // Start the configured service on the main thread. Services whose start()
   // is slow (e.g. image warmup) own their own background thread internally;
@@ -222,23 +279,59 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
+  // Started only once the service is registered, so its ServiceContainer reads
+  // never race initializeServices(). Joined after drogon::app().run() so its
+  // service reference is released before ServiceContainer's static destructor.
+  std::atomic<bool> shutdownThreadStop{false};
+  std::thread shutdownThread([&]() {
+    while (gShutdownRequested == 0 && !shutdownThreadStop.load()) {
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(tt::config::defaults::SHUTDOWN_POLL_MS));
+      auto svc = tt::services::ServiceContainer::instance().configuredService();
+      if (svc && svc->hasFatalError()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        TT_LOG_CRITICAL(
+            "[Main] Configured service reported fatal worker error; "
+            "initiating server shutdown");
+        gFatalServiceError = 1;
+        gShutdownRequested = 1;
+      }
+    }
+    if (!shutdownThreadStop.load()) drogon::app().quit();
+  });
+
+  // Sentry distributed tracing (no-op without SENTRY_DSN). Initialized after
+  // the service fork+execv'd its workers so the SDK runs only in this node
+  // process; workers are never instrumented.
+  tt::telemetry::init(std::string(tt::config::kInferenceServerVersion),
+                      tt::config::logInstanceTag());
+
   // Wire the aggregator now that the WorkerManager exists. Workers may still
   // be attaching to the segment; renderers tolerate empty/UNKNOWN slots.
   if (shm != nullptr) {
     auto& agg = tt::worker::WorkerMetricsAggregator::instance();
     tt::worker::WorkerManager* mgr = nullptr;
-    auto llm = std::dynamic_pointer_cast<tt::services::LLMService>(
-        tt::services::ServiceContainer::instance().getService(
-            tt::config::ModelService::LLM));
-    if (llm) {
+    auto& container = tt::services::ServiceContainer::instance();
+    if (auto llm = std::dynamic_pointer_cast<tt::services::LLMService>(
+            container.getService(tt::config::ModelService::LLM))) {
       mgr = llm->getWorkerManager();
+    } else if (auto tts = std::dynamic_pointer_cast<tt::services::TtsService>(
+                   container.getService(tt::config::ModelService::TTS))) {
+      mgr = tts->getWorkerManager();
     }
     std::vector<tt::worker::MetricsLayout> layoutByWorker(
         numWorkers, metricsLayoutFromConfig());
     agg.initialize(shm.get(), mgr, std::move(layoutByWorker));
+    // Only the renderer matching the configured layout ever builds its
+    // families (prebuildAll dispatches per worker layout, and a process
+    // serves exactly one MODEL_SERVICE), so registering both is safe despite
+    // the shared tt_worker_* metric names.
     agg.registerRenderer(
         tt::worker::MetricsLayout::BLAZE_RUNNER,
         std::make_unique<tt::worker::SpPipelineWorkerMetricsRenderer>());
+    agg.registerRenderer(
+        tt::worker::MetricsLayout::TTS_RUNNER,
+        std::make_unique<tt::worker::TtsWorkerMetricsRenderer>());
     agg.prebuildAll();
   }
 
@@ -448,10 +541,25 @@ int main(int argc, char* argv[]) {
   }
 
   drogon::app().run();
+  shutdownThreadStop.store(true);
+  shutdownThread.join();
 
   if (dynamoWorkerServer) {
     dynamoWorkerServer->stop();
     dynamoWorkerServer.reset();
+  }
+
+  if (auto svc =
+          tt::services::ServiceContainer::instance().configuredService()) {
+    svc->stop();
+  }
+
+  tt::telemetry::shutdown();
+
+  if (gFatalServiceError != 0) {
+    TT_LOG_CRITICAL(
+        "[Main] Server exiting with code 1 due to fatal worker error");
+    return 1;
   }
 
   // `shm`'s destructor runs on scope exit and handles munmap + shm_unlink.

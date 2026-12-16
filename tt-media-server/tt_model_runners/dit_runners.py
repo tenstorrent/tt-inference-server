@@ -11,6 +11,9 @@ from abc import abstractmethod
 import numpy as np
 import ttnn
 from config.constants import (
+    WAN22_ANISORA_NUM_STEPS,
+    WAN22_DISTILL_NUM_STEPS,
+    WAN22_LIGHTNING_NUM_STEPS,
     WAN22_NUM_FRAMES,
     ModelRunners,
     ModelServices,
@@ -25,7 +28,29 @@ from domain.video_i2v_generate_request import ImagePromptEntry, VideoI2VGenerate
 from huggingface_hub import hf_hub_download
 from models.common.utility_functions import is_blackhole
 from models.tt_dit.pipelines.flux1.pipeline_flux1 import Flux1Pipeline
-from models.tt_dit.pipelines.mochi.pipeline_mochi import MochiPipeline
+
+try:
+    from models.tt_dit.pipelines.flux1.pipeline_flux1_kontext import (
+        Flux1KontextPipeline,
+    )
+except ImportError:
+    # tt-metal does not ship models/tt_dit/pipelines/flux1/pipeline_flux1_kontext
+    # yet (absent on main as of 2026-09-16). This module-scope import previously
+    # took down every runner defined here -- Wan, Flux, SD3.5, Mochi, Motif,
+    # QwenImage, MiniMax -- because one optional pipeline was missing. Degrade to
+    # None so the other runners load; TTFluxKontextRunner.create_pipeline raises a
+    # precise error if the Kontext runner is actually requested.
+    Flux1KontextPipeline = None
+
+try:
+    from models.tt_dit.pipelines.mochi.pipeline_mochi import MochiPipeline
+except ImportError:
+    # tt_dit's Mochi pipeline is the only one here that imports
+    # diffusers.pipelines.* (for linear_quadratic_schedule), so it is the only
+    # one that breaks when diffusers and huggingface_hub are mismatched in the
+    # image. Same containment as Flux1-Kontext above: keep the other runners
+    # loadable and let TTMochi1Runner.create_pipeline report the real cause.
+    MochiPipeline = None
 from models.tt_dit.pipelines.motif.pipeline_motif import MotifPipeline
 from models.tt_dit.pipelines.qwenimage.pipeline_qwenimage import (
     QwenImagePipeline,
@@ -39,7 +64,13 @@ from models.tt_dit.pipelines.wan.pipeline_wan_i2v import (
     WanPipelineI2V,
 )
 from PIL import Image
+from telemetry.image_metrics import (
+    ImageStageRecorder,
+    format_resolution,
+    sampler_name,
+)
 from telemetry.telemetry_client import TelemetryEvent
+from telemetry.video_stage_metrics import UNKNOWN, VideoStageRecorder
 from tt_model_runners.base_metal_device_runner import BaseMetalDeviceRunner
 from utils.decorators import log_execution_time
 from utils.image_manager import ImageManager
@@ -49,7 +80,11 @@ dit_runner_log_map = {
     ModelRunners.TT_SD3_5.value: "SD35",
     ModelRunners.TT_FLUX_1_DEV.value: "FLUX.1-dev",
     ModelRunners.TT_FLUX_1_SCHNELL.value: "FLUX.1-schnell",
+    ModelRunners.TT_FLUX_1_KONTEXT_DEV.value: "FLUX.1-Kontext-dev",
+    ModelRunners.TT_FLUX_3_IMAGE_KLEIN.value: "FLUX.3 Image klein",
+    ModelRunners.TT_FLUX_2_KLEIN_4B.value: "FLUX.2-klein-4B",
     ModelRunners.TT_MOTIF_IMAGE_6B_PREVIEW.value: "Motif-Image-6B-Preview",
+    ModelRunners.TT_IDEOGRAM_4.value: "Ideogram-4",
     ModelRunners.TT_MOCHI_1.value: "Mochi1",
     ModelRunners.TT_WAN_2_2.value: "Wan22",
     ModelRunners.TT_WAN_2_2_T2V_PRODIA.value: "Wan22-T2V-Prodia",
@@ -59,24 +94,29 @@ dit_runner_log_map = {
     ModelRunners.TT_WAN_2_2_I2V_DISTILL.value: "Wan22-I2V-Distill",
     ModelRunners.TT_WAN_2_2_I2V_LORA.value: "Wan22-I2V-LoRA",
     ModelRunners.TT_WAN_2_2_I2V_LIGHTNING.value: "Wan22-I2V-Lightning",
+    ModelRunners.TT_LTX_2_3_DISTILLED.value: "LTX-2.3-distilled",
+    ModelRunners.TT_MINIMAX_H3_FL2VA.value: "MiniMaxH3-FL2VA",
+    ModelRunners.TT_MINIMAX_H3_REF2VA.value: "MiniMaxH3-Ref2VA",
+    ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V.value: "MiniMaxH3-FL2VA-LightX2V",
+    ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V.value: "MiniMaxH3-Ref2VA-LightX2V",
+    ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW.value: "MiniMaxH3-FL2VA-HyperFlow",
+    ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW.value: "MiniMaxH3-Ref2VA-HyperFlow",
+    ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3.value: "MiniMaxH3-T2VA-FastH3",
+    ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI.value: "MiniMaxH3-Ref2VA-FastH3-Omni",
     ModelRunners.TT_QWEN_IMAGE.value: "Qwen-Image",
     ModelRunners.TT_QWEN_IMAGE_2512.value: "Qwen-Image-2512",
-    ModelRunners.SP_RUNNER.value: "SP-Runner",
+    ModelRunners.TT_QWEN_IMAGE_EDIT_2511.value: "Qwen-Image-Edit-2511",
 }
 
 DIT_WEIGHTS_DISTRIBUTION_TIMEOUT_SECONDS = 6000
 
 
 class TTDiTRunner(BaseMetalDeviceRunner):
-    # Set True by runners that require image conditioning (I2V). The SP inference
-    # loop uses this to reject image-less requests with a clean per-request error
-    # instead of letting a base VideoGenerateRequest reach the runner and crash
-    # on the missing ``image_prompts`` field.
-    requires_image_conditioning: bool = False
-
     def __init__(self, device_id: str):
         super().__init__(device_id)
         self.pipeline = None
+        # Warmup calls run(); recording it would skew the stage metrics.
+        self._warming_up = False
 
     def _configure_fabric(self, updated_device_params):
         try:
@@ -160,22 +200,34 @@ class TTDiTRunner(BaseMetalDeviceRunner):
 
         # we use model_construct to create the request without validation
         # (warmup uses 2 inference steps which is below the normal minimum)
-        if self.settings.model_service == ModelServices.IMAGE.value:
-            self.run(
-                [
-                    ImageGenerateRequest.model_construct(
-                        prompt="Sunrise on a beach",
-                        negative_prompt="",
-                        num_inference_steps=2,
-                    )
-                ],
-            )
-        elif self.settings.model_service == ModelServices.VIDEO.value:
-            self.run([self._build_warmup_video_request()])
+        self._warming_up = True
+        try:
+            if self.settings.model_service == ModelServices.IMAGE.value:
+                self.run(
+                    [
+                        ImageGenerateRequest.model_construct(
+                            prompt="Sunrise on a beach",
+                            negative_prompt="",
+                            num_inference_steps=2,
+                        )
+                    ],
+                )
+            elif self.settings.model_service == ModelServices.VIDEO.value:
+                self.run([self._build_warmup_video_request()])
+            elif self.settings.model_service == ModelServices.GENERATION.value:
+                for request in self.warmup_requests():
+                    self.run([request])
+        finally:
+            self._warming_up = False
 
         self.logger.info(f"Device {self.device_id}: Model warmup completed")
 
         return True
+
+    def warmup_requests(self) -> list:
+        """A generations-API runner's warmup requests, one per output size it
+        serves that the pipeline does not warm up itself."""
+        raise NotImplementedError
 
     def _build_warmup_video_request(self) -> VideoGenerateRequest:
         """
@@ -195,14 +247,49 @@ class TTDiTRunner(BaseMetalDeviceRunner):
     def run(self, requests: list[ImageGenerateRequest]):
         self.logger.debug(f"Device {self.device_id}: Running inference")
         request = requests[0]
+        # run_single_prompt is single-prompt by construction, hence batch=1.
+        recorder = (
+            None
+            if self._warming_up
+            else ImageStageRecorder(
+                model_type=self.settings.model_runner,
+                device_id=self.device_id,
+                sampler=sampler_name(self.pipeline),
+                batch=1,
+            )
+        )
         image = self.pipeline.run_single_prompt(
             prompt=request.prompt,
             negative_prompt=request.negative_prompt,
             num_inference_steps=request.num_inference_steps,
             seed=int(request.seed or 0),
+            on_event=recorder,
         )
+        if recorder is not None:
+            recorder.flush(image)
         self.logger.debug(f"Device {self.device_id}: Inference completed")
         return image
+
+    def _video_stage_recorder(self, resolution=None):
+        """Denoise + VAE-decode recorder for one video generation, or None during warmup.
+
+        Callers must ``flush`` in a ``finally`` so a generation that dies inside
+        the decode still reports the denoise loop that closed. ``flush`` only
+        exports spans that actually closed.
+
+        Only the tt_dit pipelines that emit a ``vae`` section can feed this: the
+        Wan2.2 family (the I2V variants inherit ``WanPipeline.__call__``) and
+        Mochi. The Prodia distills, LTX and MiniMax-H3 accept no ``on_event``,
+        so their run sites must not pass one -- it would be a TypeError, not a
+        silently ignored kwarg.
+        """
+        if self._warming_up:
+            return None
+        return VideoStageRecorder(
+            model_type=self.settings.model_runner,
+            device_id=self.device_id,
+            resolution=_resolution_label(resolution),
+        )
 
 
 class TTSD35Runner(TTDiTRunner):
@@ -253,6 +340,123 @@ class TTFlux1Runner(TTDiTRunner):
             "l1_small_size": 32768,
             "trace_region_size": self.settings.trace_region_size,
         }
+
+
+# FLUX.1-Kontext-dev: instruction-based image editing (reference image + prompt).
+# Shares the FLUX transformer/VAE/encoders with TTFlux1Runner but takes an input
+# image, so run() is overridden to feed it into the pipeline. No mask is used
+# (unlike SDXL edit/inpainting) — requests arrive as ImageToImageRequest.
+class TTFluxKontextRunner(TTDiTRunner):
+    _KONTEXT_GUIDANCE_SCALE = 3.5  # BFL-recommended default for Kontext-dev
+
+    def __init__(self, device_id: str):
+        super().__init__(device_id)
+        self.image_manager = ImageManager("img")
+
+    @staticmethod
+    def _active_lora():
+        """Read the active LoRA (path, scale) from the shared state file, if any.
+        Written by the /v1/lora/apply endpoint; read here so a worker restart
+        (deep_reset) rebuilds the pipeline with the LoRA fused in."""
+        import json
+        import os
+
+        state = os.path.join(os.environ.get("LORA_DIR", "/loras"), "active_lora.json")
+        try:
+            if os.path.isfile(state):
+                d = json.load(open(state))
+                p = d.get("path")
+                if p and os.path.isfile(p):
+                    return p, float(d.get("scale", 1.0))
+        except Exception:
+            pass
+        return None, 1.0
+
+    def create_pipeline(self):
+        if Flux1KontextPipeline is None:
+            raise ImportError(
+                "Flux1-Kontext requires models.tt_dit.pipelines.flux1."
+                "pipeline_flux1_kontext, which this tt-metal build does not "
+                "provide. Use a tt-metal revision that ships the Kontext "
+                "pipeline to run this model."
+            )
+        try:
+            lora_path, lora_scale = self._active_lora()
+            if lora_path:
+                self.logger.info(
+                    f"Device {self.device_id}: building with LoRA {lora_path} (scale={lora_scale})"
+                )
+            return Flux1KontextPipeline.create_pipeline(
+                checkpoint_name=self.settings.model_weights_path,
+                mesh_device=self.ttnn_device,
+                lora_path=lora_path,
+                lora_scale=lora_scale,
+            )
+        except Exception as e:
+            log_exception_chain(
+                self.logger,
+                self.device_id,
+                "Flux1-Kontext pipeline creation failed",
+                e,
+            )
+            raise
+
+    def get_pipeline_device_params(self):
+        return {
+            "l1_small_size": 32768,
+            "trace_region_size": self.settings.trace_region_size,
+        }
+
+    def _decode_image(self, image_b64: str, width: int, height: int) -> Image.Image:
+        # Reuse the shared decoder: it strips an optional data-URL prefix AND
+        # restores base64 padding that HTTP/JSON transport may have trimmed
+        # (a bare b64decode raises "Invalid base64-encoded string" on those),
+        # then converts to RGB and resizes.
+        return self.image_manager.base64_to_pil_image(
+            image_b64, target_size=(width, height), target_mode="RGB"
+        )
+
+    def run(self, requests: list[ImageGenerateRequest]):
+        request = requests[0]
+        # Per-request resolution. The request model enforces both-or-neither, so
+        # never mix one request axis with one pipeline default — that would skew
+        # the aspect ratio. The pipeline snaps to the nearest Kontext bucket.
+        req_width = getattr(request, "width", None)
+        req_height = getattr(request, "height", None)
+        if req_width and req_height:
+            width, height = req_width, req_height
+        else:
+            width = getattr(self.pipeline, "_width", None) or 1024
+            height = getattr(self.pipeline, "_height", None) or 1024
+
+        # Edit mode = a reference image is supplied; otherwise text-to-image.
+        image_b64 = getattr(request, "image", None)
+        image = self._decode_image(image_b64, width, height) if image_b64 else None
+        mode = "edit" if image is not None else "generate"
+
+        # NOTE: JP->EN translation (when translate=True) is applied in the API
+        # layer (open_ai_api/image.py) before the request reaches the worker, so
+        # request.prompt is already English here.
+        prompt = request.prompt
+
+        self.logger.info(
+            f"Device {self.device_id}: Kontext {mode} inference "
+            f"({width}x{height}, {request.num_inference_steps} steps)"
+        )
+        images = self.pipeline(
+            image=image,
+            width=width,
+            height=height,
+            prompts=[prompt],
+            num_inference_steps=request.num_inference_steps,
+            guidance_scale=self._KONTEXT_GUIDANCE_SCALE,  # Kontext default (ignore SDXL 5.0 default)
+            seed=int(request.seed or 0),
+            # Siblings trace for throughput; the Kontext path is validated untraced,
+            # so start conservative.
+            traced=False,
+        )
+        self.logger.debug(f"Device {self.device_id}: Kontext inference completed")
+        return images
 
 
 class TTMotifImage6BPreviewRunner(TTDiTRunner):
@@ -307,6 +511,13 @@ class TTMochi1Runner(TTDiTRunner):
         super().__init__(device_id)
 
     def create_pipeline(self):
+        if MochiPipeline is None:
+            raise ImportError(
+                "Mochi-1 requires models.tt_dit.pipelines.mochi.pipeline_mochi, "
+                "which failed to import in this image -- typically a diffusers / "
+                "huggingface_hub version mismatch, since it is the only tt_dit "
+                "pipeline that imports diffusers.pipelines."
+            )
         try:
             return MochiPipeline.create_pipeline(
                 mesh_device=self.ttnn_device,
@@ -332,21 +543,33 @@ class TTMochi1Runner(TTDiTRunner):
         # MochiPipeline.__call__ takes prompts/negative_prompts lists since the
         # tt_dit pipeline refactor; num_frames/height/width/output_type moved to
         # MochiPipelineConfig defaults (168 frames, 480x848).
-        frames = self.pipeline(
-            prompts=[request.prompt],
-            negative_prompts=[request.negative_prompt or ""],
-            num_inference_steps=request.num_inference_steps,
-            guidance_scale=3.5,
-            seed=int(request.seed or 0),
-        )
-        # The pipeline returns PIL frames (or a tensor); the video exporter
-        # needs a (batch, frames, H, W, C) uint8 array.
-        if hasattr(frames, "cpu"):
-            frames = frames.cpu().numpy()
-        elif isinstance(frames, list):
-            frames = np.stack(
-                [np.stack([np.asarray(f) for f in video]) for video in frames]
+        recorder = self._video_stage_recorder()
+        frames = None
+        # One try over the call and the frame stack, flushing in the finally:
+        # a generation that dies in the decode still reports its denoise loop,
+        # and one that dies converting still reports the decode. Flushed after
+        # the conversion because the stacked array is the shape the probe reads
+        # best, but the probe reads the raw PIL list too.
+        try:
+            frames = self.pipeline(
+                prompts=[request.prompt],
+                negative_prompts=[request.negative_prompt or ""],
+                num_inference_steps=request.num_inference_steps,
+                guidance_scale=3.5,
+                seed=int(request.seed or 0),
+                on_event=recorder,
             )
+            # The pipeline returns PIL frames (or a tensor); the video exporter
+            # needs a (batch, frames, H, W, C) uint8 array.
+            if hasattr(frames, "cpu"):
+                frames = frames.cpu().numpy()
+            elif isinstance(frames, list):
+                frames = np.stack(
+                    [np.stack([np.asarray(f) for f in video]) for video in frames]
+                )
+        finally:
+            if recorder is not None:
+                recorder.flush(frames)
         self.logger.debug(f"Device {self.device_id}: Inference completed")
         return frames
 
@@ -399,12 +622,9 @@ WAN_ANISORA_FAST_ENCODE_FLAGS = {
 # default OOMs during warmup).
 WAN22_ANISORA_BH_TRACE_REGION_BYTES = 200_000_000
 WAN22_ANISORA_GUIDANCE_SCALE = 3.5
-# Fixed step count (mirrors the distill forcing 4): AniSora always runs 8 steps,
-# the validated good-quality / low-latency point (~9.3s traced). The client's
-# num_inference_steps is ignored, same as the distill runner.
-WAN22_ANISORA_NUM_STEPS = 8
+# AniSora / Lightning / Distill step counts live in config.constants
+# (WAN22_*_NUM_STEPS) so telemetry can use the same values.
 
-WAN22_LIGHTNING_NUM_STEPS = 4
 WAN22_LIGHTNING_BOUNDARY_RATIO = 0.875
 WAN22_LIGHTNING_FLOW_SHIFT = 5.0
 
@@ -442,10 +662,25 @@ def _wan22_dit_device_params(mesh_shape: tuple) -> dict:
     return device_params
 
 
+def _resolution_label(resolution=None):
+    """``WxH`` for a runner's configured output size, or None if it has none.
+
+    Only a fallback: the recorder prefers the shape of the frames the VAE
+    actually produced.
+    """
+    if resolution is None:
+        return None
+    label = format_resolution(
+        getattr(resolution, "width", None), getattr(resolution, "height", None)
+    )
+    return None if label == UNKNOWN else label
+
+
 def _wan22_pipeline_args(
     request,
     resolution=None,
     image_prompt=None,
+    on_event=None,
 ):
     """Build the kwargs dict shared by Wan2.2 T2V and I2V ``__call__`` sites."""
     seed = int(request.seed) if request.seed is not None else 0
@@ -461,6 +696,8 @@ def _wan22_pipeline_args(
         pipeline_args["image_prompt"] = image_prompt
     if bool(request.negative_prompt):
         pipeline_args["negative_prompts"] = [request.negative_prompt]
+    if on_event is not None:
+        pipeline_args["on_event"] = on_event
     return pipeline_args
 
 
@@ -497,7 +734,15 @@ class TTWan22Runner(TTDiTRunner):
     )
     def run(self, requests: list[VideoGenerateRequest]):
         self.logger.debug(f"Device {self.device_id}: Running inference")
-        frames = self.pipeline(**_wan22_pipeline_args(requests[0], self.resolution))
+        recorder = self._video_stage_recorder(self.resolution)
+        frames = None
+        try:
+            frames = self.pipeline(
+                **_wan22_pipeline_args(requests[0], self.resolution, on_event=recorder)
+            )
+        finally:
+            if recorder is not None:
+                recorder.flush(frames)
         self.logger.debug(f"Device {self.device_id}: Inference completed")
         return frames
 
@@ -590,8 +835,6 @@ class TTWan22I2VProdiaRunner(TTDiTRunner):
     ``frame_pos`` is selected and the rest are dropped (the distilled pipeline
     does not accept multi-frame conditioning).
     """
-
-    requires_image_conditioning = True
 
     def __init__(self, device_id: str):
         super().__init__(device_id)
@@ -697,8 +940,6 @@ class TTWan22I2VRunner(TTDiTRunner):
     Wan2.2 image-to-video runner.
     """
 
-    requires_image_conditioning = True
-
     def __init__(self, device_id: str):
         super().__init__(device_id)
         self.resolution = wan22_target_resolution(self.settings.device_mesh_shape)
@@ -706,11 +947,20 @@ class TTWan22I2VRunner(TTDiTRunner):
 
     def create_pipeline(self):
         try:
+            # WAN22_I2V_DBCACHE=0: build without the pipeline's default DBCache,
+            # whose residual buffers do not fit the DRAM of a T3K (the C++ server's
+            # adapter reads the same variable). Unset keeps the pipeline default.
+            cache_kwargs = (
+                {"config_overrides": {"cache_config": None}}
+                if os.environ.get("WAN22_I2V_DBCACHE") == "0"
+                else {}
+            )
             return WanPipelineI2V.create_pipeline(
                 mesh_device=self.ttnn_device,
                 height=self.resolution.height,
                 width=self.resolution.width,
                 num_frames=WAN22_NUM_FRAMES,
+                **cache_kwargs,
             )
         except Exception as e:
             log_exception_chain(
@@ -742,12 +992,19 @@ class TTWan22I2VRunner(TTDiTRunner):
     def run(self, requests: list[VideoI2VGenerateRequest]):
         self.logger.debug(f"Device {self.device_id}: Running inference")
         request = requests[0]
+        recorder = self._video_stage_recorder(self.resolution)
         pipeline_args = _wan22_pipeline_args(
             request,
             self.resolution,
             image_prompt=self._build_image_prompt(request),
+            on_event=recorder,
         )
-        frames = self.pipeline(**pipeline_args)
+        frames = None
+        try:
+            frames = self.pipeline(**pipeline_args)
+        finally:
+            if recorder is not None:
+                recorder.flush(frames)
         self.logger.debug(f"Device {self.device_id}: Inference completed")
         return frames
 
@@ -796,8 +1053,6 @@ def _wan22_i2v_warmup_request(prompt: str = "Sunrise on a beach"):
 
 class TTWan22I2VAniSoraRunner(TTDiTRunner):
     """Wan2.2 I2V with AniSora V3.2 anime fine-tune weights."""
-
-    requires_image_conditioning = True
 
     def __init__(self, device_id: str):
         super().__init__(device_id)
@@ -854,10 +1109,12 @@ class TTWan22I2VAniSoraRunner(TTDiTRunner):
     def run(self, requests: list[VideoI2VGenerateRequest]):
         self.logger.debug(f"Device {self.device_id}: Running AniSora inference")
         request = requests[0]
+        recorder = self._video_stage_recorder(self.resolution)
         pipeline_args = _wan22_pipeline_args(
             request,
             self.resolution,
             image_prompt=self._build_image_prompt(request),
+            on_event=recorder,
         )
         # AniSora-specific: force 8 steps (ignore the client's num_inference_steps,
         # same as the distill forces 4) and use the model's real CFG (3.5 on both
@@ -865,7 +1122,12 @@ class TTWan22I2VAniSoraRunner(TTDiTRunner):
         pipeline_args["num_inference_steps"] = WAN22_ANISORA_NUM_STEPS
         pipeline_args["guidance_scale"] = WAN22_ANISORA_GUIDANCE_SCALE
         pipeline_args["guidance_scale_2"] = WAN22_ANISORA_GUIDANCE_SCALE
-        frames = self.pipeline(**pipeline_args)
+        frames = None
+        try:
+            frames = self.pipeline(**pipeline_args)
+        finally:
+            if recorder is not None:
+                recorder.flush(frames)
         self.logger.debug(f"Device {self.device_id}: AniSora inference completed")
         return frames
 
@@ -887,8 +1149,6 @@ class TTWan22I2VDistillRunner(TTDiTRunner):
     Distill bakes in classifier-free guidance, so ``guidance_scale`` is forced
     to 1.0 and ``num_inference_steps`` defaults to 4.
     """
-
-    requires_image_conditioning = True
 
     def __init__(self, device_id: str):
         super().__init__(device_id)
@@ -948,14 +1208,22 @@ class TTWan22I2VDistillRunner(TTDiTRunner):
         seed = int(request.seed) if request.seed is not None else 0
         pipeline_args = {
             "prompts": [request.prompt],
-            "num_inference_steps": 4,
+            "num_inference_steps": WAN22_DISTILL_NUM_STEPS,
             "guidance_scale": 1.0,
             "guidance_scale_2": 1.0,
             "seed": seed,
             "traced": True,
             "image_prompt": self._build_image_prompt(request),
         }
-        frames = self.pipeline(**pipeline_args)
+        recorder = self._video_stage_recorder(self.resolution)
+        if recorder is not None:
+            pipeline_args["on_event"] = recorder
+        frames = None
+        try:
+            frames = self.pipeline(**pipeline_args)
+        finally:
+            if recorder is not None:
+                recorder.flush(frames)
         self.logger.debug(f"Device {self.device_id}: Distill inference completed")
         return frames
 
@@ -977,8 +1245,6 @@ class TTWan22I2VLoRARunner(TTDiTRunner):
     LoRA weights are resolved from ``LORA_HIGH_PATH`` / ``LORA_LOW_PATH``
     environment variables by the pipeline's ``__init__``.
     """
-
-    requires_image_conditioning = True
 
     def __init__(self, device_id: str):
         super().__init__(device_id)
@@ -1034,12 +1300,19 @@ class TTWan22I2VLoRARunner(TTDiTRunner):
     def run(self, requests: list[VideoI2VGenerateRequest]):
         self.logger.debug(f"Device {self.device_id}: Running LoRA inference")
         request = requests[0]
+        recorder = self._video_stage_recorder(self.resolution)
         pipeline_args = _wan22_pipeline_args(
             request,
             self.resolution,
             image_prompt=self._build_image_prompt(request),
+            on_event=recorder,
         )
-        frames = self.pipeline(**pipeline_args)
+        frames = None
+        try:
+            frames = self.pipeline(**pipeline_args)
+        finally:
+            if recorder is not None:
+                recorder.flush(frames)
         self.logger.debug(f"Device {self.device_id}: LoRA inference completed")
         return frames
 
@@ -1052,8 +1325,6 @@ class TTWan22I2VLoRARunner(TTDiTRunner):
 
 class TTWan22I2VLightningRunner(TTDiTRunner):
     """Wan2.2 I2V with lightx2v/Wan2.2-Lightning distilled LoRA weights."""
-
-    requires_image_conditioning = True
 
     def __init__(self, device_id: str):
         super().__init__(device_id)
@@ -1129,7 +1400,15 @@ class TTWan22I2VLightningRunner(TTDiTRunner):
             "traced": True,
             "image_prompt": self._build_image_prompt(request),
         }
-        frames = self.pipeline(**pipeline_args)
+        recorder = self._video_stage_recorder(self.resolution)
+        if recorder is not None:
+            pipeline_args["on_event"] = recorder
+        frames = None
+        try:
+            frames = self.pipeline(**pipeline_args)
+        finally:
+            if recorder is not None:
+                recorder.flush(frames)
         self.logger.debug(f"Device {self.device_id}: Lightning inference completed")
         return frames
 

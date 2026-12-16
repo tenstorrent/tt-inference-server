@@ -62,6 +62,7 @@ class TestInjectMetadata:
             tmp_path,
             {
                 "model_id": "id_tt-transformers_Llama-3.1-8B-Instruct_galaxy",
+                "model_name": "Llama-3.1-8B-Instruct",
                 "hf_model_repo": "meta-llama/Llama-3.1-8B-Instruct",
                 "inference_engine": "vLLM",
                 "tt_metal_commit": "6593e60",
@@ -85,6 +86,9 @@ class TestInjectMetadata:
             "id_tt-transformers_Llama-3.1-8B-Instruct_galaxy"
         )
         assert schema.metadata["model_repo"] == "meta-llama/Llama-3.1-8B-Instruct"
+        assert schema.metadata["model_name"] == "Llama-3.1-8B-Instruct"
+        # Display property prefers the full HF repo.
+        assert schema.model_name == "meta-llama/Llama-3.1-8B-Instruct"
         assert schema.metadata["inference_engine"] == "vLLM"
         assert schema.metadata["tt_metal_commit"] == "6593e60"
         assert schema.metadata["vllm_commit"] == "9a72cb9"
@@ -97,6 +101,7 @@ class TestInjectMetadata:
             tmp_path,
             {
                 "model_id": "id_tt-transformers_FLUX.1-schnell_p300x2",
+                "model_name": "FLUX.1-schnell",
                 "hf_model_repo": "black-forest-labs/FLUX.1-schnell",
                 "inference_engine": "media",
                 "impl": {"impl_name": "tt-transformers"},
@@ -110,6 +115,8 @@ class TestInjectMetadata:
         _make_workflow(meta).inject_metadata(schema)
 
         assert schema.metadata["model_repo"] == "black-forest-labs/FLUX.1-schnell"
+        assert schema.metadata["model_name"] == "FLUX.1-schnell"
+        assert schema.model_name == "black-forest-labs/FLUX.1-schnell"
         assert schema.metadata["inference_engine"] == "media"
         assert schema.metadata["model_impl"] == "tt-transformers"
         assert schema.metadata["tt_metal_commit"] is None
@@ -133,3 +140,59 @@ class TestInjectMetadata:
             "model_impl",
         ):
             assert absent not in schema.metadata
+
+
+class _StagePack:
+    """Tags evals with one stage and benchmarks with another."""
+
+    def stage_of(self, block):
+        position = {"evals": 1, "benchmarks": 2}.get(block.kind)
+        if position is None:
+            return None
+        return {"key": block.kind, "name": block.kind.title(), "position": position}
+
+    def extra_spec_metadata_fields(self):
+        return ()
+
+
+class TestDeliveryStages:
+    def _schema(self):
+        from report_module.schema import Block
+
+        return ReportSchema(
+            metadata={"model_name": "m", "device": "SUPER_CLUSTER"},
+            sections=[
+                Block(kind="evals", data={"task_name": "t", "accuracy_check": 2}),
+                Block(kind="benchmarks", data={"concurrency": 1}),
+                Block(kind="spec_tests", data={}),
+            ],
+        )
+
+    def test_acceptance_grades_each_tagged_stage(self, monkeypatch):
+        from workflow_module import target_pack
+
+        monkeypatch.setattr(target_pack, "_target_pack", _StagePack())
+        workflow = _make_workflow(OrchestratorMetadata(server_mode="API"))
+        schema = self._schema()
+
+        workflow._tag_stages(schema)
+        workflow.apply_acceptance_criteria(schema, task_outcomes=[])
+
+        assert [b.targets.get("stage", {}).get("key") for b in schema.sections] == [
+            "evals",
+            "benchmarks",
+            None,
+        ]
+        stages = schema.metadata["acceptance_stages"]
+        assert [s["key"] for s in stages] == ["evals", "benchmarks"]
+        assert "#### Delivery stages" in schema.metadata["acceptance_summary_markdown"]
+
+    def test_a_checkpoint_report_is_tagged_too(self, monkeypatch):
+        from workflow_module import target_pack
+
+        monkeypatch.setattr(target_pack, "_target_pack", _StagePack())
+        schema = self._schema()
+
+        _make_workflow(OrchestratorMetadata(server_mode="API")).inject_metadata(schema)
+
+        assert schema.sections[0].targets["stage"]["key"] == "evals"

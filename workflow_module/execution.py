@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 import time
 from abc import ABC
 from dataclasses import dataclass, field
@@ -26,8 +27,11 @@ from report_module import (
     ReportSchema,
     acceptance_criteria_check,
     build_acceptance_export,
+    spec_tasks_explained_by_waivers,
+    stage_results,
     task_failure_blockers,
 )
+from report_module.acceptance_criteria import STAGE_TARGET_KEY
 from test_module.task_types import MediaTaskType
 
 if TYPE_CHECKING:
@@ -35,15 +39,41 @@ if TYPE_CHECKING:
 
 from .blocks_sink import BlockAccumulator, get_default_accumulator
 
+
 logger = logging.getLogger(__name__)
 
 
+def _checkout_commit() -> Optional[str]:
+    """HEAD of this tt-inference-server checkout, or None when unavailable."""
+    try:
+        out = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(Path(__file__).resolve().parent.parent),
+                "rev-parse",
+                "HEAD",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out if len(out) == 40 else None
+
+
+# Vendor-invariant identity fields every report carries. Vendor provenance
+# fields (e.g. Tenstorrent's tt_metal_commit / vllm_commit) are supplied by
+# the registered TargetPack via ``extra_spec_metadata_fields``.
 _SPEC_METADATA_FIELDS: Tuple[Tuple[str, str], ...] = (
     ("model_id", "model_id"),
+    # Full HF identity for display / lookups. Bare basename stays on
+    # metadata.model_name (same token as ModelSpec.model_name).
     ("model_repo", "hf_model_repo"),
+    ("model_name", "model_name"),
     ("inference_engine", "inference_engine"),
-    ("tt_metal_commit", "tt_metal_commit"),
-    ("vllm_commit", "vllm_commit"),
 )
 
 
@@ -113,6 +143,12 @@ class SpecDecodeOptions:
     preset: str = "full"
     warmup_requests: int = 4
     auth_token: str = ""
+    # Worker /metrics endpoints holding the vllm:spec_decode_* counters,
+    # scraped by the driver before/after each AIPerf run, independent of
+    # the load target. Repeatable for multi-worker deployments (deltas are
+    # summed across endpoints). Empty scrapes the load target, which in a
+    # Dynamo deployment is the spec-decode-unaware frontend.
+    metrics_urls: Tuple[str, ...] = ()
     venv_python: Optional[str] = None
 
 
@@ -240,7 +276,13 @@ class WorkflowExecution(ABC):
         )
         try:
             self.prepare()
-            task_outcomes = self.run_tasks()
+            # Checkpoint on every accept: a cancel never reaches the report
+            # phase below, so what the tasks produced must already be on disk.
+            previous_hook = self.accumulator.set_on_accept(self.checkpoint)
+            try:
+                task_outcomes = self.run_tasks()
+            finally:
+                self.accumulator.set_on_accept(previous_hook)
         except Exception as e:
             self.logger.exception(
                 "Workflow %s aborted during task phase: %s", self.name, e
@@ -277,7 +319,17 @@ class WorkflowExecution(ABC):
                 error=str(e),
             )
 
-        failed_tasks = [outcome for outcome in task_outcomes if not outcome.succeeded]
+        # A task whose non-zero exit only reflects known_issues-waived failures
+        # (see spec_tasks_explained_by_waivers) is not a failed task.
+        waived_tasks = getattr(self, "_waived_task_types", set())
+        failed_tasks = [
+            outcome
+            for outcome in task_outcomes
+            if not outcome.succeeded
+            and not (
+                outcome.block_kind is not None and outcome.task_type in waived_tasks
+            )
+        ]
         return_code = 0 if accepted and not failed_tasks else 1
         if failed_tasks:
             self.logger.error(
@@ -339,7 +391,21 @@ class WorkflowExecution(ABC):
     def format_results(self) -> Optional[ReportSchema]:
         if not self.accumulator.blocks:
             return None
-        return self.accumulator.build_schema()
+        schema = self.accumulator.build_schema()
+        self._tag_stages(schema)
+        return schema
+
+    def _tag_stages(self, schema: ReportSchema) -> None:
+        """Tag each block with the delivery stage it is graded under, if any."""
+        from .target_pack import get_target_pack
+
+        pack = get_target_pack()
+        for block in schema.sections:
+            if STAGE_TARGET_KEY in block.targets:
+                continue
+            stage = pack.stage_of(block)
+            if stage:
+                block.targets[STAGE_TARGET_KEY] = dict(stage)
 
     def apply_acceptance_criteria(
         self, schema: ReportSchema, task_outcomes: Sequence[TaskOutcome]
@@ -348,14 +414,31 @@ class WorkflowExecution(ABC):
         accepted, blockers, categories = acceptance_criteria_check(
             schema, known_issues=self._known_issues(), model_status=model_status
         )
+        waived_tasks = spec_tasks_explained_by_waivers(
+            categories, schema, known_issues=self._known_issues()
+        )
+        # run() reads this so the workflow exit agrees with the verdict.
+        self._waived_task_types = waived_tasks
         crash_blockers = task_failure_blockers(
-            (o.task_type, o.exit_code, o.block_kind is not None) for o in task_outcomes
+            (
+                (o.task_type, o.exit_code, o.block_kind is not None)
+                for o in task_outcomes
+            ),
+            waived_tasks=waived_tasks,
         )
         if crash_blockers:
             blockers = {**blockers, **crash_blockers}
             accepted = False
+        stages = stage_results(
+            schema,
+            blockers,
+            known_issues=self._known_issues(),
+            model_status=model_status,
+        )
         schema.metadata.update(
-            build_acceptance_export(accepted, blockers, categories, model_status)
+            build_acceptance_export(
+                accepted, blockers, categories, model_status, stages
+            )
         )
         self.logger.info(
             "Acceptance: %s (%d blocker(s))",
@@ -392,8 +475,12 @@ class WorkflowExecution(ABC):
         return spec.get("status") if spec else None
 
     def inject_metadata(self, schema: ReportSchema) -> None:
+        # A checkpoint reaches here without format_results; tagging is idempotent.
+        self._tag_stages(schema)
         meta = schema.metadata
         meta["workflow"] = self.name
+        meta["report_partial"] = False
+        meta["report_blocks"] = len(schema.sections)
         m = self.orchestrator_metadata
         if m.server_mode is not None:
             meta["server_mode"] = m.server_mode
@@ -401,6 +488,9 @@ class WorkflowExecution(ABC):
             meta["run_command"] = m.run_command
         if m.runtime_model_spec_json is not None:
             meta["runtime_model_spec_json"] = m.runtime_model_spec_json
+        # The checkout that produced the report, so a consumer can bind it to
+        # the commit it dispatched (None outside a git checkout).
+        meta["tt_inference_server_commit"] = _checkout_commit()
         self._inject_model_spec_metadata(meta)
 
     def _inject_model_spec_metadata(self, meta: dict) -> None:
@@ -408,16 +498,22 @@ class WorkflowExecution(ABC):
 
         Single source of truth for both media and LLM reports: every field is
         written whenever the spec is available (``None`` when the spec omits
-        it, e.g. ``tt_metal_commit`` for a media image) so the report metadata
-        schema is stable across workflows. ``model_impl`` comes from the
-        nested ``impl.impl_name`` (the hyphenated display name, e.g.
-        ``tt-transformers``); the rest map verbatim per
-        :data:`_SPEC_METADATA_FIELDS`.
+        it) so the report metadata schema is stable across workflows.
+        ``model_impl`` comes from the nested ``impl.impl_name`` (the
+        hyphenated display name, e.g. ``tt-transformers``). Field mapping:
+        engine-generic identity fields per :data:`_SPEC_METADATA_FIELDS`,
+        plus vendor provenance fields from the registered target pack's
+        ``extra_spec_metadata_fields``.
         """
+        from .target_pack import get_target_pack
+
         spec = self._load_runtime_model_spec()
         if not spec:
             return
-        for meta_key, spec_key in _SPEC_METADATA_FIELDS:
+        fields = _SPEC_METADATA_FIELDS + tuple(
+            get_target_pack().extra_spec_metadata_fields()
+        )
+        for meta_key, spec_key in fields:
             meta[meta_key] = spec.get(spec_key)
         impl = spec.get("impl")
         meta["model_impl"] = impl.get("impl_name") if isinstance(impl, dict) else None
@@ -428,6 +524,20 @@ class WorkflowExecution(ABC):
         self.logger.info("Wrote markdown: %s", result.markdown_path)
         self.logger.info("Wrote json:     %s", result.json_path)
         return result
+
+    def checkpoint(self) -> bool:
+        """Write a partial report for the Blocks accepted so far.
+
+        Same paths and metadata as :meth:`generate_report`, marked
+        ``report_partial``; the end-of-run report overwrites it.
+        """
+        from .checkpoint import checkpoint_report
+
+        return checkpoint_report(
+            Path(self.ctx.output_path).parent,
+            accumulator=self.accumulator,
+            prepare=self.inject_metadata,
+        )
 
 
 __all__ = [

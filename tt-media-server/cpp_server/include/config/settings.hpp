@@ -33,30 +33,18 @@ bool isImageService();
 /** True when model_service() == TTS. */
 bool isTtsService();
 
+/** True when model_service() == VIDEO. */
+bool isVideoService();
+
 /** Get runner type string based on current model service configuration. */
 std::string runnerType();
 
 /** Number of worker processes = number of bracket pairs in DEVICE_IDS. */
 size_t numWorkers();
 
-/**
- * Size of the process-wide ThreadPool that fronts inference dispatch (used by
- * `tt::utils::controllerCallbackPool()`). HTTP requests block one of these
- * threads for the full inference latency, so this caps the in-flight
- * dispatch concurrency. From `CALLBACK_POOL_THREADS`; if unset or 0,
- * auto-scales to `max(numWorkers(), CALLBACK_POOL_THREADS_MIN)` and is clamped
- * to `CALLBACK_POOL_THREADS_MAX`. Auto-scaling ensures the pool never silently
- * caps below the per-deploy `DEVICE_IDS` worker count (e.g. 32 on Galaxy).
- */
-size_t callbackPoolThreads();
-
 /** Max wait (ms) to fill a batch. From MAX_BATCH_DELAY_TIME_MS. Default:
  * defaults::MAX_BATCH_DELAY_TIME_MS. */
 unsigned batchTimeoutMs();
-
-/** Path prepended to Python sys.path for embedding runner. From TT_PYTHON_PATH.
- * Default: defaults::TT_PYTHON_PATH. */
-std::string pythonPath();
 
 /** Tokenizer path: tokenizers/<model>/tokenizer.json relative to executable.
  * Empty if not found. No-arg overload uses the current model_type(). */
@@ -289,6 +277,11 @@ unsigned warmupTimeoutMs();
  * OUTPUT_HANG_TIMEOUT_MS. Default: defaults::OUTPUT_HANG_TIMEOUT_MS. */
 unsigned outputHangTimeoutMs();
 
+/** Warmup budget (ms) per embedding startup phase (fork to READY handshake).
+ * From EMBEDDING_WARMUP_TIMEOUT_MS. Default:
+ * defaults::EMBEDDING_WARMUP_TIMEOUT_MS. */
+unsigned embeddingWarmupTimeoutMs();
+
 /** Task queue name from TT_TASK_QUEUE. Default: defaults::TT_TASK_QUEUE. */
 std::string ttTaskQueueName();
 
@@ -312,6 +305,12 @@ std::string ttMediaTaskQueueName();
 
 /** Media payload result queue name from TT_MEDIA_RESULT_QUEUE. */
 std::string ttMediaResultQueueName();
+
+/** Embedding task queue name from TT_EMBEDDING_TASK_QUEUE. */
+std::string ttEmbeddingTaskQueueName();
+
+/** Embedding result queue name from TT_EMBEDDING_RESULT_QUEUE. */
+std::string ttEmbeddingResultQueueName();
 
 /** Memory request queue name from TT_MEMORY_REQUEST_QUEUE. Default:
  * defaults::TT_MEMORY_REQUEST_QUEUE. */
@@ -449,9 +448,20 @@ BlazeConfig blazeConfig();
  * src/config/settings.cpp. */
 ImageConfig imageEngineConfig();
 
+/** Build VideoConfig from environment variables. Reads MODEL_RUNNER_TYPE.
+ * Accepted values: video_device (the default; MODEL_RUNNER names the model) and
+ * video_mock (no device). Throws for anything else. */
+VideoConfig videoEngineConfig();
+
 /** Build TtsConfig from environment variables and runtime settings.
  * Implemented in src/config/settings.cpp. */
 TtsConfig ttsEngineConfig();
+
+/** Build EmbeddingConfig from environment variables. Reads MODEL_RUNNER_TYPE
+ * (selects the model) and DEVICE (selects its per-device batch size); throws
+ * with the valid values listed if either is unusable. Implemented in
+ * src/config/settings.cpp. */
+EmbeddingConfig embeddingEngineConfig();
 
 /** Build the runner config used by a fork/exec worker for the active service.
  * Media configs receive the worker's DEVICE_IDS group as visible_devices. */
@@ -459,6 +469,31 @@ RunnerConfig workerRunnerConfig(size_t workerIndex);
 
 /** Model from MODEL. Default: defaults::MODEL. */
 Model model();
+
+// ---------------------------------------------------------------------------
+// Sentry distributed tracing (issue #4778)
+// ---------------------------------------------------------------------------
+
+/** Sentry DSN. From SENTRY_DSN; export it empty to disable tracing. Default:
+ * defaults::SENTRY_DSN (the shared tt-inference-server project). */
+std::string sentryDsn();
+
+/** Environment tag on every transaction. From SENTRY_ENVIRONMENT. Default:
+ * defaults::SENTRY_ENVIRONMENT. */
+std::string sentryEnvironment();
+
+/** Release tag override; empty = use the server version passed to
+ * telemetry::init(). From SENTRY_RELEASE. Default: defaults::SENTRY_RELEASE. */
+std::string sentryRelease();
+
+/** Verbose Sentry SDK logging. From SENTRY_DEBUG. Default:
+ * defaults::SENTRY_DEBUG. */
+bool sentryDebug();
+
+/** server_name tag on every transaction; overrides the OS hostname (a random
+ * container ID under Docker). From SENTRY_SERVER_NAME; empty falls back to
+ * POD_NAME, then gethostname(). Default: defaults::SENTRY_SERVER_NAME. */
+std::string sentryServerName();
 
 // ---------------------------------------------------------------------------
 // Mooncake KV Migration configuration.

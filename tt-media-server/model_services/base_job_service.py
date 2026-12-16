@@ -2,6 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+import os
+from multiprocessing import Manager
 from typing import Any, Optional
 
 from config.constants import JobTypes
@@ -17,20 +19,38 @@ class BaseJobService(BaseService):
     def __init__(self):
         super().__init__()
         self._job_manager = get_job_manager()
+        # Forked before the port opens, so it inherits no client connections.
+        self._processManager = Manager()
+
+    def _createStartEvent(self):
+        return self._processManager.Event()
+
+    def stop_workers(self):
+        result = super().stop_workers()
+        # Not left to atexit: uvicorn exits a SIGTERM shutdown by re-raising it.
+        if self._processManager is not None:
+            self._processManager.shutdown()
+            self._processManager = None
+        return result
 
     async def create_job(
         self,
         job_type: JobTypes,
         request: BaseRequest,
         org_id: Optional[str] = None,
+        request_parameters: Optional[dict] = None,
     ) -> dict:
+        startEvent = self._createStartEvent()
+        request._start_event = startEvent
         return await self._job_manager.create_job(
             job_id=request._task_id,
             job_type=job_type,
-            model=settings.model_weights_path,
+            model=os.environ.get("SERVED_MODEL_NAME") or settings.model_weights_path,
             request=request,
             task_function=self.process_request,
+            start_event=startEvent,
             org_id=org_id,
+            request_parameters=request_parameters,
         )
 
     def get_all_jobs_metadata(
@@ -48,8 +68,11 @@ class BaseJobService(BaseService):
     ) -> Optional[Any]:
         return self._job_manager.get_job_result_path(job_id, org_id=org_id)
 
-    def cancel_job(self, job_id: str, org_id: Optional[str] = None) -> bool:
+    def cancel_job(self, job_id: str, org_id: Optional[str] = None) -> Optional[dict]:
         return self._job_manager.cancel_job(job_id, org_id=org_id)
+
+    async def delete_job(self, job_id: str, org_id: Optional[str] = None) -> bool:
+        return await self._job_manager.delete_job(job_id, org_id=org_id)
 
     def get_job_metrics(self, job_id: str, org_id: Optional[str] = None) -> list:
         return self._job_manager.get_job_metrics(job_id, org_id=org_id)

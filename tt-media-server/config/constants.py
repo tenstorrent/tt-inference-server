@@ -2,9 +2,10 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
+import os
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import NamedTuple, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 
 class SupportedModels(Enum):
@@ -15,9 +16,14 @@ class SupportedModels(Enum):
     STABLE_DIFFUSION_3_5_LARGE = "stabilityai/stable-diffusion-3.5-large"
     FLUX_1_DEV = "black-forest-labs/FLUX.1-dev"
     FLUX_1_SCHNELL = "black-forest-labs/FLUX.1-schnell"
+    FLUX_1_KONTEXT_DEV = "black-forest-labs/FLUX.1-Kontext-dev"
+    FLUX_3_IMAGE_KLEIN = "black-forest-labs/flux-3-image-klein"
+    FLUX_2_KLEIN_4B = "black-forest-labs/FLUX.2-klein-4B"
     MOTIF_IMAGE_6B_PREVIEW = "Motif-Technologies/Motif-Image-6B-Preview"
+    IDEOGRAM_4 = "ideogram-ai/ideogram-4-fp8"
     QWEN_IMAGE = "Qwen/Qwen-Image"
     QWEN_IMAGE_2512 = "Qwen/Qwen-Image-2512"
+    QWEN_IMAGE_EDIT_2511 = "Qwen/Qwen-Image-Edit-2511"
     MOCHI_1 = "genmo/mochi-1-preview"
     WAN_2_2 = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
     WAN_2_2_T2V_PRODIA = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
@@ -27,6 +33,15 @@ class SupportedModels(Enum):
     WAN_2_2_I2V_DISTILL = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
     WAN_2_2_I2V_LORA = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
     WAN_2_2_I2V_LIGHTNING = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+    LTX_2_3_DISTILLED = "Lightricks/LTX-2.3:ltx-2.3-22b-distilled-1.1.safetensors"
+    MINIMAX_H3_FL2VA = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_REF2VA = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_FL2VA_LIGHTX2V = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_REF2VA_LIGHTX2V = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_FL2VA_HYPERFLOW = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_REF2VA_HYPERFLOW = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_T2VA_FASTH3 = "MiniMaxAI/MiniMax-H3"
+    MINIMAX_H3_REF2VA_FASTH3_OMNI = "MiniMaxAI/MiniMax-H3"
     DISTIL_WHISPER_LARGE_V3 = "distil-whisper/distil-large-v3"
     OPENAI_WHISPER_LARGE_V3 = "openai/whisper-large-v3"
     PYANNOTE_SPEAKER_DIARIZATION = "pyannote/speaker-diarization-3.0"
@@ -64,9 +79,14 @@ class ModelNames(Enum):
     STABLE_DIFFUSION_3_5_LARGE = "stable-diffusion-3.5-large"
     FLUX_1_DEV = "FLUX.1-dev"
     FLUX_1_SCHNELL = "FLUX.1-schnell"
+    FLUX_1_KONTEXT_DEV = "FLUX.1-Kontext-dev"
+    FLUX_3_IMAGE_KLEIN = "flux-3-image-klein"
+    FLUX_2_KLEIN_4B = "FLUX.2-klein-4B"
     MOTIF_IMAGE_6B_PREVIEW = "Motif-Image-6B-Preview"
+    IDEOGRAM_4 = "ideogram-4"
     QWEN_IMAGE = "Qwen-Image"
     QWEN_IMAGE_2512 = "Qwen-Image-2512"
+    QWEN_IMAGE_EDIT_2511 = "Qwen-Image-Edit-2511"
     MOCHI_1 = "mochi-1-preview"
     WAN_2_2 = "Wan2.2-T2V-A14B-Diffusers"
     WAN_2_2_T2V_PRODIA = "Wan2.2-T2V-A14B-Prodia"
@@ -76,6 +96,15 @@ class ModelNames(Enum):
     WAN_2_2_I2V_DISTILL = "Wan2.2-I2V-Distill-LightX2V"
     WAN_2_2_I2V_LORA = "Wan2.2-I2V-LoRA"
     WAN_2_2_I2V_LIGHTNING = "Wan2.2-I2V-Lightning"
+    LTX_2_3_DISTILLED = "LTX-2.3-distilled"
+    MINIMAX_H3_FL2VA = "MiniMax-H3-FL2VA"
+    MINIMAX_H3_REF2VA = "MiniMax-H3-Ref2VA"
+    MINIMAX_H3_FL2VA_LIGHTX2V = "MiniMax-H3-FL2VA-LightX2V"
+    MINIMAX_H3_REF2VA_LIGHTX2V = "MiniMax-H3-Ref2VA-LightX2V"
+    MINIMAX_H3_FL2VA_HYPERFLOW = "MiniMax-H3-FL2VA-HyperFlow"
+    MINIMAX_H3_REF2VA_HYPERFLOW = "MiniMax-H3-Ref2VA-HyperFlow"
+    MINIMAX_H3_T2VA_FASTH3 = "MiniMax-H3-T2VA-FastH3"
+    MINIMAX_H3_REF2VA_FASTH3_OMNI = "MiniMax-H3-Ref2VA-FastH3-Omni"
     DISTIL_WHISPER_LARGE_V3 = "distil-large-v3"
     OPENAI_WHISPER_LARGE_V3 = "whisper-large-v3"
     MICROSOFT_RESNET_50 = "resnet-50"
@@ -115,9 +144,14 @@ class ModelRunners(Enum):
     TT_SD3_5 = "tt-sd3.5"
     TT_FLUX_1_DEV = "tt-flux.1-dev"
     TT_FLUX_1_SCHNELL = "tt-flux.1-schnell"
+    TT_FLUX_1_KONTEXT_DEV = "tt-flux.1-kontext-dev"
+    TT_FLUX_3_IMAGE_KLEIN = "tt-flux-3-image-klein"
+    TT_FLUX_2_KLEIN_4B = "tt-flux.2-klein-4b"
     TT_MOTIF_IMAGE_6B_PREVIEW = "tt-motif-image-6b-preview"
+    TT_IDEOGRAM_4 = "tt-ideogram-4"
     TT_QWEN_IMAGE = "tt-qwen-image"
     TT_QWEN_IMAGE_2512 = "tt-qwen-image-2512"
+    TT_QWEN_IMAGE_EDIT_2511 = "tt-qwen-image-edit-2511"
     TT_MOCHI_1 = "tt-mochi-1"
     TT_WAN_2_2 = "tt-wan2.2"
     TT_WAN_2_2_T2V_PRODIA = "tt-wan2.2-t2v-prodia"
@@ -127,6 +161,15 @@ class ModelRunners(Enum):
     TT_WAN_2_2_I2V_DISTILL = "tt-wan2.2-i2v-distill"
     TT_WAN_2_2_I2V_LORA = "tt-wan2.2-i2v-lora"
     TT_WAN_2_2_I2V_LIGHTNING = "tt-wan2.2-i2v-lightning"
+    TT_LTX_2_3_DISTILLED = "tt-ltx-2.3-distilled"
+    TT_MINIMAX_H3_FL2VA = "tt-minimax-h3-fl2va"
+    TT_MINIMAX_H3_REF2VA = "tt-minimax-h3-ref2va"
+    TT_MINIMAX_H3_FL2VA_LIGHTX2V = "tt-minimax-h3-fl2va-lightx2v"
+    TT_MINIMAX_H3_REF2VA_LIGHTX2V = "tt-minimax-h3-ref2va-lightx2v"
+    TT_MINIMAX_H3_FL2VA_HYPERFLOW = "tt-minimax-h3-fl2va-hyperflow"
+    TT_MINIMAX_H3_REF2VA_HYPERFLOW = "tt-minimax-h3-ref2va-hyperflow"
+    TT_MINIMAX_H3_T2VA_FASTH3 = "tt-minimax-h3-t2va-fasth3"
+    TT_MINIMAX_H3_REF2VA_FASTH3_OMNI = "tt-minimax-h3-ref2va-fasth3-omni"
     TT_WHISPER = "tt-whisper"
     VLLMForge = "vllm_forge"
     TT_YOLOV4 = "tt-yolov4"
@@ -149,10 +192,10 @@ class ModelRunners(Enum):
     TT_XLA_VIT = "tt-xla-vit"
     TT_XLA_YOLOX_NANO = "tt-xla-yolox-nano"
     TRAINING_LORA = "training-lora"
+    TRAINER_TRAINING_LORA = "trainer-training-lora"
     TRAINING_GEMMA_LORA = "training-gemma-lora"
     LORA_SINGLE_CHIP = "lora-single-chip"
     MOCK = "mock"
-    SP_RUNNER = "sp_runner"
     LLM_TEST = "llm_test"
     LLAMA_RUNNER = "llama_runner"
     TT_SPEECHT5_TTS = "tt-speecht5-tts"
@@ -169,9 +212,26 @@ class ModelServices(Enum):
     TRAINING = "training"
     TEXT_TO_SPEECH = "text_to_speech"
     EMBEDDING = "embedding"
+    GENERATION = "generation"
 
 
 MODEL_SERVICE_RUNNER_MAP = {
+    ModelServices.GENERATION: {
+        ModelRunners.TT_WAN_2_2_I2V,
+        ModelRunners.TT_QWEN_IMAGE_EDIT_2511,
+        ModelRunners.TT_LTX_2_3_DISTILLED,
+        ModelRunners.TT_MINIMAX_H3_FL2VA,
+        ModelRunners.TT_MINIMAX_H3_REF2VA,
+        ModelRunners.TT_FLUX_3_IMAGE_KLEIN,
+        ModelRunners.TT_FLUX_2_KLEIN_4B,
+        ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V,
+        ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V,
+        ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW,
+        ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW,
+        ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3,
+        ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI,
+        ModelRunners.TT_IDEOGRAM_4,
+    },
     ModelServices.IMAGE: {
         ModelRunners.TT_SDXL_EDIT,
         ModelRunners.TT_SDXL_IMAGE_TO_IMAGE,
@@ -179,6 +239,7 @@ MODEL_SERVICE_RUNNER_MAP = {
         ModelRunners.TT_SD3_5,
         ModelRunners.TT_FLUX_1_DEV,
         ModelRunners.TT_FLUX_1_SCHNELL,
+        ModelRunners.TT_FLUX_1_KONTEXT_DEV,
         ModelRunners.TT_MOTIF_IMAGE_6B_PREVIEW,
         ModelRunners.TT_QWEN_IMAGE,
         ModelRunners.TT_QWEN_IMAGE_2512,
@@ -221,17 +282,16 @@ MODEL_SERVICE_RUNNER_MAP = {
         ModelRunners.TT_MOCHI_1,
         ModelRunners.TT_WAN_2_2,
         ModelRunners.TT_WAN_2_2_T2V_PRODIA,
-        ModelRunners.TT_WAN_2_2_I2V,
         ModelRunners.TT_WAN_2_2_I2V_PRODIA,
         ModelRunners.TT_WAN_2_2_I2V_ANISORA,
         ModelRunners.TT_WAN_2_2_I2V_DISTILL,
         ModelRunners.TT_WAN_2_2_I2V_LORA,
         ModelRunners.TT_WAN_2_2_I2V_LIGHTNING,
-        ModelRunners.SP_RUNNER,
     },
     ModelServices.TRAINING: {
         ModelRunners.TRAINING_GEMMA_LORA,
         ModelRunners.TRAINING_LORA,
+        ModelRunners.TRAINER_TRAINING_LORA,
     },
     ModelServices.TEXT_TO_SPEECH: {
         ModelRunners.TT_SPEECHT5_TTS,
@@ -243,24 +303,11 @@ MODEL_SERVICE_RUNNER_MAP = {
 # ``POST /generations`` before the work reaches the device worker.
 I2V_MODEL_RUNNERS = frozenset(
     {
-        ModelRunners.TT_WAN_2_2_I2V,
         ModelRunners.TT_WAN_2_2_I2V_PRODIA,
         ModelRunners.TT_WAN_2_2_I2V_ANISORA,
         ModelRunners.TT_WAN_2_2_I2V_DISTILL,
         ModelRunners.TT_WAN_2_2_I2V_LORA,
         ModelRunners.TT_WAN_2_2_I2V_LIGHTNING,
-    }
-)
-# SP_RUNNER proxies to a multihost peer and serves either T2V or I2V weights,
-# so the runner alone cannot identify it — fall back to the model name.
-I2V_MODEL_NAMES = frozenset(
-    {
-        ModelNames.WAN_2_2_I2V,
-        ModelNames.WAN_2_2_I2V_PRODIA,
-        ModelNames.WAN_2_2_I2V_ANISORA,
-        ModelNames.WAN_2_2_I2V_DISTILL,
-        ModelNames.WAN_2_2_I2V_LORA,
-        ModelNames.WAN_2_2_I2V_LIGHTNING,
     }
 )
 
@@ -269,6 +316,71 @@ MIN_VIDEO_INFERENCE_STEPS = 4
 MAX_VIDEO_INFERENCE_STEPS = 50
 DEFAULT_VIDEO_INFERENCE_STEPS = 20
 
+# Pipelines that ignore the client's num_inference_steps. Keep these as the
+# values passed into the runner (dit_runners Distill / Lightning / AniSora).
+WAN22_DISTILL_NUM_STEPS = 4
+WAN22_LIGHTNING_NUM_STEPS = 4
+WAN22_ANISORA_NUM_STEPS = 8
+# The lightx2v H3 Turbo adapters are distilled for 4 forwards. The H3 pipeline
+# counts sigma grid points, which is one more than the forward count.
+MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS = 5
+# A HyperFlow adapter publishes a fixed 9-point grid (8 forwards) in its header.
+MINIMAX_H3_HYPERFLOW_NUM_INFERENCE_STEPS = 9
+# FastH3 was distilled on a 5-point DMD ladder (4 forwards).
+MINIMAX_H3_FASTH3_NUM_INFERENCE_STEPS = 5
+# FastH3 OmniRef PDD-8: 8 fused forwards; the pipeline reads the count from the export.
+MINIMAX_H3_FASTH3_OMNI_NUM_INFERENCE_STEPS = 9
+# The generations API takes no step count: these models run their reference
+# defaults.
+WAN22_I2V_A14B_NUM_STEPS = 40
+MINIMAX_H3_NUM_INFERENCE_STEPS = 50
+# LTX-2.3 distilled fixes its own schedules: 8 forwards at half resolution,
+# then 3 at full (tt_dit's DISTILLED_SIGMA_VALUES, STAGE_2_DISTILLED_SIGMA_VALUES).
+LTX23_DISTILLED_NUM_FORWARDS = 8 + 3
+# H3's step counts are grid points, one more than the forwards it runs.
+_MINIMAX_H3_FORWARDS = MINIMAX_H3_NUM_INFERENCE_STEPS - 1
+_MINIMAX_H3_LIGHTX2V_FORWARDS = MINIMAX_H3_LIGHTX2V_NUM_INFERENCE_STEPS - 1
+_MINIMAX_H3_HYPERFLOW_FORWARDS = MINIMAX_H3_HYPERFLOW_NUM_INFERENCE_STEPS - 1
+_MINIMAX_H3_FASTH3_FORWARDS = MINIMAX_H3_FASTH3_NUM_INFERENCE_STEPS - 1
+_MINIMAX_H3_FASTH3_OMNI_FORWARDS = MINIMAX_H3_FASTH3_OMNI_NUM_INFERENCE_STEPS - 1
+
+VIDEO_FORCED_INFERENCE_STEPS_BY_RUNNER = {
+    ModelRunners.TT_WAN_2_2_I2V_DISTILL: WAN22_DISTILL_NUM_STEPS,
+    ModelRunners.TT_WAN_2_2_I2V_LIGHTNING: WAN22_LIGHTNING_NUM_STEPS,
+    ModelRunners.TT_WAN_2_2_I2V_ANISORA: WAN22_ANISORA_NUM_STEPS,
+    ModelRunners.TT_WAN_2_2_I2V: WAN22_I2V_A14B_NUM_STEPS,
+    ModelRunners.TT_LTX_2_3_DISTILLED: LTX23_DISTILLED_NUM_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_FL2VA: _MINIMAX_H3_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_REF2VA: _MINIMAX_H3_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V: _MINIMAX_H3_LIGHTX2V_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V: _MINIMAX_H3_LIGHTX2V_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW: _MINIMAX_H3_HYPERFLOW_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW: _MINIMAX_H3_HYPERFLOW_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3: _MINIMAX_H3_FASTH3_FORWARDS,
+    ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI: _MINIMAX_H3_FASTH3_OMNI_FORWARDS,
+}
+
+
+def video_executed_inference_steps(
+    requested: Optional[int],
+    model_runner: Optional[str] = None,
+) -> Optional[int]:
+    """Return the denoise steps the pipeline actually runs.
+
+    Distill, Lightning, and AniSora ignore ``num_inference_steps``.
+    """
+    if model_runner:
+        try:
+            forced = VIDEO_FORCED_INFERENCE_STEPS_BY_RUNNER.get(
+                ModelRunners(model_runner)
+            )
+        except ValueError:
+            forced = None
+        if forced is not None:
+            return forced
+    return requested
+
+
 INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP = {
     ModelRunners.TT_SDXL_EDIT: {ModelNames.STABLE_DIFFUSION_XL_INPAINTING},
     ModelRunners.TT_SDXL_IMAGE_TO_IMAGE: {ModelNames.STABLE_DIFFUSION_XL_IMG2IMG},
@@ -276,9 +388,14 @@ INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP = {
     ModelRunners.TT_SD3_5: {ModelNames.STABLE_DIFFUSION_3_5_LARGE},
     ModelRunners.TT_FLUX_1_DEV: {ModelNames.FLUX_1_DEV},
     ModelRunners.TT_FLUX_1_SCHNELL: {ModelNames.FLUX_1_SCHNELL},
+    ModelRunners.TT_FLUX_1_KONTEXT_DEV: {ModelNames.FLUX_1_KONTEXT_DEV},
+    ModelRunners.TT_FLUX_3_IMAGE_KLEIN: {ModelNames.FLUX_3_IMAGE_KLEIN},
+    ModelRunners.TT_FLUX_2_KLEIN_4B: {ModelNames.FLUX_2_KLEIN_4B},
     ModelRunners.TT_MOTIF_IMAGE_6B_PREVIEW: {ModelNames.MOTIF_IMAGE_6B_PREVIEW},
+    ModelRunners.TT_IDEOGRAM_4: {ModelNames.IDEOGRAM_4},
     ModelRunners.TT_QWEN_IMAGE: {ModelNames.QWEN_IMAGE},
     ModelRunners.TT_QWEN_IMAGE_2512: {ModelNames.QWEN_IMAGE_2512},
+    ModelRunners.TT_QWEN_IMAGE_EDIT_2511: {ModelNames.QWEN_IMAGE_EDIT_2511},
     ModelRunners.TT_MOCHI_1: {ModelNames.MOCHI_1},
     ModelRunners.TT_WAN_2_2: {ModelNames.WAN_2_2},
     ModelRunners.TT_WAN_2_2_T2V_PRODIA: {ModelNames.WAN_2_2_T2V_PRODIA},
@@ -288,13 +405,18 @@ INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP = {
     ModelRunners.TT_WAN_2_2_I2V_DISTILL: {ModelNames.WAN_2_2_I2V_DISTILL},
     ModelRunners.TT_WAN_2_2_I2V_LORA: {ModelNames.WAN_2_2_I2V_LORA},
     ModelRunners.TT_WAN_2_2_I2V_LIGHTNING: {ModelNames.WAN_2_2_I2V_LIGHTNING},
-    ModelRunners.SP_RUNNER: {
-        ModelNames.WAN_2_2,
-        ModelNames.WAN_2_2_T2V_PRODIA,
-        ModelNames.WAN_2_2_I2V,
-        ModelNames.WAN_2_2_I2V_PRODIA,
-        ModelNames.WAN_2_2_I2V_LIGHTNING,
-        ModelNames.MOCHI_1,
+    ModelRunners.TT_LTX_2_3_DISTILLED: {ModelNames.LTX_2_3_DISTILLED},
+    ModelRunners.TT_MINIMAX_H3_FL2VA: {ModelNames.MINIMAX_H3_FL2VA},
+    ModelRunners.TT_MINIMAX_H3_REF2VA: {ModelNames.MINIMAX_H3_REF2VA},
+    ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V: {ModelNames.MINIMAX_H3_FL2VA_LIGHTX2V},
+    ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V: {ModelNames.MINIMAX_H3_REF2VA_LIGHTX2V},
+    ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW: {ModelNames.MINIMAX_H3_FL2VA_HYPERFLOW},
+    ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW: {
+        ModelNames.MINIMAX_H3_REF2VA_HYPERFLOW
+    },
+    ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3: {ModelNames.MINIMAX_H3_T2VA_FASTH3},
+    ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI: {
+        ModelNames.MINIMAX_H3_REF2VA_FASTH3_OMNI
     },
     ModelRunners.TT_WHISPER: {
         ModelNames.OPENAI_WHISPER_LARGE_V3,
@@ -352,6 +474,9 @@ class DeviceTypes(Enum):
     P150X8 = "p150x8"  # BH LoudBox - 8x P150 (2,4 mesh)
     P300X2 = "p300x2"  # BH QuietBox GE - 2x P300 cards (2,2 mesh)
     BLACKHOLE_GALAXY = "bh-galaxy"
+    # Four Blackhole Galaxies as one (4, 32) mesh, launched with tt-run (see
+    # multihost/). Each rank sees its own host's 32 chips.
+    GALAXY_QUAD = "galaxy_quad"
 
 
 class QueueType(Enum):
@@ -396,6 +521,17 @@ class AudioResponseFormat(Enum):
     OGG = "ogg"
 
 
+class AudioInputFormat(Enum):
+    """Container formats accepted on the transcription path.
+
+    UNKNOWN matches no known header and is rejected.
+    """
+
+    WAV = "wav"
+    MP3 = "mp3"
+    UNKNOWN = "unknown"
+
+
 SDXL_VALID_IMAGE_RESOLUTIONS = frozenset({(1024, 1024), (512, 512)})
 
 
@@ -437,6 +573,34 @@ def wan22_target_resolution(mesh_shape: Tuple[int, int]) -> Resolution:
     return WAN22_RESOLUTION_SMALL_MESH
 
 
+# --- LTX-2.3 distilled inference shape policy ---------------------------------
+# Served shape for the (4, 8) Galaxy ring: 1080p, 153 frames (6.12s, the nearest
+# 8k+1 count to 6s) at 25 fps. H/W must be %64 and (num_frames-1)%8 == 0.
+# fps conditions the model (audio latent length, A/V cross-PE), so it must reach
+# create_pipeline, not only generate(), or lip sync drifts.
+# 153f relies on the latent T=20 conv3d blocking entries in
+# models/tt_dit/utils/conv3d.py; without them decode is ~2x slower.
+# The shape is baked into the captured traces, so a request may only ask for
+# this one.
+
+# Mirrors TEMPORAL_COMPRESSION in models/tt_dit/utils/ltx.py. tt-metal does not
+# assert 8k+1 frame counts (others silently truncate), hence snap_num_frames.
+LTX_TEMPORAL_COMPRESSION = 8
+
+LTX_NUM_FRAMES = 153
+LTX_HEIGHT = 1088
+LTX_WIDTH = 1920
+LTX_FPS = 25.0
+
+
+def snap_num_frames(n: int) -> int:
+    """Snap a frame count to the nearest legal LTX value, i.e. (n - 1) % 8 == 0."""
+    if n < 1:
+        return 1
+    k = round((n - 1) / LTX_TEMPORAL_COMPRESSION)
+    return k * LTX_TEMPORAL_COMPRESSION + 1
+
+
 AUDIO_RESPONSE_FORMATS = frozenset(e.value for e in AudioResponseFormat)
 
 # TTS formats that require ffmpeg for encoding (WAV does not)
@@ -452,12 +616,15 @@ TTS_RESPONSE_FORMATS = AUDIO_RESPONSE_FORMATS | frozenset(
 
 class JobTypes(Enum):
     VIDEO = "video"
+    GENERATION = "generation"
     TRAINING = "training"
+    ADAPTER_MERGE = "adapter_merge"
 
 
 class DatasetLoaders(Enum):
     SST2 = "SST2"
     ALPACA = "Alpaca"
+    CUSTOM = "Custom"
 
 
 class TrainingTrainers(Enum):
@@ -467,7 +634,11 @@ class TrainingTrainers(Enum):
 
 class ModelDisplayNames(Enum):
     GEMMA_1_1_2B_IT = "Gemma 1.1 2B Instruct"
+    LLAMA_3_2_3B = "Llama 3.2 3B"
+    LLAMA_3_2_3B_INSTRUCT = "Llama 3.2 3B Instruct"
     LLAMA_3_1_8B = "Llama 3.1 8B"
+    LLAMA_3_1_8B_INSTRUCT = "Llama 3.1 8B Instruct"
+    QWEN_3_4B = "Qwen 3 4B"
     QWEN_3_8B = "Qwen 3 8B"
 
 
@@ -475,8 +646,42 @@ class TrainingOptimizers(Enum):
     ADAMW = "adamw"
 
 
-# Base directory for storing fine-tuned adapter outputs.
-TRAINING_STORE_ADAPTERS_DIR = "model_store/"
+TRAINING_STORE_ADAPTERS_DIR = "adapters/"
+TRAINING_STORE_MERGED_MODELS_DIR = "merged_models/"
+TRAINING_STORE_JOB_DATABASE_FILENAME = "jobs.db"
+
+
+# Root for LoRA adapters / merged models. Precedence, not redundancy — keep both:
+#   * $TRAINING_STORE_ROOT: set by the launcher for TRAINING servers — cache_root
+#     under --host-volume, else an ephemeral dir.
+#   * $CACHE_ROOT: fallback when TRAINING_STORE_ROOT is unset, e.g. inference
+#     servers reading adapters back from the cache volume.
+# "." is just a last resort so unconfigured callers (e.g. tests) don't crash.
+def _training_store_root() -> str:
+    return os.getenv("TRAINING_STORE_ROOT") or os.getenv("CACHE_ROOT", ".")
+
+
+def adapters_root() -> str:
+    return os.path.join(_training_store_root(), TRAINING_STORE_ADAPTERS_DIR)
+
+
+def merged_models_root() -> str:
+    return os.path.join(_training_store_root(), TRAINING_STORE_MERGED_MODELS_DIR)
+
+
+def job_database_path() -> str:
+    return os.path.join(_training_store_root(), TRAINING_STORE_JOB_DATABASE_FILENAME)
+
+
+# One directory per generation job, holding its output files and their manifest.
+def generations_root() -> str:
+    return os.getenv("TT_GENERATIONS_DIR", "/tmp/generations")
+
+
+# A generation job's directory: its result path from submit on, so whatever a
+# runner leaves in it goes with the job.
+def generation_job_dir(job_id: str) -> str:
+    return os.path.normpath(os.path.join(generations_root(), job_id))
 
 
 # Helper function to create vLLM configuration with late import to avoid circular imports
@@ -742,6 +947,31 @@ ModelConfigs = {
         "request_processing_timeout_seconds": 2000,
         "trace_region_size": 51000000,
     },
+    # FLUX.1-Kontext-dev shares the FLUX.1-dev transformer/VAE/encoders, so device
+    # configs mirror TT_FLUX_1_DEV. P300 (1,2) is the layout validated end-to-end.
+    (ModelRunners.TT_FLUX_1_KONTEXT_DEV, DeviceTypes.P300): {
+        "device_mesh_shape": (1, 2),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_2_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 2000,
+        "trace_region_size": 51000000,
+    },
+    (ModelRunners.TT_FLUX_1_KONTEXT_DEV, DeviceTypes.P300X2): {
+        "device_mesh_shape": (2, 2),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_4_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 2000,
+        "trace_region_size": 51000000,
+    },
+    (ModelRunners.TT_FLUX_1_KONTEXT_DEV, DeviceTypes.T3K): {
+        "device_mesh_shape": (2, 4),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_4_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 3000,
+    },
     (ModelRunners.TT_FLUX_1_SCHNELL, DeviceTypes.T3K): {
         "device_mesh_shape": (2, 4),
         "is_galaxy": False,
@@ -786,6 +1016,32 @@ ModelConfigs = {
         "request_processing_timeout_seconds": 2000,
         "trace_region_size": 51000000,
     },
+    (ModelRunners.TT_FLUX_3_IMAGE_KLEIN, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+    },
+    (ModelRunners.TT_FLUX_2_KLEIN_4B, DeviceTypes.T3K): {
+        "device_mesh_shape": (2, 4),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_4_GROUP.value,
+        "max_batch_size": 1,
+    },
+    # No P150X8 (BH 2x4) for now. tt_dit's pipeline fails there in warmup, as an
+    # odd matmul N block breaks the fused SwiGLU.
+    (ModelRunners.TT_FLUX_2_KLEIN_4B, DeviceTypes.P300X2): {
+        "device_mesh_shape": (2, 2),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_4_GROUP.value,
+        "max_batch_size": 1,
+    },
+    (ModelRunners.TT_FLUX_2_KLEIN_4B, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+    },
     (ModelRunners.TT_MOTIF_IMAGE_6B_PREVIEW, DeviceTypes.T3K): {
         "device_mesh_shape": (2, 4),
         "is_galaxy": False,
@@ -814,6 +1070,19 @@ ModelConfigs = {
         "max_batch_size": 1,
         "request_processing_timeout_seconds": 2000,
     },
+    # The meshes Ideogram4Pipeline has parallelism presets for.
+    (ModelRunners.TT_IDEOGRAM_4, DeviceTypes.P150X8): {
+        "device_mesh_shape": (2, 4),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_8_GROUP.value,
+        "max_batch_size": 1,
+    },
+    (ModelRunners.TT_IDEOGRAM_4, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+    },
     (ModelRunners.TT_QWEN_IMAGE, DeviceTypes.T3K): {
         "device_mesh_shape": (2, 4),
         "is_galaxy": False,
@@ -833,6 +1102,26 @@ ModelConfigs = {
         "max_batch_size": 1,
     },
     (ModelRunners.TT_QWEN_IMAGE_2512, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+    },
+    # Qwen-Image-Edit-2511 is Blackhole only: on WH 2x4 a second edit call runs
+    # out of DRAM.
+    (ModelRunners.TT_QWEN_IMAGE_EDIT_2511, DeviceTypes.P300X2): {
+        "device_mesh_shape": (2, 2),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_4_GROUP.value,
+        "max_batch_size": 1,
+    },
+    (ModelRunners.TT_QWEN_IMAGE_EDIT_2511, DeviceTypes.P150X8): {
+        "device_mesh_shape": (2, 4),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_8_GROUP.value,
+        "max_batch_size": 1,
+    },
+    (ModelRunners.TT_QWEN_IMAGE_EDIT_2511, DeviceTypes.BLACKHOLE_GALAXY): {
         "device_mesh_shape": (4, 8),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
@@ -889,6 +1178,146 @@ ModelConfigs = {
         "max_batch_size": 1,
         "request_processing_timeout_seconds": 5000,
     },
+    # BH Galaxy is 32 chips, same one-worker-per-mesh layout as WH Galaxy.
+    (ModelRunners.TT_WAN_2_2, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    # One device-id group -> one worker -> requests serialise on the mesh.
+    (ModelRunners.TT_MINIMAX_H3_FL2VA, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    # The base models under the device's own name too, as their LightX2V
+    # deployments have it: run.py and Shield start a Blackhole Galaxy as
+    # DEVICE=blackhole_galaxy.
+    (ModelRunners.TT_MINIMAX_H3_FL2VA, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
     (ModelRunners.TT_WAN_2_2, DeviceTypes.P150X4): {
         "device_mesh_shape": (1, 4),
         "is_galaxy": False,
@@ -919,6 +1348,13 @@ ModelConfigs = {
         "request_processing_timeout_seconds": 5000,
     },
     (ModelRunners.TT_WAN_2_2_I2V, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_I2V, DeviceTypes.BLACKHOLE_GALAXY): {
         "device_mesh_shape": (4, 8),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
@@ -991,17 +1427,151 @@ ModelConfigs = {
         "max_batch_size": 1,
         "request_processing_timeout_seconds": 5000,
     },
-    (ModelRunners.SP_RUNNER, DeviceTypes.N150): {
-        "device_mesh_shape": (1, 1),
+    (ModelRunners.TT_LTX_2_3_DISTILLED, DeviceTypes.GALAXY): {
+        "device_mesh_shape": (4, 8),
         "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_1.value,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        # LTX 1080p ~6s AV generation (153 frames @ 25 fps) plus first-request
+        # trace capture during warmup; give it a generous ceiling.
+        "request_processing_timeout_seconds": 7200,
+    },
+    # The same (4, 8) ring under the device's own name: run.py and Shield start
+    # a Blackhole Galaxy as DEVICE=blackhole_galaxy, and without an entry the
+    # server falls back to its default runner.
+    (ModelRunners.TT_LTX_2_3_DISTILLED, DeviceTypes.BLACKHOLE_GALAXY): {
+        "device_mesh_shape": (4, 8),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 7200,
+    },
+    # Galaxy quad: the 4x8 Galaxy configs above with the full (4, 32) mesh. One
+    # device-id group -> one worker on rank 0; tt-run assigns each rank's chips.
+    (ModelRunners.TT_MINIMAX_H3_FL2VA, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
         "max_batch_size": 1,
         "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
     },
-    (ModelRunners.SP_RUNNER, DeviceTypes.T3K): {
-        "device_mesh_shape": (2, 4),
+    (ModelRunners.TT_MINIMAX_H3_REF2VA, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
         "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_4_GROUP.value,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_T2V_PRODIA, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_I2V, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_I2V_PRODIA, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_I2V_ANISORA, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_I2V_DISTILL, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_I2V_LORA, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_WAN_2_2_I2V_LIGHTNING, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
+        "max_batch_size": 1,
+        "request_processing_timeout_seconds": 5000,
+    },
+    (ModelRunners.TT_MOCHI_1, DeviceTypes.GALAXY_QUAD): {
+        "device_mesh_shape": (4, 32),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_32_GROUP.value,
         "max_batch_size": 1,
         "download_weights_from_service": False,
     },
@@ -1243,7 +1813,7 @@ ModelConfigs = {
         "queue_for_multiprocessing": QueueType.FasterFifo.value,
     },
     (ModelRunners.QWEN_EMBEDDING_8B, DeviceTypes.N300): {
-        "device_mesh_shape": (2, 1),
+        "device_mesh_shape": (1, 2),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_1.value,
         "max_batch_size": 2,
@@ -1259,7 +1829,7 @@ ModelConfigs = {
         "queue_for_multiprocessing": QueueType.FasterFifo.value,
     },
     (ModelRunners.QWEN_EMBEDDING_8B, DeviceTypes.T3K): {
-        "device_mesh_shape": (2, 1),
+        "device_mesh_shape": (1, 2),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_4.value,
         "max_batch_size": 2,
@@ -1486,17 +2056,42 @@ ModelConfigs = {
         "max_batch_size": 1,
         "request_processing_timeout_seconds": 1500,
     },
+    # Training runners download their own weights: from_pretrained(repo_id) fetches into
+    # $HF_HOME/hub on first load, so a startup download would only add an unused copy.
     (ModelRunners.TRAINING_LORA, DeviceTypes.P150): {
         "device_mesh_shape": (1, 1),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_1.value,
         "max_batch_size": 1,
+        "download_weights_from_service": False,
     },
     (ModelRunners.TRAINING_LORA, DeviceTypes.P300): {
         "device_mesh_shape": (1, 1),
         "is_galaxy": False,
         "device_ids": DeviceIds.DEVICE_IDS_2.value,
         "max_batch_size": 1,
+        "download_weights_from_service": False,
+    },
+    (ModelRunners.TRAINER_TRAINING_LORA, DeviceTypes.P150): {
+        "device_mesh_shape": (1, 1),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_1.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+    },
+    (ModelRunners.TRAINER_TRAINING_LORA, DeviceTypes.P300): {
+        "device_mesh_shape": (1, 1),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_1.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+    },
+    (ModelRunners.TRAINER_TRAINING_LORA, DeviceTypes.P300X2): {
+        "device_mesh_shape": (1, 1),
+        "is_galaxy": False,
+        "device_ids": DeviceIds.DEVICE_IDS_1.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
     },
 }
 

@@ -41,6 +41,13 @@ generated_modules
 # wildcards above so CI runs can use them out of the box.
 !llm_module/prefix_cache/manifest.json
 !llm_module/prefix_cache/sample_traces/*.jsonl
+# Requirements-driven validation test fixtures are committed so the requirements
+# schema/target-pack tests can run out of the box.
+!tests/fixtures/requirements/*.json
+# A real Shield eval report for the Colab GPU-reference summary parser tests.
+!tests/fixtures/gpu_reference_colab/*.json
+# JSON Schema cases for the tool-call schema conformance spec test.
+!test_fixtures/tool_call_schema_cases/validator_cases/*/valid.jsonl
 *.pt
 *.tti
 *.txt
@@ -72,6 +79,7 @@ scripts/examples/example_data
 !tt-media-server/monitoring/grafana/**/*.json
 !test_module/exabox/multi_user_turn_bench/prompts.json
 !test_module/exabox/summarize_bench/prompts_32k.jsonl
+!test_module/benchmark_tests/datasets/*.json
 .github/workflows/*.json
 
 venv*/**
@@ -88,3 +96,7 @@ test_fixtures/datasets/*
 model_spec.json
 # deprecated
 default_model_spec.json
+
+# Requirements documents/validation plans are pulled from llm-gauntlet on
+# demand by --requirements-json "llm-gauntlet;<path>"; a run artifact, not source.
+/llm-gauntlet/

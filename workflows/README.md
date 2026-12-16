@@ -66,7 +66,7 @@ Client workflows (`benchmarks`, `evals`, `reports`) send HTTP requests to the mo
 Single command example:
 
 ```bash
-python3 run.py --model Llama-3.2-1B-Instruct --tt-device n150 --workflow benchmarks --docker-server
+python3 run.py --model meta-llama/Llama-3.2-1B-Instruct --tt-device n150 --workflow benchmarks --docker-server
 ```
 
 ```mermaid
@@ -102,8 +102,8 @@ flowchart TD
 
   subgraph clientWorkflows ["Client Workflow Processes"]
     benchConfig["benchmark_config<br/>+ benchmark targets"]
-    runBench["run_benchmarks.py"]
-    benchServing["vLLM benchmark_serving.py"]
+    runBench["llm_module runner<br/>+ drivers"]
+    benchServing["vllm bench serve<br/>(or AIPerf, GenAI-Perf, GuideLLM)"]
     runBench --> benchServing
     benchConfig --> runBench
   end
@@ -113,7 +113,7 @@ flowchart TD
     runLogs["run_logs/<br/>stdout + stderr"]
     runSpecs["runtime_model_specs/<br/>runtime_model_spec_*.json"]
     serverLogs["docker_server/<br/>inference server logs"]
-    toolOutputs["benchmarks_output/<br/>evals_output/<br/>tool-specific data files"]
+    toolOutputs["evals_output/<br/>stress_tests_output/<br/>tool-specific data files"]
     reports["reports_output/<br/>summary tables, reports"]
   end
 
@@ -214,6 +214,7 @@ Usage: python3 run.py --model <model> --workflow <workflow> [options]
 | `--host-volume` | None for Docker, repo `persistent_volume/` for local when omitted | Host directory for persistent cache/log/tensor storage. |
 | `--host-hf-cache` | None | Host HuggingFace cache directory to reuse for model weights. If the flag is given without a path, it defaults to `HOST_HF_HOME`, then `HF_HOME`, then `~/.cache/huggingface`. |
 | `--host-weights-dir` | None | Host directory with pre-downloaded model weights. |
+| `--kernel-cache-dir` | None | Host directory mounted read-write as the tt-metal kernel cache (`TT_METAL_CACHE`), to capture the kernels a run compiles for `scripts/prebuilt_artifacts.py`. Docker only, single host; stays empty for cpp server models. |
 | `--image-user` | `1000` | UID passed to `docker run --user`. Docker only; `--local-server` ignores this flag and runs as the invoking host user. Must match the UID the image was built with. Default release images use UID `1000`. Only override when using a custom image built with a different UID. |
 
 Only one of `--host-volume`, `--host-hf-cache`, `--host-weights-dir` can be specified explicitly. For `--local-server`, omitting all three still uses the repo `persistent_volume/` path for TT caches and logs.
@@ -223,6 +224,7 @@ Only one of `--host-volume`, `--host-hf-cache`, `--host-weights-dir` can be spec
 | Argument | Description |
 |---|---|
 | `--dev-mode` | Resolve the model spec from the dev catalog (`workflows/model_specs/dev/`) and forward it to the container, overriding its prebuilt prod catalog. Also bind-mounts host source dirs (`benchmarking/`, `evals/`, `utils/`, `tests/`, plus `vllm-tt-metal/src` or `tt-media-server/`) so live host edits are picked up. Overridden by `--runtime-model-spec-json`. |
+| `--no-source-mounts` | With `--dev-mode` and `--docker-server`: do not bind-mount the host source dirs, so the container runs the server code of its image. The spec is still resolved from the dev catalog and forwarded. For an image that is tested as it will be published, one that was not built from this checkout. |
 | `--override-docker-image` | Override the Docker image used by `--docker-server`. |
 | `--device-id` | Tenstorrent device IDs, comma-separated PCI indices (e.g. `0` or `0,1,2`). |
 | `--override-tt-config` | Override TT config as JSON string (e.g., '{"data_parallel": 16}'). |
@@ -291,7 +293,7 @@ flowchart TD
 No flags needed. A Docker volume is created automatically for model weights and TT Metal caches. Weights are downloaded inside the container on first start via `ensure_weights_available()`. No host permission setup is needed.
 
 ```bash
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --docker-server
 ```
 
 **2. Host persistent volume (`--host-volume`)**
@@ -299,7 +301,7 @@ python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server
 Bind mounts an entire host directory as the container's `cache_root`. All data (weights, TT Metal caches) lives on the host filesystem. Weights are downloaded on the host by `setup_host()`. The host directory must be writable by the image's built-in UID (UID `1000` for default release images, e.g. `sudo chown 1000 ~/persistent_volume` or `sudo chown 1000 /mnt/data/tt-cache`).
 
 ```bash
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server \
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --docker-server \
   --host-volume /mnt/data/tt-cache
 ```
 
@@ -308,7 +310,7 @@ python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server \
 Mounts the host's existing HuggingFace cache directory readonly into the container. TT Metal caches use a separate Docker named volume, so no host write access is needed for caches. The `run.py` script will find that snapshot weights directory and mount that to docker container.
 
 ```bash
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server \
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --docker-server \
   --host-hf-cache ~/.cache/huggingface
 ```
 
@@ -317,7 +319,7 @@ python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server \
 Mounts a host directory containing pre-downloaded model weights readonly into the container. TT Metal caches use a separate Docker named volume, so no host write access is needed for caches.
 
 ```bash
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server \
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --docker-server \
   --host-weights-dir /mnt/models/Llama-3.1-8B-Instruct
 ```
 
@@ -328,7 +330,7 @@ For local vLLM runs, `run.py` resolves host storage through `setup_host()` befor
 If the resolved `persistent_volume/` tree already exists from an earlier Docker or different-UID run, fix its ownership or permissions for the current host user before retrying. `--image-user` does not affect `--local-server`.
 
 ```bash
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --local-server \
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --local-server \
   --tt-metal-home /opt/tt-metal
 ```
 
@@ -337,40 +339,40 @@ python3 run.py --model Llama-3.1-8B-Instruct --workflow server --local-server \
 Use `--print-docker-cmd` to output the generated `docker run` command without starting the server. This is useful for inspecting or customizing the command before running it manually.
 
 ```bash
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --docker-server --print-docker-cmd
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --docker-server --print-docker-cmd
 ```
 
 ### Example Commands
 
 Run the evals workflow:
 ```bash
-python3 run.py --model Qwen2.5-72B-Instruct --workflow evals --tt-device N150
+python3 run.py --model Qwen/Qwen2.5-72B-Instruct --workflow evals --tt-device N150
 ```
 
 Run a workflow with a Docker server:
 ```bash
-python3 run.py --model Llama-3.3-70B-Instruct --workflow evals --tt-device T3K --docker-server
+python3 run.py --model meta-llama/Llama-3.3-70B-Instruct --workflow evals --tt-device T3K --docker-server
 ```
 
 Run benchmarks workflow:
 ```bash
-python3 run.py --model Llama-3.3-70B-Instruct --workflow benchmarks --tt-device T3K
+python3 run.py --model meta-llama/Llama-3.3-70B-Instruct --workflow benchmarks --tt-device T3K
 ```
 
 Run server workflow in Docker with interactive mode:
 ```bash
-python3 run.py --model Llama-3.3-70B-Instruct --workflow server --tt-device T3K --docker-server --interactive
+python3 run.py --model meta-llama/Llama-3.3-70B-Instruct --workflow server --tt-device T3K --docker-server --interactive
 ```
 
 Run server workflow in Docker bound to localhost only:
 
 ```bash
-python3 run.py --model Llama-3.3-70B-Instruct --workflow server --tt-device T3K --docker-server --bind-host 127.0.0.1
+python3 run.py --model meta-llama/Llama-3.3-70B-Instruct --workflow server --tt-device T3K --docker-server --bind-host 127.0.0.1
 ```
 
 Run with custom service port and additional workflow arguments:
 ```bash
-python3 run.py --model Qwen2.5-72B-Instruct --workflow evals --tt-device N150 --service-port 9000 --workflow-args "batch_size=4 max_tokens=512"
+python3 run.py --model Qwen/Qwen2.5-72B-Instruct --workflow evals --tt-device N150 --service-port 9000 --workflow-args "batch_size=4 max_tokens=512"
 ```
 
 ## Container Interface
@@ -413,26 +415,26 @@ To use `run.py` with an external vLLM server, you need to configure the server e
 Run benchmarks against an external vLLM server:
 ```bash
 # Server running on localhost:8000
-python3 run.py --model Llama-3.3-70B-Instruct --workflow benchmarks --tt-device T3K --disable-trace-capture
+python3 run.py --model meta-llama/Llama-3.3-70B-Instruct --workflow benchmarks --tt-device T3K --disable-trace-capture
 
 # can use --service-port env var to set another port
-python3 run.py --model Qwen2.5-72B-Instruct --workflow benchmarks --tt-device N150 --disable-trace-capture --service-port 9000  
+python3 run.py --model Qwen/Qwen2.5-72B-Instruct --workflow benchmarks --tt-device N150 --disable-trace-capture --service-port 9000  
 ```
 
 Run evaluations against an external vLLM server:
 ```bash
 # Server running on localhost:8000
-python3 run.py --model Llama-3.3-70B-Instruct --workflow evals --tt-device T3K --disable-trace-capture
+python3 run.py --model meta-llama/Llama-3.3-70B-Instruct --workflow evals --tt-device T3K --disable-trace-capture
 
 # can use --service-port to set another port
-python3 run.py --model Qwen2.5-72B-Instruct --workflow evals --tt-device N150 --disable-trace-capture --service-port 7592
+python3 run.py --model Qwen/Qwen2.5-72B-Instruct --workflow evals --tt-device N150 --disable-trace-capture --service-port 7592
 ```
 
 Run multiple model inference servers, each must be on a separate card
 ```bash
 # run model on multiple devices
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --tt-device n300 --docker-server --dev-mode --device-id 0
-python3 run.py --model Llama-3.1-8B-Instruct --workflow server --tt-device n300 --docker-server --dev-mode --device-id 1
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --tt-device n300 --docker-server --dev-mode --device-id 0
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --tt-device n300 --docker-server --dev-mode --device-id 1
 ```
 
 ### Important Notes
@@ -480,7 +482,6 @@ Each workflow run script receives the runtime model spec JSON path (`--runtime-m
 │   ├── model_spec.py               # ModelSpecTemplate, ModelSpec, ImplSpec, DeviceModelSpec
 │   ├── runtime_config.py           # RuntimeConfig dataclass (CLI/runtime state)
 │   ├── run_docker_server.py        # Docker command generation and container lifecycle
-│   ├── run_workflows.py            # Workflow orchestration and WorkflowSetup
 │   ├── setup_host.py               # Host setup: SetupConfig, HostSetupManager
 │   ├── validate_setup.py           # Pre-run validation checks
 │   ├── device_utils.py             # Device inference from tt-smi
@@ -492,16 +493,14 @@ Each workflow run script receives the runtime model spec JSON path (`--runtime-m
 ├── vllm-tt-metal/
 │   └── src/
 │       └── run_vllm_api_server.py  # Container entrypoint (independent from run.py)
-├── benchmarking/
-│   ├── run_benchmarks.py           # Benchmarks workflow run script
-│   └── benchmark_config.py         # Benchmark configuration and targets
-├── evals/
-│   ├── run_evals.py                # Evals workflow run script
-│   └── eval_config.py              # Evaluation configuration
-├── stress_tests/
-│   └── run_stress_tests.py         # Stress tests workflow run script
-└── tests/
-    └── run_tests.py                # Tests workflow run script
+├── run_workflows.py                # Workflow engine entry point (run.py dispatches here)
+├── reference_config/
+│   ├── benchmarking/               # Benchmark sweep (benchmark_config.py) and targets (benchmark_targets/)
+│   └── evals/                      # Eval task configuration
+├── llm_module/                     # LLM benchmark drivers, parsers, runner, target checks
+├── test_module/                    # Workflow callers: llm_tests/, stress_tests/, ...
+├── workflow_module/                # Workflow engine
+└── report_module/                  # Markdown + JSON report generation
 ```
 
 ## Error Handling
@@ -601,6 +600,6 @@ Key concepts:
 - **RuntimeConfig**: Captures all CLI/runtime state (workflow, service port, Docker flags, overrides) separately from the static model definition. Created via `RuntimeConfig.from_args()` and applied to the model spec via `model_spec.apply_overrides(runtime_config)`.
 - **model_spec.json**: Exported at `run.py` startup from `MODEL_SPECS` and bundled into Docker images. The container interface uses this catalog to resolve a model spec from `--model` + `--tt-device` without needing `run.py`.
 
-Performance targets for each model-hardware combination are defined in `reference_config/benchmarking/benchmark_targets/model_performance_reference.json`. The key is the default-impl `ModelSpec`'s first model weights name (e.g. `Llama-3.3-70B`), which uniquely defines targets for all weight variants of the same architecture. Targets can be added directly to a specific `ModelSpec` for additional comparison points.
+Performance targets for each model-hardware combination are defined in `reference_config/benchmarking/benchmark_targets/model_performance_reference.json`, keyed by Hugging Face repo id and then device; an entry with `impl` applies only to that implementation. See [Targets and grading](../reference_config/benchmarking/README.md#targets-and-grading).
 
 Evaluation targets are defined per model weights because they depend on model output, not on the implementation or hardware.

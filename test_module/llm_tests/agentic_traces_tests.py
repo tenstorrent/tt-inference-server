@@ -28,7 +28,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from llm_module import ServerConnection
 from llm_module.agentic_traces import (
@@ -37,24 +37,26 @@ from llm_module.agentic_traces import (
     summarize_runs,
     total_planned_seconds,
 )
+from llm_module.agentic_traces.sweep_export import write_agentic_sweep
 from llm_module.config import DriverContext
 from llm_module.drivers.aiperf_agentic_traces import (
     AgenticTracesDriverResult,
     AIPerfAgenticTracesDriver,
 )
 from llm_module.drivers.swo_bench_agentic_traces import SwoBenchAgenticTracesDriver
-from llm_module.parsers.aiperf_agentic_traces import AIPerfAgenticTracesParser
+from llm_module.parsers.aiperf_agentic_traces import (
+    AIPerfAgenticTracesParser,
+    build_targets_blocks,
+)
 from llm_module.parsers.swo_bench_agentic_traces import SwoBenchAgenticTracesParser
 from llm_module.runner import RunnerResult
 from llm_module.server_control import ServerController
-from reference_config.agentic_traces.agentic_traces_config import (
-    TraceSource,
-    get_agentic_traces_config,
-    resolve_run_specs,
-)
+from llm_module.agentic_traces.schema import TraceSource
 from workflow_module import accept_blocks
-from workflows.workflow_types import AgenticTracesMode
+from workflow_module.engine_types import AgenticTracesMode
+from workflow_module.target_pack import get_target_pack
 
+from .._test_common import report_model_fields
 from ..context import MediaContext
 
 logger = logging.getLogger(__name__)
@@ -119,7 +121,7 @@ def run_agentic_traces(
     result = RunnerResult()
     spec = ctx.model_spec
 
-    config = get_agentic_traces_config(spec)
+    config = get_target_pack().agentic_traces_config(spec)
     if config is None:
         logger.error(
             "No agentic-traces config registered for model_id=%s. Add an entry to "
@@ -132,7 +134,7 @@ def run_agentic_traces(
     try:
         traces_mode = AgenticTracesMode.from_string(mode) or AgenticTracesMode.FULL
         selected_sources = _parse_trace_sources(trace_sources)
-        effective_config, run_specs = resolve_run_specs(
+        effective_config, run_specs = get_target_pack().resolve_agentic_run_specs(
             config,
             trace_sources=selected_sources,
             git_ref_override=git_ref_override,
@@ -183,6 +185,8 @@ def run_agentic_traces(
         model_repo=model_repo,
         model_id=model_id,
         output_dir=output_root,
+        # Chart links are relative to where the markdown report lands.
+        report_dir=Path(ctx.output_path).parent,
     )
     swo_bench_driver = SwoBenchAgenticTracesDriver(
         venv_python=resolved_venv_python,
@@ -228,6 +232,7 @@ def run_agentic_traces(
         result.return_codes.append(1)
         return result
 
+    payloads: List[Dict[str, Any]] = []
     for i, run in enumerate(runs, 1):
         if server_controller is not None and not _server_still_healthy(
             server_controller, result
@@ -262,7 +267,28 @@ def run_agentic_traces(
             )
             continue
 
+        # InferenceX only, matching the driver's per-run file and the report
+        # section. ``agenticSweep`` is defined over AIPerf's metric set, and
+        # swo-bench measures a different one: no TPOT (its inter-token latency
+        # is unusable -- see the note in its driver), no p95s, no goodput. A
+        # swo-bench point would be half-empty in ways that read as measured
+        # zeroes against a document's expectations.
+        if run.trace_source is TraceSource.INFERENCEX_AGENTX:
+            payloads.append(outcome.payload)
         result.blocks.append(parser.parse(outcome.payload, device=device_label))
+
+    # The sweep as the requirements document states one: every point measured,
+    # ordered by concurrency. Written from whatever succeeded, so a sweep that
+    # lost a point still yields the rest rather than nothing.
+    if payloads and output_root is not None:
+        write_agentic_sweep(payloads, Path(output_root))
+
+    # The sweep-level grading block: the measured points graded against the
+    # document's expected ones, precomputed so the report renderer and the
+    # acceptance criteria read the same verdicts. None for catalog runs,
+    # which carry no expectations.
+    if payloads:
+        result.blocks.extend(build_targets_blocks(payloads, device=device_label))
 
     if not result.blocks:
         logger.error("[agentic-traces] No blocks produced -- sweep had zero successes.")
@@ -271,7 +297,7 @@ def run_agentic_traces(
     accept_blocks(
         result.blocks,
         envelope={
-            "model_name": getattr(spec, "model_name", "") or model_repo,
+            **report_model_fields(spec),
             "device": device_label,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         },

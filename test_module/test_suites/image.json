@@ -83,7 +83,7 @@
                     "description": "LoRA eval: ColoringBookRedmond-V2",
                     "targets": {
                         "request": {
-                            "model_name": "stable-diffusion-xl-base-1.0-lora",
+                            "model_name": "stabilityai/stable-diffusion-xl-base-1.0-lora",
                             "num_prompts": 100,
                             "num_inference_steps": 20,
                             "lora_path": "artificialguybr/ColoringBookRedmond-V2",
@@ -343,13 +343,63 @@
                     }
                 }
             ]
+        },
+        {
+            "models": [
+                "flux2_klein",
+                "flux3_klein",
+                "qwen_image_edit",
+                "ideogram4"
+            ],
+            "devices": [
+                "blackhole_galaxy"
+            ],
+            "num_of_devices": 1,
+            "test_cases": [
+                {
+                    "template": "ImageGenerationAPIContractTest",
+                    "enabled": true,
+                    "description": "Generation API create contract: auth, request validation, image URL policy and size, the model's own fields, and unserved-model refusals",
+                    "model_targets": {
+                        "ideogram4": {
+                            "sizes": [
+                                "2K"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "template": "ImageGenerationAPITest",
+                    "enabled": true,
+                    "description": "Generation API lifecycle: submit, query, list, poll, output, download, cancel, delete",
+                    "model_targets": {
+                        "ideogram4": {
+                            "sizes": [
+                                "2K"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "template": "ImageGenerationAPIParamTest",
+                    "enabled": true,
+                    "description": "Generation API parameter sweep: every ratio and size, every format, seeds, defaults, edits with input images, the model's own fields",
+                    "model_targets": {
+                        "ideogram4": {
+                            "sizes": [
+                                "2K"
+                            ]
+                        }
+                    }
+                }
+            ]
         }
     ],
     "test_suites": [
         {
             "id": "sdxl-n300",
             "weights": [
-                "stable-diffusion-xl-base-1.0"
+                "stabilityai/stable-diffusion-xl-base-1.0"
             ],
             "device": "n300",
             "num_of_devices": 1,
@@ -395,7 +445,7 @@
         {
             "id": "sdxl-p150x8",
             "weights": [
-                "stable-diffusion-xl-base-1.0"
+                "stabilityai/stable-diffusion-xl-base-1.0"
             ],
             "device": "p150x8",
             "num_of_devices": 4,
@@ -441,7 +491,7 @@
         {
             "id": "sdxl-p300x2",
             "weights": [
-                "stable-diffusion-xl-base-1.0"
+                "stabilityai/stable-diffusion-xl-base-1.0"
             ],
             "device": "p300x2",
             "num_of_devices": 2,

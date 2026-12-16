@@ -12,7 +12,7 @@ do.
 
 ```bash
 python run_workflows.py \
-    --model stable-diffusion-xl-base-1.0 \
+    --model stabilityai/stable-diffusion-xl-base-1.0 \
     --workflow release \
     --device n150 \
     --service-port 8000
@@ -30,7 +30,7 @@ aggregated summary report on top of the per-run reports:
 
 ```bash
 python run_workflows.py \
-    --model stable-diffusion-xl-base-1.0 \
+    --model stabilityai/stable-diffusion-xl-base-1.0 \
     --workflow benchmarks \
     --device n150 \
     --repeat 10
@@ -125,10 +125,10 @@ process-global accumulator, runs acceptance, and generates the report.
 
 ```python
 WORKFLOW_REGISTRY = {
-    "evals":      EvalsWorkflow,       # task_types = (EVALUATION,)
+    "evals": EvalsWorkflow,  # task_types = (EVALUATION,)
     "benchmarks": BenchmarksWorkflow,  # task_types = (BENCHMARK,)
-    "spec_tests": SpecTestsWorkflow,   # task_types = (SPEC_TESTS,)
-    "release":    ReleaseWorkflow,     # composes the three above
+    "spec_tests": SpecTestsWorkflow,  # task_types = (SPEC_TESTS,)
+    "release": ReleaseWorkflow,  # composes the three above
 }
 ```
 
@@ -140,7 +140,10 @@ hand a Block back to the workflow directly — they call `accept_blocks([block],
 envelope=sweep_envelope(ctx))` and the accumulator collects them in insertion
 order. The first non-empty envelope wins, so `model_name` / `device` /
 `generated_at` are recorded once and don't need to live on every per-block
-`targets` dict.
+`targets` dict. It also fixes `report_id` (the one it carries, else one
+synthesised from the model and `generated_at`): the id names the report files,
+so every checkpoint and the final report of a run land on one path, also when
+a later runner sends an id of its own.
 
 ### `test_module/`
 
@@ -236,7 +239,7 @@ manual venv setup required:
 
 ```bash
 python launchers/run_prefix_cache.py \
-    --model Llama-3.1-8B-Instruct \
+    --model meta-llama/Llama-3.1-8B-Instruct \
     --workflow benchmarks \
     --device gpu \
     --service-port 8000 \
@@ -334,7 +337,7 @@ worker(s) with `--prefix-cache-metrics-url` (forwarded to AIPerf's
 
 ```bash
 python launchers/run_prefix_cache.py \
-    --model Llama-3.1-8B-Instruct --workflow benchmarks --device gpu \
+    --model meta-llama/Llama-3.1-8B-Instruct --workflow benchmarks --device gpu \
     --service-port 8000 --prefix-cache --prefix-cache-preset ci \
     --prefix-cache-metrics-url bh-glx-120-a03u08.exabox.tenstorrent.com:9000 \
     --jwt-secret "$JWT_SECRET"
@@ -357,18 +360,78 @@ reference GPU vLLM).
 ## Speculative-decoding benchmark
 
 Run the AIPerf SPEED-Bench spec-decode sweep directly against an already-up
-vLLM-compatible server. The workflow is
+OpenAI-compatible server. The workflow is
 `benchmarks`; the spec-decode flag swaps the default media-task dispatch for
 the sweep defined in [`llm_module/spec_decode/runs.py`](../llm_module/spec_decode/runs.py):
 all 11 SPEED-Bench qualitative categories at concurrency 1 plus a 1k–32k ISL
-throughput sweep at concurrency 1/16/64.
+throughput sweep at concurrency 1/8/16/32/64.
+
+| Preset | Qualitative | Throughput ISLs | Throughput concurrencies |
+|---|---|---|---|
+| `full` (default) | all 11 | 1k, 2k, 8k, 16k, 32k | 1, 8, 16, 32, 64 |
+| `ci` | `coding` | 32k | 1, 16, 64 |
+| `throughput` | none | 1k, 2k, 8k, 16k, 32k | 1, 8, 16, 32, 64 |
+
+The preset's concurrencies are capped at the model spec's `max_concurrency`
+(the server's user slots): a point above it runs at `max_concurrency` instead,
+so an 8-slot server sweeps 1 and 8. Beyond the slots a server rejects requests
+rather than queueing them, which would measure rejections, not throughput.
+
+The `SPEC_DECODE_ISLS` (comma-separated, any of `1k,2k,8k,16k,32k`) and
+`SPEC_DECODE_CONCURRENCIES` (comma-separated positive integers) env vars
+replace the preset's throughput ISLs / concurrencies, and an explicit
+`SPEC_DECODE_CONCURRENCIES` is used as is (no cap); qualitative runs are
+unaffected. Each throughput run sends `max(32, 4 × concurrency)` requests. For
+example, `SPEC_DECODE_ISLS=1k,8k SPEC_DECODE_CONCURRENCIES=8,32` with
+`--spec-decode-preset throughput` runs four throughput points and nothing else.
+`--spec-decode-warmup-requests N` sets the warmup requests sent before the
+sweep (default 4, `0` disables).
 
 Server-side speculative config is out of scope — it belongs to whoever
-launched the server, before the benchmark starts. Each run scrapes the vLLM
-`vllm:spec_decode_*` Prometheus counters before/after every AIPerf invocation,
-so acceptance rate and mean accepted length are per-run deltas. Note the TT
-backend (`tt-vllm-plugin`) does not support speculative decoding yet, so a
-spec-enabled target currently requires a reference GPU vLLM.
+launched the server, before the benchmark starts. Acceptance comes from one of
+two sources, recorded per run and shown in the report's "Acceptance Source"
+column:
+
+- **`metrics`** — Prometheus counters scraped before/after every AIPerf
+  invocation, so acceptance rate and mean accepted length are per-run deltas.
+  Recognized: vLLM's `vllm:spec_decode_*`, the cpp_server's
+  `tt_worker_spec_{accepts,rejects}_total` (no draft count, so no mean accepted
+  length), and tt-d-gen's
+  `tt_engine_spec_decode_{accepted_tokens,draft_tokens,drafts}_total{method}`
+  (summed across `method`), plus provisional `tt_spec_decode_*` spellings.
+- **`usage`** — used when the scrape finds no draft tokens. Each request asks
+  for `stream_options.include_usage` and `nvext.extra_fields: ["engine_data"]`,
+  and the driver sums `usage.completion_tokens_details`
+  `accepted_prediction_tokens` / `rejected_prediction_tokens` over the
+  responses (from AIPerf's raw export). `usage` has no draft count; when the
+  server sends `nvext.engine_data.spec_decode.num_drafts` (tt-d-gen), it also
+  gives mean accepted length. Through a Dynamo frontend these fields need
+  ai-dynamo ≥ 1.4.0, and the worker has to send them. A response that carries
+  them counts even if AIPerf marked it invalid. One without them is left out
+  of the sums: as failed when the request failed, otherwise with a warning.
+  Both counts show in "Acceptance Source" (e.g.
+  `usage (3/78 without, 2 failed)`). A Dynamo frontend drops
+  them when it stops on a `stop` string (ai-dynamo/dynamo#15386).
+
+By default the counter scrape targets the load target (`--service-port`). In a
+Dynamo deployment that target is the spec-decode-unaware frontend, which does
+not expose or aggregate the workers' spec-decode counters, so acceptance comes
+from `usage`. To use the workers' counters instead, point the scrape at them
+with `--spec-decode-metrics-url` while load stays on the frontend. It accepts a
+full URL, `host:port`, or `host:port/metrics` (`http://` and `/metrics` are
+added if missing), and is repeatable for multi-worker (KV-routed) deployments —
+the before/after deltas are summed across endpoints before computing
+`acceptance_rate = accepted/draft` and
+`mean_accepted_length = 1 + accepted/num_drafts`:
+
+```bash
+python launchers/run_spec_decode.py \
+    --model Llama-3.1-8B-Instruct --workflow benchmarks --device gpu \
+    --service-port 8000 --spec-decode --spec-decode-preset ci \
+    --spec-decode-metrics-url worker-a:9000 \
+    --spec-decode-metrics-url worker-b:9000 \
+    --jwt-secret "$JWT_SECRET"
+```
 
 `run_workflows.py` must run inside the dedicated `SPEC_DECODE` venv (aiperf >= 0.8
 for the SPEED-Bench dataset plugins — its pillow requirement conflicts with the
@@ -378,38 +441,52 @@ shared `constraints.txt` pin, hence the separate venv). Use the thin launcher
 re-execs `run_workflows.py` inside it:
 
 ```bash
+[SPEC_DECODE_ISLS=1k,8k] [SPEC_DECODE_CONCURRENCIES=8,32] \
 python launchers/run_spec_decode.py \
-    --model Llama-3.1-8B-Instruct \
+    --model meta-llama/Llama-3.1-8B-Instruct \
     --runtime-model-spec-json [spec_decode_runtime_spec.json] \
     --workflow benchmarks \
     --device gpu \
     --service-port 8000 \
     --spec-decode \
-    --spec-decode-preset [ci | full]
+    --spec-decode-preset [ci | full | throughput]
 ```
 
 Each AIPerf run emits a `Block(kind="aiperf_spec_decode")`, which the report
 generator collapses into a per-run Markdown table (latency percentiles,
-throughput, acceptance metrics) via the renderer registered in
-[`report_module/spec_decode_renderer.py`](../report_module/spec_decode_renderer.py).
+throughput, acceptance metrics) via the generic table renderer in
+[`report_module/renderers.py`](../report_module/renderers.py); the columns are
+chosen by [`llm_module/parsers/aiperf_spec_decode.py`](../llm_module/parsers/aiperf_spec_decode.py).
 An acceptance rate of `0.000` means the target server is not actually running
 with speculative decoding enabled.
 
+The public Hugging Face copy of SPEED-Bench replaces many prompts with a
+placeholder sentence ("FULL BENCHMARK DATA SHOULD BE FETCHED FROM THE SOURCE
+USING SPECDEC_BENCH"), and AIPerf sends it as is. Each run counts those prompts
+in AIPerf's `inputs.json`, logs a warning, and the report shows the count in a
+"Placeholders in Dataset" column. For the throughput splits that count covers
+the whole split AIPerf loaded, not only the requests sent. Results on
+placeholder-heavy categories do not reflect real prompts.
+
 ## Agentic evals
 
-Run agentic accuracy evals (Terminal-Bench and SWE-bench) directly against an
-already-up OpenAI-compatible LLM server. The workflow is `agentic`; it bypasses
-the generic media-task dispatcher and emits `Block(kind="evals")` results through
-the same report/acceptance path as other evals.
+Run agentic accuracy evals (Terminal-Bench, tau3-bench, and SWE-bench) directly
+against an already-up OpenAI-compatible LLM server. The workflow is `agentic`; it
+bypasses the generic media-task dispatcher and emits `Block(kind="evals")` results
+through the same report/acceptance path as other evals.
 
-Agentic harnesses require the dedicated `EVALS_AGENTIC` venv (Harbor,
-mini-swe-agent, SWE-bench, and related tools). Use the thin launcher
+Every agentic eval runs through [Harbor](https://github.com/harbor-framework/harbor):
+Harbor acquires the tasks, sandboxes them (`docker` locally, `kubernetes` on a
+cluster), installs and runs the agent *inside* the task container, and scores. So
+the dedicated `EVALS_AGENTIC` venv holds only the Harbor CLI — the agents
+(mini-swe-agent, terminus-2, ...) and per-benchmark graders are container-side and
+are not host dependencies. Use the thin launcher
 `run_agentic.py`, which selects/creates that venv and re-execs `run_workflows.py`
 inside it:
 
 ```bash
 MODEL_SPECS_ENV=dev python launchers/run_agentic.py \
-    --model Qwen3.6-27B \
+    --model Qwen/Qwen3.6-27B \
     --workflow agentic \
     --device gpu \
     --service-port 8000 \
@@ -446,6 +523,35 @@ environment variables (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_BASE`),
 then runs each configured agentic task through the LLM driver/parser
 adapters.
 
+The progress watchdog reads Harbor's `result.json` file. It first polls and logs
+after one minute, then repeats every minute. It logs wave and stall deadlines by
+default. Set `HARBOR_ENFORCE_AGENT_DEADLINE=true` to enforce these heuristic
+deadlines. Each wave budget includes the agent timeout and the configured
+non-agent overhead. The maximum run time also includes one startup grace period.
+
+`HARBOR_TIMEOUT_SEC` sets an unconditional wall-clock limit. This limit applies
+when heuristic deadlines are disabled. On timeout, the workflow keeps the
+partial result for diagnostics and returns exit code 124.
+
+By default every `EVALS_AGENTIC` task configured for the model runs. To run only
+a subset, pass `--agentic-benchmark` (forwarded from `run.py`) with a
+comma-separated list of aliases or raw task names:
+
+- `tau3` → every `tau3_bench_*` task
+- `tb2.0` → `terminal_bench_2` only (not `terminal_bench_2_1`)
+- `tb2.1` → `terminal_bench_2_1`
+- `swebench` → every `swe_bench_*` task
+- `all` (or omitting the flag) → every configured agentic task
+
+```bash
+python run.py --model moonshotai/Kimi-K2.7-Code --workflow agentic \
+    --agentic-benchmark tau3 --device super_cluster \
+    --server-url https://<host>:443 --skip-system-sw-validation --dev-mode
+```
+
+A selection that matches no configured task fails fast with the list of
+available task names.
+
 ## Agentic-traces benchmark
 
 Replay recorded multi-turn agentic coding traces against an already-up
@@ -462,7 +568,7 @@ the client that produced it. Use the thin launcher `run_agentic_traces.py`:
 
 ```bash
 MODEL_SPECS_ENV=dev python launchers/run_agentic_traces.py \
-    --model Kimi-K2.7-Code \
+    --model moonshotai/Kimi-K2.7-Code \
     --workflow agentic_traces \
     --device super_cluster \
     --agentic-traces-mode ci \
@@ -479,8 +585,8 @@ in [`requirements/agentic-traces.txt`](../requirements/agentic-traces.txt)), the
 stamped with its ref, so re-running with the same pin skips setup and changing
 the pin forces a re-checkout and reinstall.
 
-`HF_TOKEN` is required even though the workflow is client-side: the Weka trace
-datasets are gated on the Hub.
+`HF_TOKEN` is required for this workflow even though it is client-side; the
+Weka trace datasets themselves are public (Apache-2.0).
 
 ### As part of a release
 
@@ -591,7 +697,7 @@ driver for its `trace_source`.
 
 ```bash
 MODEL_SPECS_ENV=dev python run.py \
-    --model Kimi-K2.7-Code \
+    --model moonshotai/Kimi-K2.7-Code \
     --workflow agentic_traces \
     --agentic-traces-sources swarmone \
     --agentic-traces-mode ci \
@@ -628,9 +734,11 @@ correctly), both prefix-cache hit rates (see below), the `branch_stats` subagent
 fan-out counters, and a ranked `error_summary` so a
 run dominated by one failure mode is obvious. `output_token_throughput_per_user`
 is decode speed while a request streams, whereas
-`e2e_output_token_throughput_per_user` divides by whole-request wall clock and is
-the honest user-visible speed for a long-prefill agentic turn — the two differ by
-roughly 3x in practice.
+e2e normalized interactivity (`mean_e2e_norm_intvty`) divides by whole-request
+wall clock and is the honest user-visible speed for a long-prefill agentic turn —
+the two differ by roughly 3x in practice. Its `p75`/`p90`/`p95` companions are
+read off the bottom of the distribution, since for a rate the slow tail is the
+low end.
 
 Several of the fork's tags come in pairs that only mean something together, and
 all halves are kept for that reason. `effective_*` throughput averages over the
@@ -846,7 +954,7 @@ Policy: new benchmarks and runners should be authored as engine modules
 │   ├── benchmark_configs.py        # get_llm_configs(model_spec, device)
 │   ├── drivers/                    # base, agentic, aiperf, aiperf_agentic_traces, aiperf_prefix_cache, genai_perf, guidellm, inferencex, vllm
 │   ├── parsers/                    # mirror of drivers/
-│   ├── agentic/                    # Terminal-Bench/SWE-bench harness wrappers
+│   ├── agentic/                    # Harbor CLI wrapper (terminal-bench/tau3/SWE-bench)
 │   ├── agentic_traces/             # Agentic trace-replay run expansion (config + mode → runs)
 │   └── prefix_cache/               # Scenario manifest + expander + CI mooncake trace
 ├── tests/                          # pytest tests for the modules above

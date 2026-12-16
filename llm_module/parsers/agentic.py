@@ -6,13 +6,15 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Union
+from typing import Any, Dict, List, Mapping, Optional, Union
 
-from reference_config.evals.eval_config import accept_eval_score, resolve_eval_reference
 from report_module.schema import Block
-from workflows.workflow_types import ReportCheckTypes
+from utils.model_naming import slugify_name_parts
+from workflow_module.engine_types import ReportCheckTypes
+from workflow_module.target_pack import get_target_pack
 
 from .base import LLMResultParser
 
@@ -27,21 +29,33 @@ class AgenticEvalParser(LLMResultParser):
         score: Any = None,
         result_path: Optional[Path] = None,
         limit_mode: Any = None,
+        priority: str = "must",
+        score_all_trials: bool = False,
     ) -> None:
         self.task_name = task_name
+        # See HarborEvalConfig.score_all_trials: rescore from the per-trial
+        # result.json files next to result_path.
+        self.score_all_trials = score_all_trials
         self.score = score
         self.result_path = result_path
         # EvalLimitMode (or None). Under --ci-mode the accuracy check compares
         # against the task's CI-subset reference instead of the full-set one.
         self.limit_mode = limit_mode
+        # The EvalTask's priority ("must" blocks acceptance, "should" is
+        # informational). The lm-eval emitter stamps it on every block; the
+        # acceptance check reads it from block data and defaults to "must"
+        # when absent, so it has to travel with the block here too.
+        self.priority = priority
 
     def parse(self, raw: Mapping[str, Any], *, device: str = "") -> Block:
         metrics = extract_harbor_metrics(raw)
+        if self.score_all_trials and self.result_path is not None:
+            metrics.update(score_all_harbor_trials(self.result_path.parent, raw))
         targets: Dict[str, Any] = {"task_name": self.task_name}
         if device:
             targets["device"] = device
         if self.score is not None:
-            ref = resolve_eval_reference(self.score, self.limit_mode)
+            ref = get_target_pack().resolve_eval_reference(self.score, self.limit_mode)
             targets.update(
                 {
                     "tolerance": ref["tolerance"],
@@ -59,13 +73,14 @@ class AgenticEvalParser(LLMResultParser):
             kind=self.kind,
             task_type="llm",
             title=f"LLM Eval — {self.task_name}",
-            id=_block_id(self.task_name, device),
+            id=slugify_name_parts(self.task_name, device),
             targets=targets,
             data=_build_evals_data(
                 task_name=self.task_name,
                 score=self.score,
                 metrics=metrics,
                 limit_mode=self.limit_mode,
+                priority=self.priority,
             ),
         )
 
@@ -77,7 +92,7 @@ class AgenticEvalParser(LLMResultParser):
             kind=self.kind,
             task_type="llm",
             title=f"LLM Eval — {self.task_name}",
-            id=_block_id(self.task_name, device),
+            id=slugify_name_parts(self.task_name, device),
             targets=targets,
             data=_build_evals_data(
                 task_name=self.task_name,
@@ -85,6 +100,7 @@ class AgenticEvalParser(LLMResultParser):
                 metrics={},
                 success=False,
                 subprocess_rc=return_code,
+                priority=self.priority,
             ),
         )
 
@@ -98,6 +114,7 @@ def _build_evals_data(
     success: bool = True,
     error: Optional[str] = None,
     subprocess_rc: Optional[int] = None,
+    priority: str = "must",
 ) -> Dict[str, Any]:
     """Shape agentic results like standard lm-eval Blocks for report rendering."""
 
@@ -141,6 +158,7 @@ def _build_evals_data(
         "ratio_to_reference": ratio_ref,
         "accuracy_check": accuracy_check,
         "mean_seconds_per_task": metrics.get("mean_seconds_per_task"),
+        "priority": priority,
     }
     if not success:
         data["success"] = False
@@ -152,8 +170,22 @@ def _build_evals_data(
 
 
 def _attach_harbor_targets(targets: Dict[str, Any], metrics: Mapping[str, Any]) -> None:
-    """Keep Harbor-specific counters in targets for JSON export only."""
-    for key in ("n_trials", "n_resolved", "pass_at_1"):
+    """Keep Harbor-specific counters in targets for JSON export only.
+
+    ``n_trials`` counts trials the verifier rewarded; ``n_errors`` trials that
+    raised (infrastructure or agent errors, a trial can be both); and
+    ``n_total_trials`` the trials the job ran, so a consumer can check the
+    scored coverage."""
+    for key in (
+        "n_trials",
+        "n_errors",
+        "n_total_trials",
+        "n_resolved",
+        "pass_at_1",
+        "n_unrewarded",
+        "harbor_accuracy",
+        "harbor_n_trials",
+    ):
         if key in metrics:
             targets[key] = metrics[key]
     for key, value in metrics.items():
@@ -163,10 +195,61 @@ def _attach_harbor_targets(targets: Dict[str, Any], metrics: Mapping[str, Any]) 
 
 def extract_harbor_metrics(raw: Mapping[str, Any]) -> Dict[str, Any]:
     metrics = _extract_harbor_summary_metrics(raw)
+    n_total = raw.get("n_total_trials")
+    if isinstance(n_total, int) and not isinstance(n_total, bool):
+        metrics["n_total_trials"] = n_total
     _add_harbor_pass_at_metrics(raw, metrics)
     mean_seconds = _mean_seconds_per_task(raw, metrics)
     if mean_seconds is not None:
         metrics["mean_seconds_per_task"] = mean_seconds
+    return metrics
+
+
+def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, Any]:
+    """Accuracy over every trial in a Harbor job dir, unrewarded trials as 0.
+
+    Reads ``<job_dir>/<trial>/result.json`` (Harbor's per-trial results) and
+    takes each one's verifier ``reward``. The denominator is the job's
+    ``n_total_trials`` when larger than the trials found, so a trial that never
+    wrote a result also counts as 0. Harbor's own summary is kept under
+    ``harbor_accuracy`` / ``harbor_n_trials`` for comparison. Returns {} when no
+    trial results are found, leaving Harbor's summary in place.
+    """
+    rewards: List[float] = []
+    n_found = 0
+    for path in sorted(job_dir.glob("*/result.json")):
+        try:
+            trial = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(trial, Mapping) or "trial_name" not in trial:
+            continue
+        n_found += 1
+        verifier = trial.get("verifier_result") or {}
+        reward = (verifier.get("rewards") or {}).get("reward")
+        if isinstance(reward, (int, float)) and not isinstance(reward, bool):
+            rewards.append(float(reward))
+    if not n_found:
+        return {}
+
+    n_total = raw.get("n_total_trials")
+    if not isinstance(n_total, int) or isinstance(n_total, bool):
+        n_total = 0
+    n_total = max(n_total, n_found)
+    accuracy = sum(rewards) / n_total
+
+    summary = _extract_harbor_summary_metrics(raw)
+    metrics: Dict[str, Any] = {
+        "accuracy": accuracy,
+        "pass_at_1": accuracy,
+        "n_trials": n_total,
+        "n_resolved": sum(1 for r in rewards if r > 0),
+        "n_unrewarded": n_total - len(rewards),
+    }
+    if "accuracy" in summary:
+        metrics["harbor_accuracy"] = summary["accuracy"]
+    if "n_trials" in summary:
+        metrics["harbor_n_trials"] = summary["n_trials"]
     return metrics
 
 
@@ -228,9 +311,9 @@ def compute_accuracy_check(
     if accuracy is None or score is None:
         return ReportCheckTypes.NA
     accuracy = _normalize_accuracy_to_percent(accuracy)
-    ref = resolve_eval_reference(score, limit_mode)
+    ref = get_target_pack().resolve_eval_reference(score, limit_mode)
     n_total = metrics.get("n_trials")
-    passed = accept_eval_score(ref, accuracy, n_total=n_total)
+    passed = get_target_pack().accept_eval_score(ref, accuracy, n_total=n_total)
     if passed is None:
         # No gpu reference; fall back to published score ratio.
         published = getattr(score, "published_score", None)
@@ -258,16 +341,21 @@ def _extract_harbor_summary_metrics(raw: Mapping[str, Any]) -> Dict[str, Any]:
         return {}
 
     metrics_list = eval_stats.get("metrics", [])
+    # A verifier that writes one reward gets {"mean": x}; one that writes
+    # several (DeepSWE: reward, f2p, p2p, partial) gets each key's mean under
+    # its own name, and "reward" is the pass/fail score.
     mean_metric = next(
         (
-            metric.get("mean")
+            metric[key]
             for metric in metrics_list
             if isinstance(metric, Mapping)
-            and isinstance(metric.get("mean"), (int, float))
+            for key in ("mean", "reward")
+            if isinstance(metric.get(key), (int, float))
         ),
         None,
     )
     n_trials = eval_stats.get("n_trials")
+    n_errors = eval_stats.get("n_errors")
     n_resolved = _count_harbor_resolved_trials(eval_stats)
 
     metrics: Dict[str, Any] = {}
@@ -276,6 +364,8 @@ def _extract_harbor_summary_metrics(raw: Mapping[str, Any]) -> Dict[str, Any]:
         metrics["pass_at_1"] = mean_metric
     if isinstance(n_trials, int):
         metrics["n_trials"] = n_trials
+    if isinstance(n_errors, int):
+        metrics["n_errors"] = n_errors
     if n_resolved is not None:
         metrics["n_resolved"] = n_resolved
     return metrics
@@ -317,8 +407,3 @@ def _count_harbor_resolved_trials(eval_stats: Mapping[str, Any]) -> Optional[int
         n_resolved += len(trial_names)
         has_reward_counts = True
     return n_resolved if has_reward_counts else None
-
-
-def _block_id(task_name: str, device: str) -> str:
-    parts = [p for p in (task_name, device) if p]
-    return "_".join(parts).replace("/", "__").replace("\\", "__").replace(" ", "_")

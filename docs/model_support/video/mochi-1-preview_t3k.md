@@ -10,8 +10,6 @@
 
 - [WH Galaxy](mochi-1-preview_galaxy.md)
 - [BH LoudBox](mochi-1-preview_p150x8.md)
-- [BH 4xP150](mochi-1-preview_p150x4.md)
-- [BH QuietBox 2](mochi-1-preview_p300x2.md)
 
 ## Quickstart - Deploy mochi-1-preview Inference Server on WH LoudBox/QuietBox
 
@@ -22,7 +20,7 @@ This model is supported by [tt-media-server](../../../tt-media-server/README.md)
 **via run.py command**
 
 ```bash
-python3 run.py --model mochi-1-preview --device t3k --workflow server --docker-server
+python3 run.py --model genmo/mochi-1-preview --device t3k --workflow server --docker-server
 ```
 For details on the run.py command, see the [run.py CLI Options](../../workflows_user_guide.md#runpy-cli-options) section of the User Guide.
 

@@ -21,18 +21,14 @@ from workflows.model_spec import (
     VersionRequirement,
     export_model_specs_json,
     get_model_spec_map,
+    resolve_model_spec,
     spec_templates,
     SystemRequirements,
-)
-from workflows.acceptance_criteria import (
-    _is_check_failing,
-    enforce_acceptance_criteria,
 )
 from workflows.workflow_types import (
     DeviceTypes,
     InferenceEngine,
     ModelStatusTypes,
-    ReportCheckTypes,
     VersionMode,
     WorkflowType,
 )
@@ -165,11 +161,11 @@ class TestModelSpecTemplateSystem:
         )
         assert template.repacked == 0
         assert template.status == ModelStatusTypes.EXPERIMENTAL
-        # The base (dev) template has no pin fields; they live on
-        # ProdModelSpecTemplate only.
+        # Source/build release pins remain prod-only. Dev may carry a reviewed
+        # immutable image digest, but has no image by default.
         assert not hasattr(template, "version")
         assert not hasattr(template, "tt_metal_commit")
-        assert not hasattr(template, "docker_image")
+        assert template.docker_image is None
         # Directly-constructed templates default to pinned so they are never
         # dropped from IMAGE_PINNED_MODEL_SPECS.
         assert template.image_pinned is True
@@ -209,6 +205,13 @@ class TestModelSpecTemplateSystem:
 
         # dev: no pins → not image-pinned
         assert _build_template(dict(base), env="dev").image_pinned is False
+        dev_image = {
+            **base,
+            "docker_image": "ghcr.io/x/y@sha256:" + "a" * 64,
+        }
+        built_dev_image = _build_template(dev_image, env="dev")
+        assert built_dev_image.image_pinned is True
+        assert built_dev_image.docker_image == dev_image["docker_image"]
         # prod: version is required and present → image-pinned
         prod = {**base, "version": "0.10.0", "tt_metal_commit": "abc1234"}
         assert _build_template(prod, env="prod").image_pinned is True
@@ -634,6 +637,174 @@ class TestModelSpecSystem:
 class TestSystemIntegration:
     """Integration tests for the model spec system."""
 
+    @staticmethod
+    def _impl(impl_id):
+        return ImplSpec(
+            impl_id=impl_id,
+            impl_name=impl_id,
+            repo_url=f"https://github.com/test/{impl_id}",
+            code_path=f"models/{impl_id}",
+        )
+
+    @staticmethod
+    def _template(
+        impl,
+        *,
+        weights=None,
+        device=DeviceTypes.N150,
+        engine=InferenceEngine.VLLM.value,
+        default_impl=False,
+        model_display_name=None,
+    ):
+        return ProdModelSpecTemplate(
+            impl=impl,
+            version="0.0.0",
+            tt_metal_commit="v1.0.0",
+            vllm_commit="abc123",
+            inference_engine=engine,
+            device_model_specs=[
+                DeviceModelSpec(
+                    device=device,
+                    max_concurrency=16,
+                    max_context=64 * 1024,
+                    default_impl=default_impl,
+                ),
+            ],
+            weights=weights or ["test/model-A"],
+            model_display_name=model_display_name,
+        )
+
+    def test_performance_reference_is_looked_up_per_weight(self, monkeypatch):
+        """Every weight is graded against the targets measured for itself.
+
+        Keying the lookup on the family name applied one member's numbers to all
+        of its siblings, so a model built to be faster or slower than the family
+        head was judged at a bar that had never been measured for it.
+        """
+        lookups = []
+        monkeypatch.setattr(
+            "workflows.model_spec.get_perf_reference_map",
+            lambda model_name, targets, impl_id=None: (
+                lookups.append((model_name, impl_id)) or {}
+            ),
+        )
+        template = self._template(
+            self._impl("impl-a"),
+            weights=["org/model-base", "org/model-instruct"],
+            model_display_name="stable-model-family",
+        )
+
+        template.expand_to_specs()
+
+        assert lookups == [
+            ("org/model-base", "impl-a"),
+            ("org/model-instruct", "impl-a"),
+        ]
+
+    def _template_with_device_targets(self, device_targets, template_targets=None):
+        """A two-device template where only the second device overrides its tiers."""
+        impl = self._impl("impl-a")
+        return ProdModelSpecTemplate(
+            impl=impl,
+            version="0.0.0",
+            tt_metal_commit="v1.0.0",
+            vllm_commit="abc123",
+            inference_engine=InferenceEngine.VLLM.value,
+            perf_targets_map=template_targets or {},
+            device_model_specs=[
+                DeviceModelSpec(
+                    device=DeviceTypes.N150, max_concurrency=16, max_context=1024
+                ),
+                DeviceModelSpec(
+                    device=DeviceTypes.N300,
+                    max_concurrency=16,
+                    max_context=1024,
+                    perf_targets_map=device_targets,
+                ),
+            ],
+            weights=["test/model-A"],
+        )
+
+    def test_device_perf_targets_override_the_template_tiers(self, monkeypatch):
+        """A device can be graded at a different fraction of theoretical.
+
+        The theoretical reference is a property of the model and the hardware, so
+        it stays shared; what a device may differ in is how much of it counts as
+        passing. Before this the field existed on `DeviceModelSpec`, was accepted
+        from catalog YAML, and was never read -- the tiers always came from the
+        template.
+        """
+        calls = []
+        monkeypatch.setattr(
+            "workflows.model_spec.get_perf_reference_map",
+            lambda model_name, targets, impl_id=None: calls.append(dict(targets)) or {},
+        )
+
+        self._template_with_device_targets({"complete": 0.30}).expand_to_specs()
+
+        template_default = {"functional": 0.10, "complete": 0.50, "target": 1.0}
+        assert calls == [
+            template_default,
+            # tier-by-tier: `complete` loosened, the others inherited
+            {**template_default, "complete": 0.30},
+        ]
+
+    def test_a_device_without_an_override_reuses_the_template_map(self, monkeypatch):
+        """The common case must not pay for the feature: one lookup per weight."""
+        calls = []
+        monkeypatch.setattr(
+            "workflows.model_spec.get_perf_reference_map",
+            lambda model_name, targets, impl_id=None: calls.append(dict(targets)) or {},
+        )
+
+        self._template_with_device_targets({}).expand_to_specs()
+
+        assert calls == [{"functional": 0.10, "complete": 0.50, "target": 1.0}]
+
+    def _real_reference_template(self, device_targets):
+        """A template on a weight that actually has reference data, so the tiers
+        are computed from real numbers rather than a monkeypatched map."""
+        return ProdModelSpecTemplate(
+            impl=self._impl("impl-a"),
+            version="0.0.0",
+            tt_metal_commit="v1.0.0",
+            vllm_commit="abc123",
+            inference_engine=InferenceEngine.VLLM.value,
+            device_model_specs=[
+                DeviceModelSpec(
+                    device=DeviceTypes.P300X2,
+                    max_concurrency=16,
+                    max_context=1024,
+                    perf_targets_map=device_targets,
+                ),
+            ],
+            weights=["google/gemma-4-31b-it"],
+        )
+
+    def test_device_override_reaches_the_expanded_targets(self):
+        """End to end against the real reference data, not a monkeypatch.
+
+        `tput` scales with the percentage and `ttft_ms` divides by it, so halving
+        `complete` halves the throughput bar and doubles the latency budget, while
+        the untouched tiers stay put.
+        """
+        base = self._real_reference_template({}).expand_to_specs()[0]
+        halved = self._real_reference_template({"complete": 0.25}).expand_to_specs()[0]
+
+        base_targets = base.device_model_spec.perf_reference[0].targets
+        halved_targets = halved.device_model_spec.perf_reference[0].targets
+
+        assert base_targets["complete"].tput == pytest.approx(37 * 0.50)
+        assert halved_targets["complete"].tput == pytest.approx(37 * 0.25)
+        assert halved_targets["complete"].ttft_ms == pytest.approx(46 / 0.25)
+        # tier-by-tier: `functional` and `target` are inherited unchanged
+        assert halved_targets["functional"].tput == pytest.approx(
+            base_targets["functional"].tput
+        )
+        assert halved_targets["target"].tput == pytest.approx(
+            base_targets["target"].tput
+        )
+
     def test_model_spec_map_generation(self, sample_impl):
         """Test spec map generation from templates."""
         templates = [
@@ -661,6 +832,238 @@ class TestSystemIntegration:
             assert isinstance(spec, ModelSpec)
             assert model_id.startswith("id_")
             assert spec.model_id == model_id
+
+    def test_model_spec_map_rejects_duplicate_leaf_identity(self):
+        template = self._template(self._impl("impl-a"))
+
+        with pytest.raises(ValueError) as exc_info:
+            get_model_spec_map([template, template])
+
+        message = str(exc_info.value)
+        assert "Duplicate model spec leaf identity" in message
+        assert "test/model-A" in message
+        assert DeviceTypes.N150.to_string() in message
+        assert InferenceEngine.VLLM.value in message
+        assert "impl-a" in message
+
+    def test_model_spec_map_rejects_multiple_default_implementations(self):
+        templates = [
+            self._template(self._impl("impl-a"), default_impl=True),
+            self._template(self._impl("impl-b"), default_impl=True),
+        ]
+
+        with pytest.raises(ValueError) as exc_info:
+            get_model_spec_map(templates)
+
+        message = str(exc_info.value)
+        assert "Multiple default implementations" in message
+        assert "test/model-A" in message
+        assert DeviceTypes.N150.to_string() in message
+        assert InferenceEngine.VLLM.value in message
+        assert "impl-a" in message
+        assert "impl-b" in message
+
+    def test_model_spec_map_accepts_one_default_implementation(self):
+        templates = [
+            self._template(self._impl("impl-a"), default_impl=True),
+            self._template(self._impl("impl-b")),
+        ]
+
+        assert len(get_model_spec_map(templates)) == 2
+
+    def test_model_spec_map_accepts_no_default_implementation(self):
+        templates = [
+            self._template(self._impl("impl-a")),
+            self._template(self._impl("impl-b")),
+        ]
+
+        assert len(get_model_spec_map(templates)) == 2
+
+    def test_model_spec_map_accepts_distinct_leaf_groups(self):
+        templates = [
+            self._template(self._impl("impl-a"), default_impl=True),
+            self._template(
+                self._impl("impl-a"),
+                device=DeviceTypes.N300,
+                default_impl=True,
+            ),
+            self._template(
+                self._impl("impl-b"),
+                weights=["test/model-B"],
+                engine=InferenceEngine.MEDIA.value,
+                default_impl=True,
+            ),
+        ]
+
+        assert len(get_model_spec_map(templates)) == 3
+
+    def test_model_spec_map_rejects_distinct_leaves_with_same_model_id(self):
+        impl = self._impl("impl-a")
+        templates = [
+            self._template(impl, weights=["org-one/model-A"]),
+            self._template(impl, weights=["org-two/model-A"]),
+        ]
+
+        with pytest.raises(ValueError) as exc_info:
+            get_model_spec_map(templates)
+
+        message = str(exc_info.value)
+        assert "maps to multiple leaf identities" in message
+        assert "org-one/model-A" in message
+        assert "org-two/model-A" in message
+
+    def test_resolve_model_spec_selects_engine_scoped_default(self):
+        specs = [
+            spec
+            for template in [
+                self._template(self._impl("impl-a")),
+                self._template(self._impl("impl-b"), default_impl=True),
+            ]
+            for spec in template.expand_to_specs()
+        ]
+
+        selected = resolve_model_spec(
+            specs,
+            model="test/model-A",
+            device="n150",
+            engine="vllm",
+            catalog_name="test dev catalog",
+        )
+
+        assert selected.impl.impl_id == "impl-b"
+
+    def test_resolve_model_spec_selects_explicit_non_default_impl(self):
+        specs = [
+            spec
+            for template in [
+                self._template(self._impl("impl-a"), default_impl=True),
+                self._template(self._impl("impl-b")),
+            ]
+            for spec in template.expand_to_specs()
+        ]
+
+        selected = resolve_model_spec(
+            specs,
+            model="model-A",
+            device=DeviceTypes.N150,
+            engine=InferenceEngine.VLLM,
+            impl="impl-b",
+        )
+
+        assert selected.impl.impl_id == "impl-b"
+
+    def test_resolve_model_spec_rejects_engine_scoped_order_fallback(self):
+        specs = [
+            spec
+            for template in [
+                self._template(self._impl("impl-a")),
+                self._template(self._impl("impl-b")),
+            ]
+            for spec in template.expand_to_specs()
+        ]
+
+        with pytest.raises(ValueError, match="No unique default implementation"):
+            resolve_model_spec(
+                specs,
+                model="model-A",
+                device="N150",
+                engine="VLLM",
+            )
+
+    def test_resolve_model_spec_accepts_sole_engine_candidate_without_default(self):
+        [spec] = self._template(self._impl("impl-a")).expand_to_specs()
+
+        assert (
+            resolve_model_spec(
+                [spec],
+                model="model-A",
+                device="N150",
+                engine="VLLM",
+            )
+            is spec
+        )
+
+    def test_resolve_model_spec_preserves_cross_engine_default_precedence(self):
+        [vllm_spec] = self._template(
+            self._impl("impl-a"), default_impl=True
+        ).expand_to_specs()
+        [media_spec] = self._template(
+            self._impl("impl-b"),
+            engine=InferenceEngine.MEDIA.value,
+            default_impl=True,
+        ).expand_to_specs()
+
+        assert (
+            resolve_model_spec(
+                [vllm_spec, media_spec],
+                model="model-A",
+                device="N150",
+            )
+            is vllm_spec
+        )
+
+    def test_resolve_model_spec_rejects_basename_collision(self):
+        specs = [
+            spec
+            for template in [
+                self._template(self._impl("impl-a"), weights=["org-one/model-A"]),
+                self._template(self._impl("impl-b"), weights=["org-two/model-A"]),
+            ]
+            for spec in template.expand_to_specs()
+        ]
+
+        with pytest.raises(ValueError) as exc_info:
+            resolve_model_spec(
+                specs,
+                model="model-A",
+                device="N150",
+                engine="VLLM",
+            )
+
+        message = str(exc_info.value)
+        assert "ambiguous" in message
+        assert "org-one/model-A" in message
+        assert "org-two/model-A" in message
+
+    def test_resolve_model_spec_full_repo_disambiguates_basename_collision(self):
+        specs = [
+            spec
+            for template in [
+                self._template(
+                    self._impl("impl-a"),
+                    weights=["org-one/model-A"],
+                    default_impl=True,
+                ),
+                self._template(
+                    self._impl("impl-b"),
+                    weights=["org-two/model-A"],
+                    default_impl=True,
+                ),
+            ]
+            for spec in template.expand_to_specs()
+        ]
+
+        selected = resolve_model_spec(
+            specs,
+            model="org-two/model-A",
+            device="N150",
+            engine="VLLM",
+        )
+
+        assert selected.hf_model_repo == "org-two/model-A"
+
+    def test_resolve_model_spec_rejects_missing_leaf(self):
+        [spec] = self._template(
+            self._impl("impl-a"), default_impl=True
+        ).expand_to_specs()
+
+        with pytest.raises(ValueError, match="No model spec matches"):
+            resolve_model_spec(
+                [spec],
+                model="model-A",
+                device="N300",
+                engine="VLLM",
+            )
 
     def test_export_model_specs_json_includes_metadata(
         self, sample_impl, sample_device_model_spec, tmp_path
@@ -739,6 +1142,29 @@ class TestModelSpecsStructure:
             assert not hasattr(spec, "device_model_specs")
             assert not hasattr(spec, "weights")
 
+    def test_proprietary_tts_resolves_to_new_quad_implementation(self):
+        from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+        dev_specs = [
+            spec
+            for template in load_templates_from_yaml(
+                _MODEL_SPECS_DIR / "dev" / "audio_tts.yaml", env="dev"
+            )
+            for spec in template.expand_to_specs()
+        ]
+        spec = resolve_model_spec(
+            dev_specs,
+            model="propritery/tts-2",
+            device="quad_galaxy",
+            impl="tt-tts",
+        )
+
+        assert spec.hf_model_repo == "propritery/tts-2"
+        assert spec.impl.impl_id == "tt_tts"
+        assert spec.impl.impl_name == "tt-tts"
+        assert spec.model_type.name == "TEXT_TO_SPEECH"
+        assert spec.inference_engine == InferenceEngine.MEDIA.value
+
 
 class TestRequiredTargetTiers:
     """Tests for ModelStatusTypes.required_target_tiers property."""
@@ -775,114 +1201,6 @@ class TestRequiredTargetTiers:
         assert ModelStatusTypes.resolve(None) is None
         assert ModelStatusTypes.resolve("") is None
         assert ModelStatusTypes.resolve("not_a_real_status") is None
-
-
-class TestEnforceAcceptanceCriteria:
-    """Tests for the enforce_acceptance_criteria function."""
-
-    @pytest.fixture
-    def passing_target_checks(self):
-        return {
-            "functional": {
-                "ttft_check": ReportCheckTypes.PASS,
-                "tput_check": ReportCheckTypes.PASS,
-            },
-            "complete": {
-                "ttft_check": ReportCheckTypes.PASS,
-                "tput_check": ReportCheckTypes.PASS,
-            },
-            "target": {
-                "ttft_check": ReportCheckTypes.PASS,
-                "tput_check": ReportCheckTypes.PASS,
-            },
-        }
-
-    @pytest.fixture
-    def failing_target_checks(self):
-        return {
-            "functional": {
-                "ttft_check": ReportCheckTypes.PASS,
-                "tput_check": ReportCheckTypes.PASS,
-            },
-            "complete": {
-                "ttft_check": ReportCheckTypes.FAIL,
-                "tput_check": ReportCheckTypes.PASS,
-            },
-            "target": {
-                "ttft_check": ReportCheckTypes.FAIL,
-                "tput_check": ReportCheckTypes.FAIL,
-            },
-        }
-
-    def test_experimental_passes_even_when_all_fail(self, failing_target_checks):
-        result = enforce_acceptance_criteria(
-            failing_target_checks, ModelStatusTypes.EXPERIMENTAL
-        )
-        assert result["enforcement_result"] == "PASS"
-        assert result["enforced_tiers"] == []
-        assert result["failed_enforced_tiers"] == []
-        assert set(result["informational_tiers"]) == {
-            "functional",
-            "complete",
-            "target",
-        }
-
-    def test_functional_passes_when_functional_passes(self, failing_target_checks):
-        result = enforce_acceptance_criteria(
-            failing_target_checks, ModelStatusTypes.FUNCTIONAL
-        )
-        assert result["enforcement_result"] == "PASS"
-        assert result["enforced_tiers"] == ["functional"]
-        assert result["failed_enforced_tiers"] == []
-
-    def test_complete_fails_when_complete_fails(self, failing_target_checks):
-        result = enforce_acceptance_criteria(
-            failing_target_checks, ModelStatusTypes.COMPLETE
-        )
-        assert result["enforcement_result"] == "FAIL"
-        assert "complete" in result["failed_enforced_tiers"]
-
-    def test_top_perf_fails_when_any_tier_fails(self, failing_target_checks):
-        result = enforce_acceptance_criteria(
-            failing_target_checks, ModelStatusTypes.TOP_PERF
-        )
-        assert result["enforcement_result"] == "FAIL"
-        assert "complete" in result["failed_enforced_tiers"]
-        assert "target" in result["failed_enforced_tiers"]
-
-    def test_all_pass(self, passing_target_checks):
-        result = enforce_acceptance_criteria(
-            passing_target_checks, ModelStatusTypes.TOP_PERF
-        )
-        assert result["enforcement_result"] == "PASS"
-        assert result["failed_enforced_tiers"] == []
-
-    def test_handles_integer_check_values(self):
-        """Media model reports use raw integers (2=PASS, 3=FAIL)."""
-        target_checks = {
-            "functional": {"ttft_check": 2, "tput_check": 3},
-            "complete": {"ttft_check": 2, "tput_check": 2},
-            "target": {"ttft_check": 2, "tput_check": 2},
-        }
-        result = enforce_acceptance_criteria(target_checks, ModelStatusTypes.FUNCTIONAL)
-        assert result["enforcement_result"] == "FAIL"
-        assert "functional" in result["failed_enforced_tiers"]
-
-    def test_na_checks_are_not_failures(self):
-        target_checks = {
-            "functional": {
-                "ttft_check": ReportCheckTypes.NA,
-                "tput_check": ReportCheckTypes.PASS,
-            },
-        }
-        result = enforce_acceptance_criteria(target_checks, ModelStatusTypes.FUNCTIONAL)
-        assert result["enforcement_result"] == "PASS"
-
-    def test_model_status_is_included_in_result(self, passing_target_checks):
-        result = enforce_acceptance_criteria(
-            passing_target_checks, ModelStatusTypes.COMPLETE
-        )
-        assert result["model_status"] == "COMPLETE"
 
 
 class TestKnownIssue:
@@ -1086,28 +1404,28 @@ class TestKnownIssue:
             ModelSpec.from_json(spec_json)
 
 
-class TestIsCheckFailing:
-    """Tests for _is_check_failing helper."""
-
-    def test_report_check_fail(self):
-        assert _is_check_failing(ReportCheckTypes.FAIL) is True
-
-    def test_report_check_pass(self):
-        assert _is_check_failing(ReportCheckTypes.PASS) is False
-
-    def test_report_check_na(self):
-        assert _is_check_failing(ReportCheckTypes.NA) is False
-
-    def test_integer_fail(self):
-        assert _is_check_failing(3) is True  # ReportCheckTypes.FAIL == 3
-
-    def test_integer_pass(self):
-        assert _is_check_failing(2) is False  # ReportCheckTypes.PASS == 2
-
-    def test_non_check_values(self):
-        assert _is_check_failing("FAIL") is False
-        assert _is_check_failing(None) is False
-
-
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+@pytest.mark.parametrize(
+    "vllm_args",
+    [{}, {"data_parallel_size": 1}, {"data_parallel_size": "8"}],
+    ids=["no-dp", "dp1", "dp-str"],
+)
+def test_external_lb_needs_two_or_more_data_parallel_ranks(vllm_args):
+    """data_parallel_external_lb runs one engine per data-parallel rank, so the spec refuses fewer than 2 int ranks."""
+    with pytest.raises(AssertionError, match="data_parallel_size must be at least 2"):
+        DeviceModelSpec(
+            device=DeviceTypes.BLACKHOLE_GALAXY,
+            max_concurrency=64,
+            max_context=256 * 1024,
+            vllm_args={**vllm_args, "data_parallel_external_lb": True},
+        )
+    spec = DeviceModelSpec(
+        device=DeviceTypes.BLACKHOLE_GALAXY,
+        max_concurrency=64,
+        max_context=256 * 1024,
+        vllm_args={"data_parallel_size": 8, "data_parallel_external_lb": True},
+    )
+    assert spec.vllm_args["data_parallel_external_lb"] is True

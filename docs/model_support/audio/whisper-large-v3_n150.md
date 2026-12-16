@@ -5,7 +5,7 @@ Supported weights variants for this model implementation are:
 - `whisper-large-v3`: [openai/whisper-large-v3](https://huggingface.co/openai/whisper-large-v3) **(default)** 
 - `distil-large-v3`: [distil-whisper/distil-large-v3](https://huggingface.co/distil-whisper/distil-large-v3)
 
-To use non-default weights, replace `whisper-large-v3` in commands below.
+To use non-default weights, replace `openai/whisper-large-v3` in commands below.
 
 #### Useful links
 
@@ -30,7 +30,7 @@ This model is supported by [tt-media-server](../../../tt-media-server/README.md)
 **via run.py command**
 
 ```bash
-python3 run.py --model whisper-large-v3 --device n150 --workflow server --docker-server
+python3 run.py --model openai/whisper-large-v3 --device n150 --workflow server --docker-server
 ```
 For details on the run.py command, see the [run.py CLI Options](../../workflows_user_guide.md#runpy-cli-options) section of the User Guide.
 
@@ -41,6 +41,6 @@ For details on the run.py command, see the [run.py CLI Options](../../workflows_
 | Weights | [openai/whisper-large-v3](https://huggingface.co/openai/whisper-large-v3), [distil-whisper/distil-large-v3](https://huggingface.co/distil-whisper/distil-large-v3) |
 | Model Status | 🟢 Complete |
 | Max Batch Size | 1 |
-| Implementation Code | [whisper](https://github.com/tenstorrent/tt-metal/tree/8c48a10/models/demos/whisper) |
-| tt-metal Commit | `8c48a10` |
-| Docker Image | `ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10` |
+| Implementation Code | [whisper](https://github.com/tenstorrent/tt-metal/tree/bac8b34/models/demos/whisper) |
+| tt-metal Commit | `bac8b34` |
+| Docker Image | `ghcr.io/tenstorrent/tt-media-inference-server:0.11.1-bac8b34` |

@@ -37,6 +37,9 @@ struct TtsIpcTask {
   std::vector<uint32_t> promptTokens;
   std::vector<int16_t> voiceWavPcm;
   domain::tts::TtsGenerationParams generation;
+  std::optional<std::string> speaker;
+  std::optional<std::string> language;
+  std::optional<std::string> referenceText;
 
   static constexpr uint32_t FLAG_DONE = 1;
 
@@ -56,6 +59,9 @@ struct TtsIpcTask {
     ipcTask.promptTokens = task.promptTokens;
     ipcTask.voiceWavPcm = task.voiceWavPcm;
     ipcTask.generation = task.generation;
+    ipcTask.speaker = task.speaker;
+    ipcTask.language = task.language;
+    ipcTask.referenceText = task.referenceText;
     return ipcTask;
   }
 
@@ -67,6 +73,9 @@ struct TtsIpcTask {
     task.promptTokens = promptTokens;
     task.voiceWavPcm = voiceWavPcm;
     task.generation = generation;
+    task.speaker = speaker;
+    task.language = language;
+    task.referenceText = referenceText;
     return task;
   }
 
@@ -85,6 +94,9 @@ struct TtsIpcTask {
     os.write(reinterpret_cast<const char*>(&generation.ignoreEos),
              sizeof(generation.ignoreEos));
     ser::writeVector(os, generation.stopTokenIds);
+    ser::writeOptionalString(os, speaker);
+    ser::writeOptionalString(os, language);
+    ser::writeOptionalString(os, referenceText);
   }
 
   static TtsIpcTask deserialize(std::istream& is) {
@@ -102,6 +114,9 @@ struct TtsIpcTask {
     is.read(reinterpret_cast<char*>(&task.generation.ignoreEos),
             sizeof(task.generation.ignoreEos));
     task.generation.stopTokenIds = ser::readVector<uint32_t>(is);
+    task.speaker = ser::readOptionalString(is);
+    task.language = ser::readOptionalString(is);
+    task.referenceText = ser::readOptionalString(is);
     return task;
   }
 };
@@ -114,6 +129,17 @@ struct TtsAudioChunkMessage {
   uint16_t channels = 0;
   std::vector<uint16_t> samplesBf16;
   std::string error;
+  // Qwen3-TTS PCM16; mutually exclusive with samplesBf16, sent unconverted.
+  std::vector<int16_t> samplesPcm16;
+
+  // Worker-side conditioning durations for this task, in microseconds. Carried
+  // on the terminal message only, because that is the one message per request
+  // the main process is guaranteed to see exactly once — which is what lets it
+  // observe real quantiles for work that happened in another process. Zero
+  // means the stage did not run (no voice sample, or a voice-sample cache hit),
+  // and the main process skips the observation rather than recording a zero.
+  uint32_t voiceEncodeUs = 0;
+  uint32_t promptCompileUs = 0;
 
   static constexpr uint32_t FLAG_FINAL = 1;
   static constexpr uint32_t FLAG_ERROR = 2;
@@ -133,6 +159,7 @@ struct TtsAudioChunkMessage {
     message.sampleRateHz = chunk.sampleRateHz;
     message.channels = chunk.channels;
     message.samplesBf16 = chunk.samplesBf16;
+    message.samplesPcm16 = chunk.samplesPcm16;
     return message;
   }
 
@@ -181,6 +208,7 @@ struct TtsAudioChunkMessage {
     chunk.samplesBf16 = samplesBf16;
     chunk.sampleRateHz = sampleRateHz;
     chunk.channels = channels;
+    chunk.samplesPcm16 = samplesPcm16;
     return chunk;
   }
 
@@ -193,6 +221,11 @@ struct TtsAudioChunkMessage {
     os.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
     ser::writeVector(os, samplesBf16);
     ser::writeString(os, error);
+    os.write(reinterpret_cast<const char*>(&voiceEncodeUs),
+             sizeof(voiceEncodeUs));
+    os.write(reinterpret_cast<const char*>(&promptCompileUs),
+             sizeof(promptCompileUs));
+    ser::writeVector(os, samplesPcm16);
   }
 
   static TtsAudioChunkMessage deserialize(std::istream& is) {
@@ -207,6 +240,11 @@ struct TtsAudioChunkMessage {
             sizeof(message.channels));
     message.samplesBf16 = ser::readVector<uint16_t>(is);
     message.error = ser::readString(is);
+    is.read(reinterpret_cast<char*>(&message.voiceEncodeUs),
+            sizeof(message.voiceEncodeUs));
+    is.read(reinterpret_cast<char*>(&message.promptCompileUs),
+            sizeof(message.promptCompileUs));
+    message.samplesPcm16 = ser::readVector<int16_t>(is);
     return message;
   }
 };

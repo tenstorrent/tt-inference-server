@@ -1,483 +1,186 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "utils/id_generator.hpp"
 // SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
-#include <signal.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "services/embedding_service.hpp"
 
-#include <atomic>
+#include <algorithm>
 #include <chrono>
-#include <condition_variable>
-#include <cstring>
-#include <future>
 #include <memory>
 #include <mutex>
-#include <queue>
-#include <thread>
-#include <unordered_map>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
-#include "config/defaults.hpp"
 #include "config/settings.hpp"
-#include "profiling/tracy.hpp"
-#include "runtime/runners/embedding_runner.hpp"
-#include "services/embedding_codec.hpp"
-#include "services/embedding_service.hpp"
 #include "utils/logger.hpp"
-#include "utils/scoped_fd.hpp"
 
 namespace tt::services {
 
 namespace {
 
-// Length-prefixed pipe write: [len:u32][data].  Returns false on failure.
-bool pipeWrite(int fd, const void* data, size_t len) {
-  uint32_t header = static_cast<uint32_t>(len);
-  if (write(fd, &header, sizeof(header)) != sizeof(header)) return false;
-  return write(fd, data, len) == static_cast<ssize_t>(len);
+double meanOf(const std::vector<double>& v) {
+  if (v.empty()) return 0.0;
+  double sum = 0.0;
+  for (double x : v) sum += x;
+  return sum / static_cast<double>(v.size());
 }
 
-// Length-prefixed pipe read.  Returns empty vector on failure.
-std::vector<uint8_t> pipeReadBinary(int fd) {
-  uint32_t len = 0;
-  ssize_t n = read(fd, &len, sizeof(len));
-  if (n != sizeof(len) || len > tt::config::defaults::EMBEDDING_MAX_PIPE_BYTES)
-    return {};
-
-  std::vector<uint8_t> buf(len);
-  size_t total = 0;
-  while (total < len) {
-    n = read(fd, buf.data() + total, len - total);
-    if (n <= 0) return {};
-    total += static_cast<size_t>(n);
-  }
-  return buf;
+double p99Of(std::vector<double> v) {
+  if (v.empty()) return 0.0;
+  std::sort(v.begin(), v.end());
+  const size_t idx =
+      (v.size() * 99 + 99) / 100 == 0 ? 0 : (v.size() * 99 + 99) / 100 - 1;
+  return v[std::min(idx, v.size() - 1)];
 }
 
-// Length-prefixed pipe read into string.
-std::string pipeReadString(int fd) {
-  uint32_t len = 0;
-  ssize_t n = read(fd, &len, sizeof(len));
-  if (n <= 0) return {};
+std::unique_ptr<tt::worker::WorkerManager> makeDefaultEmbeddingWorkerManager() {
+  tt::worker::WorkerManagerOptions opts;
+  opts.sequentialLeadWorkerWarmup = true;
+  opts.warmupTimeoutMs = tt::config::embeddingWarmupTimeoutMs();
+  return std::make_unique<tt::worker::WorkerManager>(tt::config::numWorkers(),
+                                                     opts);
+}
 
-  std::string data(len, '\0');
-  size_t total = 0;
-  while (total < len) {
-    n = read(fd, data.data() + total, len - total);
-    if (n <= 0) return {};
-    total += static_cast<size_t>(n);
-  }
-  return data;
+std::unique_ptr<tt::ipc::embedding::EmbeddingQueueSet>
+makeDefaultEmbeddingQueueSet(const config::EmbeddingConfig& cfg) {
+  return std::make_unique<tt::ipc::embedding::EmbeddingQueueSet>(
+      static_cast<int>(tt::config::numWorkers()), cfg.max_seq_len,
+      cfg.max_batch_size);
 }
 
 }  // namespace
 
-struct WorkerProcess {
-  int workerId = -1;
-  pid_t pid = -1;
-  tt::utils::ScopedFd writeFd;  // parent → child (request pipe write end)
-  tt::utils::ScopedFd readFd;   // child → parent (response pipe read end)
-  std::atomic<bool> isReady{false};
-  std::atomic<bool> running{false};
-  std::unique_ptr<std::thread> dispatchThread;
-
-  bool spawn(int wid, std::function<void(int readFd, int writeFd)> childMain) {
-    workerId = wid;
-
-    int reqRaw[2] = {-1, -1};
-    if (pipe(reqRaw) < 0) {
-      TT_LOG_ERROR("[EmbeddingService] Failed to create pipes for worker {}",
-                   wid);
-      return false;
-    }
-    tt::utils::ScopedFd reqRead(reqRaw[0]), reqWrite(reqRaw[1]);
-
-    int respRaw[2] = {-1, -1};
-    if (pipe(respRaw) < 0) {
-      TT_LOG_ERROR("[EmbeddingService] Failed to create pipes for worker {}",
-                   wid);
-      return false;  // reqRead + reqWrite auto-close
-    }
-    tt::utils::ScopedFd respRead(respRaw[0]), respWrite(respRaw[1]);
-
-    pid_t child = fork();
-    if (child < 0) {
-      TT_LOG_ERROR("[EmbeddingService] Failed to fork worker {}", wid);
-      return false;  // all 4 FDs auto-close
-    }
-
-    if (child == 0) {
-      // Child: close parent ends, run child main.
-      reqWrite.reset();
-      respRead.reset();
-      childMain(reqRead.release(), respWrite.release());
-      _exit(0);  // childMain is [[noreturn]], but just in case
-    }
-
-    // Parent: close child ends, transfer ownership to members.
-    reqRead.reset();
-    respWrite.reset();
-    pid = child;
-    writeFd = std::move(reqWrite);
-    readFd = std::move(respRead);
-    isReady.store(true);
-    running.store(true);
-
-    TT_LOG_INFO(
-        "[EmbeddingService] Spawned worker {} with PID {} "
-        "(TT_VISIBLE_DEVICES={}) writeFd={} readFd={}",
-        wid, pid, tt::config::visibleDevicesForWorker(wid), writeFd.get(),
-        readFd.get());
-    return true;
-  }
-
-  bool checkAlive() {
-    if (pid <= 0) return false;
-    int status;
-    pid_t result = waitpid(pid, &status, WNOHANG);
-    if (result != pid) return true;
-
-    if (WIFEXITED(status)) {
-      TT_LOG_ERROR("[EmbeddingService] Worker {} exited with code {}", workerId,
-                   WEXITSTATUS(status));
-    } else if (WIFSIGNALED(status)) {
-      TT_LOG_ERROR("[EmbeddingService] Worker {} killed by signal {}", workerId,
-                   WTERMSIG(status));
-    }
-    isReady.store(false);
-    return false;
-  }
-
-  bool sendRequest(const std::string& json) {
-    if (!pipeWrite(writeFd.get(), json.data(), json.size())) {
-      TT_LOG_ERROR("[EmbeddingService] Worker {} pipe write failed: {}",
-                   workerId, strerror(errno));
-      isReady.store(false);
-      return false;
-    }
-    return true;
-  }
-
-  std::vector<uint8_t> receiveResponse() {
-    auto buf = pipeReadBinary(readFd.get());
-    if (buf.empty()) {
-      TT_LOG_ERROR("[EmbeddingService] Worker {} response read failed",
-                   workerId);
-      isReady.store(false);
-    }
-    return buf;
-  }
-
-  void terminate() {
-    if (pid > 0) {
-      kill(pid, SIGTERM);
-      waitpid(pid, nullptr, 0);
-      TT_LOG_INFO("[EmbeddingService] Worker {} terminated", workerId);
-    }
-    writeFd.reset();
-    readFd.reset();
-  }
-};
-
-struct EmbeddingService::Impl {
-  struct PendingRequest {
-    domain::EmbeddingRequest request;
-    std::promise<domain::EmbeddingResponse> promise;
-    explicit PendingRequest(domain::EmbeddingRequest req)
-        : request(std::move(req)) {}
-  };
-
-  std::vector<std::unique_ptr<WorkerProcess>> workers;
-  size_t numWorkers = 3;
-
-  TRACY_LOCKABLE(std::mutex, queueMutex);
-  std::queue<std::shared_ptr<PendingRequest>> requestQueue;
-  std::condition_variable_any queueCv;
-
-  std::atomic<bool> running{false};
-  std::atomic<bool> isReady{false};
-
-  size_t maxBatchSize = 1;
-  std::chrono::milliseconds batchTimeout{5};
-  size_t maxQueueSize = tt::config::defaults::MAX_QUEUE_SIZE;
-
-  Impl() {
-    numWorkers = tt::config::numWorkers();
-    maxBatchSize = tt::config::maxInFlightCount();
-    batchTimeout = std::chrono::milliseconds(tt::config::batchTimeoutMs());
-    maxQueueSize = tt::config::maxQueueSize();
-    TT_LOG_INFO(
-        "[EmbeddingService] Initialized with {} workers, batch_size={}, "
-        "batch_timeout={}ms",
-        numWorkers, maxBatchSize, batchTimeout.count());
-  }
-
-  ~Impl() { stop(); }
-
-  [[noreturn]] static void workerProcessMain(int workerId, int readFd,
-                                             int writeFd) {
-    size_t wid = static_cast<size_t>(workerId);
-    std::string visibleDevices = tt::config::visibleDevicesForWorker(wid);
-    setenv("TT_VISIBLE_DEVICES", visibleDevices.c_str(), 1);
-
-    TT_LOG_INFO("[Worker {}] Started (PID {}, TT_VISIBLE_DEVICES={})", workerId,
-                getpid(), visibleDevices);
-
-    runners::EmbeddingRunner runner(visibleDevices, workerId);
-    if (!runner.warmup()) {
-      TT_LOG_ERROR("[Worker {}] Warmup failed!", workerId);
-      _exit(1);
-    }
-    TT_LOG_INFO("[Worker {}] Ready", workerId);
-
-    while (true) {
-      std::string requestJson = pipeReadString(readFd);
-      if (requestJson.empty()) break;
-
-      Json::Value reqJson;
-      Json::CharReaderBuilder builder;
-      std::istringstream iss(requestJson);
-      std::string errors;
-      if (!Json::parseFromStream(builder, iss, &reqJson, &errors)) {
-        TT_LOG_ERROR("[Worker {}] Failed to parse request: {}", workerId,
-                     errors);
-        continue;
-      }
-
-      auto taskIdFromJson = [](const Json::Value& j) -> uint32_t {
-        return (j.isMember("task_id") && j["task_id"].isUInt())
-                   ? j["task_id"].asUInt()
-                   : tt::utils::TaskIDGenerator::generate();
-      };
-
-      std::vector<domain::EmbeddingRequest> batch;
-      if (reqJson.isArray()) {
-        for (const auto& item : reqJson)
-          batch.push_back(
-              domain::EmbeddingRequest::fromJson(item, taskIdFromJson(item)));
-      } else {
-        batch.push_back(domain::EmbeddingRequest::fromJson(
-            reqJson, taskIdFromJson(reqJson)));
-      }
-
-      TT_LOG_INFO("[Worker {}] Processing batch of {} requests", workerId,
-                  batch.size());
-
-      auto responses = runner.run(batch);
-      auto buf = embedding_codec::encodeResponses(batch, responses);
-
-      if (!pipeWrite(writeFd, buf.data(), buf.size())) {
-        TT_LOG_ERROR("[Worker {}] Failed to write response", workerId);
-      }
-    }
-
-    runner.close();
-    _exit(0);
-  }
-
-  void start() {
-    if (running.exchange(true)) return;
-
-    TT_LOG_INFO("[EmbeddingService] Starting with {} worker processes",
-                numWorkers);
-    workers.reserve(numWorkers);
-
-    for (size_t i = 0; i < numWorkers; ++i) {
-      auto w = std::make_unique<WorkerProcess>();
-      int wid = static_cast<int>(i);
-      if (!w->spawn(
-              wid, [wid](int rd, int wr) { workerProcessMain(wid, rd, wr); })) {
-        continue;
-      }
-      workers.push_back(std::move(w));
-    }
-
-    for (size_t i = 0; i < workers.size(); ++i) {
-      workers[i]->dispatchThread =
-          std::make_unique<std::thread>(&Impl::workerDispatchLoop, this, i);
-    }
-
-    isReady = true;
-    TT_LOG_INFO("[EmbeddingService] All {} workers started", workers.size());
-  }
-
-  void stop() {
-    if (!running.exchange(false)) return;
-
-    TT_LOG_INFO("[EmbeddingService] Stopping...");
-    queueCv.notify_all();
-
-    for (auto& w : workers) w->running = false;
-    queueCv.notify_all();
-
-    size_t batchSize = tt::config::maxInFlightCount();
-    std::string batchStr = std::to_string(batchSize);
-    setenv("MAX_BATCH_SIZE", batchStr.c_str(), 1);
-
-    for (auto& w : workers) {
-      if (w->dispatchThread && w->dispatchThread->joinable())
-        w->dispatchThread->join();
-      w->terminate();
-    }
-    workers.clear();
-    isReady = false;
-    TT_LOG_INFO("[EmbeddingService] Stopped");
-  }
-
-  void workerDispatchLoop(size_t workerIdx) {
-    auto& worker = workers[workerIdx];
-    TT_LOG_INFO("[EmbeddingService] Worker {} dispatch thread started",
-                workerIdx);
-
-    uint64_t totalBatches = 0;
-    uint64_t totalRequests = 0;
-    double totalQueueWaitMs = 0;
-    double totalDispatchMs = 0;
-
-    while (worker->running.load() && worker->isReady) {
-      std::vector<std::shared_ptr<PendingRequest>> batch;
-
-      auto queueStart = std::chrono::steady_clock::now();
-      {
-        std::unique_lock lock(queueMutex);
-        queueCv.wait_for(lock, std::chrono::milliseconds(100), [this, &worker] {
-          return !requestQueue.empty() || !worker->running.load() ||
-                 !worker->isReady;
-        });
-
-        if (!worker->running.load() || !worker->isReady) break;
-        if (requestQueue.empty()) continue;
-
-        while (batch.size() < maxBatchSize && !requestQueue.empty()) {
-          batch.push_back(requestQueue.front());
-          requestQueue.pop();
-        }
-      }
-      auto queueEnd = std::chrono::steady_clock::now();
-      double queueWaitMs =
-          std::chrono::duration<double, std::milli>(queueEnd - queueStart)
-              .count();
-
-      if (batch.empty()) continue;
-
-      if (!worker->isReady) {
-        failBatch(batch, "Worker died");
-        continue;
-      }
-
-      totalQueueWaitMs += queueWaitMs;
-      totalBatches++;
-      totalRequests += batch.size();
-
-      auto dispatchStart = std::chrono::steady_clock::now();
-      dispatchBatchToWorker(*worker, batch);
-      auto dispatchEnd = std::chrono::steady_clock::now();
-      totalDispatchMs +=
-          std::chrono::duration<double, std::milli>(dispatchEnd - dispatchStart)
-              .count();
-
-      if (totalBatches % 10 == 0) {
-        double avgQueue = totalQueueWaitMs / totalBatches;
-        double avgDispatch = totalDispatchMs / totalBatches;
-        double throughput =
-            (totalRequests * 1000.0) / (totalQueueWaitMs + totalDispatchMs);
-        TT_LOG_DEBUG(
-            "[EmbeddingService] Worker {} batches={} requests={} "
-            "avg_queue_wait={}ms avg_dispatch={}ms throughput={} req/s",
-            workerIdx, totalBatches, totalRequests, avgQueue, avgDispatch,
-            throughput);
-      }
-    }
-
-    TT_LOG_INFO(
-        "[EmbeddingService] Worker {} dispatch thread exiting (isReady={})",
-        workerIdx, worker->isReady.load());
-  }
-
-  void dispatchBatchToWorker(
-      WorkerProcess& worker,
-      std::vector<std::shared_ptr<PendingRequest>>& batch) {
-    if (!worker.isReady.load() || !worker.checkAlive()) {
-      failBatch(batch, "Worker not available");
-      return;
-    }
-
-    Json::Value batchJson(Json::arrayValue);
-    for (const auto& p : batch) batchJson.append(p->request.toJson());
-
-    Json::StreamWriterBuilder builder;
-    std::string requestStr = Json::writeString(builder, batchJson);
-
-    if (!worker.sendRequest(requestStr)) {
-      failBatch(batch, "Worker pipe broken");
-      return;
-    }
-
-    auto responseBuf = worker.receiveResponse();
-    if (responseBuf.empty()) {
-      failBatch(batch, "Failed to read response from worker");
-      return;
-    }
-
-    auto responseMap = embedding_codec::decodeResponses(responseBuf);
-
-    for (auto& pending : batch) {
-      auto it = responseMap.find(pending->request.task_id);
-      if (it != responseMap.end()) {
-        pending->promise.set_value(std::move(it->second));
-      } else {
-        domain::EmbeddingResponse err(pending->request.task_id);
-        err.error = "Response not found for task_id";
-        pending->promise.set_value(std::move(err));
-      }
-    }
-  }
-
-  static void failBatch(std::vector<std::shared_ptr<PendingRequest>>& batch,
-                        const std::string& error) {
-    for (auto& p : batch) {
-      domain::EmbeddingResponse err(p->request.task_id);
-      err.error = error;
-      p->promise.set_value(std::move(err));
-    }
-  }
-
-  std::future<domain::EmbeddingResponse> submitRequest(
-      domain::EmbeddingRequest request) {
-    auto pending = std::make_shared<PendingRequest>(std::move(request));
-    auto future = pending->promise.get_future();
-
-    {
-      std::lock_guard lock(queueMutex);
-      requestQueue.push(pending);
-    }
-    queueCv.notify_all();
-
-    return future;
-  }
-};
-
-EmbeddingService::EmbeddingService() : impl_(std::make_unique<Impl>()) {
-  maxQueueSize = impl_->maxQueueSize;
+void EmbeddingService::DispatchSummary::record(
+    size_t batchSize, double queueWaitMs, double collectMs, double enqueueMs,
+    double shmRoundTripMs, double completeMs) {
+  std::lock_guard<std::mutex> lock(mutex);
+  phases[0].samplesMs.push_back(queueWaitMs);
+  phases[1].samplesMs.push_back(collectMs);
+  phases[2].samplesMs.push_back(enqueueMs);
+  phases[3].samplesMs.push_back(shmRoundTripMs);
+  phases[4].samplesMs.push_back(completeMs);
+  batchSizeCounts[batchSize] += 1;
 }
 
-EmbeddingService::~EmbeddingService() = default;
+void EmbeddingService::DispatchSummary::logSummary() {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (batchSizeCounts.empty()) return;
 
-void EmbeddingService::start() { impl_->start(); }
-
-void EmbeddingService::stop() { impl_->stop(); }
-
-bool EmbeddingService::isModelReady() const { return impl_->isReady.load(); }
-
-size_t EmbeddingService::currentQueueSize() const {
-  std::lock_guard lock(impl_->queueMutex);
-  return impl_->requestQueue.size();
+  std::ostringstream line;
+  uint64_t batches = 0;
+  uint64_t requests = 0;
+  for (const auto& [size, count] : batchSizeCounts) {
+    batches += count;
+    requests += count * size;
+  }
+  line << "[EmbeddingService] Dispatch summary: batches=" << batches
+       << " requests=" << requests;
+  for (auto& phase : phases) {
+    line << " " << phase.name << "_ms=" << meanOf(phase.samplesMs) << "/"
+         << p99Of(phase.samplesMs) << "(mean/p99)";
+  }
+  line << " batches:";
+  for (auto it = batchSizeCounts.rbegin(); it != batchSizeCounts.rend(); ++it) {
+    line << " " << it->second << "x" << it->first;
+  }
+  TT_LOG_INFO("{}", line.str());
+  batchSizeCounts.clear();
 }
 
-domain::EmbeddingResponse EmbeddingService::produceResponse(
-    domain::EmbeddingRequest request) {
-  auto future = impl_->submitRequest(std::move(request));
-  return future.get();
+EmbeddingService::EmbeddingService()
+    : EmbeddingService(
+          config::embeddingEngineConfig(), makeDefaultEmbeddingWorkerManager(),
+          makeDefaultEmbeddingQueueSet(config::embeddingEngineConfig())) {}
+
+EmbeddingService::EmbeddingService(
+    config::EmbeddingConfig config,
+    std::unique_ptr<tt::worker::WorkerManager> workerManager,
+    std::unique_ptr<tt::ipc::embedding::EmbeddingQueueSet> queueSet)
+    : BaseAsyncService("EmbeddingService", std::move(workerManager),
+                       std::move(queueSet)),
+      config_(std::move(config)),
+      maxInputBytes_(tt::ipc::embedding::maxInputBytesForTaskMsg(
+          this->queueSet()
+              ? this->queueSet()->maxTaskMsgBytes
+              : tt::ipc::embedding::EMBEDDING_MAX_TASK_MSG_BYTES)) {
+  TT_LOG_INFO(
+      "[EmbeddingService] Initialized with {} workers, max_batch_size={}, "
+      "max_queue_size={}, max_input_bytes={}",
+      numWorkers(), config_.max_batch_size, this->maxQueueSize, maxInputBytes_);
 }
+
+EmbeddingService::~EmbeddingService() { stop(); }
+
+std::string EmbeddingService::validateRequest(
+    const domain::EmbeddingRequest& request) const {
+  if (request.input.size() > maxInputBytes_) {
+    return "Input length (" + std::to_string(request.input.size()) +
+           " bytes) exceeds maximum allowed (" +
+           std::to_string(maxInputBytes_) + " bytes)";
+  }
+  return {};
+}
+
+EmbeddingService::IpcTask EmbeddingService::buildIpcTask(
+    const domain::EmbeddingRequest& request) {
+  return tt::ipc::embedding::EmbeddingIpcTask::fromDomain(request);
+}
+
+domain::EmbeddingResponse EmbeddingService::buildResponse(
+    uint32_t /*taskId*/, const IpcResult& result) {
+  return result.toDomain();
+}
+
+void EmbeddingService::onBeforeStartWorkers(size_t numWorkers) {
+  workerBatchStates_.assign(numWorkers, WorkerBatchState{});
+}
+
+void EmbeddingService::onTaskClaimed(
+    size_t workerIdx, const IpcResult& result,
+    std::chrono::steady_clock::time_point claimTime, double queueWaitMs,
+    double shmEnqueueMs) {
+  if (workerIdx >= workerBatchStates_.size()) return;
+  auto& state = workerBatchStates_[workerIdx];
+  if (result.totalTokens > 0) {
+    state.batchSize = static_cast<size_t>(result.totalTokens);
+    state.queueWaitMs = queueWaitMs;
+    state.batchCollectMs = static_cast<double>(result.batchCollectMs);
+    state.batchEnqueueMs = shmEnqueueMs;
+    state.batchCompleteMs = 0.0;
+    state.claimTime = claimTime;
+    state.firstResultTime = {};
+  } else {
+    state.batchEnqueueMs += shmEnqueueMs;
+  }
+}
+
+void EmbeddingService::onTaskCompleted(
+    size_t workerIdx, const IpcResult& result,
+    std::chrono::steady_clock::time_point gotResultTime,
+    std::chrono::steady_clock::time_point doneTime) {
+  if (workerIdx >= workerBatchStates_.size()) return;
+  auto& state = workerBatchStates_[workerIdx];
+  if (state.firstResultTime.time_since_epoch().count() == 0) {
+    state.firstResultTime = gotResultTime;
+  }
+  state.batchCompleteMs +=
+      std::chrono::duration<double, std::milli>(doneTime - gotResultTime)
+          .count();
+  if (result.isBatchEnd() && state.batchSize > 0) {
+    const double shmRoundTripMs =
+        state.claimTime.time_since_epoch().count() > 0
+            ? std::chrono::duration<double, std::milli>(state.firstResultTime -
+                                                        state.claimTime)
+                  .count()
+            : 0.0;
+    dispatchSummary_.record(state.batchSize, state.queueWaitMs,
+                            state.batchCollectMs, state.batchEnqueueMs,
+                            shmRoundTripMs, state.batchCompleteMs);
+    state.batchSize = 0;
+  }
+}
+
+void EmbeddingService::onStopped() { dispatchSummary_.logSummary(); }
 
 }  // namespace tt::services

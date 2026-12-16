@@ -8,18 +8,50 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, List, Optional
 
-from workflows.workflow_types import EvalLimitMode
+from utils.model_naming import slugify_model_id
+from workflow_module.engine_types import EvalLimitMode
 
-from ..agentic.swebench import SWEbenchRunConfig, run as run_swebench
-from ..agentic.terminal_bench import TerminalBenchRunConfig, run as run_terminal_bench
+from llm_module.request_overrides import (
+    agent_kwargs_with_request_body,
+    resolve_request_body,
+)
+from ..agentic import automation_bench
+from ..agentic.harbor import HarborRunConfig, harbor_python, run as run_harbor
+from ..agentic.local_datasets import prepare_local_dataset
 from ..config import DriverContext, LLMRunConfig, ServerConnection
 from ..parsers.agentic import AgenticEvalParser
 from .base import DriverResult, LLMDriver
 
 logger = logging.getLogger(__name__)
+
+
+def _openai_model_name(model: str, provider: str = "openai") -> str:
+    """Add the provider prefix to the server's model ID.
+
+    The default selects LiteLLM's OpenAI provider. The server model ID may
+    itself begin with ``openai/``; then ``openai/openai/...`` is intentional:
+    the first segment selects the provider and the remainder is sent unchanged
+    to the server.
+    """
+    return f"{provider}/{model}"
+
+
+def _runtime_environment_env(configured_env: dict[str, str]) -> dict[str, str]:
+    """Add runtime credentials only for compose tasks that need interpolation."""
+    environment_env = dict(configured_env)
+    if "TAU2_USER_MODEL" not in environment_env:
+        return environment_env
+    for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        value = os.getenv(key)
+        if value:
+            environment_env.setdefault(key, value)
+    return environment_env
 
 
 class AgenticEvalDriver(LLMDriver):
@@ -31,10 +63,15 @@ class AgenticEvalDriver(LLMDriver):
         self.task = task
         self.runtime_config = runtime_config
         self.venv_python = _agentic_venv_python()
+        # Set at the start of run(); stamped onto the harness job/output folder
+        # so a re-run into the same logs dir does not collide with the previous
+        # run's folder (harbor/sweagent refuse to start in an existing one).
+        self._run_stamp: Optional[str] = None
         self._parser = AgenticEvalParser(
             task_name=task.task_name,
             score=task.score,
             limit_mode=_get_limit_mode(runtime_config),
+            priority=getattr(task, "priority", "must"),
         )
 
     def result_path(self, server: ServerConnection, context: DriverContext) -> Path:
@@ -43,6 +80,7 @@ class AgenticEvalDriver(LLMDriver):
             server.model,
             self.task,
             release_layout=context.agentic_release_layout,
+            run_stamp=self._run_stamp,
         )
         return output_dir / "result.json"
 
@@ -68,12 +106,24 @@ class AgenticEvalDriver(LLMDriver):
             score=self.task.score,
             result_path=result_path,
             limit_mode=_get_limit_mode(self.runtime_config),
+            priority=getattr(self.task, "priority", "must"),
+            score_all_trials=getattr(
+                getattr(self.task, "agentic_eval_config", None),
+                "score_all_trials",
+                False,
+            ),
         )
         return DriverResult(return_code=rc, raw=raw, raw_path=result_path)
 
 
-class SWEbenchAgenticDriver(AgenticEvalDriver):
-    name = "swebench"
+class HarborAgenticDriver(AgenticEvalDriver):
+    """Runs one agentic eval task through Harbor.
+
+    One driver for every agentic benchmark: terminal-bench, tau3-bench, and
+    SWE-bench differ only in the dataset/agent/environment Harbor is pointed at.
+    """
+
+    name = "harbor"
 
     def run(
         self,
@@ -84,24 +134,55 @@ class SWEbenchAgenticDriver(AgenticEvalDriver):
         n_tasks = resolve_n_tasks(self.task, self.runtime_config)
         if n_tasks == 0:
             logger.info(
-                "Skipping SWE-bench task %s: n_tasks=0 for this limit mode",
+                "Skipping agentic task %s: n_tasks=0 for this limit mode",
                 self.task.task_name,
             )
             return DriverResult(return_code=0, raw=None, raw_path=None)
-        run_config = build_swebench_config(
+        self._run_stamp = _run_timestamp()
+        _cfg = self.task.agentic_eval_config
+        logger.info(
+            "[agentic] starting %r: n_tasks=%s n_concurrent=%s agent=%s dataset=%s model=%s",
+            self.task.task_name,
+            n_tasks,
+            _n_concurrent_trials(_cfg),
+            getattr(_cfg, "agent", "?"),
+            getattr(_cfg, "dataset", "?"),
+            getattr(_cfg, "model", None),
+        )
+        run_config = build_harbor_config(
             self.task,
             server,
             context,
             runtime_config=self.runtime_config,
             n_tasks=n_tasks,
             venv_python=self.venv_python,
+            run_stamp=self._run_stamp,
         )
-        rc = run_swebench(run_config)
+        dataset_path = prepare_local_dataset(
+            run_config.dataset, harbor_python(run_config)
+        )
+        if dataset_path is not None:
+            logger.info(
+                "[agentic] %r runs %s from the local copy at %s",
+                self.task.task_name,
+                run_config.dataset,
+                dataset_path,
+            )
+            run_config = replace(run_config, dataset_path=dataset_path)
+        rc = run_harbor(run_config)
         return self._load_result(rc, self.result_path(server, context))
 
 
-class TerminalBenchAgenticDriver(AgenticEvalDriver):
-    name = "terminal_bench"
+class AutomationBenchAgenticDriver(AgenticEvalDriver):
+    """Runs zapier/AutomationBench's ``auto-bench`` CLI against the endpoint.
+
+    Its tools are simulated in-process, so there is no Harbor job: the driver
+    provisions the AUTOMATION_BENCH venv on first use, runs one auto-bench
+    process, and the runner rewrites its export as a Harbor-shaped
+    ``result.json`` for :class:`AgenticEvalParser`.
+    """
+
+    name = "automation_bench"
 
     def run(
         self,
@@ -112,20 +193,75 @@ class TerminalBenchAgenticDriver(AgenticEvalDriver):
         n_tasks = resolve_n_tasks(self.task, self.runtime_config)
         if n_tasks == 0:
             logger.info(
-                "Skipping Terminal-Bench task %s: n_tasks=0 for this limit mode",
+                "Skipping agentic task %s: n_tasks=0 for this limit mode",
                 self.task.task_name,
             )
             return DriverResult(return_code=0, raw=None, raw_path=None)
-        run_config = build_terminal_bench_config(
+        self._run_stamp = _run_timestamp()
+        run_config = build_automation_bench_config(
             self.task,
             server,
             context,
             runtime_config=self.runtime_config,
             n_tasks=n_tasks,
-            venv_python=self.venv_python,
+            run_stamp=self._run_stamp,
         )
-        rc = run_terminal_bench(run_config)
+        logger.info(
+            "[agentic] starting %r: domains=%s n_tasks=%s max_concurrent=%s model=%s",
+            self.task.task_name,
+            run_config.domains,
+            n_tasks,
+            run_config.max_concurrent,
+            run_config.model_name,
+        )
+        rc = automation_bench.run(run_config)
         return self._load_result(rc, self.result_path(server, context))
+
+
+def build_automation_bench_config(
+    task: Any,
+    server: ServerConnection,
+    context: DriverContext,
+    *,
+    runtime_config: Any = None,
+    n_tasks: Optional[int] = None,
+    run_stamp: Optional[str] = None,
+) -> automation_bench.AutomationBenchRunConfig:
+    from workflow_module.engine_types import WorkflowVenvType
+    from workflow_module.venv_provisioner import get_venv_provisioner
+    from workflows.workflow_venvs import AUTOMATION_BENCH_DIR_NAME
+
+    provisioner = get_venv_provisioner()
+    if not provisioner.provision(WorkflowVenvType.AUTOMATION_BENCH):
+        raise RuntimeError("Failed to provision the AUTOMATION_BENCH venv.")
+    cfg = task.agentic_eval_config
+    agent_kwargs = cfg.agent_kwargs or {}
+    return automation_bench.AutomationBenchRunConfig(
+        task_name=task.task_name,
+        # auto-bench talks to the server directly (no LiteLLM), so the model ID
+        # goes out unprefixed.
+        model_name=server.model,
+        api_base=f"{server.url_with_port}/v1",
+        job_dir=_agentic_output_dir(
+            context.output_dir,
+            server.model,
+            task,
+            release_layout=context.agentic_release_layout,
+            run_stamp=run_stamp,
+        ),
+        venv_python=Path(provisioner.venv_python(WorkflowVenvType.AUTOMATION_BENCH)),
+        checkout_dir=provisioner.venv_path(WorkflowVenvType.AUTOMATION_BENCH)
+        / AUTOMATION_BENCH_DIR_NAME,
+        domains=list(cfg.domains),
+        toolset=cfg.toolset,
+        max_steps=cfg.max_steps,
+        max_concurrent=_n_concurrent_trials(cfg),
+        n_tasks=n_tasks if n_tasks is not None else cfg.n_tasks,
+        task_names=resolve_task_names(task, runtime_config),
+        reasoning_effort=agent_kwargs.get("reasoning_effort"),
+        extra_body=dict(agent_kwargs.get("extra_body") or {}),
+        timeout_sec=cfg.timeout_sec,
+    )
 
 
 def _agentic_venv_python() -> Optional[Path]:
@@ -138,27 +274,57 @@ def _agentic_venv_python() -> Optional[Path]:
     behavior.
     """
     try:
-        from workflows.workflow_types import WorkflowVenvType
-        from workflows.workflow_venvs import VENV_CONFIGS
+        from workflow_module.engine_types import WorkflowVenvType
+        from workflow_module.venv_provisioner import get_venv_provisioner
 
-        return VENV_CONFIGS[WorkflowVenvType.EVALS_AGENTIC].venv_python
+        return Path(get_venv_provisioner().venv_python(WorkflowVenvType.EVALS_AGENTIC))
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("Could not resolve EVALS_AGENTIC venv python (%s).", e)
         return None
 
 
 def make_agentic_driver(task: Any, *, runtime_config: Any = None) -> AgenticEvalDriver:
-    if task.swebench_eval_config is not None:
-        return SWEbenchAgenticDriver(task, runtime_config=runtime_config)
-    if task.agentic_eval_config is not None:
-        return TerminalBenchAgenticDriver(task, runtime_config=runtime_config)
-    raise RuntimeError(
-        f"EVALS_AGENTIC task {task.task_name!r} has neither "
-        "swebench_eval_config nor agentic_eval_config set."
-    )
+    if task.agentic_eval_config is None:
+        raise RuntimeError(
+            f"EVALS_AGENTIC task {task.task_name!r} has no agentic_eval_config set."
+        )
+    from reference_config.evals.eval_config import AutomationBenchEvalConfig
+
+    if isinstance(task.agentic_eval_config, AutomationBenchEvalConfig):
+        return AutomationBenchAgenticDriver(task, runtime_config=runtime_config)
+    return HarborAgenticDriver(task, runtime_config=runtime_config)
 
 
-def build_swebench_config(
+def _n_concurrent_trials(cfg: Any) -> int:
+    """``cfg.n_concurrent_trials``, capped by ``AGENTIC_MAX_CONCURRENT_TRIALS`` when set.
+
+    Docker environments create one bridge network per trial, and a runner on
+    the default address pools runs out after ~31; the excess trials then fail
+    before the agent starts. The cap lets a dispatch stay under that limit
+    without changing the configured value.
+    """
+    cap = os.environ.get("AGENTIC_MAX_CONCURRENT_TRIALS")
+    if not cap:
+        return cfg.n_concurrent_trials
+    try:
+        cap_value = int(cap)
+    except ValueError:
+        cap_value = 0
+    if cap_value < 1:
+        raise ValueError(
+            f"AGENTIC_MAX_CONCURRENT_TRIALS must be an integer >= 1, got {cap!r}"
+        )
+    capped = min(cfg.n_concurrent_trials, cap_value)
+    if capped != cfg.n_concurrent_trials:
+        logger.info(
+            "[agentic] n_concurrent_trials %s -> %s (AGENTIC_MAX_CONCURRENT_TRIALS)",
+            cfg.n_concurrent_trials,
+            capped,
+        )
+    return capped
+
+
+def build_harbor_config(
     task: Any,
     server: ServerConnection,
     context: DriverContext,
@@ -166,82 +332,60 @@ def build_swebench_config(
     runtime_config: Any = None,
     n_tasks: Optional[int] = None,
     venv_python: Optional[Path] = None,
-) -> SWEbenchRunConfig:
-    cfg = task.swebench_eval_config
-    return SWEbenchRunConfig(
-        task_name=task.task_name,
-        dataset_name=cfg.dataset_name,
-        dataset_split=cfg.dataset_split,
-        sweagent_subset=cfg.sweagent_subset,
-        agent_backend=cfg.agent_backend,
-        model_name=cfg.model or f"openai/{server.model}",
-        api_base=f"{server.url_with_port}/v1",
-        output_dir=_agentic_output_dir(
-            context.output_dir,
-            server.model,
-            task,
-            release_layout=context.agentic_release_layout,
-        ),
-        sweagent_config=cfg.sweagent_config,
-        mini_config=cfg.mini_config,
-        mini_model_class=cfg.mini_model_class,
-        mini_environment_class=cfg.mini_environment_class,
-        n_concurrent_trials=cfg.n_concurrent_trials,
-        max_workers=cfg.max_workers,
-        n_tasks=n_tasks if n_tasks is not None else cfg.n_tasks,
-        temperature=cfg.temperature,
-        top_p=cfg.top_p,
-        max_input_tokens=cfg.max_input_tokens,
-        max_output_tokens=cfg.max_output_tokens,
-        completion_kwargs=cfg.completion_kwargs,
-        swebench_timeout_sec=cfg.swebench_timeout_sec,
-        shuffle=cfg.shuffle,
-        random_delay_multiplier=cfg.random_delay_multiplier,
-        score_existing_predictions=False,
-        instance_ids=resolve_instance_ids(task, runtime_config),
-        venv_python=venv_python,
-    )
-
-
-def build_terminal_bench_config(
-    task: Any,
-    server: ServerConnection,
-    context: DriverContext,
-    *,
-    runtime_config: Any = None,
-    n_tasks: Optional[int] = None,
-    venv_python: Optional[Path] = None,
-) -> TerminalBenchRunConfig:
+    run_stamp: Optional[str] = None,
+) -> HarborRunConfig:
     cfg = task.agentic_eval_config
-    jobs_dir = _agentic_output_dir(
+    task_output_dir = _agentic_output_dir(
         context.output_dir,
         server.model,
         task,
         release_layout=context.agentic_release_layout,
-    ).parent
-    return TerminalBenchRunConfig(
-        task_name=task.task_name,
+        run_stamp=run_stamp,
+    )
+    return HarborRunConfig(
+        task_name=task_output_dir.name,
         dataset=cfg.dataset,
+        dataset_ref=getattr(cfg, "dataset_ref", None),
         agent=cfg.agent,
-        model_name=cfg.model or f"openai/{server.model}",
-        jobs_dir=jobs_dir,
+        model_name=_openai_model_name(
+            cfg.model or server.model, getattr(cfg, "model_provider", "openai")
+        ),
+        jobs_dir=task_output_dir.parent,
         api_base=f"{server.url_with_port}/v1",
-        n_concurrent_trials=cfg.n_concurrent_trials,
+        n_concurrent_trials=_n_concurrent_trials(cfg),
         n_attempts=cfg.n_attempts,
         environment_type=cfg.environment_type,
-        agent_kwargs=cfg.agent_kwargs,
+        agent_kwargs=agent_kwargs_with_request_body(
+            cfg.agent, cfg.agent_kwargs, resolve_request_body(task)
+        ),
         n_tasks=n_tasks if n_tasks is not None else cfg.n_tasks,
         override_cpus=cfg.override_cpus,
         override_memory_mb=cfg.override_memory_mb,
+        cpu_enforcement_policy=cfg.cpu_enforcement_policy,
+        memory_enforcement_policy=cfg.memory_enforcement_policy,
         timeout_multiplier=cfg.timeout_multiplier,
         agent_timeout_sec=cfg.agent_timeout_sec,
+        agent_setup_timeout_multiplier=cfg.agent_setup_timeout_multiplier,
         task_names=resolve_task_names(task, runtime_config),
         exclude_task_names=cfg.exclude_task_names,
         quiet=cfg.quiet,
         yes=cfg.yes,
         agent_import_path=cfg.agent_import_path,
-        environment_env=cfg.environment_env,
+        agent_env=cfg.agent_env,
+        environment_env=_runtime_environment_env(cfg.environment_env),
         verifier_env=cfg.verifier_env,
+        environment_kwargs=(
+            cfg.environment_kwargs if cfg.environment_type == "kubernetes" else {}
+        ),
+        harbor_timeout_sec=cfg.harbor_timeout_sec,
+        llm_timeout_sec=cfg.llm_timeout_sec,
+        per_task_overhead_sec=cfg.per_task_overhead_sec,
+        startup_grace_sec=cfg.startup_grace_sec,
+        stall_grace_sec=cfg.stall_grace_sec,
+        progress_log_interval_sec=cfg.progress_log_interval_sec,
+        enforce_agent_deadline=cfg.enforce_agent_deadline,
+        allow_agent_endpoint=getattr(cfg, "allow_agent_endpoint", False),
+        prepull_images=list(getattr(cfg, "prepull_images", [])),
         venv_python=venv_python,
     )
 
@@ -256,18 +400,8 @@ def resolve_task_names(task: Any, runtime_config: Any = None) -> List[str]:
     return agentic_config.task_names
 
 
-def resolve_instance_ids(task: Any, runtime_config: Any = None) -> List[str]:
-    swebench_config = task.swebench_eval_config
-    if swebench_config is None:
-        return []
-    limit_mode = _get_limit_mode(runtime_config)
-    if limit_mode is not None and limit_mode in swebench_config.instance_ids_map:
-        return swebench_config.instance_ids_map[limit_mode]
-    return []
-
-
 def resolve_n_tasks(task: Any, runtime_config: Any = None) -> Optional[int]:
-    agentic_config = task.agentic_eval_config or task.swebench_eval_config
+    agentic_config = task.agentic_eval_config
     limit_mode = _get_limit_mode(runtime_config)
     if limit_mode is None:
         return agentic_config.n_tasks if agentic_config else None
@@ -292,31 +426,37 @@ def _get_limit_mode(runtime_config: Any = None) -> Optional[EvalLimitMode]:
     return EvalLimitMode.from_string(runtime_config.limit_samples_mode)
 
 
+def _run_timestamp() -> str:
+    """Filesystem-safe per-run stamp, e.g. ``20260813T120000``."""
+    return datetime.now().strftime("%Y%m%dT%H%M%S")
+
+
 def _agentic_output_dir(
     output_root: Path,
     model_id: str,
     task: Any,
     *,
     release_layout: bool = False,
+    run_stamp: Optional[str] = None,
 ) -> Path:
-    safe_model_id = model_id.replace("/", "__")
+    safe_model_id = slugify_model_id(model_id)
+    task_dir = task.task_name if not run_stamp else f"{task.task_name}_{run_stamp}"
     if release_layout:
         # release run: group all agentic results under a single top-level
         # ``agentic/`` dir (sibling of ``llm/`` / ``prefix_cache/``) so the
         # tree mirrors the LLM layout: agentic/eval_<hf>/<task>.
-        return Path(output_root) / "agentic" / f"eval_{safe_model_id}" / task.task_name
+        return Path(output_root) / "agentic" / f"eval_{safe_model_id}" / task_dir
     # standalone agentic run: eval_<hf>/agentic/<task>.
-    return Path(output_root) / f"eval_{safe_model_id}" / "agentic" / task.task_name
+    return Path(output_root) / f"eval_{safe_model_id}" / "agentic" / task_dir
 
 
 __all__ = [
     "AgenticEvalDriver",
-    "SWEbenchAgenticDriver",
-    "TerminalBenchAgenticDriver",
-    "build_swebench_config",
-    "build_terminal_bench_config",
+    "AutomationBenchAgenticDriver",
+    "HarborAgenticDriver",
+    "build_automation_bench_config",
+    "build_harbor_config",
     "make_agentic_driver",
-    "resolve_instance_ids",
     "resolve_n_tasks",
     "resolve_task_names",
 ]

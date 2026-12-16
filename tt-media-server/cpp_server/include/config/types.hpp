@@ -18,6 +18,7 @@ enum class ModelService {
   EMBEDDING,
   IMAGE,
   TTS,
+  VIDEO,
 };
 
 /** String value for env MODEL_SERVICE. */
@@ -29,6 +30,8 @@ inline std::string toString(ModelService s) {
       return "image";
     case ModelService::TTS:
       return "tts";
+    case ModelService::VIDEO:
+      return "video";
     case ModelService::LLM:
     default:
       return "llm";
@@ -40,6 +43,7 @@ inline ModelService modelServiceFromString(const std::string& v) {
   if (v == "embedding") return ModelService::EMBEDDING;
   if (v == "image") return ModelService::IMAGE;
   if (v == "tts") return ModelService::TTS;
+  if (v == "video") return ModelService::VIDEO;
   return ModelService::LLM;
 }
 
@@ -55,6 +59,7 @@ enum class ModelType {
   GLM_5_1,
   GLM_5_2,
   DEEPSEEK_V4_PRO,
+  GEMMA_4_31B_IT,
 };
 
 enum class LLMMode {
@@ -92,6 +97,16 @@ enum class ModelRunnerType {
   TT_SDXL_IMAGE_TO_IMAGE,
   TT_SDXL_EDIT,
   TT_TTS,
+  TT_QWEN3_TTS,
+  TT_BGE_LARGE_EN,
+  TT_BGE_M3,
+  TT_QWEN_EMBEDDING_8B,
+  EMBEDDING_MOCK,
+  // Local stand-in. Does not open a device.
+  VIDEO_MOCK,
+  // In-process device runner. Opens the chip through the Python DiT runner
+  // selected by MODEL_RUNNER and returns an mp4 path.
+  VIDEO_DEVICE,
 };
 
 enum class Model {
@@ -105,6 +120,7 @@ enum class Model {
   GLM_5_1,
   GLM_5_2,
   DEEPSEEK_V4_PRO,
+  GEMMA_4_31B_IT,
 };
 
 struct ModelMapping {
@@ -123,6 +139,7 @@ static constexpr ModelMapping MODEL_MAPPINGS[] = {
     {Model::GLM_5_1, "zai-org/GLM-5.1"},
     {Model::GLM_5_2, "zai-org/GLM-5.2"},
     {Model::DEEPSEEK_V4_PRO, "deepseek-ai/DeepSeek-V4-Pro"},
+    {Model::GEMMA_4_31B_IT, "google/gemma-4-31B-it"},
 };
 
 inline std::string toString(Model m) {
@@ -150,6 +167,20 @@ inline std::string toString(ModelRunnerType m) {
       return "tt_sdxl_edit";
     case ModelRunnerType::TT_TTS:
       return "tt_tts";
+    case ModelRunnerType::TT_QWEN3_TTS:
+      return "tt_qwen3_tts";
+    case ModelRunnerType::TT_BGE_LARGE_EN:
+      return "tt_bge_large_en";
+    case ModelRunnerType::TT_BGE_M3:
+      return "tt_bge_m3";
+    case ModelRunnerType::TT_QWEN_EMBEDDING_8B:
+      return "tt_qwen_embedding_8b";
+    case ModelRunnerType::EMBEDDING_MOCK:
+      return "embedding_mock";
+    case ModelRunnerType::VIDEO_MOCK:
+      return "video_mock";
+    case ModelRunnerType::VIDEO_DEVICE:
+      return "video_device";
   }
   return "unknown";
 }
@@ -165,13 +196,63 @@ inline std::string toClientRunnerName(ModelRunnerType m) {
       return "tt-sdxl-edit";
     case ModelRunnerType::TT_TTS:
       return "tt-tts";
+    case ModelRunnerType::TT_QWEN3_TTS:
+      return "tt-qwen3-tts";
+    // Embedding runners have no client runner name: the string existed only
+    // as the MODEL_RUNNER export for Python's runner_fabric, which the
+    // tt-metal-direct runner no longer uses.
+    case ModelRunnerType::TT_BGE_LARGE_EN:
+    case ModelRunnerType::TT_BGE_M3:
+    case ModelRunnerType::TT_QWEN_EMBEDDING_8B:
     case ModelRunnerType::MOCK:
     case ModelRunnerType::MOCK_PIPELINE:
     case ModelRunnerType::MOCK_SCHEDULER:
     case ModelRunnerType::PIPELINE_MANAGER:
+    case ModelRunnerType::EMBEDDING_MOCK:
       return "";
+    case ModelRunnerType::VIDEO_MOCK:
+      return "video-mock";
+    case ModelRunnerType::VIDEO_DEVICE:
+      return "video-device";
   }
   return "";
+}
+
+/** Qwen3-TTS release (`tts_model_type` in the checkpoint's config.json). */
+enum class Qwen3TtsRelease {
+  BASE,
+  CUSTOM_VOICE,
+  VOICE_DESIGN,
+};
+
+/** Wire/env string, matching `weights.model_kind()` in tt-metal. */
+inline std::string toString(Qwen3TtsRelease r) {
+  switch (r) {
+    case Qwen3TtsRelease::BASE:
+      return "base";
+    case Qwen3TtsRelease::CUSTOM_VOICE:
+      return "custom_voice";
+    case Qwen3TtsRelease::VOICE_DESIGN:
+      return "voice_design";
+  }
+  return "unknown";
+}
+
+/** Qwen3-TTS checkpoint size (`tts_model_size` in config.json). */
+enum class Qwen3TtsModelSize {
+  SIZE_1B7,
+  SIZE_0B6,
+};
+
+/** Wire/env string, matching `weights.model_size()` in tt-metal. */
+inline std::string toString(Qwen3TtsModelSize s) {
+  switch (s) {
+    case Qwen3TtsModelSize::SIZE_1B7:
+      return "1b7";
+    case Qwen3TtsModelSize::SIZE_0B6:
+      return "0b6";
+  }
+  return "unknown";
 }
 
 inline Model modelFromString(const std::string_view& v) {

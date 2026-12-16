@@ -4,7 +4,7 @@
 
 import os
 from functools import lru_cache
-from typing import Optional
+from typing import Literal, Optional
 
 from config.constants import (
     MODEL_NAME_OVERRIDES,
@@ -22,6 +22,7 @@ from config.constants import (
     SupportedModels,
 )
 from config.vllm_settings import VLLMSettings
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from utils.device_manager import DeviceManager
 from utils.logger import TTLogger
@@ -60,6 +61,8 @@ class Settings(BaseSettings):
     sdxl_image_resolution: tuple = (1024, 1024)
 
     # Queue and batch settings
+    # Outstanding work (queued + running) before HTTP 429. Wired into
+    # Scheduler.task_queue capacity and JobManager admission.
     max_queue_size: int = 5000
     max_batch_size: int = 1
     max_batch_delay_time_ms: Optional[int] = None
@@ -78,14 +81,8 @@ class Settings(BaseSettings):
     # Timeout settings
     request_processing_timeout_seconds: int = 1000
     weights_distribution_timeout_seconds: int = 1200
-    # SHM response deadline in SPRunner (server-side proxy to video_runner).
-    # Was hardcoded to 300s; exposed here so it can be tuned per deployment.
-    video_request_timeout_seconds: float = 300.0
-    # Deadline for SPRunner's warmup round-trip against the video pipeline.
-    # The ping is only sent when SP_REQUIRE_WARMUP_PING=true; default is a full
-    # hour because cold-start WAN with weight load + first compile across a
-    # 4×32 Galaxy mesh can take tens of minutes. Set higher on slower stacks.
-    sp_warmup_timeout_seconds: float = 6000.0
+    # Startup counts as failed when no worker is ready after this long; 0 = no limit.
+    startup_timeout_seconds: int = 0
 
     # Canary monitor settings (see health_monitoring/).
     canary_enabled: bool = True
@@ -100,7 +97,6 @@ class Settings(BaseSettings):
     # Consecutive misses before the model is declared Dead.
     canary_dead_misses: int = 3
     # Startup grace period after is_ready before the first probe fires.
-    # For multihost pipelines set this >= sp_warmup_timeout_seconds.
     canary_startup_grace_seconds: float = 30.0
     # When True, every Nth probe replays the compiled warmup forward to certify device liveness.
     # Off by default: consumes device cycles and requires the warmup shape to avoid recompiles.
@@ -111,12 +107,13 @@ class Settings(BaseSettings):
     canary_deep_probe_timeout_seconds: float = 60.0
 
     # Job management settings
+    # In-memory job-record cap, including completed jobs. HTTP 503 when full.
     max_jobs: int = 10000
     job_cleanup_interval_seconds: int = 300
     job_retention_seconds: int = 86400
     job_max_stuck_time_seconds: int = 10800
+    training_progress_heartbeat_interval_seconds: float = 10.0
     enable_job_persistence: bool = False
-    job_database_path: str = "./jobs.db"
 
     vllm: VLLMSettings = VLLMSettings()
 
@@ -132,6 +129,46 @@ class Settings(BaseSettings):
     audio_task: str = AudioTasks.TRANSCRIBE.value
     audio_language: str = "English"
 
+    # Client-supplied media URL download settings (#4974).
+    # Presigned S3/GCS GET URLs are plain https URLs: validation covers scheme
+    # and hostname only, so query-string auth passes through untouched.
+    media_url_download_enabled: bool = True
+    # Comma-separated hostnames, exact ("bucket.s3.us-east-1.amazonaws.com")
+    # or label-anchored wildcards ("*.s3.us-east-1.amazonaws.com"). Unless
+    # media_url_allow_public_hosts is set, this is REQUIRED for URL downloads:
+    # while empty, every URL-valued media field is refused with 400. It is
+    # checked again on every redirect hop.
+    media_url_allowed_domains: str = ""
+    # Also accept any host outside the allowlist whose resolved addresses are
+    # all public; the connection is pinned to the checked address so DNS
+    # rebinding cannot reach internal networks.
+    media_url_allow_public_hosts: bool = False
+    # Largest MiniMax per-file cap (50 MB reference video). The tighter
+    # image and audio caps are the base64 limits in domain/, checked on
+    # the downloaded bytes before the job is enqueued.
+    media_url_max_bytes: int = 50_000_000
+    # One budget shared by every URL asset in a request, redirects and body
+    # reads included. A full Ref2VA set at the caps is ~420 MB.
+    media_url_timeout_seconds: float = 300.0
+    media_url_max_redirects: int = 5
+
+    # Prompt enhancer for Ideogram 4. "ideogram-api" sends each plain `prompt` to
+    # Ideogram's hosted magic-prompt API, which needs a key, and gets back a
+    # structured caption. "none" serves `structured_prompt` only; a request
+    # with `prompt` is then a 422.
+    ideogram_prompt_enhancer: Literal["ideogram-api", "none"] = "none"
+    # Never logged or stored with a job.
+    ideogram_api_key: SecretStr = SecretStr("")
+    ideogram_magic_prompt_url: str = (
+        "https://api.ideogram.ai/v1/ideogram-v4/magic-prompt"
+    )
+    # Per call. The reference client waits up to 120 s.
+    prompt_enhancer_timeout_seconds: float = 30.0
+    # Calls in flight per server process.
+    prompt_enhancer_max_in_flight: int = 8
+    # Retries of a timeout, 429 or 5xx, each after a backoff.
+    prompt_enhancer_max_retries: int = 2
+
     # Telemetry settings
     enable_telemetry: bool = True
     prometheus_endpoint: str = "/metrics"
@@ -140,7 +177,9 @@ class Settings(BaseSettings):
     use_async_video: bool = (
         True  # If False, video is generated synchronously and returned directly
     )
-
+    # Encode video results to MP4 on a background thread in the device worker,
+    # so the device starts the next request while ffmpeg runs.
+    video_async_encode: bool = False
     # Preload LoRA adapter at warmup; format "{job_id}/{checkpoint_id}"
     # Currently only supported in LoraSingleChipRunner
     lora_adapter: Optional[str] = None
@@ -329,7 +368,10 @@ class Settings(BaseSettings):
             ModelRunners.TT_SD3_5.value,
             ModelRunners.TT_FLUX_1_SCHNELL.value,
             ModelRunners.TT_FLUX_1_DEV.value,
+            ModelRunners.TT_FLUX_3_IMAGE_KLEIN.value,
+            ModelRunners.TT_FLUX_2_KLEIN_4B.value,
             ModelRunners.TT_QWEN_IMAGE.value,
+            ModelRunners.TT_QWEN_IMAGE_EDIT_2511.value,
             ModelRunners.TT_MOCHI_1.value,
             ModelRunners.TT_WAN_2_2.value,
             ModelRunners.TT_WAN_2_2_T2V_PRODIA.value,
@@ -339,6 +381,15 @@ class Settings(BaseSettings):
             ModelRunners.TT_WAN_2_2_I2V_DISTILL.value,
             ModelRunners.TT_WAN_2_2_I2V_LORA.value,
             ModelRunners.TT_WAN_2_2_I2V_LIGHTNING.value,
+            ModelRunners.TT_MINIMAX_H3_FL2VA.value,
+            ModelRunners.TT_MINIMAX_H3_REF2VA.value,
+            ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V.value,
+            ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V.value,
+            ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW.value,
+            ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW.value,
+            ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3.value,
+            ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI.value,
+            ModelRunners.TT_IDEOGRAM_4.value,
         ]:
             self.default_throttle_level = None
 
@@ -347,7 +398,6 @@ class Settings(BaseSettings):
             "SD_3_5_FAST": (4, 8),
             "SD_3_5_BASE": (2, 4),
             "TP2": (2, 1),
-            "SP_MESH_4X32": (4, 32),
         }
         for env_var, mesh_shape in env_mesh_map.items():
             value = os.getenv(env_var)

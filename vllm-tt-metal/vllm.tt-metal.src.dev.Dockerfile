@@ -1,9 +1,14 @@
+# syntax=docker/dockerfile:1
 # SPDX-License-Identifier: Apache-2.0
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
 # Optimized multi-stage build for significantly smaller runtime images
 ARG TT_METAL_DOCKERFILE_URL
+
+# Native builds resolve this name to an empty stage. Quetzal builds override it
+# with a sanitized, exact-commit named context supplied by the build script.
+FROM scratch AS quetzal_source
 
 # ==============================================================================
 # BUILDER STAGE - Contains all build dependencies and artifacts
@@ -13,6 +18,7 @@ FROM ${TT_METAL_DOCKERFILE_URL} AS builder
 # Build arguments
 ARG TT_METAL_COMMIT_SHA_OR_TAG
 ARG TT_VLLM_COMMIT_SHA_OR_TAG
+ARG TT_QUETZAL_COMMIT_SHA=""
 ARG TT_SMI_COMMIT_SHA_OR_TAG=v3.1.1
 ARG CONTAINER_APP_UID=1000
 ARG DEBIAN_FRONTEND=noninteractive
@@ -39,6 +45,7 @@ ENV TT_METAL_COMMIT_SHA_OR_TAG=${TT_METAL_COMMIT_SHA_OR_TAG} \
 # Environment variables defined by other env vars
 ENV PYTHONPATH=${TT_METAL_HOME} \
     PYTHON_ENV_DIR=${TT_METAL_HOME}/python_env \
+    TT_METAL_DEVICE_BUILD=${TT_METAL_HOME}/build \
     LD_LIBRARY_PATH=${TT_METAL_HOME}/build/lib \
     PATH="$CARGO_HOME/bin:$PATH"
 
@@ -86,15 +93,29 @@ ENV UV_HTTP_RETRIES=10
 # A full-history clone of tt-metal has taken over an hour on CI, connection dropped ("fatal: early
 # EOF"). Only the pinned commit is needed, so fetch just that (matches the shallow
 # clone already used by tt-media-server/Dockerfile).
+# Models that import tt-transformers (TTTv2 moved out of tt-metal in tenstorrent/tt-metal#59548)
+# pin it in their requirements.txt; the serving image must install it or importing the model
+# fails. Collect those pins and install them with --no-deps, as the model READMEs do:
+# tt-transformers declares a released ttnn, and a resolving install would replace the ttnn
+# built here. Two models pinning different commits fail the build instead of leaving one of
+# them on the other's version.
+# Python 3.12: vllm-tt-plugin is on vLLM >= 0.32, which needs Python >= 3.11, while create_venv.sh
+# defaults to 3.10 on Ubuntu 22.04. The venv is created first and ttnn is built with it active,
+# because build_metal.sh compiles the bindings for the python3 on PATH (otherwise the base image's
+# 3.10 /opt/venv). --bundle-python copies the uv-managed interpreter into the venv (_python/), so the
+# runtime stage, which does not copy uv's interpreter store, still has it. --force lets a retry replace
+# a venv that a failed attempt left behind.
 RUN /bin/bash -c "git clone --depth 1 https://github.com/tenstorrent-metal/tt-metal.git ${TT_METAL_HOME} \
     && cd ${TT_METAL_HOME} \
     && git fetch --depth 1 origin ${TT_METAL_COMMIT_SHA_OR_TAG} \
     && git checkout ${TT_METAL_COMMIT_SHA_OR_TAG} \
     && git submodule update --init --recursive \
-    && bash ./build_metal.sh \
-    && ( for i in 1 2 3 4 5; do CXX=clang++-17 CC=clang-17 bash ./create_venv.sh && exit 0; echo 'create_venv.sh failed, retrying in 30s'; sleep 30; done; exit 1 ) \
+    && ( for i in 1 2 3 4 5; do CXX=clang++-17 CC=clang-17 bash ./create_venv.sh --python-version 3.12 --bundle-python --force && exit 0; echo 'create_venv.sh failed, retrying in 30s'; sleep 30; done; exit 1 ) \
     && source ${PYTHON_ENV_DIR}/bin/activate \
+    && bash ./build_metal.sh \
     && if [ -f 'models/demos/qwen25_vl/requirements.txt' ]; then uv pip install -r models/demos/qwen25_vl/requirements.txt; fi \
+    && grep -rhE --include=requirements.txt '^tt[-_]transformers[[:space:]]*[@=<>~!]' models | sort -u > /tmp/tt-transformers-requirements.txt \
+    && if [ -s /tmp/tt-transformers-requirements.txt ]; then uv pip install --no-deps -r /tmp/tt-transformers-requirements.txt; fi \
     && rm -rf ${TT_METAL_HOME}/.git \
     && { uv cache clean || echo 'WARN: uv cache clean failed'; true; }"
 
@@ -109,6 +130,36 @@ RUN /bin/bash -c "git clone https://github.com/tenstorrent/vllm-tt-plugin.git ${
     && source docs/install-vllm-tt.sh \
     && rm -rf ${vllm_tt_plugin_dir}/.git \
     && { uv cache clean || echo 'WARN: uv cache clean failed'; true; }"
+
+# The optional source is supplied by the authenticated caller as a sanitized
+# exact-commit build context. Its read-only mount is not committed to a layer.
+# Installing without dependencies preserves the image's pinned tt-metal/vLLM stack.
+RUN --mount=type=bind,from=quetzal_source,source=.,target=/tmp/quetzal-source-ro,ro \
+    set -eu; \
+    if [ -n "${TT_QUETZAL_COMMIT_SHA}" ]; then \
+      printf '%s' "${TT_QUETZAL_COMMIT_SHA}" | grep -Eq '^[0-9a-f]{40}$' \
+        || { echo 'TT_QUETZAL_COMMIT_SHA must be a lowercase 40-hex commit' >&2; exit 1; }; \
+      test -s /tmp/quetzal-source-ro/pyproject.toml \
+        || { echo 'Quetzal source context is required for a Quetzal build' >&2; exit 1; }; \
+      mkdir -p /tmp/quetzal-source /tmp/quetzal-wheel; \
+      cp -a /tmp/quetzal-source-ro/. /tmp/quetzal-source/; \
+      cd /tmp/quetzal-source; \
+      . "${PYTHON_ENV_DIR}/bin/activate"; \
+      uv build --wheel --out-dir /tmp/quetzal-wheel; \
+      set -- /tmp/quetzal-wheel/*.whl; \
+      [ "$#" -eq 1 ] && [ -f "$1" ] \
+        || { echo 'Quetzal build must produce exactly one wheel' >&2; exit 1; }; \
+      uv pip install --no-cache-dir --no-deps "$1"; \
+      python -c 'import importlib.metadata as m; import serving.artifact_discovery; import tt_quetzalcoatlus.vllm_plugin; eps = [e for e in m.entry_points(group="vllm.general_plugins") if e.name == "quetzal_model_registry"]; assert len(eps) == 1; assert eps[0].value == "tt_quetzalcoatlus.vllm_plugin:register"'; \
+      cd /; \
+      rm -rf /tmp/quetzal-source /tmp/quetzal-wheel; \
+      { uv cache clean || echo 'WARN: uv cache clean failed'; true; }; \
+    elif [ -e /tmp/quetzal-source-ro/pyproject.toml ]; then \
+      echo 'Quetzal source context requires TT_QUETZAL_COMMIT_SHA' >&2; \
+      exit 1; \
+    else \
+      echo 'Building native-only image (TT_QUETZAL_COMMIT_SHA unset)'; \
+    fi
 
 # Build tt-smi in separate venv to avoid conflicts with tt-metal venv
 RUN /bin/bash -c "git clone https://github.com/tenstorrent/tt-smi.git ${TT_SMI_DIR} \
@@ -126,8 +177,11 @@ RUN /bin/bash -c "git clone https://github.com/tenstorrent/tt-smi.git ${TT_SMI_D
 # ==============================================================================
 FROM ${TT_METAL_DOCKERFILE_URL} AS runtime
 
-LABEL maintainer="Tom Stesco <tstesco@tenstorrent.com>" \
-    org.opencontainers.image.source=https://github.com/tenstorrent/tt-inference-server
+ARG TT_QUETZAL_COMMIT_SHA=""
+
+LABEL maintainer="Tenstorrent <support@tenstorrent.com>" \
+    org.opencontainers.image.source=https://github.com/tenstorrent/tt-inference-server \
+    org.opencontainers.image.quetzal.revision=${TT_QUETZAL_COMMIT_SHA}
 
 # IDENTICAL arguments and environment as builder stage
 ARG TT_METAL_COMMIT_SHA_OR_TAG
@@ -139,6 +193,7 @@ ARG APP_DIR="${HOME_DIR}/app"
 
 # IDENTICAL environment variables as builder stage
 ENV TT_METAL_COMMIT_SHA_OR_TAG=${TT_METAL_COMMIT_SHA_OR_TAG} \
+    TT_QUETZAL_COMMIT_SHA=${TT_QUETZAL_COMMIT_SHA} \
     SHELL=/bin/bash \
     TZ=America/Los_Angeles \
     CONTAINER_APP_USERNAME=${CONTAINER_APP_USERNAME} \
@@ -154,6 +209,7 @@ ENV TT_METAL_COMMIT_SHA_OR_TAG=${TT_METAL_COMMIT_SHA_OR_TAG} \
 # Environment variables defined by other env vars
 ENV PYTHONPATH=${TT_METAL_HOME}:${APP_DIR} \
     PYTHON_ENV_DIR=${TT_METAL_HOME}/python_env \
+    TT_METAL_DEVICE_BUILD=${TT_METAL_HOME}/build \
     LD_LIBRARY_PATH=${TT_METAL_HOME}/build/lib
 
 # Install only runtime dependencies + create IDENTICAL user
@@ -208,15 +264,18 @@ COPY --chown=${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} \
 COPY --chown=${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} \
     "VERSION" "${APP_DIR}/VERSION"
 
-# Fix venv symlinks after copy and install additional app requirements
-RUN cd ${PYTHON_ENV_DIR}/bin \
-    && rm -f python python3 \
-    && ln -s /usr/bin/python3 python3 \
-    && ln -s python3 python \
-    && /bin/bash -c "source ${PYTHON_ENV_DIR}/bin/activate \
+# Install additional app requirements. Do not re-link the venv's bin/python*: they point to the bundled
+# Python 3.12 interpreter (_python/) that ttnn was built against.
+RUN /bin/bash -c "source ${PYTHON_ENV_DIR}/bin/activate \
     && uv pip install --no-cache-dir -r ${APP_DIR}/requirements.txt \
     && uv cache clean" \
     && chown -R ${CONTAINER_APP_USERNAME}:${CONTAINER_APP_USERNAME} ${PYTHON_ENV_DIR}
+
+# Prove the plugin survived the builder-to-runtime copy and final requirements install.
+RUN if [ -n "${TT_QUETZAL_COMMIT_SHA}" ]; then \
+      /bin/bash -c "source '${PYTHON_ENV_DIR}/bin/activate' \
+        && python -c 'import importlib.metadata as m; import serving.artifact_discovery; import tt_quetzalcoatlus.vllm_plugin; eps = [e for e in m.entry_points(group=\"vllm.general_plugins\") if e.name == \"quetzal_model_registry\"]; assert len(eps) == 1; assert eps[0].value == \"tt_quetzalcoatlus.vllm_plugin:register\"'"; \
+    fi
 
 # Fix venv permissions (COPY --chown can break symlink permissions)
 RUN chmod -R +x ${PYTHON_ENV_DIR}/bin

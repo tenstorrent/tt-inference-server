@@ -8,6 +8,7 @@ templates:
 - weights:
     - openai/whisper-large-v3
     - distil-whisper/distil-large-v3
+  model_display_name: whisper-large-v3
   impl: whisper
   min_disk_gb: 15
   min_ram_gb: 6
@@ -35,6 +36,7 @@ templates:
 - weights:
     - openai/whisper-large-v3
     - distil-whisper/distil-large-v3
+  model_display_name: whisper-large-v3
   impl: whisper
   min_disk_gb: 15
   min_ram_gb: 6
@@ -56,6 +58,7 @@ templates:
 - weights:
     - openai/whisper-large-v3
     - distil-whisper/distil-large-v3
+  model_display_name: whisper-large-v3
   impl: whisper
   min_disk_gb: 15
   min_ram_gb: 6
@@ -117,6 +120,20 @@ templates:
   status: EXPERIMENTAL
 
 - weights:
+    - propritery/tts-2
+  impl: tt_tts
+  min_disk_gb: 15
+  min_ram_gb: 6
+  model_type: TEXT_TO_SPEECH
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: QUAD_GALAXY
+      max_concurrency: 16
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
+- weights:
     - microsoft/speecht5_tts
   impl: speecht5_tts
   min_disk_gb: 15
@@ -130,4 +147,97 @@ templates:
       default_impl: true
       env_vars:
         TT_MESH_GRAPH_DESC_PATH: "../../tt-metal/tt_metal/fabric/mesh_graph_descriptors/p300_mesh_graph_descriptor.textproto"
+  status: EXPERIMENTAL
+
+# Qwen3-TTS on the cpp_server backend (MODEL_RUNNER_TYPE=tt_qwen3_tts), one
+# deployment per release; run_docker_server.py's _CPP_TTS_* tables route these
+# names there. Guide: tt-media-server/cpp_server/docs/QWEN3_TTS.md
+- weights:
+    - Qwen/Qwen3-TTS-12Hz-1.7B-Base
+  impl: qwen3_tts
+  min_disk_gb: 15
+  min_ram_gb: 8
+  model_type: TEXT_TO_SPEECH
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: N150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+    - device: P150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
+- weights:
+    - Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
+  impl: qwen3_tts
+  min_disk_gb: 15
+  min_ram_gb: 8
+  model_type: TEXT_TO_SPEECH
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: N150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+    - device: P150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
+- weights:
+    - Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign
+  impl: qwen3_tts
+  min_disk_gb: 15
+  min_ram_gb: 8
+  model_type: TEXT_TO_SPEECH
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: N150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+    - device: P150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
+- weights:
+    - Qwen/Qwen3-TTS-12Hz-0.6B-Base
+  impl: qwen3_tts
+  min_disk_gb: 15
+  min_ram_gb: 8
+  model_type: TEXT_TO_SPEECH
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: N150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+    - device: P150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
+- weights:
+    - Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+  impl: qwen3_tts
+  min_disk_gb: 15
+  min_ram_gb: 8
+  model_type: TEXT_TO_SPEECH
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: N150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+    - device: P150
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
   status: EXPERIMENTAL

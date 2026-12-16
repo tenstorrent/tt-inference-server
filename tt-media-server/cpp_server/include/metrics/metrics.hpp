@@ -10,9 +10,11 @@
 #include <prometheus/registry.h>
 #include <prometheus/summary.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -21,6 +23,8 @@
 #include <thread>
 #include <unordered_map>
 #include <variant>
+
+#include "metrics/tts_conditioning_stage.hpp"
 
 namespace tt::metrics {
 
@@ -124,6 +128,77 @@ class ServerMetrics {
    */
   void onPrefixCacheLookup(uint32_t promptTokens, uint32_t matchedTokens);
 
+  /**
+   * Record how long one conditioning stage took for a TTS request. Called once
+   * per stage that actually ran, at most four times per request.
+   *
+   * Stages that did not run are not observed at all, rather than observed as
+   * zero: a `voice_encode` sample of 0 would otherwise be indistinguishable
+   * from a cache hit and would drag every quantile for that stage toward zero.
+   *
+   * Writes the Summary directly rather than via the event queue — this is
+   * per-request, not per-token, frequency, and prometheus-cpp Summary::Observe
+   * takes its own mutex, so calling from Drogon request threads and from the
+   * TTS audio-drain threads is safe.
+   */
+  void onTtsConditioning(TtsConditioningStage stage, double seconds);
+
+  /**
+   * Record a finished TTS request's total time, from service entry (before any
+   * conditioning) through delivery of its terminal event. Conditioning is
+   * measured inside this interval, which is what lets it be read as a share of
+   * engine time rather than an unrelated number.
+   * Same direct-write rationale as onTtsConditioning().
+   */
+  void onTtsRequestDuration(double seconds);
+
+  /**
+   * Video service telemetry (one set of series per server, no model label).
+   * All are per-task / per-sweep frequency, so they write directly.
+   *
+   * Phases of `onVideoOverhead`: the server-side cost around the device run,
+   * i.e. what a request pays on top of the generation itself.
+   */
+  enum class VideoOverheadPhase : size_t {
+    RequestWrite = 0,  // request-<id>.json written to the payload dir
+    ShmEnqueue,        // push into the shm task queue
+    ResponseHandling,  // response json read + callback + cleanup
+    Count
+  };
+  /** Task taken by a worker; `queueWaitSeconds` = submit -> claim. */
+  void onVideoTaskClaimed(double queueWaitSeconds);
+  /** Task result arrived. `generationSeconds` is the worker's own measurement,
+   *  `e2eSeconds` runs from submit to the result being popped. */
+  void onVideoTaskDone(bool ok, double generationSeconds, double e2eSeconds);
+  void onVideoOverhead(VideoOverheadPhase phase, double seconds);
+  /**
+   * Denoising and VAE decode time of one finished video, as the model runner
+   * measured them (see VideoStageTimings). One histogram sample per stage that
+   * was timed, labelled with the device group and the output resolution
+   * ("WxH" or "unknown"), as the Python server's video stage metrics.
+   */
+  void onVideoStages(const std::string& device, const std::string& resolution,
+                     std::optional<double> denoiseSeconds,
+                     std::optional<double> vaeSeconds);
+  /** Jobs currently in the store, by status (queued, in_progress, ...). */
+  void setVideoJobs(const std::array<size_t, 6>& byStatus);
+  void onVideoSweep(size_t evicted, size_t stuck);
+
+  /**
+   * Canary monitor (services/canary_monitor.hpp). The same series as the
+   * Python server (telemetry_client.py): tt_canary_state{model_type,state},
+   * tt_canary_failures_total{model_type,depth},
+   * tt_canary_probe_latency_seconds{model_type,depth} and
+   * tt_canary_last_success_timestamp{model_type}. `depth` is "shallow" or
+   * "deep". They only export what the monitor saw; nothing reads them back.
+   */
+  void setCanaryState(const std::string& modelType, const std::string& state,
+                      const std::vector<std::string>& allStates);
+  void onCanaryMiss(const std::string& modelType, const std::string& depth);
+  void onCanarySuccess(const std::string& modelType, const std::string& depth,
+                       double latencySeconds);
+  /** result: "ok", "failed" or "gave_up". */
+
   /** Render the full registry in Prometheus text exposition format. */
   std::string renderText() const;
 
@@ -219,6 +294,34 @@ class ServerMetrics {
   // --- token-count histograms ---
   prometheus::Histogram* request_prompt_tokens_{nullptr};
   prometheus::Histogram* request_generation_tokens_{nullptr};
+
+  // --- TTS conditioning summaries (one per stage, plus the denominator) ---
+  // The family itself is not kept: every stage series is pre-created in the
+  // constructor, so nothing on the request path ever has to Add() a label set.
+  std::array<prometheus::Summary*, TTS_CONDITIONING_STAGE_COUNT>
+      tts_conditioning_{};
+  prometheus::Summary* tts_request_duration_seconds_{nullptr};
+
+  // --- video service ---------------------------------------------------------
+  prometheus::Histogram* video_queue_wait_seconds_{nullptr};
+  prometheus::Histogram* video_generation_seconds_{nullptr};
+  prometheus::Histogram* video_e2e_ok_seconds_{nullptr};
+  prometheus::Histogram* video_e2e_error_seconds_{nullptr};
+  prometheus::Counter* video_tasks_ok_{nullptr};
+  prometheus::Counter* video_tasks_error_{nullptr};
+  std::array<prometheus::Histogram*,
+             static_cast<size_t>(VideoOverheadPhase::Count)>
+      video_overhead_{};
+  std::array<prometheus::Gauge*, 6> video_jobs_{};
+  prometheus::Family<prometheus::Histogram>* video_denoise_seconds_{nullptr};
+  prometheus::Family<prometheus::Histogram>* video_vae_decode_seconds_{nullptr};
+  prometheus::Counter* video_sweep_evicted_{nullptr};
+  prometheus::Counter* video_sweep_stuck_{nullptr};
+  // --- canary monitor --------------------------------------------------------
+  prometheus::Family<prometheus::Gauge>* canaryStateFamily{nullptr};
+  prometheus::Family<prometheus::Counter>* canaryFailuresFamily{nullptr};
+  prometheus::Family<prometheus::Histogram>* canaryLatencyFamily{nullptr};
+  prometheus::Family<prometheus::Gauge>* canaryLastSuccessFamily{nullptr};
 };
 
 }  // namespace tt::metrics

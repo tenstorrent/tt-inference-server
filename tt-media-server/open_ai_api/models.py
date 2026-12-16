@@ -2,9 +2,12 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
+import os
+
 from config.constants import ModelRunners, ModelServices
 from config.settings import settings
 from domain.base_request import BaseRequest
+from domain.generation_models import GENERATION_MODELS
 from domain.image_edit_request import ImageEditRequest
 from domain.image_generate_request import BaseImageRequest, ImageGenerateRequest
 from domain.image_to_image_request import ImageToImageRequest
@@ -32,7 +35,7 @@ def _resolve_image_request_model():
     return MODEL_RUNNER_TO_REQUEST_MAP.get(settings.model_runner, BaseRequest)
 
 
-@router.get("/v1/models")
+@router.api_route("/v1/models", methods=["GET", "HEAD"])
 def list_models():
     """
     List current model. OpenAI-compatible endpoint.
@@ -42,6 +45,9 @@ def list_models():
         model_id = settings.vllm.model
     else:
         model_id = settings.model_weights_path
+    # SERVED_MODEL_NAME decouples the console/API display name from the checkpoint
+    # path in settings.model_weights_path (which is also the HF download ref).
+    model_id = os.environ.get("SERVED_MODEL_NAME") or model_id
     if not model_id:
         return {"object": "list", "data": []}
 
@@ -55,5 +61,9 @@ def list_models():
     if settings.model_service == ModelServices.IMAGE.value:
         model_entry["id"] = settings.model_runner
         model_entry["schema"] = _resolve_image_request_model().model_json_schema()
+    elif settings.model_service == ModelServices.GENERATION.value:
+        model = GENERATION_MODELS[settings.model_runner]
+        model_entry["id"] = model.id
+        model_entry["schema"] = model.request.model_json_schema()
 
     return {"object": "list", "data": [model_entry]}

@@ -7,12 +7,18 @@ while VLM image/text perf is driven separately by the guidellm ``omni_modal_imag
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from reference_config.benchmarking.benchmark_config import get_benchmark_config
-from llm_module.benchmark_configs import get_llm_configs
-from workflows.model_spec import MODEL_SPECS
-from workflows.workflow_types import ModelType
+from llm_module.benchmark_configs import ensure_custom_dataset, get_llm_configs
+from llm_module.config import LLMRunConfig, ServerConnection
+from llm_module.target_checks import apply_target_checks
+from report_module.schema import Block
+from workflows.model_spec import MODEL_SPECS, load_templates_from_yaml
+from workflows.utils import get_repo_root_path
+from workflows.workflow_types import ModelType, ReportCheckTypes
 
 
 def _text_keys(params):
@@ -140,5 +146,231 @@ def test_configs_stay_hashable_with_targets_attached():
     )
 
 
+def test_block_granular_spec_selects_custom_dataset_from_model_spec():
+    templates = load_templates_from_yaml(
+        get_repo_root_path() / "workflows" / "model_specs" / "dev" / "llm.yaml"
+    )
+    spec = next(
+        t for t in templates if t.weights == ["google/diffusiongemma-26B-A4B-it"]
+    ).expand_to_specs()[0]
+    configs = get_llm_configs(spec, spec.device_type)
+
+    assert configs
+    for config in configs:
+        assert config.output_block_size == 256
+        assert config.custom_dataset_path == Path(
+            f"speed_bench_prompts_isl-{config.isl}_n-{config.num_prompts}.jsonl"
+        )
+
+
+def test_token_granular_specs_keep_random_dataset():
+    spec, _ = _specs_with_text_targets()[0]
+    for config in get_llm_configs(spec, spec.device_type):
+        assert config.output_block_size == 1
+        assert config.custom_dataset_path is None
+
+
+def _dataset_config(**overrides):
+    values = dict(isl=128, osl=128, max_concurrency=1, num_prompts=8)
+    values.update(overrides)
+    return LLMRunConfig(**values)
+
+
+def test_missing_custom_dataset_path_is_left_alone(tmp_path):
+    server = ServerConnection(
+        base_url="http://127.0.0.1",
+        service_port=8000,
+        model="google/diffusiongemma-26B-A4B-it",
+    )
+    config = _dataset_config()
+
+    assert ensure_custom_dataset(config, server, tmp_path) is config
+
+
+def test_existing_prompt_file_short_circuits_rebuild(monkeypatch, tmp_path):
+    from llm_module import speed_bench_prompts
+
+    def fail_rebuild(**_kwargs):
+        raise AssertionError("prompt file should be reused, not rebuilt")
+
+    monkeypatch.setattr(
+        speed_bench_prompts, "write_speed_bench_prompt_file", fail_rebuild
+    )
+    prompts_path = tmp_path / "speed_bench_prompts_isl-128_n-8.jsonl"
+    prompts_path.write_text('{"prompt": "existing"}\n')
+    server = ServerConnection(
+        base_url="http://127.0.0.1",
+        service_port=8000,
+        model="google/diffusiongemma-26B-A4B-it",
+    )
+
+    ensured = ensure_custom_dataset(
+        _dataset_config(custom_dataset_path=Path(prompts_path.name)),
+        server,
+        tmp_path,
+    )
+
+    assert ensured.custom_dataset_path == prompts_path
+
+
+def test_speed_bench_prompt_failure_does_not_fall_back_to_random(monkeypatch, tmp_path):
+    from llm_module import speed_bench_prompts
+
+    def fail_prompt_build(**_kwargs):
+        raise OSError("dataset unavailable")
+
+    monkeypatch.setattr(
+        speed_bench_prompts,
+        "write_speed_bench_prompt_file",
+        fail_prompt_build,
+    )
+    server = ServerConnection(
+        base_url="http://127.0.0.1",
+        service_port=8000,
+        model="google/diffusiongemma-26B-A4B-it",
+    )
+
+    with pytest.raises(RuntimeError, match="refusing to run a mislabeled"):
+        ensure_custom_dataset(
+            _dataset_config(
+                custom_dataset_path=Path("speed_bench_prompts_isl-128_n-8.jsonl")
+            ),
+            server,
+            tmp_path,
+        )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_qb2_enables_token_timing_without_changing_other_implementations():
+    templates = load_templates_from_yaml(
+        get_repo_root_path() / "workflows" / "model_specs" / "dev" / "llm.yaml"
+    )
+    found = False
+    for template in templates:
+        if "meta-llama/Llama-3.1-8B-Instruct" not in template.weights:
+            continue
+        for spec in template.expand_to_specs():
+            configs = get_llm_configs(spec, spec.device_type)
+            is_qb2 = spec.impl.impl_id == "llama31_8b_qb2"
+            if is_qb2:
+                found = True
+                assert configs
+            assert all(c.token_timing == is_qb2 for c in configs)
+            assert all(c.require_complete_metrics == is_qb2 for c in configs)
+            for config in configs:
+                if not config.targets:
+                    continue
+                # Exercise the catalogue -> sweep -> grading path, not just
+                # the flag. Missing metrics must fail QB2 qualification while
+                # existing implementations retain their NA behavior.
+                block = apply_target_checks(Block(kind="benchmarks", data={}), config)
+                expected = ReportCheckTypes.FAIL if is_qb2 else ReportCheckTypes.NA
+                assert block.data["target_check"] == expected
+    assert found
+
+
+def test_fixed_targets_require_the_reference_request_count():
+    templates = load_templates_from_yaml(
+        get_repo_root_path() / "workflows/model_specs/dev/llm.yaml"
+    )
+    spec = next(
+        s
+        for t in templates
+        for s in t.expand_to_specs()
+        if s.impl.impl_id == "llama31_8b_qb2"
+    )
+    configs = get_llm_configs(spec, spec.device_type)
+    expected = {
+        (128, 128, 1, 8),
+        (2048, 128, 1, 8),
+        (8192, 128, 1, 8),
+        (2048, 128, 32, 32),
+    }
+    assert _cfg_keys([c for c in configs if c.targets]) == expected
+    for config in configs:
+        if config.targets:
+            assert config.full_workload_warmup
+            assert config.repetitions == 3
+        else:
+            assert not config.full_workload_warmup
+            assert config.repetitions == 1
+    # Same shape, different request count: cannot use the cohort reference.
+    assert any(
+        c.isl == 2048
+        and c.max_concurrency == 32
+        and c.num_prompts == 128
+        and not c.targets
+        for c in configs
+    )
+
+
+def _qb2_review_spec():
+    return next(
+        s
+        for t in load_templates_from_yaml(
+            get_repo_root_path() / "workflows/model_specs/dev/llm.yaml"
+        )
+        for s in t.expand_to_specs()
+        if s.impl.impl_id == "llama31_8b_qb2"
+    )
+
+
+def test_named_fixed_workload_preserves_legacy_sweep():
+    from dataclasses import asdict
+
+    spec = _qb2_review_spec()
+    spec.metadata.pop("benchmark_protocol", None)
+    spec.metadata["benchmark_token_timing"] = True
+    legacy = get_llm_configs(spec, spec.device_type)
+    spec.metadata.pop("benchmark_token_timing")
+    spec.metadata.update(benchmark_protocol="fixed_workload", benchmark_repetitions=3)
+    named = get_llm_configs(spec, spec.device_type)
+    assert [asdict(c) for c in named] == [asdict(c) for c in legacy]
+    spec.metadata["benchmark_repetitions"] = 5
+    assert all(
+        c.repetitions == (5 if c.targets else 1)
+        for c in get_llm_configs(spec, spec.device_type)
+    )
+
+
+@pytest.mark.parametrize("repetitions", [0, -1, True, 1.5])
+def test_fixed_workload_rejects_invalid_repetitions(repetitions):
+    spec = _qb2_review_spec()
+    spec.metadata["benchmark_repetitions"] = repetitions
+    with pytest.raises(ValueError, match="positive integer"):
+        get_llm_configs(spec, spec.device_type)
+
+
+def test_unknown_benchmark_protocol_fails_before_running():
+    spec = _qb2_review_spec()
+    spec.metadata["benchmark_protocol"] = "fixed_worklaod"
+    with pytest.raises(ValueError, match="Unknown benchmark protocol"):
+        get_llm_configs(spec, spec.device_type)
+
+
+def _multi_user_spec():
+    return next(
+        s
+        for s in MODEL_SPECS.values()
+        if s.model_type == ModelType.LLM and s.device_model_spec.max_concurrency >= 8
+    )
+
+
+def test_concurrency_sweeps_widen_the_sweep_and_smoke_test_ignores_them():
+    spec = _multi_user_spec()
+    dev = spec.device_type
+
+    plain = get_llm_configs(spec, dev)
+    swept = get_llm_configs(spec, dev, concurrency_sweeps=True)
+    assert {c.max_concurrency for c in plain} < {c.max_concurrency for c in swept}
+    assert 2 in {c.max_concurrency for c in swept}
+
+    smoke = get_llm_configs(
+        spec, dev, limit_samples_mode="smoke-test", concurrency_sweeps=True
+    )
+    assert _cfg_keys(smoke) == _cfg_keys(
+        get_llm_configs(spec, dev, limit_samples_mode="smoke-test")
+    )
