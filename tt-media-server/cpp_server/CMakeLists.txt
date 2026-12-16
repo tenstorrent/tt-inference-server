@@ -1080,6 +1080,12 @@ target_include_directories(tts_outbox_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+add_executable(tts_admission_test tests/unit/services/tts_admission_test.cpp)
+target_link_libraries(tts_admission_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_admission_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
 add_executable(tts_queued_cancels_test tests/unit/runners/tts_queued_cancels_test.cpp)
 target_link_libraries(tts_queued_cancels_test PRIVATE GTest::gtest_main)
 target_include_directories(tts_queued_cancels_test PRIVATE
@@ -1482,6 +1488,7 @@ endif()
 gtest_discover_tests(sequence_test)
 gtest_discover_tests(tts_outbox_test)
 gtest_discover_tests(tts_queued_cancels_test)
+gtest_discover_tests(tts_admission_test)
 gtest_discover_tests(lockfree_queue_test)
 gtest_discover_tests(tokenizer_test)
 gtest_discover_tests(tts_prompt_compiler_test)

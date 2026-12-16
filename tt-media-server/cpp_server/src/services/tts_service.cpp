@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "services/tts_admission.hpp"
 #include "utils/logger.hpp"
 #include "utils/tts_traffic_log.hpp"
 
@@ -161,16 +163,11 @@ bool TtsService::generate(domain::tts::TtsRequest request,
   // Stamped before preprocessing so the traffic record's ttfc/total cover
   // the whole server-side life of the request, not just post-admission.
   const uint64_t receivedMonoUs = utils::tts_traffic::monoNowUs();
-  auto task = prepareTask(request);
-  TT_LOG_INFO(
-      "[TtsService] Prepared TTS task task_id={} promptTokens={} "
-      "voiceWavPcm={}",
-      task.task_id, task.promptTokens.size(), task.voiceWavPcm.size());
 
   // Built before admission so a rejected request is still described by the
-  // same fields as an accepted one; inflight is filled in under the lock.
+  // same fields as an accepted one.
   utils::tts_traffic::ArrivalInfo arrival;
-  arrival.taskId = task.task_id;
+  arrival.taskId = request.task_id;
   arrival.text = &request.text;
   arrival.description = request.description.has_value() ? &*request.description : nullptr;
   arrival.speechIds = &request.promptSpeechIds;
@@ -182,19 +179,35 @@ bool TtsService::generate(domain::tts::TtsRequest request,
   arrival.clientRequestId =
       request.clientRequestId.has_value() ? &*request.clientRequestId : nullptr;
   arrival.wireFormat = request.wireFormat.c_str();
-  arrival.promptTokens = task.promptTokens.size();
   arrival.receivedMonoUs = receivedMonoUs;
   arrival.capacity = capacityLimit();
 
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    arrival.inflightOnArrival = callbacks.size();
-    if (callbacks.size() >= capacityLimit()) {
-      utils::tts_traffic::onRejected(arrival, "rejected_capacity");
-      throw QueueFullException{};
-    }
-    callbacks.emplace(task.task_id, std::move(callback));
+  // At capacity a request is turned away before its prompt is prepared, and
+  // its record is written with the lock released: the audio thread takes this
+  // lock for every chunk it delivers (see admitInOrder).
+  std::optional<domain::tts::TtsTask> admitted;
+  const AdmitResult admission = admitInOrder(
+      mutex, capacityLimit(), [this] { return callbacks.size(); },
+      [&] { return prepareTask(request); },
+      [&](domain::tts::TtsTask&& prepared, size_t inflight) {
+        arrival.inflightOnArrival = inflight;
+        callbacks.emplace(prepared.task_id, std::move(callback));
+        admitted = std::move(prepared);
+      },
+      [&](size_t inflight, const domain::tts::TtsTask* prepared) {
+        arrival.inflightOnArrival = inflight;
+        arrival.promptTokens = prepared != nullptr ? prepared->promptTokens.size() : 0;
+        utils::tts_traffic::onRejected(arrival, "rejected_capacity");
+      });
+  if (admission != AdmitResult::Admitted) {
+    throw QueueFullException{};
   }
+  const domain::tts::TtsTask& task = *admitted;
+  TT_LOG_INFO(
+      "[TtsService] Prepared TTS task task_id={} promptTokens={} "
+      "voiceWavPcm={}",
+      task.task_id, task.promptTokens.size(), task.voiceWavPcm.size());
+  arrival.promptTokens = task.promptTokens.size();
   utils::tts_traffic::onArrival(arrival);
 
   if (!queueManager->taskQueue->tryPush(
