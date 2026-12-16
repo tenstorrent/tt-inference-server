@@ -17,6 +17,7 @@
 
 #include "config/defaults.hpp"
 #include "config/settings.hpp"
+#include "domain/video/video_deployment.hpp"
 #include "metrics/metrics.hpp"
 #include "runtime/runners/runner_registry.hpp"
 #include "runtime/runners/video_device_runner.hpp"
@@ -174,6 +175,22 @@ void releaseDeviceContextOnThisThread() {
   ::dlclose(lib);
 }
 
+// Outputs are published only where a client can read their URL: on a
+// deployment without /v1/jobs an upload would never be seen.
+std::unique_ptr<utils::OutputStore> outputStoreForDeployment() {
+  if (domain::video::servesGenerationsApi(
+          domain::video::servedVideoDeployment())) {
+    return utils::OutputStore::fromEnv();
+  }
+  const char* store = std::getenv("OUTPUT_STORE");
+  if (store != nullptr && std::string(store) == "s3") {
+    TT_LOG_WARN(
+        "[VideoService] OUTPUT_STORE=s3 is ignored: this deployment does not "
+        "serve /v1/jobs, so no output is published");
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 // Output folder of the real device runner: where results may be deleted, and
@@ -228,7 +245,8 @@ VideoService::VideoService(
       jobs(
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)) {
+          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()) {
   std::filesystem::create_directories(payloadDir);
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
@@ -253,6 +271,7 @@ VideoService::VideoService(config::VideoConfig config)
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
           envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()),
       inProcess_(true) {
   videoConfig.worker_id = 0;
   videoConfig.visible_devices = config::visibleDevicesForWorker(0);
@@ -502,9 +521,23 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
   try {
     submitRequestAsync(
         std::move(request), [this, taskId](domain::video::VideoResponse&& r) {
+          // Published before the job completes. A failed upload leaves no
+          // key, so the job completes and its URL is the content route.
+          std::string outputKey;
+          if (r.error.empty()) {
+            try {
+              outputKey = publishJobOutput(taskId, r.videoPath);
+            } catch (const std::exception& e) {
+              TT_LOG_WARN(
+                  "[VideoService] Task {}: output upload failed, serving the "
+                  "local copy: {}",
+                  taskId, e.what());
+            }
+          }
           // Counted by what the job ended as: a cancelled or
           // stale job's discarded result is not an "ok" task.
-          if (const auto ok = jobs.complete(taskId, r.videoPath, r.error)) {
+          if (const auto ok =
+                  jobs.complete(taskId, r.videoPath, r.error, outputKey)) {
             auto& metrics = tt::metrics::ServerMetrics::instance();
             metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
             if (*ok) recordVideoStages(r);
@@ -551,6 +584,31 @@ Json::Value VideoService::listJobs() const { return jobs.list(); }
 
 std::optional<std::string> VideoService::jobResultPath(uint32_t jobId) const {
   return jobs.resultPath(jobId);
+}
+
+std::optional<std::string> VideoService::jobOutputUrl(uint32_t jobId) const {
+  if (!outputStore_) return std::nullopt;
+  const auto key = jobs.outputKey(jobId);
+  if (!key) return std::nullopt;
+  return outputStore_->presignedUrl(*key);
+}
+
+std::string VideoService::publishJobOutput(uint32_t taskId,
+                                           const std::string& videoPath) {
+  // `mock://` results are not files, and a path outside the output dir is
+  // failed by jobs.complete().
+  if (!outputStore_ || videoPath.empty() ||
+      videoPath.rfind("mock://", 0) == 0 ||
+      !jobs.isResultPathAllowed(videoPath)) {
+    return {};
+  }
+  // complete() drops the result of a job that was deleted, cancelled or
+  // failed while it ran.
+  const auto job = jobs.get(taskId);
+  if (!job) return {};
+  const std::string status = (*job)["status"].asString();
+  if (status != "queued" && status != "in_progress") return {};
+  return outputStore_->upload(videoPath, (*job)["id"].asString(), "video/mp4");
 }
 
 std::optional<Json::Value> VideoService::cancelJob(uint32_t jobId) {

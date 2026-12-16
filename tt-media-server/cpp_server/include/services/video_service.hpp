@@ -26,6 +26,7 @@
 #include "services/canary_monitor.hpp"
 #include "services/request_pipeline.hpp"
 #include "services/video_job_store.hpp"
+#include "utils/output_store.hpp"
 
 namespace tt::services {
 
@@ -97,6 +98,8 @@ class VideoService
   std::optional<Json::Value> getJob(uint32_t jobId) const;
   Json::Value listJobs() const;
   std::optional<std::string> jobResultPath(uint32_t jobId) const;
+  /** Presigned output store URL of a completed job that was published. */
+  std::optional<std::string> jobOutputUrl(uint32_t jobId) const;
   /** Whether a result file the runner reported may be served: the same rule a
    *  job's result goes through (inside the output directory). Used by the sync
    *  path, which has no job. */
@@ -140,6 +143,12 @@ class VideoService
   void stopSweeper();
 
   VideoJobStore jobs;
+  // Set when OUTPUT_STORE is s3: a job's mp4 is published there before the
+  // job completes.
+  std::unique_ptr<utils::OutputStore> outputStore_;
+  /** Publishes a finished job's mp4; returns its object key, or empty when
+   *  there is nothing to publish. Throws utils::OutputUploadError. */
+  std::string publishJobOutput(uint32_t taskId, const std::string& videoPath);
 
   // Telemetry: when each task was handed to the pipeline (for e2e time).
   void refreshJobGauges() const;

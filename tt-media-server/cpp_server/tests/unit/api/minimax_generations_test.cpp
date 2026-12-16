@@ -148,6 +148,10 @@ TEST(MiniMaxGenerations, JobShape) {
   EXPECT_EQ(o["type"].asString(), "video");
   EXPECT_EQ(o["seed"].asInt(), 0);
   EXPECT_EQ(o["duration"].asInt(), 5);
+  EXPECT_EQ(miniMaxGenerationsJob(job.toPublicJson(),
+                                  "https://s/o")["outputs"][0]["url"]
+                .asString(),
+            "https://s/o");
   unsetenv("MODEL_RUNNER");
 }
 
