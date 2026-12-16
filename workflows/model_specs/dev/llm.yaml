@@ -125,6 +125,7 @@ templates:
     - device: P300X2
       max_concurrency: 32
       max_context: 131072  # 128 * 1024
+      max_tokens_all_users_override: 3600000  # the KV pool (DFLASH_KV_TOKENS), shared across the 32 users
       benchmark_endpoint: completions  # the same Harmony model as the plain entry: see its benchmark_endpoint
       env_vars:
         TT_MODEL_CLASS_OVERRIDES: "TTGptOssForCausalLM=models.demos.gpt_oss.tt.dflash.vllm_batched:GptOssBatchedDFlashForCausalLM"
