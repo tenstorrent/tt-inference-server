@@ -6,6 +6,14 @@
 # on the way in and last on the way out, so this one wraps everything else.
 # Cross-cutting concerns (headers, rate limits, audit logging) belong here;
 # opt-in Bearer API-key authentication lives beside it in 01-bearer-auth.yml.
+#
+# Ordering note: `universal` and `bearer-auth` both use `priority: 0`, so
+# `universal` runs first (files load in name order). Today this policy only
+# sets response headers. Any request stage added here runs before the key
+# check, so it must not need the request body and must not touch
+# `Authorization` — otherwise the body is read before the 401 or the key
+# check breaks. If such a stage is ever needed, give `bearer-auth`
+# `priority: -1`.
 name: universal
 description: Cross-cutting behaviour for all traffic.
 priority: 0

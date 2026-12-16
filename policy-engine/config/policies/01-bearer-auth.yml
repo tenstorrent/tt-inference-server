@@ -16,6 +16,13 @@
 # every other route (including /v1/pup/status and /v1/prompts/enhance)
 # requires `Authorization: Bearer <POLICY_ENGINE_API_KEY>`.
 #
+# Upstream auth: by default the client's `Authorization` header is forwarded
+# upstream unchanged. If the media server runs with a different `API_KEY`
+# than `POLICY_ENGINE_API_KEY`, requests will pass here and then get a 401
+# upstream. Either use the same key on both, set `upstream_token_env` below
+# to swap in the upstream key, or set `strip_header: true` and run the media
+# server with `NO_AUTH`.
+#
 # Fail-closed: if POLICY_ENGINE_AUTH_ENABLED=true and POLICY_ENGINE_API_KEY
 # is unset or empty, startup (and reload) fails rather than serving
 # unauthenticated traffic.
