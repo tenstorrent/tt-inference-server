@@ -56,9 +56,11 @@ EXPECTED = {
     },
     "deepcogito/cogito-v1-preview-llama-8B": {"mmlu_pro": 57.77},
     "Qwen/Qwen3-4B-Instruct-2507": {"r1_gpqa_diamond": 62.0, "mmlu_pro": 69.6},
+    # mmlu_pro NA until its GPU reference (scripts/gpu_reference_colab/) lands.
     "upstage/SOLAR-10.7B-Instruct-v1.0": {
         "leaderboard_ifeval": 40.3,
         "leaderboard_math_hard": 5.22,
+        "mmlu_pro": None,
     },
     "01-ai/Yi-1.5-9B-Chat": {
         "leaderboard_ifeval": 55.08,
@@ -98,7 +100,79 @@ EXPECTED = {
         "mmlu_pro": 63.3,
     },
     "ALLaM-AI/ALLaM-7B-Instruct-preview": {"ifeval": 38.08, "mmlu_pro": 30.4},
-    "Qwen/Qwen3.5-27B": {"r1_gpqa_diamond": 85.5},
+    # Agentic tasks mirror Qwen3.8-27B; the card values give no scaffold, so they
+    # grade NA until their colab GPU references land (issue #5353).
+    "Qwen/Qwen3.5-27B": {
+        "r1_gpqa_diamond": 85.5,
+        "terminal_bench_2_1": None,
+        "swe_bench_verified": None,
+    },
+    # wave18 Quetzal candidates (Open LLM Leaderboard v2, model card or paper citations).
+    "NousResearch/Hermes-3-Llama-3.2-3B": {
+        "leaderboard_ifeval": 31.05,
+        "leaderboard_math_hard": 3.8,
+    },
+    "01-ai/Yi-1.5-6B-Chat": {
+        "leaderboard_ifeval": 45.47,
+        "leaderboard_math_hard": 14.43,
+    },
+    "Qwen/Qwen2-7B-Instruct": {
+        "leaderboard_ifeval": 52.31,
+        "leaderboard_math_hard": 24.77,
+    },
+    "Qwen/Qwen2.5-Math-7B-Instruct": {
+        "leaderboard_ifeval": 20.7,
+        "leaderboard_math_hard": 56.13,
+    },
+    "allenai/Llama-3.1-Tulu-3-8B": {
+        "leaderboard_ifeval": 79.48,
+        "leaderboard_math_hard": 18.84,
+    },
+    "arcee-ai/Llama-3.1-SuperNova-Lite": {
+        "leaderboard_ifeval": 76.89,
+        "leaderboard_math_hard": 16.46,
+    },
+    "01-ai/Yi-1.5-9B": {
+        "leaderboard_ifeval": 23.11,
+        "leaderboard_math_hard": 10.27,
+    },
+    "mistralai/Mistral-Nemo-Instruct-2407": {
+        "leaderboard_ifeval": 58.78,
+        "leaderboard_math_hard": 11.29,
+    },
+    "Qwen/Qwen2.5-Coder-14B": {
+        "leaderboard_ifeval": 27.73,
+        "leaderboard_math_hard": 20.43,
+    },
+    "Qwen/Qwen2.5-Coder-14B-Instruct": {
+        "leaderboard_ifeval": 65.25,
+        "leaderboard_math_hard": 30.51,
+    },
+    "Qwen/Qwen2.5-32B": {
+        "leaderboard_ifeval": 35.49,
+        "leaderboard_math_hard": 33.25,
+    },
+    "Qwen/Qwen2.5-Coder-32B": {
+        "leaderboard_ifeval": 39.19,
+        "leaderboard_math_hard": 28.12,
+    },
+    "01-ai/Yi-1.5-34B-Chat": {
+        "leaderboard_ifeval": 55.27,
+        "leaderboard_math_hard": 24.74,
+    },
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B": {
+        "r1_aime24": 55.5,
+        "r1_gpqa_diamond": 49.1,
+    },
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B": {
+        "r1_aime24": 69.7,
+        "r1_gpqa_diamond": 59.1,
+    },
+    "deepseek-ai/deepseek-coder-6.7b-instruct": {
+        "mbpp_instruct": 65.4,
+        "humaneval_instruct": 78.6,
+    },
+    "Qwen/Qwen3-4B-Thinking-2507": {"r1_gpqa_diamond": 65.8},
 }
 
 # Whether each cited Open LLM Leaderboard v2 run applied a chat template: the
@@ -139,6 +213,20 @@ OLL_CHAT_TEMPLATE = {
     "TinyLlama/TinyLlama_v1.1": False,
     "TinyLlama/TinyLlama-1.1B-Chat-v1.0": False,
     "upstage/SOLAR-10.7B-Instruct-v1.0": True,
+    # wave18 Quetzal candidates.
+    "01-ai/Yi-1.5-34B-Chat": True,
+    "01-ai/Yi-1.5-6B-Chat": True,
+    "01-ai/Yi-1.5-9B": False,
+    "allenai/Llama-3.1-Tulu-3-8B": True,
+    "arcee-ai/Llama-3.1-SuperNova-Lite": True,
+    "mistralai/Mistral-Nemo-Instruct-2407": True,
+    "NousResearch/Hermes-3-Llama-3.2-3B": True,
+    "Qwen/Qwen2-7B-Instruct": True,
+    "Qwen/Qwen2.5-32B": False,
+    "Qwen/Qwen2.5-Coder-14B": True,
+    "Qwen/Qwen2.5-Coder-14B-Instruct": True,
+    "Qwen/Qwen2.5-Coder-32B": False,
+    "Qwen/Qwen2.5-Math-7B-Instruct": True,
 }
 
 # Leaderboard tasks TTIS runs as-is; a citation of any other leaderboard metric
@@ -146,7 +234,12 @@ OLL_CHAT_TEMPLATE = {
 OLL_TASKS = ("leaderboard_ifeval", "leaderboard_math_hard")
 
 # No authoritative source exists for any task, so every task stays NA.
-ALL_NA = ["deepseek-ai/deepseek-math-7b-instruct"]
+ALL_NA = [
+    "deepseek-ai/deepseek-math-7b-instruct",
+    # QB2 business set: card scores are not like-for-like, so no published score is
+    # cited (Muse-Glimmer-30B is graded on its measured GPU references, #5353).
+    "meta-models/Muse-Glimmer-30B",
+]
 
 
 @pytest.mark.parametrize("repo", ALL_NA)
@@ -234,3 +327,58 @@ def test_generative_mmlu_pro_never_cites_loglikelihood_mmlu_pro():
             assert "leaderboard_mmlu_pro" not in ref, repo
             assert "Open LLM Leaderboard" not in ref, repo
             assert not ref.startswith(OLL_RESULTS), repo
+
+
+def test_gpt_oss_deep_reasoning_request_timeout_does_not_preempt_task_deadline():
+    """A request timeout must not turn a partial stream into a scored sample."""
+    tasks = {
+        task.task_name: task for task in _eval_config_map["openai/gpt-oss-120b"].tasks
+    }
+    for name in ("aime25", "gpqa_diamond_cot_zeroshot"):
+        task = tasks[name]
+        assert int(task.model_kwargs["timeout"]) >= task.wall_clock_timeout_seconds
+
+
+def test_qwen35_27b_tasks_think_against_a_thinking_off_serving_default():
+    """The quetzal Qwen3.5-27B row serves enable_thinking=false by default, while
+    the card's GPQA 85.5 and Qwen3.8-27B's agentic runs are thinking mode.
+
+    Every task must therefore turn thinking on per request, or it would be graded
+    in a different mode than its reference."""
+    from llm_module.request_overrides import resolve_request_body
+
+    tasks = {t.task_name: t for t in _eval_config_map["Qwen/Qwen3.5-27B"].tasks}
+    assert resolve_request_body(tasks["r1_gpqa_diamond"]) == {
+        "chat_template_kwargs": {"enable_thinking": True}
+    }
+    assert tasks["r1_gpqa_diamond"].use_chat_api is True
+    tb = tasks["terminal_bench_2_1"].agentic_eval_config.agent_kwargs
+    assert tb["llm_kwargs"]["extra_body"]["chat_template_kwargs"] == {
+        "enable_thinking": True
+    }
+    swe = tasks["swe_bench_verified"].agentic_eval_config.agent_kwargs
+    assert swe["config"]["model"]["model_kwargs"]["extra_body"][
+        "chat_template_kwargs"
+    ] == {"enable_thinking": True}
+
+
+def test_gemma4_31b_tasks_request_thinking_themselves():
+    """gemma-4-31B-it's references (GPQA card 84.3 / H100 83.33, LiveCodeBench
+    and Terminal-Bench) are thinking mode and MMMU-Pro's GPU reference is a
+    thinking-off run, so each task pins its mode in its own requests instead
+    of relying on the serving entry's default."""
+    from llm_module.request_overrides import resolve_request_body
+
+    tasks = {t.task_name: t for t in _eval_config_map["google/gemma-4-31B-it"].tasks}
+    for name in ("r1_gpqa_diamond", "livecodebench"):
+        assert tasks[name].use_chat_api is True, name
+        assert resolve_request_body(tasks[name]) == {
+            "chat_template_kwargs": {"enable_thinking": True}
+        }, name
+    assert resolve_request_body(tasks["mmmu_pro_standard_cot"]) == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }
+    tb = tasks["terminal_bench_2"].agentic_eval_config.agent_kwargs
+    assert tb["llm_kwargs"]["extra_body"]["chat_template_kwargs"] == {
+        "enable_thinking": True
+    }

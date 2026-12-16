@@ -10,9 +10,9 @@ import subprocess
 import _bootstrap  # noqa: F401,E402  (sets sys.path for imports below)
 
 from workflows.model_spec import MODEL_SPECS
-from reference_config.evals.eval_config import EVAL_CONFIGS
 from workflows.workflow_types import DeviceTypes
 from workflows.utils import get_repo_root_path
+from workflow_module.target_pack import eval_config_for_spec
 
 
 def parse_arguments():
@@ -54,7 +54,7 @@ def filter_models(device_str, evals_only):
             continue
 
         # Filter by evals availability if requested
-        if evals_only and model_spec.hf_model_repo not in EVAL_CONFIGS:
+        if evals_only and eval_config_for_spec(model_spec) is None:
             continue
 
         filtered_models.append(model_spec)

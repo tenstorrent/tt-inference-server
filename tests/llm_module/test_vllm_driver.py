@@ -43,7 +43,8 @@ def test_remote_console_uses_base_url_and_skips_ready_check():
     assert set(json.loads(cmd[cmd.index("--extra-body") + 1])) == {"cache_salt"}
     header_values = cmd[cmd.index("--header") + 1 :]
     assert "Accept-Encoding=identity" in header_values
-    assert "Authorization=Bearer sk-test" in header_values
+    # The key goes by OPENAI_API_KEY: vllm bench serve prints its argv.
+    assert not any("sk-test" in arg for arg in cmd)
 
 
 def test_local_server_uses_host_port_and_truncation():
@@ -322,9 +323,107 @@ class TestBenchmarkCacheSalt:
     def test_explicit_salt_pins_it(self):
         assert _salt(_argv(_config(cache_salt="pinned"))) == "pinned"
 
-    def test_prompts_are_unchanged(self):
-        # Prompt generation keeps vLLM's default seed so results stay comparable
-        # with the measured targets; only the cache keys are isolated.
-        assert "--seed" not in _argv(_config())
+    def test_custom_dataset_runs_carry_a_salt_too(self):
         custom = _argv(_config(custom_dataset_path=Path("/tmp/prompts.jsonl")))
         assert _salt(custom).startswith("bench-")
+
+
+class TestBenchmarkPromptSeed:
+    """The TT servers ignore cache_salt, so the prompts themselves must not
+    repeat: vLLM's random prompt i at one seed is a prefix of prompt i at a
+    longer ISL, and a repeated point replays it exactly."""
+
+    def _run_all(self, monkeypatch, tmp_path, configs):
+        from llm_module.config import DriverContext
+        from llm_module.drivers import vllm as driver_module
+
+        seen = []
+        monkeypatch.setattr(
+            driver_module, "run_command", lambda cmd, **kw: seen.append(cmd) or 1
+        )
+        driver = driver_module.VLLMBenchDriver(vllm_binary="/venv/bin/vllm")
+        for config in configs:
+            driver.run(config, _local_server(), DriverContext(output_dir=tmp_path))
+        return seen
+
+    def test_every_invocation_gets_its_own_seed(self, monkeypatch, tmp_path):
+        # A sweep over ISLs, the same point twice (warmup + rep), and a
+        # token-timing point: no two invocations may share prompts.
+        configs = [_config(isl=isl) for isl in (32768, 65536, 65536)]
+        configs.append(_config(isl=65536, token_timing=True))
+        seeds = [_seed(cmd) for cmd in self._run_all(monkeypatch, tmp_path, configs)]
+        assert len(set(seeds)) == len(configs)
+
+    def test_token_timing_has_a_single_seed_flag(self):
+        assert _argv(_config(token_timing=True)).count("--seed") == 1
+
+
+def _local_server():
+    return ServerConnection(
+        base_url="http://127.0.0.1",
+        service_port=8000,
+        model="openai/gpt-oss-20b",
+        is_remote=False,
+    )
+
+
+def test_default_endpoint_is_chat():
+    cmd, _ = build_vllm_bench_serve_argv(
+        vllm_binary="vllm",
+        config=_config(),
+        server=_local_server(),
+        result_filename=_result_path(),
+    )
+
+    assert cmd[cmd.index("--backend") + 1] == "openai-chat"
+    assert cmd[cmd.index("--endpoint") + 1] == "/v1/chat/completions"
+
+
+def test_completions_endpoint_switches_backend_and_path():
+    cmd, _ = build_vllm_bench_serve_argv(
+        vllm_binary="vllm",
+        config=_config(endpoint="completions"),
+        server=_local_server(),
+        result_filename=_result_path(),
+    )
+
+    assert cmd[cmd.index("--backend") + 1] == "openai"
+    assert cmd[cmd.index("--endpoint") + 1] == "/v1/completions"
+    assert cmd[cmd.index("--dataset-name") + 1] == "random"
+
+
+def test_completions_endpoint_rejects_chat_only_workloads():
+    import pytest
+
+    for overrides in (
+        {"custom_dataset_path": Path("/tmp/speed_bench.jsonl")},
+        {"token_timing": True},
+    ):
+        with pytest.raises(ValueError, match="completions"):
+            build_vllm_bench_serve_argv(
+                vllm_binary="vllm",
+                config=_config(endpoint="completions", **overrides),
+                server=_local_server(),
+                result_filename=_result_path(),
+            )
+
+
+def test_unknown_endpoint_is_rejected():
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown benchmark endpoint"):
+        build_vllm_bench_serve_argv(
+            vllm_binary="vllm",
+            config=_config(endpoint="responses"),
+            server=_local_server(),
+            result_filename=_result_path(),
+        )
+
+
+def test_parser_names_a_non_default_endpoint():
+    from llm_module.parsers.vllm import VLLMBenchParser
+
+    raw = {"model_id": "openai/gpt-oss-20b", "completed": 8, "max_concurrency": 1}
+    assert "endpoint" not in VLLMBenchParser().parse(raw).data
+    raw["tt_endpoint"] = "/v1/completions"
+    assert VLLMBenchParser().parse(raw).data["endpoint"] == "/v1/completions"

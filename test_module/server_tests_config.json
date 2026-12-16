@@ -10,7 +10,11 @@
       "black-forest-labs/FLUX.1-dev",
       "black-forest-labs/FLUX.1-schnell",
       "Motif-Technologies/Motif-Image-6B-Preview",
-      "Tongyi-MAI/Z-Image-Turbo"
+      "Tongyi-MAI/Z-Image-Turbo",
+      "black-forest-labs/FLUX.2-klein-4B",
+      "black-forest-labs/flux-3-image-klein",
+      "Qwen/Qwen-Image-Edit-2511",
+      "ideogram-ai/ideogram-4"
     ],
     "AUDIO": [
       "distil-whisper/distil-large-v3",
@@ -38,7 +42,14 @@
     "VIDEO": [
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
-      "genmo/mochi-1-preview"
+      "genmo/mochi-1-preview",
+      "Lightricks/LTX-2.3-distilled",
+      "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+      "MiniMaxAI/MiniMax-H3-FL2VA",
+      "MiniMaxAI/MiniMax-H3-Ref2VA"
     ],
     "LLM": [
       "openai/gpt-oss-120b",
@@ -49,21 +60,13 @@
       "openai/gpt-oss-20b",
       "google/diffusiongemma-26B-A4B-it",
       "mistralai/Mistral-Small-3.1-24B-Instruct-2503",
-      "tiiuae/Falcon3-3B-Base",
-      "tiiuae/Falcon3-7B-Base",
       "Qwen/Qwen3-4B",
       "Qwen/Qwen3-14B",
       "Qwen/Qwen3-8B",
       "Qwen/Qwen2.5-Coder-7B",
       "Qwen/Qwen2.5-Coder-7B-Instruct",
-      "TinyLlama/TinyLlama_v1.1",
       "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
-      "stabilityai/stablelm-2-1_6b",
-      "tiiuae/Falcon3-1B-Base",
-      "EleutherAI/pythia-70m",
-      "microsoft/phi-1_5",
       "Qwen/Qwen3.8-27B",
-      "microsoft/phi-1",
       "Qwen/Qwen2.5-14B-Instruct-1M",
       "meta-llama/Llama-3.1-8B-Instruct",
       "HuggingFaceTB/SmolLM2-1.7B-Instruct",
@@ -71,10 +74,16 @@
       "Qwen/Qwen3-0.6B",
       "Qwen/Qwen3-1.7B",
       "MiniMaxAI/MiniMax-M3",
+      "tencent/Hy4-flash",
+      "mistralai/Mistral-Large-4-1T-A52B",
+      "MiniMaxAI/MiniMax-M2.7",
       "moonshotai/Kimi-K2.7-Code",
+      "moonshotai/Kimi-K3.1-Pro",
       "google/gemma-4-31B-it",
       "google/gemma-4-12B-it",
       "zai-org/GLM-5.3",
+      "XiaomiMiMo/MiMo-V2.6-Flash-RL",
+      "XiaomiMiMo/MiMo-V2.6-Flash-MOPD",
       "deepcogito/cogito-v1-preview-llama-3B",
       "arcee-ai/Arcee-Spark",
       "Qwen/Qwen2.5-7B-Instruct",
@@ -83,7 +92,38 @@
       "tiiuae/Falcon3-3B-Instruct",
       "tiiuae/Falcon3-10B-Instruct",
       "deepcogito/cogito-v1-preview-llama-8B",
-      "Qwen/Qwen3-4B-Instruct-2507"
+      "Qwen/Qwen3-4B-Instruct-2507",
+      "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+      "upstage/SOLAR-10.7B-Instruct-v1.0",
+      "Qwen/Qwen1.5-0.5B-Chat",
+      "01-ai/Yi-1.5-9B-Chat",
+      "NousResearch/Hermes-3-Llama-3.2-3B",
+      "Qwen/Qwen2.5-Coder-32B",
+      "Qwen/Qwen2.5-Coder-14B",
+      "Qwen/Qwen2.5-32B",
+      "mistralai/Mistral-7B-Instruct-v0.3",
+      "Qwen/Qwen2.5-Coder-14B-Instruct",
+      "01-ai/Yi-1.5-34B-Chat",
+      "Qwen/Qwen2.5-7B",
+      "meta-models/Muse-Glimmer-30B",
+      "arcee-ai/Llama-3.1-SuperNova-Lite",
+      "Qwen/Qwen2.5-Math-7B-Instruct",
+      "tiiuae/Falcon3-7B-Instruct",
+      "NousResearch/Hermes-3-Llama-3.1-8B",
+      "allenai/Llama-3.1-Tulu-3-8B",
+      "Qwen/Qwen3-8B-Base",
+      "Qwen/Qwen3-4B-Base",
+      "mistralai/Mistral-Nemo-Instruct-2407",
+      "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B",
+      "Qwen/Qwen3-14B-Base",
+      "Qwen/QwQ-32B",
+      "Qwen/Qwen3.5-9B-Base",
+      "IFM/K2-Horizon-7B",
+      "Qwen/Qwen3.6-35B-A3B",
+      "ornith-ai/Ornith-1.5-9B",
+      "Qwen/Qwen3.6-27B",
+      "ornith-ai/Ornith-1.5-35B-A3B",
+      "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
     ]
   },
   "available_markers": {
@@ -136,30 +176,21 @@
       "wan_i2v": "Wan image-to-video generation model tests",
       "mochi": "Mochi video generation model tests",
       "mobilenetv2": "MobileNetV2 CNN model tests",
-      "bge_m3": "BGE-M3 embedding model tests"
+      "bge_m3": "BGE-M3 embedding model tests",
+      "flux2_klein": "FLUX.2 klein 4B generation API tests",
+      "flux3_klein": "FLUX 3 Image klein generation API tests",
+      "qwen_image_edit": "Qwen-Image-Edit-2511 generation API tests",
+      "ideogram4": "Ideogram 4 generation API tests",
+      "ltx_distilled": "LTX-2.3 22B distilled generation API tests",
+      "minimax_h3_fl2va_lightx2v": "MiniMax-H3 FL2VA LightX2V generation API tests",
+      "minimax_h3_ref2va_lightx2v": "MiniMax-H3 Ref2VA LightX2V generation API tests",
+      "minimax_h3_fl2va_hyperflow": "MiniMax-H3 FL2VA HyperFlow generation API tests",
+      "minimax_h3_ref2va_hyperflow": "MiniMax-H3 Ref2VA HyperFlow generation API tests",
+      "minimax_h3_fl2va": "MiniMax-H3 FL2VA generation API tests",
+      "minimax_h3_ref2va": "MiniMax-H3 Ref2VA generation API tests"
     }
   },
   "model_configs": {
-    "tiiuae/Falcon3-1B-Base": {
-      "category": "LLM",
-      "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "tiiuae--Falcon3-1B-Base",
-      "weights": [
-        "tiiuae/Falcon3-1B-Base"
-      ]
-    },
-    "stabilityai/stablelm-2-1_6b": {
-      "category": "LLM",
-      "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "stabilityai--stablelm-2-1_6b",
-      "weights": [
-        "stabilityai/stablelm-2-1_6b"
-      ]
-    },
     "TinyLlama/TinyLlama-1.1B-Chat-v1.0": {
       "category": "LLM",
       "compatible_devices": [
@@ -168,16 +199,6 @@
       "id_name": "TinyLlama--TinyLlama-1.1B-Chat-v1.0",
       "weights": [
         "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
-      ]
-    },
-    "TinyLlama/TinyLlama_v1.1": {
-      "category": "LLM",
-      "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "TinyLlama--TinyLlama_v1.1",
-      "weights": [
-        "TinyLlama/TinyLlama_v1.1"
       ]
     },
     "Qwen/Qwen2.5-Coder-7B-Instruct": {
@@ -228,26 +249,6 @@
       "id_name": "Qwen--Qwen3-4B",
       "weights": [
         "Qwen/Qwen3-4B"
-      ]
-    },
-    "tiiuae/Falcon3-7B-Base": {
-      "category": "LLM",
-      "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "tiiuae--Falcon3-7B-Base",
-      "weights": [
-        "tiiuae/Falcon3-7B-Base"
-      ]
-    },
-    "tiiuae/Falcon3-3B-Base": {
-      "category": "LLM",
-      "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "tiiuae--Falcon3-3B-Base",
-      "weights": [
-        "tiiuae/Falcon3-3B-Base"
       ]
     },
     "openai/gpt-oss-120b": {
@@ -371,11 +372,7 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "t3k",
-        "galaxy",
-        "p150x4",
-        "p150x8",
-        "p300x2"
+        "blackhole_galaxy"
       ]
     },
     "mochi": {
@@ -652,6 +649,36 @@
         "super_cluster"
       ]
     },
+    "hy4_flash": {
+      "id_name": "hy4-flash",
+      "weights": [
+        "tencent/Hy4-flash"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
+      ]
+    },
+    "mistral_large_4": {
+      "id_name": "mistral-large-4",
+      "weights": [
+        "mistralai/Mistral-Large-4-1T-A52B"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
+      ]
+    },
+    "minimax_m2_7": {
+      "id_name": "minimax-m2.7",
+      "weights": [
+        "MiniMaxAI/MiniMax-M2.7"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "super_cluster"
+      ]
+    },
     "kimi_k2_7_code": {
       "id_name": "kimi-k2.7-code",
       "weights": [
@@ -660,6 +687,16 @@
       "category": "LLM",
       "compatible_devices": [
         "super_cluster"
+      ]
+    },
+    "kimi_k3_1_pro": {
+      "id_name": "kimi-k3.1-pro",
+      "weights": [
+        "moonshotai/Kimi-K3.1-Pro"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
       ]
     },
     "glm_5_3": {
@@ -672,24 +709,24 @@
         "super_cluster"
       ]
     },
-    "EleutherAI/pythia-70m": {
+    "mimo_v2_6_flash_rl": {
+      "id_name": "mimo-v2.6-flash-rl",
+      "weights": [
+        "XiaomiMiMo/MiMo-V2.6-Flash-RL"
+      ],
       "category": "LLM",
       "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "EleutherAI--pythia-70m",
-      "weights": [
-        "EleutherAI/pythia-70m"
+        "super_cluster"
       ]
     },
-    "microsoft/phi-1_5": {
+    "mimo_v2_6_flash_mopd": {
+      "id_name": "mimo-v2.6-flash-mopd",
+      "weights": [
+        "XiaomiMiMo/MiMo-V2.6-Flash-MOPD"
+      ],
       "category": "LLM",
       "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "microsoft--phi-1_5",
-      "weights": [
-        "microsoft/phi-1_5"
+        "super_cluster"
       ]
     },
     "Qwen/Qwen3.8-27B": {
@@ -700,16 +737,6 @@
       "id_name": "Qwen--Qwen3.8-27B",
       "weights": [
         "Qwen/Qwen3.8-27B"
-      ]
-    },
-    "microsoft/phi-1": {
-      "category": "LLM",
-      "compatible_devices": [
-        "p300x2"
-      ],
-      "id_name": "microsoft--phi-1",
-      "weights": [
-        "microsoft/phi-1"
       ]
     },
     "Qwen/Qwen2.5-14B-Instruct-1M": {
@@ -860,6 +887,456 @@
       "id_name": "Qwen--Qwen3-4B-Instruct-2507",
       "weights": [
         "Qwen/Qwen3-4B-Instruct-2507"
+      ]
+    },
+    "deepseek-ai/DeepSeek-R1-Distill-Llama-8B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "deepseek-ai--DeepSeek-R1-Distill-Llama-8B",
+      "weights": [
+        "deepseek-ai/DeepSeek-R1-Distill-Llama-8B"
+      ]
+    },
+    "upstage/SOLAR-10.7B-Instruct-v1.0": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "upstage--SOLAR-10.7B-Instruct-v1.0",
+      "weights": [
+        "upstage/SOLAR-10.7B-Instruct-v1.0"
+      ]
+    },
+    "Qwen/Qwen1.5-0.5B-Chat": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen1.5-0.5B-Chat",
+      "weights": [
+        "Qwen/Qwen1.5-0.5B-Chat"
+      ]
+    },
+    "01-ai/Yi-1.5-9B-Chat": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "01-ai--Yi-1.5-9B-Chat",
+      "weights": [
+        "01-ai/Yi-1.5-9B-Chat"
+      ]
+    },
+    "NousResearch/Hermes-3-Llama-3.2-3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "NousResearch--Hermes-3-Llama-3.2-3B",
+      "weights": [
+        "NousResearch/Hermes-3-Llama-3.2-3B"
+      ]
+    },
+    "Qwen/Qwen2.5-Coder-32B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen2.5-Coder-32B",
+      "weights": [
+        "Qwen/Qwen2.5-Coder-32B"
+      ]
+    },
+    "Qwen/Qwen2.5-Coder-14B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen2.5-Coder-14B",
+      "weights": [
+        "Qwen/Qwen2.5-Coder-14B"
+      ]
+    },
+    "Qwen/Qwen2.5-32B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen2.5-32B",
+      "weights": [
+        "Qwen/Qwen2.5-32B"
+      ]
+    },
+    "mistralai/Mistral-7B-Instruct-v0.3": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "mistralai--Mistral-7B-Instruct-v0.3",
+      "weights": [
+        "mistralai/Mistral-7B-Instruct-v0.3"
+      ]
+    },
+    "Qwen/Qwen2.5-Coder-14B-Instruct": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen2.5-Coder-14B-Instruct",
+      "weights": [
+        "Qwen/Qwen2.5-Coder-14B-Instruct"
+      ]
+    },
+    "01-ai/Yi-1.5-34B-Chat": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "01-ai--Yi-1.5-34B-Chat",
+      "weights": [
+        "01-ai/Yi-1.5-34B-Chat"
+      ]
+    },
+    "Qwen/Qwen2.5-7B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen2.5-7B",
+      "weights": [
+        "Qwen/Qwen2.5-7B"
+      ]
+    },
+    "meta-models/Muse-Glimmer-30B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "meta-models--Muse-Glimmer-30B",
+      "weights": [
+        "meta-models/Muse-Glimmer-30B"
+      ]
+    },
+    "arcee-ai/Llama-3.1-SuperNova-Lite": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "arcee-ai--Llama-3.1-SuperNova-Lite",
+      "weights": [
+        "arcee-ai/Llama-3.1-SuperNova-Lite"
+      ]
+    },
+    "Qwen/Qwen3-32B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3-32B",
+      "weights": [
+        "Qwen/Qwen3-32B"
+      ]
+    },
+    "Qwen/Qwen2.5-Math-7B-Instruct": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen2.5-Math-7B-Instruct",
+      "weights": [
+        "Qwen/Qwen2.5-Math-7B-Instruct"
+      ]
+    },
+    "tiiuae/Falcon3-7B-Instruct": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "tiiuae--Falcon3-7B-Instruct",
+      "weights": [
+        "tiiuae/Falcon3-7B-Instruct"
+      ]
+    },
+    "mistralai/Mistral-Small-3.1-24B-Instruct-2503": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "mistralai--Mistral-Small-3.1-24B-Instruct-2503",
+      "weights": [
+        "mistralai/Mistral-Small-3.1-24B-Instruct-2503"
+      ]
+    },
+    "NousResearch/Hermes-3-Llama-3.1-8B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "NousResearch--Hermes-3-Llama-3.1-8B",
+      "weights": [
+        "NousResearch/Hermes-3-Llama-3.1-8B"
+      ]
+    },
+    "allenai/Llama-3.1-Tulu-3-8B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "allenai--Llama-3.1-Tulu-3-8B",
+      "weights": [
+        "allenai/Llama-3.1-Tulu-3-8B"
+      ]
+    },
+    "Qwen/Qwen3-8B-Base": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3-8B-Base",
+      "weights": [
+        "Qwen/Qwen3-8B-Base"
+      ]
+    },
+    "Qwen/Qwen3-4B-Base": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3-4B-Base",
+      "weights": [
+        "Qwen/Qwen3-4B-Base"
+      ]
+    },
+    "mistralai/Mistral-Nemo-Instruct-2407": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "mistralai--Mistral-Nemo-Instruct-2407",
+      "weights": [
+        "mistralai/Mistral-Nemo-Instruct-2407"
+      ]
+    },
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "deepseek-ai--DeepSeek-R1-Distill-Qwen-14B",
+      "weights": [
+        "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B"
+      ]
+    },
+    "Qwen/Qwen3-14B-Base": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3-14B-Base",
+      "weights": [
+        "Qwen/Qwen3-14B-Base"
+      ]
+    },
+    "Qwen/QwQ-32B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--QwQ-32B",
+      "weights": [
+        "Qwen/QwQ-32B"
+      ]
+    },
+    "meta-llama/Llama-3.2-1B-Instruct": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "meta-llama--Llama-3.2-1B-Instruct",
+      "weights": [
+        "meta-llama/Llama-3.2-1B-Instruct"
+      ]
+    },
+    "Qwen/Qwen3.5-9B-Base": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3.5-9B-Base",
+      "weights": [
+        "Qwen/Qwen3.5-9B-Base"
+      ]
+    },
+    "IFM/K2-Horizon-7B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "IFM--K2-Horizon-7B",
+      "weights": [
+        "IFM/K2-Horizon-7B"
+      ]
+    },
+    "Qwen/Qwen3.6-35B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3.6-35B-A3B",
+      "weights": [
+        "Qwen/Qwen3.6-35B-A3B"
+      ]
+    },
+    "ornith-ai/Ornith-1.5-9B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "ornith-ai--Ornith-1.5-9B",
+      "weights": [
+        "ornith-ai/Ornith-1.5-9B"
+      ]
+    },
+    "Qwen/Qwen3.6-27B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Qwen--Qwen3.6-27B",
+      "weights": [
+        "Qwen/Qwen3.6-27B"
+      ]
+    },
+    "ornith-ai/Ornith-1.5-35B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "ornith-ai--Ornith-1.5-35B-A3B",
+      "weights": [
+        "ornith-ai/Ornith-1.5-35B-A3B"
+      ]
+    },
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "nvidia--NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "weights": [
+        "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+      ]
+    },
+    "flux2_klein": {
+      "id_name": "flux2-klein",
+      "weights": [
+        "black-forest-labs/FLUX.2-klein-4B"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "flux3_klein": {
+      "id_name": "flux3-klein",
+      "weights": [
+        "black-forest-labs/flux-3-image-klein"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "qwen_image_edit": {
+      "id_name": "qwen-image-edit",
+      "weights": [
+        "Qwen/Qwen-Image-Edit-2511"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "ideogram4": {
+      "id_name": "ideogram4",
+      "weights": [
+        "ideogram-ai/ideogram-4"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "ltx_distilled": {
+      "id_name": "ltx-distilled",
+      "weights": [
+        "Lightricks/LTX-2.3-distilled"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va_lightx2v": {
+      "id_name": "minimax-h3-fl2va-lightx2v",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_lightx2v": {
+      "id_name": "minimax-h3-ref2va-lightx2v",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va_hyperflow": {
+      "id_name": "minimax-h3-fl2va-hyperflow",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_hyperflow": {
+      "id_name": "minimax-h3-ref2va-hyperflow",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va": {
+      "id_name": "minimax-h3-fl2va",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va": {
+      "id_name": "minimax-h3-ref2va",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
       ]
     }
   },
@@ -1262,6 +1739,21 @@
         "mock_mode": false
       }
     },
+    "WanI2VCreateContractTest": {
+      "module": "test_module.load_param_tests.wan_i2v_create_contract_test",
+      "markers": [
+        "param",
+        "e2e",
+        "fast"
+      ],
+      "test_config": {
+        "test_timeout": 300,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
     "VideoGenerationI2VParamTest": {
       "module": "test_module.load_param_tests.video_generation_i2v_param_test",
       "markers": [
@@ -1272,8 +1764,8 @@
       ],
       "test_config": {
         "test_timeout": 3600,
-        "retry_attempts": 1,
-        "retry_delay": 60,
+        "retry_attempts": 0,
+        "retry_delay": 0,
         "break_on_failure": false,
         "mock_mode": false
       }
@@ -1365,6 +1857,119 @@
         "cache_bypass": false,
         "exclude_ref_schemas": false,
         "non_blocking": false
+      }
+    },
+    "MiniMaxProviderVerifierTest": {
+      "module": "test_module.llm_tests.minimax_provider_verifier_test",
+      "markers": [
+        "param",
+        "e2e",
+        "slow"
+      ],
+      "test_config": {
+        "timeout": 10800,
+        "retry_attempts": 0,
+        "retry_delay": 10,
+        "break_on_failure": false,
+        "mock_mode": false,
+        "suite": "verify",
+        "workers": 20,
+        "include_slow": true,
+        "verify_loops": 1,
+        "pass_rate_threshold": 1.0,
+        "non_blocking": false
+      }
+    },
+    "ImageGenerationAPIContractTest": {
+      "module": "test_module.load_param_tests.image_generation_api_contract_test",
+      "markers": [
+        "param",
+        "e2e",
+        "fast"
+      ],
+      "test_config": {
+        "test_timeout": 300,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "ImageGenerationAPITest": {
+      "module": "test_module.load_param_tests.image_generation_api_test",
+      "markers": [
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 1800,
+        "retry_attempts": 1,
+        "retry_delay": 60,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "ImageGenerationAPIParamTest": {
+      "module": "test_module.load_param_tests.image_generation_api_param_test",
+      "markers": [
+        "param",
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 7200,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "VideoGenerationAPIContractTest": {
+      "module": "test_module.load_param_tests.video_generation_api_contract_test",
+      "markers": [
+        "param",
+        "e2e",
+        "fast"
+      ],
+      "test_config": {
+        "test_timeout": 300,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "VideoGenerationAPITest": {
+      "module": "test_module.load_param_tests.video_generation_api_test",
+      "markers": [
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 5400,
+        "retry_attempts": 1,
+        "retry_delay": 60,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "VideoGenerationAPIParamTest": {
+      "module": "test_module.load_param_tests.video_generation_api_param_test",
+      "markers": [
+        "param",
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 14400,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
       }
     }
   },

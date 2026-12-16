@@ -12,9 +12,11 @@ sweep output dir.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
+import secrets
 import shutil
 import uuid
 from datetime import datetime
@@ -44,32 +46,63 @@ def benchmark_cache_salt(config: LLMRunConfig) -> str:
     return f"bench-isl{config.isl}-osl{config.osl}-c{config.max_concurrency}-{uuid.uuid4().hex[:12]}"
 
 
+# vllm bench serve (--backend, --endpoint) per LLMRunConfig.endpoint (mirrors
+# workflows.model_spec.BENCHMARK_ENDPOINTS; llm_module does not import workflows).
+VLLM_BENCH_ENDPOINTS = {
+    "chat": ("openai-chat", "/v1/chat/completions"),
+    "completions": ("openai", "/v1/completions"),
+}
+
+
 def build_vllm_bench_serve_argv(
     *,
     vllm_binary: str,
     config: LLMRunConfig,
     server: ServerConnection,
     result_filename: Path,
+    dataset_seed: int = 0,
 ) -> Tuple[List[str], str]:
     """Build the ``vllm bench serve`` argv list.
 
+    ``dataset_seed`` is the random dataset's ``--seed``; use a distinct one per
+    invocation (see ``VLLMBenchDriver``) so prompts don't hit the prefix cache.
+
     Local servers use ``--host``/``--port`` and vLLM-specific ``extra_body``.
     Remote OpenAI-compatible endpoints (e.g. the Tenstorrent console) need
-    ``--base-url`` with TLS, explicit auth headers, and vLLM's internal ready
-    check disabled after ``RemoteOpenAIController`` has already probed
-    ``/v1/models``.
+    ``--base-url`` with TLS and vLLM's internal ready check disabled after
+    ``RemoteOpenAIController`` has already probed ``/v1/models``.
+
+    The endpoint key is returned, never put on the argv: the caller passes it
+    as ``OPENAI_API_KEY``, which vLLM sends as the bearer token.
+    ``vllm bench serve`` prints its parsed arguments at startup, and that
+    output is in the run log uploaded with the CI artifact.
     """
     auth_token = _resolve_auth_token(server)
     headers = ["Accept-Encoding=identity"]
+    if config.endpoint not in VLLM_BENCH_ENDPOINTS:
+        raise ValueError(
+            f"Unknown benchmark endpoint {config.endpoint!r}; "
+            f"expected one of {sorted(VLLM_BENCH_ENDPOINTS)}"
+        )
+    if config.endpoint != "chat" and (
+        config.custom_dataset_path is not None or config.token_timing
+    ):
+        # The custom dataset holds chat content sized for one chat-template
+        # application, and the token-timing client times chat content deltas.
+        raise ValueError(
+            "benchmark endpoint 'completions' supports only the random dataset "
+            "without token timing"
+        )
+    backend, endpoint = VLLM_BENCH_ENDPOINTS[config.endpoint]
 
     cmd: List[str] = [
         vllm_binary,
         "bench",
         "serve",
         "--backend",
-        "openai-chat",
+        backend,
         "--endpoint",
-        "/v1/chat/completions",
+        endpoint,
         "--model",
         server.model,
         "--max-concurrency",
@@ -82,6 +115,8 @@ def build_vllm_bench_serve_argv(
         "--save-detailed",
         "--result-filename",
         str(result_filename),
+        "--seed",
+        str(dataset_seed),
     ]
 
     goodput = render_goodput(config.goodput, VLLM_GOODPUT_KEYS)
@@ -99,8 +134,6 @@ def build_vllm_bench_serve_argv(
                 server.tokenizer,
                 "--random-range-ratio",
                 "0.0",
-                "--seed",
-                "0",
                 "--request-rate",
                 "inf",
                 "--num-warmups",
@@ -149,8 +182,6 @@ def build_vllm_bench_serve_argv(
     if is_remote_base_url:
         cmd.extend(["--base-url", server.url_with_port])
         cmd.extend(["--ready-check-timeout-sec", "0"])
-        if auth_token:
-            headers.append(f"Authorization=Bearer {auth_token}")
     else:
         cmd.extend(["--host", server.host, "--port", str(server.service_port)])
         extra_body["truncate_prompt_tokens"] = config.isl
@@ -169,6 +200,10 @@ class VLLMBenchDriver(LLMDriver):
 
     def __init__(self, vllm_binary: Optional[str] = None) -> None:
         self.vllm_binary = vllm_binary or shutil.which("vllm") or "vllm"
+        # One seed per invocation: with a shared seed, request i at a longer
+        # ISL extends request i at a shorter one and hits the prefix cache.
+        # Random base so a rerun against a live server gets fresh prompts.
+        self._dataset_seeds = itertools.count(secrets.randbelow(2**31))
 
     def run(
         self,
@@ -184,11 +219,14 @@ class VLLMBenchDriver(LLMDriver):
             f"_maxcon-{config.max_concurrency}_n-{config.num_prompts}.json"
         )
 
+        dataset_seed = next(self._dataset_seeds)
+        logger.info("vllm bench serve dataset seed: %d", dataset_seed)
         cmd, auth_token = build_vllm_bench_serve_argv(
             vllm_binary=self.vllm_binary,
             config=config,
             server=server,
             result_filename=result_filename,
+            dataset_seed=dataset_seed,
         )
 
         binary = Path(shutil.which(self.vllm_binary) or self.vllm_binary)
@@ -226,6 +264,8 @@ class VLLMBenchDriver(LLMDriver):
                 rc = 1
         if raw is not None and config.output_block_size > 1:
             raw["tt_output_block_size"] = config.output_block_size
+        if raw is not None and config.endpoint != "chat":
+            raw["tt_endpoint"] = VLLM_BENCH_ENDPOINTS[config.endpoint][1]
         return DriverResult(return_code=rc, raw=raw, raw_path=result_filename)
 
 

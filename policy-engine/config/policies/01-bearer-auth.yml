@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Opt-in Bearer API-key authentication at the policy engine, replacing a
+# separate key-checking reverse proxy sidecar.
+#
+# Enable by setting:
+#   POLICY_ENGINE_AUTH_ENABLED=true
+#   POLICY_ENGINE_API_KEY=<secret>
+#
+# Runs at priority 0 (before PUP, prompt enhancement, handlers and proxying)
+# with no request-body buffering, so unauthenticated requests are rejected
+# with 401 before touching any upstream or upsampler.
+# GET/HEAD /health stay open for liveness probes and tunnel health checks;
+# every other route (including /v1/prompt-enhancement/status and /v1/prompts/enhance)
+# requires `Authorization: Bearer <POLICY_ENGINE_API_KEY>`.
+#
+# Upstream auth: by default the client's `Authorization` header is forwarded
+# upstream unchanged. If the media server runs with a different `API_KEY`
+# than `POLICY_ENGINE_API_KEY`, requests will pass here and then get a 401
+# upstream. Either use the same key on both, set `upstream_token_env` below
+# to swap in the upstream key, or set `strip_header: true` and run the media
+# server with `NO_AUTH`.
+#
+# Fail-closed: if POLICY_ENGINE_AUTH_ENABLED=true and POLICY_ENGINE_API_KEY
+# is unset or empty, startup (and reload) fails rather than serving
+# unauthenticated traffic.
+name: bearer-auth
+description: Require Authorization Bearer token on all routes except GET/HEAD /health.
+enabled: ${POLICY_ENGINE_AUTH_ENABLED:-false}
+priority: 0
+match:
+  not:
+    method: [GET, HEAD]
+    path: /health
+request:
+  - stage: bearer_auth
+    with:
+      token_env: POLICY_ENGINE_API_KEY

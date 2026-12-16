@@ -4,6 +4,7 @@
 
 """Per-eval request-body overrides: resolver, agent mapping, lm-eval wrapper."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -148,6 +149,28 @@ class TestWrapper:
         with pytest.raises(SystemExit):
             wrapper.parse_argv(["--request-body", "[1]", "--"])
 
+    def test_lmms_eval_harness_refuses_the_lm_eval_only_flags(self):
+        opts, rest = wrapper.parse_argv(
+            ["--harness", "lmms-eval", "--", "--tasks", "x"]
+        )
+        assert opts.harness == "lmms-eval" and rest == ["--tasks", "x"]
+        for flag in ("--drop-server-seed", "--preserve-reasoning"):
+            with pytest.raises(SystemExit, match="lm-eval adapters only"):
+                wrapper.parse_argv(["--harness", "lmms-eval", flag, "--"])
+
+    def test_request_timeout_is_an_lmms_eval_option(self):
+        opts, _ = wrapper.parse_argv(
+            ["--harness", "lmms-eval", "--request-timeout", "3600", "--"]
+        )
+        assert opts.request_timeout == 3600.0
+        assert wrapper.parse_argv(["--"])[0].request_timeout is None
+        with pytest.raises(SystemExit, match="lmms-eval's openai SDK client only"):
+            wrapper.parse_argv(["--request-timeout", "3600", "--"])
+        with pytest.raises(SystemExit, match="must be > 0"):
+            wrapper.parse_argv(
+                ["--harness", "lmms-eval", "--request-timeout", "0", "--"]
+            )
+
     def test_patch_merges_body_and_optionally_drops_seed(self, monkeypatch):
         class _Completions:
             def _create_payload(self, *args, **kwargs):
@@ -190,6 +213,41 @@ class TestWrapper:
 
         wrapper.patch_api_adapters({}, drop_server_seed=True)
         assert "seed" not in _Chat()._create_payload()
+
+    def test_expand_chat_messages(self, monkeypatch):
+        """MRCR: a doc's JSON conversation behind the sentinel replaces the one
+        user message lm-eval built; other payloads pass through untouched."""
+        conversation = [
+            {"role": "user", "content": "write a poem"},
+            {"role": "assistant", "content": "roses"},
+            {"role": "user", "content": "repeat the first poem"},
+        ]
+        sentinel_text = wrapper.CHAT_MESSAGES_SENTINEL + json.dumps(conversation)
+
+        class _Chat:
+            def _create_payload(self, messages, **kwargs):
+                return {"model": "m", "messages": messages}
+
+        fake = SimpleNamespace(LocalChatCompletion=_Chat)
+        modules = __import__("sys").modules
+        monkeypatch.setitem(modules, "lm_eval.models.openai_completions", fake)
+        monkeypatch.setitem(
+            modules, "lm_eval.models", SimpleNamespace(openai_completions=fake)
+        )
+        monkeypatch.setitem(
+            modules,
+            "lm_eval",
+            SimpleNamespace(models=SimpleNamespace(openai_completions=fake)),
+        )
+
+        opts, _ = wrapper.parse_argv(["--expand-chat-messages", "--"])
+        wrapper.patch_api_adapters(
+            opts.body, drop_server_seed=False, expand_chat_messages=True
+        )
+        payload = _Chat()._create_payload([{"role": "user", "content": sentinel_text}])
+        assert payload["messages"] == conversation
+        plain = [{"role": "user", "content": "hi"}]
+        assert _Chat()._create_payload(plain)["messages"] == plain
 
 
 class TestWrapperCoversOverridingAdapters:
@@ -283,6 +341,172 @@ class TestWrapperCoversOverridingAdapters:
             _check_request_overrides_supported(
                 task, {"chat_template_kwargs": {"enable_thinking": False}}, None
             )
+
+
+class TestLmmsEvalWrapper:
+    """--harness lmms-eval: lmms-eval's openai_compatible models build their
+    payload from the prompt alone and send it through the openai SDK, so the
+    body rides in every chat.completions.create call's extra_body."""
+
+    @staticmethod
+    def _install_fake_sdk(monkeypatch):
+        import sys
+        import types
+
+        calls = []
+
+        class Completions:
+            def create(self, *args, extra_body=None, **kwargs):
+                calls.append({"extra_body": extra_body, **kwargs})
+                return "reply"
+
+        parents = ("openai", "openai.resources", "openai.resources.chat")
+        for name in parents:
+            monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+        mod = types.ModuleType("openai.resources.chat.completions")
+        mod.Completions = Completions
+        monkeypatch.setitem(sys.modules, mod.__name__, mod)
+        return Completions, calls
+
+    def test_body_rides_in_extra_body(self, monkeypatch):
+        Completions, calls = self._install_fake_sdk(monkeypatch)
+        body = {"chat_template_kwargs": {"enable_thinking": False}}
+        wrapper.patch_openai_chat_client(body)
+        # lmms-eval's payload: messages/model/max_tokens/temperature, no extra_body
+        Completions().create(model="m", messages=[], max_tokens=4, temperature=0)
+        assert calls[-1] == {
+            "extra_body": body,
+            "model": "m",
+            "messages": [],
+            "max_tokens": 4,
+            "temperature": 0,
+        }
+        # an extra_body the caller already carries is merged one level deep
+        Completions().create(
+            model="m",
+            messages=[],
+            extra_body={"top_k": 20, "chat_template_kwargs": {"x": 1}},
+        )
+        assert calls[-1]["extra_body"] == {
+            "top_k": 20,
+            "chat_template_kwargs": {"x": 1, "enable_thinking": False},
+        }
+        # re-patching replaces the wrap instead of stacking
+        wrapper.patch_openai_chat_client({"top_k": 1})
+        Completions().create(model="m", messages=[])
+        assert calls[-1]["extra_body"] == {"top_k": 1}
+
+    def test_null_content_comes_back_as_empty_string(self, monkeypatch):
+        """A reply whose reasoning used the whole budget has content None;
+        lmms-eval drops None replies, misaligning every later answer."""
+        from types import SimpleNamespace
+
+        Completions, _ = self._install_fake_sdk(monkeypatch)
+
+        def reply(content):
+            message = SimpleNamespace(content=content)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+        replies = iter([reply(None), reply("42")])
+        monkeypatch.setattr(Completions, "create", lambda self, *a, **k: next(replies))
+        wrapper.patch_openai_chat_client({})
+        assert Completions().create(messages=[]).choices[0].message.content == ""
+        assert Completions().create(messages=[]).choices[0].message.content == "42"
+
+    def test_request_timeout_sends_each_call_without_sdk_retries(self, monkeypatch):
+        """lmms-eval keeps the SDK's 600 s read timeout and two silent retries;
+        with a request timeout every call goes out on a client copy carrying
+        that timeout and max_retries=0, and the body still rides along."""
+        Completions, calls = self._install_fake_sdk(monkeypatch)
+        copies = []
+
+        class Client:
+            def __init__(self, **options):
+                self.options = options
+                self.chat = SimpleNamespace(completions=Completions())
+                self.chat.completions._client = self
+
+            def with_options(self, **options):
+                copies.append(options)
+                return Client(**{**self.options, **options})
+
+        resource = Client().chat.completions
+        wrapper.patch_openai_chat_client({"top_k": 20}, request_timeout=3600)
+        resource.create(model="m", messages=[])
+        assert copies == [{"timeout": 3600, "max_retries": 0}]
+        assert calls[-1]["extra_body"] == {"top_k": 20}
+        # without one the call stays on lmms-eval's own client
+        wrapper.patch_openai_chat_client({"top_k": 20})
+        resource.create(model="m", messages=[])
+        assert len(copies) == 1
+
+    def test_audio_parts_go_out_as_input_audio_wav(self, monkeypatch):
+        """lmms-eval v0.4.1 forwards an audio task's HF Audio dict unencoded under
+        audio_url; the patched client sends it as a base64 16-bit PCM WAV
+        input_audio part and leaves string URLs and other parts alone."""
+        import base64
+        import wave
+        from io import BytesIO
+
+        Completions, calls = self._install_fake_sdk(monkeypatch)
+        wrapper.patch_openai_chat_client({})
+        clip = {"array": [0.0, 0.5, -0.5, 1.0, -2.0], "sampling_rate": 16000}
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "audio_url", "audio_url": {"url": clip}},
+                    {"type": "audio_url", "audio_url": {"url": "https://x/a.mp3"}},
+                    {"type": "text", "text": "transcribe"},
+                ],
+            },
+            {"role": "assistant", "content": "ok"},
+        ]
+        Completions().create(model="m", messages=messages)
+        sent = calls[-1]["messages"]
+        assert sent[1] == {"role": "assistant", "content": "ok"}
+        assert sent[0]["content"][1:] == messages[0]["content"][1:]
+        part = sent[0]["content"][0]
+        assert part["type"] == "input_audio" and part["input_audio"]["format"] == "wav"
+        with wave.open(BytesIO(base64.b64decode(part["input_audio"]["data"]))) as w:
+            assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (
+                1,
+                2,
+                16000,
+            )
+            pcm = w.readframes(w.getnframes())
+        assert len(pcm) == 2 * len(clip["array"])
+        assert (
+            pcm[:2] == b"\x00\x00" and pcm[-2:] == b"\x01\x80"
+        )  # -2.0 clipped to -32767
+        # the original messages are not mutated
+        assert messages[0]["content"][0]["audio_url"]["url"] is clip
+
+    def test_only_the_openai_sdk_models_are_supported(self):
+        for name in wrapper.SUPPORTED_LMMS_EVAL_CLASSES:
+            wrapper.require_supported_lmms_model(name)
+        with pytest.raises(SystemExit, match="not supported"):
+            wrapper.require_supported_lmms_model("llava")
+
+    def test_config_time_check_accepts_openai_compatible_on_lmms_venvs(self):
+        from llm_module.eval_command import _check_request_overrides_supported
+        from workflows.workflow_types import WorkflowVenvType
+
+        body = {"chat_template_kwargs": {"enable_thinking": False}}
+
+        def task(eval_class):
+            return SimpleNamespace(
+                task_name="mmmu_pro_standard_cot",
+                eval_class=eval_class,
+                use_chat_api=True,
+                thinking=False,
+                thinking_kwarg="enable_thinking",
+                workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            )
+
+        _check_request_overrides_supported(task("openai_compatible"), body, None)
+        with pytest.raises(ValueError, match="openai-SDK"):
+            _check_request_overrides_supported(task("llava"), body, None)
 
 
 try:

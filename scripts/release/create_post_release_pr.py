@@ -51,6 +51,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -61,6 +62,10 @@ from scripts.release.model_spec_resolver import (  # noqa: E402
     collect_release_combos,
     load_dev_model_spec_sources,
     resolve_release_combos,
+)
+from scripts.release.release_input import (  # noqa: E402
+    collect_release_scope,
+    load_release_input,
 )
 from scripts.release.release_scope import (  # noqa: E402
     UNKNOWN,
@@ -99,7 +104,7 @@ DEFAULT_PROD_DIR = REPO_ROOT / "workflows" / "model_specs" / "prod"
 DEFAULT_VERSION_FILE = REPO_ROOT / "VERSION"
 DEFAULT_REPO = "tenstorrent/tt-inference-server"
 DEFAULT_TT_SHIELD_REPO = "tenstorrent/tt-shield"
-TOKEN_ENV_VARS = ("TMP_VCANKOVIC_SHIELD_CRANE_PAT", "GH_PAT", "GITHUB_TOKEN")
+TOKEN_ENV_VARS = ("TT_SHIELD_TOKEN", "GH_PAT", "GITHUB_TOKEN")
 
 # Strips ANSI colour codes from fetched job logs before parsing.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -120,16 +125,28 @@ def model_name_from_weight(weight: str) -> str:
 # ---------------------------------------------------------------------------
 # release scope (exact leaves, shared with promote_dev_spec_to_prod.py)
 # ---------------------------------------------------------------------------
-def resolve_release_scope(ci_config: dict, dev_dir: Path):
+def resolve_release_scope(ci_config: dict, dev_dir: Path, release_input=None):
+    """The released leaves: every release entry, or only those ``release_input`` lists."""
     # resolve_release_combos() rejects two selectors resolving to one identity.
     resolved = resolve_release_combos(
-        collect_release_combos(ci_config),
+        collect_release_scope(ci_config, release_input),
         load_dev_model_spec_sources(dev_dir),
     )
     # Two impls of one repository/device may both be released: tt-shield names
     # an explicit impl's job ``<model>@<impl>@``, so each row links to its own
     # job, and build_rows() still refuses a job that matches two rows.
     return tuple(resolved)
+
+
+def release_candidate_models(ci_config: dict) -> list[str]:
+    """Every model with a release flag in the CI config, listed for this release or not.
+
+    tt-shield's Release run has a job for each of them, and a model is told from
+    one whose name starts with it only when the longer one is named as a rival
+    (``ci_job_matches_device``). A release that lists a few candidates still has
+    to name all of them, so build_rows() takes these as ``rival_models``.
+    """
+    return sorted({combo.model_name for combo in collect_release_combos(ci_config)})
 
 
 # ---------------------------------------------------------------------------
@@ -144,32 +161,95 @@ def resolve_token(explicit: str | None) -> str | None:
     )
 
 
+def _api_get(url: str, token: str) -> dict:
+    """One GitHub REST response as JSON; raises on any HTTP or network error."""
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "create-post-release-pr",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.loads(response.read())
+
+
+def _timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def jobs_that_ran(attempts: list[dict]) -> list[dict]:
+    """Per job name, the execution whose results the run kept.
+
+    ``attempts`` are the run's attempts in order, each ``{"run_started_at", "jobs"}``.
+    A re-run ("re-run failed jobs") is a new attempt that COPIES every job which
+    already passed under a new job id: the copy keeps the original's start time but
+    has no artifacts, so nothing was collected under its id. A job that started
+    before its own attempt did is such a copy and is dropped. Of the executions
+    left, a later attempt replaces an earlier one unless the earlier passed and the
+    later did not. A name listed twice in any attempt (copies included) is ambiguous:
+    which of its jobs a re-run replaced is unknowable, so every execution of it is
+    kept, and a caller that needs one job per name still sees the ambiguity.
+    """
+    chosen: dict[str, list[dict]] = {}
+    every: dict[str, list[dict]] = {}
+    duplicated: set[str] = set()
+    for attempt in attempts:
+        started = attempt.get("run_started_at")
+        ran: dict[str, list[dict]] = {}
+        names = [job["name"] for job in attempt.get("jobs") or []]
+        duplicated |= {name for name in names if names.count(name) > 1}
+        for job in attempt.get("jobs") or []:
+            if (
+                started
+                and job.get("started_at")
+                and _timestamp(job["started_at"]) < _timestamp(started)
+            ):
+                continue
+            ran.setdefault(job["name"], []).append(job)
+            every.setdefault(job["name"], []).append(job)
+        for name, executions in ran.items():
+            earlier = chosen.get(name)
+            passed = any(j.get("conclusion") == "success" for j in executions)
+            passed_earlier = earlier is not None and any(
+                j.get("conclusion") == "success" for j in earlier
+            )
+            if passed or not passed_earlier:
+                chosen[name] = executions
+    return [
+        job
+        for name, executions in chosen.items()
+        for job in (every[name] if name in duplicated else executions)
+    ]
+
+
 def fetch_run_jobs(repo: str, run_id: str, token: str) -> list[dict] | None:
-    """All jobs of a workflow run, or None if unreachable (no access/expired)."""
-    jobs: list[dict] = []
-    for page in range(1, 16):
-        url = (
-            f"https://api.github.com/repos/{repo}/actions/runs/{run_id}"
-            f"/jobs?per_page=100&page={page}"
-        )
-        request = urllib.request.Request(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "create-post-release-pr",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                batch = json.loads(response.read()).get("jobs", [])
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
-            return None
-        jobs.extend(batch)
-        if len(batch) < 100:
-            break
-    return jobs
+    """The jobs that ran in a workflow run, over all its attempts (jobs_that_ran),
+    or None if unreachable (no access/expired).
+
+    ``/runs/{id}/jobs`` alone lists only the latest attempt, where a re-run's
+    copied jobs stand in for the ones that produced the results.
+    """
+    base = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}"
+    attempts = []
+    try:
+        count = _api_get(base, token).get("run_attempt") or 1
+        for number in range(1, count + 1):
+            started = _api_get(f"{base}/attempts/{number}", token).get("run_started_at")
+            jobs: list[dict] = []
+            for page in range(1, 16):
+                batch = _api_get(
+                    f"{base}/attempts/{number}/jobs?per_page=100&page={page}", token
+                ).get("jobs", [])
+                jobs.extend(batch)
+                if len(batch) < 100:
+                    break
+            attempts.append({"run_started_at": started, "jobs": jobs})
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+        return None
+    return jobs_that_ran(attempts)
 
 
 def fetch_job_log(repo: str, job_id, token: str) -> str | None:
@@ -225,8 +305,12 @@ def _matching_ci_jobs(
     workflow=RELEASE_KIND,
     impl=None,
     job_log=None,
+    rival_models=(),
 ) -> list[dict]:
     """The tt-shield job for one release identity.
+
+    ``rival_models`` are models outside the scope that have a job in the run too
+    (release candidates this release does not list).
 
     ``workflow`` is the tt-shield workflow that ran it -- TRAINING entries run
     under ``training_tests``, so hardcoding ``release`` here would silently miss
@@ -241,6 +325,7 @@ def _matching_ci_jobs(
     if not jobs:
         return []
     other_repos = [candidate[0] for candidate in scope_identities]
+    other_repos += [model for model in rival_models if model not in other_repos]
 
     def matching(candidate_impl):
         return [
@@ -268,7 +353,15 @@ def _matching_ci_jobs(
 # row model + rendering
 # ---------------------------------------------------------------------------
 def build_rows(
-    scope, current_prod, base_prod, jobs, tt_shield_repo, run_id, version, job_log=None
+    scope,
+    current_prod,
+    base_prod,
+    jobs,
+    tt_shield_repo,
+    run_id,
+    version,
+    job_log=None,
+    rival_models=(),
 ):
     identities = tuple(item.identity for item in scope)
     # getattr: the deriver is total, so a scope item carrying no model_spec
@@ -294,6 +387,7 @@ def build_rows(
                 workflow=workflows[identity],
                 impl=impls[identity],
                 job_log=job_log,
+                rival_models=rival_models,
             )
             if len(matches) > 1:
                 raise ValueError(
@@ -544,6 +638,41 @@ def current_branch() -> str:
     ).stdout.strip()
 
 
+def _find_open_pr(repo, base, head) -> dict | None:
+    """The open PR from `head` into `base`, or None. Exits when gh cannot say."""
+    proc = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--base",
+            base,
+            "--head",
+            head,
+            "--state",
+            "open",
+            "--json",
+            "number,url",
+            "--limit",
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        sys.exit(f"ERROR: `gh pr list` failed:\n{proc.stderr}")
+    try:
+        prs = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        sys.exit(f"ERROR: `gh pr list` did not return JSON:\n{proc.stdout[:200]}")
+    if len(prs) > 1:
+        urls = [pr.get("url") for pr in prs]
+        sys.exit(f"ERROR: more than one open PR from '{head}' into '{base}': {urls}")
+    return prs[0] if prs else None
+
+
 def create_pr(repo, base, head, title, body) -> None:
     # Validate the values that flow into the gh command. The call is list-form
     # (not shell-interpreted), but validate anyway as defence-in-depth.
@@ -557,6 +686,28 @@ def create_pr(repo, base, head, title, body) -> None:
         fh.write(body)
         body_path = fh.name
     try:
+        existing = _find_open_pr(repo, base, head)
+        if existing is not None:
+            # A re-run after a later step failed: the branch was force-pushed again,
+            # so the open PR already has the new head. Reuse it, refresh its body.
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "pr",
+                    "edit",
+                    str(existing["number"]),
+                    "--repo",
+                    repo,
+                    "--body-file",
+                    body_path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                sys.exit(f"ERROR: `gh pr edit` failed:\n{proc.stderr}")
+            print(existing["url"])
+            return
         proc = subprocess.run(
             [
                 "gh",
@@ -601,6 +752,13 @@ def main() -> None:
     ap.add_argument("--tt-shield-repo", default=DEFAULT_TT_SHIELD_REPO)
     ap.add_argument("--ci-config", type=Path, default=DEFAULT_CI_CONFIG)
     ap.add_argument(
+        "--release-input",
+        type=Path,
+        default=None,
+        help="release_input.yaml: report only the release entries it lists "
+        "(default: every release entry of --ci-config)",
+    )
+    ap.add_argument(
         "--dev-dir",
         type=Path,
         default=DEFAULT_DEV_DIR,
@@ -625,7 +783,7 @@ def main() -> None:
     ap.add_argument(
         "--token",
         default=None,
-        help="Token for tt-shield reads (default: env TMP_VCANKOVIC_SHIELD_CRANE_PAT/GH_PAT/GITHUB_TOKEN)",
+        help="Token for tt-shield reads (default: env TT_SHIELD_TOKEN/GH_PAT/GITHUB_TOKEN)",
     )
     ap.add_argument(
         "--dry-run", action="store_true", help="Print the body; do not open a PR"
@@ -666,7 +824,7 @@ def main() -> None:
                 )
         else:
             print(
-                "WARNING: no token (TMP_VCANKOVIC_SHIELD_CRANE_PAT/GH_PAT/GITHUB_TOKEN); "
+                "WARNING: no token (TT_SHIELD_TOKEN/GH_PAT/GITHUB_TOKEN); "
                 "CI Job Link cells will be UNKNOWN.",
                 file=sys.stderr,
             )
@@ -678,7 +836,14 @@ def main() -> None:
 
     try:
         ci_config = json.loads(args.ci_config.read_text())
-        scope = resolve_release_scope(ci_config, _safe_repo_path(args.dev_dir))
+        # Read only, and kept outside the repository for the post-release branch
+        # (its checkout holds main's empty list), so it is not confined to the repo.
+        release_input = (
+            load_release_input(args.release_input) if args.release_input else None
+        )
+        scope = resolve_release_scope(
+            ci_config, _safe_repo_path(args.dev_dir), release_input
+        )
         current_prod = load_prod_leaves(_safe_repo_path(args.prod_dir))
         base_prod = load_prod_leaves_from_ref(args.base_ref)
         rows = build_rows(
@@ -694,6 +859,8 @@ def main() -> None:
                 if token
                 else None
             ),
+            # The run has a job for every candidate, not only for the listed ones.
+            rival_models=release_candidate_models(ci_config),
         )
     except (OSError, ValueError, yaml.YAMLError) as exc:
         sys.exit(f"ERROR: {exc}")

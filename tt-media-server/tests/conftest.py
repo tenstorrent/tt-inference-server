@@ -19,8 +19,7 @@ if hasattr(np, "_core"):
     sys.modules["numpy._core"] = np._core
 
 # Prefer the real PIL when it's installed. Tests that exercise actual image
-# decoding (e.g. tests/test_image_manager.py, _tiny_png_b64 in
-# tests/test_video_runner.py) would otherwise see a MagicMock for Image.new
+# decoding (e.g. tests/test_image_manager.py) would otherwise see a MagicMock for Image.new
 # and silently produce empty payloads that fail downstream validation.
 # The mock_modules loop below preserves the legacy mock fallback for envs
 # without Pillow installed, since `if module not in sys.modules` skips it.
@@ -32,6 +31,46 @@ except ImportError:
 
 # Only then import pytest
 import pytest
+
+# tt-metal's Wan, MiniMax-H3 and Ideogram 4 policies, for real where tt-metal is
+# importable. They load before the mocks below; the torch, ttnn and `models`
+# modules they import are then dropped again, so the other tests see the same
+# mocks as without tt-metal.
+_TT_METAL_POLICY_MODULES = (
+    "models.tt_dit.pipelines.wan.policy",
+    "models.tt_dit.pipelines.minimax_h3.policy",
+    "models.tt_dit.pipelines.minimax_h3.packing",
+    "models.tt_dit.pipelines.minimax_h3.packing_ref2va",
+    "models.tt_dit.pipelines.ideogram4.policy",
+)
+_modules_before_tt_metal = set(sys.modules)
+try:
+    import models.tt_dit.pipelines.ideogram4.policy  # noqa: F401
+    import models.tt_dit.pipelines.minimax_h3.policy  # noqa: F401
+    import models.tt_dit.pipelines.wan.policy  # noqa: F401
+
+    TT_METAL_POLICY_IS_REAL = True
+except ImportError:
+    TT_METAL_POLICY_IS_REAL = False
+if TT_METAL_POLICY_IS_REAL:
+    _tt_metal_policies = {name: sys.modules[name] for name in _TT_METAL_POLICY_MODULES}
+else:
+    from tests.fake_tt_metal_policy import placeholder_policies
+
+    _tt_metal_policies = placeholder_policies()
+
+# tt-metal's FLUX.3 pipeline where importable, for the constants drift test
+_TT_METAL_FLUX3_MODULES = (
+    "models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein",
+    "models.tt_dit.pipelines.flux3_klein.upsampler_flux3_klein",
+)
+try:
+    import models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein  # noqa: F401
+    import models.tt_dit.pipelines.flux3_klein.upsampler_flux3_klein  # noqa: F401
+
+    _tt_metal_flux3 = {name: sys.modules[name] for name in _TT_METAL_FLUX3_MODULES}
+except ImportError:
+    _tt_metal_flux3 = None
 
 # Mock modules that are not available in test environment
 mock_modules = [
@@ -50,6 +89,10 @@ mock_modules = [
     "pytorchcv",
     "peft",
 ]
+
+for _name in set(sys.modules) - _modules_before_tt_metal:
+    if _name.partition(".")[0] in {*mock_modules, "models"}:
+        del sys.modules[_name]
 
 # Add mocks to sys.modules before any imports
 for module in mock_modules:
@@ -324,10 +367,10 @@ for submodule, mock in submodules.items():
 
 
 def _install_blacksmith_stubs():
-    """Import shims for tt-blacksmith, which only ships in the forge worker image.
+    """Import shims for tt-blacksmith, which only ships in the crank worker image.
 
     Job callbacks subclass Callback at import time, so it cannot be a MagicMock.
-    LoraLLMTrainer is a real class so tests can exercise setup/cleanup. Config
+    CrankLLMTrainer is a real class so tests can exercise setup/cleanup. Config
     stubs just record kwargs.
     """
 
@@ -336,10 +379,6 @@ def _install_blacksmith_stubs():
     class StubConfig:
         def __init__(self, **kwargs):
             self.__dict__.update(kwargs)
-
-    class StubTrainerConfig(StubConfig):
-        def torch_dtype(self):
-            return torch_dtypes[self.dtype]
 
     class StubCallback:
         pass
@@ -354,28 +393,7 @@ def _install_blacksmith_stubs():
                 if hasattr(callback, method_name):
                     getattr(callback, method_name)(self.trainer, *args, **kwargs)
 
-    class StubDeviceManager:
-        def __init__(self, config):
-            self.config = config
-            self.device = "xla:0"
-
-    class StubTrainingLogger:
-        def __init__(self, config):
-            self.config = config
-
-        def info(self, message):
-            pass
-
-        def warning(self, message):
-            pass
-
-        def error(self, message, traceback_str=None):
-            pass
-
-        def finish(self):
-            pass
-
-    class StubLoraLLMTrainer:
+    class StubCrankLLMTrainer:
         def __init__(self, callbacks=None):
             self.callback_handler = StubCallbackHandler(self, callbacks or [])
             self.config = None
@@ -403,7 +421,13 @@ def _install_blacksmith_stubs():
             return MagicMock()
 
         def train(self):
-            pass
+            if self.config is None:
+                raise RuntimeError(
+                    "Trainer.setup(config) must be called before train()."
+                )
+
+        def loss_to_float(self, loss):
+            return float(loss)
 
         def cleanup(self):
             preserved = {"callback_handler"}
@@ -425,28 +449,30 @@ def _install_blacksmith_stubs():
         sys.modules[name] = stub
 
     module("blacksmith")
-    module("blacksmith.tools")
     module(
-        "blacksmith.tools.configs",
-        CheckpointConfig=type("CheckpointConfig", (StubConfig,), {}),
-        CustomDatasetConfig=type("CustomDatasetConfig", (StubConfig,), {}),
-        LoggingConfig=type("LoggingConfig", (StubConfig,), {}),
-        MetricsConfig=type("MetricsConfig", (StubConfig,), {}),
+        "blacksmith.configs",
+        **{
+            name: type(name, (StubConfig,), {})
+            for name in (
+                "CheckpointConfig",
+                "CustomDatasetConfig",
+                "LLMTrainerConfig",
+                "LoggingConfig",
+                "LoraConfig",
+                "MetricsConfig",
+            )
+        },
     )
-    module("blacksmith.tools.device_manager", DeviceManager=StubDeviceManager)
-    module("blacksmith.tools.logging_manager", TrainingLogger=StubTrainingLogger)
+    module("blacksmith.models")
+    module("blacksmith.models.hf_models", TORCH_DTYPES=torch_dtypes)
+    module("blacksmith.tools")
     module("blacksmith.tools.trainer")
     module("blacksmith.tools.trainer.callback", Callback=StubCallback)
-    module("blacksmith.tools.trainer.configs")
-    module("blacksmith.tools.trainer.configs.base", TORCH_DTYPES=torch_dtypes)
-    module(
-        "blacksmith.tools.trainer.configs.lora_llm",
-        LoraLLMConfig=type("LoraLLMConfig", (StubTrainerConfig,), {}),
-    )
     module("blacksmith.tools.trainer.strategies")
     module(
-        "blacksmith.tools.trainer.strategies.lora_llm_trainer",
-        LoraLLMTrainer=StubLoraLLMTrainer,
+        "blacksmith.tools.trainer.strategies.crank_llm_trainer",
+        CrankLLMTrainer=StubCrankLLMTrainer,
+        IGNORED_INDEX=-100,
     )
 
 
@@ -639,6 +665,12 @@ if "models" not in sys.modules:
     sys.modules["models.demos.yolov4.reference.yolov4"] = yolov4_reference_mock.yolov4
     sys.modules["models.demos.yolov4.post_processing"] = yolov4_mock.post_processing
 
+for _name, _module in _tt_metal_policies.items():
+    sys.modules[_name] = _module
+    _parent, _, _child = _name.rpartition(".")
+    if _parent in sys.modules:
+        setattr(sys.modules[_parent], _child, _module)
+
 
 # Mock logger - BEFORE anything else
 class MockLogger:
@@ -791,6 +823,23 @@ forge_runners_module.ForgeVitRunner = create_mock_runner_class("ForgeVitRunner")
 # The mocks are already in sys.modules, so imports will work correctly
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "requires_tt_metal_policy: needs tt-metal's Wan/H3/Ideogram 4 policy; skipped "
+        "where only the placeholder loads",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if TT_METAL_POLICY_IS_REAL:
+        return
+    skip = pytest.mark.skip(reason="needs tt-metal's Wan/H3/Ideogram 4 policy")
+    for item in items:
+        if "requires_tt_metal_policy" in item.keywords:
+            item.add_marker(skip)
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--start-from",
@@ -857,3 +906,11 @@ def pytest_generate_tests(metafunc):
                 metafunc.parametrize(
                     "runner_name,expected_class_name", [("mock", "MockRunner")]
                 )
+
+
+@pytest.fixture
+def tt_metal_flux3() -> dict:
+    """tt-metal's FLUX.3 pipeline and upsampler modules, by name."""
+    if _tt_metal_flux3 is None:
+        pytest.skip("needs tt-metal's FLUX.3 pipeline")
+    return _tt_metal_flux3

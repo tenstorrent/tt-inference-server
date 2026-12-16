@@ -4,12 +4,17 @@
 
 import json
 import subprocess
+import urllib.error
 from types import SimpleNamespace
 
 import pytest
 
 from scripts.release.create_post_release_pr import (
     build_rows,
+    create_pr,
+    fetch_run_jobs,
+    jobs_that_ran,
+    release_candidate_models,
     render_body,
     render_table,
     resolve_galaxy_sw_versions,
@@ -337,6 +342,134 @@ def test_longer_impl_outside_release_scope_is_not_linked():
     assert _qb2_rows([job])[0]["ci_url"] is None
 
 
+# --- a release that lists only some of the candidates ----------------------------------
+# tt-shield's Release run has a job for every release candidate of the config. A
+# release ships the entries release_input.yaml lists, which can be fewer.
+
+SHORT = ("meta-llama/Llama-3.1-8B", "N150", "vLLM", "tt_transformers")
+SIBLING_JOBS = [
+    {"id": 1, "name": "_ / vLLM / run-release-meta-llama__Llama-3.1-8B-n150-n150"},
+    {
+        "id": 2,
+        "name": "_ / vLLM / run-release-meta-llama__Llama-3.1-8B-Instruct-n150-n150",
+    },
+]
+
+
+def _short_rows(**kwargs):
+    scope = [SimpleNamespace(identity=SHORT)]
+    prod = {
+        SHORT: ProdLeaf(SHORT, ProdPin("1.2.3", "metal", "vllm", None), "FUNCTIONAL")
+    }
+    return build_rows(
+        scope, prod, {}, SIBLING_JOBS, "repo/name", "123", "1.2.3", **kwargs
+    )
+
+
+def test_listed_model_is_told_from_an_unlisted_candidate_whose_name_starts_with_it():
+    """Llama-3.1-8B is listed, Llama-3.1-8B-Instruct is a candidate that is not.
+
+    The job of the longer name also reads as a job of the shorter one, unless the
+    longer model is named as a rival. The rivals are every candidate of the
+    config, so the listed row links to its own job.
+    """
+    rows = _short_rows(rival_models=["meta-llama/Llama-3.1-8B-Instruct"])
+    assert rows[0]["ci_job_id"] == 1
+
+
+def test_without_the_other_candidates_the_two_jobs_cannot_be_told_apart():
+    """Why the callers pass them: this is what stopped a release after its images
+    were published, when the rivals were only the listed entries."""
+    with pytest.raises(ValueError, match="Multiple CI jobs match"):
+        _short_rows()
+
+
+def test_release_candidate_models_are_every_model_with_a_release_flag():
+    release = {"release": {"devices": ["N150"]}}
+    nightly = {"nightly": {"devices": ["N150"]}}
+    config = {
+        "models": {
+            "meta-llama/Llama-3.1-8B": {"inference_engine": "vLLM", "ci": release},
+            "meta-llama/Llama-3.1-8B-Instruct": {
+                "implementations": [
+                    {"inference_engine": "vLLM", "ci": {**release, **nightly}},
+                    {
+                        "inference_engine": "vLLM",
+                        "impl": "llama31-8b-qb2",
+                        "ci": nightly,
+                    },
+                ]
+            },
+            "Qwen/Qwen3-32B": {"inference_engine": "vLLM", "ci": nightly},
+        }
+    }
+    assert release_candidate_models(config) == [
+        "meta-llama/Llama-3.1-8B",
+        "meta-llama/Llama-3.1-8B-Instruct",
+    ]
+    assert release_candidate_models({}) == []
+
+
+def test_post_release_pr_gives_the_table_every_candidate_of_the_config(
+    monkeypatch, tmp_path, capsys
+):
+    """The command the workflow runs after the images are published."""
+    import sys
+
+    from scripts.release import create_post_release_pr as cprp
+
+    seen = {}
+
+    def fake_build_rows(*args, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    ci_config = tmp_path / "ci.json"
+    ci_config.write_text(
+        json.dumps(
+            {
+                "models": {
+                    name: {
+                        "inference_engine": "vLLM",
+                        "ci": {"release": {"devices": ["N150"]}},
+                    }
+                    for name in (
+                        "meta-llama/Llama-3.1-8B",
+                        "meta-llama/Llama-3.1-8B-Instruct",
+                    )
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(cprp, "resolve_token", lambda explicit: None)
+    monkeypatch.setattr(cprp, "resolve_release_scope", lambda *a: [])
+    monkeypatch.setattr(cprp, "load_prod_leaves", lambda *a: {})
+    monkeypatch.setattr(cprp, "load_prod_leaves_from_ref", lambda *a: {})
+    monkeypatch.setattr(cprp, "build_rows", fake_build_rows)
+    monkeypatch.setattr(cprp, "current_branch", lambda: "post-release-v1.2.3")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "create_post_release_pr.py",
+            "--version",
+            "1.2.3",
+            "--tt-shield-run-id",
+            "1",
+            "--ci-config",
+            str(ci_config),
+            "--dry-run",
+        ],
+    )
+
+    cprp.main()
+
+    assert seen["rival_models"] == [
+        "meta-llama/Llama-3.1-8B",
+        "meta-llama/Llama-3.1-8B-Instruct",
+    ]
+
+
 def test_galaxy_sw_versions_read_the_first_galaxy_row_that_has_a_job(monkeypatch):
     fetched = []
     monkeypatch.setattr(
@@ -389,3 +522,246 @@ def test_two_impls_of_one_model_device_are_released_and_linked_separately(tmp_pa
         IDENTITY: 1,
         TT_IDENTITY: 2,
     }
+
+
+# A re-run ("re-run failed jobs") is a new attempt of the same run. GitHub copies
+# every job that already passed into it under a NEW job id; the copy keeps the
+# original's start time but has no artifacts, so nothing was collected under its
+# id. These are the timestamps of tt-shield run 38572819455 (v0.25.0).
+ATTEMPT_1 = "2026-10-14T13:33:49Z"
+ATTEMPT_2 = "2026-10-15T01:15:15Z"
+RAN_IN_1 = "2026-10-14T16:01:57Z"
+RAN_IN_2 = "2026-10-15T01:15:19Z"
+
+
+def _job(job_id, name, conclusion, started_at):
+    return {
+        "id": job_id,
+        "name": name,
+        "conclusion": conclusion,
+        "started_at": started_at,
+    }
+
+
+def _ids(jobs):
+    return sorted(job["id"] for job in jobs)
+
+
+def test_a_rerun_keeps_the_jobs_that_ran_not_their_copies():
+    attempts = [
+        {
+            "run_started_at": ATTEMPT_1,
+            "jobs": [
+                _job(1, "run-release-qwen", "success", RAN_IN_1),
+                _job(2, "run-release-wan", "failure", RAN_IN_1),
+            ],
+        },
+        {
+            "run_started_at": ATTEMPT_2,
+            "jobs": [
+                _job(11, "run-release-qwen", "success", RAN_IN_1),  # the copy of job 1
+                _job(12, "run-release-wan", "success", RAN_IN_2),  # re-ran
+            ],
+        },
+    ]
+    assert _ids(jobs_that_ran(attempts)) == [1, 12]
+
+
+def test_a_job_that_fails_twice_is_taken_from_the_attempt_it_passed():
+    attempt_3 = "2026-10-16T00:00:00Z"
+    attempts = [
+        {
+            "run_started_at": ATTEMPT_1,
+            "jobs": [
+                _job(1, "a", "success", RAN_IN_1),
+                _job(2, "b", "failure", RAN_IN_1),
+            ],
+        },
+        {
+            "run_started_at": ATTEMPT_2,
+            "jobs": [
+                _job(11, "a", "success", RAN_IN_1),
+                _job(12, "b", "failure", RAN_IN_2),
+            ],
+        },
+        {
+            "run_started_at": attempt_3,
+            "jobs": [
+                _job(21, "a", "success", RAN_IN_1),
+                _job(22, "b", "success", "2026-10-16T00:00:05Z"),
+            ],
+        },
+    ]
+    assert _ids(jobs_that_ran(attempts)) == [1, 22]
+
+
+def test_a_success_wins_over_a_newer_failure_of_the_same_job():
+    # "Re-run all jobs": every job runs again, and this one failed the second time.
+    attempts = [
+        {"run_started_at": ATTEMPT_1, "jobs": [_job(1, "a", "success", RAN_IN_1)]},
+        {"run_started_at": ATTEMPT_2, "jobs": [_job(11, "a", "failure", RAN_IN_2)]},
+    ]
+    assert _ids(jobs_that_ran(attempts)) == [1]
+
+
+def test_one_attempt_is_returned_as_listed():
+    jobs = [
+        _job(1, "a", "success", RAN_IN_1),
+        _job(2, "b", "failure", RAN_IN_1),
+        _job(3, "c", "skipped", None),
+    ]
+    assert jobs_that_ran([{"run_started_at": ATTEMPT_1, "jobs": jobs}]) == jobs
+
+
+def test_two_jobs_of_one_name_in_an_attempt_are_both_kept_for_build_rows_to_refuse():
+    jobs = [_job(1, "a", "success", RAN_IN_1), _job(2, "a", "success", RAN_IN_1)]
+    assert _ids(jobs_that_ran([{"run_started_at": ATTEMPT_1, "jobs": jobs}])) == [1, 2]
+
+
+@pytest.mark.parametrize("rerun", ["success", "failure"])
+def test_a_partial_rerun_of_a_duplicated_name_stays_ambiguous(rerun):
+    # Which of the two the re-run replaced is unknowable: every execution stays.
+    attempts = [
+        {
+            "run_started_at": ATTEMPT_1,
+            "jobs": [
+                _job(1, "a", "success", RAN_IN_1),
+                _job(2, "a", "failure", RAN_IN_1),
+            ],
+        },
+        {
+            "run_started_at": ATTEMPT_2,
+            "jobs": [
+                _job(11, "a", "success", RAN_IN_1),
+                _job(12, "a", rerun, RAN_IN_2),
+            ],
+        },
+    ]
+    assert _ids(jobs_that_ran(attempts)) == [1, 2, 12]
+
+
+class _FakeApi:
+    """The GitHub REST paths fetch_run_jobs reads, for one run with two attempts."""
+
+    def __init__(self):
+        base = "https://api.github.com/repos/tenstorrent/tt-shield/actions/runs/7"
+        self.responses = {
+            base: {"run_attempt": 2},
+            f"{base}/attempts/1": {"run_started_at": ATTEMPT_1},
+            f"{base}/attempts/2": {"run_started_at": ATTEMPT_2},
+            f"{base}/attempts/1/jobs?per_page=100&page=1": {
+                "jobs": [
+                    _job(1, "a", "success", RAN_IN_1),
+                    _job(2, "b", "failure", RAN_IN_1),
+                ]
+            },
+            f"{base}/attempts/2/jobs?per_page=100&page=1": {
+                "jobs": [
+                    _job(11, "a", "success", RAN_IN_1),
+                    _job(12, "b", "success", RAN_IN_2),
+                ]
+            },
+        }
+        self.requested = []
+
+    def __call__(self, url, token):
+        self.requested.append(url)
+        if url not in self.responses:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return self.responses[url]
+
+
+def test_fetch_run_jobs_reads_every_attempt(monkeypatch):
+    api = _FakeApi()
+    monkeypatch.setattr("scripts.release.create_post_release_pr._api_get", api)
+    assert _ids(fetch_run_jobs("tenstorrent/tt-shield", "7", "token")) == [1, 12]
+    assert not any("filter=" in url or url.endswith("/7/jobs") for url in api.requested)
+
+
+def test_fetch_run_jobs_is_none_when_the_run_cannot_be_read(monkeypatch):
+    api = _FakeApi()
+    del api.responses[
+        next(
+            u
+            for u in api.responses
+            if u.endswith("/attempts/2/jobs?per_page=100&page=1")
+        )
+    ]
+    monkeypatch.setattr("scripts.release.create_post_release_pr._api_get", api)
+    assert fetch_run_jobs("tenstorrent/tt-shield", "7", "token") is None
+
+
+def _fake_gh(monkeypatch, open_prs, calls):
+    """Fake `gh`: `pr list` answers with open_prs, `pr create` and `pr edit` succeed."""
+
+    def run(args, **kwargs):
+        calls.append(list(args))
+        if args[2] == "list":
+            return SimpleNamespace(returncode=0, stdout=json.dumps(open_prs), stderr="")
+        if args[2] == "create":
+            return SimpleNamespace(
+                returncode=0, stdout="https://github.com/o/r/pull/9\n", stderr=""
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_create_pr_opens_a_draft_pr_when_none_is_open(monkeypatch, capsys):
+    calls = []
+    _fake_gh(monkeypatch, [], calls)
+    create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list", "create"]
+    listing, creating = calls
+    assert listing[listing.index("--head") + 1] == "post-release-v1.2.3"
+    assert listing[listing.index("--base") + 1] == "main"
+    assert listing[listing.index("--state") + 1] == "open"
+    assert "--draft" in creating
+    assert capsys.readouterr().out.strip() == "https://github.com/o/r/pull/9"
+
+
+def test_create_pr_reuses_the_open_pr_on_a_rerun(monkeypatch, capsys):
+    calls = []
+    open_prs = [{"number": 77, "url": "https://github.com/o/r/pull/77"}]
+    _fake_gh(monkeypatch, open_prs, calls)
+    create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list", "edit"]
+    edit = calls[1]
+    assert edit[3] == "77"
+    assert "--body-file" in edit
+    assert capsys.readouterr().out.strip() == "https://github.com/o/r/pull/77"
+
+
+def test_create_pr_stops_when_gh_cannot_list_pull_requests(monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(list(args))
+        return SimpleNamespace(returncode=1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SystemExit, match="gh pr list"):
+        create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list"]
+
+
+def test_create_pr_refuses_two_open_pull_requests_for_one_branch(monkeypatch):
+    calls = []
+    open_prs = [{"number": 1, "url": "u1"}, {"number": 2, "url": "u2"}]
+    _fake_gh(monkeypatch, open_prs, calls)
+    with pytest.raises(SystemExit, match="more than one open PR"):
+        create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
+    assert [c[2] for c in calls] == ["list"]
+
+
+def test_create_pr_stops_when_the_edit_of_the_open_pr_fails(monkeypatch):
+    def run(args, **kwargs):
+        if args[2] == "list":
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps([{"number": 5, "url": "u"}]), stderr=""
+            )
+        return SimpleNamespace(returncode=1, stdout="", stderr="nope")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SystemExit, match="gh pr edit"):
+        create_pr("o/r", "main", "post-release-v1.2.3", "Post release v1.2.3", "body")
