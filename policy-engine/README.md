@@ -109,8 +109,11 @@ just a directory:
 ```
 config/policies/
   00-universal.yml        # no match: applies to all traffic
+  01-bearer-auth.yml      # opt-in Bearer API-key auth (POLICY_ENGINE_AUTH_ENABLED=true)
   10-video-enhance.yml    # video prompt enhancement
   20-image-enhance.yml    # image prompt enhancement
+  25-pup.yml              # FLUX.3 klein prompt upsampling + /v1/prompt-enhancement/status
+  26-ideogram46-pup.yml   # Ideogram 4.6 prompt upsampling
   30-dynamo-routes.yml    # chat, completions, embeddings and Dynamo's video API → Dynamo
   90-own-api.yml          # POST /v1/prompts/enhance, served by the engine itself
 ```
@@ -139,6 +142,8 @@ future security stages to `reject`.
     skip_above_words: 150      # leave already-rich prompts alone
     max_input_chars: 4000      # longer prompts pass through
     cache: { enabled: true, max_bytes: 64MiB, ttl: 1h }
+    client_switch: true        # the client's `prompt_enhancement` key turns it off or makes it required, as for klein;
+                               # list the stage under `response:` too for the report in the reply
     # system_prompt / system_prompt_file / user_template / temperature / max_tokens /
     # refusal_patterns / strip_reasoning / expose_header / max_body_bytes: see src/stages/enhancer.rs and prompt_enhancer.rs
 ```
@@ -219,11 +224,14 @@ because the upstream's more lenient parser might read it differently; non-JSON c
 uploads simply does not match), `all`, `any`, `not`,
 `filter: {type, with}` (a custom class).
 
-**Built-in stages**: `prompt_enhancer`, `pup` (FLUX.3 klein prompt upsampler, see
+**Built-in stages**: `bearer_auth` (Bearer API-key verification via `token_env` / `token_file`,
+constant-time comparison, optional `strip_header` or `upstream_token_env`, see
+[config/policies/01-bearer-auth.yml](config/policies/01-bearer-auth.yml) — enable with
+`POLICY_ENGINE_AUTH_ENABLED=true` and `POLICY_ENGINE_API_KEY=<secret>`), `prompt_enhancer`, `pup` (FLUX.3 klein prompt upsampler, see
 [config/policies/25-pup.yml](config/policies/25-pup.yml); opt-in policies for the sync
 `/v1/images/*` routes are in [config/examples/pup-sync](config/examples/pup-sync); list it under both `request:` and
 `response:`; a browser demo is in [examples/pup-demo](examples/pup-demo)), `request_headers` / `response_headers`
-(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
+(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `enhancer_status` (enhancer LLM breaker state), `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
 
 ## Extending it
 
@@ -444,7 +452,7 @@ upstream errors do not leak internal addresses; secrets are read from the enviro
 the config; config typos are errors.
 
 Not in v1: TLS termination (put it behind your load balancer; `https://` upstreams and LLMs
-work), authentication and rate limiting (the stage model is where they go), WebSocket upgrades
+work), rate limiting (the stage model is where it goes), WebSocket upgrades
 (not proxied), automatic retries (deliberately: job-creating POSTs are not idempotent).
 
 ## Development
