@@ -21,13 +21,14 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from report_module.schema import Block
 
+from workflow_module import accept_blocks
 from workflow_module.context_helpers import (
     get_num_calls,
     is_preprocessing_enabled_for_whisper,
     is_streaming_enabled_for_whisper,
 )
 
-from .._test_common import ReportCheckTypes, block_id
+from .._test_common import ReportCheckTypes, block_id, sweep_envelope
 from ..context import HardwareRequirement, MediaContext, count_tokens, require_health
 from ..test_status import AudioTestStatus
 
@@ -390,22 +391,39 @@ def _run_whisper_lmms_eval(ctx: MediaContext) -> Block:
     return _wer_block(ctx, task, wer)
 
 
-def _is_vllm(ctx: MediaContext) -> bool:
-    engine = getattr(ctx.model_spec, "inference_engine", None)
-    return getattr(engine, "value", engine) == "vLLM"
+# eval_class of tasks scored through the server's /v1/audio/transcriptions
+# (openai_asr_wer.py); any ASR server that speaks the OpenAI API can use them.
+OPENAI_TRANSCRIPTIONS = "openai_transcriptions"
 
 
-def _run_openai_wer_eval(ctx: MediaContext) -> Block:
-    """LibriSpeech WER through the server's OpenAI transcriptions endpoint."""
+def _openai_transcription_tasks(ctx: MediaContext) -> list:
+    tasks = getattr(ctx.all_params, "tasks", None) or []
+    return [t for t in tasks if getattr(t, "eval_class", None) == OPENAI_TRANSCRIPTIONS]
+
+
+def _sample_limit(ctx: MediaContext, task) -> Optional[float]:
+    """The task's sample limit for the run's --limit-samples-mode; None runs all."""
+    from workflow_module.engine_types import EvalLimitMode
+
+    rc = getattr(ctx, "runtime_config", None)
+    mode = EvalLimitMode.from_string(getattr(rc, "limit_samples_mode", None))
+    return (task.limit_samples_map or {}).get(mode) if mode else None
+
+
+def _run_openai_wer_eval(ctx: MediaContext, task) -> Block:
+    """One task's error rate through the server's OpenAI transcriptions endpoint."""
+    import os
     import subprocess
 
     from workflow_module.engine_types import WorkflowVenvType
     from workflow_module.venv_provisioner import get_venv_provisioner
 
-    task = ctx.all_params.tasks[0]
+    from .tts_client import auth_headers
+
     concurrency = (
         task.max_concurrent or ctx.model_spec.device_model_spec.max_concurrency
     )
+    out = Path(ctx.output_path) / "asr_evals" / f"{task.task_name}.json"
     # lmms-eval, whose LibriSpeech scoring this uses, is only in the EVALS_AUDIO venv.
     command = [
         get_venv_provisioner().venv_python(WorkflowVenvType.EVALS_AUDIO),
@@ -414,14 +432,20 @@ def _run_openai_wer_eval(ctx: MediaContext) -> Block:
         "--model", ctx.model_spec.hf_model_repo,
         "--task", task.task_name,
         "--concurrency", str(concurrency),
+        "--out", str(out),
     ]  # fmt: skip
+    limit = _sample_limit(ctx, task)
+    if limit is not None:
+        command += ["--limit", str(limit)]
+    token = auth_headers()["Authorization"].removeprefix("Bearer ")
     try:
-        out = subprocess.run(command, stdout=subprocess.PIPE, text=True, check=True)
-        wer = float(out.stdout.split()[-1])
+        subprocess.run(command, env={**os.environ, "ASR_API_KEY": token}, check=True)
+        summary = json.loads(out.read_text())
+        error_rate = float(summary[summary["metric"]])
     except Exception as e:
-        logger.exception("WER eval through /v1/audio/transcriptions failed")
+        logger.exception("%s through /v1/audio/transcriptions failed", task.task_name)
         return _audio_eval_fail_block(ctx, task, str(e))
-    return _wer_block(ctx, task, wer)
+    return _wer_block(ctx, task, error_rate)
 
 
 def _wer_block(ctx: MediaContext, task, wer: float) -> Block:
@@ -480,8 +504,12 @@ def run_audio_eval(ctx: MediaContext) -> Block:
 
     if _is_whisper(ctx):
         return _run_whisper_lmms_eval(ctx)
-    if _is_vllm(ctx):
-        return _run_openai_wer_eval(ctx)
+    openai_tasks = _openai_transcription_tasks(ctx)
+    if openai_tasks:
+        blocks = [_run_openai_wer_eval(ctx, task) for task in openai_tasks]
+        if len(blocks) > 1:
+            accept_blocks(blocks[:-1], envelope=sweep_envelope(ctx))
+        return blocks[-1]
 
     try:
         num_calls = get_num_calls(ctx)
