@@ -1104,6 +1104,12 @@ target_include_directories(tts_delivery_lag_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+add_executable(tts_main_fence_test tests/unit/utils/tts_main_fence_test.cpp)
+target_link_libraries(tts_main_fence_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_main_fence_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
 add_executable(sequence_test tests/unit/model/sequence_test.cpp)
 target_link_libraries(sequence_test PRIVATE
     llm_runner_lib
