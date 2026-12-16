@@ -67,6 +67,27 @@ def test_agentx_runs_c4_and_c2():
     assert {p["concurrency"] for r in cfg.runs for p in r.expected_sweep} == {2, 4}
 
 
+def test_agentx_errors_zero_and_cache_hit_floor():
+    """Errors = 0 (failed_request_threshold 0.0) and measured prefix-cache hit >= 90 % at c2 and c4 are tti fields."""
+    from llm_module.agentic_traces.sweep_export import grade_sweep_point
+
+    cfg = AGENTIC_TRACES_CONFIGS[OR1M_ID]
+    assert {r.failed_request_threshold for r in cfg.runs} == {0.0}
+    for run in cfg.runs:
+        assert {
+            p["concurrency"]: p["kvCacheHitRatePct"] for p in run.expected_sweep
+        } == {2: 90.0, 4: 90.0}
+    c4 = next(p for p in cfg.runs[0].expected_sweep if p["concurrency"] == 4)
+    ok = {
+        "concurrency": 4,
+        "ttftMeanMs": 3000.0,
+        "tpotMeanMs": 14.0,
+        "kvCacheHitRatePct": 92.9,
+    }
+    assert grade_sweep_point(ok, c4).passed is True
+    assert grade_sweep_point({**ok, "kvCacheHitRatePct": 89.9}, c4).passed is False
+
+
 def test_release_evals_run_full_sets_under_ci_mode():
     """tt-shield's Release runs --ci-mode: GPQA-198, all 97 tau3 tasks and all of MMMU still run;
     MMMU-Pro keeps its 120-question CI subset on purpose."""

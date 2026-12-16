@@ -591,14 +591,15 @@ nemotron35_lightning_qb2_impl = ImplSpec(
     code_path="src/agentic_models/models/nemotron_3_5_lightning_30b_a3b/vllm",
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
-# Qwen/Qwen4-35B-A3B TP4, the OpenRouter product (4 seats at 1M, host KV offload). Not yet on agentic-models main:
-# code_revision is the RC2.1 release commit (branch mvasiljevic/qwen4-rc21) until the package merges.
+# Qwen/Qwen4-35B-A3B TP4, the OpenRouter product (4 seats at 1M, host KV offload). Served from its own agentic-models
+# stack (stacks/qwen4_35b_a3b). Not yet on agentic-models main: code_revision is the head of the agentic-models PR branch
+# mvasiljevic/qwen4-35b-a3b-qb2 until the package merges.
 qwen4_35b_a3b_qb2_or1m_impl = ImplSpec(
     impl_id="qwen4_35b_a3b_qb2_or1m",
     impl_name="qwen4-35b-a3b-qb2-or1m",
     repo_url="https://github.com/tenstorrent/agentic-models",
-    code_path="src/agentic_models/models/qwen4_35b_a3b/vllm",
-    code_revision="b0aef648e6ecf6a90c4347c66534ca5f345aacac",
+    code_path="stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm",
+    code_revision="5825818e74adc857eb4a8484fadad6c7b70a808a",
 )
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,

@@ -8771,7 +8771,8 @@ templates:
 # Qwen/Qwen4-35B-A3B on QB2 (P300X2), the OpenRouter product (impl qwen4-35b-a3b-qb2-or1m): 4 seats at 1,048,576,
 # KV pool 1,546,240 tokens, host KV offload 96 GB (vLLM OffloadingConnector + the package's TTOffloadingSpec), text +
 # image + video input. Served from the agentic-models image (image_source agentic-models); this row repeats the
-# package's src/agentic_models/models/qwen4_35b_a3b/vllm/tti_spec.yaml, and an agentic-models test keeps the two equal.
+# package's tti_spec.yaml (agentic-models stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm), and an
+# agentic-models test keeps the two equal.
 # Model code: tt-metal models/autoports/qwen_qwen4_35b_a3b, as built into the image.
 - weights:
   - Qwen/Qwen4-35B-A3B
@@ -8789,7 +8790,7 @@ templates:
     max_context: 1048576
     max_tokens_all_users_override: 1546240
     default_impl: false
-    tensor_cache_timeout: 10800.0
+    tensor_cache_timeout: 14400.0  # a fresh volume builds the caches incl. the rpb 4 GDN layers (~30 min)
     env_vars:
       MESH_DEVICE: P300x2
       TT_MODEL_CLASS_OVERRIDES: Qwen4TTForCausalLM=models.autoports.qwen_qwen4_35b_a3b.tt.generator_vllm:Qwen4TTForCausalLM
@@ -8809,6 +8810,9 @@ templates:
       QWEN4_VISION: '1'
       QWEN4_VENC: device
       QWEN4_VIDEO: '1'  # video input, opt-in per request (video content parts)
+      QWEN4_VENC_ATT_SDPA: '1'  # vision-tower attention via SDPA
+      QMK_RPB_GDN: '4'  # GDN decode layout rpb 4 (built once per volume with the caches)
+      QMK_MV_OUT_ALIGN: '1'  # required by rpb 4
       QMK_XP_IDDEAL: '0'
       QWEN4_FAST_HOST_SAMPLER: '1'
       QWEN4_PF_BUCKET_LIST: '128,512,1024,2048,3072,4096,5120,6144,8192'
@@ -8823,6 +8827,8 @@ templates:
       QSA_PF_SPARSE_PAIR: '1'
       QSA_PF_SCORE2: '1'
       QSA_PF_SELBM: '1'
+      QSA_PF_KVRM_V3: '1'  # bfp8 KV rows decoded on all RISCs in the prefill reader (bitwise)
+      QWEN4_GDN_IMP_DEV: '1'  # GDN state import on the device (bitwise)
       TT_METAL_OPERATION_TIMEOUT_SECONDS: '300.0'
       VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: '600'
     vllm_args:
@@ -8842,7 +8848,7 @@ templates:
       middleware: models.autoports.qwen_qwen4_35b_a3b.tools.serve_guard.ServeGuard
       enable-prompt-tokens-details: true
       limit-mm-per-prompt: '{"image": 8, "video": 1}'
-      mm-processor-kwargs: '{"max_pixels": 8388608}'  # 8 MP = 8192 image tokens, the encoder's largest bucket
+      mm-processor-kwargs: '{"max_pixels": 8388608, "videos_kwargs": {"max_pixels": 25165824}}'  # images 8 MP = 8192 image tokens (the encoder's largest bucket); videos 24 MP
       sse-keep-alive-interval: '15'  # keeps queued / prefilling streams alive behind OpenRouter
       chat-template: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_chat_template.jinja
       reasoning_parser: qwen3
@@ -8860,6 +8866,8 @@ templates:
       fabric_config: FABRIC_2D_TORUS_X
       worker_l1_size: 1268832
       l1_small_size: 24576
+      decode_interleave_prefill_steps: 1  # 1 prefill step per 4 decode steps while a prompt prefills (plugin default 2:1)
+      decode_interleave_decode_steps: 4
   status: FUNCTIONAL
   has_builtin_warmup: true
   metadata:

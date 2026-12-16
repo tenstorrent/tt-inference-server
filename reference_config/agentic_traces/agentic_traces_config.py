@@ -507,6 +507,8 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
     # Qwen4-35B-A3B, the OpenRouter product on one QB2 (4 seats at 1M, host KV offload): full dataset, FULL mode, at
     # c4 (the product's 4 clients) and c2, straight to vLLM (it queues fan-out beyond the 4 seats). expected_sweep:
     # TTFT / TPOT ceilings, graded exactly = 1.15 x / 1.10 x the RC1.5 Shield Release means (run 48811037553).
+    # Measured prefix-cache hit >= 90 % at both points (a floor; RC2.1 measured c2 94.9 %, c4 92.9 %) and errors = 0
+    # (failed_request_threshold 0.0: aiperf cancels the run once failed / total > 0, which tti reports as a blocker).
     AgenticTracesConfig(
         model_id="id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2",
         inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
@@ -515,9 +517,20 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
                 trace_source=TraceSource.INFERENCEX_AGENTX,
                 public_dataset="semianalysis_cc_traces_weka_062126",
                 concurrency=c,
+                failed_request_threshold=0.0,
                 expected_sweep=[
-                    {"concurrency": 2, "ttftMeanMs": 2774.0, "tpotMeanMs": 13.97},
-                    {"concurrency": 4, "ttftMeanMs": 3129.0, "tpotMeanMs": 14.19},
+                    {
+                        "concurrency": 2,
+                        "ttftMeanMs": 2774.0,
+                        "tpotMeanMs": 13.97,
+                        "kvCacheHitRatePct": 90.0,
+                    },
+                    {
+                        "concurrency": 4,
+                        "ttftMeanMs": 3129.0,
+                        "tpotMeanMs": 14.19,
+                        "kvCacheHitRatePct": 90.0,
+                    },
                 ],
             )
             for c in (4, 2)
