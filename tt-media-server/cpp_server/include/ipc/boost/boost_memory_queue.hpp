@@ -166,6 +166,7 @@ class MemoryQueue {
   // -- queries --------------------------------------------------------------
 
   bool empty() const { return queue_->get_num_msg() == 0; }
+  size_t size() const { return queue_->get_num_msg(); }
 
   // -- cleanup --------------------------------------------------------------
 

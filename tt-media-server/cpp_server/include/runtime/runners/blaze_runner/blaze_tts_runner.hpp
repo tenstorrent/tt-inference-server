@@ -16,6 +16,7 @@
 #include "config/runner_config.hpp"
 #include "ipc/interface/cancel_queue.hpp"
 #include "ipc/tts_ipc.hpp"
+#include "runtime/runners/blaze_runner/tts_outbox.hpp"
 #include "runtime/runners/blaze_runner/tts_scheduler_interface.hpp"
 #include "runtime/runners/ipc_runner.hpp"
 #include "utils/tts_prompt_compiler.hpp"
@@ -53,16 +54,15 @@ class BlazeTtsRunner : public IRunner {
     bool audioLastReceived = false;
   };
 
-  struct PendingTerminalMessage {
-    ipc::tts::TtsAudioChunkMessage message;
-    std::optional<uint32_t> slotIdToEvict;
-  };
+  using Outbox = TtsOutbox<ipc::tts::TtsAudioChunkMessage>;
+  using PendingTerminalMessage = Outbox::Item;
 
   void run() override;
   void step();
   void shutdownScheduler();
 
   void drainPendingTerminalMessages();
+  void logOutboxStats();
   void drainSchedulerResponses();
   void drainTokenOutputs();
   void drainAudioOutputs();
@@ -107,7 +107,12 @@ class BlazeTtsRunner : public IRunner {
   std::vector<SlotContext> slots;
   std::unordered_map<uint32_t, ipc::tts::TtsIpcTask> pendingVoiceEncodes;
   std::unordered_map<uint32_t, ipc::tts::TtsIpcTask> pendingAllocations;
-  std::deque<PendingTerminalMessage> pendingTerminalMessages;
+  // Audio and terminal messages that did not fit in audioQueue yet.
+  Outbox outbox;
+  uint64_t clientStops = 0;      // STOPs sent for a client's cancel
+  size_t audioQueueMax = 0;      // most messages seen in audioQueue
+  uint64_t outboxLoggedDeferred = 0;
+  std::chrono::steady_clock::time_point outboxLoggedAt;
   std::vector<uint32_t> deferredStopSlots;
   std::vector<uint32_t> deferredEvictSlots;
   std::atomic<bool> stopped{false};

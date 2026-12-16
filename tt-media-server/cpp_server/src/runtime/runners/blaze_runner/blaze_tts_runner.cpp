@@ -47,6 +47,9 @@ BlazeTtsRunner::BlazeTtsRunner(
       taskQueue(taskQueue),
       audioQueue(audioQueue),
       cancelQueue(cancelQueue),
+      outbox([this](const ipc::tts::TtsAudioChunkMessage& message) {
+        return this->audioQueue->push(message);
+      }),
       outputHangTimeout(this->config.outputHangTimeoutMs) {
   if (!this->scheduler) {
     throw std::invalid_argument("BlazeTtsRunner: scheduler must not be null");
@@ -100,14 +103,11 @@ void BlazeTtsRunner::run() {
 
 void BlazeTtsRunner::step() {
   drainPendingTerminalMessages();
-  if (!pendingTerminalMessages.empty()) {
-    drainSchedulerResponses();
-    drainControlMessages();
-    drainDeferredStops();
-    drainDeferredEvicts();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    return;
-  }
+  logOutboxStats();
+  // While messages wait for room, only audio waits: drainAudioOutputs takes
+  // no more from the scheduler, whose output queue then fills and holds
+  // generation back. Cancels, new tasks, acks and token output go on, and
+  // any terminal message they produce queues behind the held audio.
 
   drainVoiceEncodeResults();
   drainSchedulerResponses();
@@ -127,16 +127,26 @@ void BlazeTtsRunner::step() {
 }
 
 void BlazeTtsRunner::drainPendingTerminalMessages() {
-  while (!pendingTerminalMessages.empty()) {
-    const auto& terminal = pendingTerminalMessages.front();
-    if (!audioQueue->push(terminal.message)) {
-      return;
-    }
-
-    auto delivered = std::move(pendingTerminalMessages.front());
-    pendingTerminalMessages.pop_front();
+  outbox.flush([this](const PendingTerminalMessage& delivered) {
     handleTerminalDelivered(delivered);
+  });
+}
+
+void BlazeTtsRunner::logOutboxStats() {
+  audioQueueMax = std::max(audioQueueMax, audioQueue->size());
+  const auto now = std::chrono::steady_clock::now();
+  const auto& stats = outbox.stats();
+  if (stats.deferred == outboxLoggedDeferred ||
+      now - outboxLoggedAt < std::chrono::seconds(10)) {
+    return;
   }
+  outboxLoggedDeferred = stats.deferred;
+  outboxLoggedAt = now;
+  TT_LOG_INFO(
+      "[BlazeTtsRunner] TTS_RUNNER_OUT deferred={} full_events={} "
+      "max_held={} held={} audio_queue_max={} client_stops={}",
+      stats.deferred, stats.fullEvents, stats.maxHeld, outbox.heldCount(),
+      audioQueueMax, clientStops);
 }
 
 void BlazeTtsRunner::drainSchedulerResponses() {
@@ -160,7 +170,7 @@ void BlazeTtsRunner::drainTokenOutputs() {
 void BlazeTtsRunner::drainAudioOutputs() {
   sched::AudioOutput output;
   size_t drained = 0;
-  while (drained < config.audioQueueCapacity &&
+  while (drained < config.audioQueueCapacity && !outbox.held() &&
          scheduler->tryPopAudio(output)) {
     handleAudioOutput(output);
     ++drained;
@@ -309,6 +319,7 @@ void BlazeTtsRunner::handleControl(uint32_t taskId) {
     }
     return;
   }
+  ++clientStops;
   requestStop(slot->slotId);
 }
 
@@ -473,11 +484,8 @@ void BlazeTtsRunner::handleAudioOutput(const sched::AudioOutput& output) {
     message.sampleRateHz = output.sampleRateHz;
     message.channels = output.channels;
     message.samplesBf16 = output.samplesBf16;
-    if (!audioQueue->push(message)) {
-      TT_LOG_ERROR("[BlazeTtsRunner] Audio queue full for taskId={}",
-                   output.taskId);
-      requestStop(output.slotId);
-    }
+    // A full queue holds the chunk; the stream goes on.
+    outbox.send({std::move(message), std::nullopt});
   }
 
   if (output.last) {
@@ -502,21 +510,18 @@ bool BlazeTtsRunner::sendFinish(uint32_t taskId,
     }
   }
 
-  if (!pendingTerminalMessages.empty()) {
-    pendingTerminalMessages.push_back(std::move(terminal));
-    return false;
-  }
-
-  if (audioQueue->push(terminal.message)) {
-    handleTerminalDelivered(terminal);
+  const bool wasHeld = outbox.held();
+  const PendingTerminalMessage delivered{{}, terminal.slotIdToEvict};
+  if (outbox.send(std::move(terminal))) {
+    handleTerminalDelivered(delivered);
     return true;
   }
-
-  pendingTerminalMessages.push_back(std::move(terminal));
-  TT_LOG_WARN(
-      "[BlazeTtsRunner] Audio queue full; deferring terminal event for "
-      "taskId={}",
-      taskId);
+  if (!wasHeld) {
+    TT_LOG_WARN(
+        "[BlazeTtsRunner] Audio queue full; deferring terminal event for "
+        "taskId={}",
+        taskId);
+  }
   return false;
 }
 

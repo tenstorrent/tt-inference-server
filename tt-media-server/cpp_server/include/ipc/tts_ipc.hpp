@@ -247,6 +247,7 @@ class TtsAudioChunkQueue {
     return queue->tryPush(message);
   }
   bool tryPop(TtsAudioChunkMessage& out) { return queue->tryPop(out); }
+  size_t size() const { return queue->size(); }
   bool blockingPop(TtsAudioChunkMessage& out) {
     queue->receive(out);
     return !out.isDone();
