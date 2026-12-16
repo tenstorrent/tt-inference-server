@@ -114,15 +114,9 @@ templates:
 # temperature 1: 1 user ~541, 8 users 370-383, 16 users 200-248, 32 users 53-63. Those runs had the gpt-oss-20b release
 # settings off; tt-metal main turns them on on a QuietBox 2. With them on (this entry end to end, tt-metal main with the
 # AgentX branch, 8 users, one 300 s run): greedy 471, temperature 1 310.
-# Prefill / TTFT switches available on the branch, all off here (each is off unless set). Bit-exact: TT_ROPE_KC1=1
-# (prefill rope reads cos / sin once per sequence tile), URX_ROW_WEIGHTS=1 (routed expert groups balanced by grid row),
-# URX_FUSE_RS_MIN=16384 (combine fused with the ring reduce-scatter), DFLASH_PCR_OUT=1, URX_RS_CPS_UNSET=1; plugin
-# VLLM_DETOK_PRIME_TAIL=64 and VLLM_HARM_CACHE=1 (API-server detokenizer priming, Harmony render cache). Prefill
-# numerics change: TT_LN_RMS_BLOCKSQ=1 (wide RMS norms on the single-read kernel; greedy text unchanged in the package
-# A/B) and DFLASH_B1_DEAD=1 with DFLASH_B2_R8_IL_DRAM=0, DFLASH_DEAD_CHECK=0, DFLASH_L1_FENCE=32768
-# (DFLASH_PF_L1END_FORCE=900928 then keeps today's prefill numerics). The rope, detokenizer and Harmony levers together
-# cut AgentX TTFT p50 24-37% but tok/s/user to 0.953x (pooled, 16 users, temperature 1): faster prefill puts more users
-# in decode at once.
+# Prefill / TTFT switches from the gpt-oss-20b-qb2 package (e7ab14726a9d) are on in this entry; see the env_vars.
+# URX_ROW_WEIGHTS=1 (routed expert groups balanced by grid row) stays off: bit-exact, faster per op, flat in serve.
+# DFLASH_PF_SP_BF8IN (bf8 LoFi prefill QKV input, in the package) is left off here: it lowers prefill precision.
 - weights:
     - openai/gpt-oss-20b
   impl: gpt_oss_dflash_batched
@@ -235,6 +229,29 @@ templates:
         # long op timeout.
         DFLASH_EARLY: 1
         DFLASH_EARLY_B2: 1
+        # prefill (bit-exact): kC1 rope reads cos / sin once per sequence tile; the expert combine writes each block
+        # straight into its output rows; 16K+ prompts fuse the combine with the ring reduce-scatter; reduce-scatters
+        # keep the op's default chunks per sync
+        TT_ROPE_KC1: 1
+        DFLASH_PCR_OUT: 1
+        URX_FUSE_RS_MIN: 16384
+        URX_RS_CPS_UNSET: 1
+        # prefill numerics change, precision not lowered: wide RMS norms square in blocks on the single-read kernel
+        # (32K TTFT -1.7%, 128K -1.5% with the switches above; greedy text identical in the package A/B)
+        TT_LN_RMS_BLOCKSQ: 1
+        # batch-1 / two-user runner buffers live in unused L1 under the resident buffers (no serve-time re-captures);
+        # a 32 KB fence keeps room for CCL semaphores made after boot, and prefill keeps today's 900,928 B L1 floor
+        DFLASH_B1_DEAD: 1
+        DFLASH_B2_R8_IL_DRAM: 0
+        DFLASH_DEAD_CHECK: 0
+        DFLASH_L1_FENCE: 32768
+        DFLASH_PF_L1END_FORCE: 900928
+        # API server (vllm-tt-plugin #419): prime the detokenizer with the last 64 prompt tokens, and cache the Harmony
+        # render per message. Same text. AgentX 16 users, temperature 1: TTFT p50 384 -> 265 ms, request latency -5%,
+        # total output tok/s unchanged (tok/s/user p50 reads 0.965x: tokens no longer arrive in one burst after a
+        # delayed first token, so the metric's post-TTFT window grows)
+        VLLM_DETOK_PRIME_TAIL: 64
+        VLLM_HARM_CACHE: 1
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "3600.0"  # the early waits, and long-context prefill past the 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D_RING
