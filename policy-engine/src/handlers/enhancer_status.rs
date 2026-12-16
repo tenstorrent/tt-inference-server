@@ -6,7 +6,8 @@
 //! `unavailable` (circuit open).
 //!
 //! Always 200: an enhancer outage must not make the engine look unready, since
-//! requests without `pup.required` still go through with the original prompt.
+//! requests without `prompt_enhancement.required` still go through with the
+//! original prompt.
 
 use std::sync::Arc;
 

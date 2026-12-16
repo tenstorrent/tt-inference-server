@@ -4,7 +4,8 @@
 //! `pup_status`: readiness of the upsampler a `pup` stage calls.
 //!
 //! Always 200: a PUP outage must not make the engine look unready, since
-//! requests without `pup.required` still go through with the original prompt.
+//! requests without `prompt_enhancement.required` still go through with the
+//! original prompt.
 
 use async_trait::async_trait;
 use http::{HeaderValue, Response, header};
