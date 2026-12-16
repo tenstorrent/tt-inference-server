@@ -126,6 +126,7 @@ def librispeech(
     task_name: str,
     concurrency: int,
     limit: Optional[float] = None,
+    options: Optional[dict] = None,
 ) -> dict:
     """WER in percent on lmms-eval's ``task_name`` split, e.g. librispeech_test_other."""
     from datasets import load_dataset
@@ -157,11 +158,171 @@ def librispeech(
     }
 
 
-# Task-name prefix -> runner(base_url, model, task_name, concurrency, limit) -> summary.
-# A summary has "metric" (the error rate it reports, in percent), that metric's value,
-# "samples", and "predictions" (written next to the summary, not inside it).
+# FLEURS (CC-BY-4.0) test split, from the dataset's parquet conversion at a pinned
+# commit (google/fleurs itself is a loading script).
+FLEURS_DATASET = "google/fleurs"
+FLEURS_REVISION = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+# The 12 languages of Qwen3-ASR's "Fleurs" row (model card, Multilingual ASR).
+FLEURS_12 = (
+    "en_us", "cmn_hans_cn", "yue_hant_hk", "ar_eg", "de_de", "es_419",
+    "fr_fr", "it_it", "ja_jp", "ko_kr", "pt_br", "ru_ru",
+)  # fmt: skip
+FLEURS_TASKS = {
+    "fleurs_en": ("en_us",),
+    "fleurs_zh": ("cmn_hans_cn",),
+    "fleurs_multi12": FLEURS_12,
+}
+# Scored by characters, not words: Qwen3-ASR reports CER for Mandarin, Cantonese
+# and Korean, and Japanese has no spaces between words.
+FLEURS_CER = frozenset({"cmn_hans_cn", "yue_hant_hk", "ja_jp", "ko_kr"})
+# The OpenAI ``language`` code sent when options["send_language"] is set.
+_ISO_639_1 = {"cmn": "zh"}
+
+
+def fleurs_language(config: str) -> str:
+    code = config.split("_")[0]
+    return _ISO_639_1.get(code, code)
+
+
+def _strip_punctuation(text: str) -> str:
+    import unicodedata
+
+    return "".join(
+        " " if unicodedata.category(c).startswith("P") else c for c in text
+    ).lower()
+
+
+def fleurs_normalizer(config: str) -> Callable[[str], str]:
+    """lmms-eval's FLEURS normalization for ``config``, then punctuation removal."""
+    from lmms_eval.tasks.librispeech.cn_tn import TextNorm
+    from lmms_eval.tasks.librispeech.whisper_normalizer.basic import (
+        BasicTextNormalizer,
+    )
+    from lmms_eval.tasks.librispeech.whisper_normalizer.english import (
+        EnglishTextNormalizer,
+    )
+
+    if config == "en_us":
+        base = EnglishTextNormalizer()
+    elif config == "cmn_hans_cn":
+        base = TextNorm(
+            to_banjiao=False, to_upper=False, to_lower=False, remove_fillers=False,
+            remove_erhua=False, check_chars=False, remove_space=False, cc_mode="",
+        )  # fmt: skip
+    elif config == "yue_hant_hk":
+        import zhconv
+
+        basic = BasicTextNormalizer()
+
+        def base(text: str) -> str:
+            return basic(zhconv.convert(text, "zh-cn"))
+    else:
+        base = BasicTextNormalizer()
+    return lambda text: _strip_punctuation(base(text))
+
+
+def edit_distance(ref: Sequence, hyp: Sequence) -> int:
+    row = list(range(len(hyp) + 1))
+    for i, r in enumerate(ref, 1):
+        prev, row[0] = row[0], i
+        for j, h in enumerate(hyp, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (r != h))
+    return row[-1]
+
+
+def error_rate(
+    refs: Sequence[str], hyps: Sequence[str], by_char: bool, normalize=str.lower
+) -> float:
+    """Corpus error rate in percent: total edits over total reference units."""
+    edits = units = 0
+    for ref, hyp in zip(refs, hyps):
+        ref, hyp = normalize(ref), normalize(hyp)
+        if by_char:
+            ref_units, hyp_units = (
+                list("".join(ref.split())),
+                list("".join(hyp.split())),
+            )
+        else:
+            ref_units, hyp_units = ref.split(), hyp.split()
+        edits += edit_distance(ref_units, hyp_units)
+        units += len(ref_units)
+    return 100.0 * edits / units if units else 0.0
+
+
+def load_fleurs(config: str, limit: Optional[float]) -> tuple[list[bytes], list[str]]:
+    """The first ``limit`` test clips of ``config``: original WAV bytes and texts."""
+    from datasets import Audio, load_dataset
+
+    docs = load_dataset(
+        "parquet",
+        data_files=f"hf://datasets/{FLEURS_DATASET}@{FLEURS_REVISION}/{config}/test/*.parquet",
+        split="train",
+    ).cast_column("audio", Audio(decode=False))
+    docs = docs.select(range(resolve_limit(limit, len(docs))))
+    return [doc["audio"]["bytes"] for doc in docs], list(docs["transcription"])
+
+
+def fleurs(
+    base_url: str,
+    model: str,
+    task_name: str,
+    concurrency: int,
+    limit: Optional[float] = None,
+    options: Optional[dict] = None,
+) -> dict:
+    """FLEURS test error rate in percent; several languages are macro-averaged.
+
+    ``options["send_language"]`` sends each clip's language. Off by default:
+    Qwen3-ASR's published numbers were measured without it.
+    """
+    configs = FLEURS_TASKS[task_name]
+    send_language = bool((options or {}).get("send_language"))
+    per_language, predictions, samples = {}, [], 0
+    for config in configs:
+        wavs, refs = load_fleurs(config, limit)
+        logger.info(f"FLEURS {config}: {len(wavs)} utterances")
+        language = fleurs_language(config) if send_language else None
+        preds = asyncio.run(
+            transcribe_all(
+                base_url,
+                model,
+                wavs,
+                concurrency,
+                languages=[language] * len(wavs),
+                headers=_auth_headers(),
+            )
+        )
+        by_char = config in FLEURS_CER
+        per_language[config] = {
+            "metric": "cer" if by_char else "wer",
+            "value": error_rate(refs, preds, by_char, fleurs_normalizer(config)),
+            "samples": len(wavs),
+        }
+        samples += len(wavs)
+        predictions += [
+            {"language": config, "reference": ref, "hypothesis": pred}
+            for ref, pred in zip(refs, preds)
+        ]
+    rates = [row["value"] for row in per_language.values()]
+    metric = per_language[configs[0]]["metric"] if len(configs) == 1 else "wer"
+    return {
+        "metric": metric,
+        metric: sum(rates) / len(rates),
+        "samples": samples,
+        "send_language": send_language,
+        "per_language": per_language,
+        "dataset": f"{FLEURS_DATASET}@{FLEURS_REVISION}",
+        "predictions": predictions,
+    }
+
+
+# Task-name prefix -> runner(base_url, model, task_name, concurrency, limit, options)
+# -> summary. A summary has "metric" (the error rate it reports, in percent), that
+# metric's value, "samples", and "predictions" (written next to the summary, not
+# inside it); anything else is kept in the summary.
 DATASETS: dict[str, Callable[..., dict]] = {
     "librispeech_": librispeech,
+    "fleurs_": fleurs,
 }
 
 
@@ -181,11 +342,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--task", required=True)
     parser.add_argument("--concurrency", type=int, required=True)
     parser.add_argument("--limit", type=float)
+    parser.add_argument("--options", type=json.loads, default={})
     parser.add_argument("--out", required=True, type=Path)
     opts = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     summary = runner_for(opts.task)(
-        opts.base_url, opts.model, opts.task, opts.concurrency, opts.limit
+        opts.base_url, opts.model, opts.task, opts.concurrency, opts.limit, opts.options
     )
     predictions = summary.pop("predictions", [])
     opts.out.parent.mkdir(parents=True, exist_ok=True)

@@ -10605,7 +10605,67 @@ _eval_config_list = [
                         "unit": "WER",
                     },
                 ),
-            )
+            ),
+            # FLEURS test (google/fleurs, CC-BY-4.0) through /v1/audio/transcriptions,
+            # normalized as lmms-eval's FLEURS task; no language is sent, as for the
+            # published numbers (set model_kwargs send_language to send it).
+            EvalTask(
+                task_name="fleurs_en",
+                eval_class="openai_transcriptions",
+                batch_size=1,
+                max_concurrent=8,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_AUDIO,
+                score=EvalTaskScore(
+                    published_score=(100 - 3.35),
+                    published_score_ref="https://huggingface.co/Qwen/Qwen3-ASR-1.7B",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["wer"], "unit": "WER"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.5,
+                    EvalLimitMode.SMOKE_TEST: 0.02,
+                },
+            ),
+            # Mandarin, scored by characters (CER).
+            EvalTask(
+                task_name="fleurs_zh",
+                eval_class="openai_transcriptions",
+                batch_size=1,
+                max_concurrent=8,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_AUDIO,
+                score=EvalTaskScore(
+                    published_score=(100 - 2.41),
+                    published_score_ref="https://huggingface.co/Qwen/Qwen3-ASR-1.7B",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["cer"], "unit": "CER"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.5,
+                    EvalLimitMode.SMOKE_TEST: 0.02,
+                },
+            ),
+            # The model card's 12-language "Fleurs" row (en zh yue ar de es fr it ja
+            # ko pt ru), macro-averaged; zh, yue, ja and ko by characters.
+            EvalTask(
+                task_name="fleurs_multi12",
+                eval_class="openai_transcriptions",
+                batch_size=1,
+                max_concurrent=8,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_AUDIO,
+                score=EvalTaskScore(
+                    published_score=(100 - 4.90),
+                    published_score_ref="https://huggingface.co/Qwen/Qwen3-ASR-1.7B",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["wer"], "unit": "WER"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
         ],
     ),
     EvalConfig(

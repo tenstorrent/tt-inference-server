@@ -391,6 +391,8 @@ def _run_whisper_lmms_eval(ctx: MediaContext) -> Block:
     return _wer_block(ctx, task, wer)
 
 
+# EVALS_META-style keys that are not options for openai_asr_wer.py.
+_NON_OPTION_MODEL_KWARGS = frozenset({"add_bos_token"})
 # eval_class of tasks scored through the server's /v1/audio/transcriptions
 # (openai_asr_wer.py); any ASR server that speaks the OpenAI API can use them.
 OPENAI_TRANSCRIPTIONS = "openai_transcriptions"
@@ -437,18 +439,34 @@ def _run_openai_wer_eval(ctx: MediaContext, task) -> Block:
     limit = _sample_limit(ctx, task)
     if limit is not None:
         command += ["--limit", str(limit)]
+    options = {
+        k: v
+        for k, v in (getattr(task, "model_kwargs", None) or {}).items()
+        if k not in _NON_OPTION_MODEL_KWARGS
+    }
+    if options:
+        command += ["--options", json.dumps(options)]
     token = auth_headers()["Authorization"].removeprefix("Bearer ")
     try:
         subprocess.run(command, env={**os.environ, "ASR_API_KEY": token}, check=True)
         summary = json.loads(out.read_text())
-        error_rate = float(summary[summary["metric"]])
+        metric = summary["metric"]
+        error_rate = float(summary[metric])
     except Exception as e:
         logger.exception("%s through /v1/audio/transcriptions failed", task.task_name)
         return _audio_eval_fail_block(ctx, task, str(e))
-    return _wer_block(ctx, task, error_rate)
+    # Per-language rows and other details stay in the results file.
+    extra = {
+        "metric": metric,
+        "samples": summary.get("samples"),
+        "results_file": str(out),
+    }
+    return _wer_block(ctx, task, error_rate, extra)
 
 
-def _wer_block(ctx: MediaContext, task, wer: float) -> Block:
+def _wer_block(
+    ctx: MediaContext, task, wer: float, extra: Optional[dict] = None
+) -> Block:
     score = 100.0 - wer
     published = task.score.published_score
     reference = getattr(task.score, "gpu_reference_score", None) or published
@@ -491,6 +509,7 @@ def _wer_block(ctx: MediaContext, task, wer: float) -> Block:
             "wer": wer,
             "published_score_ref": task.score.published_score_ref,
             "accuracy_check": accuracy_check,
+            **(extra or {}),
         },
     )
 
