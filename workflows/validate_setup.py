@@ -257,15 +257,14 @@ def validate_runtime_args(model_spec, runtime_config):
             "--kernel-cache-dir is not supported for multi-host deployments"
         )
 
-    # Validate mutual exclusivity of weight source options
-    weight_source_args = [
-        args.host_volume,
-        args.host_hf_cache,
-        getattr(args, "host_weights_dir", None),
-    ]
-    if sum(1 for a in weight_source_args if a) > 1:
+    # --host-weights-dir is a weight source of its own. --host-volume and
+    # --host-hf-cache go together: the weights are read from the cache and the
+    # host volume is the server's writable cache root.
+    if getattr(args, "host_weights_dir", None) and (
+        args.host_volume or args.host_hf_cache
+    ):
         raise ValueError(
-            "Only one of --host-volume, --host-hf-cache, --host-weights-dir can be specified."
+            "--host-weights-dir cannot be combined with --host-volume or --host-hf-cache."
         )
 
     if "ENABLE_AUTO_TOOL_CHOICE" in os.environ:

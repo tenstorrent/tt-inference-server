@@ -581,6 +581,10 @@ def test_minimax_h3_adapter_dev_spec_serves_its_runner(
     assert env["MINIMAX_H3_LORA_PATH"] == (
         f"{weights_dir}/{adapter['local_subdir']}/{adapter['filename']}"
     )
+    # Under --host-hf-cache run.py mounts the file from its own cache entry and sets the
+    # variable the entry names, which is the one the runner reads.
+    assert adapter["env_var"] == "MINIMAX_H3_LORA_PATH"
+    assert set(adapter) == {"repo", "filename", "local_subdir", "env_var"}
     # The pipeline defaults steps and shifts to the adapter; an env override would desync them.
     for pinned in (
         "MINIMAX_H3_NUM_INFERENCE_STEPS",
