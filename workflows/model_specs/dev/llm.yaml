@@ -108,7 +108,7 @@ templates:
 # GptOssBatchedDFlashForCausalLM (models/demos/gpt_oss/tt/dflash/vllm_batched.py, tt-metal branch
 # jerrywangTT/gptoss20b-agentx-serving). Rounds run in row lanes of 4/8/12/16/32 users; 1-3 users run the fused
 # batch-1 round (2 users one fused two-user round). Prompt lookup drafts, prefix caching with resumed prefill and
-# sliding-window rings (~3M KV tokens) are on. Requests are sampled at their own temperature (DFLASH_SAMPLE).
+# sliding-window rings (~3.6M KV tokens) are on. Requests are sampled at their own temperature (DFLASH_SAMPLE).
 # Measured on Galaxy TP4 rings in P300X2 emulation (AgentX trace replay, tok/s/user p50, 3 rings):
 # greedy 1 user per ring 537, 16 users per ring ~301, 32 users per ring ~94 (with the lane flags at the end);
 # temperature 1: 1 user ~541, 8 users 370-383, 16 users 200-248, 32 users 53-63. Those runs had the gpt-oss-20b release
@@ -142,7 +142,10 @@ templates:
         DFLASH_LANE4_LOOK: 1
         DFLASH_B2_LOOK: 1
         # KV pool, prefix caching with resumed prefill, sliding-window rings and snapshots
-        DFLASH_KV_TOKENS: 3000000
+        # DFLASH_KVX: the batch-32 routed prefill MoE reads the batch-1 GPTQ expert streams instead of its own dense
+        # copy, freeing ~830 MB/bank of DRAM for KV (exact, greedy text identical); 3.6M KV tokens wins at 16 and 32 users
+        DFLASH_KVX: 1
+        DFLASH_KV_TOKENS: 3600000
         DFLASH_APC: 1
         DFLASH_APC_ALIGN: 256
         DFLASH_APC_WARM: "1280,1792,2048,2560,3072,3584,4096,5120,6144,7168,8192,10240,12288,14336,16384,20480,24576,28672,32768,65536"
