@@ -40,7 +40,9 @@ build-image labels the image with the model, the device, the commits and the
 weights when it is given them; image-info reads that back, so a later job needs
 the image reference alone. model-info --host-volume also names the host folders
 of the weights. build runs the capture start, the upload, the bake, a check
-start and the push as one command.
+start and the push as one command. With --host-hf-cache, model-info tells
+whether a Hugging Face cache of the host holds the original checkpoint, and
+build copies it from there into the host volume instead of downloading it.
 
 Run it from the repo root: python3 scripts/prebuilt_artifacts.py <command> --help
 tt-weights upload needs huggingface_hub and takes the token from HF_TOKEN.
@@ -165,6 +167,11 @@ PUSH_ATTEMPTS, PUSH_RETRY_SECONDS = 5, 60
 # Lines of the server log that build prints when a start fails.
 LOG_TAIL_LINES = 60
 WEIGHTS_REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+# A Hugging Face home holds a repo under hub/ and, in the repo's refs/, the
+# commit of each branch it fetched. A checkpoint is read at this branch.
+HF_CACHE_BRANCH = "main"
+# Host setup takes a file with this suffix for a download that did not end.
+UNFINISHED_SUFFIX = ".incomplete"
 
 
 def utc_now() -> str:
@@ -1272,13 +1279,179 @@ def write_release_file(args) -> None:
     step(f"release file: {args.out}")
 
 
+def cached_snapshot(hf_cache: Path, repo: str) -> tuple:
+    """(commit, snapshot folder, None) of a repo in a Hugging Face home, or what is wrong as the third.
+
+    The commit is the one refs/main names: the cache has no other record of
+    what a download of the repo would fetch.
+    """
+    hub = hf_cache / "hub"
+    folder = hub / f"models--{repo.replace('/', '--')}"
+    if not folder.is_dir():
+        return None, None, f"no {folder.name} in {hub}"
+    ref = f"refs/{HF_CACHE_BRANCH}"
+    try:
+        commit = (folder / ref).read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as error:
+        reason = getattr(error, "strerror", None) or type(error).__name__
+        return None, None, f"{ref} cannot be read: {reason}"
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return None, None, f"{ref} names no commit"
+    snapshot = folder / "snapshots" / commit
+    if not snapshot.is_dir():
+        return commit, None, f"no snapshot of {ref}, {commit}"
+    return commit, snapshot, None
+
+
+def readable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.R_OK)
+
+
+def snapshot_files(snapshot: Path) -> tuple[dict, list]:
+    """{repo path: file} of the files a snapshot has the bytes of, and the repo paths of the others.
+
+    A file of a snapshot is a link to a blob, and with newer versions of
+    huggingface_hub that blob is a link too. A file whose blob the cache does
+    not hold, or that this user cannot read, is one of the others.
+    """
+
+    def unreadable(error: OSError):
+        raise CliError(f"cannot read {error.filename}: {error.strerror}")
+
+    held, others = {}, []
+    for directory, folders, names in os.walk(snapshot, onerror=unreadable):
+        folders.sort()
+        for name in sorted(names):
+            path = Path(directory) / name
+            relative = path.relative_to(snapshot).as_posix()
+            if readable_file(path):
+                held[relative] = path
+            else:
+                others.append(relative)
+    return held, others
+
+
+def glob_matches(pattern: str, path: str) -> bool:
+    """Whether a glob, as Path.glob reads it, matches a relative file path or a folder the file is in."""
+
+    def matches(wanted: tuple, parts: tuple) -> bool:
+        if not wanted:
+            return True
+        if wanted[0] == "**":
+            return any(
+                matches(wanted[1:], parts[skip:]) for skip in range(len(parts) + 1)
+            )
+        return (
+            bool(parts)
+            and fnmatch.fnmatchcase(parts[0], wanted[0])
+            and matches(wanted[1:], parts[1:])
+        )
+
+    return matches(PurePosixPath(pattern).parts, PurePosixPath(path).parts)
+
+
+def checkpoint_in_hf_cache(spec, hf_cache: Path) -> tuple[dict, dict]:
+    """What a Hugging Face home holds of the checkpoint host setup would download for a model.
+
+    Host setup downloads the checkpoint repo without the files its excludes
+    match and each file of metadata.hf_extra_files into
+    <local_subdir>/<filename>. It takes the folder as complete when every glob
+    of metadata.hf_required_globs matches a file or a folder in it and every
+    extra file is there. Returns what model-info writes of that, per repo, and
+    {path in the checkpoint folder: file of the cache} of what a build copies.
+    The cache lists no file it never fetched, so a file no glob requires is
+    not missed. Nothing is written.
+    """
+    from workflows.setup_host import _hf_download_exclude_args
+
+    # The values of host setup's --exclude options, matched as hf download
+    # matches them: a pattern that ends in / takes everything below.
+    excludes = [
+        pattern + "*" * pattern.endswith("/")
+        for pattern in _hf_download_exclude_args(spec)[1::2]
+    ]
+
+    def downloaded(path: str) -> bool:
+        return not any(fnmatch.fnmatchcase(path, pattern) for pattern in excludes)
+
+    commit, snapshot, problem = cached_snapshot(hf_cache, spec.hf_weights_repo)
+    files, missing = {}, [problem] if problem else []
+    if snapshot:
+        held, others = snapshot_files(snapshot)
+        files = {path: file for path, file in held.items() if downloaded(path)}
+        missing += [f"{path} (no readable blob)" for path in others if downloaded(path)]
+    checkpoint = {
+        "repo": spec.hf_weights_repo,
+        "commit": commit,
+        "complete": False,
+        "missing": missing,
+        "files": len(files),
+        "bytes": sum(file.stat().st_size for file in files.values()),
+    }
+
+    extra_files = []
+    for extra in spec.metadata.get("hf_extra_files", []):
+        try:
+            repo, filename = extra["repo"], extra["filename"]
+            path = (PurePosixPath(extra["local_subdir"]) / filename).as_posix()
+        except (KeyError, TypeError) as error:
+            raise CliError(
+                f"metadata.hf_extra_files of the model spec of {spec.hf_model_repo} "
+                "is not a list of entries with repo, local_subdir and filename"
+            ) from error
+        if not relative_path(path) or not relative_path(filename):
+            raise CliError(
+                f"metadata.hf_extra_files of the model spec of {spec.hf_model_repo} "
+                f"names a file outside the checkpoint folder: {path}"
+            )
+        extra_commit, extra_snapshot, problem = cached_snapshot(hf_cache, repo)
+        if extra_snapshot and not readable_file(extra_snapshot / filename):
+            problem = filename
+        if not problem:
+            # Host setup fetches it after the checkpoint, over a file of that path.
+            files[path] = extra_snapshot / filename
+        extra_files.append(
+            {
+                "repo": repo,
+                "filename": filename,
+                "path": path,
+                "commit": extra_commit,
+                "complete": False,
+                "missing": [problem] if problem else [],
+                "bytes": 0 if problem else files[path].stat().st_size,
+            }
+        )
+    if snapshot:
+        # Host setup looks for them in the folder that holds the extra files too.
+        missing += [
+            pattern
+            for pattern in spec.metadata.get("hf_required_globs", [])
+            if not any(glob_matches(pattern, path) for path in files)
+        ]
+    for entry in (checkpoint, *extra_files):
+        entry["complete"] = not entry["missing"]
+    report = {
+        "dir": str(hf_cache),
+        "complete": all(entry["complete"] for entry in (checkpoint, *extra_files)),
+        "checkpoint": checkpoint,
+        "extra_files": extra_files,
+    }
+    return report, files
+
+
 def model_info(args) -> dict:
+    """What model-info writes: the first of resolved_model."""
+    return resolved_model(args)[0]
+
+
+def resolved_model(args) -> tuple:
     """What CI takes from the spec of a catalog model, before it makes the artifacts.
 
     The spec is the one run.py resolves for the model on the device: the default
     implementation, from the dev catalog with --dev-mode. The catalog is loaded
     when workflows.model_spec is imported and needs PyYAML, so the import is
-    here and the other commands run without it.
+    here and the other commands run without it. Returns that, the spec and,
+    with --host-hf-cache, the files of the cache a build copies.
     """
     if args.dev_mode:
         os.environ["MODEL_SPECS_ENV"] = "dev"
@@ -1355,7 +1528,12 @@ def model_info(args) -> dict:
             info[f"host_{name}"] = str(
                 setup.host_model_volume_root / folder.relative_to(cache_root)
             )
-    return info
+    cached = None
+    if args.host_hf_cache:
+        # The folder as host setup takes it from run.py --host-hf-cache.
+        hf_cache = Path(args.host_hf_cache).expanduser().resolve()
+        info["hf_cache"], cached = checkpoint_in_hf_cache(spec, hf_cache)
+    return info, spec, cached
 
 
 def write_model_info(args) -> None:
@@ -1503,15 +1681,17 @@ def checked_build(args, upload_token: str) -> argparse.Namespace:
             f"--server-sha {given} is not the commit of this checkout, {server_sha}"
         )
     # The host folders of the weights are those of a run.py start of the base image.
-    info = model_info(
+    info, spec, cached = resolved_model(
         argparse.Namespace(
             model=args.model,
             device=args.device,
             dev_mode=args.dev_mode,
-            host_volume=args.host_volume if repo else None,
+            host_volume=args.host_volume if repo or args.host_hf_cache else None,
             override_docker_image=args.base_image,
+            host_hf_cache=args.host_hf_cache,
         )
     )
+    seed = checkpoint_seed(args, info, spec, cached) if args.host_hf_cache else None
     hub = None
     if repo == "auto":
         repo = f"{args.tt_weights_org}/{info['weights_repo_name']}"
@@ -1549,6 +1729,89 @@ def checked_build(args, upload_token: str) -> argparse.Namespace:
         work=work,
         cache=None,
         baked=False,
+        seed=seed,
+    )
+
+
+def checkpoint_seed(args, info: dict, spec, cached: dict) -> argparse.Namespace:
+    """What a build copies from a Hugging Face home before its first start.
+
+    An error when the cache lacks a file of the checkpoint, when it holds
+    another commit than --source-revision names, and when the checkpoint
+    folder of the host volume holds files: the copy would mix with them.
+    """
+    held = info["hf_cache"]
+    lacking = [
+        f"{entry['repo']}: {', '.join(entry['missing'])}"
+        for entry in (held["checkpoint"], *held["extra_files"])
+        if entry["missing"]
+    ]
+    if lacking:
+        raise CliError(
+            f"the Hugging Face cache {held['dir']} does not hold the checkpoint "
+            f"of {info['model']}, so no server was started; missing in "
+            + "; ".join(lacking)
+        )
+    commit = held["checkpoint"]["commit"]
+    if args.source_revision and args.source_revision != commit:
+        raise CliError(
+            f"--source-revision {args.source_revision} is not the commit of the "
+            f"checkpoint in the Hugging Face cache, {commit}; leave it out"
+        )
+    folder = Path(info["host_original_dir"])
+    if folder.is_symlink() or (
+        folder.exists() and not (folder.is_dir() and not any(folder.iterdir()))
+    ):
+        raise CliError(
+            f"{folder} already holds files; with --host-hf-cache the checkpoint "
+            "is copied there, so give a --host-volume without it, or leave "
+            "--host-hf-cache out to use those files"
+        )
+    return argparse.Namespace(
+        spec=spec, files=cached, folder=folder, commit=commit, cache=held["dir"]
+    )
+
+
+def seed_checkpoint(args, seed) -> None:
+    """Fill the checkpoint folder of the host volume from a Hugging Face home, as a download by host setup would.
+
+    The bytes are copied: the server sees the host volume only and the upload
+    takes no link. A file is written under a name host setup takes for an
+    unfinished download and renamed when it is whole. After the copy host
+    setup has to take the folder as complete, so that no start downloads
+    anything. The folder held nothing before, so a copy that fails is removed.
+    """
+    from workflows.setup_host import HostSetupManager
+
+    folder, files = seed.folder, seed.files
+    size = sum(file.stat().st_size for file in files.values())
+    step(
+        f"checkpoint: copying {len(files)} files, {gigabytes(size)}, at commit "
+        f"{seed.commit} from {seed.cache} to {folder}"
+    )
+    started = time.monotonic()
+    try:
+        for path, source in sorted(files.items()):
+            target = folder / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            unfinished = target.with_name(target.name + UNFINISHED_SUFFIX)
+            shutil.copyfile(source, unfinished)
+            unfinished.replace(target)
+        setup = HostSetupManager(
+            model_spec=seed.spec, automatic=True, host_volume=str(args.host_volume)
+        )
+        if not setup.check_setup():
+            raise CliError(
+                f"host setup does not take the files copied to {folder} as a "
+                "complete checkpoint and would download it, so no server was "
+                "started and the copy was removed"
+            )
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    step(
+        f"checkpoint: copied in {round(time.monotonic() - started)} s; host "
+        "setup downloads nothing"
     )
 
 
@@ -1785,7 +2048,8 @@ def run_build(args, plan) -> None:
             repo=plan.weights_repo,
             tt_metal_sha=plan.tt_metal_sha,
             server_sha=plan.server_sha,
-            source_revision=args.source_revision,
+            # A checkpoint copied from a Hugging Face home has no download records.
+            source_revision=plan.seed.commit if plan.seed else args.source_revision,
             replace_shared=args.replace_shared,
             manifest_out=weights_manifest,
         )
@@ -1851,6 +2115,8 @@ def build_prebuilt(args) -> None:
     """
     upload_token = os.environ.pop(UPLOAD_TOKEN_ENV, "")
     plan = checked_build(args, upload_token)
+    if plan.seed:
+        seed_checkpoint(args, plan.seed)
     # In --out-dir, where the caller can find and remove it after a kill.
     plan.work.mkdir(parents=True)
     try:
@@ -2184,6 +2450,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="image run.py gets as --override-docker-image; the version in its "
         "tag is in the name of the model's folder on the host volume",
     )
+    info.add_argument(
+        "--host-hf-cache",
+        type=path_argument,
+        help="Hugging Face home of the host, the folder that holds hub/, as "
+        "run.py --host-hf-cache takes it. The JSON then also holds hf_cache: "
+        "for the repo of the checkpoint and of each extra file, whether the "
+        "cache holds what host setup would download for the model (complete), "
+        f"what it lacks (missing) and the commit of refs/{HF_CACHE_BRANCH}. "
+        "The cache is only read",
+    )
 
     image_info = command(
         commands,
@@ -2260,6 +2536,17 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="host folder run.py gets as --host-volume; the original checkpoint "
         "and the converted weights go there",
+    )
+    build.add_argument(
+        "--host-hf-cache",
+        type=path_argument,
+        help="Hugging Face home of the host, the folder that holds hub/, to "
+        "take the original checkpoint from instead of a download. Its files "
+        "are copied into --host-volume before the first start, the cache is "
+        f"only read and the commit of refs/{HF_CACHE_BRANCH} is recorded as "
+        "the source revision. Refused before any start when the cache lacks a "
+        "file (model-info --host-hf-cache tells) or the checkpoint folder of "
+        "--host-volume already holds files",
     )
     build.add_argument(
         "--tt-weights-repo",
