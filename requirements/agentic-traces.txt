@@ -45,6 +45,12 @@ huggingface_hub[cli]>=0.25.0
 tiktoken
 blobfile
 
+# Qwen/Qwen4-35B-A3B's remote-code tokenizer imports xgrammar; without it AIPerf cannot load the tokenizer and the
+# agentic replay produces no blocks. xgrammar pulls torch: take the CPU build (the CUDA wheels add ~2.5 GB).
+xgrammar
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+
 # SwarmOne swo-bench replay client (TraceSource.SWARMONE). It replays recorded
 # Claude-Code / Codex coding sessions against the endpoint; the replay plan is
 # built server-side by the SwarmOne backend. Unlike the InferenceX AIPerf fork

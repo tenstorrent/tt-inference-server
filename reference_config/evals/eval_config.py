@@ -8,7 +8,7 @@ import logging
 import math
 import os
 from dataclasses import dataclass, field, is_dataclass, replace
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from reference_config.evals.eval_utils import (
     score_multilevel_keys_mean,
@@ -438,6 +438,37 @@ DEEPSWE_TEST_WORKER_ENV = {
     "VITEST_MIN_FORKS": "1",
     "VITEST_MAX_WORKERS": "1",
 }
+
+
+@dataclass(frozen=True)
+class ScriptEvalConfig:
+    """An eval that a vendored client script runs against the already-running server (no harness of its own), e.g.
+    video QA sets whose media are fetched by the server. Runs in the agentic child (``workflow_venv_type`` stays
+    EVALS_AGENTIC), so a release and ``--eval-tasks`` pick it up like any agentic task.
+
+    The driver runs ``bash <repo>/<entry>`` with BASE_URL, API_KEY, MODEL, OUT_DIR, CACHE_DIR and LIMIT (empty = the
+    full set, else the number of items for a limit mode) in the environment. The script writes OUT_DIR/result.json:
+    ``{n, correct, accuracy (0..1), errors, empty, truncated, http_5xx, started_at, finished_at, report_md, details}``
+    and exits 0 when the set ran (graded here, not by the script), 3 when a prerequisite is missing (NOT RUN, reason in
+    OUT_DIR/not_run.txt), anything else on an infrastructure failure.
+
+    Grading: PASS iff correct >= floor(n * reference * (1 - tolerance)) and every counter in ``zero_counters`` is 0.
+    ``report_only`` tasks are graded and reported but never block acceptance (priority "should").
+    """
+
+    entry: str
+    report_only: bool = False
+    n_tasks: Optional[int] = None
+    task_names: List[str] = field(default_factory=list)
+    task_names_map: Dict[EvalLimitMode, List[str]] = field(default_factory=dict)
+    env: Dict[str, str] = field(default_factory=dict)
+    # CACHE_DIR = <--host-volume>/<cache_subdir> (persistent across runs on a runner), else
+    # ~/.cache/tt-inference-server/script_evals/<cache_subdir>
+    cache_subdir: str = "script_evals"
+    timeout_sec: Optional[int] = None
+    zero_counters: Tuple[str, ...] = ("errors", "empty", "truncated", "http_5xx")
+    # A NOT RUN (exit 3) grades FAIL unless this is set (then N/A): for a task whose prerequisite some runners lack.
+    not_run_ok: bool = False
 
 
 @dataclass(frozen=True)
@@ -935,6 +966,140 @@ def _gemma4_31b_lmms_task(
             EvalLimitMode.SMOKE_TEST: 2,
         },
     )
+
+
+# Qwen4-35B-A3B MMMU (validation, 900 questions), scored on the final answer (\boxed{X}, "answer is X", a lone last-line
+# letter) by the TT plugin's mmmu_val_extract: upstream's parser misreads Qwen4's thinking replies (0.50 vs 0.81).
+_QWEN4_MMMU_EXTRACT_TASK = EvalTask(
+    eval_class="openai_compatible",
+    task_name="mmmu_val_extract",
+    include_path=_TT_LMMS_PLUGIN_TASKS,
+    workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+    max_concurrent=4,
+    batch_size=4,  # lmms-eval's concurrency (its openai_compatible client ignores num_concurrent)
+    apply_chat_template=False,
+    use_chat_api=True,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (no MMMU; AA MMMU-Pro 76% is another benchmark)",
+        # tolerance 0.036 = 1.96 SE at n=900 (mmmu_acc is not in BINOMIAL_METRICS, so no noise rule).
+        gpu_reference_score=80.56,
+        gpu_reference_score_ref="TT measured: mmmu_val_extract 900/900 (2026-12-12), no GPU ref yet",
+        score_func=score_task_single_key,
+        score_func_kwargs={"result_keys": ["mmmu_acc,none"], "unit": "percent"},
+        tolerance=0.036,
+    ),
+    model_kwargs={
+        "num_concurrent": 4,
+        "max_retries": 1,
+        "tokenized_requests": "False",
+        "timeout": "7200",
+    },
+    # lmms-eval caps max_tokens at 4,096 and drops an empty answer (a thought cut at the cap): request_body raises it.
+    gen_kwargs={"stream": "False", "max_new_tokens": "4096", "temperature": "1.0"},
+    # A real HTTP timeout for 32K-token thinking replies (lmms-eval otherwise keeps the SDK's 600 s and retries).
+    request_timeout=7200,
+    request_body={
+        "max_tokens": 32768,
+        "top_p": 0.95,
+        "top_k": 20,
+        "chat_template_kwargs": {"reasoning_effort": "high"},
+    },
+    limit_samples_map={EvalLimitMode.SMOKE_TEST: 0.01},
+)
+# Qwen4 MMMU-Pro: Gemma 4's mmmu_pro_standard_cot_shuffled through the TT lmms client, thinking on, with the card's
+# sampling. --ci-mode runs the first 120 of the shuffled order (a sanity check; full evals: all 1,730).
+_QWEN4_MMMU_PRO_BASE = _gemma4_31b_lmms_task(
+    "mmmu_pro_standard_cot_shuffled",
+    published_score=None,
+    published_score_ref="none on https://huggingface.co/Qwen/Qwen4-35B-A3B; sanity only: Artificial Analysis MMMU-Pro 76% (Xhigh, own harness)",
+    result_key="mmmu_acc,none",
+    unit="percent",
+    enable_thinking=True,
+    gen_kwargs={"temperature": "1.0", "max_new_tokens": "16384"},
+    ci_limit=120,
+    gpu_reference_score=75.8,
+    gpu_reference_score_ref="TT measured: MMMU-Pro 120 (CI subset), 0.758, no GPU ref yet",
+)
+_QWEN4_MMMU_PRO_TASK = replace(
+    _QWEN4_MMMU_PRO_BASE,
+    # tolerance 0.101 = 1.96 SE at n=120 (mmmu_acc is not in BINOMIAL_METRICS, so no noise rule).
+    score=replace(_QWEN4_MMMU_PRO_BASE.score, tolerance=0.101),
+    max_concurrent=4,
+    batch_size=4,
+    request_body={
+        "top_p": 0.95,
+        "top_k": 20,
+        "chat_template_kwargs": {"reasoning_effort": "high"},
+    },
+)
+
+# Qwen4 release script evals (ScriptEvalConfig): run in the release's agentic child against its own server. The
+# pass rule is a count bar, correct >= floor(n * reference * (1 - tolerance)), plus zero errors / empty / truncated /
+# server 5xx. Video media are fetched by the server (VGI: http from a host mirror on the docker bridge; Video-MME: data
+# URLs); the datasets are downloaded once per runner into CACHE_DIR (--host-volume) and checked against pinned sha256s.
+_QWEN4_VIDEO_SMOKE = {EvalLimitMode.SMOKE_TEST: 10}
+_QWEN4_VIDEOMME_TASK = EvalTask(
+    task_name="videomme_short_card",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=85.5,
+        gpu_reference_score_ref="TT measured: RC2.1 gate (234 short questions, card sampling, thinking), 2026-12-13",
+        score_func=score_task_single_key,
+        tolerance=0.05,  # ~1.96 SE at n=234: bar 190/234
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_video/videomme.sh",
+        n_tasks=None,
+        cache_subdir="",
+        timeout_sec=3 * 3600,
+    ),
+    limit_samples_map=_QWEN4_VIDEO_SMOKE,
+    modalities=["video"],
+)
+_QWEN4_VGI_TASK = EvalTask(
+    task_name="vgi_public",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=43.3,
+        gpu_reference_score_ref="TT measured: mean of 3 full-439 runs on the RC2.1 row 8c2f, 12-14 "
+        "(local 0.4624, CI 0.4214, V2 gated 0.4146)",
+        score_func=score_task_single_key,
+        tolerance=0.10,  # ~1.96 SE at n=439: bar 171/439
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_video/vgi.sh",
+        report_only=True,
+        cache_subdir="",
+        timeout_sec=5 * 3600,
+    ),
+    limit_samples_map=_QWEN4_VIDEO_SMOKE,
+    modalities=["video"],
+)
+# The OpenRouter tool-call harness and its gate (no format-class failures, <= 1 % unscored per run): tt-shield's own
+# openrouter-harness test (as for GLM / MiMo), run through its run.sh contract. Its scripts live outside this
+# repository: OR_HARNESS_DIR, else TT_SHIELD_DIR, else the tt-shield checkout a tt-shield job runs in
+# ($GITHUB_WORKSPACE); without them the task is NOT RUN, which grades FAIL (the release must not skip it).
+_QWEN4_TOOLCALL_TASK = EvalTask(
+    task_name="qwen4_toolcall",
+    workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref=None,
+        gpu_reference_score=100.0,
+        gpu_reference_score_ref="harness gate verdict (PASS = 1 of 1)",
+        score_func=score_task_single_key,
+        tolerance=0.0,
+    ),
+    agentic_eval_config=ScriptEvalConfig(
+        entry="llm_module/script_evals/qwen4_toolcall/toolcall.sh", timeout_sec=4 * 3600
+    ),
+    limit_samples_map={},
+)
 
 
 # lm-eval task definitions for Kimi-K3.1 (see lm_eval_tasks/kimi_k31): its math tasks
@@ -13239,6 +13404,146 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
+        ],
+    ),
+    # Qwen/Qwen4-35B-A3B on QB2 (impl qwen4-35b-a3b-qb2-or1m: 4 seats at 1M). The Shield release job runs GPQA-198
+    # (models-ci-config --eval-tasks); tau3, LongBench v2, MMMU, MMMU-Pro, Video-MME, VGI and the tool-call gate run
+    # with --eval-tasks <task>.
+    EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            # GPQA Diamond, all 198 in every mode: thinking on (reasoning_effort high, the server default), the card's
+            # sampling, up to 131072 new tokens, 4 at once (the 4 seats), 4 h per request.
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=86.9,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (Benchmark Results image, GPQA panel)",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=4,
+                use_chat_api=True,
+                # The checkpoint's tokenizer is remote code the eval venv cannot load; chat requests need none.
+                tokenizer_backend="None",
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 131072,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # tau3 banking, all 97 tasks in every mode; the served model is also the simulated user and the NL verifier,
+            # so the score is not comparable to runs with another user model. tolerance 0.327 = 1.96 SE at n=97.
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=27.0,
+                    gpu_reference_score_ref="TT measured: tau3 banking runs 24.7 / 26.8 / 30.8 (n=97, mean 27.4), no GPU ref yet",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.327,
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    n_concurrent_trials=4,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=4 * 60 * 60,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 1.0,
+                        # Must stay a JSON *string* (the adapter shlex-quotes it onto the container command line).
+                        "llm_args_json": '{"top_p": 0.95, "top_k": 20}',
+                        "max_steps": 200,
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 600,
+                    },
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/Qwen/Qwen4-35B-A3B",
+                    },
+                    prepull_images=["python:3.12-slim"],
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/Qwen/Qwen4-35B-A3B",
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+            ),
+            # LongBench v2, generate then answer, the 67 contexts of 256K..1,010,000 tokens (counted with Qwen3.6's
+            # tokenizer: same vocabulary, no remote code). Shardable: --eval-shard i/2.
+            EvalTask(
+                task_name="longbench2_generate",
+                max_concurrent=4,
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                tokenizer_backend="None",
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=70.1,
+                    gpu_reference_score_ref="TT measured (Qwen4 LongBench2 release set), no GPU ref yet",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.05,
+                ),
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 32 * 1024,
+                    "until": ["<|im_end|>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                    "stream": "true",
+                },
+                custom_dataset_kwargs={
+                    "minimum_isl": 256 * 1024,
+                    "maximum_isl": 1_010_000,
+                    "pretrained": "Qwen/Qwen3.6-35B-A3B",
+                    "tokenizer_num_proc": 32,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            _QWEN4_MMMU_EXTRACT_TASK,
+            _QWEN4_MMMU_PRO_TASK,
+            _QWEN4_VIDEOMME_TASK,
+            _QWEN4_VGI_TASK,
+            _QWEN4_TOOLCALL_TASK,
         ],
     ),
     EvalConfig(
