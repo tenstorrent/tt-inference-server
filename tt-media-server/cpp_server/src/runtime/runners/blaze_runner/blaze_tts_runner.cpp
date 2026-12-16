@@ -144,9 +144,10 @@ void BlazeTtsRunner::logOutboxStats() {
   outboxLoggedAt = now;
   TT_LOG_INFO(
       "[BlazeTtsRunner] TTS_RUNNER_OUT deferred={} full_events={} "
-      "max_held={} held={} audio_queue_max={} client_stops={}",
+      "max_held={} held={} audio_queue_max={} client_stops={} "
+      "queued_cancel_drops={}",
       stats.deferred, stats.fullEvents, stats.maxHeld, outbox.heldCount(),
-      audioQueueMax, clientStops);
+      audioQueueMax, clientStops, queuedCancelDrops);
 }
 
 void BlazeTtsRunner::drainSchedulerResponses() {
@@ -236,6 +237,14 @@ void BlazeTtsRunner::drainTasks() {
 }
 
 void BlazeTtsRunner::handleTask(ipc::tts::TtsIpcTask task) {
+  // The client cancelled while this task was still in the task queue; the
+  // service has already answered it.
+  if (queuedCancels.take(task.task_id, std::chrono::steady_clock::now())) {
+    ++queuedCancelDrops;
+    TT_LOG_DEBUG("[BlazeTtsRunner] Dropped task {}, cancelled before it arrived",
+                 task.task_id);
+    return;
+  }
   if (!task.voiceWavPcm.empty()) {
     sched::VoiceEncodeRequest request;
     request.requestId = task.task_id;
@@ -316,6 +325,9 @@ void BlazeTtsRunner::handleControl(uint32_t taskId) {
       sendFinish(pending->second.task_id,
                  domain::tts::TtsFinishReason::Cancelled);
       pendingAllocations.erase(pending);
+    } else {
+      // Not here yet (still in the task queue) or already finished.
+      queuedCancels.remember(taskId, std::chrono::steady_clock::now());
     }
     return;
   }

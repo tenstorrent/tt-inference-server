@@ -17,6 +17,7 @@
 #include "ipc/interface/cancel_queue.hpp"
 #include "ipc/tts_ipc.hpp"
 #include "runtime/runners/blaze_runner/tts_outbox.hpp"
+#include "runtime/runners/blaze_runner/tts_queued_cancels.hpp"
 #include "runtime/runners/blaze_runner/tts_scheduler_interface.hpp"
 #include "runtime/runners/ipc_runner.hpp"
 #include "utils/tts_prompt_compiler.hpp"
@@ -112,6 +113,10 @@ class BlazeTtsRunner : public IRunner {
   // Audio and terminal messages that did not fit in audioQueue yet.
   Outbox outbox;
   uint64_t clientStops = 0;      // STOPs sent for a client's cancel
+  // Cancels whose task had not reached the worker yet; the task is dropped
+  // when it arrives.
+  QueuedCancels queuedCancels{4096, std::chrono::seconds(60)};
+  uint64_t queuedCancelDrops = 0;  // tasks dropped that way
   size_t audioQueueMax = 0;      // most messages seen in audioQueue
   uint64_t outboxLoggedDeferred = 0;
   std::chrono::steady_clock::time_point outboxLoggedAt;
