@@ -1432,6 +1432,14 @@ One job can build the image and another test it. `kernel-cache build-image` with
 
 `build --model <model> --device <device> --base-image <image> --server-sha <commit> --host-volume <dir> --tt-weights-repo auto|none|<org>/<name> --out-dir <dir>` is the building job as one command, on a host with the device (`auto` also needs `--tt-weights-org <org>`). It starts the server from the base image to capture the kernels and the weights, publishes the weights, bakes and labels the image, starts the server from the baked image to check that nothing is compiled, and only then pushes that image and writes `build_record.json` next to the two manifests. Its rules: the weights are published before the bake, so that the image can name them, and before any test; the image is pushed only after the check start passed; the tests are the later job's. It captures what one server start compiles and converts and sends no request, so a model has to warm up at start everything it serves: what a first request would compile or convert is neither baked nor published. It reads `JWT_SECRET` and `HF_TOKEN` for the server and `HF_TT_WEIGHTS_TOKEN` for the upload from the environment; the server never gets the upload token. It works in `<out-dir>/work` and removes that folder at the end. For the testing job, `model-info --host-volume <dir> --override-docker-image <image>` also names the host folders to download the weights into.
 
+`build --host-hf-cache <dir>` takes the original checkpoint from a Hugging Face cache of the host instead of downloading it. `<dir>` is the Hugging Face home, the folder that holds `hub/`, as for `run.py --host-hf-cache`, for example `--host-volume /tmp/prebuilt-run --host-hf-cache ~/.cache/huggingface`.
+
+- Before the first start it copies the files host setup would download into the checkpoint folder of `--host-volume`: the checkpoint repo without what the spec excludes, and each file of `hf_extra_files` at `<local_subdir>/<filename>`. The starts then download nothing.
+- The cache is only read, so it can be mounted read-only. `--host-volume` can be an empty folder of the run that is removed afterwards; it needs room for the copy.
+- The commit of `refs/main` in the cache is recorded as the source revision of the weights, so `--source-revision` is not needed.
+- It stops before any start and names what is missing when the cache lacks a file the spec requires, an extra file or the blob of a file, and when the checkpoint folder of `--host-volume` already holds files.
+- `model-info --host-hf-cache <dir>` tells the same without copying: its JSON gets `hf_cache`, with `complete`, `missing` and `commit` for the checkpoint repo and for the repo of each extra file. A cache lists only what was fetched into it, so a file that no `hf_required_globs` pattern of the spec requires is not missed.
+
 # Profiling
 
 We use [py-spy](https://github.com/benfred/py-spy) to profile the server.
