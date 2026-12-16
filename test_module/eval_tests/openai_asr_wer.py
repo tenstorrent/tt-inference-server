@@ -23,8 +23,6 @@ import os
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-import aiohttp
-
 logger = logging.getLogger(__name__)
 
 TRANSCRIPTIONS = "/v1/audio/transcriptions"
@@ -52,6 +50,8 @@ async def _transcribe(
     prompt: Optional[str] = None,
     headers: Optional[dict] = None,
 ) -> str:
+    import aiohttp
+
     form = aiohttp.FormData()
     form.add_field("file", wav, filename="audio.wav", content_type="audio/wav")
     form.add_field("model", model)
@@ -84,6 +84,8 @@ async def transcribe_all(
     headers: Optional[dict] = None,
 ) -> list[str]:
     """Transcribe ``wavs`` in order; ``languages``/``prompts`` are per clip."""
+    import aiohttp
+
     url = base_url + TRANSCRIPTIONS
     languages = languages or [None] * len(wavs)
     prompts = prompts or [None] * len(wavs)
@@ -330,6 +332,9 @@ SPOKEN_OSWORLD_AUDIO_REVISION = "d3397563e56515351453b51e1f3440230001a0b7"
 T2A_DATASET = "tterumiimurett1/Talk2AgentBench"
 T2A_REVISION = "a521bf8725f37cce415f3f20c790f471b4574fc4"
 T2A_BIAS_LIST = "osworld/bias_lists/OSWorld_biasing_list.json"
+# Each task's intentions, extracted once by intent_retention.py extract and
+# reviewed; a run judges every transcript against them (flat retention).
+SPOKEN_OSWORLD_INTENTIONS = SPOKEN_OSWORLD_REFERENCES.with_name("intentions.json")
 SPOKEN_OSWORLD_TASKS = {
     "spoken_osworld": False,  # task -> whether each clip's bias list is sent
     "spoken_osworld_bias": True,
@@ -427,6 +432,52 @@ def load_spoken_osworld(limit: Optional[float], with_bias: bool) -> list[dict]:
     return rows
 
 
+def spoken_osworld_intentions() -> dict[str, list[str]]:
+    """Task id -> intentions, for tasks whose instruction is still the reference's."""
+    if not SPOKEN_OSWORLD_INTENTIONS.exists():
+        return {}
+    references = json.loads(SPOKEN_OSWORLD_REFERENCES.read_text())["tasks"]
+    extracted = json.loads(SPOKEN_OSWORLD_INTENTIONS.read_text())["tasks"]
+    return {
+        task_id: entry["intentions"]
+        for task_id, entry in extracted.items()
+        if task_id in references
+        and entry["instruction"] == references[task_id]["instruction"]
+    }
+
+
+def _retention(predictions: list[dict], options: dict) -> dict:
+    """Flat intention retention of ``predictions``; adds each one's labels.
+
+    A judge that is not configured or fails leaves retention None with the
+    reason, so the WER and entity numbers still report.
+    """
+    try:
+        from . import intent_retention
+    except ImportError:  # run as a script from this directory
+        import intent_retention
+
+    intentions = spoken_osworld_intentions()
+    if not intentions:
+        return {"retention": None, "retention_error": "no intentions extracted"}
+    config = intent_retention.judge_config()
+    judge = {"judge_model": config["model"], "judge_base_url": config["base_url"]}
+    try:
+        result = intent_retention.score_retention(
+            predictions,
+            intentions,
+            concurrency=int(
+                options.get(
+                    "judge_concurrency", intent_retention.DEFAULT_JUDGE_CONCURRENCY
+                )
+            ),
+        )
+    except Exception as e:
+        logger.exception("intention retention failed")
+        return {"retention": None, "retention_error": str(e), **judge}
+    return {**result, **judge}
+
+
 def spoken_osworld(
     base_url: str,
     model: str,
@@ -436,8 +487,9 @@ def spoken_osworld(
     options: Optional[dict] = None,
 ) -> dict:
     """Spoken OSWorld micro WER in percent, normalized as Talk2Agent's wer_report
-    (so the paper's numbers compare), and the share of execution-critical strings
-    transcribed verbatim.
+    (so the paper's numbers compare), the share of execution-critical strings
+    transcribed verbatim, and flat intention retention by an LLM judge (off with
+    ``options["retention"] = False``).
 
     With bias, each clip's task bias list is sent as the ``prompt``, its terms
     joined by ", ".
@@ -476,6 +528,11 @@ def spoken_osworld(
                 "entities": clip_wanted,
             }
         )
+    options = options or {}
+    # Judged only once every clip is transcribed, so the two never compete.
+    retention = (
+        _retention(predictions, options) if options.get("retention", True) else {}
+    )
     return {
         "metric": "wer",
         "wer": 100.0 * edits / ref_words if ref_words else 0.0,
@@ -484,6 +541,7 @@ def spoken_osworld(
         "samples": len(clips),
         "bias": send_bias,
         "audio": f"{SPOKEN_OSWORLD_AUDIO}@{SPOKEN_OSWORLD_AUDIO_REVISION}",
+        **retention,
         "predictions": predictions,
     }
 

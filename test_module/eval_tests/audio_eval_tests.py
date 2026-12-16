@@ -493,8 +493,15 @@ def _run_openai_wer_eval(ctx: MediaContext, task) -> Block:
         "samples": summary.get("samples"),
         "results_file": str(out),
     }
-    if summary.get("entity_accuracy") is not None:
-        extra["entity_accuracy"] = summary["entity_accuracy"]
+    for key in (
+        "entity_accuracy",
+        "retention",
+        "retention_upper",
+        "retention_error",
+        "judge_model",
+    ):
+        if summary.get(key) is not None:
+            extra[key] = summary[key]
     return _wer_block(ctx, task, error_rate, extra)
 
 

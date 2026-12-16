@@ -269,20 +269,34 @@ def test_spoken_osworld_scores_wer_and_entities_and_sends_bias(monkeypatch):
         loaded.append(with_bias)
         return clips
 
+    judged = []
+
+    def retention(predictions, options):
+        judged.append([p["hypothesis"] for p in predictions])
+        return {"retention": 75.0, "judge_model": "judge"}
+
     monkeypatch.setattr(openai_asr_wer, "load_spoken_osworld", load)
     monkeypatch.setattr(openai_asr_wer, "transcribe_all", transcribe)
+    monkeypatch.setattr(openai_asr_wer, "_retention", retention)
 
     plain = openai_asr_wer.spoken_osworld("http://h", "m", "spoken_osworld", 2)
     biased = openai_asr_wer.spoken_osworld("http://h", "m", "spoken_osworld_bias", 2)
+    unjudged = openai_asr_wer.spoken_osworld(
+        "http://h", "m", "spoken_osworld", 2, options={"retention": False}
+    )
 
     # Only the _bias task downloads the (unlicensed) bias lists.
-    assert loaded == [False, True]
-    assert sent == [[None, None], ["a.txt, gedit", None]]
+    assert loaded == [False, True, False]
+    assert sent[:2] == [[None, None], ["a.txt, gedit", None]]
     # "atxt" -> "a dot txt": 1 substitution + 2 insertions over 6 reference words.
     assert plain["wer"] == 50.0
     assert plain["entity_accuracy"] == 0.0 and plain["entities"] == 1
     assert plain["bias"] is False and biased["bias"] is True
     assert plain["predictions"][0]["task_id"] == "t1"
+    # The judge sees every transcript once transcription is done, unless turned off.
+    assert judged == [["open a dot txt now", "close the window"]] * 2
+    assert plain["retention"] == 75.0 and plain["judge_model"] == "judge"
+    assert "retention" not in unjudged
 
 
 def test_spoken_osworld_references_are_complete_and_traceable():

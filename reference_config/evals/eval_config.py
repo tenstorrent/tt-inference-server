@@ -10673,6 +10673,13 @@ _eval_config_list = [
             # quoted strings, URLs, paths and file names transcribed verbatim. The
             # paper's whisper-large-v3 transcripts score WER 16.07 and entity_accuracy
             # 53.8 on these tasks. No Qwen3-ASR number is published.
+            # retention: flat intention retention (Talk2Agent Sec. 4), each transcript
+            # judged against the task's committed intentions by an LLM, one call per
+            # distinct transcript, judge_concurrency (default 4) at a time, after
+            # transcription ends. The judge is moonshotai/Kimi-K3.1-Pro on
+            # console.tenstorrent.com; set JUDGE_API_KEY (CI:
+            # JUDGE_API_KEY=SECRET_TEST_TT_CONSOLE_API_TOKEN), or retention is
+            # reported empty and WER still scores. Informational, not a pass/fail gate.
             EvalTask(
                 task_name="spoken_osworld",
                 eval_class="openai_transcriptions",

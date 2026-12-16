@@ -45,15 +45,16 @@ def _ctx(tasks, tmp_path, limit_mode=None):
     )
 
 
-def _fake_runner(monkeypatch, wer_by_task, commands):
+def _fake_runner(monkeypatch, wer_by_task, commands, extra=None):
     def run(command, env=None, check=False):
         commands.append((command, env))
         args = dict(zip(command[2::2], command[3::2]))
         task = args["--task"]
         if task not in wer_by_task:
             raise subprocess.CalledProcessError(1, command)
+        summary = {"task": task, "metric": "wer", "wer": wer_by_task[task]}
         with open(args["--out"], "w") as f:
-            json.dump({"task": task, "metric": "wer", "wer": wer_by_task[task]}, f)
+            json.dump({**summary, **(extra or {})}, f)
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(audio_eval_tests, "require_health", lambda *a, **k: None)
@@ -137,3 +138,26 @@ def test_opt_in_tasks_run_only_when_listed_in_workflow_args(tmp_path, monkeypatc
     ]
     # opt_in selects the task; it is not passed on as a runner option.
     assert "--options" not in commands[-1][0]
+
+
+def test_entity_and_retention_scores_reach_the_block(tmp_path, monkeypatch):
+    summary = {
+        "entity_accuracy": 61.0,
+        "retention": 70.0,
+        "retention_upper": 72.5,
+        "judge_model": "moonshotai/Kimi-K3.1-Pro",
+        "retention_error": None,
+        "intention_labels": {"retained": 7},
+    }
+    _fake_runner(monkeypatch, {"spoken_osworld": 12.0}, [], extra=summary)
+    (tmp_path / "asr_evals").mkdir()
+
+    block = audio_eval_tests.run_audio_eval(_ctx([_task("spoken_osworld")], tmp_path))
+
+    assert block.data["entity_accuracy"] == 61.0
+    assert block.data["retention"] == 70.0
+    assert block.data["retention_upper"] == 72.5
+    assert block.data["judge_model"] == "moonshotai/Kimi-K3.1-Pro"
+    # Unset values and nested counts stay in the results file.
+    assert "retention_error" not in block.data
+    assert "intention_labels" not in block.data
