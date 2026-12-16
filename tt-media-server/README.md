@@ -220,6 +220,8 @@ The setup for other supported DiT models is very similar to [Standard SD-3.5 Set
 | MiniMax-H3-Ref2VA-LightX2V | galaxy, galaxy_quad |
 | MiniMax-H3-FL2VA-HyperFlow | galaxy, galaxy_quad |
 | MiniMax-H3-Ref2VA-HyperFlow | galaxy, galaxy_quad |
+| MiniMax-H3-FL2VA-HyperFlow-Flash | bh-galaxy |
+| MiniMax-H3-Ref2VA-HyperFlow-Flash | bh-galaxy |
 | MiniMax-H3-T2VA-FastH3 | galaxy, galaxy_quad |
 | MiniMax-H3-Ref2VA-FastH3-Omni | galaxy, galaxy_quad |
 
@@ -1077,6 +1079,7 @@ These settings configure VLLM-based model runners and are grouped under `setting
 | `TT_VIDEO_EXPORT_CRF` | `"23"` | x264 CRF used when exporting MP4 (lower = higher quality) |
 | `TT_VIDEO_EXPORT_PRESET` | `"ultrafast"` | x264 preset used when exporting MP4 (e.g. `ultrafast`, `fast`, `medium`) |
 | `MINIMAX_H3_LORA_PATH` | _unset_ | MiniMax-H3 LightX2V, HyperFlow and FastH3 runners: the adapter's `.safetensors` file. Required by those runners |
+| `MINIMAX_H3_FLASH_PATH` | _unset_ | MiniMax-H3 HyperFlow Flash runners: a clone of `VideoRebirthAI/hyperflow-h3-flash`, holding the `fl2va_bf16/` or `ref2va_bf16/` partition for the task. Required by those runners |
 | `MINIMAX_H3_PDD_EXPORT` | _unset_ | MiniMax-H3 FastH3-Omni runner: the PDD export directory (with `transformer_ref/`). The export fixes the shifts and the step count. Required by that runner |
 
 ## Image Generation Settings

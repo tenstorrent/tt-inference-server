@@ -618,6 +618,48 @@ def test_benchmark_endpoint_rejects_unknown_values():
         _endpoint_template("responses")
 
 
+@pytest.mark.parametrize(
+    "weights, runner",
+    [
+        (
+            "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash",
+            "tt-minimax-h3-fl2va-hyperflow-flash",
+        ),
+        (
+            "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash",
+            "tt-minimax-h3-ref2va-hyperflow-flash",
+        ),
+    ],
+)
+def test_minimax_h3_flash_dev_spec_serves_the_flash_runner(weights, runner):
+    templates = load_templates_from_yaml(MODEL_SPECS_DIR / "dev" / "video.yaml")
+    template = next(t for t in templates if t.weights == [weights])
+    (spec,) = template.expand_to_specs()
+
+    assert spec.model_name == weights.split("/")[1]
+    assert spec.hf_weights_repo == "MiniMaxAI/MiniMax-H3"
+    assert spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
+    assert spec.device_model_spec.max_concurrency == 1
+
+    env = spec.env_vars
+    assert env["MODEL_RUNNER"] == runner
+    assert "MODEL_WEIGHTS_DIR" not in env
+    weights_dir = f"/home/container_app_user/cache_root/weights/{spec.model_name}"
+    assert env["MINIMAX_H3_MODEL_PATH"] == weights_dir
+
+    # The two paths are filled outside the server: tt-metal checks the base snapshot and the Flash partition.
+    assert env["MINIMAX_H3_FLASH_PATH"] == f"{weights_dir}/hyperflow-h3-flash"
+    assert env["TT_VIDEO_EXPORT_PRESET"] == "superfast"
+    assert spec.device_model_spec.tensor_cache_timeout == 3600.0
+    for pinned in (
+        "MINIMAX_H3_LORA_PATH",
+        "MINIMAX_H3_NUM_INFERENCE_STEPS",
+        "MINIMAX_H3_VIDEO_SHIFT",
+        "MINIMAX_H3_AUDIO_SHIFT",
+    ):
+        assert pinned not in env
+
+
 def test_device_profile_can_narrow_the_template_modalities():
     """``supported_modalities`` is template-wide; a device block that serves the
     text model only narrows it for that profile, the others keep the template's."""

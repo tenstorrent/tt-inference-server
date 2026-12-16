@@ -1156,6 +1156,8 @@ async def test_cancelled_jobs_report_their_status(
         ("tt-minimax-h3-ref2va-lightx2v", 4),
         ("tt-minimax-h3-fl2va-hyperflow", 8),
         ("tt-minimax-h3-ref2va-hyperflow", 8),
+        ("tt-minimax-h3-fl2va-hyperflow-flash", 6),
+        ("tt-minimax-h3-ref2va-hyperflow-flash", 6),
         ("tt-minimax-h3-t2va-fasth3", 4),
         ("tt-minimax-h3-ref2va-fasth3-omni", 8),
     ],

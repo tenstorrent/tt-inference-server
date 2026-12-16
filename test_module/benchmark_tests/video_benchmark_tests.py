@@ -74,6 +74,8 @@ VIDEO_INFERENCE_STEPS = {
     "MiniMaxAI/MiniMax-H3-Ref2VA": 49,
     "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": 4,
     "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V": 4,
+    "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash": 6,
+    "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash": 6,
     # LTX-2.3 distilled fixes its own schedule: 8 forwards at half resolution,
     # then 3 at full (tt-media-server LTX23_DISTILLED_NUM_FORWARDS).
     "Lightricks/LTX-2.3-distilled": 11,

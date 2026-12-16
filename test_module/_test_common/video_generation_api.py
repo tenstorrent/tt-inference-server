@@ -222,6 +222,18 @@ MODELS = {
             "minimaxai/minimax-h3-ref2va",
         ),
         _h3(
+            "videorebirthai/minimax-h3-fl2va-hyperflow-flash",
+            ("MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow-Flash",),
+            "keyframes",
+            "minimaxai/minimax-h3-fl2va",
+        ),
+        _h3(
+            "videorebirthai/minimax-h3-ref2va-hyperflow-flash",
+            ("MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow-Flash",),
+            "references",
+            "minimaxai/minimax-h3-ref2va",
+        ),
+        _h3(
             "fastvideo/minimax-h3-t2va-fasth3",
             ("MiniMaxAI/MiniMax-H3-T2VA-FastH3",),
             "text",
