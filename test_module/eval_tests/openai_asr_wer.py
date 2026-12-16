@@ -316,6 +316,178 @@ def fleurs(
     }
 
 
+# Spoken OSWorld: OSWorld desktop-agent instructions (xlang-ai/OSWorld, Apache-2.0)
+# read by 5 people each (ElocinZhan/AudioPrompts, Apache-2.0), the recordings
+# Talk2Agent (arXiv:2609.38867) uses. references.json holds the 343 tasks whose
+# read text is in OSWorld's history, with the commit and file each comes from.
+SPOKEN_OSWORLD_REFERENCES = (
+    Path(__file__).resolve().parent / "spoken_osworld" / "references.json"
+)
+SPOKEN_OSWORLD_AUDIO = "ElocinZhan/AudioPrompts"
+SPOKEN_OSWORLD_AUDIO_REVISION = "d3397563e56515351453b51e1f3440230001a0b7"
+# Per-task bias lists (terms from each task's config and first screenshot) come
+# from Talk2AgentBench, which has no license: the _bias task is opt-in.
+T2A_DATASET = "tterumiimurett1/Talk2AgentBench"
+T2A_REVISION = "a521bf8725f37cce415f3f20c790f471b4574fc4"
+T2A_BIAS_LIST = "osworld/bias_lists/OSWorld_biasing_list.json"
+SPOKEN_OSWORLD_TASKS = {
+    "spoken_osworld": False,  # task -> whether each clip's bias list is sent
+    "spoken_osworld_bias": True,
+}
+# Strings an agent must get exactly right: quoted text, URLs, paths and file names.
+_ENTITY_PATTERNS = (
+    r'"([^"]+)"',
+    r"(?<![A-Za-z])'([^']+)'(?![A-Za-z])",
+    r"(https?://\S+?)[.,;)]*(?=\s|$)",
+    r"((?:~|\.{0,2})/[\w./~-]+)",
+    r"\b([\w-]+\.(?:[a-z]{2,4}x?|json|yaml|xlsx|docx|pptx|jpeg|tar\.gz))\b",
+)
+
+
+def talk2agent_words(text: str) -> list[str]:
+    """Talk2Agent's WER tokens: jiwer's ToLowerCase, RemovePunctuation (deletes
+    Unicode P* characters), RemoveMultipleSpaces, Strip, then split on spaces."""
+    import re
+    import unicodedata
+
+    text = "".join(
+        c for c in text.lower() if not unicodedata.category(c).startswith("P")
+    )
+    text = re.sub(r"\s\s+", " ", text).strip()
+    return [w for w in text.split(" ") if w]
+
+
+def entities(instruction: str) -> list[str]:
+    """The execution-critical strings of ``instruction``, deduplicated.
+
+    Patterns run in order; text an earlier pattern took (a quoted path, a URL)
+    is not matched again in part by a later one.
+    """
+    import re
+
+    found, taken = [], []
+    for pattern in _ENTITY_PATTERNS:
+        for match in re.finditer(pattern, instruction):
+            start, end = match.span(1)
+            if any(start < t_end and t_start < end for t_start, t_end in taken):
+                continue
+            taken.append((start, end))
+            value = match.group(1).strip().rstrip(".,;:")
+            if value and value not in found:
+                found.append(value)
+    return found
+
+
+def entity_hits(instruction: str, transcript: str) -> tuple[int, int]:
+    """(entities found verbatim in ``transcript``, ignoring case; entities)."""
+    wanted = entities(instruction)
+    text = transcript.lower()
+    return sum(e.lower() in text for e in wanted), len(wanted)
+
+
+def spoken_osworld_recordings(limit: Optional[float]) -> list[dict]:
+    """The first ``limit`` recordings, in task then take order: id, task id, instruction."""
+    tasks = json.loads(SPOKEN_OSWORLD_REFERENCES.read_text())["tasks"]
+    rows = [
+        {"recording_id": rec, "task_id": task_id, "instruction": task["instruction"]}
+        for task_id, task in tasks.items()
+        for rec in task["recordings"]
+    ]
+    return rows[: resolve_limit(limit, len(rows))]
+
+
+def load_spoken_osworld(limit: Optional[float], with_bias: bool) -> list[dict]:
+    """Recordings with their WAV bytes and, ``with_bias``, their task's bias terms."""
+    import soundfile as sf
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    rows = spoken_osworld_recordings(limit)
+    bias = {}
+    if with_bias:
+        path = hf_hub_download(
+            T2A_DATASET, T2A_BIAS_LIST, repo_type="dataset", revision=T2A_REVISION
+        )
+        with open(path) as f:
+            bias = {t["task_id"]: t["biasing_list"] for t in json.load(f)["tasks"]}
+    audio_dir = Path(
+        snapshot_download(
+            SPOKEN_OSWORLD_AUDIO,
+            repo_type="dataset",
+            revision=SPOKEN_OSWORLD_AUDIO_REVISION,
+            allow_patterns=[f"All Recordings/{r['recording_id']}.mp3" for r in rows],
+        )
+    )
+    for row in rows:
+        # Sent as 16-bit WAV: not every server decodes MP3.
+        samples, rate = sf.read(
+            audio_dir / "All Recordings" / f"{row['recording_id']}.mp3"
+        )
+        row["wav"] = _wav_bytes({"array": samples, "sampling_rate": rate})
+        row["bias"] = bias.get(row["task_id"], [])
+    return rows
+
+
+def spoken_osworld(
+    base_url: str,
+    model: str,
+    task_name: str,
+    concurrency: int,
+    limit: Optional[float] = None,
+    options: Optional[dict] = None,
+) -> dict:
+    """Spoken OSWorld micro WER in percent, normalized as Talk2Agent's wer_report
+    (so the paper's numbers compare), and the share of execution-critical strings
+    transcribed verbatim.
+
+    With bias, each clip's task bias list is sent as the ``prompt``, its terms
+    joined by ", ".
+    """
+    send_bias = SPOKEN_OSWORLD_TASKS[task_name]
+    clips = load_spoken_osworld(limit, send_bias)
+    logger.info(f"{task_name}: {len(clips)} recordings, bias={send_bias}")
+    preds = asyncio.run(
+        transcribe_all(
+            base_url,
+            model,
+            [c["wav"] for c in clips],
+            concurrency,
+            prompts=[
+                ", ".join(c["bias"]) if send_bias and c["bias"] else None for c in clips
+            ],
+            headers=_auth_headers(),
+        )
+    )
+    edits = ref_words = hits = wanted = 0
+    predictions = []
+    for clip, pred in zip(clips, preds):
+        ref = talk2agent_words(clip["instruction"])
+        edits += edit_distance(ref, talk2agent_words(pred))
+        ref_words += len(ref)
+        clip_hits, clip_wanted = entity_hits(clip["instruction"], pred)
+        hits += clip_hits
+        wanted += clip_wanted
+        predictions.append(
+            {
+                "recording_id": clip["recording_id"],
+                "task_id": clip["task_id"],
+                "reference": clip["instruction"],
+                "hypothesis": pred,
+                "entities_found": clip_hits,
+                "entities": clip_wanted,
+            }
+        )
+    return {
+        "metric": "wer",
+        "wer": 100.0 * edits / ref_words if ref_words else 0.0,
+        "entity_accuracy": 100.0 * hits / wanted if wanted else None,
+        "entities": wanted,
+        "samples": len(clips),
+        "bias": send_bias,
+        "audio": f"{SPOKEN_OSWORLD_AUDIO}@{SPOKEN_OSWORLD_AUDIO_REVISION}",
+        "predictions": predictions,
+    }
+
+
 # Task-name prefix -> runner(base_url, model, task_name, concurrency, limit, options)
 # -> summary. A summary has "metric" (the error rate it reports, in percent), that
 # metric's value, "samples", and "predictions" (written next to the summary, not
@@ -323,6 +495,7 @@ def fleurs(
 DATASETS: dict[str, Callable[..., dict]] = {
     "librispeech_": librispeech,
     "fleurs_": fleurs,
+    "spoken_osworld": spoken_osworld,
 }
 
 

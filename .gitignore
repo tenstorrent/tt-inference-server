@@ -46,6 +46,8 @@ generated_modules
 !tests/fixtures/requirements/*.json
 # A real Shield eval report for the Colab GPU-reference summary parser tests.
 !tests/fixtures/gpu_reference_colab/*.json
+# Spoken OSWorld references (OSWorld instructions, Apache-2.0) for the ASR evals.
+!test_module/eval_tests/spoken_osworld/*.json
 # JSON Schema cases for the tool-call schema conformance spec test.
 !test_fixtures/tool_call_schema_cases/validator_cases/*/valid.jsonl
 *.pt

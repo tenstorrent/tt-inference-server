@@ -225,3 +225,75 @@ def test_fleurs_sends_no_language_by_default(monkeypatch):
 
     assert sent == [None]
     assert summary["metric"] == "cer" and summary["cer"] == 0.0
+
+
+def test_talk2agent_words_follow_jiwers_transforms():
+    # Punctuation is deleted, not replaced by a space; only spaces split words.
+    assert openai_asr_wer.talk2agent_words('Open "~/Docs/a-b.xlsx",  NOW!') == [
+        "open", "~docsabxlsx", "now",
+    ]  # fmt: skip
+    assert openai_asr_wer.talk2agent_words("a\tb  c") == ["a\tb", "c"]
+
+
+def test_entities_are_quoted_strings_urls_paths_and_file_names():
+    instruction = (
+        'Save it as "price.docx" in /home/user/data, then open '
+        "https://example.com/x.png. Use 'yellow' and keep notes.txt."
+    )
+    assert openai_asr_wer.entities(instruction) == [
+        "price.docx",
+        "yellow",
+        "https://example.com/x.png",
+        "/home/user/data",
+        "notes.txt",
+    ]
+    assert openai_asr_wer.entity_hits(
+        instruction, "save it as Price.docx in home user data and notes.txt"
+    ) == (2, 5)
+
+
+def test_spoken_osworld_scores_wer_and_entities_and_sends_bias(monkeypatch):
+    clips = [
+        {"recording_id": "t1_1", "task_id": "t1", "instruction": 'Open "a.txt" now',
+         "wav": b"1", "bias": ["a.txt", "gedit"]},
+        {"recording_id": "t2_1", "task_id": "t2", "instruction": "Close the window",
+         "wav": b"2", "bias": []},
+    ]  # fmt: skip
+    sent, loaded = [], []
+
+    async def transcribe(base_url, model, wavs, concurrency, *, prompts, headers):
+        sent.append(prompts)
+        return ["open a dot txt now", "close the window"]
+
+    def load(limit, with_bias):
+        loaded.append(with_bias)
+        return clips
+
+    monkeypatch.setattr(openai_asr_wer, "load_spoken_osworld", load)
+    monkeypatch.setattr(openai_asr_wer, "transcribe_all", transcribe)
+
+    plain = openai_asr_wer.spoken_osworld("http://h", "m", "spoken_osworld", 2)
+    biased = openai_asr_wer.spoken_osworld("http://h", "m", "spoken_osworld_bias", 2)
+
+    # Only the _bias task downloads the (unlicensed) bias lists.
+    assert loaded == [False, True]
+    assert sent == [[None, None], ["a.txt, gedit", None]]
+    # "atxt" -> "a dot txt": 1 substitution + 2 insertions over 6 reference words.
+    assert plain["wer"] == 50.0
+    assert plain["entity_accuracy"] == 0.0 and plain["entities"] == 1
+    assert plain["bias"] is False and biased["bias"] is True
+    assert plain["predictions"][0]["task_id"] == "t1"
+
+
+def test_spoken_osworld_references_are_complete_and_traceable():
+    doc = json.loads(openai_asr_wer.SPOKEN_OSWORLD_REFERENCES.read_text())
+    tasks = doc["tasks"]
+    assert len(tasks) == 343
+    for task_id, task in tasks.items():
+        assert task["recordings"] == [f"{task_id}_{take}" for take in range(1, 6)]
+        assert task["instruction"].strip()
+        assert len(task["osworld_commit"]) == 40
+        assert task["osworld_path"].startswith("evaluation_examples/examples/")
+    rows = openai_asr_wer.spoken_osworld_recordings(None)
+    assert len(rows) == 1715
+    assert len(openai_asr_wer.spoken_osworld_recordings(0.01)) == 17

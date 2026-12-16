@@ -10666,6 +10666,55 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
+            # Spoken OSWorld: 1,715 recordings of people reading 343 OSWorld desktop-agent
+            # instructions (audio ElocinZhan/AudioPrompts, text xlang-ai/OSWorld, both
+            # Apache-2.0; the recordings Talk2Agent, arXiv:2609.38867, uses). WER as
+            # Talk2Agent's wer_report computes it, plus entity_accuracy: the share of
+            # quoted strings, URLs, paths and file names transcribed verbatim. The
+            # paper's whisper-large-v3 transcripts score WER 16.07 and entity_accuracy
+            # 53.8 on these tasks. No Qwen3-ASR number is published.
+            EvalTask(
+                task_name="spoken_osworld",
+                eval_class="openai_transcriptions",
+                batch_size=1,
+                max_concurrent=8,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_AUDIO,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://arxiv.org/abs/2609.38867",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["wer"], "unit": "WER"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # The same recordings with each task's Talk2Agent bias list sent as the
+            # transcription prompt: Qwen3-ASR's context biasing. Opt-in
+            # (--workflow-args eval_opt_in=talk2agent): Talk2AgentBench, the bias
+            # lists' source, has no license.
+            EvalTask(
+                task_name="spoken_osworld_bias",
+                eval_class="openai_transcriptions",
+                batch_size=1,
+                max_concurrent=8,
+                apply_chat_template=False,
+                workflow_venv_type=WorkflowVenvType.EVALS_AUDIO,
+                priority="should",
+                model_kwargs={"opt_in": "talk2agent"},
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://arxiv.org/abs/2609.38867",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={"result_keys": ["wer"], "unit": "WER"},
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
         ],
     ),
     EvalConfig(

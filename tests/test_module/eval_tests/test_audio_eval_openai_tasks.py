@@ -105,3 +105,35 @@ def test_limit_and_api_key_reach_the_runner(tmp_path, monkeypatch):
     command, env = commands[0]
     assert command[command.index("--limit") + 1] == "0.01"
     assert env["ASR_API_KEY"] == "secret"
+
+
+def test_opt_in_tasks_run_only_when_listed_in_workflow_args(tmp_path, monkeypatch):
+    commands = []
+    _fake_runner(
+        monkeypatch,
+        {"librispeech_test_other": 3.5, "spoken_osworld_bias": 9.0},
+        commands,
+    )
+    monkeypatch.setattr(
+        audio_eval_tests, "accept_blocks", lambda blocks, envelope: None
+    )
+    monkeypatch.setattr(audio_eval_tests, "sweep_envelope", lambda ctx: None)
+    (tmp_path / "asr_evals").mkdir()
+    t2a = _task("spoken_osworld_bias")
+    t2a.model_kwargs = {"opt_in": "talk2agent"}
+    tasks = [_task("librispeech_test_other"), t2a]
+
+    def task_names(workflow_args):
+        commands.clear()
+        ctx = _ctx(tasks, tmp_path)
+        ctx.runtime_config.workflow_args = workflow_args
+        audio_eval_tests.run_audio_eval(ctx)
+        return [c[0][c[0].index("--task") + 1] for c in commands]
+
+    assert task_names(None) == ["librispeech_test_other"]
+    assert task_names("concurrency=4 eval_opt_in=other,talk2agent") == [
+        "librispeech_test_other",
+        "spoken_osworld_bias",
+    ]
+    # opt_in selects the task; it is not passed on as a runner option.
+    assert "--options" not in commands[-1][0]

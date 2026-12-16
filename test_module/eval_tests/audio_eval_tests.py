@@ -392,15 +392,47 @@ def _run_whisper_lmms_eval(ctx: MediaContext) -> Block:
 
 
 # EVALS_META-style keys that are not options for openai_asr_wer.py.
-_NON_OPTION_MODEL_KWARGS = frozenset({"add_bos_token"})
+_NON_OPTION_MODEL_KWARGS = frozenset({"add_bos_token", "opt_in"})
 # eval_class of tasks scored through the server's /v1/audio/transcriptions
 # (openai_asr_wer.py); any ASR server that speaks the OpenAI API can use them.
 OPENAI_TRANSCRIPTIONS = "openai_transcriptions"
 
 
+# A task whose model_kwargs name an "opt_in" group runs only when --workflow-args
+# lists that group, e.g. eval_opt_in=talk2agent (comma-separate several).
+_OPT_IN_ARG = "eval_opt_in"
+
+
+def _opted_in_groups(ctx: MediaContext) -> set:
+    import shlex
+
+    rc = getattr(ctx, "runtime_config", None)
+    groups = set()
+    for token in shlex.split(getattr(rc, "workflow_args", None) or ""):
+        key, _, value = token.partition("=")
+        if key == _OPT_IN_ARG:
+            groups.update(g for g in value.split(",") if g)
+    return groups
+
+
 def _openai_transcription_tasks(ctx: MediaContext) -> list:
     tasks = getattr(ctx.all_params, "tasks", None) or []
-    return [t for t in tasks if getattr(t, "eval_class", None) == OPENAI_TRANSCRIPTIONS]
+    opted_in = _opted_in_groups(ctx)
+    selected = []
+    for task in tasks:
+        if getattr(task, "eval_class", None) != OPENAI_TRANSCRIPTIONS:
+            continue
+        group = (getattr(task, "model_kwargs", None) or {}).get("opt_in")
+        if group and group not in opted_in:
+            logger.info(
+                "Skipping %s: opt-in only (--workflow-args %s=%s)",
+                task.task_name,
+                _OPT_IN_ARG,
+                group,
+            )
+            continue
+        selected.append(task)
+    return selected
 
 
 def _sample_limit(ctx: MediaContext, task) -> Optional[float]:
@@ -461,6 +493,8 @@ def _run_openai_wer_eval(ctx: MediaContext, task) -> Block:
         "samples": summary.get("samples"),
         "results_file": str(out),
     }
+    if summary.get("entity_accuracy") is not None:
+        extra["entity_accuracy"] = summary["entity_accuracy"]
     return _wer_block(ctx, task, error_rate, extra)
 
 
