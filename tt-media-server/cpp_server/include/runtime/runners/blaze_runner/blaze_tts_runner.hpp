@@ -52,6 +52,8 @@ class BlazeTtsRunner : public IRunner {
     uint32_t task_id = 0;
     bool completionPending = false;
     bool audioLastReceived = false;
+    // Samples forwarded for this request; a completion with none is an error.
+    uint64_t audioSamples = 0;
   };
 
   using Outbox = TtsOutbox<ipc::tts::TtsAudioChunkMessage>;

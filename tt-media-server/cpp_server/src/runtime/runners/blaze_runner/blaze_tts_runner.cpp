@@ -416,6 +416,7 @@ void BlazeTtsRunner::handleAllocateAck(
   slot->task_id = task.task_id;
   slot->completionPending = false;
   slot->audioLastReceived = false;
+  slot->audioSamples = 0;
 
   sched::TtsSubmit submit;
   submit.requestId = task.task_id;
@@ -478,6 +479,9 @@ void BlazeTtsRunner::handleAudioOutput(const sched::AudioOutput& output) {
   }
 
   if (!output.samplesBf16.empty()) {
+    if (auto* slot = findSlot(output.slotId)) {
+      slot->audioSamples += output.samplesBf16.size();
+    }
     ipc::tts::TtsAudioChunkMessage message;
     message.task_id = output.taskId;
     message.chunkIndex = output.chunkIndex;
@@ -541,6 +545,16 @@ void BlazeTtsRunner::maybeFinalizeCompletedSlot(uint32_t slotId) {
 
   slot->completionPending = false;
   slot->audioLastReceived = false;
+  if (slot->audioSamples == 0) {
+    // The model ended speech before its first code. Not a success: the
+    // client gets an error status and the capture counts it as an error.
+    TT_LOG_WARN(
+        "[BlazeTtsRunner] taskId={} slotId={} completed with no audio",
+        slot->task_id, slotId);
+    sendFinish(slot->task_id, domain::tts::TtsFinishReason::Error,
+               "TTS generation finished without audio", slotId);
+    return;
+  }
   sendFinish(slot->task_id, domain::tts::TtsFinishReason::Completed, {},
              slotId);
 }

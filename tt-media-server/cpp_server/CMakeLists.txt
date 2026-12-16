@@ -1105,6 +1105,9 @@ target_link_libraries(tts_prompt_compiler_test PRIVATE llm_runner_lib GTest::gte
 add_executable(tts_voice_prefix_test tests/unit/model/tts_voice_prefix_test.cpp)
 target_link_libraries(tts_voice_prefix_test PRIVATE llm_runner_lib GTest::gtest_main)
 
+add_executable(tts_response_gate_test tests/unit/api/tts_response_gate_test.cpp)
+target_link_libraries(tts_response_gate_test PRIVATE llm_runner_lib GTest::gtest_main)
+
 add_executable(conversation_hasher_test tests/unit/model/conversation_hasher_test.cpp)
 target_link_libraries(conversation_hasher_test PRIVATE llm_runner_lib GTest::gtest_main)
 
@@ -1464,6 +1467,7 @@ gtest_discover_tests(lockfree_queue_test)
 gtest_discover_tests(tokenizer_test)
 gtest_discover_tests(tts_prompt_compiler_test)
 gtest_discover_tests(tts_voice_prefix_test)
+gtest_discover_tests(tts_response_gate_test)
 gtest_discover_tests(conversation_hasher_test)
 gtest_discover_tests(cancel_queue_test)
 gtest_discover_tests(worker_metrics_shm_test)
