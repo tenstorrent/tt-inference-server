@@ -3385,7 +3385,7 @@ def held(home, checkpoint=(), adapter=(), **fields):
         "repo": ADAPTERS_REPO,
         "filename": ADAPTER,
         "path": f"adapters/{ADAPTER}",
-        "commit": ADAPTERS_COMMIT,
+        "commit": None if adapter else ADAPTERS_COMMIT,
         "complete": not adapter,
         "missing": list(adapter),
         "bytes": 0 if adapter else len(VARIANT),
@@ -3541,7 +3541,8 @@ def test_model_info_names_a_repo_a_hugging_face_cache_does_not_hold(
 
     info = json.loads((tmp_path / "model_info.json").read_text())["hf_cache"]
     entry = info[lacking] if lacking == "checkpoint" else info[lacking][0]
-    assert entry["missing"] == [f"no snapshot of the repo in {hf_home.resolve()}"]
+    no_snapshot = f"no snapshot of the repo in {hf_home.resolve()}"
+    assert entry["missing"] == [no_snapshot if lacking == "checkpoint" else ADAPTER]
     assert (entry["commit"], entry["complete"], info["complete"]) == (
         None,
         False,
@@ -3890,7 +3891,7 @@ CACHED_BUILDS_REFUSED = {
     "cache-without-the-repo-of-the-extra-file": (
         without_repo(ADAPTERS_REPO),
         {},
-        f"{NO_CHECKPOINT}{ADAPTERS_REPO}: no snapshot of the repo in ",
+        f"{NO_CHECKPOINT}{ADAPTERS_REPO}: {ADAPTER}\n",
     ),
     "source-revision-of-another-commit": (
         as_fetched,

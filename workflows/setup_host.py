@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 # Add the script's directory to the Python path for zero-setup.
 project_root = Path(__file__).resolve().parent.parent
@@ -74,30 +74,14 @@ def _hf_download_exclude_args(model_spec: ModelSpec) -> list:
     return args
 
 
-def _missing_spec_files(
-    model_spec: ModelSpec, weights_dir: Path, hf_cache_extra_files: list = None
-) -> list:
-    """What the spec's metadata requires under weights_dir that is not there, plus any
-    interrupted `hf download` staging file (a resumable download that never finished).
-
-    The extra files are looked for under weights_dir, or, with --host-hf-cache
-    (hf_cache_extra_files of the SetupConfig), each in its own repo entry of the cache."""
+def _missing_spec_files(model_spec: ModelSpec, weights_dir: Path) -> list:
+    """The globs the spec's metadata requires that match nothing under weights_dir, plus
+    any interrupted `hf download` staging file (a resumable download that never finished)."""
     missing = [
         pattern
         for pattern in model_spec.metadata.get("hf_required_globs", [])
         if not any(weights_dir.glob(pattern))
     ]
-    if hf_cache_extra_files is None:
-        for extra in model_spec.metadata.get("hf_extra_files", []):
-            path = weights_dir / extra["local_subdir"] / extra["filename"]
-            if not path.is_file():
-                missing.append(str(path.relative_to(weights_dir)))
-    else:
-        missing.extend(
-            f"{extra.repo}: {extra.filename}"
-            for extra in hf_cache_extra_files
-            if not extra.host_path
-        )
     missing.extend(
         str(p.relative_to(weights_dir)) for p in weights_dir.rglob("*.incomplete")
     )
@@ -112,8 +96,10 @@ class HfCacheExtraFile:
     filename: str
     local_subdir: str
     env_var: str  # the variable the server reads the file's path from
-    host_snapshot_dir: Path  # newest snapshot of the repo in the cache, or None
-    host_path: Path  # the file in that snapshot, or None when the cache lacks it
+    # Newest snapshot of the repo that holds the file, and the file in it; None
+    # when the cache lacks the file.
+    host_snapshot_dir: Optional[Path]
+    host_path: Optional[Path]
     container_path: Path  # where the file is mounted, read-only
 
 
@@ -321,10 +307,17 @@ class SetupConfig:
                     "env_var, so the server could not find the file. Name the "
                     "variable the server reads its path from, or use --host-volume."
                 )
-            snapshot_dir = resolve_hf_snapshot_dir(
-                extra["repo"], Path(self.host_hf_cache)
+            # A later download of another file of the repo makes a newer snapshot
+            # without this one, so take the newest snapshot that holds the file.
+            newest = resolve_hf_snapshot_dir(extra["repo"], Path(self.host_hf_cache))
+            snapshots = sorted(
+                newest.parent.iterdir() if newest else [],
+                key=lambda snapshot: snapshot.stat().st_mtime,
+                reverse=True,
             )
-            host_path = snapshot_dir / extra["filename"] if snapshot_dir else None
+            snapshot_dir = next(
+                (s for s in snapshots if (s / extra["filename"]).is_file()), None
+            )
             self.hf_cache_extra_files.append(
                 HfCacheExtraFile(
                     repo=extra["repo"],
@@ -332,7 +325,7 @@ class SetupConfig:
                     local_subdir=extra["local_subdir"],
                     env_var=extra["env_var"],
                     host_snapshot_dir=snapshot_dir,
-                    host_path=host_path if host_path and host_path.is_file() else None,
+                    host_path=snapshot_dir and snapshot_dir / extra["filename"],
                     container_path=self.container_readonly_model_weights_dir
                     / "extra_files"
                     / extra["local_subdir"]
@@ -434,9 +427,8 @@ class HostSetupManager:
                 logger.warning("Incomplete pinned checkpoint: %s", exc)
                 return False
 
-        missing = _missing_spec_files(
-            self.model_spec, host_weights_dir, self.setup_config.hf_cache_extra_files
-        )
+        missing = _missing_spec_files(self.model_spec, host_weights_dir)
+        missing += self._missing_extra_files(host_weights_dir)
         if missing:
             logger.warning(
                 f"Incomplete model setup for {self.model_spec.model_name}, "
@@ -507,6 +499,26 @@ class HostSetupManager:
             f"checked: {host_weights_dir}"
         )
         return False
+
+    def _missing_extra_files(self, weights_dir: Path) -> list:
+        """The spec's hf_extra_files that are not there: under weights_dir, or, when
+        weights_dir is the snapshot --host-hf-cache mounts, each in the cache entry of
+        its own repo."""
+        config = self.setup_config
+        if (
+            config.hf_cache_extra_files is not None
+            and weights_dir == config.host_model_weights_snapshot_dir
+        ):
+            return [
+                f"{extra.repo}: {extra.filename}"
+                for extra in config.hf_cache_extra_files
+                if not extra.host_path
+            ]
+        return [
+            str(Path(extra["local_subdir"]) / extra["filename"])
+            for extra in self.model_spec.metadata.get("hf_extra_files", [])
+            if not (weights_dir / extra["local_subdir"] / extra["filename"]).is_file()
+        ]
 
     def check_setup(self) -> bool:
         if self.setup_config.model_source == ModelSource.HUGGINGFACE.value:
@@ -831,7 +843,7 @@ class HostSetupManager:
                 if not extra.host_path
             ]
             assert not not_found, (
-                f"⛔ Not in the newest snapshot of its repo in "
+                f"⛔ Not in any snapshot of its repo in "
                 f"{self.setup_config.host_hf_cache} after the download: {not_found}"
             )
             logger.info(

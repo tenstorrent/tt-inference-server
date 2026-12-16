@@ -1343,8 +1343,8 @@ def checkpoint_in_hf_cache(spec, host_volume: Path, hf_cache: Path) -> tuple:
     """What run.py --host-volume --host-hf-cache finds of a model's checkpoint in a Hugging Face home.
 
     Host setup decides, as for a server start: it takes the newest snapshot of
-    the checkpoint repo and, for each file of metadata.hf_extra_files, that
-    file in the newest snapshot of its repo, and it downloads into the cache
+    the checkpoint repo and, for each file of metadata.hf_extra_files, the
+    newest snapshot of its repo that holds the file, and it downloads into the cache
     unless its own check takes them as complete. Returns what model-info
     writes of that, per repo, and where the files are, or None when the cache
     has no snapshot of the checkpoint repo. A file with no readable blob is
@@ -1398,7 +1398,7 @@ def checkpoint_in_hf_cache(spec, host_volume: Path, hf_cache: Path) -> tuple:
         held, others = snapshot_files(snapshot)
         files = {path: file for path, file in held.items() if downloaded(path)}
         # The globs the spec requires; the extra files are listed with their repo.
-        missing += _missing_spec_files(spec, snapshot, [])
+        missing += _missing_spec_files(spec, snapshot)
         missing += [f"{path} (no readable blob)" for path in others if downloaded(path)]
     else:
         missing.append(f"no snapshot of the repo in {hf_cache}")
@@ -1420,9 +1420,7 @@ def checkpoint_in_hf_cache(spec, host_volume: Path, hf_cache: Path) -> tuple:
                 f"names a file outside the checkpoint folder: {path}"
             )
         problem = None
-        if extra.host_snapshot_dir is None:
-            problem = f"no snapshot of the repo in {hf_cache}"
-        elif not (extra.host_path and readable_file(extra.host_path)):
+        if not (extra.host_path and readable_file(extra.host_path)):
             problem = extra.filename
         else:
             elsewhere[path] = extra.host_path

@@ -120,7 +120,7 @@ You will need to accept the terms for any specific gated datasets or model repos
 
 ### Host Storage Options
 
-When using `--docker-server`, these options control how model weights and caches are persisted. For `--local-server`, they select the weights source while TT caches and logs still use a host persistent volume root. `--host-weights-dir` cannot be combined with `--host-volume` or `--host-hf-cache`. `--host-volume` and `--host-hf-cache` can be given together: the weights are read from the cache and the host volume holds TT caches and logs.
+When using `--docker-server`, these options control how model weights and caches are persisted. For `--local-server`, they select the weights source while TT caches and logs still use a host persistent volume root. `--host-weights-dir` cannot be combined with `--host-volume` or `--host-hf-cache`. `--host-volume` and `--host-hf-cache` can be given together, except for multi-host deployments: the weights are read from the cache and the host volume holds TT caches and logs.
 
 | Option              | Default                | Description                                                                 |
 |---------------------|------------------------|-----------------------------------------------------------------------------|

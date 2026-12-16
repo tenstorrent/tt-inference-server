@@ -217,7 +217,7 @@ Usage: python3 run.py --model <model> --workflow <workflow> [options]
 | `--kernel-cache-dir` | None | Host directory mounted read-write as the tt-metal kernel cache (`TT_METAL_CACHE`), to capture the kernels a run compiles for `scripts/prebuilt_artifacts.py`. Docker only, single host; stays empty for cpp server models. |
 | `--image-user` | `1000` | UID passed to `docker run --user`. Docker only; `--local-server` ignores this flag and runs as the invoking host user. Must match the UID the image was built with. Default release images use UID `1000`. Only override when using a custom image built with a different UID. |
 
-`--host-weights-dir` cannot be combined with `--host-volume` or `--host-hf-cache`. `--host-volume` and `--host-hf-cache` can be given together: the weights are read from the cache and the host volume holds TT caches and logs. For `--local-server`, omitting all three still uses the repo `persistent_volume/` path for TT caches and logs.
+`--host-weights-dir` cannot be combined with `--host-volume` or `--host-hf-cache`. `--host-volume` and `--host-hf-cache` can be given together, except for multi-host deployments: the weights are read from the cache and the host volume holds TT caches and logs. For `--local-server`, omitting all three still uses the repo `persistent_volume/` path for TT caches and logs.
 
 **Advanced Arguments:**
 
@@ -274,7 +274,7 @@ flowchart TD
   hostVol -->|"Host downloads weights"| weightsDir
 
   hostHF -->|"Readonly bind mount"| roMount
-  hostHF -->|"Docker volume"| ttCache
+  hostHF -->|"Docker volume, or host dir with --host-volume"| ttCache
 
   hostWeights -->|"Readonly bind mount"| roMount
   hostWeights -->|"Docker volume"| ttCache
@@ -309,7 +309,7 @@ python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --dock
 
 Mounts the host's existing HuggingFace cache directory readonly into the container. TT Metal caches use a separate Docker named volume, so no host write access is needed for caches. The `run.py` script will find that snapshot weights directory and mount that to docker container.
 
-The cache is written to only when it lacks the weights: `setup_host()` then downloads them into it. Each file of a spec's `hf_extra_files` is kept in the cache entry of its own repo, mounted alone and readonly, and the environment variable its entry names (`env_var`) is set to the mounted path.
+The container gets the cache readonly. `setup_host()` downloads into it when it lacks the weights, and at every start for a spec with a pinned revision. Each file of a spec's `hf_extra_files` is kept in the cache entry of its own repo, mounted alone and readonly, and the environment variable its entry names (`env_var`) is set to the mounted path.
 
 Add `--host-volume` to keep TT Metal caches and logs in a host directory instead of a Docker named volume. The weights are still read from the cache; nothing is downloaded into the host volume.
 

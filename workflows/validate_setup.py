@@ -257,6 +257,17 @@ def validate_runtime_args(model_spec, runtime_config):
             "--kernel-cache-dir is not supported for multi-host deployments"
         )
 
+    # The multi-host launcher gives the cache to the controller container only, and
+    # mounts neither its shared blobs folder nor a spec's extra files.
+    if (
+        args.host_volume
+        and args.host_hf_cache
+        and DeviceTypes.from_string(args.device).is_multihost()
+    ):
+        raise ValueError(
+            "--host-volume with --host-hf-cache is not supported for multi-host deployments"
+        )
+
     # --host-weights-dir is a weight source of its own. --host-volume and
     # --host-hf-cache go together: the weights are read from the cache and the
     # host volume is the server's writable cache root.

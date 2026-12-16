@@ -436,7 +436,8 @@ def parse_arguments():
         default=None,
         help="Host HuggingFace cache directory to reuse for model weights. "
         "If the flag is given without a path, defaults to HOST_HF_HOME, then HF_HOME, then ~/.cache/huggingface. "
-        "The cache is mounted read-only and is written to only when it lacks the weights. "
+        "The container gets the cache read-only. Host setup downloads into it when it lacks "
+        "the weights, and at every start for a spec with a pinned revision. "
         "Can be combined with --host-volume, which then holds the tensor cache/logs only. "
         "For --local-server, tensor cache/logs still use the host volume path.",
     )

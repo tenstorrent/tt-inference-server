@@ -1116,6 +1116,29 @@ class TestRuntimeValidation:
             with pytest.raises(ValueError, match="--kernel-cache-dir is not supported"):
                 validate_runtime_args(mock_model_spec, mock_runtime_config)
 
+    def test_host_volume_with_host_hf_cache_rejected_for_multihost_device(
+        self, mock_model_spec, mock_runtime_config
+    ):
+        """The multi-host launch path gives the cache to the controller only."""
+        mock_runtime_config.workflow = "server"
+        mock_runtime_config.docker_server = True
+        mock_runtime_config.host_volume = "/tmp/volume"
+        mock_runtime_config.host_hf_cache = "/tmp/hf_home"
+        with patch.dict(
+            "workflows.validate_setup.MODEL_SPECS",
+            {mock_model_spec.model_id: mock_model_spec},
+        ):
+            validate_runtime_args(mock_model_spec, mock_runtime_config)
+
+            mock_runtime_config.device = "dual_galaxy"
+            with pytest.raises(
+                ValueError, match="--host-volume with --host-hf-cache is not supported"
+            ):
+                validate_runtime_args(mock_model_spec, mock_runtime_config)
+            # Each of the two alone stays allowed there.
+            mock_runtime_config.host_volume = None
+            validate_runtime_args(mock_model_spec, mock_runtime_config)
+
 
 class TestOverrideArgsIntegration:
     """Test override arguments integration with model_spec apply_runtime_args."""

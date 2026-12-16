@@ -632,8 +632,7 @@ def _media_pre_downloaded_weights_path(setup_config, model_spec):
         return None
     if setup_config.host_model_weights_mount_dir:
         return str(setup_config.container_model_weights_path)
-    # With --host-hf-cache the weights are never in the host volume.
-    if not setup_config.host_model_volume_root or setup_config.host_hf_cache:
+    if not setup_config.host_model_volume_root:
         return None
     host_weights_dir = (
         Path(setup_config.host_model_volume_root) / "weights" / model_spec.model_name

@@ -1814,6 +1814,29 @@ class TestHfCacheExtraFiles:
         assert extra.host_path is None
         assert manager.check_setup() is False
 
+    @pytest.mark.parametrize("newer_holds_the_file", [False, True])
+    def test_extra_file_is_taken_from_the_newest_snapshot_that_holds_it(
+        self, h3_spec, h3_hf_home, newer_holds_the_file
+    ):
+        """A later download of another file of the repo makes a snapshot without this one."""
+        files = ["another_adapter.safetensors"]
+        if newer_holds_the_file:
+            files.append(H3_LX2V_ADAPTER)
+        newer = _write_hf_cache_entry(
+            h3_hf_home, H3_LX2V_ADAPTER_REPO, files, commit="c" * 40
+        )
+        older = newer.parent / ("b" * 40)
+        os.utime(older, (1_000_000_000, 1_000_000_000))
+        os.utime(newer, (1_000_000_001, 1_000_000_001))
+
+        manager = self._manager(h3_spec, h3_hf_home)
+
+        (extra,) = manager.setup_config.hf_cache_extra_files
+        holds_it = newer if newer_holds_the_file else older
+        assert extra.host_snapshot_dir == holds_it.resolve()
+        assert extra.host_path == holds_it.resolve() / H3_LX2V_ADAPTER
+        assert manager.check_setup() is True
+
     def test_extra_file_behind_a_dangling_link_is_incomplete(self, h3_spec, h3_hf_home):
         manager = self._manager(h3_spec, h3_hf_home)
         manager.setup_config.hf_cache_extra_files[0].host_path.resolve().unlink()
@@ -1865,7 +1888,7 @@ class TestHfCacheExtraFiles:
         )
 
         with patch("subprocess.run", side_effect=download):
-            with pytest.raises(AssertionError, match="Not in the newest snapshot"):
+            with pytest.raises(AssertionError, match="Not in any snapshot"):
                 manager.setup_weights_huggingface()
 
     def test_extra_file_download_failure_raises(self, h3_spec, temp_dir, hf_setup_venv):
@@ -1935,11 +1958,10 @@ class TestHfCacheExtraFiles:
         assert H3_LX2V_ADAPTER in str(error.value)
         mock_run.assert_not_called()
 
-    def test_host_volume_mode_is_unchanged(
+    def test_host_volume_fetches_the_extra_file_into_the_weights_folder(
         self, h3_spec, mock_cli_args, temp_dir, hf_setup_venv
     ):
-        """With env_var in the entry too: the file is fetched into the weights folder and
-        the server reads the path of the spec."""
+        """Also for an entry with env_var: the server reads the path of the spec."""
         manager = HostSetupManager(
             model_spec=h3_spec,
             hf_token="hf_test_token_123456",
@@ -2065,7 +2087,7 @@ class TestHostVolumeWithHfCache:
 
     def test_checkpoint_in_the_host_volume_is_not_looked_for(self, h3_spec, temp_dir):
         """A complete checkpoint in the weights folder of the volume does not make up
-        for a cache without it."""
+        for a cache without it. A check of that folder still answers about the folder."""
         manager = self._manager(h3_spec, temp_dir / "empty_hf_home", temp_dir)
         weights_dir = (
             manager.setup_config.host_model_volume_root / "weights" / TINY_MODEL_NAME
@@ -2073,7 +2095,7 @@ class TestHostVolumeWithHfCache:
         for name in (*H3_CHECKPOINT_FILES, f"lightx2v/{H3_LX2V_ADAPTER}"):
             (weights_dir / name).parent.mkdir(parents=True, exist_ok=True)
             (weights_dir / name).write_text("w")
-        assert manager.check_model_weights_dir(weights_dir) is False
+        assert manager.check_model_weights_dir(weights_dir) is True
 
         assert manager.check_setup() is False
 
