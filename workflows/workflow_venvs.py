@@ -45,7 +45,9 @@ REQUIREMENTS_DIR = get_repo_root_path() / "requirements"
 HARBOR_REPO = "https://github.com/tenstorrent/harbor.git"
 HARBOR_REF = "tt-inference-server"
 # Patches applied to a pinned checkout by default (see checkout_pinned_repo).
-DEFAULT_PINNED_REPO_PATCHES: dict[str, str] = {}
+DEFAULT_PINNED_REPO_PATCHES: dict[str, str] = {
+    "HARBOR": "reference_config/evals/patches/harbor_exec_stream_ping_10s.patch",
+}
 
 EVALS_COMMON_LM_EVAL_COMMIT = "af401ef3dd3d2d90e55680990ed1f0c9f7892448"
 

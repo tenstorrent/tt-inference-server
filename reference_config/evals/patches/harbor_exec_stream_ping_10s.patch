@@ -1,0 +1,11 @@
+--- a/src/harbor/environments/kubernetes_base.py
++++ b/src/harbor/environments/kubernetes_base.py
+@@ -201,7 +201,7 @@
+ 
+ #: How often to ping an otherwise-silent exec stream to keep intermediaries
+ #: from reaping it as idle.
+-_KUBERNETES_EXEC_STREAM_PING_INTERVAL_SEC = 30.0
++_KUBERNETES_EXEC_STREAM_PING_INTERVAL_SEC = 10.0
+ 
+ 
+ class KubernetesExecStreamClosedError(RuntimeError):
