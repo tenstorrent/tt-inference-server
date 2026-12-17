@@ -535,7 +535,11 @@ becomes `failed` (`stale_job`) after `JOB_MAX_STUCK_TIME_SECONDS`.
   turns the purge off.
 - **Synchronous requests** (`?async=false`) have no job record: the mp4 is read into
   the response and deleted at once, so the whole video is held in memory while it
-  is sent.
+  is sent. The reply is built on its own threads, not the runner's. In process
+  mode the mp4 of a sync request is not made faststart (it is never streamed from
+  disk), and a sync request whose client disconnected while it waited is skipped
+  (`408`, the runner never sees it). A client that leaves while its video runs
+  does not stop it: the mp4 is deleted unread.
 - **Deletion is confined** to `TT_VIDEO_OUTPUT_DIR`: a result path outside it is
   never deleted (`..` and symlinks are resolved first).
 - **A stuck job is only marked failed.** The worker process is not interrupted; if

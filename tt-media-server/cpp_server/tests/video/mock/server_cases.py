@@ -303,6 +303,58 @@ def check_sync_ok(base, token):
     raw(base, "DELETE", f"{GEN}/{job.get('id')}", token=token)
 
 
+def post_and_hang_up(base, token, body, after_s):
+    """Sends a sync POST and closes the socket after `after_s`, unread."""
+    import socket
+
+    port = urllib.parse.urlparse(base).port
+    data = json.dumps(body).encode()
+    head = (
+        f"POST {GEN}?async=false HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        f"Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(data)}\r\n\r\n"
+    ).encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(head + data)
+        time.sleep(after_s)
+
+
+def check_sync_client_gone(base, token):
+    """A sync client that hangs up: skipped if queued, its mp4 deleted if running.
+
+    run_server_tests.sh checks the two log lines; here the server must keep
+    answering and create no job record.
+    """
+    _, _, before = fetch_raw(base, "/v1/videos/jobs", token)
+    count_before = len(json.loads(before))
+    # a job holds the runner (3 s), so the sync request behind it waits, and its
+    # client leaves before the runner reaches it
+    status, _, job = raw(base, "POST", GEN, {"prompt": "holds the runner"}, token)
+    post_and_hang_up(base, token, {"prompt": "gone while queued"}, 0.5)
+    wait_for(
+        base, token, job.get("id"), ("completed", "failed", "cancelled"), timeout=30
+    )
+    # the runner is free: this one starts at once, its client leaves mid-run
+    time.sleep(0.5)
+    post_and_hang_up(base, token, {"prompt": "gone while running"}, 1.0)
+    time.sleep(3.0)
+    status, headers, data = fetch_raw(
+        base, GEN + "?async=false", token, "POST", {"prompt": "after the hang-ups"}
+    )
+    note(
+        status == 200 and data[4:8] == b"ftyp",
+        "sync after two clients hung up: 200 + mp4",
+        f"status={status} bytes={len(data)} type={headers.get('Content-Type')!r}",
+    )
+    _, _, after = fetch_raw(base, "/v1/videos/jobs", token)
+    note(
+        len(json.loads(after)) == count_before + 1,
+        "hung-up sync requests create no job record",
+        f"jobs before={count_before} after={len(json.loads(after))} (+1 job)",
+    )
+    raw(base, "DELETE", f"{GEN}/{job.get('id')}", token=token)
+
+
 def range_get(base, token, jid, rng):
     headers = {"authorization": f"Bearer {token}"}
     if rng:
@@ -1564,6 +1616,7 @@ def main():
             check_auth(base, token)
             check_queue_cancel_delete(base, token)
             check_sync_ok(base, token)
+            check_sync_client_gone(base, token)
             check_stage_metrics(base, token)
             check_download(base, token)
             if args.max_queue > 0:
