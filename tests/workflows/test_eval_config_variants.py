@@ -195,6 +195,10 @@ GROUP_VARIANTS = {
 }
 
 
+# Variants named only by an agentic-models package's metadata (no catalog profile names them).
+PACKAGE_VARIANTS = {"qwen4-35b-a3b-qb2-agentic"}
+
+
 def test_catalogs_point_exactly_the_qb2_profiles_at_their_variants():
     """Every QB2 variant is named by its QB2 profile, and by no other profile, in
     every catalog (dev and prod, every model type); a group variant by exactly its
@@ -212,7 +216,7 @@ def test_catalogs_point_exactly_the_qb2_profiles_at_their_variants():
         },
         **GROUP_VARIANTS,
     }
-    assert set(named) == set(EVAL_CONFIG_VARIANTS)
+    assert set(named) | PACKAGE_VARIANTS == set(EVAL_CONFIG_VARIANTS)
 
 
 def test_qb2_only_repos_have_no_other_profile():
