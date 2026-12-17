@@ -148,7 +148,7 @@ class AIPerfAgenticTracesDriver:
             run=trace_run,
             venv_python=self.venv_python,
             model_name=server.model,
-            tokenizer=server.tokenizer or self.model_repo or server.model,
+            tokenizer=aiperf_tokenizer(trace_run, server, self.model_repo),
             url=server.url_with_port,
             artifact_dir=artifact_dir,
             auth_token=server.auth_token,
@@ -227,6 +227,13 @@ class AIPerfAgenticTracesDriver:
         return AgenticTracesDriverResult(
             return_code=0, payload=payload, raw_path=raw_path
         )
+
+
+def aiperf_tokenizer(
+    run: AgenticTracesRun, server: ServerConnection, model_repo: Optional[str]
+) -> str:
+    """AIPerf ``--tokenizer``: the run's override, else the served model's repo."""
+    return run.tokenizer or server.tokenizer or model_repo or server.model
 
 
 def build_aiperf_cmd(

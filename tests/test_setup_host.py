@@ -8,6 +8,7 @@ Tests the full run.py code path: setup_host() -> SetupConfig -> generate_docker_
 Each test verifies SetupConfig fields, setup_host() completion, and docker command output.
 """
 
+import dataclasses
 import json
 import os
 import re
@@ -1673,3 +1674,39 @@ class TestSpecDrivenHfDownload:
         partial.mkdir(parents=True)
         (partial / "abc.incomplete").write_text("")
         assert manager.check_model_weights_dir(root) is False
+
+
+class TestCheckpointTokenizerFile:
+    """metadata.checkpoint_tokenizer_file: absent keeps the top-level tokenizer.json requirement."""
+
+    def _weights(self, temp_dir, tokenizer_path):
+        weights_dir = temp_dir / "w"
+        (weights_dir / Path(tokenizer_path).parent).mkdir(parents=True, exist_ok=True)
+        (weights_dir / "config.json").write_text("{}")
+        (weights_dir / tokenizer_path).write_text("{}")
+        (weights_dir / "model.safetensors").write_bytes(b"\x00" * 16)
+        return weights_dir
+
+    def _manager(self, spec):
+        return HostSetupManager(
+            model_spec=spec, automatic=True, jwt_secret="j", hf_token="hf_t"
+        )
+
+    def test_without_the_key_the_tokenizer_is_tokenizer_json(
+        self, tiny_model_spec, temp_dir
+    ):
+        assert "checkpoint_tokenizer_file" not in tiny_model_spec.metadata
+        manager = self._manager(tiny_model_spec)
+        assert manager.check_model_weights_dir(
+            self._weights(temp_dir, "tokenizer.json")
+        )
+        compat_only = self._weights(temp_dir / "c", "tokenizer-compat/tokenizer.json")
+        assert not manager.check_model_weights_dir(compat_only)
+
+    def test_the_key_points_at_a_nested_tokenizer(self, tiny_model_spec, temp_dir):
+        spec = dataclasses.replace(
+            tiny_model_spec,
+            metadata={"checkpoint_tokenizer_file": "tokenizer-compat/tokenizer.json"},
+        )
+        weights_dir = self._weights(temp_dir, "tokenizer-compat/tokenizer.json")
+        assert self._manager(spec).check_model_weights_dir(weights_dir)

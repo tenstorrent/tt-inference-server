@@ -28,11 +28,15 @@ changes, each marked "TT":
 - a request that fails all its retries returns ``INFERENCE_ERROR_MARKER``
   text instead of upstream's "", so the report grades the run incomplete rather
   than scoring the failure as a wrong answer; a genuinely empty completion is
-  still "". Failed replies are never written to the response cache.
+  still "". Failed replies are never written to the response cache;
+- ``video_url`` true (off by default) sends a video visual as one ``video_url``
+  part ahead of the text (an http(s) URL as is, a file as a data URL) for the
+  server to decode, instead of upstream's ``max_frames_num`` PNG frames.
 Everything else (collation, retries, the response cache) is the pinned
 upstream code, kept line for line so a pin bump is a diff against upstream.
 """
 
+import base64
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -58,6 +62,16 @@ VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".flv", ".wmv")
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp")
 
 
+def video_url_part(video):
+    """TT: a ``video_url`` content part; a local file goes inline as a data URL."""
+    if video.startswith(("http://", "https://", "data:")):
+        url = video
+    else:
+        with open(video, "rb") as handle:
+            url = "data:video/mp4;base64," + base64.b64encode(handle.read()).decode()
+    return {"type": "video_url", "video_url": {"url": url}}
+
+
 @register_model("openai_compatible_tt")
 class OpenAICompatibleTT(OpenAICompatible):
     def __init__(
@@ -67,6 +81,7 @@ class OpenAICompatibleTT(OpenAICompatible):
         enable_thinking=None,
         request_timeout=None,
         search_rounds=None,
+        video_url=None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -87,6 +102,8 @@ class OpenAICompatibleTT(OpenAICompatible):
         self.no_content = 0
         # TT: tool turns per document (0 = a single plain completion).
         self.search_rounds = int(search_rounds) if search_rounds else 0
+        # TT: send videos whole (video_url parts) instead of sampled frames.
+        self.video_url = str(video_url).lower() in ("1", "true", "yes")
 
     def _complete(self, payload):
         """TT: one chat completion, or a search conversation when
@@ -161,6 +178,7 @@ class OpenAICompatibleTT(OpenAICompatible):
                 visuals = [doc_to_visual[i](self.task_dict[task][split][doc_id_single])]
                 imgs = []
                 audio_parts = []
+                video_parts = []
                 if None in visuals:
                     visuals = []
                 else:
@@ -169,6 +187,13 @@ class OpenAICompatibleTT(OpenAICompatible):
                         if is_audio_visual(visual):
                             # TT addition: audio goes out as an input_audio part.
                             audio_parts.append(audio_content_part(visual))
+                        elif (
+                            getattr(self, "video_url", False)
+                            and isinstance(visual, str)
+                            and visual.lower().endswith(VIDEO_SUFFIXES)
+                        ):
+                            # TT addition: the whole video, decoded by the server.
+                            video_parts.append(video_url_part(visual))
                         elif isinstance(visual, str) and visual.lower().endswith(
                             VIDEO_SUFFIXES
                         ):
@@ -189,6 +214,7 @@ class OpenAICompatibleTT(OpenAICompatible):
                 payload["messages"].append({"role": "user", "content": []})
                 content = payload["messages"][0]["content"]
                 content.extend(audio_parts)
+                content.extend(video_parts)
                 content.append({"type": "text", "text": context})
                 for img in imgs:
                     content.append(

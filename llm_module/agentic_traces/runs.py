@@ -73,6 +73,8 @@ class AgenticTracesRun:
     gpu_telemetry: bool
     mode: AgenticTracesMode
     trace_idle_gap_cap_seconds: Optional[float] = None
+    # AIPerf ``--tokenizer`` override; ``None`` uses the driver's default.
+    tokenizer: Optional[str] = None
     # AIPerf ``--goodput`` SLO string; empty means this run measures none.
     goodput: str = ""
     # The requirements document's expected ``agenticSweep`` (all points, so a
@@ -196,6 +198,7 @@ def build_runs(
                 gpu_telemetry=spec.gpu_telemetry,
                 mode=mode,
                 trace_idle_gap_cap_seconds=spec.trace_idle_gap_cap_seconds,
+                tokenizer=spec.tokenizer,
                 goodput=spec.goodput,
                 expected_sweep=[dict(point) for point in spec.expected_sweep],
                 task=spec.task,

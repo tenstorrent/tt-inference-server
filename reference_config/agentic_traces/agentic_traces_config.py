@@ -76,6 +76,10 @@ class AgenticTracesRunSpec:
     slice_duration: float = 1.0
     max_context_length: Optional[int] = None
     tokenizer_trust_remote_code: Optional[bool] = None
+    # AIPerf ``--tokenizer`` (HF repo or path). ``None`` keeps the default, the
+    # served model's repo. Set it to load an equivalent tokenizer when the
+    # model's own one needs extra dependencies in the AIPerf venv.
+    tokenizer: Optional[str] = None
     # True reads token counts off the streaming ``usage`` chunk; TT endpoints
     # honour ``stream_options.include_usage``, so this works and matches the
     # served token counts. False would count ISL/OSL with the local tokenizer
@@ -501,6 +505,36 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
                 trace_source=TraceSource.INFERENCEX_AGENTX,
                 public_dataset="semianalysis_cc_traces_weka_062126",
                 concurrency=_agentx_concurrency(9),
+            ),
+        ),
+    ),
+    # Qwen4-35B-A3B, the OpenRouter product on one QB2 (4 seats at 1M, host KV offload): full dataset, FULL mode, at
+    # c4 (the product's 4 clients). expected_sweep: TTFT / TPOT ceilings, graded exactly = 1.15 x / 1.10 x the RC1.5
+    # Shield Release means (run 48811037553); measured prefix-cache hit >= 90 % (a floor; RC2.1 measured 92.9 %) and
+    # errors = 0 (failed_request_threshold 0.0: aiperf cancels the run once failed / total > 0, which tti reports as a
+    # blocker).
+    AgenticTracesConfig(
+        model_id="id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=4,
+                failed_request_threshold=0.0,
+                # Qwen4's remote-code tokenizer imports xgrammar (and torch), which the shared AIPerf venv does not
+                # carry. Qwen3.6-35B-A3B has the same text vocab (Qwen4 only adds 7 audio/TTS special tokens at
+                # 248070+), and token counts come from the server (use_server_token_count).
+                tokenizer="Qwen/Qwen3.6-35B-A3B",
+                tokenizer_trust_remote_code=False,
+                expected_sweep=[
+                    {
+                        "concurrency": 4,
+                        "ttftMeanMs": 3129.0,
+                        "tpotMeanMs": 14.19,
+                        "kvCacheHitRatePct": 90.0,
+                    },
+                ],
             ),
         ),
     ),

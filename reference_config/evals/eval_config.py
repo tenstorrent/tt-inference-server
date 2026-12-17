@@ -937,6 +937,80 @@ def _gemma4_31b_lmms_task(
     )
 
 
+# Qwen4 MMMU-Pro: Gemma 4's mmmu_pro_standard_cot_shuffled through the TT lmms client, thinking on (reasoning_effort
+# high), the card's sampling, 4 at a time. --ci-mode runs the first 120 of the shuffled order (full evals: all 1,730).
+_QWEN4_MMMU_PRO_BASE = _gemma4_31b_lmms_task(
+    "mmmu_pro_standard_cot_shuffled",
+    published_score=None,
+    published_score_ref="none on https://huggingface.co/Qwen/Qwen4-35B-A3B; sanity only: Artificial Analysis MMMU-Pro 76% (Xhigh, own harness)",
+    result_key="mmmu_acc,none",
+    unit="percent",
+    enable_thinking=True,
+    gen_kwargs={"temperature": "1.0", "max_new_tokens": "16384"},
+    ci_limit=120,
+    gpu_reference_score=75.8,
+    gpu_reference_score_ref="TT measured: MMMU-Pro 120 (CI subset), 0.758, no GPU ref yet",
+)
+_QWEN4_MMMU_PRO_TASK = replace(
+    _QWEN4_MMMU_PRO_BASE,
+    # tolerance 0.101 = 1.96 SE at n=120 (mmmu_acc is not in BINOMIAL_METRICS, so no noise rule).
+    score=replace(_QWEN4_MMMU_PRO_BASE.score, tolerance=0.101),
+    max_concurrent=4,
+    batch_size=4,
+    request_body={
+        "top_p": 0.95,
+        "top_k": 20,
+        "chat_template_kwargs": {"reasoning_effort": "high"},
+    },
+)
+
+# VGI-Bench: at most this share of replies may be empty (all tokens spent thinking at temperature 0) before the run
+# fails whatever its accuracy; empty replies also count as wrong in the accuracy, as in `vgibench score`.
+QWEN4_VGI_MAX_EMPTY = 0.03
+
+
+def score_vgi_public(results, task_name, kwargs):
+    """VGI-Bench accuracy in percent, or 0 when more than QWEN4_VGI_MAX_EMPTY of the replies are empty."""
+    res = results[task_name]
+    if res["vgi_empty,none"] > QWEN4_VGI_MAX_EMPTY:
+        logger.warning(
+            "%s: %.1f %% empty replies > %.1f %% limit, scored 0",
+            task_name,
+            100 * res["vgi_empty,none"],
+            100 * QWEN4_VGI_MAX_EMPTY,
+        )
+        return 0.0
+    return res["vgi_accuracy,none"] * 100.0
+
+
+# Qwen4 VGI-Bench public 439 as OpenRouter's VGIBench harness asks it (the original video at its CDN URL, decoded by
+# the server at the row's own video budget; temperature 0; harness prompt and parser), 4 at a time. The 32K-token cap
+# stops a greedy repetition loop long before the server's 131K (legit replies peak ~19.6K tokens).
+QWEN4_VGI_TASK = EvalTask(
+    task_name="vgi_public",
+    eval_class="openai_compatible_tt",
+    workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+    include_path=_TT_LMMS_PLUGIN_TASKS,
+    apply_chat_template=False,
+    use_chat_api=True,
+    batch_size=4,
+    max_concurrent=4,
+    modalities=["video"],
+    score=EvalTaskScore(
+        published_score=None,
+        published_score_ref="none; sanity only: VGI-Bench leaderboard 53.5",
+        gpu_reference_score=55.4,
+        gpu_reference_score_ref="TT measured: OpenRouter VGIBench harness on the TT server, full 439, 2026-12-14 (0.554)",
+        score_func=score_vgi_public,
+        score_func_kwargs={},
+        tolerance=0.10,  # ~1.96 SE at n=439
+    ),
+    model_kwargs={"max_retries": 1, "request_timeout": 3600, "video_url": "true"},
+    gen_kwargs={"temperature": "0", "max_new_tokens": "32768"},
+    limit_samples_map={EvalLimitMode.SMOKE_TEST: 4},
+)
+
+
 # lm-eval task definitions for Kimi-K3.1 (see lm_eval_tasks/kimi_k31): its math tasks
 # with graders that accept a boxed equation. Absolute, like the K2-Horizon path.
 _KIMI_K31_LM_EVAL_TASKS = os.path.join(
@@ -13277,6 +13351,143 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
+        ],
+    ),
+    # Qwen/Qwen4-35B-A3B on QB2 (impl qwen4-35b-a3b-qb2-or1m: 4 seats at 1M, thinking on): GPQA Diamond, tau3 banking,
+    # LongBench v2 (256K..1M contexts) and MMMU-Pro 120 with the card's sampling, VGI-Bench 439 as OpenRouter's harness
+    # asks it; up to 4 requests at once.
+    EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            # GPQA Diamond, all 198 in every mode: thinking on (reasoning_effort high, the server default), the card's
+            # sampling, up to 131072 new tokens, 4 at once (the 4 seats), 4 h per request.
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=86.9,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (Benchmark Results image, GPQA panel)",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=4,
+                use_chat_api=True,
+                # The checkpoint's tokenizer is remote code the eval venv cannot load; chat requests need none.
+                tokenizer_backend="None",
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 131072,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # tau3 banking, all 97 tasks in every mode; the served model is also the simulated user and the NL verifier,
+            # so the score is not comparable to runs with another user model. tolerance 0.327 = 1.96 SE at n=97.
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=27.0,
+                    gpu_reference_score_ref="TT measured: tau3 banking runs 24.7 / 26.8 / 30.8 (n=97, mean 27.4), no GPU ref yet",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.327,
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    n_concurrent_trials=4,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=4 * 60 * 60,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 1.0,
+                        # Must stay a JSON *string* (the adapter shlex-quotes it onto the container command line).
+                        "llm_args_json": '{"top_p": 0.95, "top_k": 20}',
+                        "max_steps": 200,
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 600,
+                    },
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/Qwen/Qwen4-35B-A3B",
+                    },
+                    prepull_images=["python:3.12-slim"],
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/Qwen/Qwen4-35B-A3B",
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+            ),
+            # LongBench v2, generate then answer, the 67 contexts of 256K..1,010,000 tokens (counted with Qwen3.6's
+            # tokenizer: same vocabulary, no remote code).
+            EvalTask(
+                task_name="longbench2_generate",
+                max_concurrent=4,
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                tokenizer_backend="None",
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=70.1,
+                    gpu_reference_score_ref="TT measured (Qwen4 LongBench2 release set), no GPU ref yet",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.05,
+                ),
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 32 * 1024,
+                    "until": ["<|im_end|>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                    "stream": "true",
+                },
+                custom_dataset_kwargs={
+                    "minimum_isl": 256 * 1024,
+                    "maximum_isl": 1_010_000,
+                    "pretrained": "Qwen/Qwen3.6-35B-A3B",
+                    "tokenizer_num_proc": 32,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            _QWEN4_MMMU_PRO_TASK,
+            QWEN4_VGI_TASK,
         ],
     ),
     EvalConfig(

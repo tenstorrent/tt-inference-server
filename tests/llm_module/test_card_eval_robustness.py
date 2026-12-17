@@ -136,6 +136,43 @@ def _client(cls, tmp_path, contexts, batch_size=2, cache=None):
     return client, requests
 
 
+def _video_payload(cls, tmp_path, video_url):
+    client, _ = _client(cls, tmp_path, ["q"])
+    client.video_url = video_url
+    client.flatten = lambda xs: [x for inner in xs for x in inner]
+    client.encode_video = lambda path, n: ["FRAME"]
+    client.max_frames_num = 1
+    requests = [
+        SimpleNamespace(
+            args=(
+                "q",
+                {"max_new_tokens": 8},
+                lambda doc: ["https://h/v.mp4"],
+                0,
+                "t",
+                "test",
+            )
+        )
+    ]
+    sent = []
+    client._complete = lambda payload: sent.append(payload) or _completion("a")
+    client.generate_until(requests)
+    return sent[0]["messages"][0]["content"]
+
+
+def test_video_goes_as_frames_by_default(client_cls, tmp_path):
+    content = _video_payload(client_cls, tmp_path, False)
+    assert [part["type"] for part in content] == ["text", "image_url"]
+
+
+def test_video_url_opt_in_sends_the_video_whole_before_the_text(client_cls, tmp_path):
+    content = _video_payload(client_cls, tmp_path, True)
+    assert content == [
+        {"type": "video_url", "video_url": {"url": "https://h/v.mp4"}},
+        {"type": "text", "text": "q"},
+    ]
+
+
 def test_replies_come_back_in_request_order(client_cls, tmp_path):
     # Prompt lengths differ, so the collator reorders them (longest first).
     contexts = ["a", "ccc", "bb", "dddd", "e"]

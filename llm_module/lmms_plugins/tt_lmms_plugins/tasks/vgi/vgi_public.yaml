@@ -1,0 +1,29 @@
+# VGI-Bench public split (Seldon-Technologies/VGIBench dataset v1.0.1, 439 multiple-choice questions over 315 videos),
+# asked as the VGIBench harness (Seldon-Foundation/VGIBench c7b4dc35, the one OpenRouter runs) asks it: one user turn
+# [video_url, prompt], the original video at its CDN URL (the server fetches it), temperature 0. Needs the client's
+# video_url=true model arg (openai_compatible_tt); scored with the harness's own parse_answer (utils.py).
+task: vgi_public
+dataset_path: Seldon-Technologies/VGIBench
+dataset_kwargs:
+  data_files:
+    test: public.jsonl
+  revision: v1.0.1
+  token: True
+test_split: test
+output_type: generate_until
+doc_to_visual: !function utils.vgi_doc_to_visual
+doc_to_text: !function utils.vgi_doc_to_text
+doc_to_target: correct_answer
+process_results: !function utils.vgi_process_results
+generation_kwargs:
+  max_new_tokens: 32768
+  temperature: 0
+metric_list:
+  - metric: vgi_accuracy
+    aggregation: mean
+    higher_is_better: true
+  - metric: vgi_empty
+    aggregation: mean
+    higher_is_better: false
+metadata:
+  version: 0.0
