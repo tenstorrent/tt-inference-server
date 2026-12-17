@@ -11,13 +11,13 @@
 namespace tt::utils::s3 {
 namespace {
 
-const Credentials kExampleKey{"AKIAIOSFODNN7EXAMPLE",
-                              "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ""};
-constexpr const char* kExampleDate = "20130524T000000Z";
-constexpr const char* kEmptySha =
+const Credentials K_EXAMPLE_KEY{"AKIAIOSFODNN7EXAMPLE",
+                                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ""};
+constexpr const char* K_EXAMPLE_DATE = "20130524T000000Z";
+constexpr const char* K_EMPTY_SHA =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-TEST(S3SignerTest, Sha256OfNothing) { EXPECT_EQ(sha256Hex(""), kEmptySha); }
+TEST(S3SignerTest, Sha256OfNothing) { EXPECT_EQ(sha256Hex(""), K_EMPTY_SHA); }
 
 TEST(S3SignerTest, UriEncodeKeepsOnlyUnreserved) {
   EXPECT_EQ(uriEncode("aZ09-_.~", false), "aZ09-_.~");
@@ -30,7 +30,7 @@ TEST(S3SignerTest, UriEncodeKeepsOnlyUnreserved) {
 
 TEST(S3SignerTest, AmzDateIsUtc) {
   const auto when = std::chrono::system_clock::from_time_t(1369353600);
-  EXPECT_EQ(amzDate(when), kExampleDate);
+  EXPECT_EQ(amzDate(when), K_EXAMPLE_DATE);
 }
 
 TEST(S3SignerTest, AuthorizationMatchesTheAwsGetObjectExample) {
@@ -39,11 +39,11 @@ TEST(S3SignerTest, AuthorizationMatchesTheAwsGetObjectExample) {
   request.host = "examplebucket.s3.amazonaws.com";
   request.path = "/test.txt";
   request.headers = {{"range", "bytes=0-9"},
-                     {"x-amz-content-sha256", kEmptySha},
-                     {"x-amz-date", kExampleDate}};
-  request.payloadHash = kEmptySha;
+                     {"x-amz-content-sha256", K_EMPTY_SHA},
+                     {"x-amz-date", K_EXAMPLE_DATE}};
+  request.payloadHash = K_EMPTY_SHA;
   EXPECT_EQ(
-      authorization(request, kExampleKey, "us-east-1", kExampleDate),
+      authorization(request, K_EXAMPLE_KEY, "us-east-1", K_EXAMPLE_DATE),
       "AWS4-HMAC-SHA256 "
       "Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,"
       "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,"
@@ -53,8 +53,8 @@ TEST(S3SignerTest, AuthorizationMatchesTheAwsGetObjectExample) {
 
 TEST(S3SignerTest, AuthorizationOfAnUploadMatchesBotocore) {
   // What OutputStore::upload sends: path style, a port, a session token.
-  const Credentials key{kExampleKey.accessKeyId, kExampleKey.secretAccessKey,
-                        "TOKEN/with+chars="};
+  const Credentials key{K_EXAMPLE_KEY.accessKeyId,
+                        K_EXAMPLE_KEY.secretAccessKey, "TOKEN/with+chars="};
   const std::string bodySha = sha256Hex("Welcome to Amazon S3.");
   ASSERT_EQ(bodySha,
             "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072");
@@ -63,11 +63,11 @@ TEST(S3SignerTest, AuthorizationOfAnUploadMatchesBotocore) {
   request.host = "127.0.0.1:9000";
   request.path = "/my-bucket/outputs/job/v.mp4";
   request.headers = {{"x-amz-content-sha256", bodySha},
-                     {"x-amz-date", kExampleDate},
+                     {"x-amz-date", K_EXAMPLE_DATE},
                      {"x-amz-security-token", key.sessionToken}};
   request.payloadHash = bodySha;
   const std::string header =
-      authorization(request, key, "eu-west-1", kExampleDate);
+      authorization(request, key, "eu-west-1", K_EXAMPLE_DATE);
   EXPECT_NE(header.find("SignedHeaders=host;x-amz-content-sha256;x-amz-date;"
                         "x-amz-security-token,"),
             std::string::npos)
@@ -85,9 +85,10 @@ TEST(S3SignerTest, PresignedQueryMatchesTheAwsExample) {
   request.method = "GET";
   request.host = "examplebucket.s3.amazonaws.com";
   request.path = "/test.txt";
-  request.payloadHash = kUnsignedPayload;
+  request.payloadHash = K_UNSIGNED_PAYLOAD;
   EXPECT_EQ(
-      presignedQuery(request, kExampleKey, "us-east-1", kExampleDate, 86400),
+      presignedQuery(request, K_EXAMPLE_KEY, "us-east-1", K_EXAMPLE_DATE,
+                     86400),
       "X-Amz-Algorithm=AWS4-HMAC-SHA256"
       "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%"
       "2Faws4_request"
@@ -98,15 +99,15 @@ TEST(S3SignerTest, PresignedQueryMatchesTheAwsExample) {
 }
 
 TEST(S3SignerTest, PresignedQueryWithATokenMatchesBotocore) {
-  const Credentials key{kExampleKey.accessKeyId, kExampleKey.secretAccessKey,
-                        "TOKEN/with+chars="};
+  const Credentials key{K_EXAMPLE_KEY.accessKeyId,
+                        K_EXAMPLE_KEY.secretAccessKey, "TOKEN/with+chars="};
   Request request;
   request.method = "GET";
   request.host = "127.0.0.1:9000";
   request.path = "/my-bucket/outputs/a%20b/%C3%A9.mp4";
-  request.payloadHash = kUnsignedPayload;
+  request.payloadHash = K_UNSIGNED_PAYLOAD;
   const std::string query =
-      presignedQuery(request, key, "eu-west-1", kExampleDate, 3600);
+      presignedQuery(request, key, "eu-west-1", K_EXAMPLE_DATE, 3600);
   EXPECT_NE(query.find("&X-Amz-Security-Token=TOKEN%2Fwith%2Bchars%3D"),
             std::string::npos)
       << query;
@@ -124,13 +125,13 @@ TEST(S3SignerTest, HeaderValuesAreTrimmedBeforeSigning) {
   plain.host = "examplebucket.s3.amazonaws.com";
   plain.path = "/test.txt";
   plain.headers = {{"range", "bytes=0-9"},
-                   {"x-amz-content-sha256", kEmptySha},
-                   {"x-amz-date", kExampleDate}};
-  plain.payloadHash = kEmptySha;
+                   {"x-amz-content-sha256", K_EMPTY_SHA},
+                   {"x-amz-date", K_EXAMPLE_DATE}};
+  plain.payloadHash = K_EMPTY_SHA;
   Request padded = plain;
   padded.headers["range"] = "  bytes=0-9  ";
-  EXPECT_EQ(authorization(plain, kExampleKey, "us-east-1", kExampleDate),
-            authorization(padded, kExampleKey, "us-east-1", kExampleDate));
+  EXPECT_EQ(authorization(plain, K_EXAMPLE_KEY, "us-east-1", K_EXAMPLE_DATE),
+            authorization(padded, K_EXAMPLE_KEY, "us-east-1", K_EXAMPLE_DATE));
 }
 
 }  // namespace

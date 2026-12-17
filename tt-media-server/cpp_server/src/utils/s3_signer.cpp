@@ -14,7 +14,7 @@ namespace tt::utils::s3 {
 
 namespace {
 
-constexpr const char* kAlgorithm = "AWS4-HMAC-SHA256";
+constexpr const char* K_ALGORITHM = "AWS4-HMAC-SHA256";
 
 std::string hex(const unsigned char* data, size_t size) {
   static constexpr char kDigits[] = "0123456789abcdef";
@@ -106,7 +106,7 @@ std::string signature(const Request& request, const Credentials& credentials,
   canonical += "\n" + signedHeaderNames(headers) + "\n" + request.payloadHash;
 
   const std::string stringToSign =
-      std::string(kAlgorithm) + "\n" + amzDateValue + "\n" +
+      std::string(K_ALGORITHM) + "\n" + amzDateValue + "\n" +
       scope(amzDateValue, region) + "\n" + sha256Hex(canonical);
   std::string key = hmacSha256("AWS4" + credentials.secretAccessKey,
                                amzDateValue.substr(0, 8));
@@ -166,7 +166,7 @@ std::string authorization(const Request& request,
                           const Credentials& credentials,
                           const std::string& region,
                           const std::string& amzDateValue) {
-  return std::string(kAlgorithm) + " Credential=" + credentials.accessKeyId +
+  return std::string(K_ALGORITHM) + " Credential=" + credentials.accessKeyId +
          "/" + scope(amzDateValue, region) +
          ",SignedHeaders=" + signedHeaderNames(allHeaders(request)) +
          ",Signature=" + signature(request, credentials, region, amzDateValue);
@@ -179,7 +179,7 @@ std::string presignedQuery(const Request& request,
                            int64_t expiresSeconds) {
   Request signedRequest = request;
   auto& query = signedRequest.query;
-  query.emplace_back("X-Amz-Algorithm", kAlgorithm);
+  query.emplace_back("X-Amz-Algorithm", K_ALGORITHM);
   query.emplace_back("X-Amz-Credential", credentials.accessKeyId + "/" +
                                              scope(amzDateValue, region));
   query.emplace_back("X-Amz-Date", amzDateValue);

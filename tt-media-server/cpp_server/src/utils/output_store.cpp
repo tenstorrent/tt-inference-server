@@ -124,9 +124,9 @@ void OutputStoreSettings::check() const {
   if (bucket.empty()) {
     throw OutputStoreConfigError("OUTPUT_STORE is s3 but S3_BUCKET is not set");
   }
-  if (urlExpirySeconds < 1 || urlExpirySeconds > s3::kMaxPresignSeconds) {
+  if (urlExpirySeconds < 1 || urlExpirySeconds > s3::K_MAX_PRESIGN_SECONDS) {
     throw OutputStoreConfigError("S3_URL_EXPIRY_SECONDS must be 1 to " +
-                                 std::to_string(s3::kMaxPresignSeconds) +
+                                 std::to_string(s3::K_MAX_PRESIGN_SECONDS) +
                                  ", not " + std::to_string(urlExpirySeconds));
   }
   if (maxAttempts < 1) {
@@ -203,18 +203,33 @@ std::string OutputStore::upload(const std::filesystem::path& file,
                                 const std::string& jobId,
                                 const std::string& contentType) const {
   const std::string key = objectKey(jobId, file.filename().string());
+  std::error_code sizeError;
+  const auto size = std::filesystem::file_size(file, sizeError);
   std::ifstream in(file, std::ios::binary);
-  if (!in) {
+  if (sizeError || !in) {
     throw OutputUploadError("cannot read output file " + file.string());
   }
-  const std::string body((std::istreambuf_iterator<char>(in)),
-                         std::istreambuf_iterator<char>());
+  // Read at its exact size and moved into the request, so this function
+  // holds one copy of a video and not two.
+  std::string body(size, '\0');
+  if (!in.read(body.data(), static_cast<std::streamsize>(size))) {
+    throw OutputUploadError("cannot read output file " + file.string());
+  }
   const ObjectLocation loc = locate(key);
   const std::string payloadHash = s3::sha256Hex(body);
   // A minute, plus one second per MB: a large video on a slow link.
-  const double timeoutSeconds =
-      60.0 + static_cast<double>(body.size()) / 1'000'000.0;
+  const double timeoutSeconds = 60.0 + static_cast<double>(size) / 1'000'000.0;
   const auto started = std::chrono::steady_clock::now();
+
+  // One request for every attempt: only the date and the signature change.
+  auto request = drogon::HttpRequest::newHttpRequest();
+  request->setMethod(drogon::Put);
+  // The path is already encoded and signed byte for byte.
+  request->setPathEncode(false);
+  request->setPath(loc.path);
+  request->addHeader("host", loc.authority);
+  request->setContentTypeString(contentType);
+  request->setBody(std::move(body));
 
   std::string lastError;
   for (int attempt = 1; attempt <= settings_.maxAttempts; ++attempt) {
@@ -235,20 +250,12 @@ std::string OutputStore::upload(const std::filesystem::path& file,
           settings_.credentials.sessionToken;
     }
 
-    auto request = drogon::HttpRequest::newHttpRequest();
-    request->setMethod(drogon::Put);
-    // The path is already encoded and signed byte for byte.
-    request->setPathEncode(false);
-    request->setPath(loc.path);
     for (const auto& [name, value] : toSign.headers) {
       request->addHeader(name, value);
     }
-    request->addHeader("host", loc.authority);
     request->addHeader("authorization",
                        s3::authorization(toSign, settings_.credentials,
                                          settings_.region, date));
-    request->setContentTypeString(contentType);
-    request->setBody(body);
 
     auto client = drogon::HttpClient::newHttpClient(
         loc.scheme + "://" + loc.authority, uploadLoop(),
@@ -265,9 +272,10 @@ std::string OutputStore::upload(const std::filesystem::path& file,
         timeoutSeconds);
     if (future.wait_for(std::chrono::duration<double>(timeoutSeconds + 5.0)) !=
         std::future_status::ready) {
-      // The callback may still run later; it only holds the shared promise.
+      // The client may still be sending the request, so it cannot be signed
+      // again for another attempt.
       lastError = "timeout";
-      continue;
+      break;
     }
     const auto [result, response] = future.get();
     if (result != drogon::ReqResult::Ok || !response) {
@@ -279,7 +287,7 @@ std::string OutputStore::upload(const std::filesystem::path& file,
     if (status >= 200 && status < 300) {
       TT_LOG_INFO(
           "[OutputStore] Uploaded {} ({} bytes) to s3://{}/{} in {:.2f}s",
-          file.filename().string(), body.size(), settings_.bucket, key,
+          file.filename().string(), size, settings_.bucket, key,
           std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                         started)
               .count());
@@ -305,7 +313,7 @@ std::string OutputStore::presignedUrl(
   toSign.method = "GET";
   toSign.host = loc.authority;
   toSign.path = loc.path;
-  toSign.payloadHash = s3::kUnsignedPayload;
+  toSign.payloadHash = s3::K_UNSIGNED_PAYLOAD;
   return loc.scheme + "://" + loc.authority + loc.path + "?" +
          s3::presignedQuery(toSign, settings_.credentials, settings_.region,
                             s3::amzDate(now), settings_.urlExpirySeconds);

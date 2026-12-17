@@ -93,7 +93,7 @@ TEST(OutputStoreTest, ABrokenConfigurationIsRefused) {
   auto expiryZero = validSettings();
   expiryZero.urlExpirySeconds = 0;
   auto expiryOverAWeek = validSettings();
-  expiryOverAWeek.urlExpirySeconds = s3::kMaxPresignSeconds + 1;
+  expiryOverAWeek.urlExpirySeconds = s3::K_MAX_PRESIGN_SECONDS + 1;
   auto noAttempts = validSettings();
   noAttempts.maxAttempts = 0;
   auto badStyle = validSettings();
@@ -107,7 +107,7 @@ TEST(OutputStoreTest, ABrokenConfigurationIsRefused) {
     EXPECT_THROW(OutputStore{s}, OutputStoreConfigError);
   }
   auto weekLong = validSettings();
-  weekLong.urlExpirySeconds = s3::kMaxPresignSeconds;
+  weekLong.urlExpirySeconds = s3::K_MAX_PRESIGN_SECONDS;
   EXPECT_NO_THROW(OutputStore{weekLong});
 }
 

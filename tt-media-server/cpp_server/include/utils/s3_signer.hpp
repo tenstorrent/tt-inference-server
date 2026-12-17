@@ -18,10 +18,10 @@
 namespace tt::utils::s3 {
 
 /** SigV4 presigned URLs live at most 7 days. */
-inline constexpr int64_t kMaxPresignSeconds = 7 * 24 * 3600;
+inline constexpr int64_t K_MAX_PRESIGN_SECONDS = 7 * 24 * 3600;
 
 /** Body hash of a presigned GET: the client sends the body, not the signer. */
-inline constexpr const char* kUnsignedPayload = "UNSIGNED-PAYLOAD";
+inline constexpr const char* K_UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD";
 
 struct Credentials {
   std::string accessKeyId;
@@ -36,7 +36,7 @@ struct Request {
   std::string path;    // already URI-encoded, see encodeKeyPath()
   std::vector<std::pair<std::string, std::string>> query;  // not encoded
   std::map<std::string, std::string> headers;  // lower-case names, not host
-  std::string payloadHash;  // sha256Hex(body) or kUnsignedPayload
+  std::string payloadHash;  // sha256Hex(body) or K_UNSIGNED_PAYLOAD
 };
 
 std::string sha256Hex(std::string_view data);
