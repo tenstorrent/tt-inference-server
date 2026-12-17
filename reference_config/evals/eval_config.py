@@ -17065,14 +17065,11 @@ _GLM53_MMMU_TASK = EvalTask(
 
 EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     # TEST ONLY (spec CI branch): the agentic-models Qwen4 package names this variant in its metadata. Here it is
-    # the shared Qwen4 GPQA task (DeepSWE is not defined in this tree).
+    # the shared Qwen4 config (the 8 tasks the catalog or1m row runs in the Shield release), so the package spec row
+    # runs the same release eval set.
     "qwen4-35b-a3b-qb2-agentic": EvalConfig(
         hf_model_repo="Qwen/Qwen4-35B-A3B",
-        tasks=[
-            t
-            for t in _eval_config_map["Qwen/Qwen4-35B-A3B"].tasks
-            if t.task_name == "r1_gpqa_diamond"
-        ],
+        tasks=list(_eval_config_map["Qwen/Qwen4-35B-A3B"].tasks),
     ),
     # glm53-flash-mm: the shared GLM-5.3-Flash tasks plus MMMU, for the profiles that take images
     # (glm53_flash_1m, glm53_flash_128k_mm); the text profiles keep the shared config.
