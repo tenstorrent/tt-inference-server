@@ -1,10 +1,42 @@
-# DeepSeek-V4.1-Flash on Blackhole Galaxy: results (release 0.28.0, rel9)
+# DeepSeek-V4.1-Flash on Blackhole Galaxy: results (releases 0.28.1 and 0.28.0, rel9)
 
 A request can hold up to 1,044,480 tokens (prompt plus output). Every number here was measured on Blackhole Galaxies of our lab. The final runs used three of them, one per batch size. Each final run had its own fresh boot after an audited board reset with every Ethernet channel live. One run per cell, except the B=16 GSM8K and tau3 repeats. AgentX ran 3,600 s in full mode with sessions equal to the batch size.
 
 Tags: [M] measured, [C] computed from measured values, [E] estimate, [code] read from code or the catalog. Unless a table says otherwise, its values are [M].
 
 Paths: `runs/` is `/mnt/tt-data/ssinghal/dsv4-logs/program/decode_opt/relv/runs/`. `rel8 runs/` is `/mnt/tt-data/ssinghal/dsv4-logs/program/relpf/pone/rel8/runs/`. `rel9/` is `/mnt/tt-data/ssinghal/dsv4-logs/program/decode_opt/rel9/`. `STATUS_UPDATES.md` is `/mnt/tt-data/ssinghal/dsv4-logs/program/STATUS_UPDATES.md`.
+
+## 0.28.1 (rel9.1)
+
+0.28.1 is 0.28.0 with the pre-bind fix (RELEASE_NOTES.md). Image `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.1-aa30259-0bddb60` (digest `sha256:e1050dc9cb0c2737535c645df8f180ae1d147e18788ff8d9dc6a11f8a4daa349`). Run directories: `rel9/hotfix_0.28.1/runs/`; log: `rel9/HOTFIX_0.28.1.md`. Each run: audited board reset, boot of the release entry with catalog defaults, 1017 weights, AgentX 1,200 s (aiperf), then evals, vision and needles on the same server. 
+### AgentX 1,200 s [M]
+
+| B | host | run | output tok/s | per-user avg / p50 | TTFT avg / p50 / p99 ms | requests / errors |
+|---|---|---|---|---|---|---|
+| 4 | .44 | `r91new4` | 171.5 | 141.43 / 132.57 | 793 / 581 / 2500 | 219 / 0 |
+| 4 | .44 | `r91new4b` | 176.5 | 132.78 / 131.83 | 911 / 607 / 4976 | 234 / 0 |
+| 8 | .34 | `r91new8` | 239.0 | 107.49 / 101.68 | 768 / 605 / 2464 | 332 / 0 |
+| 16 | .44 | `r91new16` | 444.5 | 61.15 / 55.09 | 970 / 757 / 4477 | 544 / 0 |
+
+Per-user is aiperf's `output_token_throughput_per_user` (avg over requests of each request's own rate; p50 is the steadier figure). B=4 ran twice on the same host.
+
+### Gates of 0.28.1 [M]
+
+| | B=4 | B=8 | B=16 |
+|---|---|---|---|
+| GSM8K flexible (>= 0.9577) | 0.9629 | 0.9629 | 0.9651 |
+| GPQA diamond (>= 0.76) | 0.9192 | 0.8737 | 0.9141 |
+| tau3 airline (>= 0.60) | 0.760 | 0.700 | 0.740 |
+| vision (image prefix keys 13/13) | pass | pass | pass |
+| needles 131,072 and 1,044,224, cold and repeat | found | found | found |
+| AgentX client errors | 0 | 0 | 0 |
+
+Correctness of the fix [M]:
+- 1214 greedy replay (64 sessions x 3 turns, B=8): 0.28.1 lands with the CPU-reference group (the 'Note' decision point 124 of 222 against 10 to 17 for the 0.28.0 path).
+- 1017 greedy replay, same probe: 0.28.0 41 of 219 and 0.28.1 163 of 174 at B=8; 38 of 222 and 170 of 178 at B=16.
+- In-image CPU tests: 0 failed (rel7 321, pone 1469, lever 310, plugin 2377 passed).
+
+The sections below are the 0.28.0 release results, kept as published.
 
 **Shipped configuration:** image `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.0-637c81e-0bddb60` (digest `sha256:1a613c348b982fb7cea0b69dc6a7e4b7ddbe12259d5eac95b8a91d6ac77ad9cc`; built locally as `dsv41-flash-local:rel9-637c81e34d5-0bddb60-6a2d01f5d`, image id `sha256:1a613c348b982fb7cea0b69dc6a7e4b7ddbe12259d5eac95b8a91d6ac77ad9cc`). Entries `deepseek-v41-flash-b4-1m-pone-pb`, `deepseek-v41-flash-b8-1m-pone-pb` and `deepseek-v41-flash-b16-1m-pone-pb`, run with the catalog's default settings. B=16 runs with `trace_region_size` 1.0e9 (see Known issues in RELEASE_NOTES.md) and no kernel overlay.
 

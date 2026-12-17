@@ -26,7 +26,7 @@ Tags: [M] measured, [C] computed from measured values, [E] estimate, [code] read
 | vision 13/13, needles 131k and 1M | pass | pass | pass |
 | AgentX 1200 s client errors | 0 | 0 | 0 |
 
-Speed against 0.28.0 on the same host, paired per-user decode on the common requests: B=4 +3.3 % (interleaved old/new/new/old), B=16 equal (59.15 vs 59.03 tok/s/user) [M].
+AgentX per B (output tok/s, per-user decode, TTFT): RESULTS.md, section "0.28.1".
 
 The 0.28.0 sections below are kept as released.
 

@@ -1,18 +1,20 @@
-# DeepSeek-V4.1-Flash 0.28.0 (rel9) on a Blackhole Galaxy: build the image from source
+# DeepSeek-V4.1-Flash 0.28.1 (rel9.1) on a Blackhole Galaxy: build the image from source
 
 Build the server image from the three release branches, then run it with [GETTING_STARTED.md](GETTING_STARTED.md).
 
 ## 1. Branches
 
-All three repositories are on GitHub under `tenstorrent`, branch `ssinghal/dsv4.1-rel9`:
+All three repositories are on GitHub under `tenstorrent`. tt-metal and tt-inference-server use branch `ssinghal/dsv4.1-rel9.1`; the plugin is unchanged since 0.28.0 and stays on `ssinghal/dsv4.1-rel9`:
 
 | repo | branch |
 |---|---|
-| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel9` |
+| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel9.1` |
 | [vllm-tt-plugin](https://github.com/tenstorrent/vllm-tt-plugin) | `ssinghal/dsv4.1-rel9` |
-| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel9` |
+| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel9.1` |
 
 ## 2. Build the image
+
+The published 0.28.1 image was made by replacing the changed files in the 0.28.0 image (0.28.0's build inputs were gone); the source tree it holds is the same as these branches, so a build from source gives the same files under a different image id.
 
 Requirements:
 - A Linux x86-64 host with Docker (with the buildx plugin), git and python3. The build needs no Tenstorrent device.
@@ -22,9 +24,9 @@ Requirements:
 ```bash
 SRC=$HOME/dsv41-src
 mkdir -p $SRC && cd $SRC
-git clone --recurse-submodules -b ssinghal/dsv4.1-rel9 https://github.com/tenstorrent/tt-metal.git
+git clone --recurse-submodules -b ssinghal/dsv4.1-rel9.1 https://github.com/tenstorrent/tt-metal.git
 git clone -b ssinghal/dsv4.1-rel9 https://github.com/tenstorrent/vllm-tt-plugin.git
-git clone -b ssinghal/dsv4.1-rel9 https://github.com/tenstorrent/tt-inference-server.git
+git clone -b ssinghal/dsv4.1-rel9.1 https://github.com/tenstorrent/tt-inference-server.git
 
 cd $SRC/tt-inference-server
 TT_METAL_DIR=$SRC/tt-metal PLUGIN_DIR=$SRC/vllm-tt-plugin TTIS_DIR=$SRC/tt-inference-server CTX_ROOT=$SRC/ctx \
