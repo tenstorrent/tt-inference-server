@@ -363,7 +363,10 @@ async fn a_request_round_trips_through_redpanda_and_the_envelope_is_what_we_docu
     assert_eq!(r.header("x-generation-time"), "1.5");
     let seen = &rp.mock.seen()[0];
     assert_eq!(seen.target, "/v1/images/generations?n=2");
-    assert_eq!(seen.headers["authorization"], "Bearer k");
+    assert!(
+        !seen.headers.contains_key("authorization"),
+        "the caller's key is not forwarded by default"
+    );
     assert_eq!(seen.headers.get_all("x-tag").iter().count(), 2);
 
     // What is actually on the topic: the body verbatim as the value, everything else in headers.
@@ -388,6 +391,10 @@ async fn a_request_round_trips_through_redpanda_and_the_envelope_is_what_we_docu
     );
     assert_eq!(header(headers, "tt-reply-to"), "test-sender");
     assert_eq!(headers.iter().filter(|(k, _)| k == "h-x-tag").count(), 2);
+    assert!(
+        headers.iter().all(|(k, _)| k != "h-authorization"),
+        "the caller's key never reaches the topic, where it would sit for the retention"
+    );
 
     let done = peek(&brokers, &rp.config.completions.topic, 1).await;
     assert_eq!(header(&done[0].0, "tt-kind"), "completion");

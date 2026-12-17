@@ -108,7 +108,9 @@ request-portal sender | processor [--topics request-portal.image,request-portal.
 2. **Redpanda** holds the task, durably, in the route's topic.
 3. **Processor.** One consumer group per topic. A task is read only when one of the topic's
    `concurrency` slots is free. If its deadline has passed it is skipped. Otherwise the original
-   call is made on the inference server: same method, path, query, headers and body. A busy
+   call is made on the inference server: same method, path, query, headers and body, except the
+   caller's `Authorization`, which is not queued and is replaced by the processor's own (see
+   [Security](#security)). A busy
    (429/503) or unreachable server is retried with backoff inside the remaining deadline.
 4. **Completion.** Whatever the server answered, status and body and headers, is produced to the
    sender's partition of the completions topic, and only then is the task acknowledged.
@@ -134,7 +136,7 @@ this document calls them the `image`, `image-priority` and `video` lanes for sho
 topics:
   request-portal.image:          { partitions: 12, upstream: media, concurrency: 8,  max_message_bytes: 64MiB, retention: 1h }
   request-portal.image-priority: { partitions: 6,  upstream: media, concurrency: 4,  max_message_bytes: 64MiB }
-  request-portal.video:          { partitions: 6,  upstream: media, concurrency: 2,  max_message_bytes: 64MiB, request_timeout: 30m }
+  request-portal.video:          { partitions: 6,  upstream: media, concurrency: 2,  max_message_bytes: 64MiB, request_timeout: 5m }
 ```
 
 `max_message_bytes` is the largest envelope the topic accepts, which makes it the limit of the
@@ -160,7 +162,7 @@ routes:
   - name: videos
     match: { method: POST, path: ['/v1/videos/**', '/video/**'] }
     topic: request-portal.video
-    timeout: 30m               # how long this route's callers wait for a result
+    timeout: 5m                # how long this route's callers wait for a result (the default, sender.request_timeout)
   # The generation API, POST /v1/generations/{org}/{model}: the model is the only thing that
   # says image or video, so the image models are listed (any case) and the rest are videos.
   - name: generations-image-priority
@@ -175,7 +177,6 @@ routes:
   - name: generations-videos
     match: { method: POST, path_regex: '(?i)^/v1/generations/[^/]+/[^/]+/?$' }
     topic: request-portal.video
-    timeout: 30m
 ```
 
 Path globs: `*` or `{id}` is one segment, a trailing `**` is zero or more; `path_regex` is a
@@ -249,7 +250,7 @@ duplicate keys are errors, and everything is validated at load, reporting every 
 | `completions` | `topic` (`request-portal.completions`), `partitions` (32), `replication_factor` (1), `retention` (15m), `max_message_bytes` (64MiB) |
 | `routes[]` | `name`, `match: {method, path, path_regex, headers[] (equals / prefix / contains / regex / present)}`, `topic`, `timeout` |
 | `upstreams.<name>` | `url` (a base path is allowed), `connect_timeout` (5s), `http2` (false), `max_idle_per_host` (256, raised to the topics' total concurrency), `idle_timeout` (60s), `headers` (set on every call, e.g. the processor's own `authorization`) |
-| `sender` | `listen` (`0.0.0.0:8090`), `admin_listen` (`0.0.0.0:9902`, `null` disables), `instance_id`, `reply_partition`, `worker_threads` (0 = per core), `request_timeout` (5m), `max_body_bytes` (64MiB ceiling), `max_buffered_bytes` (1GiB: request bytes held in memory at once; beyond it 503), `max_inflight_requests` (100000, 0 = unlimited; beyond it 503), `max_header_bytes`, `header_read_timeout` (10s), `body_read_timeout` (120s), `graceful_shutdown` (30s), `reuse_port`, `expose_headers` (true), `drop_request_headers`, `startup_timeout` (60s) |
+| `sender` | `listen` (`0.0.0.0:8090`), `admin_listen` (`0.0.0.0:9902`, `null` disables), `instance_id`, `reply_partition`, `worker_threads` (0 = per core), `request_timeout` (5m), `max_body_bytes` (64MiB ceiling), `max_buffered_bytes` (1GiB: request bytes held in memory at once; beyond it 503), `max_inflight_requests` (100000, 0 = unlimited; beyond it 503), `max_header_bytes`, `header_read_timeout` (10s), `body_read_timeout` (120s), `graceful_shutdown` (30s), `reuse_port`, `expose_headers` (true), `drop_request_headers` (`[authorization]`: kept off the brokers, see Security), `startup_timeout` (60s) |
 | `processor` | `admin_listen` (`0.0.0.0:9903`), `instance_id`, `consumer_group` (`request-portal`; groups are `<it>.<topic>`), `worker_threads`, `graceful_shutdown` (60s), `max_response_bytes` (64MiB ceiling; also bounded by the completions topic), `startup_timeout` |
 | `logging` | `level` (`info`; `RUST_LOG` overrides), `format` (`json` \| `text`) |
 
@@ -267,7 +268,7 @@ shows the JSON the client sent. Everything else is in record headers:
 | `tt-route` | the route that chose the topic (diagnostic) |
 | `tt-deadline` | unix ms after which nobody is waiting |
 | `tt-reply-topic`, `tt-reply-partition`, `tt-reply-to` | where the completion goes, and for which sender instance |
-| `h-<name>` | one per HTTP request header value (repeated headers stay repeated) |
+| `h-<name>` | one per HTTP request header value (repeated headers stay repeated), except those in `sender.drop_request_headers` (`authorization`) |
 
 | Completion header | |
 |---|---|
@@ -374,12 +375,19 @@ instruction. Redpanda's default message limit is 1 MiB; a topic left at it rejec
   flight; memory grows with it (`concurrency` × the request and response sizes). The sum over the
   topics that share an upstream is what that server sees: there is no per-upstream cap.
 - *What it meters.* Only calls that last as long as the work does, like tt-media-server's
-  `/v1/images/...` endpoints. Its video endpoints and its generation API
-  (`POST /v1/generations/{org}/{model}`, the image models too) answer `202` with a job id at once
-  and are polled at `/v1/jobs/{id}`: a task there ends when the job is accepted, `concurrency` only limits how fast
-  jobs are submitted, and the server's own queue is the real one. The portal still earns its place
-  there (the submission is durable, and a 429 with `Retry-After` is retried with backoff until the
-  deadline instead of failing the caller), but it does not meter the devices.
+  `/v1/images/...` endpoints. Its video endpoints (unless it runs with `USE_ASYNC_VIDEO=false`)
+  and its generation API (`POST /v1/generations/{org}/{model}`, the image models too) answer `202`
+  with a job id at once and are polled at `/v1/jobs/{id}`: a task there ends when the job is
+  *accepted*, so `concurrency` limits how many submissions are in flight, not how many videos
+  render, and the server's own job queue is the real backlog. The portal is a durable submit buffer
+  and a retry buffer for those calls (a 429 or 503 is retried until the route's timeout, instead of
+  failing the caller), not a meter of the devices; the shipped video lane's `request_timeout` and
+  the routes' `timeout` are sized for that (5m: how long a submission may keep trying). Metering
+  the devices would need the processor to keep its slot until the job is done, which means
+  following the job protocol (poll, fetch, cancel): see
+  [docs/architecture.md](docs/architecture.md#what-the-queue-does-and-does-not-meter). With the
+  server in synchronous video mode a call lasts as long as the render: size `concurrency` to the
+  devices and raise both timeouts to the longest render.
 - *Large bodies* (base64 images). The sender holds a body in memory while it reads it and until
   the brokers have the record, and a processor holds, per running task, the request, the response
   and the producer's copy of the completion (0.7 GiB for eight 64 MB tasks). The response stays
@@ -609,13 +617,21 @@ that holds the job.
 
 ## Security
 
-- **The brokers hold request bodies.** An envelope contains the whole call, `Authorization` header
-  included, for the topic's `retention` (an hour by default; the completions topic keeps 15
-  minutes). Use TLS and ACLs on the cluster, and keep retention short. To keep credentials off the
-  brokers, set `sender.drop_request_headers: [authorization]` and give the processor its own in
-  `upstreams.<name>.headers`.
-- **The sender has no authentication and no TLS**: it is an internal component under the policy
-  engine, which is where those belong. Do not expose it, or the admin ports, to clients.
+- **The brokers hold request bodies, so the caller's `Authorization` is not put on them.** An
+  envelope contains the whole call for the topic's `retention` (an hour by default; the completions
+  topic keeps 15 minutes), and a bearer token stored there is readable by anyone who can read the
+  topic. `sender.drop_request_headers` therefore defaults to `[authorization]`, and the processor
+  calls the inference server with its own credentials, set in `upstreams.<name>.headers`. Two
+  consequences to decide on, both visible rather than silent. **A server that checks API keys
+  (tt-media-server does unless `NO_AUTH` is set) answers `401` to every queued call until the
+  processor has its key**, and **once it does, nothing in the portal path checks the caller's key**:
+  the policy engine forwards `Authorization` to its upstream without validating it. So authenticate
+  callers before the sender (a gateway, or network policy so that only the policy engine can reach
+  it), or opt in to forwarding the caller's key with `drop_request_headers: []` and accept that it
+  is stored on the brokers: use TLS and ACLs on the cluster, and keep retention short. Add
+  `cookie` or `x-api-key` to the list if callers send credentials that way.
+- **The sender has no authentication and no TLS**: it is an internal component, behind whatever
+  authenticates the callers. Do not expose it, or the admin ports, to clients.
 - **The `x-portal-*` response headers are the portal's own channel**: inbound ones are dropped on
   the way in and out, so neither a client nor an inference server can forge them.
 - **Parser differentials are closed**: the path is normalized once, routed on, and put in the

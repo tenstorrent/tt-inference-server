@@ -504,8 +504,11 @@ pub struct SenderConfig {
     /// Add `x-portal-id`, `x-portal-queue-ms` and `x-portal-exec-ms` to
     /// responses.
     pub expose_headers: bool,
-    /// Request headers kept out of the envelope (case-insensitive), e.g.
-    /// `[authorization]` when the processor holds the credentials itself.
+    /// Request headers kept out of the envelope (case-insensitive). The
+    /// default keeps the caller's `Authorization` off the brokers, where it
+    /// would sit for the topic's retention: the processor calls the inference
+    /// server with its own credentials instead (`upstreams.<name>.headers`).
+    /// `[]` forwards every header, the caller's key included.
     pub drop_request_headers: Vec<String>,
     /// How long to wait for the brokers at startup before giving up.
     pub startup_timeout: Dur,
@@ -529,7 +532,7 @@ impl Default for SenderConfig {
             graceful_shutdown: Dur::secs(30),
             reuse_port: false,
             expose_headers: true,
-            drop_request_headers: Vec::new(),
+            drop_request_headers: vec!["authorization".into()],
             startup_timeout: Dur::secs(60),
         }
     }

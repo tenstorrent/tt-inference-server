@@ -74,14 +74,25 @@ topics:
     concurrency: 4
     request_timeout: 10m
 
+  # Video, and the generation API, are job-based: tt-media-server answers 202 with a job id
+  # at once and renders in its own queue (polled at /v1/jobs/{id}, which does not come through
+  # here). A task on this lane therefore ends when the job is ACCEPTED, so the lane is a durable
+  # submit buffer and a retry buffer, not a meter of the devices: `concurrency` is how many
+  # submissions are in flight per processor, and `request_timeout` is how long one may keep
+  # retrying while the server's job queue is full (429, Retry-After: 60) or its model is loading
+  # (503). After that the caller gets the server's own 429/503. The media server's queue
+  # (max_queue_size) is the real backlog.
+  # With the server in synchronous video mode (USE_ASYNC_VIDEO=false) a call lasts as long as the
+  # render instead: set `concurrency` to the number of devices, and raise `request_timeout` and
+  # the video routes' `timeout` to about 30m.
   request-portal.video:
     partitions: 6
     retention: 1h
     max_message_bytes: 64MiB   # image-to-video bodies carry base64 media too
     upstream: media
     concurrency: 2
-    request_timeout: 30m
-    retry: { max_attempts: 20, initial_backoff: 1s, max_backoff: 30s }   # the server says 429/503 when its queue is full
+    request_timeout: 5m
+    retry: { max_attempts: 20, initial_backoff: 1s, max_backoff: 30s }   # a 429/503's Retry-After wins when it is longer
 
 # Where processors send their answers. Each sender instance reads ONE partition
 # of this topic, picked from its instance id, so give it comfortably more
@@ -113,8 +124,7 @@ routes:
     match:
       method: POST
       path: ['/v1/videos/**', '/video/**']
-    topic: request-portal.video
-    timeout: 30m               # how long the caller is kept waiting for this route
+    topic: request-portal.video     # the caller waits sender.request_timeout (5m) for the job id
 
   # The generation API: one submit path per model, POST /v1/generations/{org}/{model}.
   # Only the model says whether it makes images or videos, so the image models
@@ -139,13 +149,16 @@ routes:
       method: POST
       path_regex: '(?i)^/v1/generations/[^/]+/[^/]+/?$'
     topic: request-portal.video
-    timeout: 30m
+    # timeout: 5m              # a route can set how long its callers wait (default sender.request_timeout)
 
 # The inference servers processors call. A base path is allowed.
 upstreams:
   media:
     url: ${MEDIA_SERVER_URL:-http://tt-media-server:8000}
-    # headers: { authorization: "Bearer ${MEDIA_API_KEY}" }   # the processor's own credentials
+    # The processor's own credentials. The caller's `authorization` is not queued (see
+    # `sender.drop_request_headers`), so a media server that checks API keys (tt-media-server does
+    # unless NO_AUTH is set) answers 401 to every queued call until this is set.
+    # headers: { authorization: "Bearer ${MEDIA_API_KEY}" }
 
 sender:
   listen: ${REQUEST_PORTAL_LISTEN:-0.0.0.0:8090}
@@ -155,7 +168,14 @@ sender:
   max_body_bytes: 64MiB        # a ceiling; each route is also limited by its topic's max_message_bytes
   max_buffered_bytes: 1GiB     # request bytes held in memory at once, over all requests; beyond it, 503. Plan for ~3x this in memory
   max_inflight_requests: 100000
-  # drop_request_headers: [authorization]    # keep credentials off the brokers if the processor holds its own
+  # The caller's `authorization` is kept off the brokers, where it would sit for the topic's
+  # retention. This is the default, shown so that it is a decision and not an accident. The
+  # processor calls the media server with its own key (`upstreams.media.headers` above), so
+  # nothing in the portal path checks the caller's key any more: authenticate callers before the
+  # sender, or forward the key with `drop_request_headers: []` and accept it being stored on
+  # the brokers (then use TLS and ACLs, and keep retention short). Add `cookie` or `x-api-key`
+  # here if your callers send credentials in them.
+  drop_request_headers: [authorization]
 
 processor:
   admin_listen: ${REQUEST_PORTAL_PROCESSOR_ADMIN_LISTEN:-0.0.0.0:9903}

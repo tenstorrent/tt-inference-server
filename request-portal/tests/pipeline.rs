@@ -22,7 +22,12 @@ async fn a_request_round_trips_through_the_queue_unchanged() {
         .header("x-generation-time", "1.5")
     })
     .await;
-    let h = Harness::builder().mock(mock).start().await;
+    let h = Harness::builder()
+        .mock(mock)
+        // Forwarding the caller's key is opt-in (see the test of the default below).
+        .sender("{ request_timeout: 10s, admin_listen: null, drop_request_headers: [] }")
+        .start()
+        .await;
 
     let r = h
         .request(
@@ -77,6 +82,46 @@ async fn a_request_round_trips_through_the_queue_unchanged() {
     r.header("x-portal-queue-ms").parse::<u64>().unwrap();
     h.eventually("the task to be acknowledged", |h| h.bus.acked().len() == 1)
         .await;
+}
+
+#[tokio::test]
+async fn the_callers_key_stays_off_the_brokers_by_default_and_the_processor_uses_its_own() {
+    let h = Harness::builder()
+        .upstreams(
+            "{ mock: { url: '{mock}', headers: { authorization: 'Bearer processor-key' } } }",
+        )
+        .start()
+        .await;
+
+    let r = h
+        .request(
+            "POST",
+            "/x",
+            &[
+                ("content-type", "application/json"),
+                ("authorization", "Bearer caller-key"),
+                ("x-keep", "1"),
+            ],
+            "{}",
+        )
+        .await;
+
+    assert_eq!(r.status, StatusCode::OK);
+    let queued = &h.bus.sent("image")[0];
+    assert!(
+        queued.headers.get("h-authorization").is_none(),
+        "nothing on the broker to leak"
+    );
+    assert_eq!(
+        queued.headers.get_str("h-x-keep"),
+        Some("1"),
+        "the other headers still travel"
+    );
+    assert_eq!(
+        h.mock.seen()[0].headers["authorization"],
+        "Bearer processor-key",
+        "the inference server is called with the processor's own credentials"
+    );
 }
 
 #[tokio::test]

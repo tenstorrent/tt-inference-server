@@ -13,6 +13,14 @@
 #       POST /v1/images/generations -H 'content-type: application/json'
 #   # -> prompt enhancement runs first, then the request goes to the portal.
 #
+# The caller's `Authorization` header is not queued (it would sit on the brokers
+# for the topic's retention): the portal's processors call the media server with
+# their own key. The media server is what checks callers' keys on a direct call,
+# and the engine only forwards them, so once the processors have their own key
+# nothing on the queued routes checks the caller's: authenticate callers before
+# the portal, or have it forward the key (`sender.drop_request_headers: []`
+# there). See "Security" in request-portal/README.md.
+#
 # The portal side is in ../../../../request-portal (sender listening on 8090).
 
 version: 1
@@ -36,9 +44,10 @@ upstreams:
   portal:
     url: ${REQUEST_PORTAL_URL:-http://request-portal-sender:8090}
     # The sender keeps the call open until the result is ready, so this must be
-    # at least the longest `timeout` of the portal's routes (30m for videos in
-    # request-portal/config/request-portal.yml), or the policy engine gives up first.
-    response_timeout: 35m
+    # at least the longest `timeout` of the portal's routes (5m by default, its
+    # `sender.request_timeout` in request-portal/config/request-portal.yml), or the
+    # policy engine gives up first. Raise both together for synchronous video.
+    response_timeout: 10m
 
 default_upstream: media
 

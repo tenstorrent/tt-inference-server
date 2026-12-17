@@ -153,6 +153,34 @@ are two queues with their own partitions, concurrency and processors, so a backl
 never delays the other (the test suite shows a priority request overtaking a five-deep normal
 backlog). Which lane a request takes is a route, chosen by path and/or header.
 
+### What the queue does and does not meter
+
+Backpressure works on whatever a processor's slot is held for. For a call that lasts as long as
+the work (tt-media-server's `/v1/images/...`), that is the work, and `concurrency` is how many
+requests the server runs at once. Its video endpoints (unless it runs with `USE_ASYNC_VIDEO=false`)
+and its generation API are *jobs* instead: they answer `202` with an id at once and render in
+the server's own queue, polled at `/v1/jobs/{id}`. A slot there is held only until the job is
+accepted, so `concurrency` caps how many submissions are in flight, not how many videos render,
+and the backlog builds up in the server's job queue (5,000 jobs, `max_queue_size`) rather than
+in the broker. The portal notices only when that queue answers 429 or 503 with a `Retry-After`:
+it then waits that long, retries, and holds the slot until the route's timeout, after which the
+caller gets the server's own answer.
+
+So the video lane is a **durable submit buffer** (an accepted request survives a restart of the
+sender, the brokers or the media server) and a **retry buffer** (a full job queue, or a model that
+is still loading, is waited for up to the route's timeout instead of failing the caller). It is
+not a meter of the devices, and its timeouts are sized for a submission (`request_timeout: 5m`,
+and the routes' default of 5m), not for a render. A caller that has given up still has its task
+queued until the deadline, so a long deadline on a call that returns in seconds only widens the
+window in which abandoned submissions are made. A deployment that runs the media server in
+synchronous video mode has the other case, a call that lasts as long as the render, and sizes
+`concurrency` to the devices and the timeouts to the longest render.
+
+Real backpressure for jobs would mean the processor keeping its slot until the job is done. That
+is a different component: it has to follow the job protocol (poll the job, fetch its output,
+cancel it when the caller goes), which differs per API, and it would make the portal part of the
+media server's contract instead of a transparent front for it. It is left out (section 7).
+
 ## 6. What the real broker taught
 
 The design above was unit- and integration-tested against an in-process bus first; running it
@@ -229,8 +257,14 @@ The seams exist for each; none was needed to meet the brief.
 - **Claim-check for huge bodies.** Bodies travel in the message, which makes the message-size
   limit of the topic the limit of the request. Storing bodies in object storage and sending a
   reference would lift it at the price of another dependency.
-- **TLS and authentication on the sender.** It is an internal component under the policy
-  engine; put TLS and authentication there.
+- **Metering of job-based APIs.** See *What the queue does and does not meter*: holding a slot
+  until a job is done needs the processor to speak each API's job protocol.
+- **TLS and authentication on the sender.** It is an internal component, behind whatever
+  authenticates callers; put TLS and authentication there. This matters because the caller's
+  `Authorization` is not queued by default (`sender.drop_request_headers`: it would sit on the
+  brokers for the retention): the processor calls with its own key, so nothing in the portal path
+  checks the caller's key. Verifying it on the sender and then dropping it is the natural
+  addition.
 
 ## 8. Layout
 
