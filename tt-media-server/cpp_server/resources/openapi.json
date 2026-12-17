@@ -538,7 +538,7 @@
           "Video"
         ],
         "summary": "Create an image-to-video job",
-        "description": "Queues an image-to-video generation and answers 202 with the job; poll GET /v1/videos/generations/{job_id} and fetch the mp4 from `/download`. Same `async` rules as the text-to-video route. Only registered when MODEL_SERVICE=video. Media must be inline base64: a URL is refused with 400.",
+        "description": "Queues an image-to-video generation and answers 202 with the job; poll GET /v1/videos/generations/{job_id} and fetch the mp4 from `/download`. Same `async` rules as the text-to-video route. Only registered when MODEL_SERVICE=video. An image URL is downloaded under the media URL policy (MEDIA_URL_ALLOWED_DOMAINS) before the job is queued.",
         "operationId": "createVideoI2VGeneration",
         "security": [
           {
@@ -604,7 +604,7 @@
             }
           },
           "400": {
-            "description": "An image URL (downloads are not enabled)",
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -849,6 +849,153 @@
                 "schema": {
                   "type": "integer",
                   "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/videos/generations/ref2va": {
+      "post": {
+        "tags": [
+          "Video"
+        ],
+        "summary": "Create a reference-to-video-and-audio (Ref2VA) job",
+        "description": "Queues a MiniMax-H3 Ref2VA generation from reference images, videos and audio clips. Same `async` rules as the text-to-video route. Reference counts and media limits are checked before the job is queued. A reference `url` is downloaded under the media URL policy.",
+        "operationId": "createVideoRef2vaGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "description": "false = sync mode: wait and return the mp4. One of true/false/1/0/yes/no/on/off.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoRef2vaGenerateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sync mode: the finished mp4",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Job accepted (async mode)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Sync mode: generation failed or the file is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -1186,6 +1333,728 @@
           },
           "404": {
             "description": "No such job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/generations/wan-ai/wan2.2-i2v-a14b": {
+      "post": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a Wan2.2 image-to-video job (generations API)",
+        "description": "The Python server's generations API for Wan2.2 I2V. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitWanI2VGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsWanI2VRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/generations/minimaxai/minimax-h3-ref2va": {
+      "post": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 Ref2VA job (generations API)",
+        "description": "The Python server's generations API for MiniMax-H3 Ref2VA. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxRef2vaGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsMiniMaxRef2vaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v": {
+      "post": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 Ref2VA LightX2V job (generations API)",
+        "description": "The few-step LightX2V variant of MiniMax-H3 Ref2VA. Same body as /v1/generations/minimaxai/minimax-h3-ref2va. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxRef2vaLightx2vGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsMiniMaxRef2vaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs": {
+      "get": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "List generations jobs",
+        "description": "Every job this deployment still holds, any status. Served only when the deployment serves the generations API; any other deployment answers 404.",
+        "operationId": "listGenerationsJobs",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GenerationsJob"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Get a generations job",
+        "description": "Poll until the status is final (`completed`, `failed`, `cancelled`). A completed job carries its `outputs`.",
+        "operationId": "getGenerationsJob",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job, or this deployment does not serve the generations API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Delete a finished generations job and its mp4",
+        "description": "Only a finished job (completed, failed or cancelled) can be deleted. Cancel an active job first.",
+        "operationId": "deleteGenerationsJob",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoDeleteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job, or this deployment does not serve the generations API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job is still queued, running or cancelling",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{job_id}/content/{index}": {
+      "get": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Download a generations job's output",
+        "description": "The mp4 of a completed job. A job has one output, so `index` must be 0. Supports a single byte `Range`.",
+        "operationId": "getGenerationsJobContent",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "description": "Output index; only 0 exists",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0"
+              ]
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "One byte range, for example `bytes=0-1023`",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The mp4",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested byte range of the mp4",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job or output, the file is missing, or this deployment does not serve the generations API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job is not completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "The range cannot be served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Cancel a generations job",
+        "description": "A queued job becomes `cancelled` at once. A running job becomes `cancelling` and turns `cancelled` when the worker returns. 404 also covers a job that is already finished or already cancelling.",
+        "operationId": "cancelGenerationsJob",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job after the cancel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such active job, or this deployment does not serve the generations API",
             "content": {
               "application/json": {
                 "schema": {
@@ -2157,6 +3026,296 @@
           },
           "deleted": {
             "type": "boolean"
+          }
+        }
+      },
+      "VideoMediaSource": {
+        "type": "object",
+        "description": "Exactly one of `b64` and `url`",
+        "properties": {
+          "b64": {
+            "type": "string",
+            "description": "Base64 of the file"
+          },
+          "url": {
+            "type": "string",
+            "description": "https URL, downloaded under the media URL policy"
+          }
+        }
+      },
+      "VideoRef2vaGenerateRequest": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "references"
+        ],
+        "description": "Ref2VA request: the text-to-video fields plus `references`. Limits that depend on the served model are checked at submit.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt. Must not be empty"
+          },
+          "negative_prompt": {
+            "type": "string"
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "maximum": 50
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "For example `16:9`"
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "duration": {
+            "type": "number",
+            "description": "Length in seconds"
+          },
+          "async": {
+            "type": "boolean",
+            "description": "false = sync mode (see the `async` query parameter)"
+          },
+          "references": {
+            "type": "object",
+            "description": "At least one reference. Audio must come with at least one image or video.",
+            "properties": {
+              "images": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VideoMediaSource"
+                }
+              },
+              "videos": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VideoMediaSource"
+                }
+              },
+              "audios": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VideoMediaSource"
+                }
+              }
+            }
+          }
+        }
+      },
+      "GenerationsWanI2VRequest": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "first_frame",
+          "aspect_ratio",
+          "size"
+        ],
+        "additionalProperties": false,
+        "description": "Wan2.2 I2V generations request. This server serves only 480p 16:9 (832x480), 81 frames at 16 fps, 40 steps.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "Defaults to Wan2.2's reference negative prompt"
+          },
+          "first_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+          },
+          "last_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "enum": [
+              "16:9",
+              "9:16"
+            ]
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "480p",
+              "720p"
+            ]
+          },
+          "frames": {
+            "type": "integer",
+            "enum": [
+              81
+            ]
+          },
+          "seed": {
+            "type": "integer"
+          }
+        }
+      },
+      "GenerationsMiniMaxRef2vaRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false,
+        "description": "MiniMax-H3 Ref2VA generations request. At least one image or video reference.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "For example `16:9`"
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "768p"
+            ]
+          },
+          "duration": {
+            "type": "integer",
+            "description": "Length in whole seconds"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+            }
+          },
+          "videos": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+            }
+          },
+          "audios": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+            }
+          }
+        }
+      },
+      "GenerationsOutput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "video"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "Download path relative to the server's base URL: `v1/jobs/{job_id}/content/0`"
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "video/mp4"
+            ]
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer",
+            "description": "Wan2.2 I2V only"
+          },
+          "height": {
+            "type": "integer",
+            "description": "Wan2.2 I2V only"
+          },
+          "fps": {
+            "type": "integer",
+            "description": "Wan2.2 I2V only"
+          },
+          "num_frames": {
+            "type": "integer",
+            "description": "Wan2.2 I2V only"
+          },
+          "duration": {
+            "type": "number",
+            "description": "Seconds"
+          }
+        }
+      },
+      "GenerationsJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "model",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "model": {
+            "type": "string",
+            "example": "wan-ai/wan2.2-i2v-a14b"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "in_progress",
+              "completed",
+              "failed",
+              "cancelled",
+              "cancelling"
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix time in seconds"
+          },
+          "completed_at": {
+            "type": "integer",
+            "description": "Unix time in seconds. Present once the job is finished"
+          },
+          "error": {
+            "type": "object",
+            "description": "Present when the job failed",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "description": "Present once the job is completed",
+            "items": {
+              "$ref": "#/components/schemas/GenerationsOutput"
+            }
           }
         }
       },

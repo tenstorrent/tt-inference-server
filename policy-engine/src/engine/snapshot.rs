@@ -276,6 +276,7 @@ impl Snapshot {
                 llms: &llms,
                 upstreams: &upstreams,
                 metrics,
+                require_secrets: opts.require_secrets,
             };
 
             let matcher = match Matcher::compile(&policy.matcher, &ctxs.make("match"), registry) {
@@ -438,6 +439,7 @@ struct CtxFactory<'a> {
     llms: &'a HashMap<String, Arc<LlmClient>>,
     upstreams: &'a HashMap<String, Arc<Upstream>>,
     metrics: &'a Metrics,
+    require_secrets: bool,
 }
 
 impl CtxFactory<'_> {
@@ -449,6 +451,7 @@ impl CtxFactory<'_> {
             self.llms,
             self.upstreams,
             self.metrics,
+            self.require_secrets,
         )
     }
 }

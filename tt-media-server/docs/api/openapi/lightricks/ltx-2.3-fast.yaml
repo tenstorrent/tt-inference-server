@@ -1,6 +1,6 @@
 openapi: 3.1.0
 paths:
-  /v1/generations/lightricks/ltx-2.3-22b-distilled:
+  /v1/generations/lightricks/ltx-2.3-fast:
     post:
       tags:
       - Generations
@@ -8,7 +8,7 @@ paths:
       summary: Submit an LTX-2.3 22B distilled job
       description: Video with sound from text. Runs the distilled checkpoint of `Lightricks/LTX-2.3`
         (`ltx-2.3-22b-distilled-1.1`).
-      operationId: submit_v1_generations_lightricks_ltx_2_3_22b_distilled_post
+      operationId: submit_v1_generations_lightricks_ltx_2_3_fast_post
       requestBody:
         content:
           application/json:

@@ -55,7 +55,10 @@ from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3 import (
 )
 from models.tt_dit.pipelines.minimax_h3.policy import MINIMAX_H3_SHORT_EDGE
 from models.tt_dit.pipelines.wan.pipeline_wan_i2v import ImagePrompt, WanPipelineI2V
-from models.tt_dit.pipelines.wan.policy import served_resolutions
+from models.tt_dit.pipelines.wan.policy import (
+    WAN_RESOLUTIONS_720P,
+    served_resolutions,
+)
 from PIL import Image
 from telemetry.image_metrics import ImageStageRecorder, sampler_name
 from telemetry.telemetry_client import TelemetryEvent
@@ -108,6 +111,7 @@ QWEN_GUIDANCE_SCALE = 4.0
 # Per spatial bucket traced, each expert has one trace without DBCache and three
 # with it. tt-metal's test_pipeline_wan_resolutions.py fits a bucket's in 256 MiB.
 WAN_TRACE_REGION_BYTES_PER_BUCKET = 256 * 1024 * 1024
+WAN22_QUAD_MESH_SHAPE = (4, 32)
 
 _inference_timer = log_execution_time(
     f"{dit_runner_log_map[get_settings().model_runner]} inference",
@@ -181,12 +185,30 @@ class TTWan22I2VA14BRunner(_GenerationRunner, TTWan22I2VRunner):
     # Off on the other ranks of a multi-host mesh, whose output is discarded.
     export_in_runner = True
 
+    def _served_sizes(self) -> tuple[tuple[int, int], ...]:
+        served = served_resolutions(self.settings.device_mesh_shape)
+        if tuple(self.settings.device_mesh_shape) != WAN22_QUAD_MESH_SHAPE:
+            return served
+        # The quad's SDPA chunk table (key (True, 32, 4)) has an entry for 720p
+        # only. Warming up 480p there aborts every rank with
+        # `num_q_chunks % sdpa_grid_x == 0`.
+        return tuple(size for size in served if size in WAN_RESOLUTIONS_720P)
+
     def create_pipeline(self):
         # The mesh's preset decides the sizes; the pipeline rejects the others
-        # per call.
+        # per call. Naming the sizes drops the preset's spatial buckets, so
+        # they are named only where the preset has to be narrowed.
+        sizes = self._served_sizes()
+        size_kwargs = (
+            {}
+            if sizes == served_resolutions(self.settings.device_mesh_shape)
+            else {"resolutions": sizes}
+        )
         try:
             return WanPipelineI2V.create_pipeline(
-                mesh_device=self.ttnn_device, num_frames=WAN22_NUM_FRAMES
+                mesh_device=self.ttnn_device,
+                num_frames=WAN22_NUM_FRAMES,
+                **size_kwargs,
             )
         except Exception as e:
             log_exception_chain(
@@ -201,8 +223,7 @@ class TTWan22I2VA14BRunner(_GenerationRunner, TTWan22I2VRunner):
         device_params = super().get_pipeline_device_params()
         if "trace_region_size" in device_params:
             # Sizes with the same area share a bucket.
-            served = served_resolutions(self.settings.device_mesh_shape)
-            buckets = len({width * height for width, height in served})
+            buckets = len({width * height for width, height in self._served_sizes()})
             device_params["trace_region_size"] = (
                 buckets * WAN_TRACE_REGION_BYTES_PER_BUCKET
             )

@@ -251,6 +251,72 @@ class TestAgenticParser:
             == "should"
         )
 
+    @staticmethod
+    def _write_harbor_job(job_dir: Path, trials: Dict[str, Any]) -> Path:
+        # Harbor's summary scored 1 of the 2 trials it kept; it dropped the
+        # third (mislabelled ApiRateLimitError) although its verifier passed.
+        raw = {
+            "n_total_trials": 4,
+            "stats": {
+                "evals": {
+                    "cwe_bench": {
+                        "metrics": [{"mean": 0.5}],
+                        "n_trials": 2,
+                        "reward_stats": {"reward": {"1": ["a"], "0": ["b"]}},
+                    }
+                }
+            },
+        }
+        job_dir.mkdir(parents=True)
+        (job_dir / "result.json").write_text(json.dumps(raw))
+        for name, reward in trials.items():
+            (job_dir / name).mkdir()
+            result: Dict[str, Any] = {"trial_name": name}
+            if reward is not None:
+                result["verifier_result"] = {"rewards": {"reward": reward}}
+            (job_dir / name / "result.json").write_text(json.dumps(result))
+        return job_dir / "result.json"
+
+    def test_score_all_trials_counts_every_trial(self, tmp_path):
+        # a and c passed, b failed, d has no reward: 2/4 = 50%, where Harbor
+        # reported 1/2 over the trials it kept.
+        path = self._write_harbor_job(
+            tmp_path / "job", {"a": 1, "b": 0, "c": 1.0, "d": None}
+        )
+        raw = json.loads(path.read_text())
+        block = AgenticEvalParser(
+            task_name="cwe_bench", result_path=path, score_all_trials=True
+        ).parse(raw, device="GPU")
+
+        assert block.data["score"] == 50.0
+        assert block.targets["n_trials"] == 4
+        assert block.targets["n_resolved"] == 2
+        assert block.targets["n_unrewarded"] == 1
+        assert block.targets["harbor_accuracy"] == 0.5
+        assert block.targets["harbor_n_trials"] == 2
+
+    def test_score_all_trials_counts_missing_trial_results_as_zero(self, tmp_path):
+        # n_total_trials is 4 but only 2 trials wrote a result.
+        path = self._write_harbor_job(tmp_path / "job", {"a": 1, "b": 1})
+        block = AgenticEvalParser(
+            task_name="cwe_bench", result_path=path, score_all_trials=True
+        ).parse(json.loads(path.read_text()), device="GPU")
+
+        assert block.data["score"] == 50.0
+        assert block.targets["n_unrewarded"] == 2
+
+    def test_harbor_summary_is_kept_without_score_all_trials(self, tmp_path):
+        path = self._write_harbor_job(
+            tmp_path / "job", {"a": 1, "b": 0, "c": 1, "d": None}
+        )
+        block = AgenticEvalParser(task_name="cwe_bench", result_path=path).parse(
+            json.loads(path.read_text()), device="GPU"
+        )
+
+        assert block.data["score"] == 50.0
+        assert block.targets["n_trials"] == 2
+        assert "harbor_accuracy" not in block.targets
+
     def test_zero_trial_harbor_result_stays_na(self):
         # Shared by every EVALS_AGENTIC catalog task. A Harbor setup failure
         # (n_trials=0, no score metric) must keep the historical N/A row rather
@@ -1068,6 +1134,33 @@ class TestMiniSweAgentParity:
         assert "extra_docker_compose" not in harbor_config["environment"]
 
     @patch.object(harbor, "_docker_host_address", return_value="172.17.0.1")
+    def test_opencode_runs_in_the_container_under_its_own_provider(
+        self, _host_address, tmp_path
+    ):
+        """opencode runs inside the task container, so it gets the host address;
+        model_provider names its provider (opencode sends "openai" to the
+        Responses API)."""
+        task = _swebench_task()
+        object.__setattr__(task.agentic_eval_config, "agent", "opencode")
+        object.__setattr__(task.agentic_eval_config, "model_provider", "vllm")
+        object.__setattr__(task.agentic_eval_config, "allow_agent_endpoint", True)
+        cfg = build_harbor_config(
+            task,
+            _server(),
+            DriverContext(output_dir=tmp_path, device="N150"),
+            n_tasks=1,
+        )
+        assert cfg.model_name.startswith("vllm/")
+
+        with patch.object(harbor, "run_with_progress", return_value=17):
+            harbor.run(cfg)
+
+        config_path = cfg.jobs_dir / f"{cfg.task_name}_harbor_config.json"
+        agent = json.loads(config_path.read_text())["agents"][0]
+        assert agent["env"]["OPENAI_BASE_URL"] == "http://172.17.0.1:8000/v1"
+        assert agent["extra_allowed_hosts"] == ["172.17.0.1"]
+
+    @patch.object(harbor, "_docker_host_address", return_value="172.17.0.1")
     def test_allow_agent_endpoint_allowlists_the_task_side_host(
         self, _host_address, tmp_path
     ):
@@ -1277,6 +1370,30 @@ class TestSelectAgenticTasks:
 
         assert _select_agentic_tasks(ctx) == [t_agentic]
 
+    def test_applies_device_overrides_for_ctx_device(self):
+        from reference_config.evals.eval_config import EvalTask, HarborEvalConfig
+
+        task = EvalTask(
+            task_name="terminal_bench_2_1",
+            workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+            agentic_eval_config=HarborEvalConfig(
+                dataset="terminal-bench/terminal-bench-2-1",
+                agent="terminus-2",
+                n_concurrent_trials=16,
+            ),
+            device_overrides={
+                "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+            },
+        )
+        ctx = self._ctx_with_tasks([task])
+
+        ctx.device = SimpleNamespace(name="SUPER_CLUSTER")
+        (resolved,) = _select_agentic_tasks(ctx)
+        assert resolved.agentic_eval_config.n_concurrent_trials == 9
+
+        ctx.device = SimpleNamespace(name="GPU")
+        assert _select_agentic_tasks(ctx) == [task]
+
 
 class TestAgenticBenchmarkSelection:
     def _ctx(self, tasks, agentic_benchmark):
@@ -1315,6 +1432,11 @@ class TestAgenticBenchmarkSelection:
         assert [t.task_name for t in _select_agentic_tasks(ctx)] == [
             "terminal_bench_2_1"
         ]
+
+    def test_automationbench_selects_only_its_task(self):
+        tasks = self._tasks() + [_harbor_task(task_name="automation_bench")]
+        ctx = self._ctx(tasks, "automationbench")
+        assert [t.task_name for t in _select_agentic_tasks(ctx)] == ["automation_bench"]
 
     def test_tau3_prefix_selects_family(self):
         ctx = self._ctx(self._tasks(), "tau3")

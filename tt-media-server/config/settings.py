@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     # Timeout settings
     request_processing_timeout_seconds: int = 1000
     weights_distribution_timeout_seconds: int = 1200
+    # Startup counts as failed when no worker is ready after this long; 0 = no limit.
+    startup_timeout_seconds: int = 0
 
     # Canary monitor settings (see health_monitoring/).
     canary_enabled: bool = True
