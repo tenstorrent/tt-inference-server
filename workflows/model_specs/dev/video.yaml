@@ -574,10 +574,9 @@ templates:
     MODEL_RUNNER: tt-minimax-h3-fl2va-hyperflow-flash
     MAX_QUEUE_SIZE: "2"
     TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
-    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-HyperFlow-Flash
-    # Both paths are filled outside the server; tt-metal checks them. Needs tt-metal PR #69404 (stacked on #69403): do not
-    # merge before it lands.
-    MINIMAX_H3_FLASH_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-HyperFlow-Flash/hyperflow-h3-flash
+    # No path env: tt-metal resolves the base snapshot (text encoder, VAEs) and the Flash partition from the HF cache under
+    # CACHE_ROOT and downloads what is missing on the first start. Needs tt-metal PRs #69403 and #69404, both merged.
+    TT_DIT_ALLOW_HF_DOWNLOAD: "1"
     TT_VIDEO_EXPORT_PRESET: superfast
     MINIMAX_H3_VAE_OUTPUT: yuv420
     # Ring CCLs, the tt-metal preset default for a 4x8.
@@ -614,10 +613,9 @@ templates:
     MODEL_RUNNER: tt-minimax-h3-ref2va-hyperflow-flash
     MAX_QUEUE_SIZE: "2"
     TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
-    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-HyperFlow-Flash
-    # Both paths are filled outside the server; tt-metal checks them. Needs tt-metal PR #69404 (stacked on #69403): do not
-    # merge before it lands.
-    MINIMAX_H3_FLASH_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-HyperFlow-Flash/hyperflow-h3-flash
+    # No path env: tt-metal resolves the base snapshot (text encoder, VAEs) and the Flash partition from the HF cache under
+    # CACHE_ROOT and downloads what is missing on the first start. Needs tt-metal PRs #69403 and #69404, both merged.
+    TT_DIT_ALLOW_HF_DOWNLOAD: "1"
     TT_VIDEO_EXPORT_PRESET: superfast
     MINIMAX_H3_VAE_OUTPUT: yuv420
     # Ring CCLs, the preset default for a 4x8: with FSDP off below, 12-24% faster than Linear with FSDP on in the served bench.

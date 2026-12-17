@@ -644,11 +644,12 @@ def test_minimax_h3_flash_dev_spec_serves_the_flash_runner(weights, runner):
     env = spec.env_vars
     assert env["MODEL_RUNNER"] == runner
     assert "MODEL_WEIGHTS_DIR" not in env
-    weights_dir = f"/home/container_app_user/cache_root/weights/{spec.model_name}"
-    assert env["MINIMAX_H3_MODEL_PATH"] == weights_dir
 
-    # The two paths are filled outside the server: tt-metal checks the base snapshot and the Flash partition.
-    assert env["MINIMAX_H3_FLASH_PATH"] == f"{weights_dir}/hyperflow-h3-flash"
+    # No path env: an explicit path must already exist, and nothing in a release run creates it. tt-metal resolves the
+    # base snapshot and the Flash partition from the HF cache under CACHE_ROOT and downloads what is missing.
+    assert "MINIMAX_H3_MODEL_PATH" not in env
+    assert "MINIMAX_H3_FLASH_PATH" not in env
+    assert env["TT_DIT_ALLOW_HF_DOWNLOAD"] == "1"
     assert env["TT_VIDEO_EXPORT_PRESET"] == "superfast"
     assert spec.device_model_spec.tensor_cache_timeout == 7200.0
 
