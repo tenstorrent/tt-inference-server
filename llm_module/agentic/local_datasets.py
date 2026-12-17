@@ -44,6 +44,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
+from llm_module.agentic.cwe_bench import CWE_BENCH_DATASET, download_cwe_bench
 from llm_module.agentic.deepswe import DEEPSWE_DATASET, generate_deepswe
 
 logger = logging.getLogger(__name__)
@@ -222,8 +223,9 @@ def _move_into_place(tmp: Path, dest: Path) -> None:
 # Eval-config dataset name -> generator. A generator receives the EVALS_AGENTIC
 # interpreter, whose editable Harbor install carries the adapters, and returns
 # the directory of generated tasks. A dataset that is not in the registry at
-# all (DeepSWE) is checked out here too.
+# all (DeepSWE, CWE-bench) is checked out or downloaded here too.
 _GENERATORS: Dict[str, Callable[[Path], Path]] = {
     TAU3_BENCH_DATASET: _generate_tau3_bench,
     DEEPSWE_DATASET: generate_deepswe,
+    CWE_BENCH_DATASET: download_cwe_bench,
 }

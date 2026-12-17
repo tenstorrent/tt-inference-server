@@ -332,6 +332,15 @@ gpt_oss_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/gpt_oss",
 )
+# gpt-oss DFlash on the plugin's speculative contract (z-lab drafter, vLLM-scheduled
+# drafts); the same models/demos/gpt_oss code, a separate impl so a model spec can
+# offer it next to plain decode for the same (model, device).
+gpt_oss_dflash_impl = ImplSpec(
+    impl_id="gpt_oss_dflash",
+    impl_name="gpt-oss-dflash",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/gpt_oss",
+)
 deepseek_r1_galaxy_impl = ImplSpec(
     impl_id="deepseek_r1_galaxy",
     impl_name="deepseek-r1-galaxy",
@@ -349,6 +358,12 @@ speecht5_impl = ImplSpec(
     impl_name="speecht5-tts",
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/experimental/speecht5_tts",
+)
+tt_tts_impl = ImplSpec(
+    impl_id="tt_tts",
+    impl_name="tt-tts",
+    repo_url="https://github.com/tenstorrent/tt-inference-server",
+    code_path="tt-media-server/cpp_server",
 )
 qwen3_tts_impl = ImplSpec(
     impl_id="qwen3_tts",
@@ -577,6 +592,16 @@ nemotron35_lightning_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
 
+# Nanbeige/Nanbeige4.3-33B TP4 (dense Llama)
+nanbeige43_33b_qb2_impl = ImplSpec(
+    impl_id="nanbeige43_33b_qb2",
+    impl_name="nanbeige43-33b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nanbeige_4_3_33b/vllm",
+    # agentic-models #356 (merged as 6cd5b7c0): the Nanbeige package on tt-metal 37178622; its own revision, after the shared one.
+    code_revision="6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00",
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -584,6 +609,66 @@ muse_glimmer_30b_qb2_impl = ImplSpec(
     impl_name="muse-glimmer-30b-qb2",
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/muse_glimmer_30b_qb2",
+)
+
+# --- GLM-5.3-Flash on the Blackhole Galaxy: six serving profiles, one code path ---
+#
+# Same profile pattern as above: every profile points at models/demos/glm53_flash
+# (the persistent stack, tt-metal PR #64931). Each fixes the stack's slot
+# geometry (decode slots x context per slot) and its decode features, which one
+# (model_name, device) spec cannot express (dev/llm.yaml has the details):
+#   glm53-flash (default)  1 M x 8 users on the B 16 build, plain decode
+#   glm53-flash-mtp        1 M x 4 users, the lone-user MTP speculative step
+#   glm53-flash-mtp-mu     1 M x 16 users, the multi-user MTP steps
+#   glm53-flash-1m         1 M x 8 users on the B 16 build: narrow width 4, exact
+#                          prefix snapshots + host tier, the multi-user MTP
+#                          steps, 4 device steps per verify
+#   glm53-flash-128k       128 K x 16 users, plain decode, packed short prefills
+#   glm53-flash-128k-mm    glm53-flash-128k with image input
+# Selectable via --impl <impl_name>.
+glm53_flash_impl = ImplSpec(
+    impl_id="glm53_flash",
+    impl_name="glm53-flash",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+glm53_flash_128k_impl = ImplSpec(
+    impl_id="glm53_flash_128k",
+    impl_name="glm53-flash-128k",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+# the 128 K profile with image input (the adapter's multimodal class): --impl glm53-flash-128k-mm
+glm53_flash_128k_mm_impl = ImplSpec(
+    impl_id="glm53_flash_128k_mm",
+    impl_name="glm53-flash-128k-mm",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+# the 1 M profile with the stack's MTP speculative step (a lone greedy request; synchronous scheduling)
+glm53_flash_mtp_impl = ImplSpec(
+    impl_id="glm53_flash_mtp",
+    impl_name="glm53-flash-mtp",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+
+# the B 16 1 M build with the multi-user MTP step (G users x (K + 1) verify rows in one launch; synchronous)
+glm53_flash_mtp_mu_impl = ImplSpec(
+    impl_id="glm53_flash_mtp_mu",
+    impl_name="glm53-flash-mtp-mu",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
+)
+
+# the 1 M agentic-loop profile: the B 16 1 M build with narrow width 4, exact prefix snapshots + the host tier, and the
+# sparse multi-user MTP steps (4 x 3, 8 x 1, a lone user's 1 x 3, and the 8-row halves 2 x 3 / 4 x 1 when the live
+# users all sit on one half; the MTP state in the snapshots; synchronous)
+glm53_flash_1m_impl = ImplSpec(
+    impl_id="glm53_flash_1m",
+    impl_name="glm53-flash-1m",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/glm53_flash",
 )
 
 _IMPL_REGISTRY: Dict[str, ImplSpec] = {
@@ -603,14 +688,23 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen36_27b_qb2": qwen36_27b_qb2_impl,
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
+    "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
+    "glm53_flash": glm53_flash_impl,
+    "glm53_flash_128k": glm53_flash_128k_impl,
+    "glm53_flash_128k_mm": glm53_flash_128k_mm_impl,
+    "glm53_flash_mtp": glm53_flash_mtp_impl,
+    "glm53_flash_mtp_mu": glm53_flash_mtp_mu_impl,
+    "glm53_flash_1m": glm53_flash_1m_impl,
     "llama3_70b_galaxy": llama3_70b_galaxy_impl,
     "llama31_8b_qb2": llama31_8b_qb2_impl,
     "qwen3_32b_galaxy": qwen3_32b_galaxy_impl,
     "gpt_oss": gpt_oss_impl,
+    "gpt_oss_dflash": gpt_oss_dflash_impl,
     "deepseek_r1_galaxy": deepseek_r1_galaxy_impl,
     "whisper": whisper_impl,
     "speecht5_tts": speecht5_impl,
+    "tt_tts": tt_tts_impl,
     "qwen3_tts": qwen3_tts_impl,
     "forge_vllm_plugin": forge_vllm_plugin_impl,
     "tt_vllm_plugin": tt_vllm_plugin_impl,
@@ -659,6 +753,13 @@ class KnownIssue:
         return task_name is not None and self.task_name == task_name
 
 
+# vllm bench serve (backend, endpoint) per DeviceModelSpec.benchmark_endpoint.
+BENCHMARK_ENDPOINTS = {
+    "chat": ("openai-chat", "/v1/chat/completions"),
+    "completions": ("openai", "/v1/completions"),
+}
+
+
 @dataclass(frozen=True)
 class DeviceModelSpec:
     """
@@ -693,6 +794,12 @@ class DeviceModelSpec:
     # num_calls = num_batches * max_concurrency.
     # Uniform default of 3 across all image models; override per model in the YAML spec
     image_benchmark_num_batches: int = 3
+    # OpenAI endpoint the LLM benchmark (vllm bench serve) drives: "chat"
+    # (/v1/chat/completions, the default) or "completions" (/v1/completions,
+    # no chat template or chat-output parsing). gpt-oss uses "completions": the
+    # benchmark's ignore_eos generates past the Harmony stop token, which the
+    # chat parser rejects (vllm-project/vllm#59254, fixed in vLLM 0.32).
+    benchmark_endpoint: str = "chat"
     # Modalities this device profile serves when narrower than the template's
     # ``supported_modalities`` (a board that serves the text model only inside
     # a multimodal entry). None inherits the template's list.
@@ -704,7 +811,23 @@ class DeviceModelSpec:
 
     def validate_data(self):
         """Validate that required specification is present."""
-        pass
+        if self.benchmark_endpoint not in BENCHMARK_ENDPOINTS:
+            raise ValueError(
+                f"benchmark_endpoint must be one of {sorted(BENCHMARK_ENDPOINTS)}, "
+                f"got {self.benchmark_endpoint!r}"
+            )
+
+        # vllm_args.data_parallel_external_lb (vLLM's one server per DP rank behind an external load balancer): the
+        # launcher (vllm-tt-metal/src/run_vllm_api_server.py) runs data_parallel_size independent engines, one per
+        # device group it discovers as vllm-tt-plugin's standard DP does (a Galaxy's 1 x 8 rows for 4), behind
+        # vllm-router on the service port. vllm_args keep the whole server's data_parallel_size and each engine's
+        # max_num_seqs.
+        if self.vllm_args.get("data_parallel_external_lb"):
+            data_parallel_size = self.vllm_args.get("data_parallel_size")
+            assert isinstance(data_parallel_size, int) and data_parallel_size >= 2, (
+                "data_parallel_external_lb runs one engine per data-parallel rank: vllm_args.data_parallel_size "
+                f"must be at least 2 (got {data_parallel_size})"
+            )
 
     def _infer_data(self):
         """Infer missing data fields from other specification values."""
