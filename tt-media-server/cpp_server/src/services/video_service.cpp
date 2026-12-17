@@ -684,7 +684,8 @@ std::vector<tt::worker::WorkerInfo> VideoService::getWorkerInfo() const {
 }
 
 void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
-                                      Callback onComplete) {
+                                      Callback onComplete,
+                                      std::function<bool()> abandoned) {
   if (!inProcess_) {
     BaseAsyncService::submitRequestAsync(std::move(request),
                                          std::move(onComplete));
@@ -704,11 +705,13 @@ void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
     onComplete(std::move(refused));
     return;
   }
-  enqueueInProcess(std::move(request), std::move(onComplete));
+  enqueueInProcess(std::move(request), std::move(onComplete),
+                   std::move(abandoned));
 }
 
 void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
-                                    Callback onComplete) {
+                                    Callback onComplete,
+                                    std::function<bool()> abandoned) {
   bool isJob = false;
   {
     // createJob() registers the task before it submits it, and deleteJob()
@@ -733,9 +736,9 @@ void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
       if (inQueue_.size() + (inRunning_ ? 1 : 0) >= maxQueueSize) {
         throw QueueFullException{};
       }
-      inQueue_.push_back(
-          InProcessTask{std::move(request), std::move(onComplete),
-                        std::chrono::steady_clock::now(), isJob});
+      inQueue_.push_back(InProcessTask{
+          std::move(request), std::move(onComplete),
+          std::chrono::steady_clock::now(), isJob, std::move(abandoned)});
     }
   }
   if (stopping) {
@@ -768,7 +771,10 @@ domain::video::VideoResponse VideoService::runInProcessTask(
   const auto started = std::chrono::steady_clock::now();
   try {
     response.videoPath = inRunner_->run(task.request);
-    faststartFinishedMp4(response.videoPath, taskId);
+    // A job's mp4 is streamed and seeked, so it is made faststart; a sync
+    // reply is sent whole and then deleted, so the remux would only hold the
+    // render slot.
+    if (task.isJob) faststartFinishedMp4(response.videoPath, taskId);
     if (response.videoPath.empty()) {
       response.error = "video response missing video_path";
     }
@@ -827,6 +833,7 @@ void VideoService::inProcessLoop() {
   while (true) {
     std::optional<InProcessTask> taken;
     bool cancelledBeforeClaim = false;
+    bool clientGone = false;
     {
       std::unique_lock<std::mutex> lock(inMutex_);
       inCv_.wait(lock, [this] { return inStop_ || !inQueue_.empty(); });
@@ -837,13 +844,28 @@ void VideoService::inProcessLoop() {
       // "in progress", never a task that is neither. A job cancelled between
       // jobs.create() and the enqueue is not in the deque for cancelJob() to
       // remove; the claim refuses it here instead.
-      if (jobs.claimForRun(taken->request.task_id, taken->isJob)) {
+      if (taken->abandoned && taken->abandoned()) {
+        clientGone = true;  // a sync request whose connection has closed
+      } else if (jobs.claimForRun(taken->request.task_id, taken->isJob)) {
         inRunning_ = taken->request.task_id;
       } else {
         cancelledBeforeClaim = true;
       }
     }
     InProcessTask& task = *taken;
+    if (clientGone) {
+      TT_LOG_INFO(
+          "[VideoService] Skipping sync task {}: its client disconnected while "
+          "it was queued",
+          task.request.task_id);
+      if (task.onComplete) {
+        domain::video::VideoResponse skipped(task.request.task_id);
+        skipped.error = kClientDisconnected;
+        task.onComplete(std::move(skipped));
+      }
+      refreshJobGauges();
+      continue;
+    }
     if (cancelledBeforeClaim) {
       TT_LOG_INFO(
           "[VideoService] Skipping task {}: its job was cancelled before it "

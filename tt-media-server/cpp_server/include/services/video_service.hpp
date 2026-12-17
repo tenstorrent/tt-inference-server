@@ -28,6 +28,11 @@
 
 namespace tt::services {
 
+/** The error a sync request's callback gets when the runner skipped the task
+ *  because its client had already disconnected. */
+inline constexpr const char* kClientDisconnected =
+    "client disconnected before the clip started";
+
 /** Video service backed by WorkerManager + MediaPayloadQueueSet.
  *
  * Job based, like the Python server: `createJob` enqueues the request and
@@ -70,7 +75,8 @@ class VideoService
   /** Same as the base class, plus the in-process queue. Used by the sync
    *  (`?async=false`) endpoint. */
   void submitRequestAsync(domain::VideoGenerateRequest request,
-                          Callback onComplete);
+                          Callback onComplete,
+                          std::function<bool()> abandoned = {});
 
   std::string runnerInUse() const override;
   std::string servedModelName() const;
@@ -160,9 +166,12 @@ class VideoService
     Callback onComplete;
     std::chrono::steady_clock::time_point submitTime;
     bool isJob = false;  // created by createJob(); false for a sync request
+    // A sync request's client went away (its connection closed). Asked once,
+    // when the runner thread takes the task: true = skip it.
+    std::function<bool()> abandoned;
   };
   void enqueueInProcess(domain::VideoGenerateRequest request,
-                        Callback onComplete);
+                        Callback onComplete, std::function<bool()> abandoned);
   void inProcessLoop();
   void serveInProcessTask(InProcessTask& task);
   void failQueuedInProcess(const std::string& error);
