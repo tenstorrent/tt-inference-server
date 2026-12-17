@@ -1,4 +1,5 @@
 {
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.26.1-37178622051a06321789c9962d1c4b9b753a8131-f6fe76b-2665224778430831",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
@@ -360,8 +361,9 @@
                 {
                     "inference_engine": "vLLM",
                     "impl": "qwen36-27b-qb2",
+                    "image_source": "agentic-models",
                     "ci": {
-                        "nightly": {
+                        "release": {
                             "devices": [
                                 "P300X2"
                             ]
@@ -613,8 +615,9 @@
         },
         "IFM/K2-Horizon-MoVA-36B-A4B": {
             "inference_engine": "vLLM",
+            "image_source": "agentic-models",
             "ci": {
-                "nightly": {
+                "release": {
                     "devices": [
                         "P300X2"
                     ]
@@ -634,8 +637,9 @@
         "Qwen/Qwen3.6-35B-A3B": {
             "inference_engine": "vLLM",
             "impl": "qwen36-35b-a3b-qb2",
+            "image_source": "agentic-models",
             "ci": {
-                "nightly": {
+                "release": {
                     "devices": [
                         "P300X2"
                     ]
@@ -645,8 +649,9 @@
         "ornith-ai/Ornith-1.5-9B": {
             "inference_engine": "vLLM",
             "impl": "ornith15-9b-qb2",
+            "image_source": "agentic-models",
             "ci": {
-                "nightly": {
+                "release": {
                     "devices": [
                         "P300X2"
                     ]
@@ -656,8 +661,9 @@
         "ornith-ai/Ornith-1.5-35B-A3B": {
             "inference_engine": "vLLM",
             "impl": "ornith15-35b-a3b-qb2",
+            "image_source": "agentic-models",
             "ci": {
-                "nightly": {
+                "release": {
                     "devices": [
                         "P300X2"
                     ]
@@ -667,8 +673,9 @@
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": {
             "inference_engine": "vLLM",
             "impl": "nemotron35-lightning-qb2",
+            "image_source": "agentic-models",
             "ci": {
-                "nightly": {
+                "release": {
                     "devices": [
                         "P300X2"
                     ]
@@ -707,17 +714,8 @@
                 {
                     "inference_engine": "vLLM",
                     "impl": "gemma4-12b-qb2",
+                    "image_source": "agentic-models",
                     "ci": {
-                        "nightly": {
-                            "devices": [
-                                "P300X2"
-                            ],
-                            "device-args": {
-                                "P300X2": {
-                                    "additional-args": "--eval-tasks r1_gpqa_diamond,livecodebench"
-                                }
-                            }
-                        },
                         "release": {
                             "devices": [
                                 "P300X2"

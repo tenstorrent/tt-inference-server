@@ -534,9 +534,13 @@ class TestGalaxyQuadDevice:
         [
             ("MiniMax-H3-FL2VA-LightX2V", "tt-minimax-h3-fl2va-lightx2v"),
             ("MiniMax-H3-Ref2VA-LightX2V", "tt-minimax-h3-ref2va-lightx2v"),
+            ("MiniMax-H3-FL2VA-HyperFlow", "tt-minimax-h3-fl2va-hyperflow"),
+            ("MiniMax-H3-Ref2VA-HyperFlow", "tt-minimax-h3-ref2va-hyperflow"),
+            ("MiniMax-H3-T2VA-FastH3", "tt-minimax-h3-t2va-fasth3"),
+            ("MiniMax-H3-Ref2VA-FastH3-Omni", "tt-minimax-h3-ref2va-fasth3-omni"),
         ],
     )
-    def test_lightx2v_on_blackhole_galaxy_is_4x8(self, monkeypatch, model, runner):
+    def test_h3_distills_on_blackhole_galaxy_are_4x8(self, monkeypatch, model, runner):
         # run.py sends DEVICE=blackhole_galaxy for a BLACKHOLE_GALAXY spec.
         settings = self._settings(monkeypatch, "blackhole_galaxy", model=model)
         assert settings.model_runner == runner
@@ -560,6 +564,20 @@ class TestGalaxyQuadDevice:
             assert single is not None, runner
             assert config["device_mesh_shape"] == (4, 32)
             assert {**config, "device_mesh_shape": (4, 8)} == single, runner
+
+
+class TestStartupTimeoutSetting:
+    """startup_timeout_seconds is off unless STARTUP_TIMEOUT_SECONDS is set."""
+
+    @pytest.mark.parametrize("env, seconds", [(None, 0), ("600", 600)])
+    def test_read_from_the_environment(self, monkeypatch, env, seconds):
+        monkeypatch.delenv("STARTUP_TIMEOUT_SECONDS", raising=False)
+        if env is not None:
+            monkeypatch.setenv("STARTUP_TIMEOUT_SECONDS", env)
+        with _fresh_project_modules():
+            from config.settings import Settings
+
+            assert Settings().startup_timeout_seconds == seconds
 
 
 # --------------------------------------------------------------------------- main.py

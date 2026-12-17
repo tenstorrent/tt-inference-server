@@ -95,7 +95,7 @@ def cpp_adapter_names():
 
 def test_every_adapter_the_cpp_models_name_exists():
     wanted = cpp_adapter_names()
-    assert wanted == {"wan_t2v", "wan_i2v", "minimax"}
+    assert wanted == {"wan_t2v", "wan_i2v", "minimax", "ltx"}
     assert wanted <= set(adapters.adapter_names()), wanted - set(
         adapters.adapter_names()
     )
@@ -143,9 +143,20 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         for e in re.findall(r"ModelRunners\.(\w+)\.value", log_map)
         if e != "SP_RUNNER"  # drives an external process, not a tt_dit pipeline
     }
+    # LTX-2.3 is a generation runner: runner_fabric maps it to generation_runners.py.
+    fabric = (MEDIA_SERVER / "tt_model_runners" / "runner_fabric.py").read_text()
+    python_runners |= {
+        ModelRunners[e].value
+        for e in re.findall(
+            r"ModelRunners\.(\w+): lambda wid: __import__\(\s*"
+            r'"tt_model_runners\.generation_runners"',
+            fabric,
+        )
+    }
     cpp = _checked_in_mesh_table()
-    # The C++ server runs the Wan2.2 and MiniMax-H3 runners (the rest of the
-    # Python runners are not ported here); each of them must be a Python runner.
+    # The C++ server runs the Wan2.2, MiniMax-H3 and LTX-2.3 runners (the rest of
+    # the Python runners are not ported here); each of them must be a Python
+    # runner.
     assert set(cpp) == {
         "tt-wan2.2",
         "tt-wan2.2-i2v",
@@ -153,6 +164,7 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         "tt-minimax-h3-ref2va",
         "tt-minimax-h3-fl2va-lightx2v",
         "tt-minimax-h3-ref2va-lightx2v",
+        "tt-ltx-2.3-distilled",
     }
     assert set(cpp) <= python_runners
     expected = {}
@@ -220,8 +232,65 @@ def test_wan_t2v_creates_and_calls_the_pipeline_with_the_cpp_arguments(monkeypat
     }  # fmt: skip
     args = {"prompts": ["a"], "num_inference_steps": 4, "seed": 1, "traced": False}
     result = adapter.call(args)
-    assert P.created[0][2].calls[0][1] == args
+    kwargs = P.created[0][2].calls[0][1]
+    assert kwargs.pop("on_event") is not None  # the stage timer
+    assert kwargs == args
     assert result["kind"] == "frames" and result["frames"].shape == (1, 2, 4, 6, 3)
+    assert "stages" not in result  # the fake pipeline sent no events
+
+
+class SectionStart:
+    def __init__(self, name):
+        self.name = name
+
+
+class SectionEnd:
+    def __init__(self, name):
+        self.name = name
+
+
+class DenoiseStep:  # carries no name, like the real step event
+    pass
+
+
+def test_stage_timer_times_denoising_and_vae_from_the_event_stream(monkeypatch):
+    clock = iter([10.0, 14.5, 20.0, 22.0])
+    monkeypatch.setattr(_common.time, "monotonic", lambda: next(clock))
+    timer = _common.StageTimer()
+    for event in (
+        SectionStart("t5_encoding"),  # not timed
+        SectionStart("denoising"), DenoiseStep(), SectionEnd("denoising"),
+        SectionEnd("t5_encoding"),
+        SectionStart("vae"), SectionEnd("vae"),
+        SectionEnd("never_started"),
+    ):  # fmt: skip
+        timer(event)
+    assert timer.seconds == {"denoising": 4.5, "vae": 2.0}
+
+
+def test_a_stage_that_never_closed_is_not_reported():
+    timer = _common.StageTimer()
+    timer(SectionStart("denoising"))
+    timer(SectionStart("vae"))
+    timer(SectionEnd("denoising"))  # the decode died: no SectionEnd for vae
+    assert set(timer.seconds) == {"denoising"}
+
+
+def test_wan_adapters_return_the_stage_timings_of_the_call(monkeypatch):
+    class TimedPipeline(FakePipeline):
+        def __call__(self, *args, on_event=None, **kwargs):
+            for event in (
+                SectionStart("denoising"), SectionEnd("denoising"),
+                SectionStart("vae"), SectionEnd("vae"),
+            ):  # fmt: skip
+                on_event(event)
+            return super().__call__(*args, **kwargs)
+
+    P = type("P", (TimedPipeline,), {"result_for_create": FRAMES, "created": []})
+    fake_module(monkeypatch, "models.tt_dit.pipelines.wan.pipeline_wan", WanPipeline=P)
+    result = adapters.create("wan_t2v", "MESH", WAN_OPTIONS).call({"prompts": ["a"]})
+    assert set(result["stages"]) == {"denoising", "vae"}
+    assert all(seconds >= 0 for seconds in result["stages"].values())
 
 
 @dataclass
@@ -243,13 +312,102 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
     )
     kwargs = P.created[0][2].calls[0][1]
     assert "image_prompts" not in kwargs
+    assert kwargs["on_event"] is not None  # the stage timer
     (prompt,) = kwargs["image_prompt"]
     assert prompt.frame_pos == -1 and prompt.image.size == (8, 6)
 
 
 # --------------------------------------------------------------------------
+# LTX-2.3
+# --------------------------------------------------------------------------
+
+
+def test_ltx_returns_the_path_the_pipeline_wrote(monkeypatch):
+    calls = []
+
+    class Ltx:
+        @staticmethod
+        def create_pipeline(**kwargs):
+            calls.append(kwargs)
+            return Ltx()
+
+        def generate(self, prompt, **kwargs):
+            calls.append((prompt, kwargs))
+            return kwargs["output_path"]
+
+    fake_module(
+        monkeypatch,
+        "models.tt_dit.pipelines.ltx.pipeline_ltx_distilled",
+        LTXDistilledPipeline=Ltx,
+    )
+    fake_module(
+        monkeypatch, "models.tt_dit.utils.ltx", default_ltx_gemma=lambda: "/gemma"
+    )
+    fake_module(monkeypatch, "ttnn", Topology=types.SimpleNamespace(Ring="Ring"))
+    options = {
+        "checkpoint": "c",
+        "traced": True,
+        "num_frames": 153,
+        "height": 1088,
+        "width": 1920,
+        "fps": 25.0,
+    }
+    adapter = adapters.create("ltx", "MESH", options)
+    assert calls[0] == {
+        "mesh_device": "MESH", "checkpoint_name": "c", "gemma_path": "/gemma",
+        "sp_axis": 1, "tp_axis": 0, "num_links": 2, "dynamic_load": False,
+        "topology": "Ring", "is_fsdp": False, "traced": True,
+        "num_frames": 153, "height": 1088, "width": 1920, "fps": 25.0,
+        "image_conditioning": False,
+    }  # fmt: skip
+    result = adapter.call({"prompt": "x", "output_path": "/o/a.mp4", "seed": 1})
+    assert result == {"kind": "path", "path": "/o/a.mp4"}
+    assert calls[1] == ("x", {"output_path": "/o/a.mp4", "seed": 1})
+
+
+# --------------------------------------------------------------------------
 # MiniMax-H3
 # --------------------------------------------------------------------------
+
+
+# --- device_check (deep canary probe) ---------------------------------------
+# The ttnn calls need a device; what is checked here is the arithmetic and the
+# detection of a wrong chip, with torch only.
+
+
+def test_device_check_values_are_exact_and_distinct_per_chip():
+    torch = pytest.importorskip("torch")
+    from cpp_dit_adapters import device_check
+
+    host, expected = device_check._expected_and_input(32, 99)
+    assert host.dtype == torch.bfloat16 and tuple(host.shape) == (32, 1, 32, 32)
+    # bfloat16 holds every input exactly, so the doubled values are exact too.
+    exact = torch.arange(32).float().add(99).reshape(32, 1, 1, 1)
+    assert torch.equal(host.float(), exact.expand(32, 1, 32, 32))
+    assert len({float(expected[chip, 0, 0, 0]) for chip in range(32)}) == 32
+    tiles = {chip: expected[chip].clone() for chip in range(32)}
+    assert device_check.wrong_chips(tiles, expected) == []
+
+
+def test_device_check_names_the_wrong_chip():
+    pytest.importorskip("torch")
+    from cpp_dit_adapters import device_check
+
+    host, expected = device_check._expected_and_input(8, 5)
+    tiles = {chip: expected[chip].clone() for chip in range(8)}
+    tiles[3][0, 7, 7] += 2  # one value of chip 3 is off
+    assert device_check.wrong_chips(tiles, expected) == [3]
+    # A chip that did not compute returns its input.
+    stale = {chip: host[chip].float() for chip in range(8)}
+    assert device_check.wrong_chips(stale, expected) == list(range(8))
+    # A tile with the wrong number of values is wrong; the leading dimension a chip
+    # keeps ((1, 1, 32, 32) for a (1, 32, 32) shard) is not.
+    assert device_check.wrong_chips({2: expected[2][:, :16]}, expected) == [2]
+    kept = {chip: expected[chip].reshape(1, 1, 32, 32) for chip in range(8)}
+    assert device_check.wrong_chips(kept, expected) == []
+    # On a mesh across hosts a rank reads only its own chips.
+    mine = {chip: expected[chip].clone() for chip in (4, 5, 6, 7)}
+    assert device_check.wrong_chips(mine, expected) == []
 
 
 def test_i2v_dbcache_switch(monkeypatch):

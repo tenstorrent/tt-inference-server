@@ -446,6 +446,11 @@ def _check_request_overrides_supported(task, request_body: dict, model_spec) -> 
             "only reach the server on the chat API; the completions API renders "
             "the chat template client-side. Set use_chat_api=True."
         )
+    if getattr(task, "expand_chat_messages", False) and not task.use_chat_api:
+        raise ValueError(
+            f"{task.task_name}: expand_chat_messages rewrites the chat payload's "
+            "messages, so it needs use_chat_api=True."
+        )
     thinking = getattr(task, "thinking", None)
     if thinking is None:
         return
@@ -605,7 +610,17 @@ def build_eval_command(
 
     lm_eval_prefix = [str(lm_eval_exec)]
     request_body = resolve_request_body(task)
-    if request_body:
+    expand_chat_messages = getattr(task, "expand_chat_messages", False)
+    request_timeout = getattr(task, "request_timeout", None)
+    if request_timeout is not None and task.workflow_venv_type not in [
+        WorkflowVenvType.EVALS_VISION,
+        WorkflowVenvType.EVALS_AUDIO,
+    ]:
+        raise ValueError(
+            f"request_timeout on {task.task_name}: only lmms-eval tasks take it "
+            "(the lm-eval adapters have their own timeout model arg)"
+        )
+    if request_body or expand_chat_messages or request_timeout is not None:
         _check_request_overrides_supported(task, request_body, model_spec)
         # One wrapper covers every payload patch for a task that opts into
         # request overrides (body, seed drop, reasoning capture). Tasks without
@@ -622,11 +637,15 @@ def build_eval_command(
             lm_eval_prefix.append("--drop-server-seed")
         if getattr(task, "capture_reasoning", False):
             lm_eval_prefix.append("--preserve-reasoning")
+        if expand_chat_messages:
+            lm_eval_prefix.append("--expand-chat-messages")
         if task.workflow_venv_type in [
             WorkflowVenvType.EVALS_VISION,
             WorkflowVenvType.EVALS_AUDIO,
         ]:
             lm_eval_prefix += ["--harness", "lmms-eval"]
+            if request_timeout is not None:
+                lm_eval_prefix += ["--request-timeout", f"{request_timeout:g}"]
         lm_eval_prefix.append("--")
     # TODO: remove this once diffusiongemma vLLM can ignore the seed gen kwarg
     # https://github.com/tenstorrent/tt-inference-server/issues/4993

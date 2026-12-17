@@ -6,11 +6,16 @@ import pytest
 
 from workflows.model_spec import (
     _IMPL_REGISTRY,
+    _build_template,
     AGENTIC_MODELS_QB2_REVISION,
+    AGENTIC_MODELS_RELEASE_IMAGE,
+    AGENTIC_MODELS_REPO_URL,
     DeviceModelSpec,
     ImplSpec,
     ProdModelSpecTemplate,
     generate_code_link,
+    generate_default_docker_link,
+    is_agentic_models_impl,
     load_templates_from_yaml,
     resolve_model_spec,
 )
@@ -100,12 +105,13 @@ def test_agentic_models_impls_link_at_their_own_revision():
     assert tt_metal and all(impl.code_revision is None for impl in tt_metal)
 
 
-def _spec(impl, tt_metal_commit):
+def _spec(impl, tt_metal_commit, **pins):
     template = ProdModelSpecTemplate(
         impl=impl,
         version="0.0.0",
         tt_metal_commit=tt_metal_commit,
         vllm_commit="abc123",
+        **pins,
         inference_engine=InferenceEngine.VLLM.value,
         device_model_specs=[
             DeviceModelSpec(
@@ -141,3 +147,138 @@ def test_code_link_uses_the_impl_revision_else_tt_metal_commit():
     assert agentic.source_revision("1234567890ab") == AGENTIC_MODELS_QB2_REVISION
     with pytest.raises(ValueError, match="revision is None"):
         generate_code_link("https://example.com/r", None, "p")
+
+
+# --- the code commit of a released entry -----------------------------------------------
+# The image is built from a newer agentic-models commit than the one the implementation
+# names (tt-shield run 47450322398: image 4a7b956f, catalogue 3d720025, 15 commits
+# apart; the gap grows with every new image). A release writes the image's commit
+# into the entry, and the entry's link uses it.
+
+IMAGE_CODE_COMMIT = "4a7b956f71de4390acbbdd2e31aacf0fb67d85e4"
+
+
+def test_released_entry_links_the_code_its_image_was_built_from():
+    agentic = _IMPL_REGISTRY["qwen36_27b_qb2"]
+
+    released = _spec(
+        agentic, tt_metal_commit="1234567890ab", code_revision=IMAGE_CODE_COMMIT
+    )
+
+    assert released.code_link == (
+        f"{AGENTIC_MODELS_URL}/tree/{IMAGE_CODE_COMMIT}/"
+        "src/agentic_models/models/qwen3_6_27b/vllm"
+    )
+    assert agentic.source_revision("1234567890ab", IMAGE_CODE_COMMIT) == (
+        IMAGE_CODE_COMMIT
+    )
+
+
+def test_entry_without_its_own_code_commit_links_as_before():
+    agentic = _IMPL_REGISTRY["qwen36_27b_qb2"]
+    assert _spec(agentic, tt_metal_commit="1234567890ab").code_link == (
+        f"{AGENTIC_MODELS_URL}/tree/{AGENTIC_MODELS_QB2_REVISION}/"
+        "src/agentic_models/models/qwen3_6_27b/vllm"
+    )
+    assert agentic.source_revision("1234567890ab", None) == AGENTIC_MODELS_QB2_REVISION
+
+
+_ENTRY = {
+    "weights": ["Qwen/Qwen3.6-27B"],
+    "impl": "qwen36_27b_qb2",
+    "inference_engine": "VLLM",
+    "device_model_specs": [
+        {
+            "device": "P300X2",
+            "max_concurrency": 32,
+            "max_context": 262144,
+            "default_impl": True,
+        }
+    ],
+}
+_PINS = {
+    "version": "0.28.0",
+    "tt_metal_commit": "1234567890ab",
+    "vllm_commit": "abc123",
+}
+
+
+def test_code_commit_is_read_from_a_released_catalogue_entry():
+    template = _build_template(
+        {**_ENTRY, **_PINS, "code_revision": IMAGE_CODE_COMMIT}, env="prod"
+    )
+    [spec] = template.expand_to_specs()
+    assert f"/tree/{IMAGE_CODE_COMMIT}/" in spec.code_link
+
+
+def test_code_commit_is_a_release_pin_a_dev_entry_cannot_set():
+    """Like version and tt_metal_commit: a release writes it, nobody types it."""
+    with pytest.raises(ValueError, match="code_revision"):
+        _build_template({**_ENTRY, "code_revision": IMAGE_CODE_COMMIT}, env="dev")
+
+
+# --- the release image name ---------------------------------------------------------
+# An agentic-models implementation is released on the agentic-models image under its own
+# package, never mixed with the vLLM image built from this repository.
+
+AGENTIC_RELEASE_REPOSITORY = (
+    "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server"
+)
+VLLM_RELEASE_REPOSITORY = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64"
+IMAGE_TT_METAL = "37178622051a06321789c9962d1c4b9b753a8131"
+
+
+def test_agentic_models_impl_is_recognised_by_its_repository():
+    assert AGENTIC_MODELS_REPO_URL == AGENTIC_MODELS_URL
+    assert {
+        impl_id
+        for impl_id, impl in _IMPL_REGISTRY.items()
+        if is_agentic_models_impl(impl)
+    } == set(QB2_IMPLS)
+    assert not is_agentic_models_impl(None)
+
+
+def test_agentic_models_impl_gets_the_agentic_release_image():
+    agentic = _IMPL_REGISTRY["gemma4_12b_qb2"]
+    link = generate_default_docker_link(
+        "0.28.0",
+        IMAGE_TT_METAL,
+        "f6fe76b",
+        inference_engine=InferenceEngine.VLLM.value,
+        impl=agentic,
+    )
+    assert link == f"{AGENTIC_RELEASE_REPOSITORY}:0.28.0-37178622051a-f6fe76b"
+    assert link.startswith(f"{AGENTIC_MODELS_RELEASE_IMAGE}:")
+
+
+def test_other_impls_keep_their_release_image():
+    tt_metal_impl = _IMPL_REGISTRY["tt_transformers"]
+    expected = f"{VLLM_RELEASE_REPOSITORY}:0.28.0-37178622051a-f6fe76b"
+    for kwargs in ({}, {"impl": None}, {"impl": tt_metal_impl}):
+        assert (
+            generate_default_docker_link(
+                "0.28.0",
+                IMAGE_TT_METAL,
+                "f6fe76b",
+                inference_engine=InferenceEngine.VLLM.value,
+                **kwargs,
+            )
+            == expected
+        )
+
+
+def test_agentic_release_image_needs_a_vllm_commit():
+    with pytest.raises(ValueError, match="vllm_commit"):
+        generate_default_docker_link(
+            "0.28.0", IMAGE_TT_METAL, None, impl=_IMPL_REGISTRY["gemma4_12b_qb2"]
+        )
+
+
+def test_prod_leaf_of_an_agentic_models_impl_names_the_agentic_release_image():
+    agentic = _spec(_IMPL_REGISTRY["qwen36_27b_qb2"], tt_metal_commit=IMAGE_TT_METAL)
+    assert (
+        agentic.docker_image
+        == f"{AGENTIC_RELEASE_REPOSITORY}:0.0.0-37178622051a-abc123"
+    )
+    built = _spec(_IMPL_REGISTRY["tt_transformers"], tt_metal_commit=IMAGE_TT_METAL)
+    assert built.docker_image == f"{VLLM_RELEASE_REPOSITORY}:0.0.0-37178622051a-abc123"

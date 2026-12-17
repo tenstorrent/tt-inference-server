@@ -65,7 +65,9 @@ def test_standard_harbor_config_preserves_cohort_and_enables_thinking(tmp_path, 
         runtime_config=SimpleNamespace(limit_samples_mode=mode),
         n_tasks=5,
     )
-    generated = json.loads(_write_harbor_config(config).read_text())
+    config_path = _write_harbor_config(config)
+    generated = json.loads(config_path.read_text())
+    config_path.unlink()
     assert generated["datasets"][0]["task_names"] == [
         "django__django-11299",
         "astropy__astropy-14096",

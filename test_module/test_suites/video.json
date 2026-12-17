@@ -53,42 +53,28 @@
                 "wan_i2v"
             ],
             "devices": [
-                "t3k",
-                "galaxy",
-                "p150x4",
-                "p150x8",
-                "p300x2"
+                "blackhole_galaxy"
             ],
             "num_of_devices": 1,
             "test_cases": [
                 {
+                    "template": "WanI2VCreateContractTest",
+                    "enabled": true,
+                    "description": "Wan2.2 I2V generation API create contract: auth, request validation, image URL policy and size, and unserved-model refusals"
+                },
+                {
                     "template": "VideoGenerationI2VTest",
                     "enabled": true,
-                    "description": "Wan2.2 I2V end-to-end happy path",
+                    "description": "Wan2.2 I2V generation API lifecycle: submit, query, list, poll, outputs, content, clip and container check, cancel, delete",
                     "targets": {
-                        "num_inference_steps": 40,
                         "poll_timeout": 1200,
                         "poll_interval": 5
-                    },
-                    "model_targets": {
-                        "wan_i2v+t3k": {
-                            "poll_timeout": 1500
-                        },
-                        "wan_i2v+galaxy": {
-                            "poll_timeout": 550
-                        },
-                        "wan_i2v+p150x8": {
-                            "poll_timeout": 900
-                        },
-                        "wan_i2v+p300x2": {
-                            "poll_timeout": 800
-                        }
                     }
                 },
                 {
                     "template": "VideoGenerationI2VParamTest",
                     "enabled": true,
-                    "description": "Wan2.2 I2V parameter sweep"
+                    "description": "Wan2.2 I2V parameter sweep: seed, prompt, negative prompt, last frame, no seed, the four output shapes, a near-limit image"
                 }
             ]
         },
@@ -136,6 +122,44 @@
                     "template": "VideoGenerationParamTest",
                     "enabled": true,
                     "description": "Video generation param test"
+                }
+            ]
+        },
+        {
+            "models": [
+                "ltx_distilled",
+                "minimax_h3_fl2va",
+                "minimax_h3_ref2va",
+                "minimax_h3_fl2va_lightx2v",
+                "minimax_h3_ref2va_lightx2v"
+            ],
+            "devices": [
+                "blackhole_galaxy"
+            ],
+            "num_of_devices": 1,
+            "test_cases": [
+                {
+                    "template": "VideoGenerationAPIContractTest",
+                    "enabled": true,
+                    "description": "Generation API create contract: auth, request validation, media limits and URL policy, the model's own fields, and unserved-model refusals"
+                },
+                {
+                    "template": "VideoGenerationAPITest",
+                    "enabled": true,
+                    "description": "Generation API lifecycle: submit, query, list, poll, output, download, clip and container check with its audio track, cancel, delete",
+                    "targets": {
+                        "poll_timeout": 1800,
+                        "poll_interval": 1
+                    }
+                },
+                {
+                    "template": "VideoGenerationAPIParamTest",
+                    "enabled": true,
+                    "description": "Generation API parameter sweep: seed, prompt, no seed, every aspect ratio, the shortest and longest duration, keyframes or references, the model's own fields",
+                    "targets": {
+                        "poll_timeout": 1800,
+                        "poll_interval": 1
+                    }
                 }
             ]
         }

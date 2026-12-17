@@ -30,8 +30,10 @@ from workflows.validate_setup import (
 from workflows.device_utils import _get_tt_smi_board_type_counts, infer_default_device
 from workflows.model_spec import get_runtime_model_spec
 from workflows.run_docker_server import (
+    _docker_ulimit_args,
     format_docker_command,
     generate_docker_run_command,
+    get_dev_mode_media_server_env_vars,
     get_media_server_docker_env_vars,
 )
 from workflows.runtime_config import RuntimeConfig
@@ -616,6 +618,44 @@ class TestModelSpecCliArgsCompatibility:
         assert args.engine is None
         assert args.tt_metal_home is None
         assert args.vllm_dir is None
+
+    def test_no_source_mounts_is_off_unless_asked(self, base_args):
+        """--dev-mode alone keeps mounting the checkout's source into the container."""
+        with patch("sys.argv", ["run.py"] + base_args + ["--dev-mode"]):
+            args = parse_arguments()
+        assert args.no_source_mounts is False
+        assert RuntimeConfig.from_args(args).no_source_mounts is False
+        # A caller that builds its own arguments and knows nothing of the switch.
+        older = argparse.Namespace(**vars(args))
+        del older.no_source_mounts
+        assert RuntimeConfig.from_args(older).no_source_mounts is False
+
+    def test_no_source_mounts_reaches_the_runtime_config(self, base_args):
+        """What CI passes for an image it did not build: the image is tested as it is."""
+        full_args = base_args + [
+            "--docker-server",
+            "--dev-mode",
+            "--override-docker-image",
+            "custom:latest",
+            "--no-source-mounts",
+        ]
+        with patch("sys.argv", ["run.py"] + full_args):
+            args = parse_arguments()
+        assert args.dev_mode is True
+        assert args.no_source_mounts is True
+        assert RuntimeConfig.from_args(args).no_source_mounts is True
+
+    def test_run_log_says_when_the_image_keeps_its_own_server_code(
+        self, mock_runtime_config
+    ):
+        """The summary at the top of a run's log is where a reader checks how it ran."""
+        from run import format_cli_args_summary
+
+        assert "no_source_mounts" not in format_cli_args_summary(mock_runtime_config)
+        mock_runtime_config.dev_mode = True
+        mock_runtime_config.no_source_mounts = True
+        summary = format_cli_args_summary(mock_runtime_config)
+        assert "  no_source_mounts:           True" in summary.splitlines()
 
     def test_tt_metal_home_parsing(self, base_args):
         """Test --tt-metal-home parsing."""
@@ -1527,6 +1567,40 @@ class TestMediaServerDockerEnvVars:
         # The C++ parent throws on a non-LLM MODEL value.
         assert "MODEL" not in env_vars
 
+    @staticmethod
+    def _dev_video_spec(model_name, device_name):
+        from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+        (model_spec,) = [
+            spec
+            for template in load_templates_from_yaml(
+                _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
+            )
+            for spec in template.expand_to_specs()
+            if spec.model_name == model_name and spec.device_type.name == device_name
+        ]
+        return model_spec
+
+    def test_ltx_uses_cpp_server(self):
+        # LTX-2.3 is in the dev catalog only.
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-ltx-2.3-distilled"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_cpp_video_server_gets_a_high_open_file_limit(self):
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+
+        assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
+
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root
         volume so weights survive container restarts."""
@@ -1539,6 +1613,22 @@ class TestMediaServerDockerEnvVars:
 
         assert env_vars.get("SERVER_MODE") != "cpp"
         assert env_vars["HF_HOME"] == "/home/container_app_user/cache_root/huggingface"
+
+    @pytest.mark.parametrize("dev_mode", [True, False])
+    def test_only_dev_mode_fetches_media_urls_from_public_hosts(self, dev_mode):
+        runtime_config = RuntimeConfig(
+            model="Wan2.2-I2V-A14B-Diffusers",
+            workflow="spec_tests",
+            device="blackhole_galaxy",
+            dev_mode=dev_mode,
+        )
+
+        env_vars = get_dev_mode_media_server_env_vars(runtime_config)
+
+        if dev_mode:
+            assert env_vars == {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
+        else:
+            assert env_vars == {}
 
 
 class TestSecretsHandling:

@@ -44,8 +44,16 @@ REQUIREMENTS_DIR = get_repo_root_path() / "requirements"
 # is stable.
 HARBOR_REPO = "https://github.com/tenstorrent/harbor.git"
 HARBOR_REF = "tt-inference-server"
+# Patches applied to a pinned checkout by default (see checkout_pinned_repo).
+DEFAULT_PINNED_REPO_PATCHES: dict[str, str] = {}
 
 EVALS_COMMON_LM_EVAL_COMMIT = "af401ef3dd3d2d90e55680990ed1f0c9f7892448"
+
+# VBench (I2V and quality dimensions) for scoring saved video-eval clips.
+VBENCH_REPO = "https://github.com/Vchitect/VBench.git"
+VBENCH_COMMIT = "fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490"
+# 4.12 needs numpy 2; VBench's pins hold numpy below it. Same spec as vbench-i2v.txt.
+VBENCH_OPENCV_HEADLESS = "opencv-python-headless<4.12"
 
 # MiniMax-Provider-Verifier, run by the MiniMaxProviderVerifierTest spec test:
 # its verify.py and m3_format_check pytest suites run unchanged from these
@@ -76,6 +84,16 @@ MINIMAX_VERIFIER_PATHS = (
     "output-dir/MiniMax-M3/loop_01",
     "output-dir/MiniMax-M2.7/loop_01",
 )
+# zapier/AutomationBench, run by the automation_bench agentic eval. There are
+# no git tags: this commit is the "1.0.6 release" (pyproject version 1.0.6,
+# 2026-08-04). Its dependencies are pinned from the repo's uv.lock in
+# requirements/automation-bench.txt, so move both together.
+AUTOMATION_BENCH_REPO = "https://github.com/zapier/AutomationBench.git"
+AUTOMATION_BENCH_COMMIT = "6d210543b7a046f0f451c828cd2dadef774276eb"
+AUTOMATION_BENCH_DIR_NAME = "AutomationBench"
+# The package only (tasks, simulated tools and rubrics all live in it); the
+# visualizer and tests are not needed to run auto-bench.
+AUTOMATION_BENCH_PATHS = ("automationbench", "pyproject.toml")
 TARBALL_TIMEOUT_S = 300
 # Written next to the exported files: the commit they came from.
 SOURCE_COMMIT_FILE = ".source_commit"
@@ -113,6 +131,20 @@ def checkout_pinned_repo(dest: Path, repo: str, ref: str) -> bool:
     for step in steps:
         if run_command(step, logger=logger) != 0:
             logger.error("Failed to pin %s to %s (%s)", dest, ref, step)
+            return False
+    # The forced checkout discards local edits; TT_PINNED_REPO_PATCH_<DIRNAME>
+    # (e.g. TT_PINNED_REPO_PATCH_HARBOR) names a patch to apply on top of it. A
+    # relative path is taken from this repository's root, so a patch committed here
+    # (reference_config/evals/patches) can be named the same way on any machine.
+    # Unset, the repository's default patch applies; set to "", none does.
+    patch = os.environ.get(
+        f"TT_PINNED_REPO_PATCH_{dest.name.upper()}",
+        DEFAULT_PINNED_REPO_PATCHES.get(dest.name.upper()),
+    )
+    if patch:
+        patch = get_repo_root_path() / patch  # an absolute path stays as it is
+        if run_command(f"git -C {dest} apply {patch}", logger=logger) != 0:
+            logger.error("Failed to apply %s to %s", patch, dest)
             return False
     return True
 
@@ -384,6 +416,24 @@ def setup_minimax_verifier(
         MINIMAX_VERIFIER_REPO,
         MINIMAX_VERIFIER_COMMIT,
         MINIMAX_VERIFIER_PATHS,
+    )
+
+
+def setup_automation_bench(
+    venv_config: VenvConfig,
+    model_spec: "ModelSpec",  # noqa: F821
+) -> bool:
+    """Hook for AUTOMATION_BENCH: export AutomationBench at its pinned commit.
+
+    Nothing is installed from the checkout: the driver runs
+    ``python -m automationbench.scripts.eval`` from it with this venv's python,
+    and the dependencies come from requirements/automation-bench.txt.
+    """
+    return export_repo_commit(
+        venv_config.venv_path / AUTOMATION_BENCH_DIR_NAME,
+        AUTOMATION_BENCH_REPO,
+        AUTOMATION_BENCH_COMMIT,
+        AUTOMATION_BENCH_PATHS,
     )
 
 
@@ -952,6 +1002,30 @@ def fetch_structured_output_scripts_forge(
     return _fetch_structured_output_scripts(venv_config, FORGE_VLLM_PIN_VERSION)
 
 
+def setup_vbench_i2v(
+    venv_config: "VenvConfig",
+    model_spec: "ModelSpec",
+) -> bool:
+    """Hook for VBENCH_I2V: headless OpenCV, and VBench checked out at VBENCH_COMMIT.
+
+    pyiqa and facexlib depend on opencv-python, whose cv2 needs libGL, which CI
+    hosts lack. Both packages install the same cv2 module, so drop opencv-python
+    and reinstall the headless build over the files it removed.
+    """
+    python = venv_config.venv_python
+    steps = (
+        f"{UV_EXEC} pip uninstall --python {python} opencv-python",
+        f"{UV_EXEC} pip install --managed-python --python {python} --no-deps "
+        f"--reinstall-package opencv-python-headless '{VBENCH_OPENCV_HEADLESS}'",
+    )
+    for step in steps:
+        if run_command(step, logger=logger) != 0:
+            return False
+    return checkout_pinned_repo(
+        venv_config.venv_path / "VBench", VBENCH_REPO, VBENCH_COMMIT
+    )
+
+
 _venv_config_list = [
     # Pure pip install
     VenvConfig(
@@ -984,6 +1058,11 @@ _venv_config_list = [
         requirements_file="evals-vision.txt",
     ),
     VenvConfig(
+        venv_type=WorkflowVenvType.VBENCH_I2V,
+        requirements_file="vbench-i2v.txt",
+        setup_function=setup_vbench_i2v,
+    ),
+    VenvConfig(
         venv_type=WorkflowVenvType.EVALS_AUDIO,
         requirements_file="evals-audio.txt",
     ),
@@ -1007,6 +1086,13 @@ _venv_config_list = [
         requirements_file="minimax-verifier.txt",
         python_version="3.12",
         setup_function=setup_minimax_verifier,
+    ),
+    # 3.13: AutomationBench's pyproject requires >=3.13.
+    VenvConfig(
+        venv_type=WorkflowVenvType.AUTOMATION_BENCH,
+        requirements_file="automation-bench.txt",
+        python_version="3.13",
+        setup_function=setup_automation_bench,
     ),
     VenvConfig(
         venv_type=WorkflowVenvType.WORKFLOW_RUN_SCRIPT,

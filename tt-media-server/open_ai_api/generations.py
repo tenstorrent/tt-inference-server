@@ -144,6 +144,20 @@ def _job(service: GenerationService, metadata: dict) -> Optional[Job]:
     return Job.from_metadata(metadata, settings.job_retention_seconds, outputs)
 
 
+class CaseInsensitiveModelPath:
+    """Lowercases `/v1/generations/...` paths before routing, so a model's
+    path matches in any case (`Lightricks/LTX-2.3-Fast`). Model ids are
+    lowercase."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/v1/generations/"):
+            scope = {**scope, "path": scope["path"].lower()}
+        await self.app(scope, receive, send)
+
+
 def _add_submit_route(model: GenerationModel) -> None:
     @router.post(
         f"/v1/generations/{model.id}",

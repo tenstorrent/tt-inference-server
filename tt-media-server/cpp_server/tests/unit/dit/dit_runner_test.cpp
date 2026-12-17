@@ -5,9 +5,11 @@
 // Python: the models (mesh, device parameters, validation, pipeline calls),
 // the mp4 export (needs ffmpeg on PATH) and the multihost lockstep.
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <json/json.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <csignal>
@@ -73,8 +75,9 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 
 // -- registry and tables ----------------------------------------------------
 
-TEST(DiTRegistry, ServesTheWanAndMiniMaxRunners) {
-  const std::vector<std::string> expected = {"tt-minimax-h3-fl2va",
+TEST(DiTRegistry, ServesTheSupportedRunners) {
+  const std::vector<std::string> expected = {"tt-ltx-2.3-distilled",
+                                             "tt-minimax-h3-fl2va",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
                                              "tt-minimax-h3-ref2va-lightx2v",
@@ -242,6 +245,89 @@ TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
   const Json::Value i2vCall = i2v->buildCall(r);
   EXPECT_EQ(i2vCall["image_prompts"].size(), 1u);
   EXPECT_FALSE(i2vCall.isMember("references"));
+}
+
+// -- LTX-2.3 ----------------------------------------------------------------
+
+TEST(DiTLtx, CallNamesTheOutputFileAndFixesTheShape) {
+  EnvGuard unset("TT_VIDEO_TRACED");
+  const auto ltx = make("tt-ltx-2.3-distilled", "galaxy");
+  const Json::Value call = ltx->buildCall(
+      request(R"({"prompt":"x","seed":4,"num_inference_steps":2})"));
+  EXPECT_EQ(call["prompt"].asString(), "x");
+  EXPECT_EQ(call["num_frames"].asInt(), 153);
+  EXPECT_EQ(call["height"].asInt(), 1088);
+  EXPECT_EQ(call["width"].asInt(), 1920);
+  EXPECT_EQ(call["fps"].asDouble(), 25.0);
+  EXPECT_EQ(call["seed"].asInt(), 4);
+  EXPECT_FALSE(call.isMember("num_inference_steps"));
+  const std::string out = call["output_path"].asString();
+  EXPECT_EQ(out.rfind("/tmp/dit-test-unused/", 0), 0u) << out;
+  EXPECT_EQ(out.substr(out.size() - 4), ".mp4");
+  // Every call writes its own file.
+  EXPECT_NE(ltx->buildCall(request(R"({"prompt":"x"})"))["output_path"],
+            call["output_path"]);
+  EXPECT_EQ(ltx->fps(request(R"({"prompt":"x"})")), 25.0);
+  EXPECT_EQ(ltxSnapNumFrames(150), 153);
+  EXPECT_EQ(ltxSnapNumFrames(0), 1);
+}
+
+TEST(DiTLtx, OptionsAndDeviceParams) {
+  EnvGuard unset("TT_VIDEO_TRACED");
+  const auto ltx = make("tt-ltx-2.3-distilled", "bh-galaxy");
+  EXPECT_EQ(ltx->mesh(), (MeshShape{4, 8}));
+  const Json::Value o = ltx->adapterOptions({});
+  EXPECT_EQ(o["checkpoint"].asString(),
+            "Lightricks/LTX-2.3:ltx-2.3-22b-distilled-1.1.safetensors");
+  EXPECT_TRUE(o["traced"].asBool());
+  EXPECT_EQ(o["num_frames"].asInt(), 153);
+  EXPECT_EQ(o["height"].asInt(), 1088);
+  EXPECT_EQ(o["width"].asInt(), 1920);
+  EXPECT_EQ(o["fps"].asDouble(), 25.0);
+
+  const DeviceParams bh = ltx->deviceParams({true});
+  EXPECT_TRUE(bh.ring && bh.relaxedInit);
+  EXPECT_EQ(bh.routerPayloadBytes, 8192);
+  EXPECT_EQ(bh.l1SmallBytes, 32768);
+  EXPECT_EQ(bh.traceRegionBytes, 500'000'000);
+
+  // Without a trace there is no trace region of its own.
+  ::setenv("TT_VIDEO_TRACED", "0", 1);
+  const auto untraced = make("tt-ltx-2.3-distilled", "galaxy");
+  EXPECT_FALSE(untraced->adapterOptions({})["traced"].asBool());
+  EXPECT_FALSE(untraced->deviceParams({false}).traceRegionBytes.has_value());
+  EXPECT_EQ(untraced->deviceParams({false}).l1SmallBytes, 32768);
+}
+
+TEST(DiTLtx, OnlyTheGalaxyRingIsServed) {
+  expectRefused<std::invalid_argument>(
+      [] { make("tt-ltx-2.3-distilled", "t3k"); }, "DEVICE");
+  expectRefused<std::invalid_argument>(
+      [] { make("tt-ltx-2.3-distilled", "galaxy_quad"); }, "DEVICE");
+}
+
+TEST(DiTLtx, RefusesOtherShapes) {
+  const auto ltx = make("tt-ltx-2.3-distilled", "galaxy");
+  // The served shape, and what the server fills in by default, is accepted.
+  ltx->validate(
+      request(R"({"prompt":"x","duration":6.12,"num_inference_steps":20})"));
+  ltx->validate(
+      request(R"({"prompt":"x","duration":6,"fps":25,"aspect_ratio":"16:9"})"));
+  ltx->validate(
+      request(R"({"prompt":"x","num_frames":153,"height":1088,"width":1920})"));
+  ltx->validate(ltx->warmupRequest());
+  for (const auto& [body, part] :
+       std::vector<std::pair<std::string, std::string>>{
+           {R"({"prompt":"x","height":720})", "height=720"},
+           {R"({"prompt":"x","width":1280})", "width=1280"},
+           {R"({"prompt":"x","fps":24})", "fps="},
+           {R"({"prompt":"x","num_frames":81})", "num_frames=81"},
+           {R"({"prompt":"x","duration":4})", "num_frames=97"},
+           {R"({"prompt":"x","aspect_ratio":"9:16"})", "aspect_ratio=9:16"},
+           {R"({"prompt":"x","duration":6.12,"num_frames":145})",
+            "contradicts"}}) {
+    expectRefused<RequestError>([&] { ltx->validate(request(body)); }, part);
+  }
 }
 
 TEST(DiTRequestTest, ConvertsAServerRequestFieldByField) {
@@ -422,6 +508,59 @@ TEST(DiTExport, AFailedEncodeLeavesNoFileDescriptorTempFileOrOutput) {
   EXPECT_TRUE(fs::is_empty(dir.path)) << "partial output left behind";
 }
 
+namespace {
+
+/** A script called `ffmpeg`, first on PATH while this object lives. */
+struct FakeFfmpeg {
+  TempDir dir;
+  std::string oldPath;
+  explicit FakeFfmpeg(const std::string& script) {
+    const char* path = ::getenv("PATH");
+    oldPath = path ? path : "";
+    const fs::path file = dir.path / "ffmpeg";
+    std::ofstream(file) << script;
+    fs::permissions(file, fs::perms::owner_all);
+    ::setenv("PATH", (dir.path.string() + ":" + oldPath).c_str(), 1);
+  }
+  ~FakeFfmpeg() { ::setenv("PATH", oldPath.c_str(), 1); }
+};
+
+}  // namespace
+
+TEST(DiTExport, FfmpegDoesNotInheritTheServersDescriptors) {
+  // Reads its input to the end, then reports whether a descriptor the server
+  // left open without O_CLOEXEC (a socket, a device) reached this process.
+  FakeFfmpeg fake(
+      "#!/bin/sh\n"
+      "cat > /dev/null\n"
+      "if [ -e \"/proc/$$/fd/$TT_TEST_FD\" ]; then echo leaked; "
+      "else echo closed; fi > \"$TT_TEST_OUT\"\n");
+  TempDir dir;
+  const int inherited = ::open("/dev/null", O_RDONLY);
+  ASSERT_GE(inherited, 3);
+  const std::string report = (dir.path / "report").string();
+  EnvGuard fdVar("TT_TEST_FD", std::to_string(inherited).c_str());
+  EnvGuard outVar("TT_TEST_OUT", report.c_str());
+  std::vector<uint8_t> frames(2 * 32 * 32 * 3, 9);
+  EXPECT_NO_THROW(exportMp4({frames.data(), {2, 32, 32, 3}, DType::U8}, 8,
+                            dir.path.string()));
+  ::close(inherited);
+  EXPECT_EQ(slurp(report), "closed\n");
+}
+
+TEST(DiTExport, AnFfmpegThatCannotBeStartedSaysWhy) {
+  FakeFfmpeg fake("#!/no/such/interpreter\n");
+  TempDir dir;
+  std::vector<uint8_t> frames(2 * 32 * 32 * 3, 9);
+  expectRefused<std::runtime_error>(
+      [&] {
+        exportMp4({frames.data(), {2, 32, 32, 3}, DType::U8}, 8,
+                  dir.path.string());
+      },
+      "cannot start ffmpeg: No such file or directory");
+  EXPECT_TRUE(fs::is_empty(dir.path)) << "partial output left behind";
+}
+
 TEST(DiTExport, ExportDoesNotChangeTheSigpipeDisposition) {
   if (!haveFfmpeg()) GTEST_SKIP() << "ffmpeg not on PATH";
   struct sigaction before{};
@@ -480,6 +619,7 @@ struct FakeComm : Comm {
   std::vector<std::string> inbox;
   int barriers = 0;
   bool failBroadcast = false;
+  bool failCollect = false;
   void broadcast(const std::string& m) override {
     if (failBroadcast) throw std::runtime_error("mpi down");
     sent.push_back(m);
@@ -490,6 +630,13 @@ struct FakeComm : Comm {
     return m;
   }
   void barrier() override { ++barriers; }
+  std::vector<std::string> replies;      // what followers send rank 0
+  std::vector<std::string> sentReplies;  // what this (follower) rank replied
+  void reply(const std::string& m) override { sentReplies.push_back(m); }
+  std::vector<std::string> collectReplies() override {
+    if (failCollect) throw std::runtime_error("mpi down while collecting");
+    return replies;
+  }
 };
 
 struct StubRunner : IDiTRunner {
@@ -521,6 +668,11 @@ struct StubRunner : IDiTRunner {
   void close() override {
     events->push_back("close");
     if (closeFails) throw std::runtime_error("close failed");
+  }
+  std::string deviceFailure;  // checkDevice throws this when not empty
+  void checkDevice(int seed) override {
+    events->push_back("check " + std::to_string(seed));
+    if (!deviceFailure.empty()) throw std::runtime_error(deviceFailure);
   }
 };
 
@@ -639,6 +791,104 @@ TEST(DiTMultihost, FollowerStillReportsTheFatalErrorWhenCloseFails) {
   Follower follower(1, std::move(runner), comm);
   EXPECT_EQ(follower.run(), 1);
   EXPECT_EQ(events.back(), "close");
+}
+
+TEST(DiTMultihost, CanaryMessagesRoundTrip) {
+  const CanaryProbe deep = decodeCanary(encodeCanary(CanaryProbe{true, 42}));
+  EXPECT_TRUE(deep.deep);
+  EXPECT_EQ(deep.seed, 42);
+  EXPECT_FALSE(decodeCanary(encodeCanary(CanaryProbe{false, 0})).deep);
+  EXPECT_TRUE(isCanary(encodeCanary(CanaryProbe{})));
+  EXPECT_FALSE(isCanary(encodeShutdown()));
+  EXPECT_THROW(decodeCanary("CX1"), std::invalid_argument);
+}
+
+TEST(DiTMultihost, ShallowProbeNeedsEveryFollowerToAnswer) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->replies = {K_CANARY_OK, K_CANARY_OK};
+  LockstepRunner lockstep(std::make_unique<StubRunner>(&events), comm);
+  EXPECT_NO_THROW(lockstep.checkAlive());
+  ASSERT_EQ(comm->sent.size(), 1u);
+  EXPECT_FALSE(decodeCanary(comm->sent[0]).deep);
+  EXPECT_TRUE(events.empty());  // rank 0's device is not touched
+
+  comm->replies = {K_CANARY_OK, "busy elsewhere"};
+  try {
+    lockstep.checkAlive();
+    FAIL() << "a follower that did not answer ok must fail the probe";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("rank 2: busy elsewhere"),
+              std::string::npos);
+  }
+}
+
+TEST(DiTMultihost, FailedCollectOfProbeRepliesIsFatal) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->failCollect = true;
+  std::string fatal;
+  LockstepRunner lockstep(std::make_unique<StubRunner>(&events), comm,
+                          [&fatal](const std::string& why) { fatal = why; });
+  EXPECT_THROW(lockstep.checkAlive(), std::runtime_error);
+  EXPECT_NE(fatal.find("collecting the replies"), std::string::npos);
+}
+
+TEST(DiTMultihost, DeepProbeRunsOnEveryRankWithOneSeed) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->replies = {K_CANARY_OK};
+  auto stub = std::make_unique<StubRunner>(&events);
+  StubRunner* rank0 = stub.get();
+  LockstepRunner lockstep(std::move(stub), comm);
+  EXPECT_NO_THROW(lockstep.checkDevice(7));
+  EXPECT_EQ(decodeCanary(comm->sent.back()).seed, 7);
+  EXPECT_EQ(events.back(), "check 7");
+
+  // Rank 0 fails and a follower fails: both are reported, and the replies are
+  // still collected (the followers stay in step).
+  rank0->deviceFailure = "wrong result on chip(s) [1] of 8";
+  comm->replies = {"wrong result on chip(s) [5] of 8"};
+  try {
+    lockstep.checkDevice(8);
+    FAIL() << "a wrong chip must fail the probe";
+  } catch (const std::runtime_error& e) {
+    const std::string what = e.what();
+    EXPECT_NE(what.find("rank 0: wrong result on chip(s) [1]"),
+              std::string::npos);
+    EXPECT_NE(what.find("rank 1: wrong result on chip(s) [5]"),
+              std::string::npos);
+  }
+}
+
+TEST(DiTMultihost, FollowerAnswersCanaryProbes) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->inbox = {encodeCanary(CanaryProbe{false, 0}),
+                 encodeCanary(CanaryProbe{true, 3}), encodeRun(prompt("a")),
+                 encodeCanary(CanaryProbe{true, 4}), encodeShutdown()};
+  auto stub = std::make_unique<StubRunner>(&events);
+  stub->deviceFailure = "";
+  Follower follower(1, std::move(stub), comm);
+  EXPECT_EQ(follower.run(), 0);
+  const std::vector<std::string> expected = {"open",    "warmup",  "check 3",
+                                             "infer a", "check 4", "close"};
+  EXPECT_EQ(events, expected);
+  const std::vector<std::string> replies = {K_CANARY_OK, K_CANARY_OK,
+                                            K_CANARY_OK};
+  EXPECT_EQ(comm->sentReplies, replies);
+}
+
+TEST(DiTMultihost, FollowerReportsAFailedDeviceCheck) {
+  std::vector<std::string> events;
+  auto comm = std::make_shared<FakeComm>();
+  comm->inbox = {encodeCanary(CanaryProbe{true, 1}), encodeShutdown()};
+  auto stub = std::make_unique<StubRunner>(&events);
+  stub->deviceFailure = "wrong result on chip(s) [2] of 8";
+  Follower follower(1, std::move(stub), comm);
+  EXPECT_EQ(follower.run(), 0);  // a failed check does not end the job
+  ASSERT_EQ(comm->sentReplies.size(), 1u);
+  EXPECT_EQ(comm->sentReplies[0], "wrong result on chip(s) [2] of 8");
 }
 
 // -- MiniMax-H3 -------------------------------------------------------------
