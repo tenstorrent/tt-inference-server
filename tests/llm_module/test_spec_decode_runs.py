@@ -52,6 +52,18 @@ def test_ci_preset_keeps_three_concurrencies():
     assert _throughput(runs) == [("32k", 1), ("32k", 16), ("32k", 64)]
 
 
+def test_qwen4_preset_four_categories_and_32k_c1():
+    runs = build_runs("qwen4", max_concurrency=4)
+    assert _qualitative(runs) == [
+        "speed_bench_coding",
+        "speed_bench_reasoning",
+        "speed_bench_rag",
+        "speed_bench_writing",
+    ]
+    assert all(r.num_prompts == 80 and r.max_concurrency == 1 for r in runs[:4])
+    assert _throughput(runs) == [("32k", 1)]
+
+
 def test_throughput_preset_has_no_qualitative_runs():
     runs = build_runs("throughput")
     assert _qualitative(runs) == []

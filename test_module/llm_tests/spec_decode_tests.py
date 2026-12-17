@@ -150,9 +150,9 @@ def run_spec_decode(
     # not throughput, so the preset's sweep is capped at the spec's slots.
     device_spec = getattr(ctx.model_spec, "device_model_spec", None)
     # TEST ONLY: per-model throughput concurrencies when SPEC_DECODE_CONCURRENCIES is unset
-    # (CI dispatches cannot set env). The Qwen4 spec row has 4 seats and speculates solo, so 1/2/4.
+    # (CI dispatches cannot set env), ci preset only. The Qwen4 spec row has 4 seats and speculates solo, so 1/2/4.
     model_concurrencies = None
-    if not os.environ.get("SPEC_DECODE_CONCURRENCIES"):
+    if preset == "ci" and not os.environ.get("SPEC_DECODE_CONCURRENCIES"):
         model_concurrencies = _SPEC_DECODE_CONCURRENCIES_BY_MODEL_ID.get(
             getattr(ctx.model_spec, "model_id", None)
         )

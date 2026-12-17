@@ -44,6 +44,13 @@ CI_QUALITATIVE_CATEGORIES: Tuple[str, ...] = ("coding",)
 CI_THROUGHPUT_ISLS: Tuple[str, ...] = ("32k",)
 CI_THROUGHPUT_CONCURRENCIES: Tuple[int, ...] = (1, 16, 64)
 
+# TEST ONLY: the 'qwen4' preset (Qwen4 spec row, speculates solo): four
+# qualitative categories at concurrency 1 (80 prompts each) plus throughput
+# 32k at concurrency 1 only. Report-only.
+QWEN4_QUALITATIVE_CATEGORIES: Tuple[str, ...] = ("coding", "reasoning", "rag", "writing")
+QWEN4_THROUGHPUT_ISLS: Tuple[str, ...] = ("32k",)
+QWEN4_THROUGHPUT_CONCURRENCIES: Tuple[int, ...] = (1,)
+
 # Every SPEED-Bench qualitative category holds exactly 80 prompts. aiperf does
 # max(10, concurrency*2) == 10 for conc=1, so the count must be passed
 # explicitly to consume the whole category. The default SHUFFLE sampler draws
@@ -151,6 +158,11 @@ _PRESETS = {
     ),
     "throughput": _Preset(
         (), SPEED_BENCH_THROUGHPUT_ISLS, THROUGHPUT_CONCURRENCY_SWEEP
+    ),
+    "qwen4": _Preset(
+        QWEN4_QUALITATIVE_CATEGORIES,
+        QWEN4_THROUGHPUT_ISLS,
+        QWEN4_THROUGHPUT_CONCURRENCIES,
     ),
 }
 

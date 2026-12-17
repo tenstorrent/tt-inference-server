@@ -749,7 +749,7 @@ def parse_arguments():
     spec_decode_group.add_argument(
         "--spec-decode-preset",
         type=str,
-        choices=["ci", "full", "throughput"],
+        choices=["ci", "full", "throughput", "qwen4"],
         default="full",
         help="Preset for --spec-decode (default: full). 'ci' is a short regression sweep; "
         "'throughput' skips the qualitative categories and runs only the throughput grid. "
