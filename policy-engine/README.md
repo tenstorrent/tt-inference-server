@@ -397,7 +397,9 @@ and every other stage still run first. See
 config/examples/request-portal/policy-engine.yml`). Set the upstream's `response_timeout` to at
 least the longest portal route timeout, and list the job-submitting paths explicitly rather than
 with a `**` glob so that polling, downloading and cancelling a video job still reach the media
-server directly.
+server directly. The generation API has one submit path per model
+(`POST /v1/generations/{org}/{model}`, in any case), so the example matches it with a
+`path_regex` that accepts any model; its jobs are polled at `/v1/jobs/{id}`, which stays direct.
 
 ## Performance
 

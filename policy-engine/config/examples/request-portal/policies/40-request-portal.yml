@@ -29,10 +29,27 @@ match:
     - /v1/images/image-to-image
     - /image/generations        # deprecated aliases, served by the same media-server handlers
     - /image/edits
+    - /image/image-to-image
     - /v1/videos/generations
     - /v1/videos/generations/i2v
     - /v1/videos/generations/i2v/upload
     - /v1/videos/generations/ref2va
     - /video/generations
+    - /video/generations/i2v
+    - /video/generations/i2v/upload
+route:
+  proxy: portal
+---
+# The generation API: one submit endpoint per model, POST /v1/generations/{org}/{model}
+# (flux, ideogram, qwen-image-edit, ltx, wan, minimax-h3, ...). It answers 202 with a
+# job that is polled at GET /v1/jobs/{id}, so only the submit goes through the portal.
+# Polling, downloading and cancelling a job are other paths and stay direct.
+name: request-portal-generations
+description: Generation API submits are queued by the request portal instead of going straight to the media server.
+priority: 60
+match:
+  method: POST
+  # Any case: the media server lowercases /v1/generations/ paths before routing.
+  path_regex: '(?i)^/v1/generations/[^/]+/[^/]+/?$'
 route:
   proxy: portal
