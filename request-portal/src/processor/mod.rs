@@ -22,7 +22,14 @@
 //! task. A processor that dies loses nothing: its unfinished tasks run again
 //! elsewhere, unless the caller has given up by then, in which case they are
 //! skipped (see `tt-deadline`).
+//!
+//! A completion the brokers do not take is retried (see [`publish`]) until the
+//! caller's deadline. Only then is the task let go: the caller has been
+//! answered with a timeout, so running the task again would produce a result
+//! that nobody can receive, and leaving it unacknowledged would hold back the
+//! offset commit for every task after it.
 
+pub mod publish;
 pub mod upstream;
 
 use std::collections::HashMap;
@@ -48,6 +55,7 @@ use crate::observability::metrics::{
 };
 use upstream::Upstream;
 
+use publish::publish;
 struct Shared {
     instance: String,
     producer: Arc<dyn Producer>,
@@ -289,10 +297,11 @@ async fn run_topic(
 }
 
 /// Run one task and acknowledge it. Acknowledging is unconditional: whatever
-/// happened (even a panic), the task is finished from the queue's point of
-/// view, because running it again would not turn out differently. The only
-/// tasks that are *not* acknowledged are those cut off by a shutdown or a
-/// crash, which is exactly when running them again is right.
+/// happened (even a panic, or a completion that could not be delivered before
+/// the caller's deadline), the task is finished from the queue's point of view,
+/// because running it again would not turn out differently. The only tasks
+/// that are *not* acknowledged are those cut off by a shutdown or a crash,
+/// which is exactly when running them again is right.
 async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consumer>, d: Delivery) {
     let _inflight = GaugeGuard::new(&topic.handles.inflight);
     let (partition, offset) = (d.partition, d.offset);
@@ -331,7 +340,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
                 };
                 let _ = shared
                     .producer
-                    .send(completion.into_record(&reply, now_ms()))
+                    .send(completion.to_record(&reply, now_ms()))
                     .await;
             }
             return;
@@ -370,27 +379,48 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 
-    let outcome = result.outcome;
+    let exec_ms = Some(exec.as_millis() as u64);
+    let attempts = result.attempts;
     let completion = Completion {
         id: env.id,
         reply_to: env.reply.instance.to_string(),
-        outcome,
+        outcome: result.outcome,
         status: result.status,
         headers: result.headers,
         body: result.body,
         queue_ms,
-        exec_ms: Some(exec.as_millis() as u64),
-        attempts: result.attempts,
+        exec_ms,
+        attempts,
         processor: shared.instance.clone(),
         detail: result.detail,
     };
+    // The caller waits until the envelope's deadline; past it, nobody needs
+    // the completion any more.
+    let patience = Duration::from_millis((env.deadline_ms - now_ms()).max(0) as u64);
     let completion_sent = Instant::now();
-    match shared
-        .producer
-        .send(completion.into_record(&env.reply, now_ms()))
-        .await
-    {
-        Ok(()) => {
+    let published = publish(
+        shared.producer.as_ref(),
+        completion,
+        &env.reply,
+        patience,
+        &topic.handles.retries_completion,
+        || Completion {
+            id: env.id,
+            reply_to: env.reply.instance.to_string(),
+            outcome: Outcome::ResponseTooLarge,
+            status: 502,
+            headers: Vec::new(),
+            body: bytes::Bytes::new(),
+            queue_ms,
+            exec_ms,
+            attempts,
+            processor: shared.instance.clone(),
+            detail: Some("the response does not fit in a message on the completions topic".into()),
+        },
+    )
+    .await;
+    match published {
+        Ok(outcome) => {
             topic
                 .handles
                 .completion
@@ -403,7 +433,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
         }
         Err(e) => {
             topic.handles.result(TaskResult::CompletionLost).inc();
-            tracing::error!(id = %env.id, topic = %topic.name, error = %e, "the task ran but its completion could not be delivered");
+            tracing::error!(id = %env.id, topic = %topic.name, error = %e, "the task ran but its completion could not be delivered; giving it up");
         }
     }
 }

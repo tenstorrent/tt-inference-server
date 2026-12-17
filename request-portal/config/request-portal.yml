@@ -45,13 +45,18 @@ kafka:
 # these, and `topics create` provisions these. On a multi-node cluster also set
 # `replication_factor: 3` on each (the default, 1, suits a single node).
 #
+# The names share the `request-portal.` prefix, like the completions topic
+# below, so they are recognizable (and cannot collide with someone else's
+# `image`) on a Kafka cluster that other services use. Rename them freely, but
+# keep the routes' `topic:` and any `--topics` flag in step.
+#
 # `max_message_bytes` is the largest request the topic carries. tt-media-server
 # accepts up to 64,000,000 characters of inline base64 media per request (a 30 MB
 # image is 40 MB as base64), so topics that carry such requests get 64MiB. A
 # topic with no setting gets 32MiB.
 topics:
   # Interactive image generation.
-  image:
+  request-portal.image:
     partitions: 12             # >= the number of processor instances you will run
     retention: 1h              # a task is only useful until its caller gives up
     max_message_bytes: 64MiB   # request body + headers must fit
@@ -61,7 +66,7 @@ topics:
 
   # A separate lane for urgent work: its own queue, so a backlog of normal
   # requests never delays it, and its own capacity.
-  image-priority:
+  request-portal.image-priority:
     partitions: 6
     retention: 1h
     max_message_bytes: 64MiB
@@ -69,7 +74,7 @@ topics:
     concurrency: 4
     request_timeout: 10m
 
-  video:
+  request-portal.video:
     partitions: 6
     retention: 1h
     max_message_bytes: 64MiB   # image-to-video bodies carry base64 media too
@@ -96,20 +101,45 @@ routes:
       method: POST
       path: ['/v1/images/**', '/image/**']
       headers: [{ name: x-priority, equals: high }]
-    topic: image-priority
+    topic: request-portal.image-priority
 
   - name: images
     match:
       method: POST
       path: ['/v1/images/**', '/image/**']     # '{id}' / '*' = one segment, trailing '**' = the rest
-    topic: image
+    topic: request-portal.image
 
   - name: videos
     match:
       method: POST
       path: ['/v1/videos/**', '/video/**']
-    topic: video
+    topic: request-portal.video
     timeout: 30m               # how long the caller is kept waiting for this route
+
+  # The generation API: one submit path per model, POST /v1/generations/{org}/{model}.
+  # Only the model says whether it makes images or videos, so the image models
+  # are listed (by family, in any case: tt-media-server lowercases these paths)
+  # and every other model is a video model. A new image model needs its family
+  # added to the regex, or it lands on the video topic. A job is polled and
+  # downloaded at /v1/jobs/{id}..., which is not routed here: the policy engine
+  # sends those straight to the media server.
+  - name: generations-image-priority
+    match:
+      method: POST
+      path_regex: &image_models '(?i)^/v1/generations/(black-forest-labs/flux|ideogram-ai/ideogram|qwen/qwen-image)[^/]*/?$'
+      headers: [{ name: x-priority, equals: high }]
+    topic: request-portal.image-priority
+
+  - name: generations-images
+    match: { method: POST, path_regex: *image_models }
+    topic: request-portal.image
+
+  - name: generations-videos
+    match:
+      method: POST
+      path_regex: '(?i)^/v1/generations/[^/]+/[^/]+/?$'
+    topic: request-portal.video
+    timeout: 30m
 
 # The inference servers processors call. A base path is allowed.
 upstreams:

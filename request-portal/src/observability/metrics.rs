@@ -409,6 +409,7 @@ pub struct TopicHandles {
     pub upstream_status: [IntCounter; 4],
     pub retries_status: IntCounter,
     pub retries_connect: IntCounter,
+    pub retries_completion: IntCounter,
     pub queue: Histogram,
     pub exec: Histogram,
     pub completion: Histogram,
@@ -457,7 +458,7 @@ impl ProcessorFamilies {
             retries: counter_vec(
                 r,
                 "portal_processor_retries_total",
-                "Attempts repeated because the inference server was busy or unreachable.",
+                "Attempts repeated: to the inference server because it was busy or unreachable, or of a completion the brokers did not take.",
                 &["topic", "reason"],
             ),
             queue: histogram_vec(
@@ -504,6 +505,7 @@ impl ProcessorMetrics {
                     upstream_status: CLASSES.map(|c| f.status.with_label_values(&[t, c])),
                     retries_status: f.retries.with_label_values(&[t, "status"]),
                     retries_connect: f.retries.with_label_values(&[t, "connect"]),
+                    retries_completion: f.retries.with_label_values(&[t, "completion"]),
                     queue: f.queue.with_label_values(&[t]),
                     exec: f.exec.with_label_values(&[t]),
                     completion: f.completion.with_label_values(&[t]),

@@ -338,13 +338,18 @@ pub struct Completion {
 }
 
 impl Completion {
-    pub fn into_record(self, to: &ReplyAddress, timestamp_ms: i64) -> OutRecord {
+    /// The record to publish. It borrows, so a completion that was not
+    /// acknowledged can be sent again; the body is shared, not copied.
+    pub fn to_record(&self, to: &ReplyAddress, timestamp_ms: i64) -> OutRecord {
         let mut h = Headers::with_capacity(10 + self.headers.len());
         h.push(key::VERSION, Bytes::from_static(VERSION.as_bytes()));
         h.push(key::KIND, Bytes::from_static(KIND_COMPLETION.as_bytes()));
         let id = Bytes::from(self.id.to_string());
         h.push(key::ID, id.clone());
-        h.push(key::REPLY_TO, Bytes::from(self.reply_to));
+        h.push(
+            key::REPLY_TO,
+            Bytes::copy_from_slice(self.reply_to.as_bytes()),
+        );
         h.push(
             key::OUTCOME,
             Bytes::from_static(self.outcome.as_str().as_bytes()),
@@ -357,10 +362,15 @@ impl Completion {
             h.push(key::EXEC_MS, Bytes::from(ms.to_string()));
         }
         h.push(key::ATTEMPTS, Bytes::from(self.attempts.to_string()));
-        h.push(key::PROCESSOR, Bytes::from(self.processor));
-        if let Some(mut detail) = self.detail {
-            truncate_utf8(&mut detail, MAX_DETAIL);
-            h.push(key::DETAIL, Bytes::from(detail));
+        h.push(
+            key::PROCESSOR,
+            Bytes::copy_from_slice(self.processor.as_bytes()),
+        );
+        if let Some(detail) = &self.detail {
+            h.push(
+                key::DETAIL,
+                Bytes::copy_from_slice(truncated_utf8(detail, MAX_DETAIL).as_bytes()),
+            );
         }
         push_http_headers(&mut h, &self.headers);
         OutRecord {
@@ -368,7 +378,7 @@ impl Completion {
             partition: Some(to.partition),
             key: id,
             headers: h,
-            payload: self.body,
+            payload: self.body.clone(),
             timestamp_ms,
         }
     }
@@ -410,14 +420,15 @@ impl Completion {
     }
 }
 
-fn truncate_utf8(s: &mut String, max: usize) {
-    if s.len() > max {
-        let mut cut = max;
-        while !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        s.truncate(cut);
+fn truncated_utf8(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
     }
+    let mut cut = max;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
 }
 
 #[cfg(test)]
@@ -681,7 +692,7 @@ mod tests {
     #[test]
     fn completion_round_trips_and_is_addressed_to_the_reply_partition() {
         let c = completion();
-        let record = c.clone().into_record(&reply(), 9);
+        let record = c.to_record(&reply(), 9);
         assert_eq!(&*record.topic, "request-portal.completions");
         assert_eq!(
             record.partition,
@@ -712,7 +723,7 @@ mod tests {
         c.status = 502;
         c.body = Bytes::new();
         c.detail = Some("é".repeat(1000));
-        let d = delivered(c.into_record(&reply(), 0));
+        let d = delivered(c.to_record(&reply(), 0));
         let back = Completion::from_delivery(&d).unwrap();
         assert_eq!(back.outcome, Outcome::UpstreamUnreachable);
         let detail = back.detail.unwrap();
@@ -729,7 +740,7 @@ mod tests {
             Completion::from_delivery(&req),
             Err(EnvelopeError::WrongKind { .. })
         ));
-        let comp = delivered(completion().into_record(&reply(), 0));
+        let comp = delivered(completion().to_record(&reply(), 0));
         assert!(matches!(
             RequestEnvelope::from_delivery(&comp),
             Err(EnvelopeError::WrongKind { .. })
@@ -738,7 +749,7 @@ mod tests {
 
     #[test]
     fn completions_with_nonsense_status_or_outcome_are_rejected() {
-        let good = completion().into_record(&reply(), 0);
+        let good = completion().to_record(&reply(), 0);
         for (k, v) in [
             (key::STATUS, "99"),
             (key::STATUS, "600"),

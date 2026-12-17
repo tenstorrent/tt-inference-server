@@ -85,17 +85,17 @@ target/release/request-portal sender &                  # listens on :8090, admi
 
 curl -s localhost:8090/v1/images/generations -H 'content-type: application/json' -d '{"prompt": "a cat"}'
 target/release/request-portal explain POST /v1/images/generations -H 'x-priority: high'
-#   → [0] image-priority  MATCHES ... topic: image-priority
+#   → [0] image-priority  MATCHES ... topic: request-portal.image-priority
 ```
 
 Useful commands (all take `-c config/request-portal.yml`, the default, or `REQUEST_PORTAL_CONFIG`):
 
 ```bash
-request-portal check [--mode sender|processor|both] [--print]   # validate; print what it builds
+request-portal check [--mode sender|processor|both] [--print]   # validate; print what it builds (secrets shown as <redacted>)
 request-portal explain POST /v1/images/generations -H 'x-priority: high'   # which route, which topic; runs nothing
 request-portal topics create        # create the missing topics, leave existing ones alone
 request-portal topics list          # which exist; exits 1 if one is missing or its message limit is too small
-request-portal sender | processor [--topics image,image-priority]
+request-portal sender | processor [--topics request-portal.image,request-portal.image-priority]
 ```
 
 ## How a request flows
@@ -124,13 +124,17 @@ The caller sees extra response headers: `x-portal-id`, `x-portal-queue-ms`, `x-p
 ### Topics
 
 `topics:` in the config is the list of queues a deployment supports. Routes can only point at
-one of them, processors drain these, and `request-portal topics create` provisions them.
+one of them, processors drain these, and `request-portal topics create` provisions them. The
+shipped names (`request-portal.image`, `request-portal.image-priority`, `request-portal.video`)
+share a prefix with the completions topic (`request-portal.completions`), so they are
+recognizable, and cannot collide with another service's `image`, on a shared Kafka cluster;
+this document calls them the `image`, `image-priority` and `video` lanes for short.
 
 ```yaml
 topics:
-  image:          { partitions: 12, upstream: media, concurrency: 8,  max_message_bytes: 64MiB, retention: 1h }
-  image-priority: { partitions: 6,  upstream: media, concurrency: 4,  max_message_bytes: 64MiB }
-  video:          { partitions: 6,  upstream: media, concurrency: 2,  max_message_bytes: 64MiB, request_timeout: 30m }
+  request-portal.image:          { partitions: 12, upstream: media, concurrency: 8,  max_message_bytes: 64MiB, retention: 1h }
+  request-portal.image-priority: { partitions: 6,  upstream: media, concurrency: 4,  max_message_bytes: 64MiB }
+  request-portal.video:          { partitions: 6,  upstream: media, concurrency: 2,  max_message_bytes: 64MiB, request_timeout: 30m }
 ```
 
 `max_message_bytes` is the largest envelope the topic accepts, which makes it the limit of the
@@ -149,26 +153,48 @@ The mapping from an API to a topic, first match wins, same vocabulary as the pol
 routes:
   - name: image-priority
     match: { method: POST, path: ['/v1/images/**', '/image/**'], headers: [{ name: x-priority, equals: high }] }
-    topic: image-priority
+    topic: request-portal.image-priority
   - name: images
     match: { method: POST, path: ['/v1/images/**', '/image/**'] }
-    topic: image
+    topic: request-portal.image
   - name: videos
     match: { method: POST, path: ['/v1/videos/**', '/video/**'] }
-    topic: video
+    topic: request-portal.video
     timeout: 30m               # how long this route's callers wait for a result
+  # The generation API, POST /v1/generations/{org}/{model}: the model is the only thing that
+  # says image or video, so the image models are listed (any case) and the rest are videos.
+  - name: generations-image-priority
+    match:
+      method: POST
+      path_regex: &image_models '(?i)^/v1/generations/(black-forest-labs/flux|ideogram-ai/ideogram|qwen/qwen-image)[^/]*/?$'
+      headers: [{ name: x-priority, equals: high }]
+    topic: request-portal.image-priority
+  - name: generations-images
+    match: { method: POST, path_regex: *image_models }
+    topic: request-portal.image
+  - name: generations-videos
+    match: { method: POST, path_regex: '(?i)^/v1/generations/[^/]+/[^/]+/?$' }
+    topic: request-portal.video
+    timeout: 30m
 ```
 
-Path globs: `*` or `{id}` is one segment, a trailing `**` is zero or more. (In a YAML flow list,
-quote a glob that contains braces: `['/a/{id}/c']`.) A request no route accepts is answered `404`
-`no_route` and never queued; there is no implicit default. `request-portal explain` shows the
-verdict of every route for a request.
+Path globs: `*` or `{id}` is one segment, a trailing `**` is zero or more; `path_regex` is a
+[Rust regex](https://docs.rs/regex) on the path (start it with `(?i)` to ignore case, as the
+media server does for `/v1/generations/` paths). (In a YAML flow list, quote a glob that contains
+braces: `['/a/{id}/c']`.) A request no route accepts is answered `404` `no_route` and never
+queued; there is no implicit default. `request-portal explain` shows the verdict of every route
+for a request.
+
+Only calls that *submit* work are routed: polling a job (`GET /v1/jobs/{id}`), downloading its
+output and cancelling it are other paths, which the policy engine sends straight to the media
+server (queued behind a backlog, a cancel would arrive after the job it meant to stop). A new
+image model needs its family added to the image regex, or its submits land on the video topic.
 
 ### Lanes
 
 Kafka has no message priorities, and a priority *within* a topic could not be honoured without
 reading everything. A lane is a topic of its own: its own partitions, its own `concurrency`, its
-own processors (`request-portal processor --topics image-priority` dedicates an instance to one).
+own processors (`request-portal processor --topics request-portal.image-priority` dedicates an instance to one).
 A header such as `x-priority: high` selects a lane by route; **set it in the policy engine, from
 the tenant, and strip any client-supplied one**: the header is a trust boundary.
 
@@ -181,7 +207,9 @@ topic share its partitions, which makes `partitions` the most that can work at o
 than you will have processors. Measured on Redpanda, two processors in one group ran 1,536 and
 1,464 of 3,000 requests: 3,000 executions.
 
-The group is `<processor.consumer_group>.<topic>`, so **every processor of a deployment must have
+The group is `<processor.consumer_group>.<topic>` (`request-portal.request-portal.image` with the
+shipped names: redundant to read, but a plain rule, and it keeps one deployment's groups apart
+from another's on a shared cluster), so **every processor of a deployment must have
 the same `consumer_group`** (the default does). A processor with another value is a second group,
 and every group gets its own copy of every envelope: in the same test a third processor in a
 different group ran all 3,000, so 3,000 requests cost 6,000 executions while every caller saw a
@@ -252,7 +280,7 @@ shows the JSON the client sent. Everything else is in record headers:
 The value of a completion is the response body, again untouched. What it looks like on the broker:
 
 ```
-$ rpk topic consume image -n 1 --format 'key: %k\nheaders: %h{%k=%v ; }\nvalue: %v\n'
+$ rpk topic consume request-portal.image -n 1 --format 'key: %k\nheaders: %h{%k=%v ; }\nvalue: %v\n'
 key: 01a27ab9-0389-7628-a88f-3f0da5ad9ae3
 headers: tt-v=1 ; tt-kind=request ; tt-id=01a27ab9-... ; tt-method=POST ; tt-path=/v1/images/generations ;
          tt-route=images ; tt-deadline=1797355575145 ; tt-reply-topic=request-portal.completions ;
@@ -268,14 +296,30 @@ value: {"prompt":"a cat on a skateboard"}
   nothing: the broker hands its partitions to another instance after `session_timeout`, which
   runs what was unfinished. The price is that a task can run twice (once, cut off, and once
   again) after a crash; a duplicate completion is dropped by the sender.
+- **A completion the brokers do not take is retried**, with backoff, until the caller's deadline
+  (`portal_processor_retries_total{reason="completion"}`), so a broker outage while a task runs
+  costs the caller nothing it would not have lost anyway. Past the deadline the caller has had its
+  `504`, and the task is let go and acknowledged (`completion_lost`, logged at error level):
+  running it again could not get a result to anyone, and leaving it unacknowledged would hold
+  back the offset commit for every task behind it. A completion refused as too large for the
+  completions topic is replaced at once by a short `502 response_too_large`, rather than left to
+  time out. A processor that is stopped (or dies) mid-retry acknowledges nothing, so the task
+  runs again elsewhere.
 - **Deadlines.** Every envelope says when its caller will have given up (`route.timeout`, or
   `sender.request_timeout`). A processor skips a task past its deadline, so a backlog that
   outlives its callers is drained without spending inference time on it. This needs clocks
-  within a second or two (NTP).
+  within a second or two (NTP). The sender counts the same deadline from the moment the request
+  arrives: receiving the upload (`sender.body_read_timeout` at most), getting the record
+  acknowledged by the brokers and waiting for the result all draw on it, so a stalled upload or
+  unreachable brokers end in a `408` or `503` at the deadline, not minutes later, and the
+  request's memory is released then.
 - **Retries only where they cannot duplicate work.** Connection refused (nothing was sent) and
-  429/503 (the server said "not now") are retried with exponential backoff and jitter, honouring
-  `Retry-After`, until the attempts or the deadline run out; at the end the server's last
-  answer is relayed. A timeout, or a connection lost mid-response, is never retried: the server
+  429/503 (the server said "not now") are retried with exponential backoff and jitter (at most
+  `max_backoff`), until the attempts or the deadline run out; at the end the server's last
+  answer is relayed. A `Retry-After` is a floor on the wait and is honoured even when it is
+  longer than `max_backoff` (the media server asks for 60s when its job queue is full): only the
+  deadline bounds it, and a wait that would not fit before it is not made, the 429/503 being
+  relayed instead. A timeout, or a connection lost mid-response, is never retried: the server
   may be halfway through a generation, and these calls are not idempotent.
 - **Backpressure.** Tasks are read only when a slot is free, so an overloaded server slows its
   topic's consumption and the backlog stays in the broker. If the brokers cannot keep up, the
@@ -289,9 +333,10 @@ value: {"prompt":"a cat on a skateboard"}
 | No route for the request | `404`, `no_route` |
 | Body over the route's limit | `413`, `body_too_large` (the sender reads and discards a moderately oversized upload so the client can receive this) |
 | Path with an encoded slash, NUL | `400`, `invalid_path` |
-| Brokers unreachable, queue full | `503`, `queue_unavailable` / `queue_full`, `Retry-After: 1` |
+| Brokers unreachable, queue full | `503`, `queue_unavailable` / `queue_full`, `Retry-After: 1` (`queue_unavailable` also when the brokers had not acknowledged the request by the route's timeout) |
 | More than `max_inflight_requests` parked | `503`, `overloaded` |
 | More than `max_buffered_bytes` of request bodies held | `503`, `overloaded`, `Retry-After: 1` (the body is discarded as it arrives, so the client can receive this) |
+| The body did not arrive within `body_read_timeout` or the route's timeout | `408`, `body_timeout` |
 | No result within the route's timeout | `504`, `timeout` (the task is skipped if it is still queued past its deadline) |
 | The inference server unreachable after retries | `502`, `upstream_unreachable` |
 | The inference server too slow | `504`, `upstream_timeout` |
@@ -328,15 +373,19 @@ instruction. Redpanda's default message limit is 1 MiB; a topic left at it rejec
   then waits behind everything already inside the server; a crash re-runs everything that was in
   flight; memory grows with it (`concurrency` × the request and response sizes). The sum over the
   topics that share an upstream is what that server sees: there is no per-upstream cap.
-- *What it meters.* Only calls that last as long as the work does, like tt-media-server's image
-  endpoints. Its video endpoints answer `202` with a job id at once and are polled at
-  `/v1/jobs/{id}`: a task there ends when the job is accepted, `concurrency` only limits how fast
+- *What it meters.* Only calls that last as long as the work does, like tt-media-server's
+  `/v1/images/...` endpoints. Its video endpoints and its generation API
+  (`POST /v1/generations/{org}/{model}`, the image models too) answer `202` with a job id at once
+  and are polled at `/v1/jobs/{id}`: a task there ends when the job is accepted, `concurrency` only limits how fast
   jobs are submitted, and the server's own queue is the real one. The portal still earns its place
   there (the submission is durable, and a 429 with `Retry-After` is retried with backoff until the
   deadline instead of failing the caller), but it does not meter the devices.
 - *Large bodies* (base64 images). The sender holds a body in memory while it reads it and until
   the brokers have the record, and a processor holds, per running task, the request, the response
-  and the producer's copy of the completion (0.7 GiB for eight 64 MB tasks). The sender's share is
+  and the producer's copy of the completion (0.7 GiB for eight 64 MB tasks). The response stays
+  held until its completion is acknowledged, which is what lets a failed send be retried: during
+  a broker outage that is until the brokers return or the caller's deadline passes, so
+  `concurrency` × the response size is the most a processor holds for it. The sender's share is
   bounded by `sender.max_buffered_bytes` (1 GiB): charged as bytes arrive, returned when the
   brokers acknowledge the record (not while the request waits for its result), and a request that
   would exceed it gets `503 overloaded` with `Retry-After: 1`, its body discarded as it arrives so
@@ -378,6 +427,16 @@ instruction. Redpanda's default message limit is 1 MiB; a topic left at it rejec
   not this. librdkafka reports an outage as one error per connection attempt, about twenty a
   second per consumer, so the portal logs each distinct message at most once every 10 s per
   client and says how many it swallowed (`"suppressed": 194`).
+- *The brokers go away while a task finishes, or while a request arrives.* The result is not
+  thrown away, and the caller is not held past its deadline. Measured against Redpanda with a
+  producer `message.timeout.ms` of 2 s, killing the broker for about 7 s while a 4 s task ran:
+  the call was answered `200` after 13.8 s, its completion having been retried 4 times and the
+  task run once (before completions were retried, the same experiment ended in a `504` at the
+  caller's 90 s deadline with `completion_lost` counted, although the inference had succeeded).
+  With the broker frozen (SIGSTOP) when a request arrived and a 3 s route timeout: `503
+  queue_unavailable` at 3.0 s (before, the call was still held after 30 s, bounded only by the
+  producer's 60 s delivery timeout), and the records that reached the topic after the broker
+  resumed were skipped as expired.
 - *A Kafka client fails for good.* librdkafka's "fatal" errors (an idempotent producer that can
   no longer keep its guarantees, a consumer fenced by another with the same
   `group.instance.id`) leave the client unusable. The process then exits with an error and
@@ -434,7 +493,7 @@ inference server). What to get right:
 | `portal_sender_inflight_requests`, `_buffered_bytes`, `_completions_total{result}` | parked requests; request body bytes held in memory (limit `sender.max_buffered_bytes`); completions matched / unknown (caller gone) / foreign (another sender's) / invalid |
 | `portal_processor_tasks_total{topic,result}` | `ok`, `upstream_unreachable`, `upstream_timeout`, `response_too_large`, `internal`, `expired`, `invalid`, `completion_lost` |
 | `portal_processor_queue_seconds`, `_exec_seconds`, `_completion_seconds{topic}` | wait in the topic; time on the server; time to get the completion acknowledged |
-| `portal_processor_inflight_tasks`, `_retries_total{topic,reason}`, `_upstream_responses_total{topic,class}` | running; retried (status / connect); the server's answers by class |
+| `portal_processor_inflight_tasks`, `_retries_total{topic,reason}`, `_upstream_responses_total{topic,class}` | running; retried (status / connect / completion); the server's answers by class |
 
 Consumer lag per topic is Redpanda's own (`rpk group describe request-portal.<topic>`).
 
@@ -588,9 +647,14 @@ BROKERS=127.0.0.1:19092 scripts/bench.sh     # oha -> sender -> Redpanda -> proc
 
 The integration tests drive the real sender and processor over real sockets against a
 programmable mock inference server ([tests/common/mod.rs](tests/common/mod.rs)): fidelity of the
-call, routing, path hygiene, every failure mapping, retries, expiry, per-topic concurrency,
-3,000 concurrent requests each getting their own answer, two senders sharing a reply partition,
-graceful shutdown, a priority lane overtaking a backlog. The Redpanda tests add the envelope as
+call, routing, path hygiene, every failure mapping, retries (`Retry-After` included), expiry,
+per-topic concurrency, 3,000 concurrent requests each getting their own answer, two senders
+sharing a reply partition, graceful shutdown, a priority lane overtaking a backlog, completions
+retried until the caller's deadline, a stalled queue or upload answered at the route's timeout.
+Two more files check what is shipped: `tests/shipped_config.rs` (the shipped config loads in
+every mode and routes each of the media server's submit APIs, the generation API included, to
+the topic it promises) and `tests/cli.rs` (`check` never prints a credential, run as the real
+binary). The Redpanda tests add the envelope as
 it is on the broker, 8 MiB bodies each way, work shared by the processors of a group, offsets
 committed across a restart, a **SIGKILLed processor's task being run again by another**, a
 processor fenced by a duplicate static member exiting instead of idling, topic provisioning, and

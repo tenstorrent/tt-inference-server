@@ -17,7 +17,7 @@ Redpanda, per topic, and executes them on an inference server. When the call is 
 completion goes back to Redpanda per id; the sender, once it gets the completion, returns the
 result to its caller as if it had been an inference server all along. The topics a deployment
 supports come from config, and so does the mapping from an API (`/v1/images/generations`) to a
-topic (`image`, `image-priority`). It has to sustain more than 10,000 requests per second
+topic (`request-portal.image`, `request-portal.image-priority`). It has to sustain more than 10,000 requests per second
 without adding noticeable overhead, and be shipped with tests, Docker images, and validated
 against Redpanda.
 
@@ -95,13 +95,30 @@ processor skips what has expired. The remaining cost of a crash is therefore at 
 duplicate of what was running", and a duplicate completion is dropped by the sender (nobody is
 waiting for that id any more).
 
+**A completion that does not get through is retried, until its caller has given up.** The
+inference call has been paid for by then, so a broker outage or a full producer queue while a
+task finishes must not throw the result away: the processor retries the send with backoff
+(100 ms doubling to 5 s, with jitter) until the envelope's deadline
+([src/processor/publish.rs](../src/processor/publish.rs)). Only then does it let the task go.
+It *acknowledges* it rather than leaving it unacknowledged, for two reasons. The sender has
+already answered the caller with a `504`, so running the task again would produce a result
+nobody can receive (a redelivered task is skipped as expired anyway), and an unacknowledged task
+pins the partition's commit frontier for as long as the process lives, so every task behind it
+would be re-run after the next restart. A completion the brokers refuse as too large is the
+one case where retrying is pointless; it is replaced at once by a short `502
+response_too_large`, so the caller gets an error instead of a timeout. A processor that is
+stopped mid-retry acknowledges nothing, and the task runs again elsewhere.
+
 This is the right default for inference: running a generation twice after a crash is a waste;
 *losing* it is a failed request. The test suite kills a real processor process (SIGKILL) with
 a task running and checks that another one runs it and the caller gets exactly one answer.
 
 **Retries only where they cannot duplicate work.** The processor retries a refused connection
 (nothing was sent) and an explicit `429`/`503` (the server said "not now" before doing any
-work), with exponential backoff and jitter, honouring `Retry-After`. It never retries after a
+work), with exponential backoff and jitter (capped by `max_backoff`). A `Retry-After` is a floor
+on the wait, and is not capped: the server knows when it will be ready, and the media server
+asks for 30 to 60 seconds when it is not. The caller's deadline is what bounds the wait. A wait
+that does not fit before it is not made and the 429/503 is relayed. It never retries after a
 timeout or a connection lost mid-response: the server may be halfway through a generation, and
 these POSTs are not idempotent. This is also what turns the queue into a shock absorber: a
 busy inference server slows consumption and the backlog sits in the broker.
@@ -130,7 +147,8 @@ latter bounded by `queue_max_bytes`): measured, 0.5 GiB of bodies peaked at 1.25
 guidance to plan for about three times the budget.
 
 **Priority is separate topics, not a field.** Kafka has no message priorities, and a priority
-*within* a topic cannot be honoured without reading everything. `image` and `image-priority`
+*within* a topic cannot be honoured without reading everything. `request-portal.image` and
+`request-portal.image-priority`
 are two queues with their own partitions, concurrency and processors, so a backlog in one
 never delays the other (the test suite shows a priority request overtaking a five-deep normal
 backlog). Which lane a request takes is a route, chosen by path and/or header.
@@ -218,8 +236,9 @@ The seams exist for each; none was needed to meet the brief.
 
 ```
 src/
-  config/        YAML schema (strict), units, loader (env expansion, validation of everything at once)
-  routing.rs     the route table: method / path glob / header predicates -> topic, first match wins
+  config/        YAML schema (strict), units, loader (env expansion, validation of everything at once),
+                 redaction (what `check` may print)
+  routing.rs     the route table: method / path glob / path regex / header predicates -> topic, first match wins
   envelope.rs    the wire format: request and completion <-> record headers + body
   bus/           the only layer that knows about Kafka
     mod.rs         Producer / Consumer / Bus traits
@@ -229,10 +248,11 @@ src/
     admin.rs       topic provisioning and verification
   sender/        HTTP server, route -> envelope -> produce -> wait -> replay; pending-request table; reply pump
   processor/     per-topic consumers, concurrency slots, upstream client with retries, completions
+                 (publish.rs: a completion is retried until its caller's deadline)
   http/          listener, admin endpoints, path normalization, header hygiene
   observability/ Prometheus metrics, logging
   cli.rs         sender | processor | check | explain | topics create|list
 examples/mock_inference.rs   a stand-in inference server for benchmarks and `docker compose`
 scripts/bench.sh             oha -> sender -> Redpanda -> processor -> mock, against the direct path
-tests/                       memory-bus integration tests; Redpanda tests (need a broker)
+tests/                       memory-bus integration tests; shipped config and CLI tests; Redpanda tests (need a broker)
 ```

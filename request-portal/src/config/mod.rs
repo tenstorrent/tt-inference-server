@@ -3,6 +3,7 @@
 
 pub mod loader;
 pub mod model;
+pub mod redact;
 pub mod units;
 
 pub use loader::{ConfigError, Mode, load_path};

@@ -8,7 +8,8 @@
 //!
 //! - **Retries only when they cannot duplicate work.** A refused connection
 //!   (nothing was sent) and an explicit `429`/`503` (the server said "not now")
-//!   are retried with exponential backoff and jitter, honouring `Retry-After`.
+//!   are retried with exponential backoff and jitter. `Retry-After` is honoured
+//!   as a floor, even beyond `max_backoff`.
 //!   A timeout or a reset after the request went out is *not*: the server may be
 //!   halfway through a generation, and these calls are not idempotent.
 //! - **The deadline is the budget.** Attempts, backoff and reading the response
@@ -306,18 +307,21 @@ fn retry_after(headers: &http::HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// Exponential backoff with ±20% jitter, never longer than `max_backoff`; the
-/// server's own `Retry-After` is a floor.
+/// Exponential backoff with ±20% jitter, never longer than `max_backoff`. The
+/// server's own `Retry-After` is a floor on top of that and is honoured even
+/// beyond `max_backoff`: the server knows when it will be ready, and trying
+/// sooner would only use up attempts. It is the caller's deadline that bounds
+/// the wait, not `max_backoff`: a wait that does not fit in it is not made.
 pub fn backoff(retry: &RetryConfig, attempt: u32, retry_after: Option<Duration>) -> Duration {
     let exp = retry
         .initial_backoff
         .0
         .saturating_mul(1u32 << (attempt - 1).min(20));
     let base = exp.min(retry.max_backoff.0);
-    let jittered = base.mul_f64(0.8 + fastrand::f64() * 0.4);
-    retry_after
-        .map_or(jittered, |ra| jittered.max(ra))
-        .min(retry.max_backoff.0)
+    let jittered = base
+        .mul_f64(0.8 + fastrand::f64() * 0.4)
+        .min(retry.max_backoff.0);
+    retry_after.map_or(jittered, |ra| jittered.max(ra))
 }
 
 #[cfg(test)]
@@ -360,17 +364,29 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_is_a_floor_but_never_beyond_the_cap() {
-        let r = retry();
+    fn retry_after_is_a_floor_even_beyond_the_cap() {
+        let r = retry(); // max_backoff is 2s
         assert_eq!(
             backoff(&r, 1, Some(Duration::from_secs(1))),
-            Duration::from_secs(1)
+            Duration::from_secs(1),
+            "above the 100ms the backoff would have been"
         );
         assert_eq!(
             backoff(&r, 1, Some(Duration::from_secs(60))),
-            Duration::from_secs(2)
+            Duration::from_secs(60),
+            "the server's 60s is not shortened to max_backoff"
         );
-        assert!(backoff(&r, 1, Some(Duration::from_millis(1))) >= Duration::from_millis(80));
+        let short = backoff(&r, 1, Some(Duration::from_millis(1)));
+        assert!(
+            (Duration::from_millis(80)..=Duration::from_millis(120)).contains(&short),
+            "a Retry-After below the backoff changes nothing: {short:?}"
+        );
+        for _ in 0..50 {
+            assert!(
+                backoff(&r, 20, None) <= Duration::from_secs(2),
+                "without one, the cap holds"
+            );
+        }
     }
 
     #[test]

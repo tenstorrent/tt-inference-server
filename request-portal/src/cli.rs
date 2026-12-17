@@ -26,7 +26,7 @@ use crate::bus::Bus;
 use crate::bus::admin::{self, Status};
 use crate::bus::kafka::KafkaBus;
 use crate::config::model::Config;
-use crate::config::{Mode, load_path};
+use crate::config::{Mode, load_path, redact};
 use crate::http::admin::Admin;
 use crate::http::path;
 use crate::http::server::{self, ServeOptions};
@@ -89,7 +89,9 @@ enum Command {
         /// Which mode's requirements to check.
         #[arg(long, value_enum, default_value = "both")]
         mode: CheckMode,
-        /// Also print the effective configuration, defaults included.
+        /// Also print the effective configuration, defaults included. Values
+        /// that can be secrets (upstream headers, credentials in URLs, Kafka
+        /// properties such as passwords) are shown as `<redacted>`.
         #[arg(long)]
         print: bool,
     },
@@ -390,7 +392,8 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         CheckMode::Processor => Mode::Processor,
         CheckMode::Both => Mode::Both,
     };
-    let config = load_path(&config_path, mode)?;
+    // Validated as loaded; printed redacted, since it has every `${ENV}` expanded.
+    let config = redact::redacted(&load_path(&config_path, mode)?);
     println!(
         "OK: {} topics, {} routes, {} upstreams",
         config.topics.len(),
@@ -398,9 +401,17 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         config.upstreams.len()
     );
     println!("\ntopics:");
+    let width = config
+        .topics
+        .keys()
+        .chain(std::iter::once(&config.completions.topic))
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .max(20);
     for (name, t) in &config.topics {
         println!(
-            "  {name:<20} {:>3} partitions  max message {:>10} B  upstream {:<10} concurrency {}",
+            "  {name:<width$} {:>3} partitions  max message {:>10} B  upstream {:<10} concurrency {}",
             t.partitions,
             t.max_message_bytes.0,
             t.upstream.as_deref().unwrap_or("-"),
@@ -408,7 +419,7 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         );
     }
     println!(
-        "  {:<20} {:>3} partitions  max message {:>10} B  (completions: one partition per sender)",
+        "  {:<width$} {:>3} partitions  max message {:>10} B  (completions: one partition per sender)",
         config.completions.topic,
         config.completions.partitions,
         config.completions.max_message_bytes.0
@@ -417,7 +428,7 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         println!("\nroutes (first match wins):");
         for (i, r) in config.routes.iter().enumerate() {
             println!(
-                "  [{i}] {:<28} -> {:<18} {}",
+                "  [{i}] {:<28} -> {:<width$} {}",
                 r.name.clone().unwrap_or_else(|| format!("route-{i}")),
                 r.topic,
                 serde_json::to_string(&r.matcher)?

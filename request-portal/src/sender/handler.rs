@@ -6,6 +6,9 @@
 //! admit → normalize the path → pick the route → read the body (bounded) →
 //! build the envelope → register → produce → wait → replay the completion.
 //!
+//! Everything from reading the body on shares one deadline, the route's
+//! timeout, counted from when the request arrived.
+//!
 //! Anything that goes wrong *here* (no route, a body too big, the brokers
 //! down, no completion in time) is answered by the sender in the portal's error
 //! envelope; anything the inference server said, whatever the status, is
@@ -14,7 +17,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use http::{HeaderValue, Request, Response, StatusCode, header};
@@ -117,11 +120,15 @@ impl Sender {
             })?;
         *route_index = Some(route.index);
         let timeout = route.timeout.unwrap_or(self.opts.request_timeout);
+        // One clock for the whole request: receiving the body, queueing it and
+        // waiting for the result all draw on the route's timeout, so the caller
+        // is never held (nor the body's memory) for longer than that.
+        let remaining = || timeout.saturating_sub(started.elapsed());
 
         // The topic's message limit is the real ceiling for this route.
         let limit = self.opts.max_body_bytes.min(route.body_limit);
         let (body, buffered) = self
-            .read_body(&parts.headers, body, limit, &route.topic)
+            .read_body(&parts.headers, body, limit, &route.topic, remaining())
             .await?;
 
         let envelope = RequestEnvelope {
@@ -140,10 +147,22 @@ impl Sender {
         // Registered before it is produced: the completion cannot beat us here.
         let registration = self.pending.register(id);
         let produce_started = Instant::now();
-        let sent = self.producer.send(record).await;
+        let sent = tokio::time::timeout(remaining(), self.producer.send(record)).await;
         // The brokers have the body now, or the request failed: the memory it
         // took is free again, however long the wait for the completion lasts.
         drop(buffered);
+        let queue_unavailable = || {
+            reject(
+                Rejection::QueueUnavailable,
+                ApiError::unavailable("queue_unavailable", "the request queue is unavailable"),
+            )
+        };
+        let Ok(sent) = sent else {
+            // The record may still reach the topic once the brokers are back;
+            // its deadline has passed by then, so the processors skip it.
+            tracing::debug!(%id, topic = %route.topic, "the brokers did not acknowledge the request within its timeout");
+            return Err(queue_unavailable());
+        };
         sent.map_err(|e| match e {
             SendError::QueueFull => reject(
                 Rejection::QueueFull,
@@ -155,20 +174,14 @@ impl Sender {
             ),
             SendError::Failed(why) => {
                 tracing::warn!(%id, error = %why, topic = %route.topic, "could not queue the request");
-                reject(
-                    Rejection::QueueUnavailable,
-                    ApiError::unavailable("queue_unavailable", "the request queue is unavailable"),
-                )
+                queue_unavailable()
             }
         })?;
         self.metrics
             .produce
             .observe(produce_started.elapsed().as_secs_f64());
 
-        match registration
-            .wait(timeout.saturating_sub(started.elapsed()))
-            .await
-        {
+        match registration.wait(remaining()).await {
             Wait::Done(completion) => self.finish(*completion, id, started, route.index),
             Wait::TimedOut => {
                 tracing::debug!(%id, route = %route.name, "no completion in time");
@@ -194,6 +207,9 @@ impl Sender {
     /// The body, whole: it becomes one record. Returns it with the budget
     /// reservation that covers it, to be dropped once the brokers have it.
     ///
+    /// It has `body_read_timeout` to arrive, or `left` (what is left of the
+    /// route's timeout) if that is shorter.
+    ///
     /// Memory is bounded twice. By `max`: past it, what was buffered is dropped.
     /// And by the sender's byte budget, charged as bytes arrive: a body that
     /// would not fit is dropped the same way. A body that is turned away for
@@ -208,6 +224,7 @@ impl Sender {
         body: Incoming,
         max: usize,
         topic: &str,
+        left: Duration,
     ) -> Result<(Bytes, Reservation<'_>), Rejected> {
         let too_large = || {
             reject(
@@ -238,7 +255,7 @@ impl Sender {
             _ => max,
         };
         match tokio::time::timeout(
-            self.opts.body_read_timeout,
+            self.opts.body_read_timeout.min(left),
             read_limited(body, keep, drain_cap, &self.budget, shed),
         )
         .await

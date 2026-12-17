@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use common::{Answer, Harness, MockInference, send};
+use common::{Answer, Harness, MockInference, send, upload};
 use http::StatusCode;
-use request_portal::bus::{Bus as _, Headers, OutRecord};
+use request_portal::bus::{Bus as _, Headers, OutRecord, SendError};
 use request_portal::envelope::{Completion, Outcome};
 use tokio::task::JoinSet;
 
@@ -67,6 +67,66 @@ async fn a_server_that_stays_busy_has_its_last_answer_relayed() {
         "the server's own answer, not a portal error"
     );
     assert_eq!(h.mock.calls(), 3, "exactly max_attempts");
+}
+
+#[tokio::test]
+async fn a_retry_after_longer_than_max_backoff_is_waited_out_in_full() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = attempts.clone();
+    let mock = MockInference::start(move |_| {
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            Answer::status(503, r#"{"detail":"busy"}"#).header("retry-after", "1")
+        } else {
+            Answer::ok("done")
+        }
+    })
+    .await;
+    let h = Harness::builder()
+        .mock(mock)
+        .topics(
+            "{ image: { upstream: mock, retry: { initial_backoff: 10ms, max_backoff: 50ms } } }",
+        )
+        .start()
+        .await;
+
+    let started = Instant::now();
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(h.mock.calls(), 2);
+    assert!(
+        started.elapsed() >= Duration::from_millis(950),
+        "the server asked for a second and max_backoff is 50ms: {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_retry_after_that_does_not_fit_before_the_deadline_is_not_waited_for() {
+    let mock = MockInference::start(|_| {
+        Answer::status(503, r#"{"detail":"busy"}"#).header("retry-after", "3600")
+    })
+    .await;
+    let h = Harness::builder()
+        .mock(mock)
+        .topics(
+            "{ image: { upstream: mock, retry: { initial_backoff: 10ms, max_backoff: 50ms } } }",
+        )
+        .sender("{ request_timeout: 3s, admin_listen: null }")
+        .start()
+        .await;
+
+    let started = Instant::now();
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.json()["detail"], "busy", "the server's own answer");
+    assert_eq!(h.mock.calls(), 1, "no retry that could not complete");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "relayed at once, not after the 3s deadline: {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -453,5 +513,162 @@ async fn an_invalid_envelope_is_answered_when_its_reply_address_is_intact() {
         h.metric(r#"portal_processor_tasks_total{result="invalid",topic="image"}"#),
         Some(2.0)
     );
+    assert_eq!(h.mock.calls(), 0);
+}
+
+const COMPLETION_RETRIES: &str =
+    r#"portal_processor_retries_total{reason="completion",topic="image"}"#;
+
+#[tokio::test]
+async fn a_completion_the_brokers_do_not_take_at_first_is_retried_and_the_caller_gets_its_answer() {
+    let h = Harness::builder().start().await;
+    h.bus
+        .fail_next_completion_sends(2, SendError::Failed("broker unreachable".into()));
+    h.bus.fail_next_completion_sends(1, SendError::QueueFull);
+
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        h.mock.calls(),
+        1,
+        "the task was not run again to get its result across"
+    );
+    assert_eq!(h.metric(COMPLETION_RETRIES), Some(3.0));
+    assert_eq!(
+        h.metric(r#"portal_processor_tasks_total{result="ok",topic="image"}"#),
+        Some(1.0)
+    );
+    h.eventually("the task to be acknowledged", |h| h.bus.acked().len() == 1)
+        .await;
+}
+
+#[tokio::test]
+async fn a_completion_that_never_gets_through_is_retried_up_to_the_callers_deadline_then_given_up()
+{
+    let h = Harness::builder()
+        .sender("{ request_timeout: 1s, admin_listen: null }")
+        .start()
+        .await;
+    h.bus
+        .fail_next_completion_sends(10_000, SendError::Failed("broker unreachable".into()));
+
+    let r = h.post("/x", "1").await;
+    assert_eq!(
+        r.status,
+        StatusCode::GATEWAY_TIMEOUT,
+        "the caller was answered by the sender's own timeout"
+    );
+
+    h.eventually("the completion to be given up", |h| {
+        h.metric(r#"portal_processor_tasks_total{result="completion_lost",topic="image"}"#)
+            == Some(1.0)
+    })
+    .await;
+    let retries = h.metric(COMPLETION_RETRIES).unwrap_or(0.0);
+    assert!(
+        retries >= 3.0,
+        "it kept trying until the deadline, not just once: {retries} retries"
+    );
+    // Held back, an unacknowledged task would stop the offset from advancing
+    // for every task after it, and nobody can use its result any more.
+    h.eventually("the task to be acknowledged", |h| h.bus.acked().len() == 1)
+        .await;
+    assert_eq!(h.mock.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_response_too_large_for_the_completions_topic_reaches_the_caller_as_an_error() {
+    let h = Harness::builder().start().await;
+    h.bus.fail_next_completion_sends(1, SendError::TooLarge);
+
+    let started = Instant::now();
+    let r = h.post("/x", "1").await;
+
+    assert_eq!(r.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(r.json()["error"]["code"], "response_too_large");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "a quick error, not the caller's timeout"
+    );
+    assert_eq!(
+        h.metric(r#"portal_processor_tasks_total{result="response_too_large",topic="image"}"#),
+        Some(1.0)
+    );
+    assert_eq!(h.metric(COMPLETION_RETRIES), Some(0.0), "no point retrying");
+}
+
+#[tokio::test]
+async fn a_task_cut_off_by_shutdown_while_its_completion_is_retried_is_not_acknowledged() {
+    let mut h = Harness::builder()
+        .processor("{ admin_listen: null, graceful_shutdown: 300ms }")
+        .start()
+        .await;
+    h.bus
+        .fail_next_completion_sends(10_000, SendError::Failed("broker unreachable".into()));
+    let base = h.base.clone();
+    let caller = tokio::spawn(async move { send(&base, "POST", "/x", &[], "1").await });
+    h.eventually("its completion to be retried", |h| {
+        h.metric(COMPLETION_RETRIES).unwrap_or(0.0) >= 1.0
+    })
+    .await;
+
+    h.shutdown_processors().await;
+
+    assert!(
+        h.bus.acked().is_empty(),
+        "its result was never delivered, so it is left to be run again"
+    );
+    caller.abort();
+}
+
+#[tokio::test]
+async fn a_request_the_brokers_do_not_acknowledge_is_answered_when_its_timeout_comes() {
+    let h = Harness::builder()
+        .sender("{ request_timeout: 1s, admin_listen: null }")
+        .start()
+        .await;
+    h.bus.delay_task_sends(Duration::from_secs(60));
+
+    let started = Instant::now();
+    let r = h.post("/x", vec![b'a'; 100 * 1024]).await;
+    let took = started.elapsed();
+
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.json()["error"]["code"], "queue_unavailable");
+    assert_eq!(r.header("retry-after"), "1", "a caller is told to retry");
+    assert!(
+        (Duration::from_millis(900)..Duration::from_secs(5)).contains(&took),
+        "answered at the route's 1s timeout, not when the brokers gave up: {took:?}"
+    );
+    assert_eq!(
+        h.metric("portal_sender_buffered_bytes"),
+        Some(0.0),
+        "the body's memory was given back"
+    );
+    assert_eq!(h.sender.parked(), 0);
+    assert_eq!(
+        h.metric(r#"portal_sender_rejections_total{reason="queue_unavailable"}"#),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn an_upload_slower_than_the_routes_timeout_is_cut_off_by_it() {
+    // `body_read_timeout` is left at its 2 minutes: it is the route's timeout
+    // that has to end this.
+    let h = Harness::builder()
+        .sender("{ request_timeout: 1s, admin_listen: null }")
+        .start()
+        .await;
+    let slow = upload(&h.base, "/x", None);
+    slow.send(vec![b'a'; 1024]).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let r = slow.finish().await;
+
+    assert_eq!(r.status, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(r.json()["error"]["code"], "body_timeout");
+    assert_eq!(h.metric("portal_sender_buffered_bytes"), Some(0.0));
     assert_eq!(h.mock.calls(), 0);
 }

@@ -46,8 +46,10 @@ struct Inner {
 #[derive(Default)]
 struct Faults {
     fail_next: Vec<SendError>,
+    fail_next_completions: Vec<SendError>,
     drop_completions: bool,
     known_topics: Option<HashSet<String>>,
+    task_send_delay: Duration,
 }
 
 struct TaskTopic {
@@ -103,6 +105,21 @@ impl MemoryBus {
         f.fail_next.extend((0..n).map(|_| error.clone()));
     }
 
+    /// The next `n` sends to the completions topic fail with `error`; sends to
+    /// the task topics are not affected.
+    pub fn fail_next_completion_sends(&self, n: usize, error: SendError) {
+        let mut f = self.inner.faults.lock().unwrap();
+        f.fail_next_completions
+            .extend((0..n).map(|_| error.clone()));
+    }
+
+    /// Every send to a task topic takes `delay` to be acknowledged, as when the
+    /// brokers are slow or cannot be reached. A send that is given up on
+    /// before then is not delivered at all.
+    pub fn delay_task_sends(&self, delay: Duration) {
+        self.inner.faults.lock().unwrap().task_send_delay = delay;
+    }
+
     /// Accept completions but never deliver them (a lost reply path).
     pub fn drop_completions(&self, drop: bool) {
         self.inner.faults.lock().unwrap().drop_completions = drop;
@@ -147,14 +164,25 @@ impl Producer for MemoryBus {
     async fn send(&self, rec: OutRecord) -> Result<(), SendError> {
         let inner = &self.inner;
         let is_completion = *rec.topic == *inner.completions_topic;
-        {
+        let stall = {
             let mut faults = inner.faults.lock().unwrap();
             if !faults.fail_next.is_empty() {
                 return Err(faults.fail_next.remove(0));
             }
+            if is_completion && !faults.fail_next_completions.is_empty() {
+                return Err(faults.fail_next_completions.remove(0));
+            }
             if is_completion && faults.drop_completions {
                 return Ok(());
             }
+            if is_completion {
+                Duration::ZERO
+            } else {
+                faults.task_send_delay
+            }
+        };
+        if !stall.is_zero() {
+            tokio::time::sleep(stall).await;
         }
 
         let mut d = Delivery {

@@ -328,8 +328,9 @@ pub struct RetryConfig {
     pub max_attempts: u32,
     pub initial_backoff: Dur,
     pub max_backoff: Dur,
-    /// Statuses worth another attempt. A `Retry-After` header is honoured
-    /// (capped by `max_backoff`).
+    /// Statuses worth another attempt. A `Retry-After` header is honoured as
+    /// a floor on the wait, even beyond `max_backoff`; only the caller's
+    /// deadline bounds it.
     pub on_status: Vec<u16>,
     /// Connection refused / unreachable / connect timeout: nothing was sent.
     pub on_connect_error: bool,
