@@ -46,7 +46,8 @@
         "p300x2"
       ],
       "impls": [
-        "qwen4_35b_a3b_qb2_or1m"
+        "qwen4_35b_a3b_qb2_or1m",
+        "qwen4_35b_a3b_qb2_or1m_spec"
       ],
       "models": [
         "Qwen/Qwen4-35B-A3B"
