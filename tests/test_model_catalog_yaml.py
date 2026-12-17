@@ -650,7 +650,19 @@ def test_minimax_h3_flash_dev_spec_serves_the_flash_runner(weights, runner):
     # The two paths are filled outside the server: tt-metal checks the base snapshot and the Flash partition.
     assert env["MINIMAX_H3_FLASH_PATH"] == f"{weights_dir}/hyperflow-h3-flash"
     assert env["TT_VIDEO_EXPORT_PRESET"] == "superfast"
-    assert spec.device_model_spec.tensor_cache_timeout == 3600.0
+    assert spec.device_model_spec.tensor_cache_timeout == 7200.0
+
+    # Ring CCLs and Sol-Attn as benchmarked: the dense default and Linear CCLs were slower.
+    assert env["MINIMAX_H3_TOPOLOGY"] == "ring"
+    assert env["MINIMAX_H3_SOL_ATTN"] == "1"
+    assert env["MINIMAX_H3_SOL_TAU"] == "1.25"
+    assert env["MINIMAX_H3_SOL_LENGTH_TENSOR"] == "1"
+    if "Ref2VA" in weights:
+        assert env["MINIMAX_H3_SOL_KEEP_REFERENCE_DENSE"] == "0"
+        assert env["MINIMAX_H3_DIT_FSDP"] == "0"
+    else:
+        assert "MINIMAX_H3_SOL_KEEP_REFERENCE_DENSE" not in env
+        assert "MINIMAX_H3_DIT_FSDP" not in env
     for pinned in (
         "MINIMAX_H3_LORA_PATH",
         "MINIMAX_H3_NUM_INFERENCE_STEPS",

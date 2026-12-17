@@ -580,13 +580,20 @@ templates:
     MINIMAX_H3_FLASH_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-HyperFlow-Flash/hyperflow-h3-flash
     TT_VIDEO_EXPORT_PRESET: superfast
     MINIMAX_H3_VAE_OUTPUT: yuv420
-    MINIMAX_H3_TOPOLOGY: linear
+    # Ring CCLs, the tt-metal preset default for a 4x8.
+    MINIMAX_H3_TOPOLOGY: ring
+    # Sol-Attn block-sparse ring attention, tau 1.25, one program per length rung; the runner then takes the eager bucketed path.
+    MINIMAX_H3_SOL_ATTN: "1"
+    MINIMAX_H3_SOL_TAU: "1.25"
+    MINIMAX_H3_SOL_LENGTH_TENSOR: "1"
     TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
     VIDEO_REQUEST_TIMEOUT_SECONDS: "3000"
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 1
       max_context: 65536
+      # A cold boot measured 2812 s on a 4x8 with the weights already on disk; the default is 3600.
+      tensor_cache_timeout: 7200.0
       default_impl: true
       env_vars:
         ARCH_NAME: blackhole
@@ -613,13 +620,24 @@ templates:
     MINIMAX_H3_FLASH_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-HyperFlow-Flash/hyperflow-h3-flash
     TT_VIDEO_EXPORT_PRESET: superfast
     MINIMAX_H3_VAE_OUTPUT: yuv420
-    MINIMAX_H3_TOPOLOGY: linear
+    # Ring CCLs, the preset default for a 4x8: with FSDP off below, 12-24% faster than Linear with FSDP on in the served bench.
+    MINIMAX_H3_TOPOLOGY: ring
+    # Sol-Attn block-sparse ring attention, tau 1.25, one program per length rung; the runner then takes the eager bucketed path.
+    MINIMAX_H3_SOL_ATTN: "1"
+    MINIMAX_H3_SOL_TAU: "1.25"
+    MINIMAX_H3_SOL_LENGTH_TENSOR: "1"
+    # Only text and audio rows stay exact; video references are sparsified like the rest.
+    MINIMAX_H3_SOL_KEEP_REFERENCE_DENSE: "0"
+    # The ~26 GB Flash transformer fits per chip, so skip the layer-by-layer weight gathers.
+    MINIMAX_H3_DIT_FSDP: "0"
     TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
     VIDEO_REQUEST_TIMEOUT_SECONDS: "3000"
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 1
       max_context: 65536
+      # A cold boot measured 2906 s on a 4x8 with the weights already on disk; the default is 3600.
+      tensor_cache_timeout: 7200.0
       default_impl: true
       env_vars:
         ARCH_NAME: blackhole
