@@ -21,6 +21,7 @@ before the benchmark starts.
 
 from __future__ import annotations
 
+import os
 import logging
 import sys
 import time
@@ -48,6 +49,12 @@ from ..context import MediaContext
 logger = logging.getLogger(__name__)
 
 DEFAULT_WARMUP_REQUESTS = 4
+
+
+# TEST ONLY: model_id -> throughput concurrencies (comma-separated, as SPEC_DECODE_CONCURRENCIES).
+_SPEC_DECODE_CONCURRENCIES_BY_MODEL_ID = {
+    "id_qwen4-35b-a3b-qb2-or1m-spec_Qwen4-35B-A3B_p300x2": "1,2,4",
+}
 
 
 def run_spec_decode(
@@ -114,8 +121,17 @@ def run_spec_decode(
     # Concurrency above the server's user slots measures rejected requests,
     # not throughput, so the preset's sweep is capped at the spec's slots.
     device_spec = getattr(ctx.model_spec, "device_model_spec", None)
+    # TEST ONLY: per-model throughput concurrencies when SPEC_DECODE_CONCURRENCIES is unset
+    # (CI dispatches cannot set env). The Qwen4 spec row has 4 seats and speculates solo, so 1/2/4.
+    model_concurrencies = None
+    if not os.environ.get("SPEC_DECODE_CONCURRENCIES"):
+        model_concurrencies = _SPEC_DECODE_CONCURRENCIES_BY_MODEL_ID.get(
+            getattr(ctx.model_spec, "model_id", None)
+        )
     runs = build_spec_decode_runs(
-        preset, max_concurrency=getattr(device_spec, "max_concurrency", None)
+        preset,
+        concurrencies=model_concurrencies,
+        max_concurrency=getattr(device_spec, "max_concurrency", None),
     )
     if not runs:
         logger.error("Spec-decode sweep is empty (preset=%s); nothing to run.", preset)
