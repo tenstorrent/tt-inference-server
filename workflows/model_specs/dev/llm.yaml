@@ -218,6 +218,10 @@ templates:
         # 2-candidate tree [t0, a, a2, b] (b the second depth-1 candidate) with recursive rejection sampling instead
         # of a 3-draft chain (exact; greedy rounds are unchanged). 8 users per device +1.3..3.2% (4 swapped pairs)
         DFLASH_TREE: 1
+        # lanes of 4-16 users at temperature > 0: when the drafter's top-token share is below 0.95, verify an 8-slot
+        # tree [t0, a, a2, a3, a3', a2', b, b2] instead of the 7-draft chain (exact; greedy rounds are unchanged).
+        # AgentX temperature 1: 32 users per device tok/s/user x1.11 (4 swapped pairs), 16 users x1.02
+        DFLASH_LANE_TREE: 1
         # host scheduling: queue the next lane round from device-written inputs
         DFLASH_LANE_EARLY: 1
         # lane flags: +12% at 32 users per device, flat or negative at 16 (leave them off for ~16-user loads)
