@@ -56,6 +56,34 @@ _SPEC_DECODE_CONCURRENCIES_BY_MODEL_ID = {
     "id_qwen4-35b-a3b-qb2-or1m-spec_Qwen4-35B-A3B_p300x2": "1,2,4",
 }
 
+# TEST ONLY: per-run floors, model_id -> run slug -> {metric: floor}. A run below a floor fails the spec_decode
+# task (exit 1, blocks still reported); None = report-only. Set from the p06t05 SPEED-Bench ON vs OFF arms.
+#   coding c1: output tok/s (one user) and acceptance rate floors (spec speculates solo, SPEC_USERS=1).
+#   32k c2/c4: output tok/s >= the OFF arm (minus noise): spec must not slow the batch down.
+_SPEC_DECODE_TARGETS_BY_MODEL_ID = {
+    "id_qwen4-35b-a3b-qb2-or1m-spec_Qwen4-35B-A3B_p300x2": {
+        "speed_bench_coding_maxcon-1_n-80": {"output_throughput": None, "acceptance_rate": None},
+        "speed_bench_throughput_32k_maxcon-1_n-32": {"output_throughput": None},
+        "speed_bench_throughput_32k_maxcon-2_n-32": {"output_throughput": None},
+        "speed_bench_throughput_32k_maxcon-4_n-32": {"output_throughput": None},
+    },
+}
+
+
+def _grade_spec_decode_block(block, floors):
+    """Annotate one block with its floors and PASS/FAIL; return False on a miss (None floors are not graded)."""
+    graded = {m: f for m, f in (floors or {}).items() if f is not None}
+    if not graded:
+        return True
+    misses = []
+    for metric, floor in graded.items():
+        value = block.data.get(metric)
+        if value is None or value < floor:
+            misses.append(f"{metric} {value} < {floor}")
+    block.data["target"] = ", ".join(f"{m}>={f}" for m, f in graded.items())
+    block.data["target_check"] = "FAIL: " + "; ".join(misses) if misses else "PASS"
+    return not misses
+
 
 def run_spec_decode(
     ctx: MediaContext,
@@ -185,6 +213,8 @@ def run_spec_decode(
 
     parser = AIPerfSpecDecodeParser()
     blocks: List[Block] = []
+    model_targets = _SPEC_DECODE_TARGETS_BY_MODEL_ID.get(getattr(spec, "model_id", None), {})
+    target_misses: List[str] = []
     sweep_start = time.monotonic()
     failed: List[str] = []
     for i, run in enumerate(runs, 1):
@@ -208,7 +238,10 @@ def run_spec_decode(
             )
             continue
 
-        blocks.append(parser.parse(outcome.payload, device=device_label))
+        block = parser.parse(outcome.payload, device=device_label)
+        if not _grade_spec_decode_block(block, model_targets.get(run.slug)):
+            target_misses.append(run.slug)
+        blocks.append(block)
 
     logger.info(
         "[spec-decode] Sweep finished in %.0f min: %d ok, %d failed%s",
@@ -235,7 +268,26 @@ def run_spec_decode(
         len(blocks),
         len(runs),
     )
+    # TEST ONLY: planned runs that produced no block, or missed a floor, fail the task (blocks stay reported).
+    graded_slugs = {slug for slug, floors in model_targets.items() if any(f is not None for f in floors.values())}
+    unmeasured = sorted(graded_slugs & set(failed))
+    if target_misses or unmeasured:
+        logger.error(
+            "[spec-decode] targets missed: %s; graded runs without a result: %s",
+            target_misses or "none",
+            unmeasured or "none",
+        )
+        raise SpecDecodeTargetsMissed(blocks, target_misses + unmeasured)
     return blocks
+
+
+class SpecDecodeTargetsMissed(RuntimeError):
+    """TEST ONLY: the sweep ran (``blocks`` were reported) but missed a per-model floor."""
+
+    def __init__(self, blocks, slugs):
+        super().__init__(f"spec-decode targets missed: {slugs}")
+        self.blocks = blocks
+        self.slugs = slugs
 
 
 def _wait_for_url_healthy(

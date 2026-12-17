@@ -513,7 +513,10 @@ class BenchmarksWorkflow(WorkflowExecution):
         embedding runner imports that ``test_module/__init__.py`` would
         otherwise trigger.
         """
-        from test_module.llm_tests.spec_decode_tests import run_spec_decode
+        from test_module.llm_tests.spec_decode_tests import (
+            SpecDecodeTargetsMissed,
+            run_spec_decode,
+        )
 
         self.logger.info("→ task=%s preset=%s", _SPEC_DECODE_TASK_LABEL, opts.preset)
         started = time.time()
@@ -526,6 +529,12 @@ class BenchmarksWorkflow(WorkflowExecution):
                 metrics_urls=opts.metrics_urls,
                 venv_python=Path(opts.venv_python) if opts.venv_python else None,
             )
+        except SpecDecodeTargetsMissed as e:
+            # TEST ONLY: blocks were reported; the task fails on the missed floors.
+            elapsed = time.time() - started
+            self.logger.error("✘ task=%s %s (%.1fs)", _SPEC_DECODE_TASK_LABEL, e, elapsed)
+            kind = e.blocks[0].kind if e.blocks else None
+            return TaskOutcome(_SPEC_DECODE_TASK_LABEL, 1, elapsed, kind)
         except Exception as e:
             elapsed = time.time() - started
             self.logger.exception(
