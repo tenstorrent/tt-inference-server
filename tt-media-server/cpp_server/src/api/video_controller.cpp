@@ -563,35 +563,72 @@ void VideoController::submit(
   if (!asyncMode) {
     TT_LOG_INFO("[VideoController] generations req={} sync", reqNum);
     auto callbackPtr = std::make_shared<Callback>(std::move(callback));
+    // A closed client connection abandons the clip: queued, the runner skips
+    // it; running, it finishes (a device run can not be interrupted) and the
+    // mp4 is discarded unread.
+    std::weak_ptr<trantor::TcpConnection> connection = req->getConnectionPtr();
+    std::function<bool()> abandoned = [connection]() {
+      const auto c = connection.lock();
+      return !c || !c->connected();
+    };
     try {
       service->submitRequestAsync(
           std::move(request),
-          [callbackPtr, svc = service](domain::video::VideoResponse response) {
-            if (!response.error.empty()) {
-              (*callbackPtr)(videoError(drogon::k500InternalServerError,
-                                        response.error, "server_error"));
-              return;
-            }
-            // The same rule as a job's result: only a file inside the output
-            // directory is served. A path outside it is not ours to read or
-            // delete, so it is refused and left alone.
-            if (!svc->isResultPathAllowed(response.videoPath)) {
-              TT_LOG_ERROR(
-                  "[VideoController] sync task {}: result '{}' is outside the "
-                  "output dir",
-                  response.task_id, response.videoPath);
-              (*callbackPtr)(videoError(
-                  drogon::k500InternalServerError,
-                  "Video generation failed: result file is outside the "
-                  "output directory",
-                  "server_error"));
-              return;
-            }
-            (*callbackPtr)(
-                syncFileResponse(response, [svc](const std::string& path) {
-                  svc->discardSyncResult(path);
-                }));
-          });
+          [callbackPtr, svc = service, abandoned,
+           reqNum](domain::video::VideoResponse response) {
+            // Off the render slot: this runs on the runner thread, which must
+            // be free for the next clip the moment generation ends. Reading
+            // and deleting the mp4 happens on the server's event loop.
+            drogon::app().getLoop()->queueInLoop([callbackPtr, svc, abandoned,
+                                                  reqNum,
+                                                  response = std::move(
+                                                      response)]() mutable {
+              if (response.error == services::kClientDisconnected) {
+                TT_LOG_INFO(
+                    "[VideoController] generations req={} sync: client gone, "
+                    "clip skipped",
+                    reqNum);
+                (*callbackPtr)(videoError(drogon::k408RequestTimeout,
+                                          response.error,
+                                          "invalid_request_error"));
+                return;
+              }
+              if (response.error.empty() && abandoned()) {
+                TT_LOG_INFO(
+                    "[VideoController] generations req={} sync: client gone "
+                    "while rendering, mp4 discarded",
+                    reqNum);
+                svc->discardSyncResult(response.videoPath);
+                return;
+              }
+              if (!response.error.empty()) {
+                (*callbackPtr)(videoError(drogon::k500InternalServerError,
+                                          response.error, "server_error"));
+                return;
+              }
+              // The same rule as a job's result: only a file inside the output
+              // directory is served. A path outside it is not ours to read or
+              // delete, so it is refused and left alone.
+              if (!svc->isResultPathAllowed(response.videoPath)) {
+                TT_LOG_ERROR(
+                    "[VideoController] sync task {}: result '{}' is outside "
+                    "the "
+                    "output dir",
+                    response.task_id, response.videoPath);
+                (*callbackPtr)(videoError(
+                    drogon::k500InternalServerError,
+                    "Video generation failed: result file is outside the "
+                    "output directory",
+                    "server_error"));
+                return;
+              }
+              (*callbackPtr)(
+                  syncFileResponse(response, [svc](const std::string& path) {
+                    svc->discardSyncResult(path);
+                  }));
+            });
+          },
+          abandoned);
     } catch (const tt::services::QueueFullException& e) {
       auto resp = videoError(drogon::k429TooManyRequests, e.what(),
                              "rate_limit_exceeded");
@@ -840,6 +877,23 @@ void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
   const auto route = translated.isMember("image_prompts")
                          ? domain::video::VideoRoute::I2V
                          : domain::video::VideoRoute::Text;
+  // ?async=false answers the mp4 in the response: no job to poll, and a
+  // closed connection cancels a clip still queued.
+  bool sync = false;
+  const std::string asyncParam = req->getParameter("async");
+  if (!asyncParam.empty()) {
+    try {
+      sync = !domain::video::videoRequestIsAsync(asyncParam, Json::Value());
+    } catch (const std::invalid_argument& e) {
+      callback(refusal(422, e.what()));
+      return;
+    }
+  }
+  if (sync) {
+    translated["async"] = false;
+    handle(req, std::move(callback), route, &translated, nullptr);
+    return;
+  }
   handle(req, std::move(callback), route, &translated,
          [](const Json::Value& job) {
            return domain::video::miniMaxGenerationsJob(job);
