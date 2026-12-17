@@ -146,9 +146,9 @@ void BlazeTtsRunner::logOutboxStats() {
   TT_LOG_INFO(
       "[BlazeTtsRunner] TTS_RUNNER_OUT deferred={} full_events={} "
       "max_held={} held={} audio_queue_max={} client_stops={} "
-      "queued_cancel_drops={}",
+      "queued_cancel_drops={} ignored_stop_acks={}",
       stats.deferred, stats.fullEvents, stats.maxHeld, outbox.heldCount(),
-      audioQueueMax, clientStops, queuedCancelDrops);
+      audioQueueMax, clientStops, queuedCancelDrops, ignoredStopAcks);
 }
 
 void BlazeTtsRunner::drainSchedulerResponses() {
@@ -461,6 +461,17 @@ void BlazeTtsRunner::handleSubmitAck(const sched::SchedulerResponse& response) {
 }
 
 void BlazeTtsRunner::handleStopAck(const sched::SchedulerResponse& response) {
+  const auto* slot = findSlot(response.slotId);
+  if (!slot ||
+      !stopAckFinishesTask(slot->state == SlotState::AWAITING_STOP_ACK,
+                           slot->task_id, response.taskId)) {
+    ++ignoredStopAcks;
+    TT_LOG_WARN(
+        "[BlazeTtsRunner] Ignoring STOP ack for taskId={} on slotId={}: the "
+        "slot does not wait for it",
+        response.taskId, response.slotId);
+    return;
+  }
   sendFinish(response.taskId, domain::tts::TtsFinishReason::Cancelled,
              response.error, response.slotId);
 }

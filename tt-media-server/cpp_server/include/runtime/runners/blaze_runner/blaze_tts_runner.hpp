@@ -117,6 +117,7 @@ class BlazeTtsRunner : public IRunner {
   // when it arrives.
   QueuedCancels queuedCancels{4096, std::chrono::seconds(60)};
   uint64_t queuedCancelDrops = 0;  // tasks dropped that way
+  uint64_t ignoredStopAcks = 0;    // STOP acks for a slot not waiting for one
   size_t audioQueueMax = 0;      // most messages seen in audioQueue
   uint64_t outboxLoggedDeferred = 0;
   std::chrono::steady_clock::time_point outboxLoggedAt;

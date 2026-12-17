@@ -24,4 +24,13 @@ inline bool evictAckClearsRequest(uint32_t slotRequestId,
   return slotRequestId == ackRequestId;
 }
 
+// A STOP ack finishes the task only while the slot still waits for it for
+// that task. A second ack for the same STOP (an older scheduler can send two)
+// would otherwise send a second finish and a second EVICT, and that EVICT
+// can free the slot of the next task.
+inline bool stopAckFinishesTask(bool slotAwaitsStopAck, uint32_t slotTaskId,
+                                uint32_t ackTaskId) {
+  return slotAwaitsStopAck && slotTaskId == ackTaskId;
+}
+
 }  // namespace tt::runners::blaze
