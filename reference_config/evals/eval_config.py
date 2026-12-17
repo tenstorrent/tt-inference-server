@@ -1142,6 +1142,12 @@ _ORNITH_CODING_SAMPLING = _QB2Sampling(
     chat_template_kwargs=_THINKING_ON,
 )
 
+# Nanbeige4.3-33B bring-up agentic sampling (temperature 1.0, top_p 0.95, top_k unset,
+# presence 0); thinking stays at the server default (on).
+_NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
+    temperature=1.0, top_p=0.95, presence_penalty=0.0
+)
+
 
 def _qb2_one_of_five_score() -> EvalTaskScore:
     """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
@@ -12246,6 +12252,44 @@ _eval_config_list = [
         ],
     ),
     EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
         hf_model_repo="Qwen/Qwen2.5-Coder-32B-Instruct",
         tasks=[
             EvalTask(
@@ -14736,6 +14780,78 @@ _eval_config_list = [
                 task_subset=_QB2_NEMOTRON_TERMINAL_BENCH_2_1_SUBSET,
             ),
             _qb2_swe_bench_verified_task(sampling=_ORNITH_CODING_SAMPLING),
+        ],
+    ),
+    # Nanbeige/Nanbeige4.3-33B (nanbeige43-33b-qb2): GPQA Diamond plus the five-task Terminal-Bench
+    # 2.1 and SWE-bench Verified subsets of the QB2 agentic-models configs, each gated at 1 of 5 in
+    # CI. The server defaults thinking on; the agents use the bring-up's agentic sampling (T 1.0,
+    # top_p 0.95, top_k unset, presence 0) within the 131072 context.
+    EvalConfig(
+        hf_model_repo="Nanbeige/Nanbeige4.3-33B",
+        tasks=[
+            EvalTask(
+                # Card sampling (T 0.6, top_p 0.95), thinking on (the server default), up to
+                # ~120K generated tokens as in the bring-up's local run.
+                task_name="r1_gpqa_diamond",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=89.5,
+                    published_score_ref="https://huggingface.co/Nanbeige/Nanbeige4.3-33B (GPQA Diamond)",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 keeps P(fail) under 5% for a binomial at the local rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=90.0,
+                            ref="local QB2 GPQA on the first 40 questions: 36/40 (1 run, m5 2026-11-26); needs 32/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                thinking=True,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 120000,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 0.6,
+                    "top_p": 0.95,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The five-task Terminal-Bench 2.1 and SWE-bench Verified QB2 subsets in every mode,
+            # each gated at 1 of 5 in ci-nightly; the bring-up's agentic sampling (temperature
+            # 1.0, top_p 0.95, top_k unset, presence 0) with the server's default thinking.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_NANBEIGE_AGENTIC_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(
+                sampling=_NANBEIGE_AGENTIC_SAMPLING,
+                max_tokens=32 * 1024,
+            ),
         ],
     ),
     # IFM/K2-Horizon-MoVA-36B-A4B (TP4/EP4, P300X2): GPQA Diamond (evals workflow) and a
