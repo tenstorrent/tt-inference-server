@@ -2176,6 +2176,7 @@ templates:
         QB2_PF_TRACE: "1"
         QB2_SLOT_TRACE: "1"
         QB2_PF_TRACE_KEYS: "256:0,512:0,1024:0"
+        QB2_AR_ONESHOT: "0"
       known_issues:
         - workflow_type: SPEC_TESTS
           task_name: test_non_uniform_seeding
