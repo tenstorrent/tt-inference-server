@@ -578,6 +578,22 @@ def test_a_broken_s3_store_is_refused_at_startup(monkeypatch, changes, message):
     output_store.check_settings()
 
 
+def test_the_s3_region_falls_back_to_the_aws_variables(monkeypatch):
+    from utils import output_store
+
+    settings = output_store.settings
+    for name in ("AWS_REGION", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(settings, "s3_region", None)
+    assert output_store.region() == "us-east-1"
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    assert output_store.region() == "eu-west-1"
+    monkeypatch.setenv("AWS_REGION", "eu-north-1")
+    assert output_store.region() == "eu-north-1"
+    monkeypatch.setattr(settings, "s3_region", "ap-south-1")
+    assert output_store.region() == "ap-south-1"
+
+
 @pytest.fixture
 def wan_mesh(monkeypatch):
     """Serve Wan as on a Blackhole mesh of the given shape."""

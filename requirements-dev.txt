@@ -7,6 +7,7 @@ requests
 imageio
 imageio-ffmpeg
 jsonschema
-# A fake S3 for the media server's output store tests.
-moto[s3]
+# A fake S3 for the media server's output store tests; `server` is what the
+# cpp_server mock tests start.
+moto[s3,server]
 ruamel.yaml==0.18.6

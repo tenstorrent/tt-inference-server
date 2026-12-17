@@ -5,6 +5,7 @@
 """Publishes generation outputs to S3-compatible storage when `output_store`
 is `s3`, and signs the URLs clients download them by."""
 
+import os
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -40,6 +41,17 @@ def object_key(job_id: str, file_name: str) -> str:
     return f"{prefix}/{job_id}/{file_name}" if prefix else f"{job_id}/{file_name}"
 
 
+def region() -> str:
+    """The region requests are signed for. A presigned URL signed for another
+    region than the bucket's is refused, so it is never left to boto3."""
+    return (
+        settings.s3_region
+        or os.environ.get("AWS_REGION")
+        or os.environ.get("AWS_DEFAULT_REGION")
+        or "us-east-1"
+    )
+
+
 @lru_cache(maxsize=1)
 def _client():
     # Imported here: a deployment with the local store never loads boto3.
@@ -49,7 +61,7 @@ def _client():
     return boto3.client(
         "s3",
         endpoint_url=settings.s3_endpoint_url or None,
-        region_name=settings.s3_region or None,
+        region_name=region(),
         config=Config(
             signature_version="s3v4",
             retries={"max_attempts": settings.s3_max_attempts, "mode": "standard"},

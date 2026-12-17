@@ -1049,7 +1049,7 @@ The generations API can publish each output to an S3-compatible bucket. Uploads 
 | `S3_BUCKET` | `""` | Bucket for outputs. Required with `OUTPUT_STORE=s3` |
 | `S3_PREFIX` | `outputs` | Objects are written to `{S3_PREFIX}/{job_id}/{file}` |
 | `S3_ENDPOINT_URL` | unset | For a store other than AWS, e.g. MinIO or RustFS |
-| `S3_REGION` | unset | Region of the bucket |
+| `S3_REGION` | `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1` | Region of the bucket. Requests and presigned URLs are signed for it, so a wrong region fails every upload |
 | `S3_ADDRESSING_STYLE` | `auto` | `path` for a store without per-bucket DNS names, as most MinIO and RustFS setups are |
 | `S3_URL_EXPIRY_SECONDS` | `3600` | Lifetime of a presigned URL, at most 7 days. Behind a service that stores the URL, set it to `JOB_RETENTION_SECONDS` |
 | `S3_MAX_ATTEMPTS` | `3` | Tries per S3 call, the first included |
