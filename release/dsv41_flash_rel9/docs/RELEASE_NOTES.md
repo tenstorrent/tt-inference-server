@@ -1,4 +1,4 @@
-# DeepSeek-V4.1-Flash on Blackhole Galaxy: release notes (0.28.0, rel9)
+# DeepSeek-V4.1-Flash on Blackhole Galaxy: release notes (0.28.1, rel9.1)
 
 Start-up and benchmark commands: `GETTING_STARTED.md`. Build: `BUILD_FROM_SOURCE.md`. Measurements and the run directory behind every number: `RESULTS.md`.
 
@@ -13,6 +13,20 @@ Tags: [M] measured, [C] computed from measured values, [E] estimate, [code] read
 - The 0.28.0 evals passed their gates with the bug.
 
 **The fix.** `DSV41_ADMIT_PREBIND_PARK=1`, now set in the B=4, B=8 and B=16 entries (both env blocks). A pre-bound user that is not live in a verify round runs at its bound position (its prefix-cache hit) instead of 0, so the round's writes land on positions its first prefill chunk rewrites [code]. Pre-binds stay on. Live rows and the plain decode step are unchanged [code, CPU test]. With the flag on and pre-binds on, the greedy replay lands with the CPU reference [M]. The flag is read by tt-metal branch `ssinghal/dsv4.1-rel9.1` and is off by default in code.
+
+**Image and branches.** Image `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.1-aa30259-0bddb60` (digest `sha256:e1050dc9cb0c2737535c645df8f180ae1d147e18788ff8d9dc6a11f8a4daa349`). It is the 0.28.0 image with only the changed files replaced (the 0.28.0 build inputs no longer exist); the image passed the full manifest check (37,867 files), the import smoke of all three entries and the in-image CPU tests, and its version files and the catalog's `release_version` read 0.28.1 [M]. Branch `ssinghal/dsv4.1-rel9.1`: tenstorrent/tt-metal `aa302590ae0` and tenstorrent/tt-inference-server (this branch); vllm-tt-plugin is unchanged at `0bddb60` (branch `ssinghal/dsv4.1-rel9`).
+
+**Gates of 0.28.1** (same floors and drivers as 0.28.0) [M]:
+
+| | B=4 | B=8 | B=16 |
+|---|---|---|---|
+| GSM8K flexible (>= 0.9577) | 0.9629 | 0.9629 | 0.9651 |
+| GPQA diamond (>= 0.76) | 0.9192 | 0.8737 | 0.9141 |
+| tau3 airline (>= 0.60) | 0.760 | 0.700 | 0.740 |
+| vision 13/13, needles 131k and 1M | pass | pass | pass |
+| AgentX 1200 s client errors | 0 | 0 | 0 |
+
+Speed against 0.28.0 on the same host, paired per-user decode on the common requests: B=4 +3.3 % (interleaved old/new/new/old), B=16 equal (59.15 vs 59.03 tok/s/user) [M].
 
 The 0.28.0 sections below are kept as released.
 

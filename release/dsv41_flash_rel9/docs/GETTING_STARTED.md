@@ -1,6 +1,6 @@
-# DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started (0.28.0, rel9)
+# DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started (0.28.1, rel9.1)
 
-Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.0-637c81e-0bddb60` (digest `sha256:1a613c348b982fb7cea0b69dc6a7e4b7ddbe12259d5eac95b8a91d6ac77ad9cc`). Get it with `docker pull <that tag>`. The package belongs to the tenstorrent organization on ghcr.io; if the pull is refused, run `docker login ghcr.io` with an account that has read access. The same image was built locally as `dsv41-flash-local:rel9-637c81e34d5-0bddb60-6a2d01f5d` (image id `sha256:1a613c348b982fb7cea0b69dc6a7e4b7ddbe12259d5eac95b8a91d6ac77ad9cc`); to build it yourself, see [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md).
+Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.1-aa30259-0bddb60` (digest `sha256:e1050dc9cb0c2737535c645df8f180ae1d147e18788ff8d9dc6a11f8a4daa349`), the 0.28.1 fix release (see RELEASE_NOTES.md). Get it with `docker pull <that tag>`. The package belongs to the tenstorrent organization on ghcr.io; if the pull is refused, run `docker login ghcr.io` with an account that has read access. The 0.28.0 image (`...:0.28.0-637c81e-0bddb60`) has the pre-bind bug fixed in 0.28.1; do not use it. To build from source, see [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md).
 
 Tags: [M] measured, [C] computed from measured values, [E] estimate, [code] read from code or the catalog. RESULTS.md names the run directory behind every [M] value.
 
@@ -17,7 +17,7 @@ Server and benchmark client both run on the same host; everything below assumes 
 Pick the entry by batch size: `deepseek-v41-flash-b4-1m-pone-pb` (4 users), `deepseek-v41-flash-b8-1m-pone-pb` (8 users) or `deepseek-v41-flash-b16-1m-pone-pb` (16 users). A request (prompt plus requested output) can be up to 1,044,480 tokens. All three entries carry every switch in the catalog baked into the image (P-only prefill, prefix cache, images, scheduler, decode settings and the decode optimizations of this release; see RELEASE_NOTES.md), so no extra flags or env are needed.
 
 ```bash
-IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.0-637c81e-0bddb60   # or your local build
+IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.1-aa30259-0bddb60   # or your local build
 IMPL=deepseek-v41-flash-b8-1m-pone-pb                     # or deepseek-v41-flash-b4-1m-pone-pb / deepseek-v41-flash-b16-1m-pone-pb
 CKPT=/path/to/DeepSeek-V4.1-Flash
 CACHE=/path/to/nvme/cache      # TT cache (weights/, unified/, kernels/): empty on a new host, the first boot fills it; reuse it for later boots
