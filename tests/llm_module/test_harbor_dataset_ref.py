@@ -38,7 +38,11 @@ def _run_config(tmp_path, **kw):
 
 
 def _datasets(path):
-    return json.loads(Path(path).read_text())["datasets"]
+    # The path is Harbor's private temp copy of the config: remove it.
+    try:
+        return json.loads(Path(path).read_text())["datasets"]
+    finally:
+        Path(path).unlink()
 
 
 def test_dataset_ref_is_written_to_the_harbor_config(tmp_path):
