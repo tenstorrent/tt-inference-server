@@ -14,6 +14,11 @@ set -e  # Exit on any error
 BASE_DIR="${1:-$(pwd)}"
 VENV_NAME="sglang-venv"
 SGLANG_REPO="https://github.com/sgl-project/sglang.git"
+# SGLang before 0.5.23 can run code from crafted .tar checkpoints (CVE-2026-15976).
+# Keep SGLANG_REF at v0.5.23 or later; the torch pins in Step 3 must match
+# python/pyproject_cpu.toml at this tag.
+SGLANG_REF="v0.5.23"
+SGLANG_MIN_VERSION="0.5.23"
 
 # Colors for output
 RED='\033[0;31m'
@@ -40,11 +45,25 @@ log_info "Using base directory: $BASE_DIR"
 # ============================================================================
 # Step 1: Clone SGLang repository
 # ============================================================================
-if [ -d "sglang" ]; then
-    log_warn "sglang directory already exists, skipping clone"
+# An existing checkout is moved to SGLANG_REF rather than reused as-is, so an
+# old clone cannot silently install a vulnerable SGLang.
+if [ -d "sglang/.git" ]; then
+    log_warn "sglang directory already exists, checking out $SGLANG_REF..."
+    # Undo the pyproject.toml copies made by earlier runs of this script so the
+    # checkout is not blocked by them; any other local change stops the script.
+    for f in python/pyproject.toml sgl-kernel/pyproject.toml python/sglang/kernels/aot/pyproject.toml; do
+        if git -C sglang ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+            git -C sglang checkout -q HEAD -- "$f"
+        fi
+    done
+    git -C sglang fetch --depth 1 origin tag "$SGLANG_REF"
+    git -C sglang checkout -q "$SGLANG_REF"
+elif [ -d "sglang" ]; then
+    log_error "$BASE_DIR/sglang exists but is not a git checkout; remove it and re-run"
+    exit 1
 else
-    log_info "Cloning SGLang repository..."
-    git clone "$SGLANG_REPO"
+    log_info "Cloning SGLang $SGLANG_REF..."
+    git clone --depth 1 --branch "$SGLANG_REF" "$SGLANG_REPO"
 fi
 
 # ============================================================================
@@ -73,7 +92,7 @@ fi
 # ============================================================================
 log_info "Installing PyTorch CPU..."
 pip install --upgrade pip setuptools
-pip install 'torch==2.5.0+cpu' 'torchvision==0.20.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+pip install 'torch==2.14.0+cpu' 'torchvision==0.29.0+cpu' 'torchaudio==2.11.0+cpu' --index-url https://download.pytorch.org/whl/cpu
 
 # ============================================================================
 # Step 4: Install SGLang (CPU version)
@@ -83,11 +102,29 @@ cd "$BASE_DIR/sglang/python"
 cp pyproject_cpu.toml pyproject.toml
 pip install .
 
+python3 - "$SGLANG_MIN_VERSION" <<'PY'
+import sys
+from importlib.metadata import PackageNotFoundError, version
+from packaging.version import Version
+
+for dist in ("sglang-cpu", "sglang"):
+    try:
+        installed = version(dist)
+        break
+    except PackageNotFoundError:
+        continue
+else:
+    sys.exit("SGLang is not installed")
+if Version(installed) < Version(sys.argv[1]):
+    sys.exit(f"SGLang {installed} is older than {sys.argv[1]} (CVE-2026-15976)")
+print(f"SGLang {installed} installed")
+PY
+
 # ============================================================================
 # Step 5: Install sgl-kernel (CPU version)
 # ============================================================================
 log_info "Installing sgl-kernel..."
-cd "$BASE_DIR/sglang/sgl-kernel"
+cd "$BASE_DIR/sglang/python/sglang/kernels/aot"
 cp pyproject_cpu.toml pyproject.toml
 pip install .
 
