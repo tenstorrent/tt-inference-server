@@ -33,6 +33,7 @@ def _parse_launcher_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--workflow", required=True)
     parser.add_argument("--device", required=True)
     parser.add_argument("--requirements-json", default=None)
+    parser.add_argument("--runtime-model-spec-json", default=None)
     args, _ = parser.parse_known_args(argv)
     if args.workflow != "agentic":
         parser.error(
@@ -65,7 +66,23 @@ def main() -> int:
         args.requirements_json = resolve_requirements_location(args.requirements_json)
         register_requirements_providers(load_requirements(args.requirements_json))
     # EVALS_AGENTIC setup depends on the model, so resolve the spec first.
-    model_spec = get_model_spec_provider().resolve(model=args.model, device=args.device)
+    # TEST ONLY: prefer the runtime spec JSON run.py already resolved (as run_agentic_traces.py does):
+    # a package / non-default impl (e.g. agentic-models' or1m-spec) has no catalog default on the device.
+    model_spec = None
+    if args.runtime_model_spec_json:
+        from workflows.model_spec import ModelSpec
+
+        try:
+            model_spec = ModelSpec.from_json(args.runtime_model_spec_json)
+        except Exception as e:  # noqa: BLE001 - fall back to catalog resolution
+            logger.warning(
+                "Could not load model_spec from %s (%s); falling back to catalog "
+                "resolution by (model, device).",
+                args.runtime_model_spec_json,
+                e,
+            )
+    if model_spec is None:
+        model_spec = get_model_spec_provider().resolve(model=args.model, device=args.device)
     return setup_venv_and_exec(
         WorkflowVenvType.EVALS_AGENTIC,
         logger,
