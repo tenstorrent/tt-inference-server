@@ -101,7 +101,7 @@ SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
   <div class="card">
     <h2>PUP options</h2>
-    <label>How the <code>pup</code> field is sent</label>
+    <label>How the <code>prompt_enhancement</code> field is sent</label>
     <div class="seg" id="mode">
       <label><input type="radio" name="mode" value="omit" checked><span>Not sent</span></label>
       <label><input type="radio" name="mode" value="bool"><span>true / false</span></label>
@@ -140,7 +140,7 @@ SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
     <h2>Prompt: typed vs sent to klein</h2>
     <div class="cmp">
       <div><h3>original_prompt</h3><p id="orig">—</p></div>
-      <div><h3>upsampled_prompt</h3><p id="ups">—</p></div>
+      <div><h3>enhanced_prompt</h3><p id="ups">—</p></div>
     </div>
     <div class="hdrs" id="pupinfo"></div>
   </div>
@@ -176,8 +176,8 @@ let refImage = null, runs = 0, busy = false;
 const DEFAULT_PROMPT = "a red fox in snow";
 const LONG_PROMPT = "A full-color outdoor photograph taken at eye level in the first hour after sunrise, showing a red fox standing alone in fresh, knee-deep snow at the edge of a quiet birch forest. The fox is slightly left of center, its body turned three quarters toward the camera, the head raised and alert, both ears pointed forward, amber eyes looking just past the lens. Its coat is a deep orange-red along the back and flanks, fading to cream on the cheeks, throat and chest, with dark brown, almost black, lower legs and paws that sink into the powder. The long bushy tail curves behind it and ends in a clean white tip that brushes the surface of the snow. Fine frost crystals cling to the fur around the muzzle and along the top of the head, and a faint cloud of breath hangs in the cold air in front of its nose. Low golden light comes from the left, catching the edges of the fur and throwing a long soft blue shadow across the snow to the right. Behind the fox, slender white birch trunks with black markings rise out of frame, blurred by a shallow depth of field, and between them the distant forest fades into pale blue haze. Small tracks lead from the lower left corner to where the fox stands. The snow in the foreground is sharp, with visible crystal texture, while everything beyond the fox is soft. The mood is calm, cold and clear, with natural colors, no people, no buildings and no text.";
 const CASES = [
-  { name: "Default (PUP on)",            mode: "omit", engine: "live",  say: "No pup field: PUP runs by default" },
-  { name: "pup:false",                   mode: "bool", enabled: false, engine: "live", say: "Client turns PUP off" },
+  { name: "Default (PUP on)",            mode: "omit", engine: "live",  say: "No prompt_enhancement field: PUP runs by default" },
+  { name: "prompt_enhancement:false",    mode: "bool", enabled: false, engine: "live", say: "Client turns PUP off" },
   { name: "enabled=false + required=true", mode: "obj", enabled: false, required: true, engine: "live", say: "Invalid combination: 400 before any generation" },
   { name: "required=true, PUP up",       mode: "obj", enabled: true, required: true, engine: "live", say: "Required and PUP works" },
   { name: "PUP down, fallback",          mode: "omit", engine: "pup-down", say: "PUP is down: falls back to the original prompt, 200" },
@@ -201,8 +201,8 @@ function buildBody() {
   const { mode, en, rq } = readOptions();
   const b = { prompt: $("prompt").value, size: $("size").value, seed: Number($("seed").value) };
   if (refImage) b.images = [refImage];
-  if (mode === "bool") b.pup = en;
-  if (mode === "obj") b.pup = { enabled: en, required: rq };
+  if (mode === "bool") b.prompt_enhancement = en;
+  if (mode === "obj") b.prompt_enhancement = { enabled: en, required: rq };
   return b;
 }
 function refresh() {
@@ -259,17 +259,17 @@ async function run(label) {
     const resp = await fetch(`/e/${eng}${PATH}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const t1 = performance.now(), raw = await resp.text();
     $("raw").textContent = raw;
-    $("hdrs").textContent = "x-policy-pup: " + (resp.headers.get("x-policy-pup") || "(none)") + "   retry-after: " + (resp.headers.get("retry-after") || "(none)") + "   content-type: " + (resp.headers.get("content-type") || "");
+    $("hdrs").textContent = "x-policy-prompt-enhanced: " + (resp.headers.get("x-policy-prompt-enhanced") || "(none)") + "   retry-after: " + (resp.headers.get("retry-after") || "(none)") + "   content-type: " + (resp.headers.get("content-type") || "");
     let j = {}; try { j = JSON.parse(raw); } catch {}
     row.http = resp.status; row.submit = sec(t1 - t0);
     const ok = resp.status >= 200 && resp.status < 300;
     step("sub", `Engine answered HTTP ${resp.status} in ${sec(t1 - t0)} s (includes the PUP call)`, ok ? "ok" : "bad");
     kpi("HTTP status", resp.status); kpi("submit latency (PUP + enqueue)", sec(t1 - t0) + " s");
     if (j.original_prompt !== undefined) { $("orig").textContent = j.original_prompt ?? "—"; }
-    if (j.upsampled_prompt !== undefined) { $("ups").textContent = j.upsampled_prompt ?? "(not applied — original prompt was used)"; }
-    if (j.pup) {
-      row.pup = j.pup.applied ? "applied" : "not applied"; row.reason = j.pup.reason || "";
-      $("pupinfo").textContent = "pup: " + JSON.stringify(j.pup) + (j.upsampled_prompt ? "   ·   words " + j.original_prompt.split(/\s+/).length + " → " + j.upsampled_prompt.split(/\s+/).length : "");
+    if (j.enhanced_prompt !== undefined) { $("ups").textContent = j.enhanced_prompt ?? "(not applied — original prompt was used)"; }
+    if (j.prompt_enhancement) {
+      row.pup = j.prompt_enhancement.applied ? "applied" : "not applied"; row.reason = j.prompt_enhancement.reason || "";
+      $("pupinfo").textContent = "prompt_enhancement: " + JSON.stringify(j.prompt_enhancement) + (j.enhanced_prompt ? "   ·   words " + j.original_prompt.split(/\s+/).length + " → " + j.enhanced_prompt.split(/\s+/).length : "");
     }
     if (!ok) {
       const msg = j.error ? j.error.message : raw.slice(0, 200);
@@ -298,7 +298,7 @@ async function run(label) {
       const blob = await (await fetch(`/e/${eng}/v1/jobs/${id}/content/0`)).blob();
       $("img").src = URL.createObjectURL(blob);
       kpi("image", Math.round(blob.size / 1024) + " KB"); row.kb = Math.round(blob.size / 1024);
-      step("img", "Image received", "ok"); setStatus(j.pup && !j.pup.applied ? "done — PUP not applied" : "done", j.pup && !j.pup.applied ? "b-warn" : "b-ok");
+      step("img", "Image received", "ok"); setStatus(j.prompt_enhancement && !j.prompt_enhancement.applied ? "done — PUP not applied" : "done", j.prompt_enhancement && !j.prompt_enhancement.applied ? "b-warn" : "b-ok");
     } else setStatus("job " + s.status, "b-bad");
     addHist(row);
   } catch (e) {

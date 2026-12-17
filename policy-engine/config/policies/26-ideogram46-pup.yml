@@ -2,7 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-# Prompt upsampling (PUP) for the Ideogram 4.6 media server, steered by `pup`
+# Prompt upsampling (PUP) for the Ideogram 4.6 media server, steered by `prompt_enhancement`
 # as for FLUX.3 klein.
 #
 # Targets the separate Ideogram 4.6 media server (not this repo's
@@ -10,15 +10,15 @@
 # unknown fields, and takes structured captions in `structured_prompt` rather
 # than as a JSON string in `prompt`).
 #
-# On by default. A client turns it off with `"pup": false` or
-# `"pup": {"enabled": false}`, and makes it mandatory with
-# `"pup": {"required": true}` (503 if the upsampler is down, 422 if it cannot
+# On by default. A client turns it off with `"prompt_enhancement": false` or
+# `"prompt_enhancement": {"enabled": false}`, and makes it mandatory with
+# `"prompt_enhancement": {"required": true}` (503 if the upsampler is down, 422 if it cannot
 # apply). A prompt that is already a JSON caption is sent as written.
-# Ideogram's own switch, `magic_prompt`, is a 400 here: `pup` is the only one,
+# Ideogram's own switch, `magic_prompt`, is a 400 here: `prompt_enhancement` is the only one,
 # and the media server always gets `magic_prompt: "off"` so it never rewrites
 # the prompt a second time. Reference images and `aspect_ratio` go to the
 # upsampler (the text-to-image caption depends on the aspect ratio).
-# The response gains `original_prompt`, `upsampled_prompt` and `pup`.
+# The response gains `original_prompt`, `enhanced_prompt` and `prompt_enhancement`.
 name: ideogram46-pup
 description: Upsample Ideogram 4.6 prompts with PUP.
 priority: 110
