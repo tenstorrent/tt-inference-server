@@ -275,6 +275,7 @@ impl Snapshot {
                 base_dir: &loaded.base_dir,
                 llms: &llms,
                 metrics,
+                require_secrets: opts.require_secrets,
             };
 
             let matcher = match Matcher::compile(&policy.matcher, &ctxs.make("match"), registry) {
@@ -436,11 +437,19 @@ struct CtxFactory<'a> {
     base_dir: &'a Path,
     llms: &'a HashMap<String, Arc<LlmClient>>,
     metrics: &'a Metrics,
+    require_secrets: bool,
 }
 
 impl CtxFactory<'_> {
     fn make<'b>(&'b self, label: &'b str) -> BuildCtx<'b> {
-        BuildCtx::new(self.policy, label, self.base_dir, self.llms, self.metrics)
+        BuildCtx::new(
+            self.policy,
+            label,
+            self.base_dir,
+            self.llms,
+            self.metrics,
+            self.require_secrets,
+        )
     }
 }
 

@@ -6,29 +6,31 @@
 //! long caption out) before they reach the model server, and reports what it
 //! did in the response.
 //!
-//! The client steers it with a `pup` object in the request body:
+//! The client steers it with a `prompt_enhancement` object in the request body:
 //!
-//! * `pup.enabled` (default `true`): `false` forwards the prompt untouched.
-//! * `pup.required` (default `false`): when PUP cannot be applied, `false`
-//!   forwards the original prompt; `true` answers 503 if the upsampler is down
-//!   and 422 if it can never apply to this request (no prompt, prompt over
-//!   `skip_above_words`, or the upsampler refused it).
+//! * `prompt_enhancement.enabled` (default `true`): `false` forwards the prompt
+//!   untouched.
+//! * `prompt_enhancement.required` (default `false`): when PUP cannot be
+//!   applied, `false` forwards the original prompt; `true` answers 503 if the
+//!   upsampler is down and 422 if it can never apply to this request (no
+//!   prompt, prompt over `skip_above_words`, or the upsampler refused it).
 //!
-//! `pup.enabled: false` with `pup.required: true` contradicts itself and is a
-//! 400 before anything is called. The `pup` key never reaches the upstream: a
-//! body sent with `Content-Encoding` cannot be read and is refused with 415.
+//! `prompt_enhancement.enabled: false` with `prompt_enhancement.required: true`
+//! contradicts itself and is a 400 before anything is called. The
+//! `prompt_enhancement` key never reaches the upstream: a body sent with
+//! `Content-Encoding` cannot be read and is refused with 415.
 //!
-//! A successful JSON response gets `original_prompt`, `upsampled_prompt` and
-//! `pup: {applied, reason}` added at the top level.
+//! A successful JSON response gets `original_prompt`, `enhanced_prompt` and
+//! `prompt_enhancement: {applied, reason}` added at the top level.
 //!
 //! Optional settings adapt the stage to a model without naming the model:
 //!
 //! * `forward_fields`: more request fields sent to the upsampler, each under its
 //!   pointer's last token (`/aspect_ratio` -> `aspect_ratio`).
 //! * `skip_if_json`: a prompt that is already a JSON object is not upsampled
-//!   (a structured caption); with `pup.required` that is a 422.
+//!   (a structured caption); with `prompt_enhancement.required` that is a 422.
 //! * `reject_fields`: request fields that are a 400, e.g. a model API's own
-//!   enhancer switch, so `pup` is the only one.
+//!   enhancer switch, so `prompt_enhancement` is the only one.
 //! * `set_upstream`: fields written into every request forwarded upstream,
 //!   e.g. to turn the model server's own enhancer off.
 //!
@@ -63,19 +65,19 @@ use crate::plugin::{
     StageError, parse_with,
 };
 
-const PUP_HEADER: &str = "x-policy-pup";
+const PUP_HEADER: &str = "x-policy-prompt-enhanced";
 const MAX_UPSAMPLER_REPLY: usize = 1 << 20;
 /// A response larger than this is passed through unchanged rather than buffered.
 const MAX_REWRITTEN_RESPONSE: usize = 1 << 20;
 
-const REASON_DISABLED: &str = "pup disabled by request";
-const REASON_UNAVAILABLE: &str = "pup service unavailable";
-const REASON_BUSY: &str = "pup service busy";
-const REASON_REJECTED: &str = "pup service rejected the request";
+pub(crate) const REASON_DISABLED: &str = "prompt enhancement disabled by request";
+const REASON_UNAVAILABLE: &str = "prompt enhancer unavailable";
+const REASON_BUSY: &str = "prompt enhancer busy";
+const REASON_REJECTED: &str = "prompt enhancer rejected the request";
 const REASON_NO_PROMPT: &str = "no prompt to upsample";
-const REASON_IMAGES: &str = "reference image format not supported by pup";
+const REASON_IMAGES: &str = "reference image format not supported by the prompt enhancer";
 const REASON_DETAILED: &str = "prompt already detailed";
-const REASON_TOO_LONG: &str = "prompt too long for pup";
+const REASON_TOO_LONG: &str = "prompt too long for the prompt enhancer";
 const REASON_STRUCTURED: &str = "prompt is already structured";
 
 #[derive(Debug, Deserialize)]
@@ -91,7 +93,7 @@ struct Settings {
     /// to 60 s before it answers 503, so a shorter budget gives up first.
     timeout: Dur,
     connect_timeout: Dur,
-    /// Report the outcome in an `x-policy-pup` response header.
+    /// Report the outcome in an `x-policy-prompt-enhanced` response header.
     expose_header: bool,
     /// Largest request body this stage will buffer; the server-wide ceiling if unset.
     max_body_bytes: Option<crate::config::Size>,
@@ -267,15 +269,15 @@ pub fn status(url: &str) -> Value {
 
 /// What the request phase decided, handed to the response phase.
 #[derive(Debug, Clone)]
-struct Outcome {
-    original: Option<String>,
-    upsampled: Option<String>,
-    applied: bool,
-    reason: Option<&'static str>,
+pub(crate) struct Outcome {
+    pub(crate) original: Option<String>,
+    pub(crate) upsampled: Option<String>,
+    pub(crate) applied: bool,
+    pub(crate) reason: Option<&'static str>,
 }
 
 impl Outcome {
-    fn not_applied(original: Option<String>, reason: &'static str) -> Self {
+    pub(crate) fn not_applied(original: Option<String>, reason: &'static str) -> Self {
         Self {
             original,
             upsampled: None,
@@ -290,20 +292,23 @@ impl Outcome {
 struct Collecting(Vec<u8>);
 
 #[derive(Debug, PartialEq, Eq)]
-struct Options {
-    enabled: bool,
-    required: bool,
+pub(crate) struct Options {
+    pub(crate) enabled: bool,
+    pub(crate) required: bool,
 }
 
-/// Reads the client's `pup` value. Every error is a 400; a contradiction has
-/// its own code so a client can tell it from a malformed value.
-fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
+/// Reads the client's `prompt_enhancement` value. Every error is a 400; a
+/// contradiction has its own code so a client can tell it from a malformed
+/// value.
+pub(crate) fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
     let (enabled, required) = match value {
         None => (true, false),
         Some(Value::Bool(b)) => (*b, false),
         Some(Value::Object(map)) => {
             if let Some(k) = map.keys().find(|k| *k != "enabled" && *k != "required") {
-                return Err(ApiError::bad_request(format!("unknown field pup.{k}")));
+                return Err(ApiError::bad_request(format!(
+                    "unknown field prompt_enhancement.{k}"
+                )));
             }
             let flag = |name: &str, default: bool| match map.get(name) {
                 None => Ok(default),
@@ -315,14 +320,16 @@ fn parse_options(value: Option<&Value>) -> Result<Options, ApiError> {
             (flag("enabled", true)?, flag("required", false)?)
         }
         Some(_) => {
-            return Err(ApiError::bad_request("pup must be a boolean or an object"));
+            return Err(ApiError::bad_request(
+                "prompt_enhancement must be a boolean or an object",
+            ));
         }
     };
     if !enabled && required {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "pup_conflicting_options",
-            "pup.required cannot be true when pup.enabled is false",
+            "prompt_enhancement_conflicting_options",
+            "prompt_enhancement.required cannot be true when prompt_enhancement.enabled is false",
         ));
     }
     Ok(Options { enabled, required })
@@ -408,7 +415,7 @@ fn reference_images(root: &Value, pointer: &str) -> Result<Vec<String>, ()> {
 
 /// Why PUP was not applied to a request that asked for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// Down or slow: a retry may work.
     Unavailable,
     /// Up but full (a 429): a retry may work.
@@ -428,7 +435,7 @@ enum Failure {
 }
 
 impl Failure {
-    fn reason(self) -> &'static str {
+    pub(crate) fn reason(self) -> &'static str {
         match self {
             Failure::Unavailable => REASON_UNAVAILABLE,
             Failure::Busy => REASON_BUSY,
@@ -449,21 +456,23 @@ impl Failure {
         }
     }
 
-    /// The error for a request with `pup.required`.
-    fn refusal(self) -> ApiError {
+    /// The error for a request with `prompt_enhancement.required`.
+    pub(crate) fn refusal(self) -> ApiError {
         let reason = self.reason();
         if matches!(self, Failure::Unavailable | Failure::Busy) {
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "pup_unavailable",
-                format!("pup.required is true and the prompt upsampler failed: {reason}"),
+                "prompt_enhancement_unavailable",
+                format!(
+                    "prompt_enhancement.required is true and the prompt enhancer failed: {reason}"
+                ),
             )
             .with_retry_after(1)
         } else {
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "pup_not_applicable",
-                format!("pup.required is true but pup cannot be applied: {reason}"),
+                "prompt_enhancement_not_applicable",
+                format!("prompt_enhancement.required is true but it cannot be applied: {reason}"),
             )
         }
     }
@@ -474,9 +483,9 @@ fn annotate_response(body: &[u8], outcome: &Outcome) -> Option<Vec<u8>> {
     let mut root: Value = serde_json::from_slice(body).ok()?;
     let obj = root.as_object_mut()?;
     obj.insert("original_prompt".into(), json!(outcome.original));
-    obj.insert("upsampled_prompt".into(), json!(outcome.upsampled));
+    obj.insert("enhanced_prompt".into(), json!(outcome.upsampled));
     obj.insert(
-        "pup".into(),
+        "prompt_enhancement".into(),
         json!({"applied": outcome.applied, "reason": outcome.reason}),
     );
     serde_json::to_vec(&root).ok()
@@ -685,7 +694,7 @@ impl Stage for PupStage {
         Phases::BOTH
     }
 
-    // A failing upsampler is handled inside the stage, by `pup.required`.
+    // A failing upsampler is handled inside the stage, by `prompt_enhancement.required`.
     fn default_on_error(&self) -> OnError {
         OnError::Continue
     }
@@ -708,12 +717,12 @@ impl Stage for PupStage {
 
     async fn on_request(&self, req: &mut RequestCtx) -> Result<Action, StageError> {
         let Some(bytes) = req.body().cloned() else {
-            // An encoded body cannot be read, so `pup.required` cannot be honoured and the
-            // `pup` key would reach the upstream.
+            // An encoded body cannot be read, so `prompt_enhancement.required` cannot be honoured
+            // and the `prompt_enhancement` key would reach the upstream.
             if req.headers.contains_key(header::CONTENT_ENCODING) {
                 return Ok(Action::Deny(ApiError::new(
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                    "pup_unsupported_encoding",
+                    "prompt_enhancement_unsupported_encoding",
                     "send the request body without Content-Encoding",
                 )));
             }
@@ -726,7 +735,7 @@ impl Stage for PupStage {
             return Ok(Action::Continue);
         };
 
-        let options = match parse_options(obj.get("pup")) {
+        let options = match parse_options(obj.get("prompt_enhancement")) {
             Ok(o) => o,
             Err(error) => return Ok(Action::Deny(error)),
         };
@@ -737,13 +746,13 @@ impl Stage for PupStage {
         {
             let name = pointer.trim_start_matches('/');
             return Ok(Action::Deny(ApiError::bad_request(format!(
-                "`{name}` is not accepted here; use `pup` to turn prompt upsampling on or off"
+                "`{name}` is not accepted here; use `prompt_enhancement` to turn prompt enhancement on or off"
             ))));
         }
         let Some(obj) = root.as_object_mut() else {
             return Ok(Action::Continue);
         };
-        let mut had_pup = obj.remove("pup").is_some();
+        let mut had_pup = obj.remove("prompt_enhancement").is_some();
         for (pointer, value) in &self.set_upstream {
             had_pup |= set_pointer(&mut root, pointer, value.clone());
         }
@@ -826,40 +835,53 @@ impl Stage for PupStage {
     }
 
     async fn on_response(&self, resp: &mut ResponseCtx) -> Result<(), StageError> {
-        let json = matches!(resp.media_type().as_deref(),
-            Some(m) if m == "application/json" || m.ends_with("+json"));
-        if json && resp.status.is_success() && resp.request.ext.get::<Outcome>().is_some() {
-            resp.ext.insert(Collecting(Vec::new()));
-        }
+        report_start(resp);
         Ok(())
     }
 
     fn on_chunk(&self, resp: &mut ResponseCtx, chunk: Bytes) -> Result<Bytes, StageError> {
-        let Some(Collecting(buf)) = resp.ext.get_mut::<Collecting>() else {
-            return Ok(chunk);
-        };
-        if buf.len() + chunk.len() > MAX_REWRITTEN_RESPONSE {
-            let mut all = std::mem::take(buf);
-            all.extend_from_slice(&chunk);
-            resp.ext.remove::<Collecting>();
-            return Ok(Bytes::from(all));
-        }
-        buf.extend_from_slice(&chunk);
-        Ok(Bytes::new())
+        Ok(report_chunk(resp, chunk))
     }
 
     fn on_end(&self, resp: &mut ResponseCtx) -> Result<Option<Bytes>, StageError> {
-        let Some(Collecting(buf)) = resp.ext.remove::<Collecting>() else {
-            return Ok(None);
-        };
-        let outcome = resp.request.ext.get::<Outcome>();
-        let rewritten = outcome.and_then(|o| annotate_response(&buf, o));
-        Ok(Some(Bytes::from(rewritten.unwrap_or(buf))))
+        Ok(report_end(resp))
     }
 }
 
+/// Response phase of a stage that left an [`Outcome`]: starts collecting a
+/// successful JSON response so the report can be added at the end.
+pub(crate) fn report_start(resp: &mut ResponseCtx) {
+    let json = matches!(resp.media_type().as_deref(),
+        Some(m) if m == "application/json" || m.ends_with("+json"));
+    if json && resp.status.is_success() && resp.request.ext.get::<Outcome>().is_some() {
+        resp.ext.insert(Collecting(Vec::new()));
+    }
+}
+
+pub(crate) fn report_chunk(resp: &mut ResponseCtx, chunk: Bytes) -> Bytes {
+    let Some(Collecting(buf)) = resp.ext.get_mut::<Collecting>() else {
+        return chunk;
+    };
+    if buf.len() + chunk.len() > MAX_REWRITTEN_RESPONSE {
+        let mut all = std::mem::take(buf);
+        all.extend_from_slice(&chunk);
+        resp.ext.remove::<Collecting>();
+        return Bytes::from(all);
+    }
+    buf.extend_from_slice(&chunk);
+    Bytes::new()
+}
+
+pub(crate) fn report_end(resp: &mut ResponseCtx) -> Option<Bytes> {
+    let Collecting(buf) = resp.ext.remove::<Collecting>()?;
+    let outcome = resp.request.ext.get::<Outcome>();
+    let rewritten = outcome.and_then(|o| annotate_response(&buf, o));
+    Some(Bytes::from(rewritten.unwrap_or(buf)))
+}
+
 impl PupStage {
-    /// PUP was not applied: `pup.required` decides between an error and the original prompt.
+    /// PUP was not applied: `prompt_enhancement.required` decides between an error and the original
+    /// prompt.
     fn refuse_or_forward(
         &self,
         req: &mut RequestCtx,
@@ -930,10 +952,10 @@ mod tests {
     fn disabled_and_required_contradict() {
         let e = opts(json!({"enabled": false, "required": true})).unwrap_err();
         assert_eq!(e.status, StatusCode::BAD_REQUEST);
-        assert_eq!(e.code, "pup_conflicting_options");
+        assert_eq!(e.code, "prompt_enhancement_conflicting_options");
         assert_eq!(
             e.message,
-            "pup.required cannot be true when pup.enabled is false"
+            "prompt_enhancement.required cannot be true when prompt_enhancement.enabled is false"
         );
     }
 
@@ -946,7 +968,7 @@ mod tests {
         assert!(opts(json!({"required": 1})).is_err());
         let e = opts(json!({"provider": "x"})).unwrap_err();
         assert_eq!(e.code, "invalid_request");
-        assert_eq!(e.message, "unknown field pup.provider");
+        assert_eq!(e.message, "unknown field prompt_enhancement.provider");
     }
 
     #[test]
@@ -1033,12 +1055,15 @@ mod tests {
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["id"], "j1");
         assert_eq!(v["original_prompt"], "a cat");
-        assert_eq!(v["upsampled_prompt"], "A long caption");
-        assert_eq!(v["pup"], json!({"applied": true, "reason": null}));
+        assert_eq!(v["enhanced_prompt"], "A long caption");
+        assert_eq!(
+            v["prompt_enhancement"],
+            json!({"applied": true, "reason": null})
+        );
     }
 
     #[test]
-    fn a_fallback_reports_null_upsampled_prompt_and_the_reason() {
+    fn a_fallback_reports_null_enhanced_prompt_and_the_reason() {
         let outcome = Outcome {
             original: Some("a cat".into()),
             upsampled: None,
@@ -1047,10 +1072,10 @@ mod tests {
         };
         let out = annotate_response(br#"{"id":"j1"}"#, &outcome).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(v["upsampled_prompt"], Value::Null);
+        assert_eq!(v["enhanced_prompt"], Value::Null);
         assert_eq!(
-            v["pup"],
-            json!({"applied": false, "reason": "pup service unavailable"})
+            v["prompt_enhancement"],
+            json!({"applied": false, "reason": "prompt enhancer unavailable"})
         );
     }
 

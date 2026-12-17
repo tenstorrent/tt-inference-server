@@ -57,27 +57,40 @@ async fn prompt_is_upsampled_by_default() {
     let body = resp.json();
     assert_eq!(body["ok"], true);
     assert_eq!(body["original_prompt"], "a red fox");
-    assert_eq!(body["upsampled_prompt"], "UPSAMPLED[a red fox]");
-    assert_eq!(body["pup"], json!({"applied": true, "reason": null}));
-    assert_eq!(resp.header("x-policy-pup"), Some("applied"));
+    assert_eq!(body["enhanced_prompt"], "UPSAMPLED[a red fox]");
+    assert_eq!(
+        body["prompt_enhancement"],
+        json!({"applied": true, "reason": null})
+    );
+    assert_eq!(resp.header("x-policy-prompt-enhanced"), Some("applied"));
 }
 
 #[tokio::test]
 async fn pup_true_is_the_same_as_the_default() {
     let h = Harness::with_policies(&policy("")).await;
     let resp = h
-        .post_json(PATH, r#"{"prompt":"a red fox","pup":true}"#)
+        .post_json(PATH, r#"{"prompt":"a red fox","prompt_enhancement":true}"#)
         .await;
     assert_eq!(resp.status, StatusCode::OK);
     assert_eq!(h.mock.state.pup_call_count(), 1);
-    assert_eq!(resp.json()["pup"]["applied"], true);
-    assert!(h.mock.state.last_upstream().json().get("pup").is_none());
+    assert_eq!(resp.json()["prompt_enhancement"]["applied"], true);
+    assert!(
+        h.mock
+            .state
+            .last_upstream()
+            .json()
+            .get("prompt_enhancement")
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn client_can_turn_pup_off() {
     let h = Harness::with_policies(&policy("")).await;
-    for field in [r#""pup":false"#, r#""pup":{"enabled":false}"#] {
+    for field in [
+        r#""prompt_enhancement":false"#,
+        r#""prompt_enhancement":{"enabled":false}"#,
+    ] {
         let resp = h
             .post_json(PATH, &format!(r#"{{"prompt":"a red fox",{field}}}"#))
             .await;
@@ -88,12 +101,12 @@ async fn client_can_turn_pup_off() {
         );
         let body = resp.json();
         assert_eq!(body["original_prompt"], "a red fox");
-        assert_eq!(body["upsampled_prompt"], json!(null));
+        assert_eq!(body["enhanced_prompt"], json!(null));
         assert_eq!(
-            body["pup"],
-            json!({"applied": false, "reason": "pup disabled by request"})
+            body["prompt_enhancement"],
+            json!({"applied": false, "reason": "prompt enhancement disabled by request"})
         );
-        assert_eq!(resp.header("x-policy-pup"), Some("disabled"));
+        assert_eq!(resp.header("x-policy-prompt-enhanced"), Some("disabled"));
     }
     assert_eq!(h.mock.state.pup_call_count(), 0);
 }
@@ -104,15 +117,15 @@ async fn required_with_pup_disabled_is_a_400_before_anything_runs() {
     let resp = h
         .post_json(
             PATH,
-            r#"{"prompt":"a red fox","pup":{"enabled":false,"required":true}}"#,
+            r#"{"prompt":"a red fox","prompt_enhancement":{"enabled":false,"required":true}}"#,
         )
         .await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     let error = &resp.json()["error"];
-    assert_eq!(error["code"], "pup_conflicting_options");
+    assert_eq!(error["code"], "prompt_enhancement_conflicting_options");
     assert_eq!(
         error["message"],
-        "pup.required cannot be true when pup.enabled is false"
+        "prompt_enhancement.required cannot be true when prompt_enhancement.enabled is false"
     );
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert!(h.mock.state.upstream_requests().is_empty());
@@ -122,10 +135,10 @@ async fn required_with_pup_disabled_is_a_400_before_anything_runs() {
 async fn malformed_pup_options_are_a_400() {
     let h = Harness::with_policies(&policy("")).await;
     for field in [
-        r#""pup":"yes""#,
-        r#""pup":{"enabled":"no"}"#,
-        r#""pup":{"required":1}"#,
-        r#""pup":{"strength":2}"#,
+        r#""prompt_enhancement":"yes""#,
+        r#""prompt_enhancement":{"enabled":"no"}"#,
+        r#""prompt_enhancement":{"required":1}"#,
+        r#""prompt_enhancement":{"strength":2}"#,
     ] {
         let resp = h
             .post_json(PATH, &format!(r#"{{"prompt":"a red fox",{field}}}"#))
@@ -138,11 +151,11 @@ async fn malformed_pup_options_are_a_400() {
 
 #[tokio::test]
 async fn failure_falls_back_to_the_original_prompt() {
-    let down = "pup service unavailable";
+    let down = "prompt enhancer unavailable";
     for (behavior, reason) in [
         (failing(500), down),
         (failing(503), down),
-        (failing(429), "pup service busy"),
+        (failing(429), "prompt enhancer busy"),
         (
             PupBehavior {
                 reply: PupReply::Raw("not json".into()),
@@ -168,13 +181,13 @@ async fn failure_falls_back_to_the_original_prompt() {
         );
         let body = resp.json();
         assert_eq!(body["original_prompt"], "a red fox");
-        assert_eq!(body["upsampled_prompt"], json!(null));
+        assert_eq!(body["enhanced_prompt"], json!(null));
         assert_eq!(
-            body["pup"],
+            body["prompt_enhancement"],
             json!({"applied": false, "reason": reason}),
             "{behavior:?}"
         );
-        assert_eq!(resp.header("x-policy-pup"), Some("unavailable"));
+        assert_eq!(resp.header("x-policy-prompt-enhanced"), Some("unavailable"));
     }
 }
 
@@ -196,7 +209,10 @@ policies:
     let h = Harness::with_policies(&policies).await;
     let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
     assert_eq!(resp.status, StatusCode::OK);
-    assert_eq!(resp.json()["pup"]["reason"], "pup service unavailable");
+    assert_eq!(
+        resp.json()["prompt_enhancement"]["reason"],
+        "prompt enhancer unavailable"
+    );
 }
 
 #[tokio::test]
@@ -210,7 +226,10 @@ async fn slow_pup_times_out_and_falls_back() {
     let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
     assert_eq!(resp.status, StatusCode::OK);
     assert!(started.elapsed() < Duration::from_secs(3));
-    assert_eq!(resp.json()["pup"]["reason"], "pup service unavailable");
+    assert_eq!(
+        resp.json()["prompt_enhancement"]["reason"],
+        "prompt enhancer unavailable"
+    );
 }
 
 #[tokio::test]
@@ -218,16 +237,19 @@ async fn required_pup_failure_is_a_503_and_nothing_is_generated() {
     let h = Harness::with_policies(&policy("")).await;
     h.mock.state.set_pup(failing(500));
     let resp = h
-        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .post_json(
+            PATH,
+            r#"{"prompt":"a red fox","prompt_enhancement":{"required":true}}"#,
+        )
         .await;
     assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE);
     let err = resp.json();
-    assert_eq!(err["error"]["code"], "pup_unavailable");
+    assert_eq!(err["error"]["code"], "prompt_enhancement_unavailable");
     assert!(
         err["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("pup.required is true")
+            .contains("prompt_enhancement.required is true")
     );
     assert_eq!(resp.header("retry-after"), Some("1"));
     assert!(h.mock.state.upstream_requests().is_empty());
@@ -237,10 +259,13 @@ async fn required_pup_failure_is_a_503_and_nothing_is_generated() {
 async fn required_pup_success_is_applied() {
     let h = Harness::with_policies(&policy("")).await;
     let resp = h
-        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .post_json(
+            PATH,
+            r#"{"prompt":"a red fox","prompt_enhancement":{"required":true}}"#,
+        )
         .await;
     assert_eq!(resp.status, StatusCode::OK);
-    assert_eq!(resp.json()["pup"]["applied"], true);
+    assert_eq!(resp.json()["prompt_enhancement"]["applied"], true);
 }
 
 #[tokio::test]
@@ -250,8 +275,8 @@ async fn pup_rejecting_the_request_is_reported_as_such() {
     let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
     assert_eq!(resp.status, StatusCode::OK);
     assert_eq!(
-        resp.json()["pup"]["reason"],
-        "pup service rejected the request"
+        resp.json()["prompt_enhancement"]["reason"],
+        "prompt enhancer rejected the request"
     );
 }
 
@@ -274,7 +299,7 @@ async fn reference_images_go_to_pup_as_data_urls() {
             .unwrap()
             .starts_with("data:image/")
     );
-    assert_eq!(resp.json()["pup"]["applied"], true);
+    assert_eq!(resp.json()["prompt_enhancement"]["applied"], true);
 }
 
 #[tokio::test]
@@ -283,17 +308,23 @@ async fn requests_without_a_prompt_skip_pup() {
     let resp = h.post_json(PATH, r#"{"seed":7}"#).await;
     assert_eq!(resp.status, StatusCode::OK);
     assert_eq!(h.mock.state.pup_call_count(), 0);
-    assert_eq!(resp.json()["pup"]["reason"], "no prompt to upsample");
+    assert_eq!(
+        resp.json()["prompt_enhancement"]["reason"],
+        "no prompt to upsample"
+    );
 }
 
 #[tokio::test]
 async fn required_without_a_prompt_is_a_422() {
     let h = Harness::with_policies(&policy("")).await;
     let resp = h
-        .post_json(PATH, r#"{"seed":7,"pup":{"required":true}}"#)
+        .post_json(PATH, r#"{"seed":7,"prompt_enhancement":{"required":true}}"#)
         .await;
     assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(resp.json()["error"]["code"], "pup_not_applicable");
+    assert_eq!(
+        resp.json()["error"]["code"],
+        "prompt_enhancement_not_applicable"
+    );
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert_eq!(h.mock.state.upstream_requests().len(), 0);
 }
@@ -310,8 +341,8 @@ async fn reference_image_urls_are_not_sent_to_pup() {
     assert_eq!(resp.status, StatusCode::OK);
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert_eq!(
-        resp.json()["pup"]["reason"],
-        "reference image format not supported by pup"
+        resp.json()["prompt_enhancement"]["reason"],
+        "reference image format not supported by the prompt enhancer"
     );
 }
 
@@ -323,12 +354,15 @@ async fn pup_errors_other_than_a_refusal_mean_unavailable() {
         let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
         assert_eq!(resp.status, StatusCode::OK, "{status}");
         assert_eq!(
-            resp.json()["pup"]["reason"],
-            "pup service unavailable",
+            resp.json()["prompt_enhancement"]["reason"],
+            "prompt enhancer unavailable",
             "{status}"
         );
         let resp = h
-            .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+            .post_json(
+                PATH,
+                r#"{"prompt":"a red fox","prompt_enhancement":{"required":true}}"#,
+            )
             .await;
         assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE, "{status}");
     }
@@ -349,7 +383,10 @@ async fn an_encoded_body_is_refused_not_forwarded() {
         )
         .await;
     assert_eq!(resp.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert_eq!(resp.json()["error"]["code"], "pup_unsupported_encoding");
+    assert_eq!(
+        resp.json()["error"]["code"],
+        "prompt_enhancement_unsupported_encoding"
+    );
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert_eq!(h.mock.state.upstream_requests().len(), 0);
 }
@@ -362,7 +399,7 @@ async fn other_routes_are_untouched() {
         .await;
     assert_eq!(resp.status, StatusCode::OK);
     assert_eq!(h.mock.state.pup_call_count(), 0);
-    assert!(resp.json().get("pup").is_none());
+    assert!(resp.json().get("prompt_enhancement").is_none());
 }
 
 fn words(n: usize) -> String {
@@ -380,17 +417,17 @@ async fn prompts_over_the_word_limit_skip_pup() {
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert_eq!(h.mock.state.last_upstream().json()["prompt"], long);
     let body = resp.json();
-    assert_eq!(body["upsampled_prompt"], json!(null));
+    assert_eq!(body["enhanced_prompt"], json!(null));
     assert_eq!(
-        body["pup"],
+        body["prompt_enhancement"],
         json!({"applied": false, "reason": "prompt already detailed"})
     );
-    assert_eq!(resp.header("x-policy-pup"), Some("skipped"));
+    assert_eq!(resp.header("x-policy-prompt-enhanced"), Some("skipped"));
 
     let resp = h
         .post_json(PATH, &json!({"prompt": words(5)}).to_string())
         .await;
-    assert_eq!(resp.json()["pup"]["applied"], true);
+    assert_eq!(resp.json()["prompt_enhancement"]["applied"], true);
     assert_eq!(h.mock.state.pup_call_count(), 1);
 }
 
@@ -400,15 +437,15 @@ async fn required_with_a_prompt_over_the_word_limit_is_a_422_without_calling_pup
     let resp = h
         .post_json(
             PATH,
-            &json!({"prompt": words(6), "pup": {"required": true}}).to_string(),
+            &json!({"prompt": words(6), "prompt_enhancement": {"required": true}}).to_string(),
         )
         .await;
     assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
     let err = resp.json();
-    assert_eq!(err["error"]["code"], "pup_not_applicable");
+    assert_eq!(err["error"]["code"], "prompt_enhancement_not_applicable");
     assert_eq!(
         err["error"]["message"],
-        "pup.required is true but pup cannot be applied: prompt already detailed"
+        "prompt_enhancement.required is true but it cannot be applied: prompt already detailed"
     );
     assert!(resp.header("retry-after").is_none());
     assert_eq!(h.mock.state.pup_call_count(), 0);
@@ -428,14 +465,23 @@ async fn a_prompt_over_the_pup_context_falls_back_with_its_own_reason() {
     });
     let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
     assert_eq!(resp.status, StatusCode::OK);
-    assert_eq!(resp.json()["pup"]["reason"], "prompt too long for pup");
-    assert_eq!(resp.header("x-policy-pup"), Some("rejected"));
+    assert_eq!(
+        resp.json()["prompt_enhancement"]["reason"],
+        "prompt too long for the prompt enhancer"
+    );
+    assert_eq!(resp.header("x-policy-prompt-enhanced"), Some("rejected"));
 
     let resp = h
-        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .post_json(
+            PATH,
+            r#"{"prompt":"a red fox","prompt_enhancement":{"required":true}}"#,
+        )
         .await;
     assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(resp.json()["error"]["code"], "pup_not_applicable");
+    assert_eq!(
+        resp.json()["error"]["code"],
+        "prompt_enhancement_not_applicable"
+    );
 }
 
 #[tokio::test]
@@ -443,12 +489,15 @@ async fn required_and_refused_by_pup_is_a_422_not_a_503() {
     let h = Harness::with_policies(&policy("")).await;
     h.mock.state.set_pup(failing(400));
     let resp = h
-        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .post_json(
+            PATH,
+            r#"{"prompt":"a red fox","prompt_enhancement":{"required":true}}"#,
+        )
         .await;
     assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         resp.json()["error"]["message"],
-        "pup.required is true but pup cannot be applied: pup service rejected the request"
+        "prompt_enhancement.required is true but it cannot be applied: prompt enhancer rejected the request"
     );
     assert_eq!(h.mock.state.upstream_requests().len(), 0);
 }
@@ -472,14 +521,14 @@ async fn forward_fields_reach_pup_and_set_upstream_reaches_the_model() {
         h.mock.state.last_upstream().json(),
         json!({"prompt": "UPSAMPLED[a red fox]", "aspect_ratio": "16:9", "magic_prompt": "off"})
     );
-    assert_eq!(resp.json()["pup"]["applied"], true);
+    assert_eq!(resp.json()["prompt_enhancement"]["applied"], true);
 }
 
 #[tokio::test]
 async fn set_upstream_applies_when_pup_is_off() {
     let h = Harness::with_policies(&policy(ADAPT)).await;
     let resp = h
-        .post_json(PATH, r#"{"prompt":"a red fox","pup":false}"#)
+        .post_json(PATH, r#"{"prompt":"a red fox","prompt_enhancement":false}"#)
         .await;
     assert_eq!(resp.status, StatusCode::OK);
     assert_eq!(h.mock.state.pup_call_count(), 0);
@@ -498,7 +547,7 @@ async fn a_rejected_field_is_a_400_before_anything_runs() {
     assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         resp.json()["error"]["message"],
-        "`magic_prompt` is not accepted here; use `pup` to turn prompt upsampling on or off"
+        "`magic_prompt` is not accepted here; use `prompt_enhancement` to turn prompt enhancement on or off"
     );
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert!(h.mock.state.upstream_requests().is_empty());
@@ -515,15 +564,15 @@ async fn a_json_prompt_is_sent_as_written() {
     assert_eq!(h.mock.state.pup_call_count(), 0);
     assert_eq!(h.mock.state.last_upstream().json()["prompt"], caption);
     assert_eq!(
-        resp.json()["pup"],
+        resp.json()["prompt_enhancement"],
         json!({"applied": false, "reason": "prompt is already structured"})
     );
-    assert_eq!(resp.header("x-policy-pup"), Some("skipped"));
+    assert_eq!(resp.header("x-policy-prompt-enhanced"), Some("skipped"));
 
     let resp = h
         .post_json(
             PATH,
-            &json!({"prompt": caption, "pup": {"required": true}}).to_string(),
+            &json!({"prompt": caption, "prompt_enhancement": {"required": true}}).to_string(),
         )
         .await;
     assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -532,14 +581,14 @@ async fn a_json_prompt_is_sent_as_written() {
 
 const STATUS_POLICY: &str = r#"
   - name: pup-status
-    match: { method: GET, path: /v1/pup/status }
+    match: { method: GET, path: /v1/prompt-enhancement/status }
     route:
       handler: pup_status
       with: { url: "http://MOCK_ADDR/v1/flux3/upsample" }
 "#;
 
 async fn pup_state(h: &Harness) -> serde_json::Value {
-    let resp = h.get("/v1/pup/status").await;
+    let resp = h.get("/v1/prompt-enhancement/status").await;
     assert_eq!(resp.status, StatusCode::OK);
     resp.json()
 }
@@ -577,14 +626,20 @@ async fn an_open_breaker_skips_pup_without_calling_it() {
 
     let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
     assert_eq!(resp.status, StatusCode::OK);
-    assert_eq!(resp.json()["pup"]["reason"], "pup service unavailable");
+    assert_eq!(
+        resp.json()["prompt_enhancement"]["reason"],
+        "prompt enhancer unavailable"
+    );
     assert_eq!(
         h.mock.state.last_upstream().json(),
         json!({"prompt": "a red fox"})
     );
 
     let resp = h
-        .post_json(PATH, r#"{"prompt":"a red fox","pup":{"required":true}}"#)
+        .post_json(
+            PATH,
+            r#"{"prompt":"a red fox","prompt_enhancement":{"required":true}}"#,
+        )
         .await;
     assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(h.mock.state.pup_call_count(), 2);
@@ -599,7 +654,7 @@ async fn a_slow_answer_marks_pup_degraded() {
         ..PupBehavior::default()
     });
     let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
-    assert_eq!(resp.json()["pup"]["applied"], true);
+    assert_eq!(resp.json()["prompt_enhancement"]["applied"], true);
     assert_eq!(pup_state(&h).await["state"], "degraded");
 }
 
@@ -610,7 +665,10 @@ async fn a_busy_pup_falls_back_without_opening_the_breaker() {
     h.mock.state.set_pup(failing(429));
     for _ in 0..3 {
         let resp = h.post_json(PATH, r#"{"prompt":"a red fox"}"#).await;
-        assert_eq!(resp.json()["pup"]["reason"], "pup service busy");
+        assert_eq!(
+            resp.json()["prompt_enhancement"]["reason"],
+            "prompt enhancer busy"
+        );
     }
     assert_eq!(h.mock.state.pup_call_count(), 3);
     let status = pup_state(&h).await;

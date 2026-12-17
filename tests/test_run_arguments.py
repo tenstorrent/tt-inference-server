@@ -1569,7 +1569,6 @@ class TestMediaServerDockerEnvVars:
 
     @staticmethod
     def _dev_video_spec(model_name, device_name):
-        # The Wan2.2 I2V variants are in the dev catalog only.
         from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
 
         (model_spec,) = [
@@ -1607,6 +1606,26 @@ class TestMediaServerDockerEnvVars:
         # The C++ parent throws on the Python server's model name.
         assert "MODEL" not in env_vars
 
+    def test_ltx_uses_cpp_server(self):
+        # LTX-2.3 is in the dev catalog only.
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-ltx-2.3-distilled"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_cpp_video_server_gets_a_high_open_file_limit(self):
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+
+        assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
+
     def test_lora_without_an_adapter_path_fails_before_the_container_starts(
         self, monkeypatch
     ):
@@ -1640,11 +1659,6 @@ class TestMediaServerDockerEnvVars:
 
         assert env_vars["MODEL_RUNNER"] == "tt-wan2.2-i2v-lightning"
         assert "LORA_HIGH_PATH" not in env_vars
-
-    def test_cpp_video_server_gets_a_high_open_file_limit(self):
-        model_spec = self._dev_video_spec("Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY")
-
-        assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
 
     def test_wan_i2v_base_runner_stays_on_python(self):
         model_spec = self._dev_video_spec(

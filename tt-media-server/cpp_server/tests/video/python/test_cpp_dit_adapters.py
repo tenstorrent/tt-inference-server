@@ -102,6 +102,7 @@ def test_every_adapter_the_cpp_models_name_exists():
         "wan_distill",
         "wan_lora",
         "minimax",
+        "ltx",
     }
     assert wanted <= set(adapters.adapter_names()), wanted - set(
         adapters.adapter_names()
@@ -150,9 +151,20 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         for e in re.findall(r"ModelRunners\.(\w+)\.value", log_map)
         if e != "SP_RUNNER"  # drives an external process, not a tt_dit pipeline
     }
+    # LTX-2.3 is a generation runner: runner_fabric maps it to generation_runners.py.
+    fabric = (MEDIA_SERVER / "tt_model_runners" / "runner_fabric.py").read_text()
+    python_runners |= {
+        ModelRunners[e].value
+        for e in re.findall(
+            r"ModelRunners\.(\w+): lambda wid: __import__\(\s*"
+            r'"tt_model_runners\.generation_runners"',
+            fabric,
+        )
+    }
     cpp = _checked_in_mesh_table()
-    # The C++ server runs the Wan2.2 and MiniMax-H3 runners (the rest of the
-    # Python runners are not ported here); each of them must be a Python runner.
+    # The C++ server runs the Wan2.2, MiniMax-H3 and LTX-2.3 runners (the rest of
+    # the Python runners are not ported here); each of them must be a Python
+    # runner.
     assert set(cpp) == {
         "tt-wan2.2",
         "tt-wan2.2-i2v",
@@ -164,6 +176,7 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         "tt-minimax-h3-ref2va",
         "tt-minimax-h3-fl2va-lightx2v",
         "tt-minimax-h3-ref2va-lightx2v",
+        "tt-ltx-2.3-distilled",
     }
     assert set(cpp) <= python_runners
     expected = {}
@@ -413,6 +426,54 @@ def test_wan_lightning_downloads_missing_adapters_and_turns_cfg_off(monkeypatch)
     )
     assert seen["config_kwargs"]["cfg_enabled"] is False
     assert seen["config_kwargs"]["config_overrides"] == {"boundary_ratio": 0.875}
+
+
+# --------------------------------------------------------------------------
+# LTX-2.3
+# --------------------------------------------------------------------------
+
+
+def test_ltx_returns_the_path_the_pipeline_wrote(monkeypatch):
+    calls = []
+
+    class Ltx:
+        @staticmethod
+        def create_pipeline(**kwargs):
+            calls.append(kwargs)
+            return Ltx()
+
+        def generate(self, prompt, **kwargs):
+            calls.append((prompt, kwargs))
+            return kwargs["output_path"]
+
+    fake_module(
+        monkeypatch,
+        "models.tt_dit.pipelines.ltx.pipeline_ltx_distilled",
+        LTXDistilledPipeline=Ltx,
+    )
+    fake_module(
+        monkeypatch, "models.tt_dit.utils.ltx", default_ltx_gemma=lambda: "/gemma"
+    )
+    fake_module(monkeypatch, "ttnn", Topology=types.SimpleNamespace(Ring="Ring"))
+    options = {
+        "checkpoint": "c",
+        "traced": True,
+        "num_frames": 153,
+        "height": 1088,
+        "width": 1920,
+        "fps": 25.0,
+    }
+    adapter = adapters.create("ltx", "MESH", options)
+    assert calls[0] == {
+        "mesh_device": "MESH", "checkpoint_name": "c", "gemma_path": "/gemma",
+        "sp_axis": 1, "tp_axis": 0, "num_links": 2, "dynamic_load": False,
+        "topology": "Ring", "is_fsdp": False, "traced": True,
+        "num_frames": 153, "height": 1088, "width": 1920, "fps": 25.0,
+        "image_conditioning": False,
+    }  # fmt: skip
+    result = adapter.call({"prompt": "x", "output_path": "/o/a.mp4", "seed": 1})
+    assert result == {"kind": "path", "path": "/o/a.mp4"}
+    assert calls[1] == ("x", {"output_path": "/o/a.mp4", "seed": 1})
 
 
 # --------------------------------------------------------------------------

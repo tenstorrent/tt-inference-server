@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-// MODEL_RUNNER -> model. One row per runner of the Python server's
-// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V and
-// MiniMax-H3 and the I2V fine-tunes (AniSora, Distill, LoRA, Lightning).
+// MODEL_RUNNER -> model. One row per runner of the Python server that this
+// server runs: Wan2.2 T2V and I2V, MiniMax-H3, LTX-2.3 distilled and the I2V
+// fine-tunes (AniSora, Distill, LoRA, Lightning).
 
 #include <algorithm>
 
@@ -19,6 +19,8 @@ using Meshes = std::map<std::string, MeshShape>;
 const char* const WAN_T2V = "Wan-AI/Wan2.2-T2V-A14B-Diffusers";
 const char* const WAN_I2V = "Wan-AI/Wan2.2-I2V-A14B-Diffusers";
 const char* const H3 = "MiniMaxAI/MiniMax-H3";
+const char* const LTX_DISTILLED =
+    "Lightricks/LTX-2.3:ltx-2.3-22b-distilled-1.1.safetensors";
 
 const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
@@ -28,6 +30,8 @@ Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
 }
+// One 4x8 Galaxy ring, under both names the Python server's config knows it by.
+const Meshes LTX_MESHES = {{"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}};
 // The I2V fine-tunes are deployed on Blackhole Galaxy-class meshes only.
 const Meshes BH_GALAXY_MESHES = {{"bh-galaxy", {4, 8}},
                                  {"galaxy_quad", {4, 32}}};
@@ -111,6 +115,13 @@ const Entry ENTRIES[] = {
      [](const RunnerConfig& c) {
        return make<WanLightningModel>(
            c, video("Wan22-I2V-Lightning", BH_GALAXY_MESHES, WAN_I2V));
+     }},
+    // LTX-2.3
+    {"tt-ltx-2.3-distilled",
+     [](const RunnerConfig& c) {
+       auto s = video("LTX-2.3-distilled", LTX_MESHES, LTX_DISTILLED);
+       s.defaultFps = LTX_FPS;
+       return make<LtxModel>(c, s);
      }},
 };
 

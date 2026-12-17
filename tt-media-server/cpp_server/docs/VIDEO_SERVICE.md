@@ -96,10 +96,12 @@ With `run.py`, the models listed in `_CPP_VIDEO_RUNNERS` (`workflows/run_docker_
 start on this server instead of the Python one, on the devices of their mesh table: the
 script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
 `DEVICE_IDS`, the cache folders, and a raised open-file limit (tt-metal keeps a lock file per
-chip). Today that is the Wan2.2 I2V fine-tunes AniSora, Distill, LoRA and Lightning, on a
-Blackhole Galaxy:
+chip). Today that is LTX-2.3 distilled, which is in the dev catalog (`HF_TOKEN` needs access
+to both gated repos), and the Wan2.2 I2V fine-tunes AniSora, Distill, LoRA and Lightning,
+on a Blackhole Galaxy:
 
 ```bash
+python3 run.py --model LTX-2.3-distilled --tt-device blackhole_galaxy --workflow server --docker-server --dev-mode
 python3 run.py --model Wan2.2-I2V-Lightning --tt-device blackhole_galaxy --workflow server --docker-server
 ```
 
@@ -171,22 +173,23 @@ While the model warms up (can take minutes) `POST` returns `503` with
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
 Python server's `tt_model_runners/dit_runners.py` for **Wan2.2 text-to-video and
 image-to-video**, the two models that have been run on a device, and the four Wan2.2
-I2V fine-tunes (AniSora, Distill, LoRA, Lightning). The other runners of
-that file (Mochi-1, LTX-2.3, MiniMax-H3, the image models) are
-not served by this server yet; they are kept on a working branch and will follow once
-they are tested. The values (mesh shapes, fabric, trace regions, pipeline arguments,
-mp4 encoding) are copied by hand from the Python server; a test compares the mesh
-table with the Python server's config.
+I2V fine-tunes (AniSora, Distill, LoRA, Lightning), and of
+`tt_model_runners/generation_runners.py` for **LTX-2.3 distilled**, which has run on one
+Blackhole Galaxy through this server. The other runners of those files (Mochi-1,
+MiniMax-H3, the image models) are not served by this server
+yet; they are kept on working branches and will follow once they are tested. The values
+(mesh shapes, fabric, trace regions, pipeline arguments, mp4 encoding) are copied by hand
+from the Python server; a test compares the mesh table with the Python server's config.
 
 What is C++ and what is Python:
 
 | | |
 |---|---|
-| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel` and the fine-tunes below), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
+| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel` and the fine-tunes below, `LtxModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
 | Python (`python/cpp_dit_adapters/`) | per model a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
-The pipelines themselves (`WanPipeline`, `WanPipelineI2V`) exist only in Python, in
-tt-metal.
+The pipelines themselves (`WanPipeline`, `WanPipelineI2V`, `LTXDistilledPipeline`) exist
+only in Python, in tt-metal.
 
 | `MODEL_RUNNER` | Input | `DEVICE` |
 |---|---|---|
@@ -196,6 +199,7 @@ tt-metal.
 | `tt-wan2.2-i2v-distill` | text + `image_prompts` | bh-galaxy, galaxy_quad |
 | `tt-wan2.2-i2v-lora` | text + `image_prompts` | bh-galaxy, galaxy_quad |
 | `tt-wan2.2-i2v-lightning` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-ltx-2.3-distilled` | text | galaxy, bh-galaxy (mesh 4x8, Ring fabric) |
 
 The fine-tunes use the 720p I2V pipeline of the Blackhole Galaxy and differ from
 `tt-wan2.2-i2v` as the Python server's runners do:
@@ -239,6 +243,18 @@ is text-only and ignores `image_prompts`):
 
 Model-specific limits are checked by the runner; a request it refuses fails as a job
 with the runner's message.
+
+LTX-2.3 distilled (`tt-ltx-2.3-distilled`) serves one shape: 1920x1088 (width x height),
+153 frames, 25 fps (the traces are built for it). The runner refuses `aspect_ratio` other than `16:9`, an
+`fps`, `height` or `width` other than these, and a `num_frames` or `duration` that does
+not give 153 frames. The pipeline writes the mp4, with its own audio track, and the
+server serves that file (result kind `path`); it is not re-encoded. The weights are
+the ones of the Python server (see `RUNBOOK_ltx23_distilled.md` in `tt-media-server`):
+`ltx-2.3-22b-distilled-1.1.safetensors` from `Lightricks/LTX-2.3` and
+`google/gemma-3-12b-it-qat-q4_0-unquantized`, both gated on Hugging Face, and
+`TT_DIT_CACHE_DIR` for the `tt_dit` weight cache. The device parameters are the Wan2.2
+ring with `l1_small_size` 32768 and a trace region of 500,000,000 bytes (the Python
+runner's values); the trace region is set only when the model runs traced.
 
 To add a model: write a `DiTModel` subclass (or a subclass of `WanModel`) in
 `src/runtime/dit/`: pass a `ModelSpec` (mesh per `DEVICE`, checkpoint, defaults), and
@@ -643,6 +659,12 @@ codes, error cases and the `Range` behaviour are the same):
   38.5 and 38.7 s). The I2V routes (upload, status, download, cancel, delete, jobs) pass
   25 of 25 checks on the LoRA variant. Time to ready follows the tt_dit cache (1090 s to
   2039 s with cold caches), so it says nothing about the server's speed.
+- `tt-ltx-2.3-distilled` has run on one Blackhole Galaxy (`DEVICE=galaxy`, 4x8, tt-metal
+  of the `local-4129f9d-main5c39df5` image): ready after 1171 s with a cold tt_dit cache
+  (2913 s on another host that had not read the caches before), and two identical requests
+  return a byte-identical mp4. The real-device tests in `tests/video/real_device/jobs/`
+  and `cancel/` pass 100 of 103 checks; the three that fail assume the Wan2.2 output
+  (832x480, h264 with 81 frames, a faststart remux). `cancel_race.py` was not run.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
