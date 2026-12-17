@@ -536,6 +536,34 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             for c in (4, 2)
         ),
     ),
+    # TEST ONLY: the agentic-models spec row (package variant qwen4-35b-a3b-qb2-or1m-spec), same runs and targets as or1m.
+    AgenticTracesConfig(
+        model_id="id_qwen4-35b-a3b-qb2-or1m-spec_Qwen4-35B-A3B_p300x2",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=tuple(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=c,
+                failed_request_threshold=0.0,
+                expected_sweep=[
+                    {
+                        "concurrency": 2,
+                        "ttftMeanMs": 2774.0,
+                        "tpotMeanMs": 13.97,
+                        "kvCacheHitRatePct": 90.0,
+                    },
+                    {
+                        "concurrency": 4,
+                        "ttftMeanMs": 3129.0,
+                        "tpotMeanMs": 14.19,
+                        "kvCacheHitRatePct": 90.0,
+                    },
+                ],
+            )
+            for c in (4, 2)
+        ),
+    ),
     # Gemma-4 31B on SUPER_CLUSTER (dev catalog). InferenceX agentx replay
     # only; no SwarmOne scenario is recorded for this model. Same InferenceX
     # pin as Kimi above so numbers stay comparable across the two models.
