@@ -21,6 +21,9 @@ setup(
     install_requires=[
         # NOTE: torch is NOT included here - user must install CPU PyTorch FIRST
         # See INSTALLATION.md for correct installation order
+        # NOTE: sglang is NOT listed either. The CPU build installs as "sglang-cpu",
+        # so "sglang>=..." here would pull the GPU wheel from PyPI over it.
+        # setup_sglang_tt.sh pins SGLang to v0.5.23+ (CVE-2026-15976) and checks it.
         "ttnn",
         "transformers",
     ],

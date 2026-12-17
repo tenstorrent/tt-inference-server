@@ -24,10 +24,10 @@ cd /path/to/your/workspace
 ```
 
 The script will:
-- Clone SGLang repository
-- Create a Python virtual environment (`sglang-venv`)
-- Install SGLang (CPU version)
+- Clone SGLang at the pinned tag (`SGLANG_REF`, v0.5.23 or later for CVE-2026-15976), or move an existing `sglang` checkout to that tag
+- Create a Python virtual environment (`sglang-venv`, Python 3.11+)
 - Install PyTorch CPU
+- Install SGLang (CPU version) and check it is at least v0.5.23
 - Install sgl-kernel
 - Install Intel OpenMP
 - Install the TT-SGLang plugin
