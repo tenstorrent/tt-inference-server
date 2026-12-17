@@ -115,12 +115,16 @@ def test_admission_is_resident_and_the_serving_defaults_stay_on_device(impl_id):
         limits = json.loads(dms.vllm_args["limit-mm-per-prompt"])
         assert limits["image"] > 0
         assert int(dms.vllm_args["mm-processor-cache-gb"]) == 0
-        # video (tt-metal: frame groups as tower windows) on the 1M profile; its max_image_tokens caps a whole video
-        # too, which keeps every image and frame group inside one tower call (the 4096-patch buckets: no row bands)
+        # video (tt-metal: frame groups as tower windows) on the 1M profile. Every image stays inside one tower call
+        # (the 4096-patch buckets: no row bands). The 1M profile caps images only (images_kwargs): a video keeps vLLM's
+        # 30,000-token video limit, cut across prefill steps (vllm-tt-plugin supports_chunked_multimodal_input); the
+        # 128K profile, without video, caps them flat
         video = "video" in _spec(impl_id).supported_modalities
         assert video == (impl_id == "glm53_flash_1m") == (limits["video"] > 0)
         kwargs = json.loads(dms.vllm_args.get("mm-processor-kwargs", "{}"))
-        assert 4 * int(kwargs["max_image_tokens"]) <= int(
+        assert set(kwargs) == ({"images_kwargs"} if video else {"max_image_tokens"})
+        cap = kwargs["images_kwargs"] if video else kwargs
+        assert 4 * int(cap["max_image_tokens"]) <= int(
             dms.env_vars["GLM53_STACK_MM_TOWER_PATCHES"]
         )
     # MMMU runs on the image profiles only: they select the eval variant that adds it to the shared GLM tasks

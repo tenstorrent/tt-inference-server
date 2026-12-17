@@ -119,6 +119,10 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 # cpp_server/src/runtime/dit/dit_registry.cpp that the C++ server has been run on;
 # any other device stays on the Python server.
 _CPP_VIDEO_RUNNERS = {
+    "LTX-2.3-distilled": (
+        "tt-ltx-2.3-distilled",
+        frozenset({"galaxy", "blackhole_galaxy"}),
+    ),
     "mochi-1-preview": ("tt-mochi-1", frozenset({"blackhole_galaxy"})),
 }
 

@@ -1568,7 +1568,7 @@ class TestMediaServerDockerEnvVars:
         assert "MODEL" not in env_vars
 
     @staticmethod
-    def _dev_mochi_spec(device_name):
+    def _dev_video_spec(model_name, device_name):
         from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
 
         (model_spec,) = [
@@ -1577,10 +1577,24 @@ class TestMediaServerDockerEnvVars:
                 _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
             )
             for spec in template.expand_to_specs()
-            if spec.model_name == "mochi-1-preview"
-            and spec.device_type.name == device_name
+            if spec.model_name == model_name and spec.device_type.name == device_name
         ]
         return model_spec
+
+    def test_ltx_uses_cpp_server(self):
+        # LTX-2.3 is in the dev catalog only.
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-ltx-2.3-distilled"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
 
     @pytest.mark.parametrize("device", ["t3k", "galaxy", "p150x8"])
     def test_mochi_stays_on_python_server_off_blackhole_galaxy(self, device):
@@ -1595,7 +1609,7 @@ class TestMediaServerDockerEnvVars:
         assert _docker_ulimit_args(model_spec) == []
 
     def test_mochi_on_a_blackhole_galaxy_uses_cpp_server(self):
-        model_spec = self._dev_mochi_spec("BLACKHOLE_GALAXY")
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
 
         env_vars = get_media_server_docker_env_vars(model_spec)
 
@@ -1610,7 +1624,7 @@ class TestMediaServerDockerEnvVars:
     def test_mochi_container_gets_no_weight_cache_from_its_spec(self):
         # Mochi-1 makes noise when its weights come from the tt_dit cache, and its
         # spec names one for the Python server.
-        model_spec = self._dev_mochi_spec("BLACKHOLE_GALAXY")
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
         assert "TT_DIT_CACHE_DIR" in model_spec.env_vars
         runtime_config = RuntimeConfig(
             model="mochi-1-preview",
@@ -1633,7 +1647,7 @@ class TestMediaServerDockerEnvVars:
         assert not any(e.startswith("TT_DIT_CACHE_DIR=") for e in env_settings)
 
     def test_cpp_video_server_gets_a_high_open_file_limit(self):
-        model_spec = self._dev_mochi_spec("BLACKHOLE_GALAXY")
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
 
         assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
 

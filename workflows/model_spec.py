@@ -332,6 +332,15 @@ gpt_oss_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/gpt_oss",
 )
+# gpt-oss DFlash on the plugin's speculative contract (z-lab drafter, vLLM-scheduled
+# drafts); the same models/demos/gpt_oss code, a separate impl so a model spec can
+# offer it next to plain decode for the same (model, device).
+gpt_oss_dflash_impl = ImplSpec(
+    impl_id="gpt_oss_dflash",
+    impl_name="gpt-oss-dflash",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/gpt_oss",
+)
 deepseek_r1_galaxy_impl = ImplSpec(
     impl_id="deepseek_r1_galaxy",
     impl_name="deepseek-r1-galaxy",
@@ -583,6 +592,16 @@ nemotron35_lightning_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
 
+# Nanbeige/Nanbeige4.3-33B TP4 (dense Llama)
+nanbeige43_33b_qb2_impl = ImplSpec(
+    impl_id="nanbeige43_33b_qb2",
+    impl_name="nanbeige43-33b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nanbeige_4_3_33b/vllm",
+    # agentic-models #356 (merged as 6cd5b7c0): the Nanbeige package on tt-metal 37178622; its own revision, after the shared one.
+    code_revision="6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00",
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -669,6 +688,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen36_27b_qb2": qwen36_27b_qb2_impl,
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
+    "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,
@@ -680,6 +700,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "llama31_8b_qb2": llama31_8b_qb2_impl,
     "qwen3_32b_galaxy": qwen3_32b_galaxy_impl,
     "gpt_oss": gpt_oss_impl,
+    "gpt_oss_dflash": gpt_oss_dflash_impl,
     "deepseek_r1_galaxy": deepseek_r1_galaxy_impl,
     "whisper": whisper_impl,
     "speecht5_tts": speecht5_impl,
@@ -732,6 +753,13 @@ class KnownIssue:
         return task_name is not None and self.task_name == task_name
 
 
+# vllm bench serve (backend, endpoint) per DeviceModelSpec.benchmark_endpoint.
+BENCHMARK_ENDPOINTS = {
+    "chat": ("openai-chat", "/v1/chat/completions"),
+    "completions": ("openai", "/v1/completions"),
+}
+
+
 @dataclass(frozen=True)
 class DeviceModelSpec:
     """
@@ -766,6 +794,12 @@ class DeviceModelSpec:
     # num_calls = num_batches * max_concurrency.
     # Uniform default of 3 across all image models; override per model in the YAML spec
     image_benchmark_num_batches: int = 3
+    # OpenAI endpoint the LLM benchmark (vllm bench serve) drives: "chat"
+    # (/v1/chat/completions, the default) or "completions" (/v1/completions,
+    # no chat template or chat-output parsing). gpt-oss uses "completions": the
+    # benchmark's ignore_eos generates past the Harmony stop token, which the
+    # chat parser rejects (vllm-project/vllm#59254, fixed in vLLM 0.32).
+    benchmark_endpoint: str = "chat"
     # Modalities this device profile serves when narrower than the template's
     # ``supported_modalities`` (a board that serves the text model only inside
     # a multimodal entry). None inherits the template's list.
@@ -777,6 +811,12 @@ class DeviceModelSpec:
 
     def validate_data(self):
         """Validate that required specification is present."""
+        if self.benchmark_endpoint not in BENCHMARK_ENDPOINTS:
+            raise ValueError(
+                f"benchmark_endpoint must be one of {sorted(BENCHMARK_ENDPOINTS)}, "
+                f"got {self.benchmark_endpoint!r}"
+            )
+
         # vllm_args.data_parallel_external_lb (vLLM's one server per DP rank behind an external load balancer): the
         # launcher (vllm-tt-metal/src/run_vllm_api_server.py) runs data_parallel_size independent engines, one per
         # device group it discovers as vllm-tt-plugin's standard DP does (a Galaxy's 1 x 8 rows for 4), behind

@@ -182,9 +182,24 @@ std::string VideoDeviceRunner::run(
     throw std::runtime_error("[VideoDevice] runner is not warmed up");
   }
   py::gil_scoped_acquire gil;
+  stageTimings.reset();
   try {
-    const std::string path = requireMp4(
-        python->runner->generate(tt::runtime::toDiTRequest(request)).path);
+    const auto result =
+        python->runner->generate(tt::runtime::toDiTRequest(request));
+    const std::string path = requireMp4(result.path);
+    if (result.denoiseSeconds || result.vaeSeconds) {
+      tt::domain::video::VideoStageTimings timings;
+      timings.denoiseSeconds = result.denoiseSeconds;
+      timings.vaeSeconds = result.vaeSeconds;
+      // The same label the other worker series use for the device group.
+      timings.device = videoConfig.visible_devices.empty()
+                           ? std::to_string(videoConfig.worker_id)
+                           : videoConfig.visible_devices;
+      timings.resolution =
+          tt::domain::video::VideoStageTimings::formatResolution(result.width,
+                                                                 result.height);
+      stageTimings = std::move(timings);
+    }
     TT_LOG_INFO("[VideoDevice] task {} wrote {}", request.task_id, path);
     return path;
   } catch (const tt::dit::RequestError& e) {

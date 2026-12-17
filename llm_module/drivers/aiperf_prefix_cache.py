@@ -239,7 +239,6 @@ class AIPerfPrefixCacheDriver:
             metrics_urls=metrics_urls,
         )
         _log_run_header(prefix_run)
-        logger.info("Executing: %s", " ".join(cmd))
 
         env = dict(context.extra_env)
         if server.auth_token:
