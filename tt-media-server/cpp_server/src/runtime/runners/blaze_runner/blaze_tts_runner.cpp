@@ -10,6 +10,7 @@
 #include <thread>
 #include <utility>
 
+#include "runtime/runners/blaze_runner/tts_slot_acks.hpp"
 #include "runtime/worker/single_process_worker_metrics.hpp"
 #include "utils/logger.hpp"
 #include "utils/tts_prompt_compiler.hpp"
@@ -465,6 +466,16 @@ void BlazeTtsRunner::handleStopAck(const sched::SchedulerResponse& response) {
 }
 
 void BlazeTtsRunner::handleEvictAck(const sched::SchedulerResponse& response) {
+  const auto* slot = findSlot(response.slotId);
+  if (!slot ||
+      !evictAckClearsSlot(slot->state == SlotState::AWAITING_EVICT_ACK,
+                          slot->task_id, response.taskId)) {
+    TT_LOG_DEBUG(
+        "[BlazeTtsRunner] Ignoring EVICT ack for taskId={} on slotId={}: the "
+        "slot has moved on",
+        response.taskId, response.slotId);
+    return;
+  }
   cleanupSlot(response.slotId);
 }
 

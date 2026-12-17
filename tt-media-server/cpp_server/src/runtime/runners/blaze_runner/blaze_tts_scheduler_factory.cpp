@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 #include "runtime/runners/blaze_runner/blaze_tts_scheduler_factory.hpp"
+#include "runtime/runners/blaze_runner/tts_slot_acks.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -466,7 +467,13 @@ class RealTtsScheduler final : public tts_scheduler::ITtsScheduler {
         response.slotId != tts_scheduler::INVALID_SLOT) {
       rememberSlot(response.slotId, response.requestId, response.taskId);
     } else if (response.type == tts_scheduler::RequestType::EVICT) {
-      slotContexts.erase(response.slotId);
+      // A late EVICT ack must not drop the mapping of the next request on
+      // the slot (see tts_slot_acks.hpp).
+      auto it = slotContexts.find(response.slotId);
+      if (it != slotContexts.end() &&
+          evictAckClearsRequest(it->second.requestId, response.requestId)) {
+        slotContexts.erase(it);
+      }
     }
 
     return true;
