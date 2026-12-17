@@ -58,6 +58,8 @@ const MAX_CHAT_CHARS: usize = 200;
 const MAX_CHARACTER_CHARS: usize = 2000;
 const BEAT_HISTORY: usize = 6;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounds the clip download and the ffmpeg run of one last-frame extraction.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(120);
 
 const DEFAULT_PLANNER_PROMPT: &str = "You direct a continuous live stream made of short video clips. \
 Given the character, what happened in the previous clips and the latest chat messages, write the \
@@ -980,6 +982,9 @@ async fn render(
     let bearer = cfg.bearer.as_ref();
     let mut body = cfg.s.video_params.clone();
     body.insert("prompt".into(), Value::String(prompt.to_string()));
+    // The stream reports `clip_seconds` per clip, so the renderer must use it.
+    body.entry("duration")
+        .or_insert_with(|| json!(cfg.s.clip_seconds));
     if let Some(n) = seconds {
         body.insert("duration".into(), json!(n));
     }
@@ -1063,32 +1068,40 @@ async fn last_frame(cfg: &Config, idx: usize, job: &str) -> Result<String, Strin
     if !resp.status().is_success() {
         return Err(format!("{}: {} on {path}", up.name, resp.status()));
     }
-    let video = Limited::new(resp.into_body(), MAX_CLIP_BYTES)
-        .collect()
+    let read = Limited::new(resp.into_body(), MAX_CLIP_BYTES).collect();
+    let video = tokio::time::timeout(FRAME_TIMEOUT, read)
         .await
+        .map_err(|_| format!("{}: clip not read within {FRAME_TIMEOUT:?}", up.name))?
         .map_err(|e| format!("{}: reading the clip: {e}", up.name))?
         .to_bytes();
-    let ffmpeg = cfg.s.ffmpeg.clone();
-    let jpeg = tokio::task::spawn_blocking(move || extract_last_frame(&ffmpeg, &video))
-        .await
-        .map_err(|e| e.to_string())??;
+    let jpeg = extract_last_frame(&cfg.s.ffmpeg, &video).await?;
     Ok(format!("data:image/jpeg;base64,{}", base64(&jpeg)))
 }
 
-fn extract_last_frame(ffmpeg: &str, video: &[u8]) -> Result<Vec<u8>, String> {
+async fn extract_last_frame(ffmpeg: &str, video: &[u8]) -> Result<Vec<u8>, String> {
     let dir = std::env::temp_dir().join(format!("live-stream-{:016x}", fastrand::u64(..)));
-    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    tokio::fs::create_dir(&dir)
+        .await
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     let (input, output) = (dir.join("clip.mp4"), dir.join("last.jpg"));
-    let result = (|| {
-        std::fs::write(&input, video).map_err(|e| e.to_string())?;
+    let result = async {
+        tokio::fs::write(&input, video)
+            .await
+            .map_err(|e| e.to_string())?;
         // Decode only the last second; `-update 1` rewrites one image per
         // frame, so the file ends up holding the last one.
-        let out = std::process::Command::new(ffmpeg)
+        let run = tokio::process::Command::new(ffmpeg)
             .args(["-v", "error", "-sseof", "-1", "-i"])
             .arg(&input)
             .args(["-update", "1", "-q:v", "2", "-y"])
             .arg(&output)
-            .output()
+            .stdin(std::process::Stdio::null())
+            // A timeout drops the future; this kills the process with it.
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(FRAME_TIMEOUT, run)
+            .await
+            .map_err(|_| format!("{ffmpeg}: not done within {FRAME_TIMEOUT:?}"))?
             .map_err(|e| format!("{ffmpeg}: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -1096,9 +1109,12 @@ fn extract_last_frame(ffmpeg: &str, video: &[u8]) -> Result<Vec<u8>, String> {
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        std::fs::read(&output).map_err(|e| format!("{ffmpeg} wrote no frame: {e}"))
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
+        tokio::fs::read(&output)
+            .await
+            .map_err(|e| format!("{ffmpeg} wrote no frame: {e}"))
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
     result
 }
 
@@ -1144,9 +1160,10 @@ async fn json_call(
 ) -> Result<Value, String> {
     let resp = send(up, method, path, bearer, body).await?;
     let status = resp.status();
-    let bytes = Limited::new(resp.into_body(), MAX_UPSTREAM_JSON)
-        .collect()
+    let read = Limited::new(resp.into_body(), MAX_UPSTREAM_JSON).collect();
+    let bytes = tokio::time::timeout(CALL_TIMEOUT, read)
         .await
+        .map_err(|_| format!("{}: answer not read within {CALL_TIMEOUT:?}", up.name))?
         .map_err(|e| format!("{}: reading the answer: {e}", up.name))?
         .to_bytes();
     if !status.is_success() {

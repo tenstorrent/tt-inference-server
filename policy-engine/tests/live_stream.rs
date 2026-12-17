@@ -435,3 +435,26 @@ async fn anchor_clips_exclude_chain_frames() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn clip_seconds_is_the_duration_unless_video_params_sets_one() {
+    for (extra, want) in [
+        ("clip_seconds: 5", 5),
+        ("clip_seconds: 5\n        video_params: {duration: 8}", 8),
+    ] {
+        let h = start(extra, 20).await;
+        let id = create(&h).await;
+        wait_for("one clip", async || {
+            status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 1
+        })
+        .await;
+        let post = h
+            .mock
+            .state
+            .upstream_requests()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.target.starts_with("/mockvideo/generations"))
+            .unwrap();
+        assert_eq!(post.json()["duration"], want, "{extra}");
+    }
+}
