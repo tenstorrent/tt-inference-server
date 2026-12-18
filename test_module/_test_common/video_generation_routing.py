@@ -280,8 +280,9 @@ def build_video_generation_payload(
         }
     )
     if shape is not None:
-        aspect_ratio, size = WAN22_I2V_SHAPES[tuple(shape)]
-        payload.update({"aspect_ratio": aspect_ratio, "size": size})
+        # The video API has no size tier: it takes the output size in pixels.
+        width, height = shape
+        payload.update({"width": width, "height": height})
     return payload
 
 
