@@ -277,6 +277,11 @@
                         "T3K",
                         "GALAXY"
                     ]
+                },
+                "release": {
+                    "devices": [
+                        "GALAXY"
+                    ]
                 }
             }
         },
@@ -577,6 +582,12 @@
                         "P300X2",
                         "BH_GALAXY"
                     ]
+                },
+                "release": {
+                    "devices": [
+                        "P300X2",
+                        "BH_GALAXY"
+                    ]
                 }
             }
         },
@@ -600,18 +611,6 @@
                 }
             }
         },
-        "Nanbeige/Nanbeige4.3-33B": {
-            "inference_engine": "vLLM",
-            "impl": "nanbeige43-33b-qb2",
-            "image_source": "agentic-models",
-            "ci": {
-                "release": {
-                    "devices": [
-                        "P300X2"
-                    ]
-                }
-            }
-        },
         "google/gemma-4-31b-it": {
             "inference_engine": "FORGE",
             "ci": {
@@ -628,6 +627,12 @@
                     "inference_engine": "vLLM",
                     "ci": {
                         "nightly": {
+                            "devices": [
+                                "P300X2",
+                                "BH_GALAXY"
+                            ]
+                        },
+                        "release": {
                             "devices": [
                                 "P300X2",
                                 "BH_GALAXY"
@@ -871,6 +876,12 @@
                 "nightly": {
                     "devices": [
                         "P300X2"
+                    ]
+                },
+                "release": {
+                    "devices": [
+                        "P300X2",
+                        "BH_GALAXY"
                     ]
                 }
             }
