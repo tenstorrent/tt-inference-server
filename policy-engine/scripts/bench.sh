@@ -8,6 +8,7 @@
 #   scripts/bench.sh                      # all scenarios, 8 engine cores
 #   SCENARIOS="direct passthrough" scripts/bench.sh
 #   ENGINE_CPUS=0-3 LOAD_CPUS=8-19 scripts/bench.sh
+#   SUMMARY_MD=out.md RESULTS_JSON=out.json scripts/bench.sh   # also write a report
 #
 # The three processes are pinned to disjoint cores so they do not steal CPU
 # from each other. What to read from the output:
@@ -18,6 +19,8 @@
 #                loopback, the whole TCP receive path). rps_per_core ~= 1e6 / cpu_us.
 #   p50/p99      client-observed latency, including the mock backend's own time;
 #                compare with the `direct` row to see what the engine adds.
+#   overhead_us  mean of the engine's own `policy_overhead_seconds` over the run: time to
+#                the response head minus the upstream's time to first byte.
 #
 # Requires: oha (cargo install oha), taskset, python3.
 
@@ -52,8 +55,9 @@ PY
 ENGINE_THREADS="$(count_cpus "$ENGINE_CPUS")"
 MOCK_THREADS="$(count_cpus "$MOCK_CPUS")"
 WORK="$(mktemp -d)"
-ENGINE_BIN="$ROOT/target/release/policy-engine"
-MOCK_BIN="$ROOT/target/release/examples/mock_backend"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+ENGINE_BIN="$TARGET_DIR/release/policy-engine"
+MOCK_BIN="$TARGET_DIR/release/examples/mock_backend"
 BODY='{"prompt":"a cat on a skateboard","num_inference_steps":12,"seed":7}'
 PIDS=()
 
@@ -128,19 +132,28 @@ case_config() {
 
 cpu_ticks() { awk '{print $14, $15}' "/proc/$1/stat"; } # utime stime
 
+# Sum and count of policy_overhead_seconds over all routes: "<sum> <count>".
+overhead_totals() {
+  curl -sf "127.0.0.1:$ADMIN_PORT/metrics" | awk '
+    /^policy_overhead_seconds_sum/   { s += $NF }
+    /^policy_overhead_seconds_count/ { c += $NF }
+    END { printf "%.9f %d\n", s, c }'
+}
+
 run_oha() { # $1 = duration, $2 = connections, remaining = oha args
   local dur="$1" conns="$2"
   shift 2
   taskset -c "$LOAD_CPUS" "$OHA" -z "$dur" -c "$conns" --no-tui --output-format json "$@" 2>/dev/null
 }
 
-printf '\n%-20s %10s %9s %9s %8s %10s %9s %9s %8s\n' scenario rps p50_ms p99_ms ok% cpu_us/req user_us sys_us cores
-printf '%s\n' "---------------------------------------------------------------------------------------------------"
+printf '\n%-20s %10s %9s %9s %8s %10s %9s %9s %8s %11s\n' scenario rps p50_ms p99_ms ok% cpu_us/req user_us sys_us cores overhead_us
+printf '%s\n' "---------------------------------------------------------------------------------------------------------------"
 
-report() { # name json user_ticks_delta sys_ticks_delta
-  python3 - "$1" "$2" "$3" "$4" <<'PY'
+# name json user_ticks_delta sys_ticks_delta overhead_sum_delta overhead_count_delta
+report() {
+  python3 - "$@" "$WORK/results.jsonl" <<'PY'
 import json, sys
-name, path, uticks, sticks = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+name, path, uticks, sticks, osum, ocount, out = sys.argv[1:8]
 ticks = int(uticks) + int(sticks)
 d = json.load(open(path))
 total = sum(d["statusCodeDistribution"].values())
@@ -152,7 +165,12 @@ secs = d["summary"]["total"]
 nan = float("nan")
 per_req = lambda t: t / 100.0 / total * 1e6 if total and t else nan
 cores = ticks / 100.0 / secs if secs and ticks else nan
-print(f"{name:<20} {rps:>10.0f} {p50:>9.2f} {p99:>9.2f} {100*ok/max(total,1):>7.1f}% {per_req(ticks):>10.1f} {per_req(int(uticks)):>9.1f} {per_req(int(sticks)):>9.1f} {cores:>8.2f}")
+overhead = float(osum) / int(ocount) * 1e6 if int(ocount) else nan
+print(f"{name:<20} {rps:>10.0f} {p50:>9.2f} {p99:>9.2f} {100*ok/max(total,1):>7.1f}% {per_req(ticks):>10.1f} {per_req(int(uticks)):>9.1f} {per_req(int(sticks)):>9.1f} {cores:>8.2f} {overhead:>11.1f}")
+row = dict(scenario=name, rps=rps, p50_ms=p50, p99_ms=p99, ok_pct=100 * ok / max(total, 1),
+           cpu_us_per_req=per_req(ticks), overhead_us=overhead)
+with open(out, "a") as f:
+    f.write(json.dumps({k: (None if v != v else v) for k, v in row.items()}) + "\n")
 PY
 }
 
@@ -170,7 +188,7 @@ for scenario in $SCENARIOS; do
     url="http://127.0.0.1:$MOCK_PORT/v1/videos/generations"
     run_oha 2s "$conns" "${oha_args[@]}" "$url" >/dev/null || true
     run_oha "$DURATION" "$conns" "${oha_args[@]}" "$url" >"$WORK/$scenario.json"
-    report "$scenario" "$WORK/$scenario.json" 0 0
+    report "$scenario" "$WORK/$scenario.json" 0 0 0 0
     stop_pid "$MOCK_PID"
     continue
   fi
@@ -183,14 +201,51 @@ for scenario in $SCENARIOS; do
 
   url="http://127.0.0.1:$ENGINE_PORT/v1/videos/generations"
   run_oha 2s "$conns" "${oha_args[@]}" "$url" >/dev/null || true
+  read -r os0 oc0 < <(overhead_totals)
   read -r u0 s0 < <(cpu_ticks "$ENGINE_PID")
   run_oha "$DURATION" "$conns" "${oha_args[@]}" "$url" >"$WORK/$scenario.json"
   read -r u1 s1 < <(cpu_ticks "$ENGINE_PID")
-  report "$scenario" "$WORK/$scenario.json" "$((u1 - u0))" "$((s1 - s0))"
+  read -r os1 oc1 < <(overhead_totals)
+  report "$scenario" "$WORK/$scenario.json" "$((u1 - u0))" "$((s1 - s0))" \
+    "$(python3 -c "print($os1 - $os0)")" "$((oc1 - oc0))"
 
   stop_pid "$ENGINE_PID"
   stop_pid "$MOCK_PID"
 done
 
-printf '\nengine cores: %s (%s threads)   mock: %s   load generator: %s   connections: %s   duration: %s\n' \
-  "$ENGINE_CPUS" "$ENGINE_THREADS" "$MOCK_CPUS" "$LOAD_CPUS" "$CONNS" "$DURATION"
+SETUP="engine cores: $ENGINE_CPUS ($ENGINE_THREADS threads)   mock: $MOCK_CPUS   load generator: $LOAD_CPUS   connections: $CONNS   duration: $DURATION"
+printf '\n%s\n' "$SETUP"
+
+python3 - "$WORK/results.jsonl" "$SETUP" "${SUMMARY_MD:-}" "${RESULTS_JSON:-}" <<'PY'
+import json, sys
+src, setup, md_path, json_path = sys.argv[1:5]
+rows = [json.loads(l) for l in open(src)]
+direct = next((r for r in rows if r["scenario"] == "direct"), None)
+for r in rows:
+    r["added_p50_ms"] = r["p50_ms"] - direct["p50_ms"] if direct and r is not direct else None
+if json_path:
+    json.dump({"setup": setup, "results": rows}, open(json_path, "w"), indent=2)
+if md_path:
+    f = lambda v, d: "" if v is None else f"{v:,.{d}f}"
+    lines = [
+        "## Policy engine overhead",
+        "",
+        "| scenario | req/s | p50 ms | +p50 ms vs direct | p99 ms | ok % | engine CPU µs/req | engine overhead µs (mean) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| `{r['scenario']}` | {f(r['rps'], 0)} | {f(r['p50_ms'], 2)} | {f(r['added_p50_ms'], 2)} "
+            f"| {f(r['p99_ms'], 2)} | {f(r['ok_pct'], 1)} | {f(r['cpu_us_per_req'], 1)} | {f(r['overhead_us'], 1)} |"
+        )
+    lines += [
+        "",
+        setup,
+        "",
+        "`engine overhead` is the engine's own `policy_overhead_seconds`: time to the response head "
+        "minus the upstream's time to first byte. `+p50` is what the client sees on top of going "
+        "to the backend directly. Shared runners are noisy: compare rows, not runs.",
+        "",
+    ]
+    open(md_path, "a").write("\n".join(lines))
+PY

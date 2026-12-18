@@ -85,6 +85,8 @@ pub struct AccessRecord {
     pub policies: Vec<Arc<str>>,
     pub stages: Vec<StageLog>,
     pub upstream_ttfb: Option<Duration>,
+    /// Time to the response head, minus `upstream_ttfb`: what the engine itself adds.
+    pub overhead: Option<Duration>,
     /// `ok`, `denied`, `error`, `aborted` (client went away mid-stream).
     pub outcome: &'static str,
     pub error: Option<String>,
@@ -181,6 +183,9 @@ fn write_json(out: &mut Vec<u8>, rec: &AccessRecord) {
     if let Some(t) = rec.upstream_ttfb {
         let _ = write!(out, ",\"upstream_ttfb_ms\":{:.3}", t.as_secs_f64() * 1e3);
     }
+    if let Some(t) = rec.overhead {
+        let _ = write!(out, ",\"overhead_ms\":{:.3}", t.as_secs_f64() * 1e3);
+    }
     if !rec.policies.is_empty() {
         out.extend_from_slice(b",\"policies\":[");
         for (i, p) in rec.policies.iter().enumerate() {
@@ -251,6 +256,9 @@ fn write_text(out: &mut Vec<u8>, rec: &AccessRecord) {
         rec.route,
         rec.outcome
     );
+    if let Some(t) = rec.overhead {
+        let _ = write!(out, " overhead={:.3}ms", t.as_secs_f64() * 1e3);
+    }
     if !rec.policies.is_empty() {
         let names: Vec<&str> = rec.policies.iter().map(|p| &**p).collect();
         let _ = write!(out, " policies={}", names.join(","));
@@ -300,6 +308,7 @@ mod tests {
                 outcome: "ok",
             }],
             upstream_ttfb: Some(Duration::from_millis(5)),
+            overhead: Some(Duration::from_micros(7_345)),
             outcome: "ok",
             error: None,
             fields: vec![
@@ -328,6 +337,8 @@ mod tests {
         assert_eq!(v["peer"], "10.1.2.3");
         assert_eq!(v["policies"][0], "enhance");
         assert_eq!(v["stages"][0]["us"], 321);
+        assert_eq!(v["upstream_ttfb_ms"], 5.0);
+        assert_eq!(v["overhead_ms"], 7.345);
         assert_eq!(v["fields"]["enhancer.cache"], "hit");
         assert_eq!(v["fields"]["quote"], "a\"b\n");
         assert!(v["ts"].as_str().unwrap().ends_with('Z'));
@@ -369,6 +380,7 @@ mod tests {
             line.contains("POST /v1/videos/generations 200 12.3ms route=proxy:media"),
             "{line}"
         );
+        assert!(line.contains(" overhead=7.345ms"), "{line}");
         assert!(line.contains(r#"enhancer.cache="hit""#));
     }
 
