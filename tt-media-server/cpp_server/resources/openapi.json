@@ -1594,7 +1594,7 @@
         }
       }
     },
-    "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v": {
+    "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v": {
       "post": {
         "tags": [
           "Generations"
@@ -1844,7 +1844,7 @@
         }
       }
     },
-    "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v": {
+    "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v": {
       "post": {
         "tags": [
           "Generations"
