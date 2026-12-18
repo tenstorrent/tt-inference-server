@@ -16538,7 +16538,7 @@ _eval_config_list = [
     # reasoning-effort levels. Published scores are the card's instruct table,
     # which notes that Terminal-Bench is hard to replicate and does not give
     # its tau3 harness; it has no AutomationBench score. GPU reference scores
-    # are filled in after the run. The BLACKHOLE_GALAXY (blaze) overrides
+    # are filled in after the run. The SUPER_CLUSTER (blaze) overrides
     # scale request and trial concurrency to that deployment's 9 slots (tau3
     # 4: its agent, user simulator and verifier share them).
     EvalConfig(
@@ -16578,7 +16578,7 @@ _eval_config_list = [
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
-                device_overrides={"BLACKHOLE_GALAXY": {"max_concurrent": 9}},
+                device_overrides={"SUPER_CLUSTER": {"max_concurrent": 9}},
             ),
             EvalTask(
                 task_name="terminal_bench_2_1",
@@ -16622,9 +16622,7 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 5,
                 },
                 device_overrides={
-                    "BLACKHOLE_GALAXY": {
-                        "agentic_eval_config": {"n_concurrent_trials": 9}
-                    }
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
                 },
             ),
             EvalTask(
@@ -16677,9 +16675,7 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 3,
                 },
                 device_overrides={
-                    "BLACKHOLE_GALAXY": {
-                        "agentic_eval_config": {"n_concurrent_trials": 4}
-                    }
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 4}}
                 },
             ),
             EvalTask(
@@ -16727,9 +16723,7 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 5,
                 },
                 device_overrides={
-                    "BLACKHOLE_GALAXY": {
-                        "agentic_eval_config": {"n_concurrent_trials": 9}
-                    }
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
                 },
             ),
         ],

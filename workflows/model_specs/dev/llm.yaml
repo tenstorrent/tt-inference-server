@@ -8855,12 +8855,12 @@ templates:
       reasoning_parser_name: ripple
       tool_call_parser_name: ripple
 
-# Ripple-65B-Preview on Blaze, one Blackhole Galaxy. Remote-served like the
+# Ripple-65B-Preview on Blaze (SUPER_CLUSTER, as the other blaze entries). Remote-served like the
 # other blaze entries: evaluated against the deployment's OpenAI-compatible
 # frontend via `--server-url`; the device entry only lets the model resolve
 # through MODEL_SPECS / EVAL_CONFIGS and the benchmark sweep, no local serving.
 # Nine users (the blaze deployment's slots), each with the card's 1Mi window;
-# the eval config's BLACKHOLE_GALAXY overrides scale concurrency to them.
+# the eval config's SUPER_CLUSTER overrides scale concurrency to them.
 # Parsers as the GPU reference's (the model card's ripple reasoning and
 # tool-call formats).
 - weights:
@@ -8868,7 +8868,7 @@ templates:
   impl: blaze
   inference_engine: MEDIA
   device_model_specs:
-    - device: BLACKHOLE_GALAXY
+    - device: SUPER_CLUSTER
       max_concurrency: 9
       max_context: 1048576  # 1024 * 1024
       default_impl: true
