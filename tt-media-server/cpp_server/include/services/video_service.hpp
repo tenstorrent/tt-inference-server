@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -16,6 +17,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "config/runner_config.hpp"
 #include "domain/video/video_response.hpp"
@@ -149,6 +151,19 @@ class VideoService
   /** Publishes a finished job's mp4; returns its object key, or empty when
    *  there is nothing to publish. Throws utils::OutputUploadError. */
   std::string publishJobOutput(uint32_t taskId, const std::string& videoPath);
+  /** Gives a job its final status, after publishing its output if asked. */
+  void finishJob(uint32_t taskId, const domain::video::VideoResponse& r,
+                 bool publish);
+  /** false when there is no uploader, so the caller finishes the job. */
+  bool enqueueUpload(uint32_t taskId, const domain::video::VideoResponse& r);
+  void startUploader();
+  void stopUploader();
+  // One thread publishes outputs in order, off the thread that runs tasks.
+  std::thread uploader_;
+  std::mutex uploadMutex_;
+  std::condition_variable uploadCv_;
+  std::deque<std::pair<uint32_t, domain::video::VideoResponse>> uploadQueue_;
+  bool uploadStop_ = false;
 
   // Telemetry: when each task was handed to the pipeline (for e2e time).
   void refreshJobGauges() const;

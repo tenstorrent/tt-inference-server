@@ -259,6 +259,7 @@ VideoService::VideoService(
   // Last: a joinable thread must not exist while anything above can still
   // throw (the destructor would not run and std::terminate would).
   startSweeper();
+  startUploader();
 }
 
 // In-process mode. The same limits, sweeper and output directory handling as
@@ -285,11 +286,14 @@ VideoService::VideoService(config::VideoConfig config)
       "devices='{}')",
       this->maxQueueSize, videoConfig.visible_devices);
   startSweeper();  // last, see the other constructor
+  startUploader();
 }
 
 VideoService::~VideoService() {
   stopSweeper();
   stop();
+  // After stop(): a task that ends while the service stops still enqueues.
+  stopUploader();
   if (outputDirLockFd_ >= 0) ::close(outputDirLockFd_);
 }
 
@@ -519,30 +523,15 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
     jobTasks_.insert(taskId);
   }
   try {
-    submitRequestAsync(
-        std::move(request), [this, taskId](domain::video::VideoResponse&& r) {
-          // Published before the job completes. A failed upload leaves no
-          // key, so the job completes and its URL is the content route.
-          std::string outputKey;
-          if (r.error.empty()) {
-            try {
-              outputKey = publishJobOutput(taskId, r.videoPath);
-            } catch (const std::exception& e) {
-              TT_LOG_WARN(
-                  "[VideoService] Task {}: output upload failed, serving the "
-                  "local copy: {}",
-                  taskId, e.what());
-            }
-          }
-          // Counted by what the job ended as: a cancelled or
-          // stale job's discarded result is not an "ok" task.
-          if (const auto ok =
-                  jobs.complete(taskId, r.videoPath, r.error, outputKey)) {
-            auto& metrics = tt::metrics::ServerMetrics::instance();
-            metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
-            if (*ok) recordVideoStages(r);
-          }
-        });
+    submitRequestAsync(std::move(request),
+                       [this, taskId](domain::video::VideoResponse&& r) {
+                         // This runs on the thread that feeds the device, so an
+                         // upload is handed to the uploader and the next task
+                         // starts at once.
+                         if (r.error.empty() && enqueueUpload(taskId, r))
+                           return;
+                         finishJob(taskId, r, /*publish=*/false);
+                       });
   } catch (...) {
     {
       std::lock_guard<std::mutex> lock(submitMutex_);
@@ -591,6 +580,72 @@ std::optional<std::string> VideoService::jobOutputUrl(uint32_t jobId) const {
   const auto key = jobs.outputKey(jobId);
   if (!key) return std::nullopt;
   return outputStore_->presignedUrl(*key);
+}
+
+void VideoService::finishJob(uint32_t taskId,
+                             const domain::video::VideoResponse& r,
+                             bool publish) {
+  // Published before the job completes. A failed upload leaves no key, so
+  // the job completes and its URL is the content route.
+  std::string outputKey;
+  if (publish) {
+    try {
+      outputKey = publishJobOutput(taskId, r.videoPath);
+    } catch (const std::exception& e) {
+      TT_LOG_WARN(
+          "[VideoService] Task {}: output upload failed, serving the local "
+          "copy: {}",
+          taskId, e.what());
+    }
+  }
+  // Counted by what the job ended as: a cancelled or stale job's discarded
+  // result is not an "ok" task.
+  if (const auto ok = jobs.complete(taskId, r.videoPath, r.error, outputKey)) {
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
+    if (*ok) recordVideoStages(r);
+  }
+  refreshJobGauges();
+}
+
+bool VideoService::enqueueUpload(uint32_t taskId,
+                                 const domain::video::VideoResponse& r) {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    if (!uploader_.joinable() || uploadStop_) return false;
+    uploadQueue_.emplace_back(taskId, r);
+  }
+  uploadCv_.notify_one();
+  return true;
+}
+
+void VideoService::startUploader() {
+  if (!outputStore_) return;
+  uploader_ = std::thread([this] {
+    std::unique_lock<std::mutex> lock(uploadMutex_);
+    for (;;) {
+      uploadCv_.wait(lock,
+                     [this] { return uploadStop_ || !uploadQueue_.empty(); });
+      if (uploadQueue_.empty()) return;
+      const auto [taskId, response] = std::move(uploadQueue_.front());
+      uploadQueue_.pop_front();
+      // Jobs still waiting at shutdown complete with their local copy, so
+      // the process does not wait for one upload per job.
+      const bool publish = !uploadStop_;
+      lock.unlock();
+      finishJob(taskId, response, publish);
+      lock.lock();
+    }
+  });
+}
+
+void VideoService::stopUploader() {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    uploadStop_ = true;
+  }
+  uploadCv_.notify_all();
+  if (uploader_.joinable()) uploader_.join();
 }
 
 std::string VideoService::publishJobOutput(uint32_t taskId,
