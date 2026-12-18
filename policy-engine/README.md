@@ -349,12 +349,17 @@ the LLM or waiting for the upstream), is logged with outcome `aborted`, and stat
 response was ever produced, so cancellations are visible rather than silent.
 
 **Metrics**: `policy_http_requests_total{route,class}`, `policy_http_request_duration_seconds`,
-`policy_http_inflight_requests`, `policy_stage_duration_seconds` / `policy_stage_outcomes_total`
+`policy_overhead_seconds{route}`, `policy_http_inflight_requests`, `policy_stage_duration_seconds` / `policy_stage_outcomes_total`
 `{policy,stage,…}`, `policy_upstream_ttfb_seconds`, `policy_upstream_errors_total`,
 `policy_llm_requests_total{llm,outcome}`, `policy_llm_duration_seconds`, `policy_llm_inflight`,
 `policy_llm_circuit_open`, `policy_enhancer_results_total`, `policy_shed_total`,
 `policy_config_generation`, `policy_config_reloads_total`. Labels come from the config, never from
 request content.
+
+**Overhead.** `policy_overhead_seconds` (and `overhead_ms` in the access log) is the time to the
+response head minus the upstream's time to first byte: what the engine adds. It includes stages,
+LLM calls and reading a body a stage needs; it excludes streaming the response body.
+`policy_stage_duration_seconds` and `policy_llm_duration_seconds` say which part of it is which.
 
 **Sizing.** Buffered bodies cost roughly 2.5× their size while in flight (the original plus the
 rewritten copy, plus allocator slack). Set `max_buffered_bytes` to about
@@ -474,7 +479,7 @@ work), rate limiting (the stage model is where it goes), WebSocket upgrades
 cargo test                              # 163 tests: unit + integration (mock upstream, mock LLM, real sockets)
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 cargo bench --bench json_pointer        # the JSON splice
-scripts/bench.sh                        # end to end (needs oha: cargo install oha)
+scripts/bench.sh                        # end to end, with engine overhead (needs oha: cargo install oha)
 ```
 
 The integration tests drive the real engine over real sockets against a mock backend

@@ -95,7 +95,16 @@ def cpp_adapter_names():
 
 def test_every_adapter_the_cpp_models_name_exists():
     wanted = cpp_adapter_names()
-    assert wanted == {"wan_t2v", "wan_i2v", "minimax", "ltx"}
+    assert wanted == {
+        "wan_t2v",
+        "wan_i2v",
+        "wan_anisora",
+        "wan_distill",
+        "wan_lora",
+        "minimax",
+        "mochi",
+        "ltx",
+    }
     assert wanted <= set(adapters.adapter_names()), wanted - set(
         adapters.adapter_names()
     )
@@ -160,11 +169,16 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
     assert set(cpp) == {
         "tt-wan2.2",
         "tt-wan2.2-i2v",
+        "tt-wan2.2-i2v-anisora",
+        "tt-wan2.2-i2v-distill",
+        "tt-wan2.2-i2v-lightning",
+        "tt-wan2.2-i2v-lora",
         "tt-minimax-h3-fl2va",
         "tt-minimax-h3-ref2va",
         "tt-minimax-h3-fl2va-lightx2v",
         "tt-minimax-h3-ref2va-lightx2v",
         "tt-ltx-2.3-distilled",
+        "tt-mochi-1",
     }
     assert set(cpp) <= python_runners
     expected = {}
@@ -317,6 +331,105 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
     assert prompt.frame_pos == -1 and prompt.image.size == (8, 6)
 
 
+@pytest.mark.parametrize(
+    "name, dotted, cls",
+    [
+        (
+            "wan_anisora",
+            "models.tt_dit.experimental.pipelines.pipeline_anisora",
+            "AniSoraPipeline",
+        ),
+        (
+            "wan_distill",
+            "models.tt_dit.experimental.pipelines.pipeline_wan_distill",
+            "WanDistillPipelineI2V",
+        ),
+    ],
+)
+def test_wan_anisora_and_distill_create_the_pipeline_and_pass_images(
+    monkeypatch, name, dotted, cls
+):
+    P = pipeline_class(FRAMES)
+    fake_module(monkeypatch, dotted, **{cls: P})
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.wan.pipeline_wan_i2v",
+        ImagePrompt=ImagePrompt,
+    )  # fmt: skip
+    adapter = adapters.create(name, "MESH", WAN_OPTIONS)
+    assert P.created[0][1] == {
+        "mesh_device": "MESH", "height": 480, "width": 832, "num_frames": 81,
+    }  # fmt: skip
+    adapter.call(
+        {
+            "prompts": ["a"], "num_inference_steps": 8, "guidance_scale": 3.5,
+            "image_prompts": [{"image": png_b64(), "frame_pos": 0}],
+        }
+    )  # fmt: skip
+    kwargs = P.created[0][2].calls[0][1]
+    assert "image_prompts" not in kwargs
+    assert kwargs["num_inference_steps"] == 8 and kwargs["guidance_scale"] == 3.5
+    (prompt,) = kwargs["image_prompt"]
+    assert prompt.frame_pos == 0 and prompt.image.size == (8, 6)
+
+
+def _fake_lora_pipeline(monkeypatch):
+    seen = {}
+
+    class Lora(FakePipeline):
+        def __init__(self, device, config, lora_high, lora_low):
+            super().__init__(FRAMES)
+            seen.update(device=device, config=config, high=lora_high, low=lora_low)
+
+        @staticmethod
+        def default_config(**kwargs):
+            seen["config_kwargs"] = kwargs
+            return "CONFIG"
+
+    fake_module(
+        monkeypatch, "models.tt_dit.experimental.pipelines.pipeline_wan_lora",
+        WanPipelineI2VLora=Lora,
+    )  # fmt: skip
+    fake_module(
+        monkeypatch,
+        "models.tt_dit.pipelines.wan.pipeline_wan_i2v",
+        ImagePrompt=ImagePrompt,
+    )
+    return seen
+
+
+def test_wan_lora_passes_the_paths_the_cpp_model_read_from_the_environment(
+    monkeypatch,
+):
+    seen = _fake_lora_pipeline(monkeypatch)
+    options = {**WAN_OPTIONS, "lora_high": "/h", "lora_low": "/l"}
+    adapters.create("wan_lora", "MESH", options)
+    assert seen["high"] == "/h" and seen["low"] == "/l"
+    assert seen["config"] == "CONFIG" and seen["device"] == "MESH"
+    # No Lightning switches: the shared defaults of the I2V config stay.
+    assert seen["config_kwargs"] == {
+        "mesh_device": "MESH", "height": 480, "width": 832, "num_frames": 81,
+    }  # fmt: skip
+
+
+def test_wan_lightning_downloads_missing_adapters_and_turns_cfg_off(monkeypatch):
+    seen = _fake_lora_pipeline(monkeypatch)
+    downloads = []
+    fake_module(
+        monkeypatch, "huggingface_hub",
+        hf_hub_download=lambda repo_id, filename: downloads.append(filename) or f"/dl/{filename}",
+    )  # fmt: skip
+    options = {
+        **WAN_OPTIONS, "lora_high": "/mine/high", "cfg_enabled": False,
+        "boundary_ratio": 0.875, "download_repo": "r", "download_high": "h", "download_low": "l",
+    }  # fmt: skip
+    adapters.create("wan_lora", "MESH", options)
+    assert (
+        seen["high"] == "/mine/high" and seen["low"] == "/dl/l" and downloads == ["l"]
+    )
+    assert seen["config_kwargs"]["cfg_enabled"] is False
+    assert seen["config_kwargs"]["config_overrides"] == {"boundary_ratio": 0.875}
+
+
 # --------------------------------------------------------------------------
 # LTX-2.3
 # --------------------------------------------------------------------------
@@ -408,6 +521,19 @@ def test_device_check_names_the_wrong_chip():
     # On a mesh across hosts a rank reads only its own chips.
     mine = {chip: expected[chip].clone() for chip in (4, 5, 6, 7)}
     assert device_check.wrong_chips(mine, expected) == []
+
+
+def test_mochi_stacks_pil_frames(monkeypatch):
+    from PIL import Image
+
+    P = pipeline_class([[Image.new("RGB", (6, 4)) for _ in range(3)]])
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.mochi.pipeline_mochi", MochiPipeline=P
+    )
+    adapter = adapters.create("mochi", "MESH", {"checkpoint": "m"})
+    assert P.created[0][1] == {"mesh_device": "MESH", "checkpoint_name": "m"}
+    result = adapter.call({"prompts": ["x"]})
+    assert result["frames"].shape == (1, 3, 4, 6, 3)
 
 
 def test_i2v_dbcache_switch(monkeypatch):

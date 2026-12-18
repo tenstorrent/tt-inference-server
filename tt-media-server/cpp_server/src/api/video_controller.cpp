@@ -5,6 +5,7 @@
 
 #include <drogon/MultiPart.h>
 #include <json/json.h>
+#include <trantor/net/TcpConnection.h>
 #include <trantor/utils/ConcurrentTaskQueue.h>
 
 #include <atomic>
@@ -12,7 +13,9 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iomanip>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <vector>
@@ -317,6 +320,35 @@ constexpr int MAX_PENDING_MEDIA_CHECKS = 16;
 std::atomic<int> pendingDownloads{0};
 std::atomic<int> pendingMediaChecks{0};
 
+/** Two threads that turn a finished sync video into its reply (read the mp4,
+ *  delete it), so the runner's thread is free for the next video at once. */
+trantor::ConcurrentTaskQueue& syncReplyQueue() {
+  static trantor::ConcurrentTaskQueue queue(2, "video-sync-reply");
+  return queue;
+}
+
+/** True once the client of `req` has disconnected; callable from any thread.
+ *  A connection's state may only be read on its own event loop, so this asks
+ *  that loop. The wait is short because the runner's thread asks before each
+ *  sync video: a busy loop must not idle the device. No answer in time counts
+ *  as still connected. */
+constexpr std::chrono::milliseconds CLIENT_GONE_WAIT{50};
+std::function<bool()> clientGoneCheck(const drogon::HttpRequestPtr& req) {
+  std::weak_ptr<trantor::TcpConnection> weak = req->getConnectionPtr();
+  return [weak]() {
+    const auto conn = weak.lock();
+    if (!conn) return true;
+    auto answer = std::make_shared<std::promise<bool>>();
+    auto future = answer->get_future();
+    conn->getLoop()->runInLoop(
+        [conn, answer] { answer->set_value(!conn->connected()); });
+    if (future.wait_for(CLIENT_GONE_WAIT) != std::future_status::ready) {
+      return false;
+    }
+    return future.get();
+  };
+}
+
 }  // namespace
 
 void VideoController::generateI2VUpload(const drogon::HttpRequestPtr& req,
@@ -564,35 +596,77 @@ void VideoController::submit(
   if (!asyncMode) {
     TT_LOG_INFO("[VideoController] generations req={} sync", reqNum);
     auto callbackPtr = std::make_shared<Callback>(std::move(callback));
+    auto clientGone = clientGoneCheck(req);
+    // Runs on the runner's thread (in-process) or the result reader's: the
+    // reply is built on syncReplyQueue() instead.
+    auto reply = [callbackPtr, svc = service, clientGone,
+                  reqNum](const domain::video::VideoResponse& response) {
+      if (response.error == tt::services::SYNC_CLIENT_GONE_ERROR) {
+        TT_LOG_INFO(
+            "[VideoController] generations req={} sync: client gone, "
+            "video skipped",
+            reqNum);
+        (*callbackPtr)(videoError(drogon::k408RequestTimeout, response.error,
+                                  "invalid_request_error"));
+        return;
+      }
+      if (response.error.empty() && clientGone()) {
+        TT_LOG_INFO(
+            "[VideoController] generations req={} sync: client gone "
+            "while the video ran, mp4 discarded",
+            reqNum);
+        if (svc->isResultPathAllowed(response.videoPath)) {
+          svc->discardSyncResult(response.videoPath);
+        }
+        (*callbackPtr)(videoError(drogon::k408RequestTimeout,
+                                  "client disconnected",
+                                  "invalid_request_error"));
+        return;
+      }
+      if (!response.error.empty()) {
+        (*callbackPtr)(videoError(drogon::k500InternalServerError,
+                                  response.error, "server_error"));
+        return;
+      }
+      // The same rule as a job's result: only a file inside the output
+      // directory is served. A path outside it is not ours to read or
+      // delete, so it is refused and left alone.
+      if (!svc->isResultPathAllowed(response.videoPath)) {
+        TT_LOG_ERROR(
+            "[VideoController] sync task {}: result '{}' is outside the "
+            "output dir",
+            response.task_id, response.videoPath);
+        (*callbackPtr)(
+            videoError(drogon::k500InternalServerError,
+                       "Video generation failed: result file is outside the "
+                       "output directory",
+                       "server_error"));
+        return;
+      }
+      (*callbackPtr)(syncFileResponse(response, [svc](const std::string& path) {
+        svc->discardSyncResult(path);
+      }));
+    };
     try {
       service->submitRequestAsync(
           std::move(request),
-          [callbackPtr, svc = service](domain::video::VideoResponse response) {
-            if (!response.error.empty()) {
-              (*callbackPtr)(videoError(drogon::k500InternalServerError,
-                                        response.error, "server_error"));
-              return;
-            }
-            // The same rule as a job's result: only a file inside the output
-            // directory is served. A path outside it is not ours to read or
-            // delete, so it is refused and left alone.
-            if (!svc->isResultPathAllowed(response.videoPath)) {
-              TT_LOG_ERROR(
-                  "[VideoController] sync task {}: result '{}' is outside the "
-                  "output dir",
-                  response.task_id, response.videoPath);
-              (*callbackPtr)(videoError(
-                  drogon::k500InternalServerError,
-                  "Video generation failed: result file is outside the "
-                  "output directory",
-                  "server_error"));
-              return;
-            }
-            (*callbackPtr)(
-                syncFileResponse(response, [svc](const std::string& path) {
-                  svc->discardSyncResult(path);
-                }));
-          });
+          [reply, callbackPtr, reqNum](domain::video::VideoResponse response) {
+            syncReplyQueue().runTaskInQueue([reply, callbackPtr, reqNum,
+                                             response = std::move(response)] {
+              // An exception that left this thread would end the server.
+              try {
+                reply(response);
+              } catch (const std::exception& e) {
+                TT_LOG_ERROR(
+                    "[VideoController] generations req={} sync reply threw: {}",
+                    reqNum, e.what());
+                (*callbackPtr)(videoError(drogon::k500InternalServerError,
+                                          "Video generation failed",
+                                          "server_error"));
+              }
+            });
+          },
+          clientGone);
     } catch (const tt::services::QueueFullException& e) {
       auto resp = videoError(drogon::k429TooManyRequests, e.what(),
                              "rate_limit_exceeded");
@@ -737,7 +811,8 @@ bool VideoController::servesGenerations(
     std::optional<domain::video::VideoDeployment> required) const {
   const bool serves =
       deployment_ == domain::video::VideoDeployment::ImageOnly ||
-      deployment_ == domain::video::VideoDeployment::Ref2va;
+      deployment_ == domain::video::VideoDeployment::Ref2va ||
+      deployment_ == domain::video::VideoDeployment::Fl2va;
   if (serves && (!required || *required == deployment_) && service) {
     return true;
   }
@@ -748,7 +823,8 @@ bool VideoController::servesGenerations(
 }
 
 Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
-  return deployment_ == domain::video::VideoDeployment::Ref2va
+  return deployment_ == domain::video::VideoDeployment::Ref2va ||
+                 deployment_ == domain::video::VideoDeployment::Fl2va
              ? domain::video::miniMaxGenerationsJob(job)
              : domain::video::wanGenerationsJob(job);
 }
@@ -773,7 +849,7 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
     return;
   }
   // Both URLs share a deployment class; only the loaded runner's own is served.
-  if (urlModelId != domain::video::miniMaxRef2vaModelId()) {
+  if (urlModelId != domain::video::miniMaxModelId()) {
     callback(videoError(drogon::k404NotFound,
                         "This deployment does not serve that model.",
                         "invalid_request_error"));
@@ -793,6 +869,54 @@ void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
   }
   handle(req, std::move(callback), domain::video::VideoRoute::Ref2va,
          &translated, [](const Json::Value& job) {
+           return domain::video::miniMaxGenerationsJob(job);
+         });
+}
+
+void VideoController::generateMiniMaxFl2va(const drogon::HttpRequestPtr& req,
+                                           Callback&& callback) {
+  submitMiniMaxFl2va(req, std::move(callback),
+                     std::string(domain::video::kMiniMaxFl2vaModelId));
+}
+
+void VideoController::generateMiniMaxFl2vaLightx2v(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  submitMiniMaxFl2va(req, std::move(callback),
+                     std::string(domain::video::kMiniMaxFl2vaLightx2vModelId));
+}
+
+void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
+                                         Callback&& callback,
+                                         const std::string& urlModelId) {
+  if (!servesGenerations(callback, domain::video::VideoDeployment::Fl2va)) {
+    return;
+  }
+  // Both URLs share a deployment class; only the loaded runner's own is served.
+  if (urlModelId != domain::video::miniMaxModelId()) {
+    callback(videoError(drogon::k404NotFound,
+                        "This deployment does not serve that model.",
+                        "invalid_request_error"));
+    return;
+  }
+  auto json = req->getJsonObject();
+  if (!json) {
+    callback(refusal(422, "Invalid JSON body"));
+    return;
+  }
+  Json::Value translated;
+  try {
+    translated = domain::video::miniMaxFl2vaBody(*json);
+  } catch (const domain::video::MediaRequestError& e) {
+    callback(refusal(e.status(), e.what()));
+    return;
+  }
+  // FL2VA takes its keyframes as image_prompts, like `/generations/i2v`; with
+  // none it runs text only, which the I2V route would refuse.
+  const auto route = translated.isMember("image_prompts")
+                         ? domain::video::VideoRoute::I2V
+                         : domain::video::VideoRoute::Text;
+  handle(req, std::move(callback), route, &translated,
+         [](const Json::Value& job) {
            return domain::video::miniMaxGenerationsJob(job);
          });
 }

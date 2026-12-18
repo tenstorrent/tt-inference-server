@@ -1581,6 +1581,31 @@ class TestMediaServerDockerEnvVars:
         ]
         return model_spec
 
+    @pytest.mark.parametrize(
+        "model_name,runner",
+        [
+            ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
+            ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
+            ("Wan2.2-I2V-LoRA", "tt-wan2.2-i2v-lora"),
+            ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
+        ],
+    )
+    def test_wan_i2v_variants_use_cpp_server(self, model_name, runner, monkeypatch):
+        # The LoRA runner has no weight source of its own.
+        monkeypatch.setenv("LORA_HIGH_PATH", "/cache_root/lora/high.safetensors")
+        model_spec = self._dev_video_spec(model_name, "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
     def test_ltx_uses_cpp_server(self):
         # LTX-2.3 is in the dev catalog only.
         model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
@@ -1596,10 +1621,102 @@ class TestMediaServerDockerEnvVars:
         # The C++ parent throws on the Python server's model name.
         assert "MODEL" not in env_vars
 
+    @pytest.mark.parametrize("device", ["t3k", "galaxy", "p150x8"])
+    def test_mochi_stays_on_python_server_off_blackhole_galaxy(self, device):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="mochi-1-preview",
+            device=device,
+        )
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars.get("SERVER_MODE") != "cpp"
+        assert _docker_ulimit_args(model_spec) == []
+
+    def test_mochi_on_a_blackhole_galaxy_uses_cpp_server(self):
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_mochi_container_gets_no_weight_cache_from_its_spec(self):
+        # Mochi-1 makes noise when its weights come from the tt_dit cache, and its
+        # spec names one for the Python server.
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
+        assert "TT_DIT_CACHE_DIR" in model_spec.env_vars
+        runtime_config = RuntimeConfig(
+            model="mochi-1-preview",
+            workflow="server",
+            device="blackhole_galaxy",
+            docker_server=True,
+        )
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.short_uuid", return_value="test123"):
+            docker_command, _ = generate_docker_run_command(model_spec, runtime_config)
+
+        env_settings = [
+            docker_command[i + 1]
+            for i, arg in enumerate(docker_command[:-1])
+            if arg == "-e"
+        ]
+        assert "SERVER_MODE=cpp" in env_settings
+        assert not any(e.startswith("TT_DIT_CACHE_DIR=") for e in env_settings)
+
     def test_cpp_video_server_gets_a_high_open_file_limit(self):
         model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
 
         assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
+
+    def test_lora_without_an_adapter_path_fails_before_the_container_starts(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("LORA_HIGH_PATH", raising=False)
+        monkeypatch.delenv("LORA_LOW_PATH", raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+
+        with pytest.raises(ValueError, match="LORA_HIGH_PATH or LORA_LOW_PATH"):
+            get_media_server_docker_env_vars(model_spec)
+
+    def test_weight_switches_reach_the_container(self, monkeypatch):
+        monkeypatch.delenv("LORA_HIGH_PATH", raising=False)
+        monkeypatch.setenv("LORA_LOW_PATH", "/cache_root/lora/low.safetensors")
+        monkeypatch.setenv("LIGHTX2V_LOCAL_DIR", "/cache_root/lightx2v")
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["LORA_LOW_PATH"] == "/cache_root/lora/low.safetensors"
+        assert env_vars["LIGHTX2V_LOCAL_DIR"] == "/cache_root/lightx2v"
+        assert "LORA_HIGH_PATH" not in env_vars
+
+    def test_variants_with_a_default_weight_source_start_without_switches(
+        self, monkeypatch
+    ):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LIGHTX2V_LOCAL_DIR"):
+            monkeypatch.delenv(name, raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["MODEL_RUNNER"] == "tt-wan2.2-i2v-lightning"
+        assert "LORA_HIGH_PATH" not in env_vars
+
+    def test_wan_i2v_base_runner_stays_on_python(self):
+        model_spec = self._dev_video_spec(
+            "Wan2.2-I2V-A14B-Diffusers", "BLACKHOLE_GALAXY"
+        )
+
+        assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
+        assert _docker_ulimit_args(model_spec) == []
 
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root
