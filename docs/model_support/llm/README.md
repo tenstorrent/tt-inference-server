@@ -25,6 +25,7 @@ Models with status: TOP_PERF, COMPLETE, or FUNCTIONAL.
 | [Llama-3.1-8B-Instruct](Llama-3.1-8B-Instruct_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](Llama-3.1-8B-Instruct_p300x2.md) | - | - | - | - |
 | [Llama-3.2-1B](Llama-3.2-1B_t3k.md) | - | - | - | - | - | - | - | - | - | [🟡 Functional](Llama-3.2-1B_t3k.md) | [🟡 Functional](Llama-3.2-1B_n150.md) | [🟡 Functional](Llama-3.2-1B_n300.md) |
 | [Llama-3.2-3B](Llama-3.2-3B_t3k.md) | - | - | - | - | - | - | - | - | - | [🟡 Functional](Llama-3.2-3B_t3k.md) | [🟡 Functional](Llama-3.2-3B_n150.md) | [🟡 Functional](Llama-3.2-3B_n300.md) |
+| [Nanbeige4.3-33B](Nanbeige4.3-33B_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](Nanbeige4.3-33B_p300x2.md) | - | - | - | - |
 | [NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16](NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16_p300x2.md) | - | - | - | - |
 | [Ornith-1.5-9B](Ornith-1.5-9B_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](Ornith-1.5-9B_p300x2.md) | - | - | - | - |
 | [Qwen2.5-72B](Qwen2.5-72B_galaxy.md) | - | - | [🟡 Functional](Qwen2.5-72B_galaxy.md) | - | - | - | - | - | - | [🟡 Functional](Qwen2.5-72B_t3k.md) | - | - |
