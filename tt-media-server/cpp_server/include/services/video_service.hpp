@@ -29,6 +29,11 @@
 
 namespace tt::services {
 
+/** The error a sync request's callback gets when its client disconnected
+ *  while the request was queued, so the runner skipped it. */
+inline constexpr const char* SYNC_CLIENT_GONE_ERROR =
+    "client disconnected before the video started";
+
 /** Video service backed by WorkerManager + MediaPayloadQueueSet.
  *
  * Job based, like the Python server: `createJob` enqueues the request and
@@ -69,9 +74,12 @@ class VideoService
   bool hasFatalError() const override;
 
   /** Same as the base class, plus the in-process queue. Used by the sync
-   *  (`?async=false`) endpoint. */
+   *  (`?async=false`) endpoint. In-process, a request whose `clientGone`
+   *  answers true when the runner reaches it is not run: its callback gets
+   *  SYNC_CLIENT_GONE_ERROR. */
   void submitRequestAsync(domain::VideoGenerateRequest request,
-                          Callback onComplete);
+                          Callback onComplete,
+                          std::function<bool()> clientGone = {});
 
   std::string runnerInUse() const override;
   std::optional<CanaryStatus> canaryStatus() const override;
@@ -164,9 +172,12 @@ class VideoService
     Callback onComplete;
     std::chrono::steady_clock::time_point submitTime;
     bool isJob = false;  // created by createJob(); false for a sync request
+    // A sync request: true once its client has disconnected. Empty for a job.
+    std::function<bool()> clientGone;
   };
   void enqueueInProcess(domain::VideoGenerateRequest request,
-                        Callback onComplete);
+                        Callback onComplete,
+                        std::function<bool()> clientGone = {});
   void inProcessLoop();
   void serveInProcessTask(InProcessTask& task);
   void failQueuedInProcess(const std::string& error);
