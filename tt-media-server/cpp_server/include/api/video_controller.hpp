@@ -55,14 +55,14 @@ class VideoController : public drogon::HttpController<VideoController> {
                 "/v1/generations/wan-ai/wan2.2-i2v-a14b", drogon::Post);
   // MiniMax-H3 Ref2VA, served only by a Ref2VA deployment (404 otherwise).
   ADD_METHOD_TO(VideoController::generateMiniMaxRef2vaLightx2v,
-                "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v",
+                "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v",
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
                 "/v1/generations/minimaxai/minimax-h3-ref2va", drogon::Post);
   ADD_METHOD_TO(VideoController::listGenerationsJobs, "/v1/jobs", drogon::Get);
   // MiniMax-H3 FL2VA, served only by a FL2VA deployment (404 otherwise).
   ADD_METHOD_TO(VideoController::generateMiniMaxFl2vaLightx2v,
-                "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+                "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateMiniMaxFl2va,
                 "/v1/generations/minimaxai/minimax-h3-fl2va", drogon::Post);

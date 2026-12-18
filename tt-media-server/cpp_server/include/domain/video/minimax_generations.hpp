@@ -6,7 +6,10 @@
 #include <json/json.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -19,9 +22,9 @@
  * (open_ai_api/generations.py, domain/minimax_h3_request.py), on this server's
  * video job machinery.
  *
- *   POST /v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v  (LightX2V)
+ *   POST /v1/generations/lightx2v/minimax-h3-ref2va-lightx2v     (LightX2V)
  *   POST /v1/generations/minimaxai/minimax-h3-ref2va             (base)
- *   POST /v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v   (FL2VA)
+ *   POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v      (FL2VA)
  *   POST /v1/generations/minimaxai/minimax-h3-fl2va
  *   GET  /v1/jobs/{id}                  the job; `outputs` once done
  *   GET  /v1/jobs/{id}/content/0        the mp4 with its soundtrack
@@ -36,11 +39,11 @@
 namespace tt::domain::video {
 
 inline constexpr const char* kMiniMaxRef2vaLightx2vModelId =
-    "tenstorrent/minimax-h3-ref2va-lightx2v";
+    "lightx2v/minimax-h3-ref2va-lightx2v";
 inline constexpr const char* kMiniMaxRef2vaModelId =
     "minimaxai/minimax-h3-ref2va";
 inline constexpr const char* kMiniMaxFl2vaLightx2vModelId =
-    "tenstorrent/minimax-h3-fl2va-lightx2v";
+    "lightx2v/minimax-h3-fl2va-lightx2v";
 inline constexpr const char* kMiniMaxFl2vaModelId =
     "minimaxai/minimax-h3-fl2va";
 
@@ -92,6 +95,21 @@ inline void checkSize(const Json::Value& body) {
   }
 }
 
+/** The request's `seed`, or a random one in [0, 2^31 - 1] when it has none, as
+ *  the Python server picks it. Throws MediaRequestError(422) for a non-integer.
+ */
+inline Json::Value seedOrRandom(const Json::Value& body) {
+  if (body.isMember("seed") && !body["seed"].isNull()) {
+    if (!body["seed"].isIntegral()) {
+      throw MediaRequestError(422, "seed must be an integer");
+    }
+    return body["seed"];
+  }
+  static thread_local std::mt19937 generator{std::random_device{}()};
+  return Json::Value(std::uniform_int_distribution<Json::Int>(
+      0, std::numeric_limits<int32_t>::max())(generator));
+}
+
 }  // namespace detail
 
 /** A Ref2VA generations submit body as the body of
@@ -128,12 +146,7 @@ inline Json::Value miniMaxRef2vaBody(const Json::Value& body) {
     }
     out["duration"] = body["duration"];
   }
-  if (body.isMember("seed") && !body["seed"].isNull()) {
-    if (!body["seed"].isIntegral()) {
-      throw MediaRequestError(422, "seed must be an integer");
-    }
-    out["seed"] = body["seed"];
-  }
+  out["seed"] = detail::seedOrRandom(body);
 
   Json::Value references(Json::objectValue);
   for (const char* group : {"images", "videos", "audios"}) {
@@ -220,12 +233,7 @@ inline Json::Value miniMaxFl2vaBody(const Json::Value& body) {
     }
     out["duration"] = body["duration"];
   }
-  if (body.isMember("seed") && !body["seed"].isNull()) {
-    if (!body["seed"].isIntegral()) {
-      throw MediaRequestError(422, "seed must be an integer");
-    }
-    out["seed"] = body["seed"];
-  }
+  out["seed"] = detail::seedOrRandom(body);
   // A generations job is always polled: never the synchronous mp4 reply.
   out["async"] = true;
   return out;
