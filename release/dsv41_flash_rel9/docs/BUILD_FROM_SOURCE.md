@@ -4,7 +4,7 @@ Build the server image from the three release branches, then run it with [GETTIN
 
 ## 1. Branches
 
-All three repositories are on GitHub under `tenstorrent`. tt-metal and tt-inference-server use branch `ssinghal/dsv4.1-rel9.1`; the plugin is unchanged since 0.28.0 and stays on `ssinghal/dsv4.1-rel9`:
+All three repositories are on GitHub under `tenstorrent`:
 
 | repo | branch |
 |---|---|
@@ -14,12 +14,10 @@ All three repositories are on GitHub under `tenstorrent`. tt-metal and tt-infere
 
 ## 2. Build the image
 
-The published 0.28.1 image was made by replacing the changed files in the 0.28.0 image (0.28.0's build inputs were gone); the source tree it holds is the same as these branches, so a build from source gives the same files under a different image id.
-
 Requirements:
 - A Linux x86-64 host with Docker (with the buildx plugin), git and python3. The build needs no Tenstorrent device.
 - Network access to github.com, ghcr.io, PyPI and download.pytorch.org.
-- At least 150 GB free under Docker's data root [E]. Docker keeps the toolchain image, the build layers and the final image.
+- At least 150 GB free under Docker's data root. Docker keeps the toolchain image, the build layers and the final image.
 
 ```bash
 SRC=$HOME/dsv41-src
