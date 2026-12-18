@@ -231,17 +231,18 @@ def _select_tasks(tasks: list, runtime_config) -> list:
 def get_llm_eval_tasks(model_spec, runtime_config=None, device=None) -> List:
     """Return the standard eval tasks for ``model_spec`` (empty if none).
 
-    Looks the model up in the registered target pack by ``model_name``, drops
+    Looks the profile's eval config up in the registered target pack (the same
+    ``eval_config_for_spec`` lookup venv provisioning and the run context use), drops
     non-standard (agentic/media) task venvs, applies per-device tier-2/3
     overrides when ``device`` is given and the profile's own request-body and
     eval-gate overrides, then applies --eval-samples / smoke-test selection.
     Returns ``[]`` when the model has no standard eval tasks so the caller can
     no-op cleanly (e.g. a model with only agentic evals).
     """
-    from workflow_module.target_pack import get_target_pack
+    from workflow_module.target_pack import eval_config_for_spec, get_target_pack
 
     pack = get_target_pack()
-    eval_config = pack.eval_config(model_spec.hf_model_repo)
+    eval_config = eval_config_for_spec(model_spec, pack)
     if eval_config is None or not eval_config.tasks:
         logger.info("No EVAL_CONFIGS entry / tasks for model=%s", model_spec.model_name)
         return []

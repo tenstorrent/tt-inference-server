@@ -5,6 +5,7 @@
 
 #include <json/json.h>
 
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -35,55 +36,36 @@ struct VideoGenerateRequest : BaseRequest {
   std::string prompt;
   std::optional<std::string> negativePrompt;
   std::optional<int> numInferenceSteps;
-  std::optional<int> seed;
+  std::optional<int64_t> seed;
   std::optional<std::string> aspectRatio;
   std::optional<int> height;
   std::optional<int> width;
-  std::optional<float> fps;
-  std::optional<float> duration;
+  std::optional<double> fps;
+  std::optional<double> duration;
   std::optional<int> numFrames;
   // [{"image": "<base64>", "frame_pos": 0}, ...]
   std::optional<Json::Value> imagePrompts;
   // {"images": [{"b64": ...}], "videos": [...], "audios": [...]}
   std::optional<Json::Value> references;
 
-  /** `withMedia` false replaces the base64 payloads by what they pin
-   *  (frame_pos) or count, for the job record clients read back. */
+  /** `withMedia` false leaves out `image_prompts` and `references` altogether
+   *  (the images, their `frame_pos` and the reference counts), for the job
+   *  record clients read back: it says nothing about the media. */
   Json::Value toJson(bool withMedia = true) const {
     Json::Value json;
     json["prompt"] = prompt;
     if (negativePrompt) json["negative_prompt"] = *negativePrompt;
     if (numInferenceSteps) json["num_inference_steps"] = *numInferenceSteps;
-    if (seed) json["seed"] = *seed;
+    if (seed) json["seed"] = static_cast<Json::Int64>(*seed);
     if (aspectRatio) json["aspect_ratio"] = *aspectRatio;
     if (height) json["height"] = *height;
     if (width) json["width"] = *width;
     if (fps) json["fps"] = *fps;
     if (duration) json["duration"] = *duration;
     if (numFrames) json["num_frames"] = *numFrames;
-    if (imagePrompts) {
-      if (withMedia) {
-        json["image_prompts"] = *imagePrompts;
-      } else {
-        Json::Value summary(Json::arrayValue);
-        for (const auto& entry : *imagePrompts) {
-          Json::Value item;
-          item["frame_pos"] = entry.get("frame_pos", 0);
-          summary.append(item);
-        }
-        json["image_prompts"] = summary;
-      }
-    }
-    if (references) {
-      if (withMedia) {
-        json["references"] = *references;
-      } else {
-        Json::Value summary;
-        for (const char* kind : {"images", "videos", "audios"}) {
-          summary[kind] = (*references).get(kind, Json::arrayValue).size();
-        }
-        json["references"] = summary;
-      }
+    if (withMedia) {
+      if (imagePrompts) json["image_prompts"] = *imagePrompts;
+      if (references) json["references"] = *references;
     }
     return json;
   }
@@ -118,7 +100,7 @@ struct VideoGenerateRequest : BaseRequest {
       if (slot) {
         throw std::invalid_argument(
             "duplicate frame_pos=" + std::to_string(framePos) +
-            " in image_prompts");
+            " in image_prompts; each image must target a distinct frame");
       }
       slot = true;
       Json::Value item;
@@ -134,33 +116,44 @@ struct VideoGenerateRequest : BaseRequest {
     Json::Value out(Json::objectValue);
     size_t total = 0;
     for (const auto& key : value.getMemberNames()) {
-      if (key != "images" && key != "videos" && key != "audios") {
-        throw std::invalid_argument("references." + key +
-                                    " is not supported; use images, videos "
-                                    "or audios");
-      }
+      // Python ignores a group it does not know (an extra field of the model).
+      if (key != "images" && key != "videos" && key != "audios") continue;
       const std::string field = "references." + key;
       json_field::checkArray(value[key], field.c_str());
       Json::Value list(Json::arrayValue);
       for (const auto& source : value[key]) {
         json_field::checkObject(source, field.c_str());
-        if (source.isMember("url")) {
-          throw std::invalid_argument(
-              field + "[].url is not supported by this server; send b64");
-        }
-        if (!source.isMember("b64") ||
-            json_field::getString(source["b64"], "b64").empty()) {
-          throw std::invalid_argument(field + "[].b64 must not be empty");
+        const bool hasB64 = source.isMember("b64") && !source["b64"].isNull();
+        const bool hasUrl = source.isMember("url") && !source["url"].isNull();
+        // Python's MediaSource: exactly one of the two.
+        if (hasB64 == hasUrl) {
+          throw std::invalid_argument("provide exactly one of b64 or url");
         }
         Json::Value item;
-        item["b64"] = source["b64"];
+        if (hasUrl) {
+          // Fetched before the job is queued (see VideoController), which
+          // replaces the url by its base64.
+          const std::string url = json_field::getString(source["url"], "url");
+          if (url.empty()) {
+            throw std::invalid_argument(field + "[].url must not be empty");
+          }
+          item["url"] = url;
+        } else {
+          if (json_field::getString(source["b64"], "b64").empty()) {
+            throw std::invalid_argument(field + "[].b64 must not be empty");
+          }
+          item["b64"] = source["b64"];
+        }
         list.append(item);
       }
       total += list.size();
       out[key] = list;
     }
     if (total == 0) {
-      throw std::invalid_argument("references must contain at least one item");
+      // Python's check_reference_kinds
+      throw std::invalid_argument(
+          "ref2va needs at least one reference; use a t2va call for text-only "
+          "requests");
     }
     return out;
   }
@@ -201,7 +194,7 @@ struct VideoGenerateRequest : BaseRequest {
       req.numInferenceSteps = kDefaultVideoInferenceSteps;
     }
     if (present("seed")) {
-      req.seed = json_field::getInt(json["seed"], "seed");
+      req.seed = json_field::getInt64(json["seed"], "seed");
     }
     if (present("aspect_ratio")) {
       req.aspectRatio =
@@ -223,14 +216,14 @@ struct VideoGenerateRequest : BaseRequest {
       }
     }
     if (present("fps")) {
-      req.fps = json_field::getFloat(json["fps"], "fps");
-      if (*req.fps <= 0.0F) {
+      req.fps = json_field::getDouble(json["fps"], "fps");
+      if (*req.fps <= 0.0) {
         throw std::invalid_argument("fps must be positive");
       }
     }
     if (present("duration")) {
-      req.duration = json_field::getFloat(json["duration"], "duration");
-      if (*req.duration <= 0.0F) {
+      req.duration = json_field::getDouble(json["duration"], "duration");
+      if (*req.duration <= 0.0) {
         throw std::invalid_argument("duration must be positive");
       }
     }

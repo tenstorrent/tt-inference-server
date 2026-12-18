@@ -13,7 +13,7 @@ import pytest
 
 from llm_module.eval_configs import _apply_profile_request_body_overrides
 from llm_module.request_overrides import resolve_request_body
-from reference_config.evals.eval_config import _eval_config_map
+from reference_config.evals.eval_config import _eval_config_map, resolve_eval_config
 from workflows.model_spec import load_templates_from_yaml, resolve_model_spec
 from workflows.utils import get_repo_root_path
 
@@ -26,7 +26,10 @@ def _dev_specs():
 
 
 def _profile_bodies(spec):
-    tasks = _eval_config_map[spec.hf_model_repo].tasks
+    # The profile's own config (its eval_config_variant, else the repo's).
+    tasks = resolve_eval_config(
+        spec.hf_model_repo, spec, shared_configs=_eval_config_map
+    ).tasks
     tasks = _apply_profile_request_body_overrides(tasks, spec)
     return {task.task_name: resolve_request_body(task) for task in tasks}
 

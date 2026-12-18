@@ -348,9 +348,18 @@ def test_stream_speech_times_every_http_chunk():
     assert len(rec["gaps"]) == 2  # TC and 4C+: the gaps after the second chunk
     assert rec["ttfb_s"] >= 0.02 and rec["sc_s"] >= 0.015
     assert rec["audio_s"] == pytest.approx(0.04)
+    assert rec["margin_s"] < 0  # 10 ms chunks 20 ms apart: the listener runs dry
     assert rec["chars"] == 5 and rec["voice_speech_ids"] == 2
     assert bytes(body) == _HEADER + _CHUNK * 4
     assert server.payloads == [{"text": "hello", "speech_ids": [1, 2]}]
+
+
+def test_playback_margin_is_the_lowest_buffer_at_a_chunk_arrival():
+    # 220 / 400 / 720 ms chunks; the second lands 200 ms after the first.
+    marks, audio = [0.1, 0.3, 0.5, 0.9], [0.22, 0.4, 0.72, 0.72]
+    assert tts_client.playback_margin_s(marks, audio) == pytest.approx(0.02)
+    assert tts_client.playback_margin_s([0.1, 0.4], [0.22, 0.4]) == pytest.approx(-0.08)
+    assert tts_client.playback_margin_s([0.1], [0.22]) is None
 
 
 @pytest.mark.parametrize(
@@ -400,17 +409,22 @@ def test_sweep_runs_levels_in_order_and_aggregates(tmp_path):
 
 
 def test_aggregate_counts_window_arrivals_and_skips_capped_chars():
-    def rec(t_send, ok=True, capped=False):
+    def rec(t_send, ok=True, capped=False, margin_s=0.1):
         return {
             "conc": 1, "t_send": t_send, "t_end": t_send + 1.0, "ok": ok,
             "capped": capped, "chars": 100, "nchunks": 4, "ttfb_s": 0.1,
-            "sc_s": 0.2, "tc_gaps": [0.3, 0.4, 0.5],
+            "sc_s": 0.2, "tc_gaps": [0.3, 0.4, 0.5], "margin_s": margin_s,
         }  # fmt: skip
 
     doc = {
         "meta": {"chars_per_request": 100},
         "levels": [{"conc": 1, "window_start": 10.0, "window_end": 20.0}],
-        "records": [rec(9.5), rec(11.0), rec(12.0, capped=True), rec(13.0, ok=False)],
+        "records": [
+            rec(9.5, margin_s=-1.0),  # before the window: not counted
+            rec(11.0),
+            rec(12.0, capped=True, margin_s=0.02),
+            rec(13.0, ok=False, margin_s=-1.0),  # failed: not counted
+        ],
     }
     (row,), _ = harness.aggregate(doc)
     assert (row["n_ok"], row["n_err"]) == (2, 1)
@@ -420,6 +434,9 @@ def test_aggregate_counts_window_arrivals_and_skips_capped_chars():
     assert row["ttft_max"] == pytest.approx(300.0)
     assert row["ttf4_max"] == pytest.approx(500.0)
     assert row["C"] == pytest.approx(3.5 / 10)
+    assert row["margin_min"] == pytest.approx(20.0)
+    assert row["margin_p5"] == pytest.approx(24.0)
+    assert row["margin_p50"] == pytest.approx(60.0)
 
 
 def _load_ctx(workflow_args="", **fields):
@@ -462,6 +479,7 @@ def _harness_row(conc, errors=0, **latency):
     for key in ("ttfb", "ttfs", "ttft", "ttf4"):
         for stat in ("p50", "p95", "max"):
             row[f"{key}_{stat}"] = latency.get(f"{key}_{stat}", 50.0)
+    row.update(margin_p50=150.0, margin_p5=120.0, margin_min=math.nan)
     return row
 
 
@@ -470,6 +488,8 @@ def test_report_rows_rename_metrics_and_drop_nan():
     assert row["concurrency"] == 4 and row["num_successful"] == 20
     assert row["fc_p50_ms"] == 50.0 and row["c4_p95_ms"] == 50.0
     assert row["c4_max_ms"] is None
+    assert (row["margin_p50_ms"], row["margin_p5_ms"]) == (150.0, 120.0)
+    assert row["margin_min_ms"] is None
 
 
 _TTS2_CTX = SimpleNamespace(

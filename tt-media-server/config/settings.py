@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     # Timeout settings
     request_processing_timeout_seconds: int = 1000
     weights_distribution_timeout_seconds: int = 1200
+    # Startup counts as failed when no worker is ready after this long; 0 = no limit.
+    startup_timeout_seconds: int = 0
 
     # Canary monitor settings (see health_monitoring/).
     canary_enabled: bool = True
@@ -383,6 +385,10 @@ class Settings(BaseSettings):
             ModelRunners.TT_MINIMAX_H3_REF2VA.value,
             ModelRunners.TT_MINIMAX_H3_FL2VA_LIGHTX2V.value,
             ModelRunners.TT_MINIMAX_H3_REF2VA_LIGHTX2V.value,
+            ModelRunners.TT_MINIMAX_H3_FL2VA_HYPERFLOW.value,
+            ModelRunners.TT_MINIMAX_H3_REF2VA_HYPERFLOW.value,
+            ModelRunners.TT_MINIMAX_H3_T2VA_FASTH3.value,
+            ModelRunners.TT_MINIMAX_H3_REF2VA_FASTH3_OMNI.value,
             ModelRunners.TT_IDEOGRAM_4.value,
         ]:
             self.default_throttle_level = None

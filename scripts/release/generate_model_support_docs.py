@@ -699,6 +699,7 @@ def generate_model_page_group_page(
                         target_template.vllm_commit,
                         inference_engine=target_template.inference_engine,
                         multihost=is_multihost,
+                        impl=target_template.impl,
                     )
                 )
                 lines.append("**docker run command**")
@@ -746,6 +747,7 @@ def generate_model_page_group_page(
                 target_template.vllm_commit,
                 inference_engine=target_template.inference_engine,
                 multihost=device.is_multihost(),
+                impl=target_template.impl,
             )
 
         # Model Parameters table
@@ -774,7 +776,11 @@ def generate_model_page_group_page(
             lines.append(f"| Max Context Length | {target_dev_spec.max_context} |")
 
         # Code link
-        code_link = f"{target_template.impl.repo_url}/tree/{target_template.tt_metal_commit}/{target_template.impl.code_path}"
+        code_revision = target_template.impl.source_revision(
+            target_template.tt_metal_commit,
+            getattr(target_template, "code_revision", None),
+        )
+        code_link = f"{target_template.impl.repo_url}/tree/{code_revision}/{target_template.impl.code_path}"
         lines.append(
             f"| Implementation Code | [{target_template.impl.impl_name}]({code_link}) |"
         )
@@ -808,6 +814,7 @@ def generate_model_page_group_page(
                         alternate.vllm_commit,
                         inference_engine=alternate.inference_engine,
                         multihost=device.is_multihost(),
+                        impl=alternate.impl,
                     )
                 )
                 values = [

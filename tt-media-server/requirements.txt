@@ -27,3 +27,6 @@ tqdm
 uvicorn
 requests
 num2words
+# fastapi passes get_logger's arguments positionally; opentelemetry-api 1.46
+# made them keyword-only, which fails every request.
+opentelemetry-api<1.46

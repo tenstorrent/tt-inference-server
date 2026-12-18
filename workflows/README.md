@@ -214,6 +214,7 @@ Usage: python3 run.py --model <model> --workflow <workflow> [options]
 | `--host-volume` | None for Docker, repo `persistent_volume/` for local when omitted | Host directory for persistent cache/log/tensor storage. |
 | `--host-hf-cache` | None | Host HuggingFace cache directory to reuse for model weights. If the flag is given without a path, it defaults to `HOST_HF_HOME`, then `HF_HOME`, then `~/.cache/huggingface`. |
 | `--host-weights-dir` | None | Host directory with pre-downloaded model weights. |
+| `--kernel-cache-dir` | None | Host directory mounted read-write as the tt-metal kernel cache (`TT_METAL_CACHE`), to capture the kernels a run compiles for `scripts/prebuilt_artifacts.py`. Docker only, single host; stays empty for cpp server models. |
 | `--image-user` | `1000` | UID passed to `docker run --user`. Docker only; `--local-server` ignores this flag and runs as the invoking host user. Must match the UID the image was built with. Default release images use UID `1000`. Only override when using a custom image built with a different UID. |
 
 Only one of `--host-volume`, `--host-hf-cache`, `--host-weights-dir` can be specified explicitly. For `--local-server`, omitting all three still uses the repo `persistent_volume/` path for TT caches and logs.
@@ -223,6 +224,7 @@ Only one of `--host-volume`, `--host-hf-cache`, `--host-weights-dir` can be spec
 | Argument | Description |
 |---|---|
 | `--dev-mode` | Resolve the model spec from the dev catalog (`workflows/model_specs/dev/`) and forward it to the container, overriding its prebuilt prod catalog. Also bind-mounts host source dirs (`benchmarking/`, `evals/`, `utils/`, `tests/`, plus `vllm-tt-metal/src` or `tt-media-server/`) so live host edits are picked up. Overridden by `--runtime-model-spec-json`. |
+| `--no-source-mounts` | With `--dev-mode` and `--docker-server`: do not bind-mount the host source dirs, so the container runs the server code of its image. The spec is still resolved from the dev catalog and forwarded. For an image that is tested as it will be published, one that was not built from this checkout. |
 | `--override-docker-image` | Override the Docker image used by `--docker-server`. |
 | `--device-id` | Tenstorrent device IDs, comma-separated PCI indices (e.g. `0` or `0,1,2`). |
 | `--override-tt-config` | Override TT config as JSON string (e.g., '{"data_parallel": 16}'). |

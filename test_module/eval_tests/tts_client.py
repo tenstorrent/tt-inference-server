@@ -388,6 +388,22 @@ def tt_tts_payload(text: str, speech_ids: Optional[list] = None) -> dict:
     return payload
 
 
+def playback_margin_s(marks: list, chunk_audio_s: list) -> Optional[float]:
+    """Least audio a listener still had buffered when a later chunk arrived.
+
+    Playback starts with the first chunk; at each later chunk's arrival the
+    buffer is the audio received so far minus the time played since. Negative
+    means the listener ran out before that chunk. None with fewer than two chunks.
+    """
+    if len(marks) < 2:
+        return None
+    received, margins = 0.0, []
+    for k in range(1, len(marks)):
+        received += chunk_audio_s[k - 1]
+        margins.append(received - (marks[k] - marks[0]))
+    return min(margins)
+
+
 async def stream_speech(
     session: aiohttp.ClientSession,
     url: str,
@@ -403,8 +419,8 @@ async def stream_speech(
 
     Returns ``rec`` (a new dict if none is given) with monotonic offsets from the
     send: ``marks`` (arrival of each audio chunk), ``ttfb_s`` (first chunk),
-    ``sc_s`` (first->second gap) and ``gaps`` (every later gap), plus
-    ``audio_s``, ``nchunks``, ``ok`` and ``error``. ``t_send``/``t_end`` are wall
+    ``sc_s`` (first->second gap), ``gaps`` (every later gap) and ``margin_s``
+    (see ``playback_margin_s``), plus ``audio_s``, ``nchunks``, ``ok`` and ``error``. ``t_send``/``t_end`` are wall
     clock and always set, so a failed or cancelled request still has a lifetime.
     ``max_chunks`` > 0 stops reading after that many audio chunks (``capped``).
     ``body`` receives the raw response bytes (WAV header and PCM).
@@ -418,6 +434,7 @@ async def stream_speech(
         error=None,
         ttfb_s=None,
         sc_s=None,
+        margin_s=None,
         gen_s=None,
         gaps=[],
         marks=[],
@@ -427,6 +444,7 @@ async def stream_speech(
         t_end=None,
     )
     marks: list = rec["marks"]
+    chunk_audio_s: list = []
     header_left = STREAM_WAV_HEADER_BYTES
     audio_bytes = 0
     t0 = time.perf_counter()
@@ -453,6 +471,7 @@ async def stream_speech(
                     continue
                 # One whole HTTP chunk of audio has arrived.
                 audio_bytes += pending
+                chunk_audio_s.append(pending / STREAM_BYTES_PER_SAMPLE / sample_rate)
                 pending = 0
                 marks.append(time.perf_counter() - t0)
                 if max_chunks and len(marks) >= max_chunks:
@@ -480,6 +499,7 @@ async def stream_speech(
             if len(marks) > 1:
                 rec["sc_s"] = marks[1] - marks[0]
             rec["gaps"] = [b - a for a, b in zip(marks[1:], marks[2:])]
+            rec["margin_s"] = playback_margin_s(marks, chunk_audio_s)
     return rec
 
 
@@ -556,6 +576,7 @@ __all__ = [
     "decode_wav_file",
     "make_tts_client",
     "parse_pcm16_wav_header",
+    "playback_margin_s",
     "stream_speech",
     "tt_tts_payload",
 ]
