@@ -257,6 +257,31 @@ def get_perf_reference(device_model_spec, perf_reference_map):
     return perf_reference
 
 
+def _normalize_vllm_arg_name(arg_name: str) -> str:
+    return arg_name.lstrip("-").replace("_", "-")
+
+
+def _vllm_boolean_spellings(arg_name: str) -> set[str]:
+    """Normalized spellings of the vLLM Boolean option that arg_name sets.
+
+    --x and --no-x set one destination. From vLLM 0.33, EnableDisableAction also
+    pairs --enable-x with --disable-x and still accepts the --no- form of the declared
+    spelling, hidden from help.
+    """
+    name = _normalize_vllm_arg_name(arg_name)
+    if name.startswith("no-"):
+        name = name[len("no-") :]
+    for prefix in ("enable-", "disable-"):
+        if name.startswith(prefix):
+            stem = name[len(prefix) :]
+            return {
+                f"{negation}{verb}{stem}"
+                for negation in ("", "no-")
+                for verb in ("enable-", "disable-")
+            }
+    return {name, f"no-{name}"}
+
+
 def model_weights_to_model_name(model_weights: str) -> str:
     return Path(model_weights).name
 
@@ -1333,10 +1358,33 @@ class ModelSpec:
             merged_vllm_args = dict(self.device_model_spec.vllm_args)
 
             for key, value in vllm_override_args_from_cli.items():
+                normalized_key = _normalize_vllm_arg_name(key)
+                # vLLM reads x_y as x-y, so a spec key of either spelling is this flag.
+                same_flag_keys = [
+                    spec_key
+                    for spec_key in merged_vllm_args
+                    if _normalize_vllm_arg_name(spec_key) == normalized_key
+                ]
                 if value is None:
-                    merged_vllm_args.pop(key, None)
-                else:
-                    merged_vllm_args[key] = value
+                    for spec_key in same_flag_keys:
+                        del merged_vllm_args[spec_key]
+                    continue
+                if value is True:
+                    # vLLM gives all spellings of a Boolean option one destination and
+                    # the last flag wins, so an override drops the spec's other spellings.
+                    other_spellings = _vllm_boolean_spellings(key) - {normalized_key}
+                    merged_vllm_args = {
+                        spec_key: spec_value
+                        for spec_key, spec_value in merged_vllm_args.items()
+                        if not (
+                            isinstance(spec_value, bool)
+                            and _normalize_vllm_arg_name(spec_key) in other_spellings
+                        )
+                    }
+                for spec_key in same_flag_keys[1:]:
+                    del merged_vllm_args[spec_key]
+                # The spec's spelling stays: code reads keys such as data_parallel_size.
+                merged_vllm_args[same_flag_keys[0] if same_flag_keys else key] = value
 
             object.__setattr__(self.device_model_spec, "vllm_args", merged_vllm_args)
 
