@@ -85,6 +85,11 @@ DeviceParams WanModel::deviceParams(const HostEnv& host) const {
 Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
   Json::Value call = WanModel::buildCall(r);
   call["image_prompts"] = imagePromptsJson(r.imagePrompts);
+  // Neither: the pipeline's default, the first size it serves.
+  if (r.width && r.height) {
+    call["width"] = *r.width;
+    call["height"] = *r.height;
+  }
   return call;
 }
 
@@ -111,8 +116,8 @@ bool isBlackholeDevice(const std::string& device) {
          d == "galaxy_quad";
 }
 
-Json::Value WanI2VA14BModel::adapterOptions(const HostEnv& host) const {
-  Json::Value o = WanI2VModel::adapterOptions(host);
+Json::Value WanI2VModel::adapterOptions(const HostEnv& host) const {
+  Json::Value o = WanModel::adapterOptions(host);
   // Without a size the pipeline builds every size tt-metal's policy serves on
   // the mesh. Naming sizes drops the preset's spatial buckets, so they are
   // named only where the policy must be narrowed.
@@ -130,19 +135,8 @@ Json::Value WanI2VA14BModel::adapterOptions(const HostEnv& host) const {
   return o;
 }
 
-Json::Value WanI2VA14BModel::buildCall(const DiTRequest& r) const {
-  Json::Value call = WanI2VModel::buildCall(r);
-  call["flow_shift"] = WAN22_I2V_A14B_FLOW_SHIFT;
-  // Neither: the pipeline's default, the first size it serves.
-  if (r.width && r.height) {
-    call["width"] = *r.width;
-    call["height"] = *r.height;
-  }
-  return call;
-}
-
-DeviceParams WanI2VA14BModel::deviceParams(const HostEnv& host) const {
-  DeviceParams p = WanI2VModel::deviceParams(host);
+DeviceParams WanI2VModel::deviceParams(const HostEnv& host) const {
+  DeviceParams p = WanModel::deviceParams(host);
   // Where a trace region is reserved, one per spatial bucket; sizes of the
   // same area share a bucket.
   if (p.traceRegionBytes) {
@@ -151,14 +145,13 @@ DeviceParams WanI2VA14BModel::deviceParams(const HostEnv& host) const {
          wan22I2VServedSizes(mesh(), host.blackhole)) {
       areas.insert(static_cast<long>(width) * height);
     }
-    p.traceRegionBytes =
-        static_cast<long>(areas.size()) * WAN22_TRACE_REGION_BYTES_PER_BUCKET;
+    p.traceRegionBytes = static_cast<long>(areas.size()) *
+                         traceRegionPerBucket(*p.traceRegionBytes);
   }
   return p;
 }
 
-std::vector<DiTRequest> WanI2VA14BModel::warmupRequests(
-    const HostEnv& host) const {
+std::vector<DiTRequest> WanI2VModel::warmupRequests(const HostEnv& host) const {
   // Each size is traced with and without a last frame: conditioning on it
   // makes the VAE encode every frame, which compiles anew.
   std::vector<DiTRequest> runs;
@@ -176,6 +169,12 @@ std::vector<DiTRequest> WanI2VA14BModel::warmupRequests(
     }
   }
   return runs;
+}
+
+Json::Value WanI2VA14BModel::buildCall(const DiTRequest& r) const {
+  Json::Value call = WanI2VModel::buildCall(r);
+  call["flow_shift"] = WAN22_I2V_A14B_FLOW_SHIFT;
+  return call;
 }
 
 std::vector<std::pair<std::string, std::string>> WanAniSoraModel::envDefaults()
