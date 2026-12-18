@@ -1815,7 +1815,7 @@ templates:
     - image
     - video
   env_vars:
-    TT_QWEN35_TEXT_VER: qwen36_blackhole
+    # Selects the class; the plugin registers this override before its built-in Qwen3.6 class.
     TT_MODEL_CLASS_OVERRIDES: "TTQwen3_5ForConditionalGeneration=models.demos.blackhole.qwen36.tt.qwen36_vllm:Qwen36MTPContractForCausalLM"
     QWEN36_SPEC_K: "3"  # must equal num_speculative_tokens in speculative_config
     HF_MODEL: Qwen/Qwen3.8-27B
@@ -1874,6 +1874,8 @@ templates:
         decode_interleave_prefill_steps: 1  # one decode step after each prefill (chunk) step
         max_concurrent_partial_prefills: 1  # prompts that need more than one chunk advance one at a time (oldest first)
         prefill_chunk_cap_table: [[0, 16384], [131072, 8192]]  # [start depth, max chunk tokens]
+    # Supports only Galaxies with 8 DRAM banks per chip. A Bin6 Galaxy has 7, which do not evenly divide the 256 tiles
+    # of a 1024-token block (GdnLayoutError); it needs tenstorrent/tt-metal PR 67335 and QWEN36_DRAM_BANKS=7.
     - device: BLACKHOLE_GALAXY
       max_concurrency: 32  # 4 engines x 8 requests
       max_context: 262144
