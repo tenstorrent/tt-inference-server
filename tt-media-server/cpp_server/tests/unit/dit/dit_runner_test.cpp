@@ -75,12 +75,13 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 
 // -- registry and tables ----------------------------------------------------
 
-TEST(DiTRegistry, ServesTheSupportedRunners) {
+TEST(DiTRegistry, ServesTheRunnersOfThisServer) {
   const std::vector<std::string> expected = {"tt-ltx-2.3-distilled",
                                              "tt-minimax-h3-fl2va",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
                                              "tt-minimax-h3-ref2va-lightx2v",
+                                             "tt-mochi-1",
                                              "tt-wan2.2",
                                              "tt-wan2.2-i2v",
                                              "tt-wan2.2-i2v-anisora",
@@ -392,6 +393,40 @@ TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterPath) {
       make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
   EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
   EXPECT_FALSE(o.isMember("lora_high"));
+}
+
+// -- Mochi-1 ----------------------------------------------------------------
+
+TEST(DiTMochi, CallMatchesThePythonServer) {
+  const auto model = make("tt-mochi-1");
+  Json::Value expected;
+  expected["prompts"].append("x");
+  expected["negative_prompts"].append("");
+  expected["num_inference_steps"] = 5;
+  expected["guidance_scale"] = 3.5;
+  expected["seed"] = 2;
+  EXPECT_EQ(model->buildCall(
+                request(R"({"prompt":"x","num_inference_steps":5,"seed":2})")),
+            expected);
+
+  const Json::Value call =
+      model->buildCall(request(R"({"prompt":"x","negative_prompt":"blurry"})"));
+  EXPECT_EQ(call["negative_prompts"][0].asString(), "blurry");
+  EXPECT_EQ(call["num_inference_steps"].asInt(), 20);
+}
+
+TEST(DiTMochi, CheckpointIsTheRepoUnlessWeightsAreGivenAndNoFabricIsSet) {
+  RunnerConfig c;
+  c.modelRunner = "tt-mochi-1";
+  c.device = "galaxy";
+  EXPECT_EQ(createModel(c)->checkpoint(), "genmo/mochi-1-preview");
+  c.modelWeightsPath = "/w";
+  const auto model = createModel(c);
+  EXPECT_EQ(model->checkpoint(), "/w");
+  EXPECT_EQ(model->adapterOptions({})["checkpoint"].asString(), "/w");
+  EXPECT_EQ(model->mesh(), (MeshShape{4, 8}));
+  EXPECT_EQ(model->deviceParams({true}), DeviceParams{});
+  EXPECT_EQ(model->outputKind(), OutputKind::Video);
 }
 
 // -- LTX-2.3 ----------------------------------------------------------------

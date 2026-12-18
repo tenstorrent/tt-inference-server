@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 // MODEL_RUNNER -> model. One row per runner of the Python server that this
-// server runs: Wan2.2 T2V and I2V, MiniMax-H3, LTX-2.3 distilled and the I2V
-// fine-tunes (AniSora, Distill, LoRA, Lightning).
+// server runs: Wan2.2 T2V and I2V, MiniMax-H3, Mochi-1, LTX-2.3 distilled and
+// the I2V fine-tunes (AniSora, Distill, LoRA, Lightning).
 
 #include <algorithm>
 
@@ -21,11 +21,16 @@ const char* const WAN_I2V = "Wan-AI/Wan2.2-I2V-A14B-Diffusers";
 const char* const H3 = "MiniMaxAI/MiniMax-H3";
 const char* const LTX_DISTILLED =
     "Lightricks/LTX-2.3:ltx-2.3-22b-distilled-1.1.safetensors";
+const char* const MOCHI = "genmo/mochi-1-preview";
 
 const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
                            {"p150x4", {1, 4}}, {"p150x8", {2, 4}},
                            {"p300x2", {2, 2}}, {"galaxy_quad", {4, 32}}};
+const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},         {"galaxy", {4, 8}},
+                             {"bh-galaxy", {4, 8}},   {"p150x4", {1, 4}},
+                             {"p150x8", {2, 4}},      {"p300x2", {2, 2}},
+                             {"galaxy_quad", {4, 32}}};
 Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
@@ -115,6 +120,11 @@ const Entry ENTRIES[] = {
      [](const RunnerConfig& c) {
        return make<WanLightningModel>(
            c, video("Wan22-I2V-Lightning", BH_GALAXY_MESHES, WAN_I2V));
+     }},
+    // Mochi-1
+    {"tt-mochi-1",
+     [](const RunnerConfig& c) {
+       return make<MochiModel>(c, video("Mochi1", MOCHI_MESHES, MOCHI));
      }},
     // LTX-2.3
     {"tt-ltx-2.3-distilled",
