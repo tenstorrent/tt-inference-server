@@ -16538,7 +16538,9 @@ _eval_config_list = [
     # reasoning-effort levels. Published scores are the card's instruct table,
     # which notes that Terminal-Bench is hard to replicate and does not give
     # its tau3 harness; it has no AutomationBench score. GPU reference scores
-    # are filled in after the run.
+    # are filled in after the run. The BLACKHOLE_GALAXY (blaze) overrides
+    # scale request and trial concurrency to that deployment's 9 slots (tau3
+    # 4: its agent, user simulator and verifier share them).
     EvalConfig(
         hf_model_repo="ricursiveAI/Ripple-65B-Preview",
         tasks=[
@@ -16576,6 +16578,7 @@ _eval_config_list = [
                     EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
+                device_overrides={"BLACKHOLE_GALAXY": {"max_concurrent": 9}},
             ),
             EvalTask(
                 task_name="terminal_bench_2_1",
@@ -16617,6 +16620,11 @@ _eval_config_list = [
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 20,
                     EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "BLACKHOLE_GALAXY": {
+                        "agentic_eval_config": {"n_concurrent_trials": 9}
+                    }
                 },
             ),
             EvalTask(
@@ -16668,6 +16676,11 @@ _eval_config_list = [
                     EvalLimitMode.CI_NIGHTLY: 20,
                     EvalLimitMode.SMOKE_TEST: 3,
                 },
+                device_overrides={
+                    "BLACKHOLE_GALAXY": {
+                        "agentic_eval_config": {"n_concurrent_trials": 4}
+                    }
+                },
             ),
             EvalTask(
                 task_name="automation_bench",
@@ -16712,6 +16725,11 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "BLACKHOLE_GALAXY": {
+                        "agentic_eval_config": {"n_concurrent_trials": 9}
+                    }
                 },
             ),
         ],
