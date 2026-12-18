@@ -200,7 +200,8 @@ only in Python, in tt-metal.
 | `tt-wan2.2-i2v-lora` | text + `image_prompts` | bh-galaxy, galaxy_quad |
 | `tt-wan2.2-i2v-lightning` | text + `image_prompts` | bh-galaxy, galaxy_quad |
 
-The fine-tunes use the 720p I2V pipeline of the Blackhole Galaxy and differ from
+The fine-tunes serve the same sizes as `tt-wan2.2-i2v` on the same mesh (720p and 480p,
+both orientations, on bh-galaxy; 720p on the quad), picked per request, and differ from
 `tt-wan2.2-i2v` as the Python server's runners do:
 
 | `MODEL_RUNNER` | Steps | Guidance (high, low) | Negative prompt | Weights |
