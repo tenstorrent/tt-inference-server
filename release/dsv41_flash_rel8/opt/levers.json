@@ -1,5 +1,5 @@
 {
- "note": "rel10 (local, not pushed; DeepSeek-V4.1-Flash-1214 weights, served as deepseek-ai/DeepSeek-V4.1-Flash): rel9.1's levers + host1 (trace A in parts at the Engram layers, GC freeze after warm-up), admit (PEEK_CACHE + PREHASH, RESUME_SYNC; PREBIND_PARK as 0.28.1), spec2 blockwise verification of sampled rows at B=8/B=16 (DSV41_SPEC2_SAMPLED), DSML parser deepseek_v41_rel10 + 1214 literal-text encoding (vllm-tt-plugin), uvicorn keep-alive 60 s, pfopt prefill drain gate + main-size APC-hit traces; rel9 (local, not pushed): the opt stack's kept decode levers + the opt2 bit-exact levers on by default (draft2 all + Engram ROWS_NT + dense2 wlmbf + lat2 land + scheduler KEEP_PREV (plugin 0bddb60) at B=4/8/16, moek2 MOE_RC_MINMAX at B=4/8); opt-stack verification (local, not a release): the kept decode levers L1-L7 of tt-metal ssinghal/dsv4.1-rel8-opt-stack on by default; freeze set = stacker2's 44 kept flags + in-column expert replicas (DSV41_MOE_RC=2 at B=4 / B=8, 1 on 16 layers at B=16; sparse dispatch, copy choice in moe_compute's tilize; replica table rc_tables_agentfit.npz sha256 47f0baa1a6da2ec6)",
+ "note": "rel10.1 / 0.29.1 (local, not pushed; DeepSeek-V4.1-Flash-1214 weights, served as deepseek-ai/DeepSeek-V4.1-Flash): 0.29.0's levers + GC freeze outside the adaptive-k round times, kf_tail FPF (B=4/8/16) + RPF and the wide router layout (B=4/8), kf_attn fused qkh + sparse SDPA gated per layer kind (B=4/8) and owner / indexer chains as one program (B=4), mHC front post chain (B=8/16; comb defer to T=16 at B=16), Engram hash + rows in C (B=8/16), fused draft step for blockwise verification (code only, DSV41_DRAFTF_CHAIN off), host-loop PREWAIT / TABLE / PARSE / VPRE + prompt copy from an int32 array, short-prompt prefill traces + paired short prefills + chunk scalar cache, structured outputs with speculative decoding (m3), DSML parser: DSML text in requests without tools, tool-call arguments streamed; 0.29.0 = rel10 (local, not pushed; DeepSeek-V4.1-Flash-1214 weights, served as deepseek-ai/DeepSeek-V4.1-Flash): rel9.1's levers + host1 (trace A in parts at the Engram layers, GC freeze after warm-up), admit (PEEK_CACHE + PREHASH, RESUME_SYNC; PREBIND_PARK as 0.28.1), spec2 blockwise verification of sampled rows at B=8/B=16 (DSV41_SPEC2_SAMPLED), DSML parser deepseek_v41_rel10 + 1214 literal-text encoding (vllm-tt-plugin), uvicorn keep-alive 60 s, pfopt prefill drain gate + main-size APC-hit traces; rel9 (local, not pushed): the opt stack's kept decode levers + the opt2 bit-exact levers on by default (draft2 all + Engram ROWS_NT + dense2 wlmbf + lat2 land + scheduler KEEP_PREV (plugin 0bddb60) at B=4/8/16, moek2 MOE_RC_MINMAX at B=4/8); opt-stack verification (local, not a release): the kept decode levers L1-L7 of tt-metal ssinghal/dsv4.1-rel8-opt-stack on by default; freeze set = stacker2's 44 kept flags + in-column expert replicas (DSV41_MOE_RC=2 at B=4 / B=8, 1 on 16 layers at B=16; sparse dispatch, copy choice in moe_compute's tilize; replica table rc_tables_agentfit.npz sha256 47f0baa1a6da2ec6)",
  "files": {
   "release/dsv41_flash_rel8/opt/rc_tables_agentfit.npz": "47f0baa1a6da2ec6e54a98232e20aec1c06524b3a211d8fe7f7c739b42697d02"
  },
@@ -63,7 +63,7 @@
    "DSV41_HEAD_MEANPAD": "1",
    "DSV41_SPLIT_LATE_PARAMS": "1",
    "DSV41_HOSTOPT_ROWS_NT": "1",
-   "DSV41_ROUTER_LAYOUT": "wide_lo",
+   "DSV41_ROUTER_LAYOUT": "wide",
    "DSV41_AF_MINBYTE": "1",
    "DSV41_AF_MINBYTE_FUSED": "1",
    "DSV41_FT_ER_FAST": "1",
@@ -81,7 +81,20 @@
    "DSV41_PARSER_LITERAL_TEXT": "1",
    "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "60",
    "DSV41_PFOPT_DRAIN_GATE": "1",
-   "DSV41_PFOPT_HIT_TRACES": "1"
+   "DSV41_PFOPT_HIT_TRACES": "1",
+   "DSV41_HOSTLOOP_PREWAIT": "1",
+   "DSV41_HOSTLOOP_TABLE": "1",
+   "DSV41_HOSTLOOP_PROMPT_NP": "1",
+   "DSV41_HOSTLOOP_PARSE": "1",
+   "DSV41_HOSTLOOP_VPRE": "1",
+   "DSV41_PFSHORT_TRACE": "1",
+   "DSV41_PFSHORT_BATCH": "2",
+   "DSV41_PFSHORT_SCALAR_CACHE": "1",
+   "DSV41_SPECSO": "1",
+   "DSV41_KF_TAIL_FPF": "1",
+   "DSV41_KF_TAIL_RPF": "1",
+   "DSV41_KF_ATTN_QKS": "1",
+   "DSV41_KF_ATTN_P4": "1"
   },
   "deepseek_v41_flash_b8_1m_pone_pb": {
    "DSV41_DENSE_PLACE": "1",
@@ -142,7 +155,7 @@
    "DSV41_HEAD_MEANPAD": "1",
    "DSV41_SPLIT_LATE_PARAMS": "1",
    "DSV41_HOSTOPT_ROWS_NT": "1",
-   "DSV41_ROUTER_LAYOUT": "wide_lo",
+   "DSV41_ROUTER_LAYOUT": "wide",
    "DSV41_AF_MINBYTE": "1",
    "DSV41_AF_MINBYTE_FUSED": "1",
    "DSV41_FT_ER_FAST": "1",
@@ -161,7 +174,24 @@
    "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "60",
    "DSV41_SPEC2_SAMPLED": "1",
    "DSV41_PFOPT_DRAIN_GATE": "1",
-   "DSV41_PFOPT_HIT_TRACES": "1"
+   "DSV41_PFOPT_HIT_TRACES": "1",
+   "DSV41_HOSTLOOP_PREWAIT": "1",
+   "DSV41_HOSTLOOP_TABLE": "1",
+   "DSV41_HOSTLOOP_PROMPT_NP": "1",
+   "DSV41_HOSTLOOP_PARSE": "1",
+   "DSV41_HOSTLOOP_VPRE": "1",
+   "DSV41_PFSHORT_TRACE": "1",
+   "DSV41_PFSHORT_BATCH": "2",
+   "DSV41_PFSHORT_SCALAR_CACHE": "1",
+   "DSV41_SPECSO": "1",
+   "DSV41_KF_TAIL_FPF": "1",
+   "DSV41_KF_TAIL_RPF": "1",
+   "DSV41_KF_ATTN_QKS": "1",
+   "DSV41_MHCPOST_XCH": "2",
+   "DSV41_MHCPOST_SFR": "1",
+   "DSV41_MHCPOST_CNC": "1",
+   "DSV41_MHCPOST_RMU": "1",
+   "DSV41_ENGRAM_NATIVE": "1"
   },
   "deepseek_v41_flash_b16_1m_pone_pb": {
    "DSV41_DENSE_PLACE": "1",
@@ -243,7 +273,23 @@
    "DSV41_PFOPT_DRAIN_GATE": "1",
    "DSV41_PFOPT_HIT_TRACES": "1",
    "DSV41_PFOPT_HIT_PREFIX_CAPTURE": "0",
-   "DSV41_PFOPT_HIT_CLASSES": "0/-1,4096/0,3072/128,2560/128,1024/128,512/128,1536/64,4096/64,4608/64,3072/64,4096/128,2560/0,2048/128,2560/64,1024/64,3072/0,512/64,2048/0,1024/0,1536/128,2048/64,4608/0,3584/0,3584/64,1536/0,512/0,3584/128,4608/128"
+   "DSV41_PFOPT_HIT_CLASSES": "0/-1,4096/0,3072/128,2560/128,1024/128,512/128,1536/64,4096/64,4608/64,3072/64,4096/128,2560/0,2048/128,2560/64,1024/64,3072/0,512/64,2048/0,1024/0,1536/128,2048/64,4608/0,3584/0,3584/64,1536/0,512/0,3584/128,4608/128",
+   "DSV41_HOSTLOOP_PREWAIT": "1",
+   "DSV41_HOSTLOOP_TABLE": "1",
+   "DSV41_HOSTLOOP_PROMPT_NP": "1",
+   "DSV41_HOSTLOOP_PARSE": "1",
+   "DSV41_HOSTLOOP_VPRE": "1",
+   "DSV41_PFSHORT_TRACE": "1",
+   "DSV41_PFSHORT_BATCH": "2",
+   "DSV41_PFSHORT_SCALAR_CACHE": "1",
+   "DSV41_SPECSO": "1",
+   "DSV41_KF_TAIL_FPF": "1",
+   "DSV41_MHCPOST_XCH": "2",
+   "DSV41_MHCPOST_SFR": "1",
+   "DSV41_MHCPOST_CNC": "1",
+   "DSV41_MHCPOST_RMU": "1",
+   "DSV41_MHC_COMB_DEFER_MAX": "16",
+   "DSV41_ENGRAM_NATIVE": "1"
   }
  },
  "vllm_args": {
@@ -260,5 +306,5 @@
    "reasoning-parser": "deepseek_v41_rel10"
   }
  },
- "release_version": "0.29.0"
+ "release_version": "0.29.1"
 }
