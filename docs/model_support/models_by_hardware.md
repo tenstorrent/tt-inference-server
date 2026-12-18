@@ -97,6 +97,7 @@ This page lists all supported models organized by hardware type.
 | 🟡 Functional | LLM | [Llama-3.1-8B](llm/Llama-3.1-8B_p300x2.md) |
 | 🟡 Functional | LLM | [Llama-3.1-8B-Instruct](llm/Llama-3.1-8B-Instruct_p300x2.md) |
 | 🟡 Functional | LLM | [Llama-3.3-70B-Instruct](llm/Llama-3.3-70B-Instruct_p300x2.md) |
+| 🟡 Functional | LLM | [Nanbeige4.3-33B](llm/Nanbeige4.3-33B_p300x2.md) |
 | 🟡 Functional | LLM | [NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16](llm/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16_p300x2.md) |
 | 🟡 Functional | LLM | [Ornith-1.5-9B](llm/Ornith-1.5-9B_p300x2.md) |
 | 🟡 Functional | LLM | [Qwen3-32B](llm/Qwen3-32B_p300x2.md) |
