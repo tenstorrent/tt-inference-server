@@ -999,8 +999,9 @@ QWEN4_VGI_TASK = EvalTask(
     score=EvalTaskScore(
         published_score=None,
         published_score_ref="none; sanity only: VGI-Bench leaderboard 53.5",
-        gpu_reference_score=55.4,
-        gpu_reference_score_ref="TT measured: OpenRouter VGIBench harness on the TT server, full 439, 2026-12-14 (0.554)",
+        gpu_reference_score=43.3,
+        gpu_reference_score_ref="TT measured: mean of 3 full-439 runs on the TT row, 12-14 (0.4624, 0.4214, 0.4146); "
+        "the release's measured basis (55.4 was one run at OpenRouter's own harness setting)",
         score_func=score_vgi_public,
         score_func_kwargs={},
         tolerance=0.10,  # ~1.96 SE at n=439

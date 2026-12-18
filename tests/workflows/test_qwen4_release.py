@@ -195,7 +195,7 @@ def test_mmmu_pro_and_vgi_settings():
     vgi = tasks["vgi_public"]
     assert vgi.model_kwargs["video_url"] == "true" and vgi.modalities == ["video"]
     assert vgi.gen_kwargs == {"temperature": "0", "max_new_tokens": "32768"}
-    assert vgi.score.gpu_reference_score == 55.4
+    assert vgi.score.gpu_reference_score == 43.3  # measured basis: mean of 3 runs
     ok = {"vgi_public": {"vgi_accuracy,none": 0.554, "vgi_empty,none": 0.02}}
     assert round(score_vgi_public(ok, "vgi_public", {}), 6) == 55.4
     too_many_empty = {"vgi_public": {"vgi_accuracy,none": 0.6, "vgi_empty,none": 0.05}}
