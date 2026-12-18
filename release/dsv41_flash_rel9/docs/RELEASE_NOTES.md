@@ -46,22 +46,24 @@ The key below is set in both env blocks of each release entry (`env_vars` and `d
 ## Benchmark results
 
 ### AgentX (InferenceX agentic trace replay)
-1,200 s, closed loop, sessions equal to the batch size, fresh boot after a board reset, the catalog's default settings, one run per batch size. Values are aiperf's own.
+3,600 s, closed loop, sessions equal to the batch size, fresh boot after a board reset, the catalog's default settings, one run per batch size. Values are aiperf's own.
 
 | | B=4 (4 sessions) | B=8 (8 sessions) | B=16 (16 sessions) |
 |---|---|---|---|
-| Requests completed (client errors) | 219 (0) | 332 (0) | 544 (0) |
-| Output tok/s | 171.5 | 239.0 | 444.5 |
-| Per-user output tok/s (median / average) | 132.6 / 141.4 | 101.7 / 107.5 | 55.1 / 61.2 |
-| TTFT p50 / p90 / p99 | 0.58 / 1.41 / 2.50 s | 0.60 / 1.27 / 2.46 s | 0.76 / 1.63 / 4.48 s |
-| ITL mean / p50 / p90 / p99 | 8.03 / 7.54 / 10.66 / 22.37 ms | 11.88 / 9.84 / 14.78 / 24.58 ms | 20.25 / 18.15 / 28.40 / 51.60 ms |
-| Decode round p50 (server log) | 20.5 ms | 24.4 ms | 34.7 ms |
-| Cache hit (prompt tokens) | 96.19 % | 97.19 % | 96.14 % |
-| Prompts over 200k tokens: TTFT p50 / max | 1.57 s / 3.26 s (n=31) | 1.37 s / 4.85 s (n=32) | 1.70 s / 7.36 s (n=41) |
+| Requests completed (client errors) | 491 (0) | 1,037 (0) | 1,696 (0) |
+| Output tok/s | 166.3 | 305.2 | 460.1 |
+| Per-user output tok/s (median / average) | 138.9 / 395.5 (a) | 94.8 / 108.9 (a) | 55.7 / 63.1 (a) |
+| TTFT p50 / p90 / p99 | 0.73 / 1.88 / 3.21 s | 0.71 / 1.67 / 4.13 s | 0.73 / 1.62 / 3.42 s |
+| ITL mean / p50 / p90 / p99 | 7.70 / 7.20 / 10.24 / 15.66 ms | 11.42 / 10.54 / 15.96 / 24.76 ms | 19.71 / 17.96 / 27.48 / 46.12 ms |
+| Decode round p50 (server log) | 20.7 ms | 25.9 ms | 35.6 ms |
+| Cache hit (prompt tokens) | 97.25 % | 96.75 % | 96.43 % |
+| Prompts over 200k tokens: TTFT p50 / max | 1.60 s / 3.13 s (n=128) | 1.27 s / 6.45 s (n=156) | 1.56 s / 5.98 s (n=183) |
 | Server error lines | 0 | 0 | 0 |
 
+(a) Without the replies that aiperf scores above 300 tok/s, the averages are 136.1 (B=4), 94.3 (B=8) and 56.1 (B=16).
+
 ### Evals
-All evals ran in the same boots as AgentX, after it, with the catalog env only.
+All evals ran with the catalog env only.
 
 | 0.28.1 image | B=4 | B=8 | B=16 | gate |
 |---|---|---|---|---|

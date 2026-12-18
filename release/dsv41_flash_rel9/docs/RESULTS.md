@@ -8,13 +8,13 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 
 | Metric | Value |
 |---|---|
-| Duration, sessions | 1,200 s, 4 |
-| Requests completed (client errors) | 219 (0) |
-| Output throughput | 171.5 tok/s |
-| Output per user, median / average / p90 / p99 | 132.6 / 141.4 / 177.7 / 293.8 tok/s |
-| TTFT p50 / p90 / p99 | 0.58 / 1.41 / 2.50 s |
-| ITL mean / p50 / p90 / p99 | 8.03 / 7.54 / 10.66 / 22.37 ms |
-| Cache hit (by prompt tokens) | 96.19 % |
+| Duration, sessions | 3,600 s, 4 |
+| Requests completed (client errors) | 491 (0) |
+| Output throughput | 166.3 tok/s |
+| Output per user, median / average / p90 / p99 | 138.9 / 395.5 / 174.0 / 1,119.4 tok/s |
+| TTFT p50 / p90 / p99 | 0.73 / 1.88 / 3.21 s |
+| ITL mean / p50 / p90 / p99 | 7.70 / 7.20 / 10.24 / 15.66 ms |
+| Cache hit (by prompt tokens) | 97.25 % |
 
 ## Evals
 
@@ -32,13 +32,13 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 
 | Metric | Value |
 |---|---|
-| Duration, sessions | 1,200 s, 8 |
-| Requests completed (client errors) | 332 (0) |
-| Output throughput | 239.0 tok/s |
-| Output per user, median / average / p90 / p99 | 101.7 / 107.5 / 130.3 / 203.7 tok/s |
-| TTFT p50 / p90 / p99 | 0.60 / 1.27 / 2.46 s |
-| ITL mean / p50 / p90 / p99 | 11.88 / 9.84 / 14.78 / 24.58 ms |
-| Cache hit (by prompt tokens) | 97.19 % |
+| Duration, sessions | 3,600 s, 8 |
+| Requests completed (client errors) | 1,037 (0) |
+| Output throughput | 305.2 tok/s |
+| Output per user, median / average / p90 / p99 | 94.8 / 108.9 / 125.7 / 164.6 tok/s |
+| TTFT p50 / p90 / p99 | 0.71 / 1.67 / 4.13 s |
+| ITL mean / p50 / p90 / p99 | 11.42 / 10.54 / 15.96 / 24.76 ms |
+| Cache hit (by prompt tokens) | 96.75 % |
 
 ## Evals
 
@@ -56,13 +56,13 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 
 | Metric | Value |
 |---|---|
-| Duration, sessions | 1,200 s, 16 |
-| Requests completed (client errors) | 544 (0) |
-| Output throughput | 444.5 tok/s |
-| Output per user, median / average / p90 / p99 | 55.1 / 61.2 / 81.8 / 111.3 tok/s |
-| TTFT p50 / p90 / p99 | 0.76 / 1.63 / 4.48 s |
-| ITL mean / p50 / p90 / p99 | 20.25 / 18.15 / 28.40 / 51.60 ms |
-| Cache hit (by prompt tokens) | 96.14 % |
+| Duration, sessions | 3,600 s, 16 |
+| Requests completed (client errors) | 1,696 (0) |
+| Output throughput | 460.1 tok/s |
+| Output per user, median / average / p90 / p99 | 55.7 / 63.1 / 75.8 / 98.6 tok/s |
+| TTFT p50 / p90 / p99 | 0.73 / 1.62 / 3.42 s |
+| ITL mean / p50 / p90 / p99 | 19.71 / 17.96 / 27.48 / 46.12 ms |
+| Cache hit (by prompt tokens) | 96.43 % |
 
 ## Evals
 

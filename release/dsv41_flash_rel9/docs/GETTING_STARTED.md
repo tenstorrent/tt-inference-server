@@ -41,11 +41,11 @@ docker run -d --name dsv41 --network host --ipc host \
 
 Keep the `$STATE/p_art` mount. The prefill model's spec inside the image names `/home/ttuser/ssinghal/tt-metal-cache/p7demo/art` as its artifact directory. Every verified boot had a host directory mounted there.
 
-Our verification launches used this command with additions you should **not** copy. They are for our test hosts only and are not in the catalog. Every final boot (one per batch size, which ran AgentX, the regression checks and the evals) used all of them:
+Our verification launches used this command with additions you should **not** copy. They are for our test hosts only and are not in the catalog. Every final boot used all of them:
 - `--init` on the server and client containers.
 - `-v <state>/scratch/tmp:/tmp` and `-v <state>/scratch/generated:/home/container_app_user/tt-metal/generated`: they keep the container's scratch files on the cache NVMe instead of our hosts' small root disks. The image makes `tt-metal/generated` writable for any user.
 - `-v <patched inspector_data.py>:/home/container_app_user/tt-metal/tools/triage/inspector_data.py:ro`: a triage reader that copes with large program data. Triage runs only after a device timeout; none happened in these runs.
-- The AgentX client (section 3) also had its `/tmp` on the cache NVMe and passed `--server-url http://127.0.0.1:8000`, `--duration 1200` (the default is 3600) and `--concurrency <batch size>` (the default).
+- The AgentX client (section 3) also had its `/tmp` on the cache NVMe and passed `--server-url http://127.0.0.1:8000`, `--duration 3600` and `--concurrency <batch size>`, which are the defaults.
 
 No final boot added any `-e` setting: the server ran with the catalog env only.
 
