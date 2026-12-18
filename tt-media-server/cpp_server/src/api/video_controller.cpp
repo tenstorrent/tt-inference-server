@@ -329,7 +329,10 @@ trantor::ConcurrentTaskQueue& syncReplyQueue() {
 
 /** True once the client of `req` has disconnected; callable from any thread.
  *  A connection's state may only be read on its own event loop, so this asks
- *  that loop and waits up to a second; no answer counts as still connected. */
+ *  that loop. The wait is short because the runner's thread asks before each
+ *  sync video: a busy loop must not idle the device. No answer in time counts
+ *  as still connected. */
+constexpr std::chrono::milliseconds CLIENT_GONE_WAIT{50};
 std::function<bool()> clientGoneCheck(const drogon::HttpRequestPtr& req) {
   std::weak_ptr<trantor::TcpConnection> weak = req->getConnectionPtr();
   return [weak]() {
@@ -339,7 +342,7 @@ std::function<bool()> clientGoneCheck(const drogon::HttpRequestPtr& req) {
     auto future = answer->get_future();
     conn->getLoop()->runInLoop(
         [conn, answer] { answer->set_value(!conn->connected()); });
-    if (future.wait_for(std::chrono::seconds(1)) != std::future_status::ready) {
+    if (future.wait_for(CLIENT_GONE_WAIT) != std::future_status::ready) {
       return false;
     }
     return future.get();
@@ -647,9 +650,21 @@ void VideoController::submit(
     try {
       service->submitRequestAsync(
           std::move(request),
-          [reply](domain::video::VideoResponse response) {
-            syncReplyQueue().runTaskInQueue(
-                [reply, response = std::move(response)] { reply(response); });
+          [reply, callbackPtr, reqNum](domain::video::VideoResponse response) {
+            syncReplyQueue().runTaskInQueue([reply, callbackPtr, reqNum,
+                                             response = std::move(response)] {
+              // An exception that left this thread would end the server.
+              try {
+                reply(response);
+              } catch (const std::exception& e) {
+                TT_LOG_ERROR(
+                    "[VideoController] generations req={} sync reply threw: {}",
+                    reqNum, e.what());
+                (*callbackPtr)(videoError(drogon::k500InternalServerError,
+                                          "Video generation failed",
+                                          "server_error"));
+              }
+            });
           },
           clientGone);
     } catch (const tt::services::QueueFullException& e) {
