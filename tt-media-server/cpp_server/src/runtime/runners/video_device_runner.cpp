@@ -71,8 +71,9 @@ std::string requireMp4(const std::string& path) {
   return path;
 }
 
-// The runner for cfg.pythonRunner with its mesh open. The caller stores it
-// before warmup() so that stop() closes the mesh if warmup throws.
+// The runner for cfg.pythonRunner with its mesh open (wrapped for lockstep on a
+// multihost launch). The caller stores it before warmup() so that stop() closes
+// the mesh if warmup throws.
 tt::dit::RunnerConfig runnerConfigOf(const config::VideoConfig& cfg) {
   tt::dit::RunnerConfig runnerConfig;
   runnerConfig.modelRunner = cfg.pythonRunner;
@@ -99,7 +100,7 @@ std::unique_ptr<tt::dit::IDiTRunner> makeRunner(
 }  // namespace
 
 struct VideoDeviceRunner::PythonState {
-  // The DiTRunner of cfg.pythonRunner.
+  // A DiTRunner, or its multihost LockstepRunner wrapper.
   std::unique_ptr<tt::dit::IDiTRunner> runner;
 };
 
@@ -146,7 +147,7 @@ bool VideoDeviceRunner::warmup() {
               videoConfig.pythonRunner);
   const bool ownsInterpreter = !Py_IsInitialized();
   if (ownsInterpreter) {
-    py::initialize_interpreter();
+    py::initialize_interpreter(videoPythonSignalHandlers());
   }
   bool warmupFailed = false;
   try {
@@ -181,9 +182,24 @@ std::string VideoDeviceRunner::run(
     throw std::runtime_error("[VideoDevice] runner is not warmed up");
   }
   py::gil_scoped_acquire gil;
+  stageTimings.reset();
   try {
-    const std::string path = requireMp4(
-        python->runner->generate(tt::runtime::toDiTRequest(request)).path);
+    const auto result =
+        python->runner->generate(tt::runtime::toDiTRequest(request));
+    const std::string path = requireMp4(result.path);
+    if (result.denoiseSeconds || result.vaeSeconds) {
+      tt::domain::video::VideoStageTimings timings;
+      timings.denoiseSeconds = result.denoiseSeconds;
+      timings.vaeSeconds = result.vaeSeconds;
+      // The same label the other worker series use for the device group.
+      timings.device = videoConfig.visible_devices.empty()
+                           ? std::to_string(videoConfig.worker_id)
+                           : videoConfig.visible_devices;
+      timings.resolution =
+          tt::domain::video::VideoStageTimings::formatResolution(result.width,
+                                                                 result.height);
+      stageTimings = std::move(timings);
+    }
     TT_LOG_INFO("[VideoDevice] task {} wrote {}", request.task_id, path);
     return path;
   } catch (const tt::dit::RequestError& e) {
@@ -193,6 +209,30 @@ std::string VideoDeviceRunner::run(
     throw std::runtime_error(std::string("[VideoDevice] inference failed: ") +
                              e.what());
   }
+}
+
+// Shallow: the runner is warm; reaching this call already proves the thread or
+// process that owns the runner takes work (on a multihost mesh every other rank
+// must answer too). Deep: also run a small computation on every chip and check
+// it (DiTRunner::checkDevice; on a multihost mesh on every rank). A wrong
+// result or a ttnn error throws (the probe fails with that message); a hung
+// device does not return and the monitor's deep-probe timeout counts the miss.
+bool VideoDeviceRunner::healthCheck(bool deep) {
+  if (!ready || !python || !python->runner) return false;
+  // The seed only has to change from probe to probe and be the same on every
+  // rank (rank 0 sends it to the others).
+  static int nextSeed = 0;
+  py::gil_scoped_acquire gil;
+  try {
+    if (deep) {
+      python->runner->checkDevice(++nextSeed);
+    } else {
+      python->runner->checkAlive();
+    }
+  } catch (const py::error_already_set& e) {
+    throw std::runtime_error(std::string("device check failed: ") + e.what());
+  }
+  return true;
 }
 
 void VideoDeviceRunner::stop() {

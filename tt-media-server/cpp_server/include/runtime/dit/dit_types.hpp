@@ -5,6 +5,7 @@
 
 #include <json/json.h>
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -23,8 +24,8 @@ class RequestError : public std::invalid_argument {
 };
 
 /** The result could not be written out (ffmpeg missing or failed, disk full)
- *  after the pipeline ran. Not the client's mistake and not a failure of the
- *  runner: the pipeline itself finished. */
+ *  after the pipeline ran. Not the client's mistake, but it only concerns the
+ *  rank that exports: in a multihost mesh the ranks are still in step. */
 class ExportError : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
@@ -47,13 +48,21 @@ struct RunnerConfig {
   std::string outputDir = "/tmp/videos";
   int workerId = 0;
 
-  /** MODEL_RUNNER, DEVICE, MODEL_WEIGHTS_PATH, TT_VIDEO_OUTPUT_DIR. */
+  /** MODEL_RUNNER, DEVICE, MODEL_WEIGHTS_PATH, TT_VIDEO_OUTPUT_DIR: what a
+   *  multihost follower rank has (it gets no VideoConfig). */
   static RunnerConfig fromEnv();
+};
+
+/** MiniMax-H3's per-mesh preset, which only the pipeline module knows. */
+struct MiniMaxPreset {
+  bool ring = false;
+  bool traceDenoise = false;
 };
 
 /** Facts about the host that the models need and only tt-metal can answer. */
 struct HostEnv {
   bool blackhole = false;
+  std::function<MiniMaxPreset(MeshShape)> minimaxPreset;
 };
 
 /** How the mesh is opened (see openMesh in dit_runner.cpp). Anything unset
@@ -84,7 +93,7 @@ struct DiTRequest {
   std::string prompt;
   std::optional<std::string> negativePrompt;
   std::optional<int> numInferenceSteps;
-  std::optional<int> seed;
+  std::optional<int64_t> seed;
   std::optional<double> fps;
   std::optional<int> height;
   std::optional<int> width;
@@ -102,11 +111,18 @@ struct DiTRequest {
   Json::Value toJson() const;
 };
 
-/** What generate() returns: the mp4 path (video) or PNG bytes (image). */
+/** What generate() returns: the mp4 path (video) or PNG bytes (image), and the
+ *  seconds the pipeline spent in its sampling loop and in the VAE decode when
+ *  the adapter timed them (the Wan2.2 adapters do). */
 struct DiTResult {
   OutputKind kind = OutputKind::Video;
   std::string path;
   std::vector<std::string> images;
+  std::optional<double> denoiseSeconds;
+  std::optional<double> vaeSeconds;
+  /** Size of the frames of a video, 0 when the result is not a frame array. */
+  int width = 0;
+  int height = 0;
 };
 
 /** Wan2.2 I2V rules: at least one image, frame_pos in [-1, numFrames), each

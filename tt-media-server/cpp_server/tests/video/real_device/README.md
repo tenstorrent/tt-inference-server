@@ -37,6 +37,10 @@ Notes:
   the Python server's default). `TT_VIDEO_TRACED=0` in the command above is therefore
   not needed on a T3K, but it makes the setting explicit; `TT_VIDEO_TRACED=1` forces
   tracing.
+- With one `DEVICE_IDS` group (the usual T3K launch) the model runs on a thread of the
+  server process, not in a worker process; only several groups give worker processes
+  (see `docs/VIDEO_SERVICE.md`, "Execution modes"). "No worker left" then means "no
+  server left".
 - The runner is C++; its only Python is the adapter in `python/cpp_dit_adapters` (only
   tt-metal is needed), so `TT_PYTHON_PATH` is not used. `TT_VIDEO_PYTHON_DIR` overrides
   where the adapters are looked up (default `cpp_server/python`).
@@ -49,6 +53,7 @@ Notes:
 |---|---|
 | `cancel/` | cancelling jobs: in the queue, while running, the race with `CLAIMED` |
 | `jobs/` | job queue, `download` and `Range`, repeatability, sync mode, validation |
+| `multihost/` | the multihost code path run under `tt-run` on one T3K (`run_tt_run_t3k.sh` starts the ranks, `multihost_cases.py` starts and stops them itself; 2 ranks is the layout tt-metal tests). The first start of a layout builds a per-rank weight cache (about an hour). Nothing else may use the chips while it runs |
 | (shared) `common.py` | helpers: HTTP calls, waiting for statuses, reading the log, the PASS/FAIL list. Not a test |
 
 The tests that use the mock runner (`server_cases.py`, `contract_cases.py`,

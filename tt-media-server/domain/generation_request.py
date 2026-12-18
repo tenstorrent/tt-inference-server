@@ -190,6 +190,11 @@ class GenerationRequest(BaseRequest):
     def media_kind(cls, name: str) -> MediaKind:
         return cls.MEDIA_KINDS.get(name, "image")
 
+    def uses_soundtrack(self, name: str, index: int) -> bool:
+        """Whether the model takes the audio track of the ``index``-th clip of
+        ``name``; when it does not, the track's format is not checked."""
+        return True
+
     def media_errors(self) -> list[tuple[str, int | None, str]]:
         """(field, index, message) for each loaded input the model cannot
         take, from what the schema cannot see: image sizes, clip lengths. An

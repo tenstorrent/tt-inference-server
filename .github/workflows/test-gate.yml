@@ -31,6 +31,7 @@ jobs:
       media-server-deps: ${{ steps.filter.outputs.media_server_deps }}
       charts: ${{ steps.filter.outputs.charts }}
       helm-inputs: ${{ steps.filter.outputs.helm_inputs }}
+      policy-engine: ${{ steps.filter.outputs.policy_engine }}
     steps:
       - uses: actions/checkout@v5
       - uses: dorny/paths-filter@v4
@@ -62,6 +63,9 @@ jobs:
               - 'charts/tt-inference-server/values.yaml'
               - 'tests/test_helm_generator/test_values_in_sync.py'
               - '.github/scripts/helm_install_gate.sh'
+            policy_engine:
+              - 'policy-engine/**'
+              - '.github/workflows/test-gate.yml'
 
   lint:
     needs: detect-changes
@@ -1305,6 +1309,97 @@ jobs:
             kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -30 || true
           done
 
+  policy-engine:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.policy-engine == 'true' }}
+    name: Policy Engine Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: policy-engine
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        # Installs the channel and components pinned in rust-toolchain.toml.
+        run: rustup toolchain install && rustc --version
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            policy-engine/target
+          key: policy-engine-${{ runner.os }}-${{ hashFiles('policy-engine/rust-toolchain.toml', 'policy-engine/Cargo.lock') }}
+          restore-keys: |
+            policy-engine-${{ runner.os }}-
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Validate the shipped config
+        run: cargo run --locked --quiet -- check -c config/policy-engine.yml
+
+  policy-engine-bench:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.policy-engine == 'true' }}
+    name: Policy Engine Overhead Benchmark
+    # Report only, not part of the gate: shared runners are too noisy for a
+    # latency threshold. The table lands in the job summary.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OHA_VERSION: v1.17.0
+    defaults:
+      run:
+        working-directory: policy-engine
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install && rustc --version
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            policy-engine/target
+          key: policy-engine-bench-${{ runner.os }}-${{ hashFiles('policy-engine/rust-toolchain.toml', 'policy-engine/Cargo.lock') }}
+          restore-keys: |
+            policy-engine-bench-${{ runner.os }}-
+
+      - name: Install oha
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/oha" \
+            "https://github.com/hatoo/oha/releases/download/${OHA_VERSION}/oha-linux-amd64"
+          chmod +x "$RUNNER_TEMP/oha"
+          "$RUNNER_TEMP/oha" --version
+
+      - name: Benchmark
+        # One core each for the engine and the mock backend, the rest for the
+        # load generator. Low concurrency measures latency, not saturation.
+        run: |
+          nproc
+          OHA="$RUNNER_TEMP/oha" \
+          ENGINE_CPUS=0 MOCK_CPUS=1 LOAD_CPUS="2-$(( $(nproc) - 1 ))" \
+          CONNS=32 DURATION=5s \
+          SCENARIOS="direct passthrough passthrough_nolog universal_stages enhance_cached enhance_nocache" \
+          SUMMARY_MD="$GITHUB_STEP_SUMMARY" RESULTS_JSON="$RUNNER_TEMP/policy-engine-bench.json" \
+          scripts/bench.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: policy-engine-bench
+          path: ${{ runner.temp }}/policy-engine-bench.json
+
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
@@ -1326,6 +1421,7 @@ jobs:
       - prefill-gateway-build
       - helm-chart-validate
       - helm-install-kind
+      - policy-engine
     if: always()
     steps:
       - name: Check results
@@ -1338,6 +1434,7 @@ jobs:
           MEDIA_SERVER_DEPS="${{ needs.detect-changes.outputs.media-server-deps }}"
           CHARTS="${{ needs.detect-changes.outputs.charts }}"
           HELM_INPUTS="${{ needs.detect-changes.outputs.helm-inputs }}"
+          POLICY_ENGINE="${{ needs.detect-changes.outputs.policy-engine }}"
           FORGE_RUNNER="${{ needs.forge-runner-changes.outputs.should-run }}"
 
           skipped_reason() {
@@ -1395,6 +1492,13 @@ jobs:
                   echo "job condition evaluated false"
                 fi
                 ;;
+              policy-engine)
+                if [[ "$POLICY_ENGINE" != "true" ]]; then
+                  echo "policy-engine paths did not change"
+                else
+                  echo "job condition evaluated false"
+                fi
+                ;;
               *)
                 echo "job condition evaluated false"
                 ;;
@@ -1418,6 +1522,7 @@ jobs:
             prefill-gateway-build
             helm-chart-validate
             helm-install-kind
+            policy-engine
           )
           declare -A JOBS=(
             [detect-changes]="${{ needs.detect-changes.result }}"
@@ -1436,6 +1541,7 @@ jobs:
             [prefill-gateway-build]="${{ needs.prefill-gateway-build.result }}"
             [helm-chart-validate]="${{ needs.helm-chart-validate.result }}"
             [helm-install-kind]="${{ needs.helm-install-kind.result }}"
+            [policy-engine]="${{ needs.policy-engine.result }}"
           )
           {
             echo "## Test Gate Results"

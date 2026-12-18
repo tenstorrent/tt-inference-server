@@ -415,6 +415,8 @@ def _report_rows(rows: list[dict]) -> list[dict]:
         for prefix, key in _HARNESS_KEYS.items():
             for stat in ("p50", "p95", "max"):
                 out[f"{prefix}_{stat}_ms"] = _finite(row[f"{key}_{stat}"])
+        for stat in ("p50", "p5", "min"):
+            out[f"margin_{stat}_ms"] = _finite(row.get(f"margin_{stat}"))
         report_rows.append(out)
     return report_rows
 

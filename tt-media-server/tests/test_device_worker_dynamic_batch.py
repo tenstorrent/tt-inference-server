@@ -315,6 +315,26 @@ class TestDeviceWorkerDynamicBatch:
         # Find the streaming error - error format is (worker_id, task_id, error_message)
         assert len(error_call_args) > 0, "Expected at least one error_queue.put call"
 
+    def test_device_worker_init_error_without_text_reports_its_type(self, mock_queues):
+        task_queue, result_queue, warmup_signals_queue, error_queue = mock_queues
+
+        with patch(
+            "device_workers.device_worker_dynamic_batch.initialize_device_worker",
+            side_effect=asyncio.TimeoutError(),
+        ), patch(
+            "device_workers.device_worker_dynamic_batch.TTLogger",
+            return_value=mock_logger,
+        ):
+            device_worker(
+                "worker_0",
+                task_queue,
+                result_queue,
+                warmup_signals_queue,
+                error_queue,
+            )
+
+        error_queue.put.assert_called_once_with(("worker_0", -1, "TimeoutError"))
+
     def test_device_worker_keyboard_interrupt(self, mock_queues):
         """✅ Test graceful shutdown on KeyboardInterrupt"""
         task_queue, result_queue, warmup_signals_queue, error_queue = mock_queues

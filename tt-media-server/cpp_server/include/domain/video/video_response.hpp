@@ -6,16 +6,18 @@
 #include <json/json.h>
 
 #include <cmath>
+#include <optional>
 #include <string>
 
 #include "domain/base_response.hpp"
+#include "domain/video/video_stage_timings.hpp"
 
 namespace tt::domain::video {
 
 /**
- * Synchronous video result. `videoPath` is a runner-produced reference
- * (`mock://video/<task>` in this slice, a filesystem mp4 path once a device
- * runner and the file response exist).
+ * Video result. `videoPath` is what the runner produced: a filesystem mp4 path
+ * from a device runner, `mock://video/<task>` from the mock runner without
+ * `TT_VIDEO_MOCK_WRITE_FILE`.
  */
 struct VideoResponse : BaseResponse {
   using BaseResponse::BaseResponse;
@@ -24,6 +26,9 @@ struct VideoResponse : BaseResponse {
   double generationTimeSeconds = 0.0;
   /** Submit -> result popped; for the task metrics (see VideoService). */
   double e2eSeconds = 0.0;
+  /** Denoising and VAE times when the runner timed them. Carried between the
+   *  worker and the server in the response json; not part of the API. */
+  std::optional<VideoStageTimings> stages;
   std::string error;
 
   Json::Value toOpenaiJson() const {
@@ -33,6 +38,7 @@ struct VideoResponse : BaseResponse {
       json["generation_time"] =
           std::round(generationTimeSeconds * 100.0) / 100.0;
     }
+    if (stages && stages->any()) json["stages"] = stages->toJson();
     return json;
   }
 };

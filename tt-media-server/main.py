@@ -25,6 +25,7 @@ from multihost import (
 from open_ai_api import api_router
 
 from open_ai_api.deprecation import DeprecatedPathMiddleware
+from open_ai_api.generations import CaseInsensitiveModelPath
 from resolver.service_resolver import service_resolver
 from telemetry.prometheus_metrics import PrometheusMetrics
 from utils.job_manager import get_job_manager
@@ -81,6 +82,7 @@ prometheus_metrics.setup_metrics()
 
 app.include_router(api_router)
 app.add_middleware(DeprecatedPathMiddleware, sunset_date="2026-06-30")
+app.add_middleware(CaseInsensitiveModelPath)
 
 # Mount static files
 app.mount("/static", StaticFiles(directory="static"), name="static")

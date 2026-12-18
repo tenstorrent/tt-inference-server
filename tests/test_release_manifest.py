@@ -2,6 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+import json
+
 import pytest
 
 from scripts.release import release_manifest as rm
@@ -140,8 +142,9 @@ def test_cmd_live_passes_job_log_only_with_token(monkeypatch, tmp_path, token):
 
     seen = {}
 
-    def fake_build_rows(*args, job_log=None):
+    def fake_build_rows(*args, job_log=None, rival_models=()):
         seen["job_log"] = job_log
+        seen["rival_models"] = rival_models
         return []
 
     monkeypatch.setattr(cprp, "resolve_token", lambda explicit: token)
@@ -152,7 +155,10 @@ def test_cmd_live_passes_job_log_only_with_token(monkeypatch, tmp_path, token):
     monkeypatch.setattr(release_scope, "load_prod_leaves", lambda *a: {})
     monkeypatch.setattr(release_scope, "load_prod_leaves_from_ref", lambda *a: {})
     ci_config = tmp_path / "ci.json"
-    ci_config.write_text("{}")
+    release = {"inference_engine": "vLLM", "ci": {"release": {"devices": ["N150"]}}}
+    ci_config.write_text(
+        json.dumps({"models": {"org/Model": release, "org/Model-Instruct": release}})
+    )
 
     brm.cmd_live(
         argparse.Namespace(
@@ -173,3 +179,6 @@ def test_cmd_live_passes_job_log_only_with_token(monkeypatch, tmp_path, token):
         assert seen["job_log"](42) == "log"
     else:
         assert seen["job_log"] is None
+    # Every release candidate of the config, so a listed model is told from an
+    # unlisted one whose name starts with it (the run has a job for each).
+    assert seen["rival_models"] == ["org/Model", "org/Model-Instruct"]

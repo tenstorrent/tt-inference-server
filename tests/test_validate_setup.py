@@ -299,6 +299,25 @@ class TestValidateBindMountPermissions:
         validate_bind_mount_permissions(args)
         assert nested.is_dir()
 
+    def test_nonexistent_kernel_cache_dir_is_created(self, tmp_path):
+        missing = tmp_path / "runner_temp" / "kernel_cache"
+        args = self._make_args(kernel_cache_dir=str(missing))
+        validate_bind_mount_permissions(args)
+        assert missing.is_dir()
+
+    def test_kernel_cache_dir_requires_write_access(self, tmp_path):
+        d = tmp_path / "kernel_cache"
+        d.mkdir()
+        args = self._make_args(kernel_cache_dir=str(d))
+
+        with patch(
+            "workflows.validate_setup.check_path_permissions_for_uid",
+            return_value=(True, ""),
+        ) as check_permissions:
+            validate_bind_mount_permissions(args)
+
+        check_permissions.assert_called_once_with(str(d), os.getuid(), need_write=True)
+
     def test_other_uid_volume_auto_fixed(self, tmp_path):
         """Auto-fix adds other rwx bits when container UID is not owner/group."""
         d = tmp_path / "other_fix"
@@ -881,3 +900,21 @@ class TestVersionParsers:
         assert parse_image_version("ghcr.io/foo/bar:latest") is None
         assert parse_image_version("ghcr.io/foo/bar") is None
         assert parse_image_version(None) is None  # type: ignore[arg-type]
+
+
+def test_every_blackhole_galaxy_video_model_has_an_eval_config():
+    """A release run needs one (see validate_setup), dev-only models included."""
+    from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+    from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+    repos = {
+        spec.hf_model_repo
+        for template in load_templates_from_yaml(
+            _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
+        )
+        for spec in template.expand_to_specs()
+        if spec.device_type.name == "BLACKHOLE_GALAXY"
+    }
+
+    assert repos
+    assert sorted(repos - set(ALL_EVAL_CONFIGS)) == []

@@ -41,6 +41,7 @@ class MiniMaxH3ReferenceInfo:
     size: tuple[int, int] | None = None
     fps: float | None = None
     audio_channels: int | None = None
+    duration_s: float | None = None
 
 
 def _h3_policy() -> ModuleType:
@@ -61,9 +62,12 @@ def _h3_policy() -> ModuleType:
         "MINIMAX_H3_KEYFRAME_MIN_SIDE": 1,
         "MINIMAX_H3_KEYFRAME_MAX_SIDE": 64,
         "MINIMAX_H3_MAX_REFERENCE_IMAGES": 1,
-        "MINIMAX_H3_MAX_REFERENCE_VIDEOS": 1,
+        "MINIMAX_H3_MAX_REFERENCE_VIDEOS": 2,
         "MINIMAX_H3_MAX_REFERENCE_AUDIOS": 1,
-        "MINIMAX_H3_MAX_REFERENCES": 3,
+        "MINIMAX_H3_MAX_REFERENCES": 4,
+        "MINIMAX_H3_REFERENCE_CLIP_MIN_S": 1.0,
+        "MINIMAX_H3_REFERENCE_CLIP_MAX_S": 2.0,
+        "MINIMAX_H3_REFERENCE_CLIPS_MAX_S": 2.0,
         "MINIMAX_H3_AUDIO_CHANNELS": 2,
     }
     for name, value in values.items():
@@ -73,6 +77,7 @@ def _h3_policy() -> ModuleType:
     module.get_num_frames = lambda duration_s: 1
     module.resolve_canvas_size = lambda width, height: (64, 64)
     module.admit_request = lambda **kwargs: None
+    module.check_keyframe_aspect_ratio = lambda aspect_ratio, has_keyframe: None
     module.check_reference_kinds = lambda kinds: None
     module.minimax_h3_parse_aspect_ratio = lambda value: (1, 1)
     return module
