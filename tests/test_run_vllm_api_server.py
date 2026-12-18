@@ -18,6 +18,7 @@ import pytest
 
 from workflows.model_spec import get_model_spec_map, load_templates_from_yaml
 from workflows.run_docker_server import generate_docker_run_command
+from workflows.run_local_server import generate_local_run_command
 from workflows.runtime_config import RuntimeConfig
 from workflows.utils import get_repo_root_path
 from workflows.workflow_types import DeviceTypes
@@ -931,46 +932,88 @@ def test_set_vllm_sys_argv_flag_drops_defaults_of_the_same_destination(
     ) == [passthrough, "--max_model_len", "8192"]
 
 
-def _vllm_async_scheduling(vllm_argv):
-    # vLLM 0.34 declares --async-scheduling with EnableDisableAction, a subclass of
-    # argparse.BooleanOptionalAction: --async-scheduling and --no-async-scheduling
-    # set one destination and the last of them wins.
-    parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument(
-        "--async-scheduling", action=argparse.BooleanOptionalAction, default=None
+# vLLM 0.34 declares these options with EnableDisableAction: each spelling of an
+# option sets its destination, the last flag wins, and FlexibleArgumentParser reads
+# --x_y as --x-y.
+_VLLM_BOOLEAN_SPELLINGS = {
+    "--async-scheduling": ("async_scheduling", True),
+    "--no-async-scheduling": ("async_scheduling", False),
+    "--enable-prefix-caching": ("enable_prefix_caching", True),
+    "--no-enable-prefix-caching": ("enable_prefix_caching", False),
+    "--disable-prefix-caching": ("enable_prefix_caching", False),
+}
+
+
+def _vllm_boolean_flags(vllm_argv, dest):
+    return [
+        token
+        for token in vllm_argv
+        if _VLLM_BOOLEAN_SPELLINGS.get(token.replace("_", "-"), (None,))[0] == dest
+    ]
+
+
+def _vllm_boolean_value(vllm_argv, dest):
+    flags = _vllm_boolean_flags(vllm_argv, dest)
+    return _VLLM_BOOLEAN_SPELLINGS[flags[-1].replace("_", "-")][1] if flags else None
+
+
+def _qwen38_galaxy_spec_with(spec_default, dest):
+    """The Galaxy entry of the Qwen3.8 MTP dev spec, with spec_default as its only flag for dest."""
+    spec = copy.deepcopy(
+        next(
+            spec
+            for spec in get_model_spec_map(
+                load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+            ).values()
+            if spec.impl.impl_id == "qwen36_blackhole_mtp"
+            and spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
+        )
     )
-    return parser.parse_known_args(vllm_argv)[0].async_scheduling
+    vllm_args = {
+        key: value
+        for key, value in spec.device_model_spec.vllm_args.items()
+        if not _vllm_boolean_flags([f"--{key}"], dest)
+    }
+    vllm_args[spec_default] = True
+    object.__setattr__(spec.device_model_spec, "vllm_args", vllm_args)
+    return spec
 
 
-@pytest.mark.parametrize(
-    ("spec_default", "override", "expected"),
+_BOOLEAN_OVERRIDES = pytest.mark.parametrize(
+    ("spec_default", "override", "dest", "expected"),
     [
-        ("async-scheduling", "no-async-scheduling", False),
-        ("no-async-scheduling", "async-scheduling", True),
+        ("async-scheduling", "no-async-scheduling", "async_scheduling", False),
+        ("no-async-scheduling", "async-scheduling", "async_scheduling", True),
+        (
+            "enable_prefix_caching",
+            "disable-prefix-caching",
+            "enable_prefix_caching",
+            False,
+        ),
+        (
+            "no-enable-prefix-caching",
+            "enable-prefix-caching",
+            "enable_prefix_caching",
+            True,
+        ),
     ],
 )
+
+
+@_BOOLEAN_OVERRIDES
 @pytest.mark.parametrize(
     "dev_mode", [True, False], ids=["runtime-spec-defaults", "catalog-defaults"]
 )
-def test_docker_boolean_override_replaces_both_spellings_of_the_spec_default(
-    monkeypatch, run_vllm_api_server_module, spec_default, override, expected, dev_mode
+def test_docker_boolean_override_replaces_every_spelling_of_the_spec_default(
+    monkeypatch,
+    run_vllm_api_server_module,
+    spec_default,
+    override,
+    dest,
+    expected,
+    dev_mode,
 ):
-    catalog_spec = next(
-        spec
-        for spec in get_model_spec_map(
-            load_templates_from_yaml(DEV_LLM_SPECS_PATH)
-        ).values()
-        if spec.impl.impl_id == "qwen36_blackhole_mtp"
-        and spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
-    )
-    catalog_spec = copy.deepcopy(catalog_spec)
-    vllm_args = {
-        key: value
-        for key, value in catalog_spec.device_model_spec.vllm_args.items()
-        if key not in ("async-scheduling", "no-async-scheduling")
-    }
-    vllm_args[spec_default] = True
-    object.__setattr__(catalog_spec.device_model_spec, "vllm_args", vllm_args)
+    catalog_spec = _qwen38_galaxy_spec_with(spec_default, dest)
 
     # 1. run.py applies --vllm-override-args to the runtime model spec.
     runtime_config = RuntimeConfig(
@@ -984,7 +1027,10 @@ def test_docker_boolean_override_replaces_both_spellings_of_the_spec_default(
     runtime_spec = copy.deepcopy(catalog_spec)
     runtime_spec.apply_overrides(runtime_config)
     runtime_vllm_args = runtime_spec.device_model_spec.vllm_args
-    assert runtime_vllm_args[override] is True and spec_default not in runtime_vllm_args
+    assert runtime_vllm_args[override] is True
+    assert _vllm_boolean_flags([f"--{key}" for key in runtime_vllm_args], dest) == [
+        f"--{override}"
+    ]
 
     # 2. generate_docker_run_command forwards the override after the image name.
     with patch("workflows.run_docker_server.short_uuid", return_value="test"):
@@ -1006,9 +1052,72 @@ def test_docker_boolean_override_replaces_both_spellings_of_the_spec_default(
     )
 
     vllm_argv = sys.argv[1:]
-    assert vllm_argv.count(f"--{override}") == 1
-    assert f"--{spec_default}" not in vllm_argv
-    assert _vllm_async_scheduling(vllm_argv) is expected
+    assert _vllm_boolean_flags(vllm_argv, dest) == [f"--{override}"]
+    assert _vllm_boolean_value(vllm_argv, dest) is expected
+
+
+@_BOOLEAN_OVERRIDES
+def test_local_server_boolean_override_replaces_every_spelling_of_the_spec_default(
+    monkeypatch,
+    tmp_path,
+    run_vllm_api_server_module,
+    spec_default,
+    override,
+    dest,
+    expected,
+):
+    catalog_spec = _qwen38_galaxy_spec_with(spec_default, dest)
+    tt_metal_home = tmp_path / "tt-metal"
+    (tt_metal_home / "python_env" / "bin").mkdir(parents=True)
+
+    # 1. run.py applies --vllm-override-args to the runtime model spec and writes it.
+    runtime_config = RuntimeConfig(
+        model=catalog_spec.model_name,
+        workflow="server",
+        device="blackhole_galaxy",
+        local_server=True,
+        dev_mode=True,
+        tt_metal_home=str(tt_metal_home),
+        vllm_override_args=json.dumps({override: True}),
+    )
+    runtime_spec = copy.deepcopy(catalog_spec)
+    runtime_spec.apply_overrides(runtime_config)
+    json_fpath = runtime_spec.to_json(run_id="test", output_dir=str(tmp_path))
+
+    # 2. generate_local_run_command forwards no vLLM flags: the runtime spec is the
+    #    only source of the override.
+    cache_root = tmp_path / "cache"
+    setup_config = types.SimpleNamespace(
+        host_model_volume_root=cache_root,
+        host_tt_metal_cache_dir=cache_root / "tt_metal_cache",
+        host_hf_cache=None,
+        host_weights_dir=None,
+        host_model_weights_snapshot_dir=None,
+        host_model_weights_mount_dir=None,
+        persistent_volume_root=tmp_path,
+    )
+    command, env, _ = generate_local_run_command(
+        runtime_spec, runtime_config, json_fpath, setup_config
+    )
+    server_argv = command[2:]
+    assert not _vllm_boolean_flags(server_argv, dest)
+
+    # 3. The entrypoint reads the runtime spec and builds the vLLM argv from it.
+    monkeypatch.setenv(
+        "RUNTIME_MODEL_SPEC_JSON_PATH", env["RUNTIME_MODEL_SPEC_JSON_PATH"]
+    )
+    monkeypatch.setattr(sys, "argv", ["run_vllm_api_server.py", *server_argv])
+    args, passthrough_argv = run_vllm_api_server_module.parse_args()
+    model_spec = run_vllm_api_server_module.load_model_spec(
+        model_arg=args.model, device_arg=args.tt_device
+    )
+    run_vllm_api_server_module.set_vllm_sys_argv(
+        args, passthrough_argv, model_spec["device_model_spec"]["vllm_args"]
+    )
+
+    vllm_argv = sys.argv[1:]
+    assert _vllm_boolean_flags(vllm_argv, dest) == [f"--{override}"]
+    assert _vllm_boolean_value(vllm_argv, dest) is expected
 
 
 def test_diffusiongemma_launch_uses_standalone_plugin_vllm_024_contract(

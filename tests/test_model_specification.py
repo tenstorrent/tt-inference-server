@@ -633,6 +633,82 @@ class TestModelSpecSystem:
         spec.apply_overrides(rc)
         assert spec.version == "0.13.0"
 
+    @pytest.mark.parametrize(
+        ("spec_args", "override", "expected_args"),
+        [
+            # Every spelling of a vLLM Boolean option sets one destination.
+            (
+                {"enable_prefix_caching": True},
+                {"disable-prefix-caching": True},
+                {"disable-prefix-caching": True},
+            ),
+            (
+                {"no-enable-prefix-caching": True},
+                {"enable-prefix-caching": True},
+                {"enable-prefix-caching": True},
+            ),
+            (
+                {"enable-prefix-caching": True},
+                {"no_enable_prefix_caching": True},
+                {"no_enable_prefix_caching": True},
+            ),
+            (
+                {"async-scheduling": True},
+                {"no_async_scheduling": True},
+                {"no_async_scheduling": True},
+            ),
+            # False adds no flag, so it leaves the other spellings alone.
+            (
+                {"enable_prefix_caching": True},
+                {"disable-prefix-caching": False},
+                {"enable_prefix_caching": True, "disable-prefix-caching": False},
+            ),
+            # x_y and x-y are one vLLM flag; the spec's spelling stays.
+            ({"enable_auto_tool_choice": True}, {"enable-auto-tool-choice": None}, {}),
+            (
+                {"enable_auto_tool_choice": True},
+                {"enable-auto-tool-choice": False},
+                {"enable_auto_tool_choice": False},
+            ),
+            (
+                {"async-scheduling": True},
+                {"async_scheduling": True},
+                {"async-scheduling": True},
+            ),
+            (
+                {"data_parallel_size": 4},
+                {"data-parallel-size": 2},
+                {"data_parallel_size": 2},
+            ),
+        ],
+    )
+    def test_apply_overrides_replaces_every_spelling_of_a_vllm_flag(
+        self, sample_impl, sample_device_model_spec, spec_args, override, expected_args
+    ):
+        from workflows.runtime_config import RuntimeConfig
+
+        spec = ModelSpec(
+            device_type=DeviceTypes.N150,
+            impl=sample_impl,
+            hf_model_repo="test/TestModel-7B",
+            model_id="id_test-impl_TestModel-7B_n150",
+            model_name="TestModel-7B",
+            tt_metal_commit="x",
+            vllm_commit="y",
+            inference_engine=InferenceEngine.VLLM.value,
+            device_model_spec=sample_device_model_spec,
+        )
+        object.__setattr__(spec.device_model_spec, "vllm_args", spec_args)
+        rc = RuntimeConfig(
+            model="TestModel-7B",
+            workflow="server",
+            device="n150",
+            vllm_override_args=json.dumps(override),
+        )
+
+        spec.apply_overrides(rc)
+        assert spec.device_model_spec.vllm_args == {**expected_args, "port": "8000"}
+
 
 class TestSystemIntegration:
     """Integration tests for the model spec system."""

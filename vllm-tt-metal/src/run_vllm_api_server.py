@@ -1182,7 +1182,7 @@ def _vllm_dest_by_option_string(parser) -> dict[str, str]:
     """Map each vLLM serve option string to the destination it sets.
 
     Several spellings set one destination: --x and --no-x of a Boolean option, and
-    from vLLM 0.34 also --enable-x and --disable-x (EnableDisableAction). vLLM 0.34
+    from vLLM 0.33 also --enable-x and --disable-x (EnableDisableAction), which
     leaves hidden spellings such as --no-enable-x out of action.option_strings, so
     read the parser's registry of every accepted option string.
     """
