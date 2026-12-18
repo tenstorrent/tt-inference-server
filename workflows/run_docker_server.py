@@ -116,24 +116,35 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 
 # Video models on the cpp_server backend: model name -> (MODEL_RUNNER, devices it
 # runs on). The devices are those of the runner's mesh table in
-# cpp_server/src/runtime/dit/dit_registry.cpp; a device outside it stays on the
-# Python server.
+# cpp_server/src/runtime/dit/dit_registry.cpp that the C++ server has been run on;
+# any other device stays on the Python server.
 _CPP_VIDEO_RUNNERS = {
     "LTX-2.3-distilled": (
         "tt-ltx-2.3-distilled",
         frozenset({"galaxy", "blackhole_galaxy"}),
     ),
+    "mochi-1-preview": ("tt-mochi-1", frozenset({"blackhole_galaxy"})),
 }
+
+# Runners that start without a tt_dit weight cache. Mochi-1 on a Blackhole Galaxy
+# makes noise when its weights come from the cache, and the same pipeline gives a
+# different video after any reload of its weights, so the weights are converted from
+# the checkpoint on every start (see "Known limitations" in cpp_server/docs/VIDEO_SERVICE.md).
+_CPP_VIDEO_NO_WEIGHT_CACHE = frozenset({"tt-mochi-1"})
 
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS). The C++ binary
 # runs the whole mesh as one device-id group in its own process; the groups mirror
 # constants.py::ModelConfigs.
 _CPP_VIDEO_DEVICE_DEFAULTS = {
+    "t3k": ("t3k", "(0,1,2,3)"),
     "galaxy": ("galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
     "blackhole_galaxy": (
         "bh-galaxy",
         "(" + ",".join(str(i) for i in range(32)) + ")",
     ),
+    "p150x4": ("p150x4", "(0,1,2,3)"),
+    "p150x8": ("p150x8", "(0,1,2,3,4,5,6,7)"),
+    "p300x2": ("p300x2", "(0,1,2,3)"),
 }
 
 
@@ -282,7 +293,8 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
     C++ mesh table names it) and the worker layout (DEVICE_IDS, one group with every
     chip). MODEL must NOT be set: like the other cpp_server services it does not take
     the Python server's model name. The tt_dit weight cache lives on the persistent
-    cache_root volume, so the compiled weights survive a container restart.
+    cache_root volume, so the compiled weights survive a container restart, except
+    for the runners in `_CPP_VIDEO_NO_WEIGHT_CACHE`.
     """
     device = model_spec.device_type.name.lower()
     runner = _CPP_VIDEO_RUNNERS[model_spec.model_name][0]
@@ -295,8 +307,11 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         "DEVICE_IDS": device_ids,
         "CACHE_ROOT": "/home/container_app_user/cache_root",
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",
-        "TT_DIT_CACHE_DIR": "/home/container_app_user/cache_root/tt_dit_cache",
     }
+    if runner not in _CPP_VIDEO_NO_WEIGHT_CACHE:
+        env_vars["TT_DIT_CACHE_DIR"] = (
+            "/home/container_app_user/cache_root/tt_dit_cache"
+        )
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "
         f"MODEL_RUNNER={runner}, DEVICE={cpp_device}, DEVICE_IDS={device_ids}"
@@ -834,6 +849,13 @@ def generate_docker_run_command(
         # A spec's own env_vars win over the dev-mode defaults.
         for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
             docker_env_vars.setdefault(key, value)
+        # The spec may name a tt_dit cache for the Python server; these runners must
+        # not get one on the C++ server.
+        if (
+            docker_env_vars.get("SERVER_MODE") == "cpp"
+            and docker_env_vars.get("MODEL_RUNNER") in _CPP_VIDEO_NO_WEIGHT_CACHE
+        ):
+            docker_env_vars.pop("TT_DIT_CACHE_DIR", None)
         # Whether prompts are upsampled: the run's choice, which its evals read
         # too (workflows/prompt_upsampler.py), so it wins over the spec.
         docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))
