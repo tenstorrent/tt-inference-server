@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 
+#include "domain/video/ltx_generations.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "services/video_service.hpp"
 
@@ -55,17 +56,20 @@ class VideoController : public drogon::HttpController<VideoController> {
                 "/v1/generations/wan-ai/wan2.2-i2v-a14b", drogon::Post);
   // MiniMax-H3 Ref2VA, served only by a Ref2VA deployment (404 otherwise).
   ADD_METHOD_TO(VideoController::generateMiniMaxRef2vaLightx2v,
-                "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v",
+                "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v",
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
                 "/v1/generations/minimaxai/minimax-h3-ref2va", drogon::Post);
   ADD_METHOD_TO(VideoController::listGenerationsJobs, "/v1/jobs", drogon::Get);
   // MiniMax-H3 FL2VA, served only by a FL2VA deployment (404 otherwise).
   ADD_METHOD_TO(VideoController::generateMiniMaxFl2vaLightx2v,
-                "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v",
+                "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateMiniMaxFl2va,
                 "/v1/generations/minimaxai/minimax-h3-fl2va", drogon::Post);
+  // LTX-2.3 distilled, served only by an LTX deployment (404 otherwise).
+  ADD_METHOD_TO(VideoController::generateLtx,
+                "/v1/generations/lightricks/ltx-2.3-fast", drogon::Post);
   ADD_METHOD_TO(VideoController::getGenerationsJob, "/v1/jobs/{job_id}",
                 drogon::Get);
   ADD_METHOD_TO(VideoController::generationsContent,
@@ -122,6 +126,9 @@ class VideoController : public drogon::HttpController<VideoController> {
   void generateMiniMaxFl2vaLightx2v(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateLtx(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void getGenerationsJob(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback,
@@ -148,8 +155,9 @@ class VideoController : public drogon::HttpController<VideoController> {
               std::function<Json::Value(const Json::Value&)> shapeJob = {});
 
   /** False (and the 404 sent) when this deployment does not serve the
-   *  generations API: Wan2.2 I2V or MiniMax-H3 Ref2VA, or, with `required`,
-   *  that one deployment (the submit routes of one model). */
+   *  generations API: Wan2.2 I2V, MiniMax-H3 Ref2VA or FL2VA, or LTX-2.3
+   *  distilled, or, with `required`, that one deployment (the submit routes of
+   *  one model). */
   bool servesGenerations(
       const std::function<void(const drogon::HttpResponsePtr&)>& callback,
       std::optional<domain::video::VideoDeployment> required =
@@ -181,6 +189,9 @@ class VideoController : public drogon::HttpController<VideoController> {
   std::shared_ptr<services::VideoService> service;
   domain::video::VideoDeployment deployment_ =
       domain::video::servedVideoDeployment();
+  // LTX is a text deployment like Wan2.2 T2V, but only it has a generations
+  // route.
+  bool ltxDeployment = domain::video::servesLtx();
   std::atomic<uint64_t> requestCounter{0};
 };
 

@@ -74,11 +74,21 @@ def wait_for(base, token, job_id, wanted, timeout=60):
 def check_auth(base, token):
     for label, tok in (("no token", None), ("wrong token", "wrong-" + token)):
         status, _, payload = raw(base, "POST", GEN, {"prompt": "x"}, tok)
-        note(status == 401, f"401 POST {label}", f"status={status}")
+        note(
+            status == 401 and isinstance(payload.get("detail"), str),
+            f"401 POST {label}, with a string detail",
+            f"status={status} detail={payload.get('detail')!r}",
+        )
         status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=tok)
         note(status == 401, f"401 GET jobs {label}", f"status={status}")
     status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=token)
     note(status == 200, "200 with a valid token", f"status={status}")
+    status, _, payload = raw(base, "GET", "/v1/no-such-route", token=token)
+    note(
+        status == 404 and isinstance(payload.get("detail"), str),
+        "404 for an unknown path, with a string detail",
+        f"status={status} detail={payload.get('detail')!r}",
+    )
 
 
 def task_counts(base):
@@ -663,7 +673,11 @@ def post_form(base, path, fields, files, token):
 
 
 def detail(payload):
-    return payload.get("detail") or payload.get("error", {}).get("message", "")
+    """The error message; the messages of a ValidationError list, joined."""
+    found = payload.get("detail") or payload.get("error", {}).get("message", "")
+    if isinstance(found, list):
+        return " | ".join(str(e.get("msg", "")) for e in found if isinstance(e, dict))
+    return found
 
 
 def expect(base, token, name, path, body, status, text=None):
@@ -1343,8 +1357,9 @@ def check_media_url(base, token):
 # ---- the generations API (phases i2v and ref2va) ----------------------------------
 
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
-H3_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
+H3_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
 H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
+LTX_GENERATIONS = "/v1/generations/lightricks/ltx-2.3-fast"
 
 
 def fetch_bytes(base, path, token):
@@ -1427,6 +1442,12 @@ def check_generations_job(base, token, label, submit_path, body, models, downloa
     )
     code, _, _ = raw(base, "GET", f"/v1/jobs/{jid}/content/1", token=token)
     note(code == 404, f"{label}: there is no second output", f"status={code}")
+    code, _, payload = raw(base, "POST", f"/v1/jobs/{jid}/cancel", token=token)
+    note(
+        code == 409 and payload.get("detail") == "Job is already completed",
+        f"{label}: cancelling a completed job is a 409",
+        f"status={code} detail={payload.get('detail')!r}",
+    )
     code, _, _ = raw(
         base, "GET", "/v1/jobs/00000000-0000-0000-0000-000000000000", token=token
     )
@@ -1507,11 +1528,154 @@ def check_wan_generations(base, token):
     expect(
         base,
         token,
+        "generations i2v: the LTX route is not served here",
+        LTX_GENERATIONS,
+        {"prompt": "p"},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
         "generations i2v: the MiniMax route is not served here",
         H3_GENERATIONS,
         {"prompt": "p", "images": [frame]},
         404,
         "does not serve",
+    )
+
+
+# ---- the generations API of LTX-2.3 distilled (phase ltx) ---------------------------
+
+
+def error_fields(payload):
+    """The fields a ValidationError ``detail`` names, or None if it is not one."""
+    found = payload.get("detail")
+    if not isinstance(found, list) or not all(
+        isinstance(e, dict)
+        and isinstance(e.get("loc"), list)
+        and isinstance(e.get("msg"), str)
+        and isinstance(e.get("type"), str)
+        for e in found
+    ):
+        return None
+    return sorted(e["loc"][-1] for e in found)
+
+
+def expect_fields(base, token, name, body, fields):
+    status, _, payload = raw(base, "POST", LTX_GENERATIONS, body, token)
+    got = error_fields(payload)
+    note(
+        status == 422 and got == sorted(fields),
+        name,
+        f"status={status} fields={got} (want {sorted(fields)})",
+    )
+
+
+def check_ltx_generations(base, token):
+    """LTX-2.3 distilled deployment: the generations API the spec tests use."""
+    body = {"prompt": "a fishing boat at dawn", "seed": 42}
+    for label, tok in (("no token", None), ("wrong token", "wrong-" + token)):
+        status, _, _ = raw(base, "POST", LTX_GENERATIONS, body, tok)
+        note(status == 401, f"generations ltx: 401 with {label}", f"status={status}")
+    check_generations_job(
+        base,
+        token,
+        "generations ltx",
+        LTX_GENERATIONS,
+        body,
+        ("lightricks/ltx-2.3-fast",),
+        download=True,
+    )
+
+    # The output describes the one shape, its sound, and the seed chosen for a
+    # request without one; a final job says when it expires.
+    status, job = expect(
+        base,
+        token,
+        "generations ltx: a request without a seed",
+        LTX_GENERATIONS,
+        {"prompt": "a fishing boat at dawn", "duration": 6, "fps": 25},
+        202,
+    )
+    if status == 202:
+        done = poll_generations_job(base, token, job.get("id", ""))
+        output = (done.get("outputs") or [{}])[0]
+        want = {"width": 1920, "height": 1088, "fps": 25, "num_frames": 153}
+        note(
+            all(output.get(k) == v for k, v in want.items())
+            and abs(output.get("duration", 0) - 6.12) < 1e-6,
+            "generations ltx: the output is 1920x1088, 153 frames at 25 fps",
+            f"output={output}",
+        )
+        note(
+            output.get("audio")
+            == {"codec": "aac", "sample_rate": 48000, "channels": 2},
+            "generations ltx: the output has its AAC track",
+            f"audio={output.get('audio')}",
+        )
+        seed = output.get("seed")
+        note(
+            isinstance(seed, int) and 0 <= seed <= 2**31 - 1,
+            "generations ltx: the output reports the seed chosen",
+            f"seed={seed!r}",
+        )
+        completed_at = done.get("completed_at")
+        note(
+            isinstance(completed_at, int)
+            and done.get("expires_at") == completed_at + 86400,
+            "generations ltx: expires_at is completed_at + 24 h",
+            f"completed_at={completed_at} expires_at={done.get('expires_at')}",
+        )
+        raw(base, "DELETE", f"/v1/jobs/{job.get('id', '')}", token=token)
+
+    expect_fields(
+        base, token, "generations ltx: prompt is required", {"seed": 1}, ["prompt"]
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: an unknown field",
+        {**body, "num_inference_steps": 8},
+        ["num_inference_steps"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: every problem is reported",
+        {**body, "aspect_ratio": "9:16", "size": "4K"},
+        ["aspect_ratio", "size"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: a duration it does not serve",
+        {**body, "duration": 5},
+        ["duration"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: a seed above int32",
+        {**body, "seed": 2**31},
+        ["seed"],
+    )
+    expect(
+        base,
+        token,
+        "generations ltx: the Wan2.2 I2V route is not served here",
+        WAN_GENERATIONS,
+        {"prompt": "p", "first_frame": "data:image/png;base64,QUJD"},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
+        "generations ltx: the text route stays open",
+        GEN,
+        {"prompt": "a stream"},
+        202,
     )
 
 
@@ -1671,7 +1835,7 @@ def check_fl2va(base, token):
     )
 
 
-FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v"
+FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v"
 FL2VA_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-fl2va"
 
 
@@ -1821,6 +1985,7 @@ def main():
             "media-url",
             "ref2va",
             "fl2va",
+            "ltx",
         ],
     )
     parser.add_argument(
@@ -1869,6 +2034,8 @@ def main():
         elif args.phase == "fl2va":
             check_fl2va(base, token)
             check_fl2va_generations(base, token)
+        elif args.phase == "ltx":
+            check_ltx_generations(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 

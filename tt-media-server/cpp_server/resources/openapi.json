@@ -1594,7 +1594,7 @@
         }
       }
     },
-    "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v": {
+    "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v": {
       "post": {
         "tags": [
           "Generations"
@@ -1844,7 +1844,7 @@
         }
       }
     },
-    "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v": {
+    "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v": {
       "post": {
         "tags": [
           "Generations"
@@ -1863,6 +1863,131 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GenerationsMiniMaxFl2vaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/generations/lightricks/ltx-2.3-fast": {
+      "post": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit an LTX-2.3 22B distilled job (generations API)",
+        "description": "Video with sound from text. Runs the distilled checkpoint of `Lightricks/LTX-2.3` (`ltx-2.3-22b-distilled-1.1`). Always asynchronous: `?async=false` is ignored. Served only when the deployment runs that model.",
+        "operationId": "submitLtx23DistilledGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsLtx23DistilledRequest"
               }
             }
           }
@@ -3464,6 +3589,56 @@
             }
           }
         }
+      },
+      "GenerationsLtx23DistilledRequest": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "const": "16:9",
+            "title": "Aspect Ratio",
+            "description": "Output shape. Only `16:9` for now.",
+            "default": "16:9"
+          },
+          "size": {
+            "type": "string",
+            "const": "1080p",
+            "title": "Size",
+            "description": "Size tier: `1080p` is 1920×1088 at `16:9`.",
+            "default": "1080p"
+          },
+          "duration": {
+            "type": "integer",
+            "const": 6,
+            "title": "Duration",
+            "description": "Seconds. 6 s at 25 fps is 153 frames (6.12 s): the frame count must be 8k + 1. Each output reports its exact `duration` and `num_frames`.",
+            "default": 6
+          },
+          "fps": {
+            "type": "integer",
+            "const": 25,
+            "title": "Fps",
+            "description": "Frames per second. Only 25 for now: it sets the audio length and the audio-video alignment, both fixed when the pipeline starts.",
+            "default": 25
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Omitted = random. Each output reports the seed it was made with."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "GenerationsLtx23DistilledRequest",
+        "description": "One output shape for now: 1920×1088, 6 s at 25 fps. The shape fields are kept so more can be allowed later without a schema change."
       },
       "GenerationsMiniMaxFl2vaRequest": {
         "type": "object",
