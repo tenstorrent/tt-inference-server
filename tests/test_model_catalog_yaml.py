@@ -519,6 +519,11 @@ def test_qwen38_mtp_dev_spec_keeps_k_and_verify_rows_consistent():
         assert spec.supported_modalities == ["text", "image", "video"]
         tt_config = json.loads(args["additional_config"])["tt"]
         assert tt_config["sample_on_device_mode"] == "decode_only"
+        # The plugin reads these keys with defaults, so a misspelt key would
+        # silently restore the default scheduling.
+        assert tt_config["decode_interleave_prefill_steps"] == 1
+        assert tt_config["max_concurrent_partial_prefills"] == 1
+        assert tt_config["prefill_chunk_cap_table"] == [[0, 16384], [131072, 8192]]
     p150x8 = mtp[DeviceTypes.P150X8]
     assert p150x8.device_model_spec.max_tokens_all_users == int(
         p150x8.env_vars["QWEN36_MAX_TOKENS_ALL_USERS"]
