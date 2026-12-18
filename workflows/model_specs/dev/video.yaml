@@ -185,9 +185,10 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+      # tt-metal turns DBCache on only for single-host I2V.
       env_vars:
         TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
-        WAN22_DBCACHE: "on"
+        WAN22_DBCACHE: "off"
     - device: P150X4
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
