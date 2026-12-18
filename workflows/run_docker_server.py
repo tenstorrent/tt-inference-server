@@ -875,6 +875,10 @@ def generate_docker_run_command(
                 docker_command.extend([
                     "--mount", f"type=bind,src={shared_blobs},dst={container_shared_blobs},readonly"
                 ])
+        for host_path, container_path in setup_config.extra_file_mounts():
+            docker_command.extend([
+                "--mount", f"type=bind,src={host_path},dst={container_path},readonly"
+            ])
 
     if quetzal_package_mount:
         docker_command.extend([

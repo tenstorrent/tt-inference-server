@@ -1675,6 +1675,103 @@ class TestSpecDrivenHfDownload:
         assert manager.check_model_weights_dir(root) is False
 
 
+class TestSpecExtraFilesWithHostHfCache:
+    """Under --host-hf-cache the extra files live in that cache, and the read-only
+    weights mount gets each one mounted where the spec's env names it."""
+
+    @pytest.fixture
+    def manager(self, tiny_model_spec, temp_dir):
+        import dataclasses
+
+        hf_cache = temp_dir / "hf"
+        snapshot = hf_cache / "hub" / f"models--{TINY_HF_REPO.replace('/', '--')}"
+        snapshot = snapshot / "snapshots" / ("a" * 40)
+        (snapshot / "transformer").mkdir(parents=True)
+        (snapshot / "transformer" / "config.json").write_text("{}")
+        (snapshot / "transformer" / "model-00001.safetensors").write_text("w")
+        spec = dataclasses.replace(tiny_model_spec, metadata=H3_LX2V_METADATA)
+        mgr = HostSetupManager(
+            model_spec=spec,
+            hf_token="hf_test_token_123456",
+            host_hf_cache=str(hf_cache),
+        )
+        venv = MagicMock()
+        venv.venv_path = temp_dir / "fake_venv"
+        (venv.venv_path / "bin").mkdir(parents=True, exist_ok=True)
+        (venv.venv_path / "bin" / "hf").write_text("#!/bin/bash")
+        with patch("workflows.setup_host.VENV_CONFIGS") as mock_venv_configs:
+            mock_venv_configs.__getitem__ = MagicMock(return_value=venv)
+            yield mgr
+
+    @staticmethod
+    def _cache_adapter(manager):
+        repo = Path(manager.setup_config.host_hf_cache) / "hub"
+        repo = repo / "models--lightx2v--Minimax-h3-Turbo"
+        (repo / "refs").mkdir(parents=True)
+        (repo / "refs" / "main").write_text("b" * 40)
+        blob = repo / "blobs" / "c0ffee"
+        blob.parent.mkdir()
+        blob.write_text("w")
+        link = repo / "snapshots" / ("b" * 40) / H3_LX2V_ADAPTER
+        link.parent.mkdir(parents=True)
+        link.symlink_to(blob)
+        return blob
+
+    def test_the_extra_file_is_looked_for_in_the_cache(self, manager):
+        snapshot = manager.setup_config.host_model_weights_snapshot_dir
+        assert manager.check_model_weights_dir(snapshot) is False
+        self._cache_adapter(manager)
+        assert manager.check_model_weights_dir(snapshot) is True
+
+    def test_the_extra_file_is_mounted_at_the_path_the_env_names(self, manager):
+        assert manager.setup_config.extra_file_mounts() == []
+        blob = self._cache_adapter(manager)
+        container = (
+            manager.setup_config.cache_root
+            / "weights"
+            / manager.model_spec.model_name
+            / "lightx2v"
+            / H3_LX2V_ADAPTER
+        )
+        assert manager.setup_config.extra_file_mounts() == [(blob.resolve(), container)]
+
+    def test_the_docker_command_mounts_the_extra_file(
+        self, manager, mock_cli_args, temp_dir
+    ):
+        blob = self._cache_adapter(manager)
+        json_fpath = temp_dir / "model_spec.json"
+        json_fpath.write_text("{}")
+        mock_cli_args.host_hf_cache = manager.setup_config.host_hf_cache
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path",
+            return_value=Path("/tmp"),
+        ), patch("workflows.run_docker_server.DeviceTypes"), patch(
+            "workflows.run_docker_server.short_uuid", return_value="test123"
+        ):
+            command, _ = generate_docker_run_command(
+                manager.model_spec, mock_cli_args, manager.setup_config, json_fpath
+            )
+        container = (
+            manager.setup_config.cache_root
+            / "weights"
+            / manager.model_spec.model_name
+            / "lightx2v"
+            / H3_LX2V_ADAPTER
+        )
+        assert f"type=bind,src={blob.resolve()},dst={container},readonly" in command
+
+    def test_the_extra_file_downloads_into_the_cache(self, manager):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            manager.setup_weights_huggingface()
+        extra_cmd = mock_run.call_args_list[1].args[0]
+        assert extra_cmd[1:] == [
+            "download",
+            "lightx2v/Minimax-h3-Turbo",
+            H3_LX2V_ADAPTER,
+        ]
+
+
 def _hub_without_the_repo(url, method="GET", headers=None):
     if "whoami-v2" in url:
         return b'{"name": "test_user"}', 200, {}
