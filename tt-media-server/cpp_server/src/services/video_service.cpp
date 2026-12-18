@@ -1022,7 +1022,8 @@ std::vector<tt::worker::WorkerInfo> VideoService::getWorkerInfo() const {
 }
 
 void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
-                                      Callback onComplete) {
+                                      Callback onComplete,
+                                      std::function<bool()> clientGone) {
   if (!inProcess_) {
     BaseAsyncService::submitRequestAsync(std::move(request),
                                          std::move(onComplete));
@@ -1042,11 +1043,13 @@ void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
     onComplete(std::move(refused));
     return;
   }
-  enqueueInProcess(std::move(request), std::move(onComplete));
+  enqueueInProcess(std::move(request), std::move(onComplete),
+                   std::move(clientGone));
 }
 
 void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
-                                    Callback onComplete) {
+                                    Callback onComplete,
+                                    std::function<bool()> clientGone) {
   bool isJob = false;
   {
     // createJob() registers the task before it submits it, and deleteJob()
@@ -1071,9 +1074,9 @@ void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
       if (inQueue_.size() + (inRunning_ ? 1 : 0) >= maxQueueSize) {
         throw QueueFullException{};
       }
-      inQueue_.push_back(
-          InProcessTask{std::move(request), std::move(onComplete),
-                        std::chrono::steady_clock::now(), isJob});
+      inQueue_.push_back(InProcessTask{
+          std::move(request), std::move(onComplete),
+          std::chrono::steady_clock::now(), isJob, std::move(clientGone)});
     }
   }
   if (stopping) {
@@ -1107,7 +1110,9 @@ domain::video::VideoResponse VideoService::runInProcessTask(
   try {
     response.videoPath = inRunner_->run(task.request);
     response.stages = inRunner_->lastStageTimings();
-    faststartFinishedMp4(response.videoPath, taskId);
+    // Only a job's mp4 is streamed from disk (with seeks); a sync reply is
+    // read whole and deleted, so the remux would only delay the next video.
+    if (task.isJob) faststartFinishedMp4(response.videoPath, taskId);
     if (response.videoPath.empty()) {
       response.error = "video response missing video_path";
     }
@@ -1208,6 +1213,28 @@ void VideoService::inProcessLoop() {
       {
         std::lock_guard<std::mutex> lock(submitMutex_);
         jobTasks_.erase(task.request.task_id);
+      }
+      refreshJobGauges();
+      continue;
+    }
+    // Asked outside inMutex_: the answer comes from the connection's own
+    // thread.
+    if (task.clientGone && task.clientGone()) {
+      TT_LOG_INFO(
+          "[VideoService] Skipping sync task {}: its client disconnected while "
+          "it was queued",
+          task.request.task_id);
+      {
+        std::lock_guard<std::mutex> lock(inMutex_);
+        inRunning_.reset();
+      }
+      domain::video::VideoResponse skipped(task.request.task_id);
+      skipped.error = SYNC_CLIENT_GONE_ERROR;
+      try {
+        if (task.onComplete) task.onComplete(std::move(skipped));
+      } catch (const std::exception& e) {
+        TT_LOG_ERROR("[VideoService] task {}: skip callback failed: {}",
+                     task.request.task_id, e.what());
       }
       refreshJobGauges();
       continue;

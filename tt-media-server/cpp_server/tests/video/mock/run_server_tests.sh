@@ -70,6 +70,17 @@ run_phase() {  # run_phase <phase> <extra server_cases args> -- <server env...>
       rc=1
     fi
   fi
+  if [[ "$phase" == "main" ]]; then
+    # check_sync_client_gone: the queued one is skipped, the running one's mp4 deleted
+    for want in "Skipping sync task" "mp4 discarded"; do
+      if grep -q "$want" "$OUT/$phase.log"; then
+        echo "PASS  $phase: sync client hung up (log: ${want})"
+      else
+        echo "FAIL  $phase: the server log does not show '${want}'"
+        rc=1
+      fi
+    done
+  fi
   if [[ "$phase" == "i2v" ]]; then
     # the media must reach the runner (the mock logs what it received)
     want="image_prompts 1"

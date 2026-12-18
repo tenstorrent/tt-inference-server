@@ -16,7 +16,7 @@ namespace tt::domain::video {
  *  open_ai_api/video.py. */
 enum class VideoDeployment {
   Text,       // text-to-video (Wan2.2 T2V, Mochi, LTX, ...)
-  ImageOnly,  // Wan2.2 I2V: image_prompts are required
+  ImageOnly,  // Wan2.2 I2V and its fine-tunes: image_prompts are required
   Fl2va,      // MiniMax-H3 first/last frame: image_prompts optional (0 and -1)
   Ref2va,     // MiniMax-H3 references
   H3Text,     // MiniMax-H3 t2va: ignores image_prompts
