@@ -140,8 +140,10 @@ def i2v_eval_subset(limit_samples_mode: str | None) -> str:
     return "ci"
 
 
-def i2v_eval_videos(subset: str | None = None) -> list[dict]:
-    """The validation set's manifest entries in ``subset`` (default ci), one per video."""
+def i2v_eval_videos(subset: str | None = None, device: Any = None) -> list[dict]:
+    """The validation set's manifest entries in ``subset`` (default ci), one per
+    video, at the shapes ``device`` serves: a 480p clip asked for at 720p would
+    have no GPU reference of its shape to be compared with."""
     from .vbench_i2v import hf_snapshot
 
     subset = subset or DEFAULT_I2V_EVAL_SUBSET
@@ -151,15 +153,23 @@ def i2v_eval_videos(subset: str | None = None) -> list[dict]:
         )
     manifest_path = hf_snapshot([I2V_EVAL_MANIFEST]) / I2V_EVAL_MANIFEST
     manifest = json.loads(manifest_path.read_text())
-    return [e for e in manifest if subset == "all" or e[subset]]
+    served = set(wan_i2v_served_shapes(device))
+    return [
+        e
+        for e in manifest
+        if (subset == "all" or e[subset]) and (e["width"], e["height"]) in served
+    ]
 
 
-def i2v_eval_num_pairs(subset: str | None = None) -> int:
-    """How many videos the I2V eval runs: its whole subset."""
-    return len(i2v_eval_videos(subset))
+def i2v_eval_num_pairs(subset: str | None = None, device: Any = None) -> int:
+    """How many videos the I2V eval runs: its whole subset, at the shapes
+    ``device`` serves."""
+    return len(i2v_eval_videos(subset, device))
 
 
-def load_i2v_eval_pairs(num_pairs: int, subset: str | None = None) -> list[dict]:
+def load_i2v_eval_pairs(
+    num_pairs: int, subset: str | None = None, device: Any = None
+) -> list[dict]:
     """The I2V eval's first ``num_pairs`` videos: ``{prompt, image, image_b64, ...}``.
 
     ``prompt`` is VBench's prompt for ``image``, so the video is scored against
@@ -173,10 +183,11 @@ def load_i2v_eval_pairs(num_pairs: int, subset: str | None = None) -> list[dict]
     from .vbench_i2v import hf_snapshot
 
     subset = subset or DEFAULT_I2V_EVAL_SUBSET
-    videos = i2v_eval_videos(subset)
+    videos = i2v_eval_videos(subset, device)
     if num_pairs > len(videos):
         raise ValueError(
             f"I2V eval wants {num_pairs} videos; subset {subset} has {len(videos)}"
+            " at the shapes the device serves"
         )
     videos = videos[:num_pairs]
     root = hf_snapshot([e["image"] for e in videos])
