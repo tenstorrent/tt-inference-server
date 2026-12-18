@@ -67,9 +67,9 @@ All evals ran with the catalog env only.
 
 | 0.28.1 image | B=4 | B=8 | B=16 | gate |
 |---|---|---|---|---|
-| GSM8K (flexible-extract, 1,319 problems) | 0.9629 ± 0.0052 (1,270 correct) | 0.9629 ± 0.0052 (1,270) | 0.9651 ± 0.0051 (1,273) | 0.9577 (1,264 correct) |
-| GPQA diamond, thinking on (198) | 0.9192 ± 0.0194 (182) | 0.8737 ± 0.0237 (173) | 0.9141 ± 0.0200 (181) | 0.76 |
-| tau3 airline (50 tasks) | 0.76 (38 of 50, 0 errored trials) | 0.70 (35, 0 errored) | 0.74 (37, 0 errored) | 0.60 |
+| GSM8K (flexible-extract, 1,319 problems) | 0.9613 ± 0.0053 (1,268 correct) | 0.9621 ± 0.0053 (1,269) | 0.9598 ± 0.0054 (1,266) | 0.9577 (1,264 correct) |
+| GPQA diamond, thinking on (198) | 0.9293 ± 0.0183 (184) | 0.9141 ± 0.0200 (181) | 0.9091 ± 0.0205 (180) | 0.76 |
+| tau3 airline (50 tasks) | 0.74 (37 of 50, 0 errored trials) | 0.70 (35, 0 errored) | 0.70 (35, 0 errored) | 0.60 |
 
 ## Known issues
 - **Request length.** The limit is 1,044,480 tokens (prompt plus requested output); the model context is 1,048,576. A 1,044,224-token prompt leaves room for 256 output tokens.

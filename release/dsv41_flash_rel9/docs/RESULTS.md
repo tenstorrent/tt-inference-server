@@ -20,9 +20,9 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 
 | Eval | Score | Metric | Gate | Notes |
 |---|---|---|---|---|
-| GSM8K (1,319 problems) | 0.9629 ± 0.0052 | flexible-extract exact match | at least 0.9577 | 1,270 correct; strict-match 0.6323 |
-| GPQA diamond, thinking on (198 questions) | 0.9192 ± 0.0194 | flexible-extract exact match | at least 0.76 | 182 correct |
-| tau3 airline (50 tasks) | 0.76 | mean reward | at least 0.60 | 38 passed, 0 errored |
+| GSM8K (1,319 problems) | 0.9613 ± 0.0053 | flexible-extract exact match | at least 0.9577 | 1,268 correct; strict-match 0.6270 |
+| GPQA diamond, thinking on (198 questions) | 0.9293 ± 0.0183 | flexible-extract exact match | at least 0.76 | 184 correct |
+| tau3 airline (50 tasks) | 0.74 | mean reward | at least 0.60 | 37 passed, 0 errored |
 
 ---
 
@@ -44,8 +44,8 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 
 | Eval | Score | Metric | Gate | Notes |
 |---|---|---|---|---|
-| GSM8K (1,319 problems) | 0.9629 ± 0.0052 | flexible-extract exact match | at least 0.9577 | 1,270 correct; strict-match 0.6300 |
-| GPQA diamond, thinking on (198 questions) | 0.8737 ± 0.0237 | flexible-extract exact match | at least 0.76 | 173 correct |
+| GSM8K (1,319 problems) | 0.9621 ± 0.0053 | flexible-extract exact match | at least 0.9577 | 1,269 correct; strict-match 0.6338 |
+| GPQA diamond, thinking on (198 questions) | 0.9141 ± 0.0200 | flexible-extract exact match | at least 0.76 | 181 correct |
 | tau3 airline (50 tasks) | 0.70 | mean reward | at least 0.60 | 35 passed, 0 errored |
 
 ---
@@ -68,6 +68,6 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 
 | Eval | Score | Metric | Gate | Notes |
 |---|---|---|---|---|
-| GSM8K (1,319 problems) | 0.9651 ± 0.0051 | flexible-extract exact match | at least 0.9577 | 1,273 correct; strict-match 0.6376 |
-| GPQA diamond, thinking on (198 questions) | 0.9141 ± 0.0200 | flexible-extract exact match | at least 0.76 | 181 correct |
-| tau3 airline (50 tasks) | 0.74 | mean reward | at least 0.60 | 37 passed, 0 errored |
+| GSM8K (1,319 problems) | 0.9598 ± 0.0054 | flexible-extract exact match | at least 0.9577 | 1,266 correct; strict-match 0.6323 |
+| GPQA diamond, thinking on (198 questions) | 0.9091 ± 0.0205 | flexible-extract exact match | at least 0.76 | 180 correct |
+| tau3 airline (50 tasks) | 0.70 | mean reward | at least 0.60 | 35 passed, 0 errored |
