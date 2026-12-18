@@ -850,6 +850,46 @@ class TestPrefixCacheMeasurement:
         assert metrics["prefix_cache_hits_measured"] == 4544928.0
         assert metrics["prefix_cache_queries_measured"] == 4771106.0
 
+    @staticmethod
+    def _by_source(**totals):
+        return {
+            "vllm:prompt_tokens_by_source": {
+                "type": "counter",
+                "series": [
+                    {
+                        "endpoint_url": "http://127.0.0.1:8000/metrics",
+                        "labels": {"source": source},
+                        "stats": {"total": total},
+                    }
+                    for source, total in totals.items()
+                ],
+            }
+        }
+
+    def test_offload_restores_count_as_cache_hits(self, tmp_path):
+        """vLLM's cached = local_cache_hit + external_kv_transfer; the device-only
+        share stays in its own column."""
+        _write_server_metrics(
+            tmp_path,
+            metrics=self._by_source(
+                local_cache_hit=800.0, external_kv_transfer=150.0, local_compute=50.0
+            ),
+        )
+        metrics = parse_aiperf_output(_write_summary(tmp_path))
+        assert metrics["measured_prefix_cache_hit_pct"] == pytest.approx(95.0)
+        assert metrics["measured_device_prefix_cache_hit_pct"] == pytest.approx(80.0)
+        assert metrics["prefix_cache_hit_tokens_measured"] == 950.0
+        assert metrics["prefix_cache_prompt_tokens_measured"] == 1000.0
+
+    def test_without_offload_both_columns_agree(self, tmp_path):
+        _write_server_metrics(
+            tmp_path,
+            metrics=self._by_source(local_cache_hit=900.0, local_compute=100.0),
+        )
+        metrics = parse_aiperf_output(_write_summary(tmp_path))
+        assert metrics["measured_prefix_cache_hit_pct"] == pytest.approx(90.0)
+        assert metrics["measured_device_prefix_cache_hit_pct"] == pytest.approx(90.0)
+
     def test_warmup_traffic_is_excluded(self, tmp_path):
         """``metrics`` is the profiling phase; ``warmup_metrics`` must not count."""
         _write_server_metrics(tmp_path)

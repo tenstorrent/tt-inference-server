@@ -118,6 +118,7 @@ HEALTH_COLUMNS: List[Tuple[str, str]] = [
     ("osl_mismatch_count", "OSL Mismatch"),
     ("osl_mismatch_diff_pct", "OSL Diff %"),
     ("measured_prefix_cache_hit_pct", "Cache Hit %"),
+    ("measured_device_prefix_cache_hit_pct", "Device Cache Hit %"),
     ("theoretical_prefix_cache_hit_pct", "Theo. Cache Hit %"),
     ("credit_drop_count", "Credit Drops"),
     ("connection_reuse_rate", "Conn Reuse"),
@@ -200,6 +201,7 @@ _THROUGHPUT_KEYS = frozenset(
 _CACHE_HIT_KEYS = frozenset(
     {
         "measured_prefix_cache_hit_pct",
+        "measured_device_prefix_cache_hit_pct",
         "theoretical_prefix_cache_hit_pct",
     }
 )
