@@ -1584,6 +1584,8 @@ class TestMediaServerDockerEnvVars:
     @pytest.mark.parametrize(
         "model_name,runner",
         [
+            ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),
+            ("Wan2.2-I2V-A14B-Diffusers", "tt-wan2.2-i2v"),
             ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
             ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
             ("Wan2.2-I2V-LoRA", "tt-wan2.2-i2v-lora"),
@@ -1709,14 +1711,6 @@ class TestMediaServerDockerEnvVars:
 
         assert env_vars["MODEL_RUNNER"] == "tt-wan2.2-i2v-lightning"
         assert "LORA_HIGH_PATH" not in env_vars
-
-    def test_wan_i2v_base_runner_stays_on_python(self):
-        model_spec = self._dev_video_spec(
-            "Wan2.2-I2V-A14B-Diffusers", "BLACKHOLE_GALAXY"
-        )
-
-        assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
-        assert _docker_ulimit_args(model_spec) == []
 
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root

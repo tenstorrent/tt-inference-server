@@ -119,6 +119,14 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 # cpp_server/src/runtime/dit/dit_registry.cpp that the C++ server has been run on;
 # any other device stays on the Python server.
 _CPP_VIDEO_RUNNERS = {
+    "Wan2.2-T2V-A14B-Diffusers": (
+        "tt-wan2.2",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-A14B-Diffusers": (
+        "tt-wan2.2-i2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
     "LTX-2.3-distilled": (
         "tt-ltx-2.3-distilled",
         frozenset({"galaxy", "blackhole_galaxy"}),
