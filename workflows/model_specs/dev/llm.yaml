@@ -8828,3 +8828,29 @@ templates:
       # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
       # spec-decode, agentic-traces) must trust remote code to load it.
       tokenizer_trust_remote_code: true
+
+# GPU reference spec (bring-your-own server; see docs/gpu_workflows.md).
+# No TT device entry yet. Dense 65B (custom RicursiveForCausalLM: 4:1
+# sliding-window/global hybrid, gated attention, value residuals), BF16.
+# Served as the model card's inference/server/serve.py does: SGLang 0.5.19
+# with the repo's model.py, chat_template.jinja and its `ripple` reasoning and
+# tool-call parsers, TP2 on 2xB200, DFlash2 drafts, 1Mi context, 16 running
+# requests (one TP2 server at 16, or two at 8 each behind one port), under the
+# served name ricursiveAI/Ripple-65B-Preview (`--served-model-name`; serve.py
+# defaults to "ripple", which tau3's user simulator and verifier would not find).
+- weights:
+    - ricursiveAI/Ripple-65B-Preview
+  impl: tt_transformers
+  inference_engine: VLLM
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 16
+      max_context: 1048576  # 1024 * 1024, the card's context (max_position_embeddings is 2Mi)
+      default_impl: true
+  status: EXPERIMENTAL
+  metadata:
+    ricursiveAI/Ripple-65B-Preview:
+      # Custom architecture (auto_map to the repo's configuration_ricursive.py).
+      tokenizer_trust_remote_code: true
+      reasoning_parser_name: ripple
+      tool_call_parser_name: ripple
