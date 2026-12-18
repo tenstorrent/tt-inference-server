@@ -202,7 +202,6 @@ templates:
         DFLASH_B2_DEVIN: 1
         # two-user rounds draft both users in one 8-row drafter pass (two-user round -14%, natural 2 users +3.6%)
         DFLASH_B2_JOINT: 1
-        DFLASH_B2_R8_LT: 3.6
         # temperature sampling: each request is sampled with its own temperature / top_k / top_p / seed (temperature 0
         # takes the argmax as before). Drafts are verified by exact speculative sampling (the drafter samples from its
         # top-32 q, the verify accepts with min(1, p/q), else draws from the residual), so the output distribution is
@@ -234,29 +233,23 @@ templates:
         # long op timeout.
         DFLASH_EARLY: 1
         DFLASH_EARLY_B2: 1
-        # prefill (bit-exact): kC1 rope reads cos / sin once per sequence tile; the expert combine writes each block
-        # straight into its output rows; 16K+ prompts fuse the combine with the ring reduce-scatter; reduce-scatters
-        # keep the op's default chunks per sync
-        TT_ROPE_KC1: 1
+        # prefill (bit-exact): the expert combine writes each block straight into its output rows; 16K+ prompts fuse
+        # the combine with the ring reduce-scatter; reduce-scatters keep the op's default chunks per sync. The kC1 rope
+        # and the block-squared RMS norm are ttnn defaults (tenstorrent/tt-metal#70463)
         DFLASH_PCR_OUT: 1
         URX_FUSE_RS_MIN: 16384
         URX_RS_CPS_UNSET: 1
-        # prefill numerics change, precision not lowered: wide RMS norms square in blocks on the single-read kernel
-        # (32K TTFT -1.7%, 128K -1.5% with the switches above; greedy text identical in the package A/B)
-        TT_LN_RMS_BLOCKSQ: 1
         # batch-1 / two-user runner buffers live in unused L1 under the resident buffers (no serve-time re-captures);
         # a 32 KB fence keeps room for CCL semaphores made after boot, and prefill keeps today's 900,928 B L1 floor
         DFLASH_B1_DEAD: 1
-        DFLASH_B2_R8_IL_DRAM: 0
-        DFLASH_DEAD_CHECK: 0
         DFLASH_L1_FENCE: 32768
         DFLASH_PF_L1END_FORCE: 900928
         # API server (vllm-tt-plugin #419): prime the detokenizer with the last 64 prompt tokens, and cache the Harmony
         # render per message. Same text. AgentX 16 users, temperature 1: TTFT p50 384 -> 265 ms, request latency -5%,
         # total output tok/s unchanged (tok/s/user p50 reads 0.965x: tokens no longer arrive in one burst after a
         # delayed first token, so the metric's post-TTFT window grows)
-        VLLM_DETOK_PRIME_TAIL: 64
-        VLLM_HARM_CACHE: 1
+        TT_DETOK_PRIME_TAIL: 64
+        TT_HARM_CACHE: 1
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "3600.0"  # the early waits, and long-context prefill past the 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D_RING
