@@ -17,7 +17,7 @@ from workflows.model_spec import (
     load_templates_from_yaml,
 )
 from workflows.utils_report import BenchmarkTaskParams, BenchmarkTaskParamsCNN
-from workflows.workflow_types import DeviceTypes
+from workflows.workflow_types import DeviceTypes, ModelType
 
 # Benchmark configs are generated for models *under test*, and tt-inference's
 # run.py always runs with --dev-mode in CI (MODEL_SPECS_ENV=dev), so nightly /
@@ -458,6 +458,120 @@ def test_vision_tokens_per_image_follow_the_model_family():
         "google/gemma-4-26B-A4B-it",
     ):
         assert calculate_vision_tokens(896, 896, 2, repo) == 560, repo
+
+
+def _super_cluster_spec(max_context: int, max_concurrency: int = 64):
+    _, spec = _make_super_cluster_runtime_spec()
+    return replace(
+        spec,
+        device_model_spec=replace(
+            spec.device_model_spec,
+            max_context=max_context,
+            max_concurrency=max_concurrency,
+        ),
+    )
+
+
+def _text_sweep(config):
+    return [
+        p
+        for p in config.tasks[1].param_map[DeviceTypes.SUPER_CLUSTER]
+        if getattr(p, "task_type", "text") == "text"
+    ]
+
+
+def test_super_cluster_sweep_reaches_1m_only_with_a_1m_context(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    one_m = 1024000 - 128
+
+    full = _text_sweep(
+        benchmark_config.get_benchmark_config(_super_cluster_spec(1048576))
+    )
+    assert max(p.isl for p in full) == one_m
+
+    short = _text_sweep(
+        benchmark_config.get_benchmark_config(_super_cluster_spec(262144))
+    )
+    assert max(p.isl for p in short) == 256000 - 128
+
+
+def test_max_concurrency_env_caps_the_sweep(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _super_cluster_spec(1048576)
+
+    monkeypatch.setenv("BENCHMARK_MAX_CONCURRENCY", "1")
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+    assert sweep
+    assert {p.max_concurrency for p in sweep} == {1}
+    assert {p.isl for p in sweep} >= {128, 131072, 1024000 - 128}
+
+    # A cap above the spec's max_concurrency leaves the spec's value.
+    monkeypatch.setenv("BENCHMARK_MAX_CONCURRENCY", "1000")
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+    assert max(p.max_concurrency for p in sweep) == 64
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "one"])
+def test_max_concurrency_env_rejects_non_positive_values(monkeypatch, value):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_MAX_CONCURRENCY", value)
+    with pytest.raises(ValueError, match="BENCHMARK_MAX_CONCURRENCY"):
+        benchmark_config.get_benchmark_config(_super_cluster_spec(262144))
+
+
+def test_concurrency_sweeps_add_powers_of_two_under_the_cap(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _super_cluster_spec(262144, max_concurrency=64)
+    monkeypatch.setenv("BENCHMARK_MAX_CONCURRENCY", "8")
+
+    config = benchmark_config.get_benchmark_config(spec)
+    swept = benchmark_config.apply_concurrency_sweeps(
+        config, spec, DeviceTypes.SUPER_CLUSTER
+    )
+
+    assert swept.tasks[0] == config.tasks[0]
+    by_shape = {}
+    for p in _text_sweep(swept):
+        by_shape.setdefault((p.isl, p.osl), set()).add(p.max_concurrency)
+    assert by_shape[(128, 128)] == {1, 2, 4, 8}
+    assert all(max(c) <= 8 for c in by_shape.values())
+
+
+def test_max_concurrency_env_leaves_out_reference_rows_above_it(monkeypatch):
+    """A reference row keeps the concurrency its targets were measured at."""
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    def reference_rows(spec):
+        rows = benchmark_config.get_benchmark_config(spec).tasks[0].param_map
+        return rows[spec.device_type]
+
+    spec = next(
+        s
+        for s in MODEL_SPECS.values()
+        if s.model_type == ModelType.LLM
+        and {1} < {p.max_concurrency for p in reference_rows(s)}
+    )
+    uncapped = reference_rows(spec)
+
+    monkeypatch.setenv("BENCHMARK_MAX_CONCURRENCY", "1")
+    capped = reference_rows(spec)
+    assert capped == [p for p in uncapped if p.max_concurrency == 1]
+
+
+def test_sweep_stops_at_a_model_s_input_ceiling(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = replace(_super_cluster_spec(1048576), model_name="Kimi-K3.1-Pro")
+
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+    assert max(p.isl for p in sweep) == 1014784  # not the shared 1,023,872 point
+
+
+def test_reference_rows_are_all_kept_without_the_cap(monkeypatch):
+    """Rows without isl/osl can sit above the spec's max_concurrency."""
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    for spec in MODEL_SPECS.values():
+        rows = benchmark_config.get_benchmark_config(spec).tasks[0].param_map
+        assert len(rows[spec.device_type]) == len(spec.device_model_spec.perf_reference)
 
 
 def test_gemma4_default_entries_gate_at_their_max_users():

@@ -58,14 +58,36 @@ def generate_code_link(repo_url: str, revision: Optional[str], code_path: str) -
     return f"{repo_url}/tree/{revision}/{code_path}"
 
 
+# Implementations whose code lives in tenstorrent/agentic-models are served by the vLLM
+# server image that repository builds, not by the image built from this one. A release
+# publishes that image under its own package, so the two never share a name.
+AGENTIC_MODELS_REPO_URL = "https://github.com/tenstorrent/agentic-models"
+AGENTIC_MODELS_RELEASE_IMAGE = (
+    "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server"
+)
+
+
+def is_agentic_models_impl(impl: Optional["ImplSpec"]) -> bool:
+    """Whether an implementation's code lives in tenstorrent/agentic-models."""
+    return impl is not None and impl.repo_url == AGENTIC_MODELS_REPO_URL
+
+
 def generate_default_docker_link(
     version: Optional[str],
     tt_metal_commit: Optional[str],
     vllm_commit: Optional[str],
     inference_engine: str = "",
     multihost: bool = False,
+    impl: Optional["ImplSpec"] = None,
 ) -> str:
     _default_docker_tag = generate_docker_tag(version, tt_metal_commit, vllm_commit)
+    if is_agentic_models_impl(impl):
+        if not vllm_commit:
+            raise ValueError(
+                "Cannot generate docker link: an agentic-models implementation is "
+                "served by a vLLM image, vllm_commit is required"
+            )
+        return f"{AGENTIC_MODELS_RELEASE_IMAGE}:{_default_docker_tag}"
     if vllm_commit is not None:
         if multihost:
             _default_docker_repo = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-multihost-ubuntu-22.04-amd64"
@@ -268,9 +290,16 @@ class ImplSpec:
     # right for an implementation in tt-metal; one in another repository sets its own.
     code_revision: Optional[str] = None
 
-    def source_revision(self, tt_metal_commit: Optional[str]) -> Optional[str]:
-        """The revision source links use: ``code_revision``, else ``tt_metal_commit``."""
-        return self.code_revision or tt_metal_commit
+    def source_revision(
+        self, tt_metal_commit: Optional[str], released: Optional[str] = None
+    ) -> Optional[str]:
+        """The revision source links use.
+
+        ``released`` is the one a release recorded for an entry (a prod template's
+        ``code_revision``: the commit its image was built from). Else this
+        implementation's own ``code_revision``, else ``tt_metal_commit``.
+        """
+        return released or self.code_revision or tt_metal_commit
 
 
 tt_transformers_impl = ImplSpec(
@@ -300,6 +329,15 @@ qwen3_32b_galaxy_impl = ImplSpec(
 gpt_oss_impl = ImplSpec(
     impl_id="gpt_oss",
     impl_name="gpt-oss",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/gpt_oss",
+)
+# gpt-oss DFlash on the plugin's speculative contract (z-lab drafter, vLLM-scheduled
+# drafts); the same models/demos/gpt_oss code, a separate impl so a model spec can
+# offer it next to plain decode for the same (model, device).
+gpt_oss_dflash_impl = ImplSpec(
+    impl_id="gpt_oss_dflash",
+    impl_name="gpt-oss-dflash",
     repo_url="https://github.com/tenstorrent/tt-metal",
     code_path="models/demos/gpt_oss",
 )
@@ -565,6 +603,16 @@ nemotron35_lightning_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
 
+# Nanbeige/Nanbeige4.3-33B TP4 (dense Llama)
+nanbeige43_33b_qb2_impl = ImplSpec(
+    impl_id="nanbeige43_33b_qb2",
+    impl_name="nanbeige43-33b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nanbeige_4_3_33b/vllm",
+    # agentic-models #356 (merged as 6cd5b7c0): the Nanbeige package on tt-metal 37178622; its own revision, after the shared one.
+    code_revision="6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00",
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -625,7 +673,8 @@ glm53_flash_mtp_mu_impl = ImplSpec(
 )
 
 # the 1 M agentic-loop profile: the B 16 1 M build with narrow width 4, exact prefix snapshots + the host tier, and the
-# sparse multi-user MTP steps (4 x 3, 8 x 1, a lone user's 1 x 3; the MTP state in the snapshots; synchronous)
+# sparse multi-user MTP steps (4 x 3, 8 x 1, a lone user's 1 x 3, and the 8-row halves 2 x 3 / 4 x 1 when the live
+# users all sit on one half; the MTP state in the snapshots; synchronous)
 glm53_flash_1m_impl = ImplSpec(
     impl_id="glm53_flash_1m",
     impl_name="glm53-flash-1m",
@@ -650,6 +699,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen36_27b_qb2": qwen36_27b_qb2_impl,
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
+    "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,
@@ -661,6 +711,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "llama31_8b_qb2": llama31_8b_qb2_impl,
     "qwen3_32b_galaxy": qwen3_32b_galaxy_impl,
     "gpt_oss": gpt_oss_impl,
+    "gpt_oss_dflash": gpt_oss_dflash_impl,
     "deepseek_r1_galaxy": deepseek_r1_galaxy_impl,
     "whisper": whisper_impl,
     "speecht5_tts": speecht5_impl,
@@ -714,6 +765,13 @@ class KnownIssue:
         return task_name is not None and self.task_name == task_name
 
 
+# vllm bench serve (backend, endpoint) per DeviceModelSpec.benchmark_endpoint.
+BENCHMARK_ENDPOINTS = {
+    "chat": ("openai-chat", "/v1/chat/completions"),
+    "completions": ("openai", "/v1/completions"),
+}
+
+
 @dataclass(frozen=True)
 class DeviceModelSpec:
     """
@@ -748,6 +806,12 @@ class DeviceModelSpec:
     # num_calls = num_batches * max_concurrency.
     # Uniform default of 3 across all image models; override per model in the YAML spec
     image_benchmark_num_batches: int = 3
+    # OpenAI endpoint the LLM benchmark (vllm bench serve) drives: "chat"
+    # (/v1/chat/completions, the default) or "completions" (/v1/completions,
+    # no chat template or chat-output parsing). gpt-oss uses "completions": the
+    # benchmark's ignore_eos generates past the Harmony stop token, which the
+    # chat parser rejects (vllm-project/vllm#59254, fixed in vLLM 0.32).
+    benchmark_endpoint: str = "chat"
     # Modalities this device profile serves when narrower than the template's
     # ``supported_modalities`` (a board that serves the text model only inside
     # a multimodal entry). None inherits the template's list.
@@ -759,6 +823,12 @@ class DeviceModelSpec:
 
     def validate_data(self):
         """Validate that required specification is present."""
+        if self.benchmark_endpoint not in BENCHMARK_ENDPOINTS:
+            raise ValueError(
+                f"benchmark_endpoint must be one of {sorted(BENCHMARK_ENDPOINTS)}, "
+                f"got {self.benchmark_endpoint!r}"
+            )
+
         # vllm_args.data_parallel_external_lb (vLLM's one server per DP rank behind an external load balancer): the
         # launcher (vllm-tt-metal/src/run_vllm_api_server.py) runs data_parallel_size independent engines, one per
         # device group it discovers as vllm-tt-plugin's standard DP does (a Galaxy's 1 x 8 rows for 4), behind
@@ -979,6 +1049,7 @@ class ModelSpec:
                 self.vllm_commit,
                 inference_engine=self.inference_engine,
                 multihost=self.device_type.is_multihost(),
+                impl=self.impl,
             )
             object.__setattr__(self, "docker_image", _default_docker_link)
 
@@ -1434,6 +1505,10 @@ class ModelSpecTemplate:
                 device_model_spec_with_perf = replace(
                     device_model_spec, perf_reference=perf_reference
                 )
+                # A release can record the commit an entry's image was built from
+                # (prod only, see ProdModelSpecTemplate.code_revision). Its link names
+                # that commit; without one ModelSpec links as the implementation says.
+                released_revision = getattr(self, "code_revision", None)
                 spec = ModelSpec(
                     # Core identity
                     device_type=device_type,
@@ -1457,6 +1532,11 @@ class ModelSpecTemplate:
                     repacked=self.repacked,
                     version=getattr(self, "version", None),
                     docker_image=getattr(self, "docker_image", None),
+                    code_link=generate_code_link(
+                        self.impl.repo_url, released_revision, self.impl.code_path
+                    )
+                    if released_revision
+                    else None,
                     status=self.status,
                     override_tt_config=device_model_spec.override_tt_config,
                     supported_modalities=self.supported_modalities,
@@ -1485,6 +1565,12 @@ class ProdModelSpecTemplate(ModelSpecTemplate):
     tt_metal_commit: str
     version: str
     vllm_commit: Optional[str] = None
+    # The commit of impl.repo_url the released image was built from, when the
+    # release knows it. Written for an entry served from the agentic-models image:
+    # the image tag names the tt-metal and vLLM commits but not the agentic-models
+    # one, and the revision the implementation names (ImplSpec.code_revision) is
+    # typed once while the image moves on. Source links prefer this value.
+    code_revision: Optional[str] = None
 
 
 # Catalog data lives in workflows/model_specs/catalog.yaml.

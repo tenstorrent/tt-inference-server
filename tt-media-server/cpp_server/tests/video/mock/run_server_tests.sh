@@ -67,6 +67,17 @@ run_phase() {  # run_phase <phase> <extra server_cases args> -- <server env...>
       rc=1
     fi
   fi
+  if [[ "$phase" == "main" ]]; then
+    # check_sync_client_gone: the queued one is skipped, the running one's mp4 deleted
+    for want in "Skipping sync task" "mp4 discarded"; do
+      if grep -q "$want" "$OUT/$phase.log"; then
+        echo "PASS  $phase: sync client hung up (log: ${want})"
+      else
+        echo "FAIL  $phase: the server log does not show '${want}'"
+        rc=1
+      fi
+    done
+  fi
   if [[ "$phase" == "i2v" ]]; then
     # the media must reach the runner (the mock logs what it received)
     want="image_prompts 1"
@@ -105,4 +116,11 @@ run_phase cancel-race "" -- "DEVICE_IDS=(0),(1)" TT_MEDIA_TEST_PRECLAIM_DELAY_MS
 # The routes a deployment serves depend on MODEL_RUNNER (the mock runner ignores
 # it, so these phases only exercise the API: routes, submit checks, the echo).
 run_phase i2v "" -- MODEL_RUNNER=tt-wan2.2-i2v TT_VIDEO_MOCK_WRITE_FILE=$WRITE
+# Media URLs: only hosts on MEDIA_URL_ALLOWED_DOMAINS (the test starts its own HTTP
+# server on 127.0.0.1), a download cap, a redirect limit, a URL length limit.
+run_phase media-url "" -- MODEL_RUNNER=tt-wan2.2-i2v TT_VIDEO_MOCK_WRITE_FILE=$WRITE \
+  MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1 MEDIA_URL_MAX_BYTES=2000000 MEDIA_URL_MAX_REDIRECTS=3 \
+  MEDIA_URL_MAX_LENGTH=256
+run_phase ref2va "" -- MODEL_RUNNER=tt-minimax-h3-ref2va MEDIA_URL_ALLOWED_DOMAINS=127.0.0.1
+run_phase fl2va "" -- MODEL_RUNNER=tt-minimax-h3-fl2va
 exit $rc

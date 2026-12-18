@@ -900,3 +900,21 @@ class TestVersionParsers:
         assert parse_image_version("ghcr.io/foo/bar:latest") is None
         assert parse_image_version("ghcr.io/foo/bar") is None
         assert parse_image_version(None) is None  # type: ignore[arg-type]
+
+
+def test_every_blackhole_galaxy_video_model_has_an_eval_config():
+    """A release run needs one (see validate_setup), dev-only models included."""
+    from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+    from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+    repos = {
+        spec.hf_model_repo
+        for template in load_templates_from_yaml(
+            _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
+        )
+        for spec in template.expand_to_specs()
+        if spec.device_type.name == "BLACKHOLE_GALAXY"
+    }
+
+    assert repos
+    assert sorted(repos - set(ALL_EVAL_CONFIGS)) == []

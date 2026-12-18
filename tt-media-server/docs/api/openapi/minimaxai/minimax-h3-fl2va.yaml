@@ -658,7 +658,7 @@ components:
       title: MiniMaxH3FL2VARequest
       description: 'Shared by every MiniMax-H3 FL2VA deployment, whatever its sampling
 
-        (e.g. `tenstorrent/minimax-h3-fl2va-lightx2v`).'
+        (e.g. `lightx2v/minimax-h3-fl2va-lightx2v`).'
     Seed:
       type: integer
       maximum: 2147483647.0

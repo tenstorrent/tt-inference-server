@@ -30,6 +30,15 @@ class IDiTRunner {
   /** validate() + the pipeline call, without exporting: what the other ranks
    *  of a multihost mesh run (only rank 0 keeps the output). */
   virtual void infer(const DiTRequest& request) = 0;
+  /** Shallow canary probe. One host: nothing to do (reaching the call is the
+   *  proof). A mesh across hosts: every other rank must answer. */
+  virtual void checkAlive() {}
+  /** Deep canary probe: a small computation on every chip of the open mesh,
+   *  checked on the host (python/cpp_dit_adapters/device_check.py); every rank
+   *  of a mesh across hosts uses the same `seed`. Throws on a wrong result;
+   *  does not return while the device hangs. Same thread as the requests,
+   *  never next to one. The default does nothing. */
+  virtual void checkDevice(int /*seed*/) {}
   virtual void close() = 0;
 };
 

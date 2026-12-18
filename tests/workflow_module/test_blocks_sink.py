@@ -107,6 +107,55 @@ def test_report_id_uses_full_repo_escaped_matching_block_ids():
     assert "/" not in report_id  # filename-safe
 
 
+def test_report_id_is_fixed_with_the_first_envelope():
+    """The id names the report files, so it must not change while a run goes on.
+
+    The LLM eval and benchmark runners send no ``report_id``: it is synthesised
+    from the model and ``generated_at``. The agentic runner sends one of its own
+    (``sweep_envelope``). A release run puts both into one accumulator.
+    """
+    model = {
+        "model_name": "Qwen3.6-27B",
+        "model_repo": "Qwen/Qwen3.6-27B",
+        "device": "P300X2",
+    }
+    acc = BlockAccumulator()
+    acc.accept(
+        [_eval_block()],
+        envelope={**model, "generated_at": "2026-12-05T06:09:47+00:00"},
+    )
+    first = acc.build_schema().report_id
+
+    acc.accept(
+        [_eval_block()],
+        envelope={
+            **model,
+            "generated_at": "2026-12-05 09:01:59",
+            "report_id": "id_qwen36-27b-qb2_Qwen3.6-27B_p300x2_2026-12-05_09-01-59",
+        },
+    )
+
+    assert first == "Qwen__Qwen3.6-27B_2026-12-05T060947+0000"
+    assert acc.build_schema().report_id == first
+
+
+def test_report_id_of_the_first_envelope_is_kept():
+    acc = BlockAccumulator()
+    acc.accept([_eval_block()], envelope={**SWEEP_ENVELOPE, "report_id": "id_first"})
+    acc.accept([_eval_block()], envelope={**SWEEP_ENVELOPE, "report_id": "id_later"})
+
+    assert acc.build_schema().report_id == "id_first"
+
+
+def test_clear_frees_the_report_id_for_the_next_run():
+    acc = BlockAccumulator()
+    acc.accept([_eval_block()], envelope={**SWEEP_ENVELOPE, "report_id": "id_first"})
+    acc.clear()
+    acc.accept([_eval_block()], envelope={**SWEEP_ENVELOPE, "report_id": "id_next"})
+
+    assert acc.build_schema().report_id == "id_next"
+
+
 def test_build_schema_round_trips_through_report_generator(tmp_path: Path):
     acc = BlockAccumulator()
     acc.accept([_benchmark_block(), _eval_block()], envelope=SWEEP_ENVELOPE)

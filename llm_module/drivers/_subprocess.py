@@ -7,6 +7,9 @@
 Drivers are self-contained per the design — but every one of them
 shells out to a tool and reads back a JSON file. Keeping that in one
 place avoids five copies of the same try/except.
+
+Logged commands show secret values as ``<redacted>``: the run log is uploaded
+with the CI artifact, where GitHub's secret masking does not apply.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
@@ -21,6 +25,23 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from utils.model_naming import slugify_model_id
 
 logger = logging.getLogger(__name__)
+
+_REDACTED = "<redacted>"
+_SECRET_FLAGS = frozenset({"--api-key"})
+_SECRET_VALUE = re.compile(r"(?i)(bearer\s+|(?:api[_-]?key|token)=)\S+")
+
+
+def _redacted_command(cmd: Sequence[str]) -> str:
+    """Join ``cmd`` for logging, with every secret value shown as ``<redacted>``."""
+    words: List[str] = []
+    after_flag = False
+    for arg in map(str, cmd):
+        if after_flag:
+            words.append(_REDACTED)
+        else:
+            words.append(_SECRET_VALUE.sub(r"\g<1>" + _REDACTED, arg))
+        after_flag = arg in _SECRET_FLAGS
+    return " ".join(words)
 
 
 def run_command(
@@ -36,7 +57,7 @@ def run_command(
     child is killed and 124 is returned (matching ``/usr/bin/timeout``)
     so callers can treat it as a normal nonzero exit and move on.
     """
-    logger.info("Executing: %s", " ".join(str(c) for c in cmd))
+    logger.info("Executing: %s", _redacted_command(cmd))
     full_env = dict(os.environ)
     if env:
         full_env.update(env)
@@ -52,7 +73,7 @@ def run_command(
         logger.error(
             "Command exceeded timeout of %.0fs and was killed: %s",
             timeout_s,
-            " ".join(str(c) for c in cmd),
+            _redacted_command(cmd),
         )
         return 124
     return proc.returncode

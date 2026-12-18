@@ -10,6 +10,8 @@
 #   kernel_cache/                cache tree captured with run.py --kernel-cache-dir
 #   kernel_cache_manifest.json   output of kernel-cache manifest
 #   tt_weights_download.py       scripts/tt_weights_download.py
+#   tt_weights_manifest.json     output of tt-weights upload, only with
+#                                --weights-manifest; build-image adds its COPY line
 #
 # tt-metal reuses a kernel cache only at the absolute path it was written at, so
 # the tree goes to the capture path and TT_METAL_CACHE points there. tt-metal

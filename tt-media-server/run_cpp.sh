@@ -14,5 +14,61 @@
 # copy of the .so, so the preload override that distinguished build-tree from
 # install-tree copies is no longer needed.
 
+# Multihost across machines (video service). TT_VIDEO_MULTIHOST_HOSTS="h0,h1,h2,h3" starts the
+# server under `tt-run`, one MPI rank per host, as ONE mesh over those hosts: rank 0 serves HTTP and
+# runs the model in lockstep with the other ranks (see cpp_server/docs/VIDEO_SERVICE.md, "Multihost").
+# The quad (DEVICE=galaxy_quad, a 4x32 mesh over four Blackhole Galaxies) is four hosts. tt-run
+# discovers which host sits where in the physical ring, so the order of the list does not matter.
+# This script runs where tt-run reaches every host over ssh without a password, as the user the ranks
+# run as: on the quad that is a controller container next to one sshd worker container per host
+# (vllm-tt-metal/multihost_entrypoint.sh, sshd on port 2200).
+#   TT_VIDEO_MULTIHOST_HOSTS          hostnames, comma-separated, one rank each
+#   TT_VIDEO_MULTIHOST_MGD            mesh graph descriptor; default for 4 hosts: tt-metal's
+#                                     32x4_quad_bh_galaxy_torus_xy
+#   TT_VIDEO_MULTIHOST_TCP_INTERFACE  network interface MPI uses between the hosts
+#   TT_VIDEO_MULTIHOST_MPI_ARGS       more mpirun arguments, e.g. "--prefix /opt/openmpi-v5.0.7-ulfm"
+#   TT_VIDEO_MULTIHOST_ENV            names of more variables to hand to every rank (a secret such as
+#                                     OPENAI_API_KEY then shows in the process list of every host)
+#   TT_VIDEO_MULTIHOST_DRY_RUN=1      print the command, start nothing
+# tt-run hands TT_*, ARCH_* and MESH_* variables to the ranks by itself. A rank is started by sshd, which
+# gives it none of the container's environment, so the variables the server needs are re-exported here.
+if [ -n "${TT_VIDEO_MULTIHOST_HOSTS:-}" ]; then
+  MH_HOSTS="${TT_VIDEO_MULTIHOST_HOSTS// /}"
+  MH_HOST_COUNT=$(echo "$MH_HOSTS" | tr ',' '\n' | grep -c .)
+  MH_MGD="${TT_VIDEO_MULTIHOST_MGD:-}"
+  if [ -z "$MH_MGD" ]; then
+    if [ "$MH_HOST_COUNT" != "4" ]; then
+      echo "TT_VIDEO_MULTIHOST_MGD is required unless there are four hosts (the quad), got $MH_HOST_COUNT" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+    MH_MGD="${TT_METAL_HOME:-/home/container_app_user/tt-metal}/tt_metal/fabric/mesh_graph_descriptors/32x4_quad_bh_galaxy_torus_xy_graph_descriptor.textproto"
+  fi
+  MH_TTRUN="tt-run"
+  if ! command -v tt-run >/dev/null 2>&1 && [ -x "${PYTHON_ENV_DIR:-}/bin/tt-run" ]; then
+    MH_TTRUN="$PYTHON_ENV_DIR/bin/tt-run"
+  fi
+  MH_EXPORTS=""
+  for MH_NAME in PATH LD_LIBRARY_PATH PYTHONPATH PYTHON_ENV_DIR MODEL_SERVICE MODEL_RUNNER MODEL DEVICE \
+                 DEVICE_IDS MODEL_WEIGHTS_DIR CACHE_ROOT HF_HOME HF_HUB_OFFLINE SERVER_MODE ${TT_VIDEO_MULTIHOST_ENV:-}; do
+    if [ -n "${!MH_NAME+x}" ]; then
+      MH_EXPORTS="$MH_EXPORTS export $MH_NAME=$(printf '%q' "${!MH_NAME}");"
+    fi
+  done
+  # a rank's working directory is its own; the server and the virtual environment are at the same
+  # place on every host because every host runs the same image
+  MH_CMD="$MH_EXPORTS [ -f \"\$PYTHON_ENV_DIR/bin/activate\" ] && . \"\$PYTHON_ENV_DIR/bin/activate\"; cd '$PWD/cpp_server' && exec ./build/tt_media_server_cpp -p 8000"
+  MH_ARGS=(-m "$MH_MGD" --hosts "$MH_HOSTS")
+  if [ -n "${TT_VIDEO_MULTIHOST_TCP_INTERFACE:-}" ]; then
+    MH_ARGS+=(--tcp-interface "$TT_VIDEO_MULTIHOST_TCP_INTERFACE")
+  fi
+  MH_ARGS+=(--mpi-args "${TT_VIDEO_MULTIHOST_MPI_ARGS:+$TT_VIDEO_MULTIHOST_MPI_ARGS }--tag-output")
+  echo "multihost: $MH_HOST_COUNT hosts ($MH_HOSTS), mesh graph descriptor $MH_MGD" >&2
+  if [ "${TT_VIDEO_MULTIHOST_DRY_RUN:-0}" = "1" ]; then
+    echo "multihost (dry run):$(printf ' %q' "$MH_TTRUN" "${MH_ARGS[@]}" bash -c "$MH_CMD")" >&2
+    return 0 2>/dev/null || exit 0
+  fi
+  exec "$MH_TTRUN" "${MH_ARGS[@]}" bash -c "$MH_CMD"
+fi
+
 cd cpp_server
 ./build/tt_media_server_cpp -p 8000

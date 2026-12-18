@@ -92,6 +92,78 @@ Nothing from the Python `tt-media-server` is loaded, so `TT_PYTHON_PATH` is not 
 `cpp_server/python`). Details and troubleshooting (chip reset,
 tracing) are in [tests/video/real_device/README.md](../tests/video/real_device/README.md).
 
+With `run.py`, the models listed in `_CPP_VIDEO_RUNNERS` (`workflows/run_docker_server.py`)
+start on this server instead of the Python one, on the devices of their mesh table this
+server has been run on (other devices keep the Python server): the script sets `SERVER_MODE=cpp`, `MODEL_SERVICE=video`, `MODEL_RUNNER`, `DEVICE` and
+`DEVICE_IDS`, the cache folders (but no tt_dit weight cache for Mochi-1, see
+[Known limitations](#known-limitations)), and a raised open-file limit (tt-metal keeps a lock file per
+chip). Today that is Mochi-1 on a Blackhole Galaxy, LTX-2.3 distilled, which is in the
+dev catalog (`HF_TOKEN` needs access to both gated repos), and the Wan2.2 I2V fine-tunes
+AniSora, Distill, LoRA and Lightning, on a Blackhole Galaxy:
+
+```bash
+python3 run.py --model mochi-1-preview --tt-device blackhole_galaxy --workflow server --docker-server
+python3 run.py --model LTX-2.3-distilled --tt-device blackhole_galaxy --workflow server --docker-server --dev-mode
+python3 run.py --model Wan2.2-I2V-Lightning --tt-device blackhole_galaxy --workflow server --docker-server
+```
+
+The weight switches of these runners (`LORA_HIGH_PATH`, `LORA_LOW_PATH`,
+`ANISORA_LOCAL_DIR`, `LIGHTX2V_LOCAL_DIR`, `TT_DIT_ALLOW_HF_DOWNLOAD`, see
+[Models](#models)) are per host, so `run.py` has no values for them. It passes on those in
+the `env_vars` of the model's spec, in `.env`, or in the shell that runs it. LoRA has no
+default weights: without `LORA_HIGH_PATH` or `LORA_LOW_PATH`, `run.py` stops before the
+container starts, and the server itself refuses to start (the path is a path inside the
+container). The other three variants fall back to the Hugging Face cache or a download.
+
+Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
+Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
+`TT_VIDEO_MULTIHOST_HOSTS` lists the hosts, one rank each; rank 0 serves HTTP, the others
+follow it (see `include/runtime/dit/dit_multihost.hpp`):
+
+```bash
+TT_VIDEO_MULTIHOST_HOSTS=host0,host1,host2,host3 \
+TT_VIDEO_MULTIHOST_TCP_INTERFACE=<nic between the hosts> \
+MODEL_SERVICE=video MODEL=Wan2.2-T2V-A14B-Diffusers MODEL_RUNNER=tt-wan2.2 DEVICE=galaxy_quad \
+TT_DIT_CACHE_DIR=<cache on storage every host sees> \
+DEVICE_IDS="(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31)" \
+TT_VIDEO_MULTIHOST_MPI_ARGS="--prefix /opt/openmpi-v5.0.7-ulfm --bind-to none" \
+TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS=120000 \
+bash run_cpp.sh
+```
+
+`DEVICE_IDS` is the 32 chips of one host (the default is `(0)`); `--prefix` is the Open MPI of
+the image. Every run on the quad set these three, with the router sync timeout that
+`workflows/model_specs/dev/video.yaml` uses; none was run without them.
+
+`tt-run` has to reach every host over ssh without a password, as the user the ranks run
+as (on the quad: one sshd worker container per host and a controller container, as in
+`vllm-tt-metal/multihost_entrypoint.sh`). It finds out which host sits where in the
+physical ring, so the host order does not matter. The variables are in the header of
+`run_cpp.sh`; `TT_VIDEO_MULTIHOST_DRY_RUN=1` prints the `tt-run` command. The tt_dit
+weight cache keeps one folder per host's part of the mesh, so one cache directory on
+shared storage works.
+
+`tt-wan2.2` (T2V) and `tt-wan2.2-i2v` (I2V) run on the quad, asynchronously and with
+`?async=false`, at 1280x720 with 81 frames. The I2V pipeline resolves its checkpoint through
+the Hugging Face cache, so give every rank `HF_HOME` and `HF_HUB_CACHE`
+(`TT_VIDEO_MULTIHOST_ENV="HF_HUB_OFFLINE HF_HUB_CACHE"`).
+
+Stop the server by sending SIGTERM to rank 0 only (in the controller:
+`pkill -TERM -f '^[.]/build/tt_media_server_cpp'`): rank 0 closes the mesh and the other
+ranks follow. SIGTERM to every rank at once (`docker stop`, `tt-run` interrupted) makes the
+followers exit first, rank 0 aborts, and the chips need a board reset.
+
+Limits seen on the quad (tt-metal main 5c39df5; the Wan pipeline of 555f240 does not take the
+`height` argument):
+
+- Only 1280x720 was run (the server picks it for any mesh of 32 or more chips). A pipeline built
+  for 480p aborts the warmup on the quad: the number of SDPA q chunks must divide the core grid,
+  and the tuned chunk table for the quad has a 720p entry only (a tt-metal change).
+- Ready after start, warm weight cache: about 6.5 to 9 min for T2V and 13 min for I2V. The first
+  start converts the weights into the tt_dit cache (about 9 min per Wan transformer).
+- `POST .../cancel` on a running job answers `cancelling` at once, but the job ends only when the
+  device run ends (up to 49 s at 40 steps); a queued job is cancelled at once.
+
 Mock runner (no device, for development and CI-style checks):
 [tests/video/mock/README.md](../tests/video/mock/README.md).
 
@@ -102,27 +174,51 @@ While the model warms up (can take minutes) `POST` returns `503` with
 
 `MODEL_RUNNER` selects the model. `src/runtime/dit/` is the C++ server's version of the
 Python server's `tt_model_runners/dit_runners.py` for **Wan2.2 text-to-video and
-image-to-video**, the two models that have been run on a device. The other runners of
-that file (the Wan2.2 fine-tunes, Mochi-1, LTX-2.3, MiniMax-H3, the image models) are
-not served by this server yet; they are kept on a working branch and will follow once
-they are tested. The values (mesh shapes, fabric, trace regions, pipeline arguments,
-mp4 encoding) are copied by hand from the Python server; a test compares the mesh
-table with the Python server's config.
+image-to-video**, **Mochi-1** and the four Wan2.2 I2V fine-tunes (AniSora, Distill,
+LoRA, Lightning), and of
+`tt_model_runners/generation_runners.py` for **LTX-2.3 distilled**, which has run on one
+Blackhole Galaxy through this server. The other runners of those files (MiniMax-H3,
+the image models) are not served by this server
+yet; they are kept on working branches and will follow once they are tested. The values
+(mesh shapes, fabric, trace regions, pipeline arguments, mp4 encoding) are copied by hand
+from the Python server; a test compares the mesh table with the Python server's config.
 
 What is C++ and what is Python:
 
 | | |
 |---|---|
-| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
+| C++ (`src/runtime/dit/`) | the model classes (`DiTModel`, `WanModel`, `WanI2VModel` and the fine-tunes below, `LtxModel`), the registry, the mesh and fabric parameters, opening and closing the mesh through ttnn, request parsing and validation, the arguments of each pipeline call, warmup, the ffmpeg encoding (mp4, and mp4 with AAC sound) |
 | Python (`python/cpp_dit_adapters/`) | per model a function that builds the `tt_dit` pipeline and one that calls it. Nothing else: no validation, no export, no configuration |
 
-The pipelines themselves (`WanPipeline`, `WanPipelineI2V`) exist only in Python, in
-tt-metal.
+The pipelines themselves (`WanPipeline`, `WanPipelineI2V`, `MochiPipeline`,
+`LTXDistilledPipeline`) exist only in Python, in tt-metal.
 
 | `MODEL_RUNNER` | Input | `DEVICE` |
 |---|---|---|
 | `tt-wan2.2` | text | n150, t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-wan2.2-i2v` | text + `image_prompts` | as `tt-wan2.2`, without n150 |
+| `tt-wan2.2-i2v-anisora` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-wan2.2-i2v-distill` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-wan2.2-i2v-lora` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-wan2.2-i2v-lightning` | text + `image_prompts` | bh-galaxy, galaxy_quad |
+| `tt-mochi-1` | text | t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
+| `tt-ltx-2.3-distilled` | text | galaxy, bh-galaxy (mesh 4x8, Ring fabric) |
+
+The fine-tunes use the 720p I2V pipeline of the Blackhole Galaxy and differ from
+`tt-wan2.2-i2v` as the Python server's runners do:
+
+| `MODEL_RUNNER` | Steps | Guidance (high, low) | Negative prompt | Weights |
+|---|---|---|---|---|
+| `tt-wan2.2-i2v-anisora` | 8, the request is ignored | 3.5, 3.5 | yes | `IndexTeam/Index-anisora` (`V3.2/`), from the HF cache or `ANISORA_LOCAL_DIR`; `TT_DIT_ALLOW_HF_DOWNLOAD=1` allows a download |
+| `tt-wan2.2-i2v-distill` | 4, the request is ignored | 1.0, 1.0 | no | `lightx2v/Wan2.2-Distill-Models`, from the HF cache or `LIGHTX2V_LOCAL_DIR`; `TT_DIT_ALLOW_HF_DOWNLOAD=1` allows a download |
+| `tt-wan2.2-i2v-lora` | the request | 4.0, 3.0 | yes | the files in `LORA_HIGH_PATH` and `LORA_LOW_PATH` (at least one is required) |
+| `tt-wan2.2-i2v-lightning` | 4, the request is ignored | 1.0, 1.0 | no | `lightx2v/Wan2.2-Lightning`, downloaded into the HF cache unless `LORA_HIGH_PATH` / `LORA_LOW_PATH` name the files; no CFG pass, boundary ratio 0.875 |
+
+All four also need the base `Wan-AI/Wan2.2-I2V-A14B-Diffusers` checkpoint. AniSora and
+Distill start with the fast image-encode switches
+(`WAN_ANISORA_*` / `WAN_DISTILL_*`: `FAST_VAE_ENCODER`, `ENCODER_T_OUT_1`,
+`ONDEVICE_COND`) set to `1` unless the environment already sets them, and open the mesh
+with a 200 MB trace region on a Blackhole Galaxy (125 MB for the others).
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 
@@ -150,6 +246,18 @@ is text-only and ignores `image_prompts`):
 
 Model-specific limits are checked by the runner; a request it refuses fails as a job
 with the runner's message.
+
+LTX-2.3 distilled (`tt-ltx-2.3-distilled`) serves one shape: 1920x1088 (width x height),
+153 frames, 25 fps (the traces are built for it). The runner refuses `aspect_ratio` other than `16:9`, an
+`fps`, `height` or `width` other than these, and a `num_frames` or `duration` that does
+not give 153 frames. The pipeline writes the mp4, with its own audio track, and the
+server serves that file (result kind `path`); it is not re-encoded. The weights are
+the ones of the Python server (see `RUNBOOK_ltx23_distilled.md` in `tt-media-server`):
+`ltx-2.3-22b-distilled-1.1.safetensors` from `Lightricks/LTX-2.3` and
+`google/gemma-3-12b-it-qat-q4_0-unquantized`, both gated on Hugging Face, and
+`TT_DIT_CACHE_DIR` for the `tt_dit` weight cache. The device parameters are the Wan2.2
+ring with `l1_small_size` 32768 and a trace region of 500,000,000 bytes (the Python
+runner's values); the trace region is set only when the model runs traced.
 
 To add a model: write a `DiTModel` subclass (or a subclass of `WanModel`) in
 `src/runtime/dit/`: pass a `ModelSpec` (mesh per `DEVICE`, checkpoint, defaults), and
@@ -406,13 +514,17 @@ Test-only hooks (never set in production): `TT_VIDEO_MOCK_DELAY_MS`,
 ## Canary monitor
 
 A port of the Python server's `health_monitoring/canary_monitor.py`
-(`services/canary_monitor.hpp`), in both execution modes. While no request is in
-flight, the service sends a probe the same way requests go (worker mode: a task
+(`services/canary_monitor.hpp`), in both execution modes. While no request is
+running, the service sends a probe the same way requests go (worker mode: a task
 with `FLAG_CANARY` on the shm queue; in process: a slot the runner thread takes
 before its next task). The runner answers it with `healthCheck(deep)` instead
 of running the model. Consecutive misses (timeout, error, false) move the state
-`healthy` -> `suspect` -> `dead`; a real request in flight counts as proof of
-life and clears the misses.
+`healthy` -> `suspect` -> `dead`; a request a runner has taken and is working
+on counts as proof of life and clears the misses. A request that merely waits
+in the queue never counts, in any state: it may sit behind a wedged runner. A
+probe queues behind a running job and would time out for as long as it runs. A device that hangs in the middle of a job is
+therefore not caught by the canary while that job counts as running; the job
+becomes `failed` (`stale_job`) after `JOB_MAX_STUCK_TIME_SECONDS`.
 
 - **Shallow probe:** the worker loop or the runner thread takes work.
 - **Deep probe** (every Nth probe, off by default): also a small computation on
@@ -457,7 +569,11 @@ life and clears the misses.
   turns the purge off.
 - **Synchronous requests** (`?async=false`) have no job record: the mp4 is read into
   the response and deleted at once, so the whole video is held in memory while it
-  is sent.
+  is sent. The reply is built on its own threads, not the runner's. In process
+  mode the mp4 of a sync request is not made faststart (it is never streamed from
+  disk), and a sync request whose client disconnected while it waited is skipped
+  (`408`, the runner never sees it). A client that leaves while its video runs
+  does not stop it: the mp4 is deleted unread.
 - **Deletion is confined** to `TT_VIDEO_OUTPUT_DIR`: a result path outside it is
   never deleted (`..` and symlinks are resolved first).
 - **A stuck job is only marked failed.** The worker process is not interrupted; if
@@ -473,6 +589,20 @@ life and clears the misses.
   exits with code 1 without closing the device, so the next start needs
   `tt-smi -r`. `tt_video_server_overhead_seconds{phase="request_write"|"shm_enqueue"}`
   has no samples in this mode (there is no request file and no shm queue).
+- **Stage times.** The device runner times the two stages of a Wan2.2 generation, the
+  sampling loop and the VAE decode, and the server exports them as the histograms
+  `tt_video_denoise_seconds` and `tt_video_vae_decode_seconds`, labelled with
+  `device_id` (the device group of the worker) and `resolution` (`WxH` of the frames,
+  or `unknown`). They use the buckets of the Python server's
+  `tt_media_server_video_denoise_duration_seconds` and
+  `tt_media_server_video_vae_decode_duration_seconds`. In worker mode the worker puts
+  the two numbers in the response json of the task (`stages`) and the server reads
+  them when the result arrives; in process mode the service asks the runner for them
+  right after `run()`. They are not part of the API. A failed job, a stage
+  that never closed (a decode that died) and a model that does not time its stages
+  give no sample. On a T3K the two stages add up to 99.5 % of
+  `tt_video_generation_seconds` (the rest is the mp4 export); the denoising span
+  includes the swap between the two transformers.
 - **Shutdown.** SIGTERM of an idle server exits cleanly (code 0, no worker left, the
   ipc folder and shm queues are removed) and the next start works at once. SIGTERM
   while a job is running closes the device under the generation and exits in under a
@@ -528,6 +658,41 @@ codes, error cases and the `Range` behaviour are the same):
   is noise. Other devices keep the Python server's default (traced);
   `TT_VIDEO_TRACED=1` turns tracing on explicitly, `0` turns it off.
 - `tt-wan2.2` (T2V) and `tt-wan2.2-i2v` have run on a device through this server.
+- The Wan2.2 I2V fine-tunes (`tt-wan2.2-i2v-anisora`, `-distill`, `-lora`, `-lightning`)
+  have run on one Blackhole Galaxy through this server (`DEVICE=bh-galaxy`, 4x8, tt-metal
+  of the `local-4129f9d-main5c39df5` image). For the same prompt, seed and input image the
+  mp4 of each is byte-identical to the one the Python server writes. Client wall time on
+  Distill is 20.2 and 21.2 s (Python 22.1 and 22.3 s) and on AniSora 36.3 s twice (Python
+  38.5 and 38.7 s). The I2V routes (upload, status, download, cancel, delete, jobs) pass
+  25 of 25 checks on the LoRA variant. Time to ready follows the tt_dit cache (1090 s to
+  2039 s with cold caches), so it says nothing about the server's speed.
+- `tt-mochi-1` has run on one Blackhole Galaxy (`DEVICE=galaxy`, 4x8, tt-metal of the
+  `local-4129f9d-main5c39df5` image): ready after about 16 min with a cold tt_dit cache
+  (pipeline 813 s, warmup 124 s), then one 4-step request takes 125 s and returns a valid
+  480x848, 168-frame, 16 fps mp4. The checkpoint is `genmo/mochi-1-preview`, or
+  `MODEL_WEIGHTS_DIR` when set: a host without Hub access needs it, because diffusers
+  asks the Hub for the shard list of a repo id even with `HF_HUB_OFFLINE=1`.
+- **`tt-mochi-1` makes a noise video when `TT_DIT_CACHE_DIR` holds its weights** (one
+  Blackhole Galaxy; the Python server does the same). Leave `TT_DIT_CACHE_DIR` unset
+  for it, as `run.py` does: the same request then gives the same valid video on every
+  start, at the cost of converting the weights each time. What was measured, same
+  request, 4 steps, seed 7:
+  empty cache dir: valid video, identical on two nodes and across starts; warm cache:
+  noise, and a different noise on the next request. The cached tensors are not at fault:
+  all 867 read back equal to the resident ones (`cache.verify_saved_model`), with the
+  same topology and memory config, the torch fallbacks (`pos_frequencies`, `time_embed`,
+  `rope`) equal the checkpoint, the transformer forward through cached weights is
+  bit-identical to a fresh load alone, and the weights are intact after a bad request.
+  What changes the video is any reload of the weights inside the pipeline (even fresh
+  after fresh), so the video depends on where the weights sit in device memory: this is
+  in tt-metal's untraced `MochiPipeline`, not in this server. Tracing is no way out
+  (`TT_FATAL: Cannot load new binaries during trace capture`).
+- `tt-ltx-2.3-distilled` has run on one Blackhole Galaxy (`DEVICE=galaxy`, 4x8, tt-metal
+  of the `local-4129f9d-main5c39df5` image): ready after 1171 s with a cold tt_dit cache
+  (2913 s on another host that had not read the caches before), and two identical requests
+  return a byte-identical mp4. The real-device tests in `tests/video/real_device/jobs/`
+  and `cancel/` pass 100 of 103 checks; the three that fail assume the Wan2.2 output
+  (832x480, h264 with 81 frames, a faststart remux). `cancel_race.py` was not run.
 - **Wan2.2 I2V on a T3K needs two settings, or the warmup fails with a DRAM
   out-of-memory error** (the Python server fails the same way):
   `WAN22_I2V_DBCACHE=0` (builds the pipeline without its default DBCache, whose
@@ -539,7 +704,8 @@ codes, error cases and the `Range` behaviour are the same):
   same way: on a T3K only the first frames can be conditioned.
 - No media URL download (a URL is refused with `400`): images are sent as base64 in the
   JSON body or as a multipart upload on `/i2v/upload`.
-- The multihost lockstep is tested with a fake transport, not on several hosts.
+- The multihost lockstep and the canary are tested with a fake transport and on one T3K
+  split into 2 ranks (Wan2.2 T2V and I2V), not on several hosts.
 
 ## Tests
 

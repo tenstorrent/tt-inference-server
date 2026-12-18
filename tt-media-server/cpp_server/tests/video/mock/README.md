@@ -14,6 +14,7 @@ tests that run against the server with the mock runner. The unit tests are C++ t
 | `run_server_tests.sh` | starts the server with the mock runner once per phase (private shm names) and runs `contract_cases.py` and `server_cases.py` |
 | `worker_crash_cases.py` | starts its own server with the mock runner, kills the worker with `SIGKILL` and checks that the server exits, and that a worker whose warmup fails exits |
 | `inprocess_cases.py` | in process mode (one `DEVICE_IDS` group: the runner on a thread of the server, queue in memory): how the mode is chosen (one group, one group with four chips, two groups, a refused configuration), no child process / shm queue / ipc folder, cancel takes a queued job out of the queue, sync and the `429` limit, SIGTERM idle and during a generation, a failed warmup stops the server. `--only a,b` runs some cases |
+| `canary_cases.py` | the canary monitor, once in process and once with worker processes, with fast canary settings and the mock runner failing, delaying or passing the health check (`TT_VIDEO_MOCK_CANARY_FAIL`, `_DELAY_MS`, `_DEEP_FAIL`). Cases: healthy, fail (gate off: still 200), fail-gate (503 on `/tt-liveness` and `/health`), disabled, deep, deep-off, deep-fail (misses counted per tier), timeout, busy (a running request is proof of life). `--only a,b` and `--mode inprocess,worker` select a part |
 
 `contract_cases.py` checks the job API (async mode; sync mode is covered by
 `server_cases.py`): `POST /v1/videos/generations` returns 202 and a job id,
