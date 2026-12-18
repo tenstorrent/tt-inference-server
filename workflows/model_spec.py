@@ -257,6 +257,18 @@ def get_perf_reference(device_model_spec, perf_reference_map):
     return perf_reference
 
 
+def _normalize_vllm_arg_name(arg_name: str) -> str:
+    return arg_name.lstrip("-").replace("_", "-")
+
+
+def _negated_vllm_arg_name(arg_name: str) -> str:
+    """Return the other spelling of a vLLM Boolean option: no-x for x, x for no-x."""
+    normalized = _normalize_vllm_arg_name(arg_name)
+    if normalized.startswith("no-"):
+        return normalized[len("no-") :]
+    return f"no-{normalized}"
+
+
 def model_weights_to_model_name(model_weights: str) -> str:
     return Path(model_weights).name
 
@@ -1335,8 +1347,20 @@ class ModelSpec:
             for key, value in vllm_override_args_from_cli.items():
                 if value is None:
                     merged_vllm_args.pop(key, None)
-                else:
-                    merged_vllm_args[key] = value
+                    continue
+                if value is True:
+                    # vLLM gives --x and --no-x of a Boolean option one destination and
+                    # the last flag wins, so an override drops the spec's other spelling.
+                    negated_key = _negated_vllm_arg_name(key)
+                    merged_vllm_args = {
+                        spec_key: spec_value
+                        for spec_key, spec_value in merged_vllm_args.items()
+                        if not (
+                            isinstance(spec_value, bool)
+                            and _normalize_vllm_arg_name(spec_key) == negated_key
+                        )
+                    }
+                merged_vllm_args[key] = value
 
             object.__setattr__(self.device_model_spec, "vllm_args", merged_vllm_args)
 

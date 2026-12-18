@@ -1117,14 +1117,8 @@ def _normalize_vllm_arg_name(arg_name: str) -> str:
     return arg_name.lstrip("-").split("=", 1)[0].replace("-", "_")
 
 
-def _vllm_multi_value_arg_names() -> set[str]:
-    """Normalized names of the vLLM serve flags that take one argv token per value (nargs='+').
-
-    Lists reach this entrypoint as one JSON token, from the model spec and from
-    --vllm-override-args alike, because only vLLM knows which flags read several
-    tokens. --served-model-name reads ["a", "b"] as a single model named ["a", "b"],
-    while --allowed-origins (nargs=None, type=json.loads) only parses the JSON form.
-    """
+def _vllm_serve_parser():
+    """vLLM's serve parser, read for the shape and destination of each flag."""
     import importlib
 
     # The serve parser lives in common from vLLM 0.33, in launchers in 0.29-0.32 and
@@ -1168,7 +1162,41 @@ def _vllm_multi_value_arg_names() -> set[str]:
     finally:
         for module, original in suppressed:
             module.load_general_plugins = original
+    return parser
+
+
+def _vllm_multi_value_arg_names(parser=None) -> set[str]:
+    """Normalized names of the vLLM serve flags that take one argv token per value (nargs='+').
+
+    Lists reach this entrypoint as one JSON token, from the model spec and from
+    --vllm-override-args alike, because only vLLM knows which flags read several
+    tokens. --served-model-name reads ["a", "b"] as a single model named ["a", "b"],
+    while --allowed-origins (nargs=None, type=json.loads) only parses the JSON form.
+    """
+    if parser is None:
+        parser = _vllm_serve_parser()
     return {action.dest for action in parser._actions if action.nargs == "+"}
+
+
+def _vllm_dest_by_option_string(parser) -> dict[str, str]:
+    """Map each vLLM serve option string to the destination it sets.
+
+    Several spellings set one destination: --x and --no-x of a Boolean option, and
+    from vLLM 0.34 also --enable-x and --disable-x (EnableDisableAction). vLLM 0.34
+    leaves hidden spellings such as --no-enable-x out of action.option_strings, so
+    read the parser's registry of every accepted option string.
+    """
+    return {
+        option_string: action.dest
+        for option_string, action in parser._option_string_actions.items()
+    }
+
+
+def _vllm_arg_dest(arg_name: str, dest_by_option_string: dict[str, str]) -> str:
+    normalized_arg_name = _normalize_vllm_arg_name(arg_name)
+    # FlexibleArgumentParser reads --x_y as --x-y.
+    option_string = "--" + normalized_arg_name.replace("_", "-")
+    return dest_by_option_string.get(option_string, normalized_arg_name)
 
 
 def _multi_value_tokens(value) -> list[str]:
@@ -1253,12 +1281,15 @@ def format_vllm_serve_command(argv) -> str:
 def set_vllm_sys_argv(args, remaining_sys_argv, default_vllm_args):
     # runpy uses sys.argv, rebuild it with the merged vLLM args.
     vllm_argv = [sys.argv[0]]
-    multi_value_arg_names = _vllm_multi_value_arg_names()
+    serve_parser = _vllm_serve_parser()
+    multi_value_arg_names = _vllm_multi_value_arg_names(serve_parser)
+    dest_by_option_string = _vllm_dest_by_option_string(serve_parser)
     remaining_default_vllm_args = dict(default_vllm_args)
-    default_arg_name_by_normalized_name = {
-        _normalize_vllm_arg_name(arg_name): arg_name
-        for arg_name in remaining_default_vllm_args
-    }
+    default_arg_names_by_dest = {}
+    for arg_name in remaining_default_vllm_args:
+        default_arg_names_by_dest.setdefault(
+            _vllm_arg_dest(arg_name, dest_by_option_string), []
+        ).append(arg_name)
     input_vllm_argv = list(remaining_sys_argv)
     if args.service_port is not None:
         already_set_port = _extract_cli_arg_value(input_vllm_argv, "--port")
@@ -1279,13 +1310,14 @@ def set_vllm_sys_argv(args, remaining_sys_argv, default_vllm_args):
             continue
 
         cli_arg_name, separator, inline_value = token.partition("=")
-        overridden_default_arg_name = default_arg_name_by_normalized_name.pop(
-            _normalize_vllm_arg_name(cli_arg_name), None
-        )
-        if overridden_default_arg_name is not None:
-            remaining_default_vllm_args.pop(overridden_default_arg_name, None)
+        cli_arg_dest = _vllm_arg_dest(cli_arg_name, dest_by_option_string)
+        # The spec defaults follow the passthrough flags and argparse keeps the last
+        # value of a destination, so a passthrough flag drops every default that sets
+        # the same destination: a default --async-scheduling would undo --no-async-scheduling.
+        for arg_name in default_arg_names_by_dest.pop(cli_arg_dest, []):
+            remaining_default_vllm_args.pop(arg_name, None)
 
-        is_multi_value = _normalize_vllm_arg_name(cli_arg_name) in multi_value_arg_names
+        is_multi_value = cli_arg_dest in multi_value_arg_names
 
         if separator:
             items = _split_json_list_value(inline_value) if is_multi_value else None

@@ -5,18 +5,22 @@
 
 import argparse
 import builtins
+import copy
 import importlib.util
 import json
 import os
 import sys
 import types
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from workflows.model_spec import load_templates_from_yaml
+from workflows.model_spec import get_model_spec_map, load_templates_from_yaml
+from workflows.run_docker_server import generate_docker_run_command
+from workflows.runtime_config import RuntimeConfig
 from workflows.utils import get_repo_root_path
+from workflows.workflow_types import DeviceTypes
 
 MODULE_PATH = get_repo_root_path() / "vllm-tt-metal" / "src" / "run_vllm_api_server.py"
 DEV_LLM_SPECS_PATH = (
@@ -66,6 +70,11 @@ def _build_catalog():
 #   lora_target_modules, collect_detailed_traces, cudagraph_capture_sizes.
 # nargs=None with type=json.loads (one JSON token, list or dict): allowed_origins,
 #   allowed_methods, allowed_headers, default_chat_template_kwargs.
+# Several option strings set one destination (vLLM 0.34.0, the keys of
+# parser._option_string_actions; a.option_strings leaves --no-enable-prefix-caching out):
+#   async_scheduling: --async-scheduling, --no-async-scheduling;
+#   enable_prefix_caching: --enable-prefix-caching, --no-enable-prefix-caching,
+#   --disable-prefix-caching.
 _MOCK_VLLM_SERVE_FLAGS = (
     ("served_model_name", "+"),
     ("cudagraph_capture_sizes", "+"),
@@ -74,15 +83,36 @@ _MOCK_VLLM_SERVE_FLAGS = (
     ("default_chat_template_kwargs", None),
     ("hf_overrides", None),
     ("max_model_len", None),
+    ("async_scheduling", None, ("--async-scheduling", "--no-async-scheduling")),
+    (
+        "enable_prefix_caching",
+        None,
+        (
+            "--enable-prefix-caching",
+            "--no-enable-prefix-caching",
+            "--disable-prefix-caching",
+        ),
+    ),
 )
 
 
+def _mock_vllm_serve_action(dest, nargs, option_strings=None):
+    if option_strings is None:
+        option_strings = ("--" + dest.replace("_", "-"),)
+    return types.SimpleNamespace(
+        dest=dest, nargs=nargs, option_strings=list(option_strings)
+    )
+
+
 def _install_mock_vllm_serve_parser(monkeypatch, vllm, namespace="openai"):
+    actions = [_mock_vllm_serve_action(*flag) for flag in _MOCK_VLLM_SERVE_FLAGS]
     parser = types.SimpleNamespace(
-        _actions=[
-            types.SimpleNamespace(dest=dest, nargs=nargs)
-            for dest, nargs in _MOCK_VLLM_SERVE_FLAGS
-        ]
+        _actions=actions,
+        _option_string_actions={
+            option_string: action
+            for action in actions
+            for option_string in action.option_strings
+        },
     )
     vllm.__path__ = []
     entrypoints = types.ModuleType("vllm.entrypoints")
@@ -877,6 +907,108 @@ def test_set_vllm_sys_argv_drops_empty_list_for_multi_value_flag(
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("passthrough", "default_key"),
+    [
+        ("--no-async-scheduling", "async-scheduling"),
+        ("--async-scheduling", "no_async_scheduling"),
+        ("--disable-prefix-caching", "enable_prefix_caching"),
+        ("--enable-prefix-caching", "no-enable-prefix-caching"),
+    ],
+)
+def test_set_vllm_sys_argv_flag_drops_defaults_of_the_same_destination(
+    monkeypatch, run_vllm_api_server_module, passthrough, default_key
+):
+    # A default with another spelling of the same vLLM destination would follow the
+    # passthrough flag and win.
+    assert _vllm_argv_for(
+        run_vllm_api_server_module,
+        monkeypatch,
+        [passthrough],
+        {default_key: True, "max_model_len": "8192"},
+    ) == [passthrough, "--max_model_len", "8192"]
+
+
+def _vllm_async_scheduling(vllm_argv):
+    # vLLM 0.34 declares --async-scheduling with EnableDisableAction, a subclass of
+    # argparse.BooleanOptionalAction: --async-scheduling and --no-async-scheduling
+    # set one destination and the last of them wins.
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument(
+        "--async-scheduling", action=argparse.BooleanOptionalAction, default=None
+    )
+    return parser.parse_known_args(vllm_argv)[0].async_scheduling
+
+
+@pytest.mark.parametrize(
+    ("spec_default", "override", "expected"),
+    [
+        ("async-scheduling", "no-async-scheduling", False),
+        ("no-async-scheduling", "async-scheduling", True),
+    ],
+)
+@pytest.mark.parametrize(
+    "dev_mode", [True, False], ids=["runtime-spec-defaults", "catalog-defaults"]
+)
+def test_docker_boolean_override_replaces_both_spellings_of_the_spec_default(
+    monkeypatch, run_vllm_api_server_module, spec_default, override, expected, dev_mode
+):
+    catalog_spec = next(
+        spec
+        for spec in get_model_spec_map(
+            load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        ).values()
+        if spec.impl.impl_id == "qwen36_blackhole_mtp"
+        and spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
+    )
+    catalog_spec = copy.deepcopy(catalog_spec)
+    vllm_args = {
+        key: value
+        for key, value in catalog_spec.device_model_spec.vllm_args.items()
+        if key not in ("async-scheduling", "no-async-scheduling")
+    }
+    vllm_args[spec_default] = True
+    object.__setattr__(catalog_spec.device_model_spec, "vllm_args", vllm_args)
+
+    # 1. run.py applies --vllm-override-args to the runtime model spec.
+    runtime_config = RuntimeConfig(
+        model=catalog_spec.model_name,
+        workflow="server",
+        device="blackhole_galaxy",
+        docker_server=True,
+        dev_mode=dev_mode,
+        vllm_override_args=json.dumps({override: True}),
+    )
+    runtime_spec = copy.deepcopy(catalog_spec)
+    runtime_spec.apply_overrides(runtime_config)
+    runtime_vllm_args = runtime_spec.device_model_spec.vllm_args
+    assert runtime_vllm_args[override] is True and spec_default not in runtime_vllm_args
+
+    # 2. generate_docker_run_command forwards the override after the image name.
+    with patch("workflows.run_docker_server.short_uuid", return_value="test"):
+        docker_command, _ = generate_docker_run_command(runtime_spec, runtime_config)
+    container_argv = docker_command[
+        docker_command.index(runtime_spec.docker_image) + 1 :
+    ]
+    assert f"--{override}" in container_argv
+
+    # 3. The container entrypoint merges the forwarded flags with the spec defaults:
+    #    the mounted runtime spec in dev mode, the catalog spec of the image otherwise.
+    monkeypatch.setattr(sys, "argv", ["run_vllm_api_server.py", *container_argv])
+    args, passthrough_argv = run_vllm_api_server_module.parse_args()
+    spec_for_defaults = runtime_spec if dev_mode else catalog_spec
+    run_vllm_api_server_module.set_vllm_sys_argv(
+        args,
+        passthrough_argv,
+        spec_for_defaults.get_serialized_dict()["device_model_spec"]["vllm_args"],
+    )
+
+    vllm_argv = sys.argv[1:]
+    assert vllm_argv.count(f"--{override}") == 1
+    assert f"--{spec_default}" not in vllm_argv
+    assert _vllm_async_scheduling(vllm_argv) is expected
 
 
 def test_diffusiongemma_launch_uses_standalone_plugin_vllm_024_contract(
