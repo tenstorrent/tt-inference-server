@@ -207,6 +207,9 @@ templates:
   hf_weights_repo: Wan-AI/Wan2.2-I2V-A14B-Diffusers
   env_vars:
     TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    # The adapter repo is public: the runner fetches it when ANISORA_LOCAL_DIR is unset,
+    # so it starts with no files on the host.
+    TT_DIT_ALLOW_HF_DOWNLOAD: "1"
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 1
@@ -224,6 +227,9 @@ templates:
   hf_weights_repo: Wan-AI/Wan2.2-I2V-A14B-Diffusers
   env_vars:
     TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    # The adapter repo is public: the runner fetches it when LIGHTX2V_LOCAL_DIR is unset,
+    # so it starts with no files on the host.
+    TT_DIT_ALLOW_HF_DOWNLOAD: "1"
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 1
