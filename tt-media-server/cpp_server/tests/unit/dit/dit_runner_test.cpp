@@ -228,10 +228,70 @@ TEST(DiTWan, ImageConditionedModelsCheckAndForwardImagePrompts) {
   model->validate(two(0, -1));
   const Json::Value call = model->buildCall(two(0, -1));
   EXPECT_EQ(call["image_prompts"][1]["frame_pos"].asInt(), -1);
-  EXPECT_EQ(call["guidance_scale"].asDouble(), 4.0);
+  EXPECT_EQ(call["guidance_scale"].asDouble(), 3.5);
   // The warmup request carries an image.
   EXPECT_EQ(model->warmupRequest().imagePrompts.size(), 1u);
   EXPECT_TRUE(make("tt-wan2.2")->warmupRequest().imagePrompts.empty());
+}
+
+TEST(DiTWan, I2VA14BServesEverySizeOfItsMesh) {
+  using Sizes = std::vector<std::pair<int, int>>;
+  EXPECT_EQ(wan22I2VServedSizes({4, 8}, true),
+            (Sizes{{1280, 720}, {720, 1280}, {832, 480}, {480, 832}}));
+  EXPECT_EQ(wan22I2VServedSizes({4, 32}, true),
+            (Sizes{{1280, 720}, {720, 1280}}));
+  EXPECT_EQ(wan22I2VServedSizes({2, 2}, true), (Sizes{{832, 480}, {480, 832}}));
+  EXPECT_EQ(wan22I2VServedSizes({4, 8}, false), (Sizes{{832, 480}}));
+  EXPECT_TRUE(isBlackholeDevice("bh-galaxy"));
+  EXPECT_TRUE(isBlackholeDevice("galaxy_quad"));
+  EXPECT_TRUE(isBlackholeDevice("p150x4"));
+  EXPECT_FALSE(isBlackholeDevice("galaxy"));
+  EXPECT_FALSE(isBlackholeDevice("t3k"));
+
+  // The pipeline builds the policy's sizes itself; only the quad names them.
+  const auto bh = make("tt-wan2.2-i2v", "bh-galaxy");
+  const Json::Value options = bh->adapterOptions({true});
+  EXPECT_FALSE(options.isMember("height") || options.isMember("width") ||
+               options.isMember("resolutions"));
+  const Json::Value quad =
+      make("tt-wan2.2-i2v", "galaxy_quad")->adapterOptions({true});
+  ASSERT_EQ(quad["resolutions"].size(), 2u);
+  EXPECT_EQ(quad["resolutions"][1][0].asInt(), 720);
+  EXPECT_EQ(quad["resolutions"][1][1].asInt(), 1280);
+
+  const std::string image =
+      std::string(R"([{"image":")") + testImg + R"(","frame_pos":0}])";
+  const Json::Value call = bh->buildCall(
+      request(R"({"prompt":"x","width":480,"height":832,"image_prompts":)" +
+              image + "}"));
+  EXPECT_EQ(call["width"].asInt(), 480);
+  EXPECT_EQ(call["height"].asInt(), 832);
+  EXPECT_EQ(call["flow_shift"].asDouble(), 5.0);
+  EXPECT_FALSE(
+      bh->buildCall(request(R"({"prompt":"x","image_prompts":)" + image + "}"))
+          .isMember("width"));
+
+  // One trace bucket per area: 720p and 480p.
+  EXPECT_EQ(bh->deviceParams({true}).traceRegionBytes,
+            2 * WAN22_TRACE_REGION_BYTES_PER_BUCKET);
+  EXPECT_EQ(
+      make("tt-wan2.2-i2v", "t3k")->deviceParams({false}).traceRegionBytes,
+      std::nullopt);
+
+  // Each size with and without a last frame.
+  const auto runs = bh->warmupRequests({true});
+  ASSERT_EQ(runs.size(), 8u);
+  EXPECT_EQ(*runs[0].width, 1280);
+  EXPECT_EQ(runs[0].imagePrompts.size(), 1u);
+  ASSERT_EQ(runs[1].imagePrompts.size(), 2u);
+  EXPECT_EQ(runs[1].imagePrompts[1].framePos, 80);
+  EXPECT_EQ(*runs[7].height, 832);
+  EXPECT_EQ(make("tt-wan2.2-i2v", "t3k")->warmupRequests({false}).size(), 2u);
+  // The fine-tunes keep one size and one warmup run.
+  EXPECT_EQ(make("tt-wan2.2-i2v-lightning", "bh-galaxy")
+                ->warmupRequests({true})
+                .size(),
+            1u);
 }
 
 TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
