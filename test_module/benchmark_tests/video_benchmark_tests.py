@@ -60,6 +60,7 @@ DEFAULT_VIDEO_TIMEOUT_SECONDS = 1200
 VIDEO_INFERENCE_STEPS = {
     "genmo/mochi-1-preview": 50,
     "Wan-AI/Wan2.2-T2V-A14B-Diffusers": 40,
+    "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4": 40,
     "Wan-AI/Wan2.2-I2V-A14B-Diffusers": 40,
     # AniSora, Distill and Lightning ignore the client's step count and run a fixed
     # schedule (tt-media-server config/constants.py WAN22_*_NUM_STEPS), so these are
