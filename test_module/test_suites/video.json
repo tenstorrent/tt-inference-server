@@ -11,7 +11,8 @@
                 "galaxy",
                 "p150x4",
                 "p150x8",
-                "p300x2"
+                "p300x2",
+                "blackhole_galaxy"
             ],
             "num_of_devices": 1,
             "test_cases": [
@@ -38,6 +39,10 @@
                         "wan+p300x2": {
                             "video_generation_target_time": 500,
                             "poll_timeout": 800
+                        },
+                        "wan+blackhole_galaxy": {
+                            "video_generation_target_time": 250,
+                            "poll_timeout": 550
                         }
                     }
                 },
@@ -80,6 +85,47 @@
         },
         {
             "models": [
+                "wan_i2v_anisora",
+                "wan_i2v_distill",
+                "wan_i2v_lora",
+                "wan_i2v_lightning"
+            ],
+            "devices": [
+                "blackhole_galaxy"
+            ],
+            "num_of_devices": 1,
+            "test_cases": [
+                {
+                    "template": "VideoGenerationLoadTest",
+                    "enabled": true,
+                    "description": "Video generation load test on the video API's I2V route",
+                    "targets": {
+                        "video_generation_target_time": 90,
+                        "poll_timeout": 600
+                    },
+                    "model_targets": {
+                        "wan_i2v_lightning+blackhole_galaxy": {
+                            "video_generation_target_time": 40,
+                            "poll_timeout": 600
+                        },
+                        "wan_i2v_lora+blackhole_galaxy": {
+                            "video_generation_target_time": 60,
+                            "poll_timeout": 600
+                        },
+                        "wan_i2v_distill+blackhole_galaxy": {
+                            "video_generation_target_time": 60,
+                            "poll_timeout": 600
+                        },
+                        "wan_i2v_anisora+blackhole_galaxy": {
+                            "video_generation_target_time": 90,
+                            "poll_timeout": 600
+                        }
+                    }
+                }
+            ]
+        },
+        {
+            "models": [
                 "mochi"
             ],
             "devices": [
@@ -87,7 +133,8 @@
                 "p300x2",
                 "t3k",
                 "galaxy",
-                "p150x8"
+                "p150x8",
+                "blackhole_galaxy"
             ],
             "num_of_devices": 1,
             "test_cases": [
@@ -114,6 +161,10 @@
                         },
                         "mochi+p150x8": {
                             "video_generation_target_time": 900,
+                            "poll_timeout": 1000
+                        },
+                        "mochi+blackhole_galaxy": {
+                            "video_generation_target_time": 750,
                             "poll_timeout": 1000
                         }
                     }
