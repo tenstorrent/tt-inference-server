@@ -110,6 +110,22 @@ def test_release_evals_run_full_sets_under_ci_mode():
     )
 
 
+def test_the_or1m_profile_serves_video_so_vgi_is_not_filtered(monkeypatch):
+    """The or1m row serves video (QWEN4_VIDEO=1, one video per prompt), so it must list the video modality: the
+    standard eval path drops a task whose modalities the profile does not list, and VGI is video-only."""
+    from llm_module.eval_configs import get_llm_eval_tasks
+    from reference_config.evals import eval_config
+
+    # The run's lookup (EVAL_CONFIGS) is gated on this env's catalog; the row is in the dev catalog CI serves.
+    monkeypatch.setattr(eval_config, "EVAL_CONFIGS", ALL_EVAL_CONFIGS)
+    spec = _or1m_spec()
+    assert spec.device_model_spec.env_vars.get("QWEN4_VIDEO") == "1"
+    assert "video" in spec.supported_modalities
+    names = [t.task_name for t in get_llm_eval_tasks(spec)]
+    assert "vgi_public" in names
+    assert "mmmu_pro_standard_cot_shuffled" in names
+
+
 def _agentx_runs(config, model_id):
     from llm_module.agentic_traces import build_runs
     from reference_config.agentic_traces.agentic_traces_config import (
