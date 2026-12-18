@@ -27,6 +27,14 @@ def _or1m_spec():
     return next(s for s in specs if s.model_id == OR1M_ID)
 
 
+def test_the_or1m_profile_lists_the_video_it_serves():
+    """The or1m row serves video (QWEN4_VIDEO=1, one video per prompt), so it lists the video modality: tasks that
+    check a profile's modalities (the lmms-eval path) otherwise skip the video evals."""
+    spec = _or1m_spec()
+    assert spec.device_model_spec.env_vars.get("QWEN4_VIDEO") == "1"
+    assert "video" in spec.supported_modalities
+
+
 def test_ci_config_releases_or1m_from_the_agentic_models_image():
     cfg = json.loads(
         (
