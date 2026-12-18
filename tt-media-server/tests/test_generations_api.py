@@ -594,6 +594,19 @@ def test_the_s3_region_falls_back_to_the_aws_variables(monkeypatch):
     assert output_store.region() == "ap-south-1"
 
 
+def test_s3_max_attempts_counts_the_first_try(monkeypatch):
+    pytest.importorskip("boto3")
+    from utils import output_store
+
+    monkeypatch.setattr(output_store.settings, "s3_max_attempts", 3)
+    output_store._client.cache_clear()
+    try:
+        retries = output_store._client().meta.config.retries
+    finally:
+        output_store._client.cache_clear()
+    assert retries["total_max_attempts"] == 3
+
+
 @pytest.fixture
 def wan_mesh(monkeypatch):
     """Serve Wan as on a Blackhole mesh of the given shape."""

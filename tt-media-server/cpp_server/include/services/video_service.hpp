@@ -141,6 +141,8 @@ class VideoService
   std::filesystem::path payloadDir;
   std::filesystem::path outputDir_;  // empty when the runner writes no mp4
   int outputDirLockFd_ = -1;         // flock on the output dir, see .cpp
+  /** Starts the sweeper and the uploader, or neither. */
+  void startThreads();
   void startSweeper();
   void stopSweeper();
 

@@ -65,16 +65,6 @@ bool hostableBucket(const std::string& bucket) {
   return bucket.front() != '-' && bucket.back() != '-';
 }
 
-/** An IP address or localhost: no DNS name to put the bucket in front of. */
-bool isAddressHost(const std::string& authority) {
-  std::string host = authority;
-  if (!host.empty() && host.front() == '[') return true;  // IPv6
-  host = host.substr(0, host.find(':'));
-  if (host == "localhost") return true;
-  return !host.empty() &&
-         host.find_first_not_of("0123456789.") == std::string::npos;
-}
-
 trantor::EventLoop* uploadLoop() {
   static trantor::EventLoopThread thread("OutputStoreLoop");
   static const bool started = [] {
@@ -185,10 +175,12 @@ ObjectLocation OutputStore::locate(const std::string& key) const {
     std::string rest = settings_.endpointUrl.substr(sep + 3);
     loc.authority = rest.substr(0, rest.find('/'));
   }
+  // `auto` follows boto3: the bucket goes in the host name only on AWS. An
+  // endpoint of our own may have no DNS name per bucket.
   const bool virtualHost =
       settings_.addressingStyle == "virtual" ||
-      (settings_.addressingStyle == "auto" &&
-       hostableBucket(settings_.bucket) && !isAddressHost(loc.authority));
+      (settings_.addressingStyle == "auto" && settings_.endpointUrl.empty() &&
+       hostableBucket(settings_.bucket));
   if (virtualHost) {
     loc.authority = settings_.bucket + "." + loc.authority;
     loc.path = s3::encodeKeyPath(key);

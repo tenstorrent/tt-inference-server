@@ -64,7 +64,11 @@ def _client():
         region_name=region(),
         config=Config(
             signature_version="s3v4",
-            retries={"max_attempts": settings.s3_max_attempts, "mode": "standard"},
+            # total_max_attempts counts the first try; max_attempts would not.
+            retries={
+                "total_max_attempts": settings.s3_max_attempts,
+                "mode": "standard",
+            },
             s3={"addressing_style": settings.s3_addressing_style},
         ),
     )

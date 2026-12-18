@@ -258,8 +258,7 @@ VideoService::VideoService(
       numWorkers(), this->maxQueueSize, payloadDir.string());
   // Last: a joinable thread must not exist while anything above can still
   // throw (the destructor would not run and std::terminate would).
-  startSweeper();
-  startUploader();
+  startThreads();
 }
 
 // In-process mode. The same limits, sweeper and output directory handling as
@@ -285,8 +284,7 @@ VideoService::VideoService(config::VideoConfig config)
       "thread of this process, in-memory queue, max_queue_size={}, "
       "devices='{}')",
       this->maxQueueSize, videoConfig.visible_devices);
-  startSweeper();  // last, see the other constructor
-  startUploader();
+  startThreads();  // last, see the other constructor
 }
 
 VideoService::~VideoService() {
@@ -617,6 +615,18 @@ bool VideoService::enqueueUpload(uint32_t taskId,
   }
   uploadCv_.notify_one();
   return true;
+}
+
+void VideoService::startThreads() {
+  startSweeper();
+  try {
+    startUploader();
+  } catch (...) {
+    // The constructor is about to fail, so the destructor will not join the
+    // sweeper for us.
+    stopSweeper();
+    throw;
+  }
 }
 
 void VideoService::startUploader() {

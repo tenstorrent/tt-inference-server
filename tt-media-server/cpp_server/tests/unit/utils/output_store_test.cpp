@@ -45,14 +45,23 @@ TEST(OutputStoreTest, AnAddressEndpointUsesPathStyle) {
   EXPECT_EQ(loc.path, "/my-bucket/k");
 }
 
+TEST(OutputStoreTest, ANamedEndpointUsesPathStyle) {
+  auto s = validSettings();
+  s.endpointUrl = "http://minio:9000";
+  const auto loc = OutputStore(s).locate("k");
+  EXPECT_EQ(loc.authority, "minio:9000");
+  EXPECT_EQ(loc.path, "/my-bucket/k");
+}
+
 TEST(OutputStoreTest, AddressingStyleCanBeForced) {
   auto s = validSettings();
+  s.addressingStyle = "path";
+  EXPECT_EQ(OutputStore(s).locate("k").authority, "s3.eu-west-1.amazonaws.com");
+  EXPECT_EQ(OutputStore(s).locate("k").path, "/my-bucket/k");
+  s.addressingStyle = "virtual";
   s.endpointUrl = "https://store.example.com";
   EXPECT_EQ(OutputStore(s).locate("k").authority,
             "my-bucket.store.example.com");
-  s.addressingStyle = "path";
-  EXPECT_EQ(OutputStore(s).locate("k").path, "/my-bucket/k");
-  s.addressingStyle = "virtual";
   s.endpointUrl = "http://127.0.0.1:9000";
   EXPECT_EQ(OutputStore(s).locate("k").authority, "my-bucket.127.0.0.1:9000");
 }
