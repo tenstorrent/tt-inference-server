@@ -9,6 +9,9 @@
 //! REQUEST_PORTAL_TEST_BROKERS=127.0.0.1:9092 cargo test --test redpanda -- --nocapture
 //! ```
 //!
+//! For a broker that wants mutual TLS, also set `REQUEST_PORTAL_TEST_TLS_CA`,
+//! `REQUEST_PORTAL_TEST_TLS_CERT` and `REQUEST_PORTAL_TEST_TLS_KEY` to PEM files.
+//!
 //! Every test creates topics with a name of its own and deletes them at the end,
 //! so they can share a broker with each other and with anything else running on
 //! it. A processor that must die for real (SIGKILL, no goodbye to the broker) is
@@ -45,6 +48,39 @@ fn brokers() -> Option<String> {
     std::env::var("REQUEST_PORTAL_TEST_BROKERS")
         .ok()
         .filter(|s| !s.trim().is_empty())
+}
+
+/// CA, client certificate and client key, when the broker wants mutual TLS.
+fn tls() -> Option<[String; 3]> {
+    let var = |name: &str| std::env::var(name).ok().filter(|s| !s.trim().is_empty());
+    Some([
+        var("REQUEST_PORTAL_TEST_TLS_CA")?,
+        var("REQUEST_PORTAL_TEST_TLS_CERT")?,
+        var("REQUEST_PORTAL_TEST_TLS_KEY")?,
+    ])
+}
+
+/// The `security` entry of the `kafka:` mapping, ready to append to it.
+fn security_yaml() -> String {
+    match tls() {
+        Some([ca, cert, key]) => format!(
+            ", security: {{ protocol: ssl, tls: {{ ca_file: '{ca}', cert_file: '{cert}', key_file: '{key}' }} }}"
+        ),
+        None => String::new(),
+    }
+}
+
+/// A client of our own, outside the portal, that reaches the same broker.
+fn client_config(brokers: &str) -> ClientConfig {
+    let mut c = ClientConfig::new();
+    c.set("bootstrap.servers", brokers);
+    if let Some([ca, cert, key]) = tls() {
+        c.set("security.protocol", "ssl")
+            .set("ssl.ca.location", ca)
+            .set("ssl.certificate.location", cert)
+            .set("ssl.key.location", key);
+    }
+    c
 }
 
 macro_rules! require_broker {
@@ -142,8 +178,9 @@ impl Builder {
         };
         let sub = |s: &str| s.replace("{p}", &prefix);
         let yaml = format!(
-            "version: 1\nkafka: {{ brokers: '{}', consumer: {{ session_timeout: 6s }}{} }}\ncompletions: {}\ntopics: {}\nroutes: {}\nupstreams: {{ mock: {{ url: '{}' }} }}\nsender: {}\nprocessor: {}\nlogging: {{ level: warn }}\n",
+            "version: 1\nkafka: {{ brokers: '{}', consumer: {{ session_timeout: 6s }}{}{} }}\ncompletions: {}\ntopics: {}\nroutes: {}\nupstreams: {{ mock: {{ url: '{}' }} }}\nsender: {}\nprocessor: {}\nlogging: {{ level: warn }}\n",
             self.brokers,
+            security_yaml(),
             self.kafka_extra,
             sub(&self.completions),
             sub(&self.topics),
@@ -288,16 +325,12 @@ impl Drop for Rp {
 }
 
 fn admin_client(brokers: &str) -> AdminClient<DefaultClientContext> {
-    ClientConfig::new()
-        .set("bootstrap.servers", brokers)
-        .create()
-        .unwrap()
+    client_config(brokers).create().unwrap()
 }
 
 /// What is on a topic, read from the start by a consumer that is not ours.
 async fn peek(brokers: &str, topic: &str, want: usize) -> Vec<(Vec<(String, Vec<u8>)>, Vec<u8>)> {
-    let consumer: StreamConsumer = ClientConfig::new()
-        .set("bootstrap.servers", brokers)
+    let consumer: StreamConsumer = client_config(brokers)
         .set("group.id", format!("peek-{}", uuid::Uuid::now_v7()))
         .set("auto.offset.reset", "earliest")
         .set("enable.auto.commit", "false")
@@ -741,8 +774,9 @@ async fn senders_sharing_a_reply_partition_on_the_broker_still_get_only_their_ow
 async fn provisioning_is_idempotent_and_flags_a_topic_whose_message_limit_is_too_small() {
     let brokers = require_broker!();
     let prefix = format!("rp{}", &uuid::Uuid::now_v7().simple().to_string()[20..28]);
+    let security = security_yaml();
     let yaml = format!(
-        "version: 1\nkafka: {{ brokers: '{brokers}' }}\ncompletions: {{ topic: '{prefix}-done', partitions: 3, max_message_bytes: 16MiB }}\ntopics: {{ {prefix}-a: {{ partitions: 2, max_message_bytes: 8MiB }} }}\n"
+        "version: 1\nkafka: {{ brokers: '{brokers}'{security} }}\ncompletions: {{ topic: '{prefix}-done', partitions: 3, max_message_bytes: 16MiB }}\ntopics: {{ {prefix}-a: {{ partitions: 2, max_message_bytes: 8MiB }} }}\n"
     );
     let config = parse_with_env(&yaml, std::path::Path::new("t"), Mode::Admin, &|_| None).unwrap();
     let specs = admin::topic_specs(&config);
@@ -799,8 +833,9 @@ async fn provisioning_is_idempotent_and_flags_a_topic_whose_message_limit_is_too
 async fn a_missing_topic_stops_the_sender_at_startup_and_says_what_to_do() {
     let brokers = require_broker!();
     let prefix = format!("rp{}", &uuid::Uuid::now_v7().simple().to_string()[20..28]);
+    let security = security_yaml();
     let yaml = format!(
-        "version: 1\nkafka: {{ brokers: '{brokers}' }}\ncompletions: {{ topic: '{prefix}-done' }}\ntopics: {{ {prefix}-a: {{}} }}\nroutes: [{{ topic: '{prefix}-a' }}]\nsender: {{ startup_timeout: 3s, admin_listen: null }}\n"
+        "version: 1\nkafka: {{ brokers: '{brokers}'{security} }}\ncompletions: {{ topic: '{prefix}-done' }}\ntopics: {{ {prefix}-a: {{}} }}\nroutes: [{{ topic: '{prefix}-a' }}]\nsender: {{ startup_timeout: 3s, admin_listen: null }}\n"
     );
     let config = parse_with_env(&yaml, std::path::Path::new("t"), Mode::Sender, &|_| None).unwrap();
     let bus = KafkaBus::connect(&config, "test").unwrap();
