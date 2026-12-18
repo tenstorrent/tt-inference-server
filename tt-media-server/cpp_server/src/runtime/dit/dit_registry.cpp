@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 // MODEL_RUNNER -> model. One row per runner of the Python server that this
-// server runs: Wan2.2 T2V and I2V, MiniMax-H3, Mochi-1 and LTX-2.3 distilled.
+// server runs: Wan2.2 T2V and I2V, MiniMax-H3, Mochi-1, LTX-2.3 distilled and
+// the I2V fine-tunes (AniSora, Distill, LoRA, Lightning).
 
 #include <algorithm>
 
@@ -36,6 +37,9 @@ Meshes withoutN150(Meshes m) {
 }
 // One 4x8 Galaxy ring, under both names the Python server's config knows it by.
 const Meshes LTX_MESHES = {{"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}};
+// The I2V fine-tunes are deployed on Blackhole Galaxy-class meshes only.
+const Meshes BH_GALAXY_MESHES = {{"bh-galaxy", {4, 8}},
+                                 {"galaxy_quad", {4, 32}}};
 
 const Meshes H3_MESHES = {{"galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
 const Meshes H3_LIGHT_MESHES = {
@@ -94,6 +98,28 @@ const Entry ENTRIES[] = {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
            c, video("MiniMaxH3-Ref2VA-LightX2V", H3_LIGHT_MESHES, H3), 12.0,
            3.0);
+     }},
+    {"tt-wan2.2-i2v-anisora",
+     [](const RunnerConfig& c) {
+       auto s = video("Wan22-I2V-AniSora", BH_GALAXY_MESHES, WAN_I2V);
+       s.warmupPrompt = "An anime girl smiling, soft lighting";
+       return make<WanAniSoraModel>(c, s);
+     }},
+    {"tt-wan2.2-i2v-distill",
+     [](const RunnerConfig& c) {
+       return make<WanDistillModel>(
+           c, video("Wan22-I2V-Distill", BH_GALAXY_MESHES, WAN_I2V));
+     }},
+    {"tt-wan2.2-i2v-lora",
+     [](const RunnerConfig& c) {
+       auto s = video("Wan22-I2V-LoRA", BH_GALAXY_MESHES, WAN_I2V);
+       s.warmupPrompt = "A golden retriever running on a sandy beach";
+       return make<WanLoraModel>(c, s);
+     }},
+    {"tt-wan2.2-i2v-lightning",
+     [](const RunnerConfig& c) {
+       return make<WanLightningModel>(
+           c, video("Wan22-I2V-Lightning", BH_GALAXY_MESHES, WAN_I2V));
      }},
     // Mochi-1
     {"tt-mochi-1",
