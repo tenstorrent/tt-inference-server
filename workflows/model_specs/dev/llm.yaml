@@ -1870,7 +1870,7 @@ templates:
         l1_small_size: 24576
         sample_on_device_mode: decode_only
         # A prefill step stalls every running request of its engine; these keys bound that. The last two need
-        # vllm-tt-plugin viktorpus/feat.long-prompt-scheduling; the plugin logs a "TT scheduler:" line for each at
+        # https://github.com/tenstorrent/vllm-tt-plugin/pull/379; the plugin logs a "TT scheduler:" line for each at
         # startup and ignores a misspelt key without a warning.
         decode_interleave_prefill_steps: 1  # one decode step after each prefill (chunk) step
         max_concurrent_partial_prefills: 1  # prompts that need more than one chunk advance one at a time (oldest first)
