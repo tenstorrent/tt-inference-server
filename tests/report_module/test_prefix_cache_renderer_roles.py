@@ -85,3 +85,12 @@ class TestRoleColumns:
         assert "Prefill Hit % (>=90)" not in md
         # The blended combined "Hit % (>=90)" gate is replaced by decode.
         assert "| Hit % (>=90) " not in md
+
+
+class TestPerUserSpeedDefinition:
+    def test_output_speed_is_defined_as_1000_over_mean_itl(self):
+        out = render_aiperf_prefix_cache(
+            _block([_base_record(output_token_throughput_per_user=50.0)]), {}
+        )
+        assert "1000 / mean ITL" in out
+        assert "output_token_throughput_per_user_request_mean" in out

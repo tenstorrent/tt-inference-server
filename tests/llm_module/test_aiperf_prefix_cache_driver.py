@@ -12,6 +12,7 @@ off the cpp_server worker (not the prefix-unaware Dynamo frontend):
   on the frontend ``--url``.
 * ``_parse_server_metrics_for_prefix_cache`` recognizing the ``tt_`` names
   and summing hit/query deltas across ``endpoint_url``-tagged series.
+* ``_parse_aiperf_output`` deriving per-user output speed from mean ITL.
 """
 
 from __future__ import annotations
@@ -19,9 +20,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from llm_module.drivers.aiperf_prefix_cache import (
     _build_aiperf_cmd,
     _normalize_metrics_url,
+    _parse_aiperf_output,
     _parse_server_metrics_for_prefix_cache,
     _split_role_and_url,
 )
@@ -447,3 +451,60 @@ class TestParseServerMetricsByRole:
         assert out["prefix_cache_hit_rate_prefill"] is None
         # Combined legacy total still sums BOTH endpoints: 50 / 100 = 0.5.
         assert out["prefix_cache_hit_rate"] == 0.5
+
+
+def _write_aiperf_summary(tmp_path: Path, **blocks) -> Path:
+    summary = {
+        "time_to_first_token": {"unit": "ms", "avg": 900.0, "p50": 850.0},
+        "request_count": {"unit": "requests", "avg": 8.0},
+    }
+    summary.update(blocks)
+    (tmp_path / "profile_export_aiperf.json").write_text(json.dumps(summary))
+    return tmp_path
+
+
+class TestPerUserOutputSpeed:
+    """``output_token_throughput_per_user`` is 1000 / mean ITL.
+
+    AIPerf's own ``avg`` is the per-request mean of 1000/ITL; a request whose
+    answer arrives in one chunk has ITL ~0 ms and drags that mean into the
+    thousands (MiniMax-M3.1-Flash c150: avg 3200.5, p50 110.2, mean ITL 8.403 ms).
+    """
+
+    def test_zero_itl_outlier_does_not_inflate_the_headline(self, tmp_path):
+        metrics = _parse_aiperf_output(
+            _write_aiperf_summary(
+                tmp_path,
+                inter_token_latency={"unit": "ms", "avg": 8.403, "p50": 9.029},
+                output_token_throughput_per_user={
+                    "unit": "tokens/sec/user",
+                    "avg": 3200.52,
+                    "p50": 110.18,
+                    "max": 437838.2,
+                },
+            )
+        )
+        assert metrics["output_token_throughput_per_user"] == pytest.approx(
+            119.0, abs=0.1
+        )
+        assert metrics["output_token_throughput_per_user_request_mean"] == 3200.52
+        assert metrics["median_output_token_throughput_per_user"] == 110.18
+
+    def test_missing_itl_leaves_the_headline_empty(self, tmp_path):
+        metrics = _parse_aiperf_output(
+            _write_aiperf_summary(
+                tmp_path,
+                output_token_throughput_per_user={"avg": 50.0, "p50": 48.0},
+            )
+        )
+        assert metrics["output_token_throughput_per_user"] is None
+        assert metrics["output_token_throughput_per_user_request_mean"] == 50.0
+
+    def test_missing_per_user_block_leaves_the_request_mean_empty(self, tmp_path):
+        metrics = _parse_aiperf_output(
+            _write_aiperf_summary(
+                tmp_path, inter_token_latency={"unit": "ms", "avg": 20.0}
+            )
+        )
+        assert metrics["output_token_throughput_per_user"] == pytest.approx(50.0)
+        assert metrics["output_token_throughput_per_user_request_mean"] is None

@@ -278,6 +278,11 @@ SHARED_DEFINITIONS: List[str] = [
 INFERENCEX_DEFINITIONS: List[str] = [
     "**TPOT**: inter-token latency, i.e. the gap between streamed tokens once "
     "generation is under way.",
+    "**Out Tok/s/User** is 1000 / mean TPOT. AIPerf's own per-request mean of "
+    "1000 / ITL is not used: an answer streamed in one chunk has an ITL near "
+    "0 ms and inflates it by orders of magnitude. It stays in the JSON as "
+    "`output_token_throughput_per_user_request_mean`; **Out Tok/s/User P50** "
+    "is AIPerf's per-request median.",
     "**TTFOT**: time to the first token the user actually sees. On a reasoning "
     "model the gap to TTFT is time spent emitting reasoning tokens.",
     "**CO-Adj E2EL**: latency corrected for coordinated omission, so it "

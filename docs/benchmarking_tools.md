@@ -78,9 +78,9 @@ data: {"choices":[{"delta":{"content":"The"}}]}                    <- AIPerf sto
 |---|---|---|---|
 | Per-request decode time per token | TPOT | `inter_token_latency` | (E2E latency − TTFT) / (output tokens − 1), averaged over requests |
 | Gap between streamed chunks | ITL | `inter_chunk_latency` | Every chunk gap, pooled across requests |
-| Per-user decode throughput (`tput_user`) | `1000 / mean TPOT` (derived by the harness) | `output_token_throughput_per_user` | Tokens/s seen by one user |
+| Per-user decode throughput (`tput_user`) | `1000 / mean TPOT` (derived by the harness) | `1000 / mean inter_token_latency` (derived by the harness) | Tokens/s seen by one user |
 
-TPOT agreed within about 5% between the two tools in the measurement above. `tput_user` can differ slightly between them when TPOT varies across requests, because the mean of reciprocals is not the reciprocal of the mean.
+TPOT agreed within about 5% between the two tools in the measurement above. The harness does not use AIPerf's `output_token_throughput_per_user` average for `tput_user`: that is the mean over requests of 1000 / ITL, and a request whose answer arrives in one chunk has an ITL near 0 ms, so one request can push the mean up by orders of magnitude (an agentic run measured 3200 tok/s/user against a P50 of 110 and 1000 / mean ITL of 119). At fixed OSL the two agree within about 0.1%. The agentic-trace and prefix-cache reports keep AIPerf's average as `output_token_throughput_per_user_request_mean`.
 
 **Throughput.** Input, output and total token throughput are aggregate over the whole run (all concurrent requests), in tokens/s. Request throughput is completed requests per second.
 
