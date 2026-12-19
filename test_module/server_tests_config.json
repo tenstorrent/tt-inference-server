@@ -41,6 +41,7 @@
     ],
     "VIDEO": [
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
       "Wan-AI/Wan2.2-I2V-AniSora-V3.2",
       "Wan-AI/Wan2.2-I2V-Distill-LightX2V",
@@ -363,7 +364,8 @@
     },
     "wan": {
       "weights": [
-        "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [

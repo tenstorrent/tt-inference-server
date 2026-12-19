@@ -284,6 +284,21 @@
             "output_type": "pil"
         }
     },
+    "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4": {
+        "hf_id": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+        "num_inference_steps": 40,
+        "accuracy": {
+            "5": {
+                "clip_valid_range": [
+                    28.25276,
+                    30.54
+                ]
+            }
+        },
+        "extra_args": {
+            "output_type": "pil"
+        }
+    },
     "Tongyi-MAI/Z-Image-Turbo-512x512": {
         "hf_id": "Tongyi-MAI/Z-Image-Turbo",
         "accuracy": {
