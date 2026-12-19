@@ -21,6 +21,8 @@ from workflows.workflow_types import BenchmarkTaskType, DeviceTypes
 RIPPLE_REPO = "ricursiveAI/Ripple-65B-Preview"
 # Users the deployment serves at once: three slots on each of three decodes; the prefill holds all nine.
 USERS = 9
+# AgentX lanes: two thirds of the users.
+AGENTX_LANES = 6
 # global.model.maxSeqLen: 1M less one 5,120-token prefill chunk. The spec says 1,048,576 (the model card's window).
 DEPLOYED_WINDOW = 1044480
 # A random prompt asked at 1,020,000 tokens came out at 1,067,655 with Ripple's tokenizer (tt-shield perf-benchmark on
@@ -84,13 +86,18 @@ def test_no_sweep_input_overshoots_the_deployed_window_after_the_tokenizer():
     assert 1023872 not in {point.isl for point in points}
 
 
-def test_agentx_replays_the_full_one_million_traces_one_lane_per_user(monkeypatch):
-    """AgentX (inferencex_agentx) replays recorded Claude Code sessions: the full dataset, which reaches the window,
-    with one lane per user (the prefill holds nine). AGENTX_CONCURRENCY overrides the lanes."""
+def test_agentx_replays_the_full_one_million_traces_in_fewer_lanes_than_the_slots(
+    monkeypatch,
+):
+    """AgentX (inferencex_agentx) replays recorded Claude Code sessions: the full dataset, which reaches the window.
+    The lanes stay below the slot pool, on both sides (nine users; the prefill holds nine): at or above it the prefix
+    cache thrashes or the decode goes silent. Two thirds of the users, as Hy4's 2 lanes on 3 slots (cache read 93.5%).
+    AGENTX_CONCURRENCY overrides the lanes."""
     monkeypatch.delenv("AGENTX_CONCURRENCY", raising=False)
     config = get_agentic_traces_config(_spec())
     assert config is not None
     (run,) = [r for r in config.runs if r.trace_source == TraceSource.INFERENCEX_AGENTX]
     assert run.public_dataset == "semianalysis_cc_traces_weka_062126"
-    assert run.concurrency == USERS
+    assert run.concurrency == AGENTX_LANES
+    assert run.concurrency < USERS
     assert run.max_context_length is None  # derived from the spec

@@ -16702,7 +16702,11 @@ _eval_config_list = [
                         # max_tokens caps each call: on the blaze 1P3D one task's call (70,400-token prompt)
                         # generated without stopping (~326K tokens per 30-min client timeout, resent each
                         # time), so the run never ended. Other calls used ~3K output tokens.
-                        "extra_body": {"temperature": 1.0, "top_p": 0.95, "max_tokens": 32768},
+                        "extra_body": {
+                            "temperature": 1.0,
+                            "top_p": 0.95,
+                            "max_tokens": 32768,
+                        },
                     },
                     task_names_map={
                         # The first two tasks of each scored domain.
