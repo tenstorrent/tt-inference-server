@@ -1,23 +1,23 @@
-# DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started (0.28.1, rel9.1)
+# DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started (0.28.2, rel9.2)
 
-Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.1-aa30259-0bddb60` (digest `sha256:e1050dc9cb0c2737535c645df8f180ae1d147e18788ff8d9dc6a11f8a4daa349`). Get it with `docker pull <that tag>`. The package belongs to the tenstorrent organization on ghcr.io; if the pull is refused, run `docker login ghcr.io` with an account that has read access. The same image was built locally as `dsv41-flash-local:rel9.1-aa302590ae0-0bddb60-b5a1bdfd4` (image id `sha256:e1050dc9cb0c2737535c645df8f180ae1d147e18788ff8d9dc6a11f8a4daa349`); to build it yourself, see [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md).
+Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.2-6fd0229-31b760a` (digest `sha256:92427aff9fec690ffc6a72539a344585928e656429fff116f2dc928cab455c28`). Get it with `docker pull <that tag>`. The package belongs to the tenstorrent organization on ghcr.io; if the pull is refused, run `docker login ghcr.io` with an account that has read access. The same image was built locally as `dsv41-flash-local:rel9.2-6fd022900fa-31b760a-32db47519` (image id `sha256:92427aff9fec690ffc6a72539a344585928e656429fff116f2dc928cab455c28`); to build it yourself, see [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md).
 
 Server and benchmark client both run on the same host; everything below assumes that.
 
 ## 1. Requirements
 - Blackhole Galaxy host (32 chips; `tt-smi -ls` shows 64 lines), 1G hugepages at `/dev/hugepages-1G`, Docker.
 - Every Ethernet link up after a board reset.
-- At least 250 GB of free RAM (`MemAvailable`) before each boot. Every final boot started with 328 to 550 GB available.
+- At least 250 GB of free RAM (`MemAvailable`) before each boot. Every final boot started with 315 to 552 GB available.
 - A fast local NVMe for the cache (below: `$CACHE`). It holds `weights/`, `unified/` and `kernels/`. Board resets (`tt-smi -glx_reset`) can detach the NVMe: remount it and check before booting.
-- The DeepSeek-V4.1-Flash checkpoint directory (`$CKPT`, with `config.json`, `tokenizer.json`, `tokenizer_config.json`).
+- The DeepSeek-V4.1-Flash-1214 checkpoint directory (`$CKPT`, with `config.json`, `tokenizer.json`, `tokenizer_config.json`).
 
 ## 2. Start the server
 Pick the entry by batch size: `deepseek-v41-flash-b4-1m-pone-pb` (4 users), `deepseek-v41-flash-b8-1m-pone-pb` (8 users) or `deepseek-v41-flash-b16-1m-pone-pb` (16 users). A request (prompt plus requested output) can be up to 1,044,480 tokens. All three entries carry every switch in the catalog baked into the image (P-only prefill, prefix cache, images, scheduler, decode settings and the decode optimizations of this release; see RELEASE_NOTES.md), so no extra flags or env are needed.
 
 ```bash
-IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.1-aa30259-0bddb60   # or your local build
+IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.28.2-6fd0229-31b760a   # or your local build
 IMPL=deepseek-v41-flash-b8-1m-pone-pb                     # or deepseek-v41-flash-b4-1m-pone-pb / deepseek-v41-flash-b16-1m-pone-pb
-CKPT=/path/to/DeepSeek-V4.1-Flash
+CKPT=/path/to/DeepSeek-V4.1-Flash-1214
 CACHE=/path/to/nvme/cache      # TT cache (weights/, unified/, kernels/): empty on a new host, the first boot fills it; reuse it for later boots
 STATE=$CACHE/serve_state
 mkdir -p $STATE/{hf,cache_root,logs,traces,p_art} $CACHE/kernels
@@ -49,7 +49,7 @@ Our verification launches used this command with additions you should **not** co
 
 No final boot added any `-e` setting: the server ran with the catalog env only.
 
-Boot to ready took 1,742 s (29 min) and 1,141 s (19 min) at B=4 (two boots), 1,292 s (22 min) at B=8 and 1,412 s (24 min) at B=16 in the final runs, on hosts whose cache earlier boots had filled. A first boot on a new host also builds the weight cache and compiles the kernels. Wait for `Application startup complete` in `docker logs dsv41` (or `curl localhost:8000/health` returning 200), then test:
+Boot to ready took 1,690 s (28 min) at B=4, 1,224 s (20 min) at B=8 and 1,626 s (27 min) at B=16 in the final runs, on hosts whose cache earlier boots had filled. A first boot on a new host also builds the weight cache and compiles the kernels. Wait for `Application startup complete` in `docker logs dsv41` (or `curl localhost:8000/health` returning 200), then test:
 
 ```bash
 curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
@@ -80,7 +80,7 @@ Options after the batch size: `--duration SECONDS` (default 3600, minimum 900), 
 
 About the client:
 - Our AgentX numbers (RESULTS.md) come from this command with `4`, `8` and `16`.
-- The client takes its settings from the release entry of the batch size (`deepseek_v41_flash_b4_1m_pone_pb`, `..._b8_...`, `..._b16_...`), whose context is the server's 1,044,480. A trace request above it would get HTTP 400 and count as an error. None did in our runs: the largest prompts were 503,738 tokens (B=4), 494,119 (B=8) and 686,185 (B=16).
+- The client takes its settings from the release entry of the batch size (`deepseek_v41_flash_b4_1m_pone_pb`, `..._b8_...`, `..._b16_...`), whose context is the server's 1,044,480. A trace request above it would get HTTP 400 and count as an error. None did in our runs: the largest prompts were 605,073 tokens (B=4), 565,210 (B=8) and 747,119 (B=16).
 - The first run downloads the public trace dataset (about 2 GB, `huggingface.co`, no token) into `$HFC`; later runs are offline. Everything else (tokenizer, InferenceX with aiperf 0.12.0, the metrics script) is in the image.
 
 When it finishes, it prints the headline metrics (TTFT p50/p90, ITL, interactivity, aggregate tok/s, request counts) and saves them in `$OUT/agentx_summary.txt`. The full aiperf output is under `$OUT/workflow_logs`. RESULTS.md takes output tok/s and per-user tok/s (average and median) from aiperf's `profile_export_aiperf.json` there (`output_token_throughput`, `output_token_throughput_per_user`).

@@ -1,4 +1,4 @@
-# DeepSeek-V4.1-Flash 0.28.1 (rel9.1) on a Blackhole Galaxy: build the image from source
+# DeepSeek-V4.1-Flash 0.28.2 (rel9.2) on a Blackhole Galaxy: build the image from source
 
 Build the server image from the three release branches, then run it with [GETTING_STARTED.md](GETTING_STARTED.md).
 
@@ -8,9 +8,9 @@ All three repositories are on GitHub under `tenstorrent`:
 
 | repo | branch |
 |---|---|
-| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel9.1` |
-| [vllm-tt-plugin](https://github.com/tenstorrent/vllm-tt-plugin) | `ssinghal/dsv4.1-rel9` |
-| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel9.1` |
+| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel9.2` |
+| [vllm-tt-plugin](https://github.com/tenstorrent/vllm-tt-plugin) | `ssinghal/dsv4.1-rel9.2` |
+| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel9.2` |
 
 ## 2. Build the image
 
@@ -22,9 +22,9 @@ Requirements:
 ```bash
 SRC=$HOME/dsv41-src
 mkdir -p $SRC && cd $SRC
-git clone --recurse-submodules -b ssinghal/dsv4.1-rel9.1 https://github.com/tenstorrent/tt-metal.git
-git clone -b ssinghal/dsv4.1-rel9 https://github.com/tenstorrent/vllm-tt-plugin.git
-git clone -b ssinghal/dsv4.1-rel9.1 https://github.com/tenstorrent/tt-inference-server.git
+git clone --recurse-submodules -b ssinghal/dsv4.1-rel9.2 https://github.com/tenstorrent/tt-metal.git
+git clone -b ssinghal/dsv4.1-rel9.2 https://github.com/tenstorrent/vllm-tt-plugin.git
+git clone -b ssinghal/dsv4.1-rel9.2 https://github.com/tenstorrent/tt-inference-server.git
 
 cd $SRC/tt-inference-server
 TT_METAL_DIR=$SRC/tt-metal PLUGIN_DIR=$SRC/vllm-tt-plugin TTIS_DIR=$SRC/tt-inference-server CTX_ROOT=$SRC/ctx \
