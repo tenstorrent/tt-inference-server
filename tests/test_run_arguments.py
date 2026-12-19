@@ -1732,6 +1732,37 @@ class TestMediaServerDockerEnvVars:
         assert not any(e.startswith("TT_DIT_CACHE_DIR=") for e in env_settings)
 
     @pytest.mark.parametrize(
+        "model, spec_device, device, cached",
+        [
+            ("Wan2.2-T2V-A14B-Diffusers", "QUAD_GALAXY", "quad_galaxy", True),
+            ("mochi-1-preview", "QUAD_GALAXY", "quad_galaxy", False),
+        ],
+    )
+    def test_host_tt_dit_cache_replaces_the_volume_cache(
+        self, tmp_path, monkeypatch, model, spec_device, device, cached
+    ):
+        from workflows.run_docker_server import HOST_TT_DIT_CACHE_CONTAINER_DIR
+
+        monkeypatch.setenv("HOST_TT_DIT_CACHE_DIR", str(tmp_path))
+        model_spec = self._dev_video_spec(model, spec_device)
+        runtime_config = RuntimeConfig(
+            model=model, workflow="server", device=device, docker_server=True
+        )
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.short_uuid", return_value="test123"):
+            docker_command, _ = generate_docker_run_command(model_spec, runtime_config)
+
+        mount = (
+            f"type=bind,src={tmp_path.resolve()},dst={HOST_TT_DIT_CACHE_CONTAINER_DIR}"
+        )
+        cache_env = f"TT_DIT_CACHE_DIR={HOST_TT_DIT_CACHE_CONTAINER_DIR}"
+        # Mochi converts its weights on every start, so it gets neither.
+        assert (mount in docker_command) is cached
+        assert (cache_env in docker_command) is cached
+
+    @pytest.mark.parametrize(
         "model, runner",
         [
             ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),

@@ -186,6 +186,9 @@ _CPP_VIDEO_RUNNERS = {
 # the checkpoint on every start (see "Known limitations" in cpp_server/docs/VIDEO_SERVICE.md).
 _CPP_VIDEO_NO_WEIGHT_CACHE = frozenset({"tt-mochi-1"})
 
+# Where the host tt_dit cache named by HOST_TT_DIT_CACHE_DIR is mounted.
+HOST_TT_DIT_CACHE_CONTAINER_DIR = "/home/container_app_user/host_tt_dit_cache"
+
 # Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
 # environment (the shell or .env) reach the container; nothing else does.
 _CPP_VIDEO_WEIGHT_SWITCHES = (
@@ -954,6 +957,17 @@ def generate_docker_run_command(
             and docker_env_vars.get("MODEL_RUNNER") in _CPP_VIDEO_NO_WEIGHT_CACHE
         ):
             docker_env_vars.pop("TT_DIT_CACHE_DIR", None)
+        # A host tt_dit cache (e.g. on shared storage that every host of a
+        # multi-host mesh sees) spares a host with an empty cache_root volume
+        # the weight conversion.
+        host_tt_dit_cache = os.getenv("HOST_TT_DIT_CACHE_DIR")
+        if host_tt_dit_cache and "TT_DIT_CACHE_DIR" in docker_env_vars:
+            src = Path(host_tt_dit_cache).resolve()
+            docker_command += [
+                "--mount",
+                f"type=bind,src={src},dst={HOST_TT_DIT_CACHE_CONTAINER_DIR}",
+            ]
+            docker_env_vars["TT_DIT_CACHE_DIR"] = HOST_TT_DIT_CACHE_CONTAINER_DIR
         # Whether prompts are upsampled: the run's choice, which its evals read
         # too (workflows/prompt_upsampler.py), so it wins over the spec.
         docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))
