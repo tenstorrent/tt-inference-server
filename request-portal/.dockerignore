@@ -1,0 +1,5 @@
+target
+.git
+**/*.md
+!README.md
+/target
