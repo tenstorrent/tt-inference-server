@@ -25,6 +25,7 @@ using tt::domain::video::miniMaxFl2vaBody;
 using tt::domain::video::miniMaxGenerationsJob;
 using tt::domain::video::miniMaxModelId;
 using tt::domain::video::miniMaxRef2vaBody;
+using tt::domain::video::miniMaxT2vaBody;
 using tt::domain::video::ValidationErrors;
 
 using Errors = std::set<std::pair<std::string, std::string>>;
