@@ -99,6 +99,16 @@ const Entry ENTRIES[] = {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
            c, video("MiniMaxH3-Ref2VA-LightX2V", H3_MESHES, H3), 12.0, 3.0);
      }},
+    {"tt-minimax-h3-fl2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxFL2VAModel>>(
+           c, video("MiniMaxH3-FL2VA-HyperFlow", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-ref2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxRef2VAModel>>(
+           c, video("MiniMaxH3-Ref2VA-HyperFlow", H3_MESHES, H3));
+     }},
     // LTX-2.3
     {"tt-ltx-2.3-distilled",
      [](const RunnerConfig& c) {
