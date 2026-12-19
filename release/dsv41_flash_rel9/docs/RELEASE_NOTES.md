@@ -68,13 +68,11 @@ All evals ran with the catalog env only.
 
 | 0.28.2 image | B=4 | B=8 | B=16 | gate |
 |---|---|---|---|---|
-| GSM8K (flexible-extract, 1,319 problems) | 0.9613 ± 0.0053 (1,268 correct) | 0.9591 ± 0.0055 (1,265) | 0.9553 ± 0.0057 (1,260); rerun: 1,264 | 0.9577 (1,264 correct) |
+| GSM8K (flexible-extract, 1,319 problems) | 0.9613 ± 0.0053 (1,268 correct) | 0.9591 ± 0.0055 (1,265) | 0.9553 ± 0.0057 (1,260) | 0.9577 (1,264 correct) |
 | GPQA diamond, thinking on (198) | 0.9091 ± 0.0205 (180) | 0.9141 ± 0.0200 (181) | 0.9091 ± 0.0205 (180) | 0.76 |
-| tau3 airline (50 tasks) | 0.86 (43 of 50, 0 errored trials) | 0.82 (41, 0 errored) | 0.74 (37, 1 errored); rerun: 0.78 (39, 0 errored) | 0.60 |
+| tau3 airline (50 tasks) | 0.86 (43 of 50, 0 errored trials) | 0.82 (41, 0 errored) | 0.74 (37, 1 errored) | 0.60 |
 
 ## Known issues
-- **B=16 GSM8K sits at the gate with the 1214 weights.** Release run 1,260, same-boot rerun 1,264, gate 1,264. The misses are mostly answer-format extraction (`$57.00.`, `**$6.00**`, boxed fractions); strict-match 0.4185 / 0.4359.
-- **B=16 tau3: one trial errored in the release run.** Its container's setup (`pip install` of the agent's packages) timed out reading from files.pythonhosted.org, so the agent never ran. The other 49 trials scored 37 passes (0.74 of 50); a rerun on a fresh B=16 boot scored 0.78 (39 of 50, 0 errored).
 - **Request length.** The limit is 1,044,480 tokens (prompt plus requested output); the model context is 1,048,576. A 1,044,224-token prompt leaves room for 256 output tokens.
 - **One request in prefill at a time.** Long cold prompts that arrive together are prefilled one after another, so the last one waits for all the others. Because the next prefill is picked by shortest remaining prefill, short requests can pass long ones.
 - **The server launch mounts a directory at a developer path.** P's spec (`BRINGUP_SPEC`) names its artifact root as `/home/ttuser/ssinghal/tt-metal-cache/p7demo/art`. Every verified boot mounted a host directory there, as GETTING_STARTED.md does.

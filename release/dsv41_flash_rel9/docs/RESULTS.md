@@ -68,6 +68,6 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 
 | Eval | Score | Metric | Gate | Notes |
 |---|---|---|---|---|
-| GSM8K (1,319 problems) | 0.9553 ± 0.0057 | flexible-extract exact match | at least 0.9577 | 1,260 correct; strict-match 0.4185; rerun: 1,264 |
+| GSM8K (1,319 problems) | 0.9553 ± 0.0057 | flexible-extract exact match | at least 0.9577 | 1,260 correct; strict-match 0.4185 |
 | GPQA diamond, thinking on (198 questions) | 0.9091 ± 0.0205 | flexible-extract exact match | at least 0.76 | 180 correct |
-| tau3 airline (50 tasks) | 0.74 | mean reward | at least 0.60 | 37 passed, 1 errored; rerun: 0.78 (39 passed, 0 errored) |
+| tau3 airline (50 tasks) | 0.74 | mean reward | at least 0.60 | 37 passed, 1 errored |
