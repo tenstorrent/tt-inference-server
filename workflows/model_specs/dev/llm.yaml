@@ -130,35 +130,14 @@ templates:
       env_vars:
         TT_MODEL_CLASS_OVERRIDES: "TTGptOssForCausalLM=models.demos.gpt_oss.tt.dflash.vllm_batched:GptOssBatchedDFlashForCausalLM"
         GPT_OSS_FORCE_MODEL_LOAD: 1  # as the plain entry: the weight-cache marker does not record the release settings
-        # serving core: lanes, batch-1 rows, pre-boot round, ahead-round reuse, fast add_request
-        DFLASH_LANES: "4,8,12,16,32"
-        DFLASH_LANE4: 32  # lane 32 verifies 4-row blocks
-        DFLASH_B1_ROWS: 3
-        DFLASH_B1TAB: 1
-        DFLASH_PRE_BOOT: 1
-        DFLASH_AHEAD_REMAP_LANE: 1
-        DFLASH_FASTADD: 1
+        # The DFlash serving features (lanes, batch-1 and two-user rounds, prompt lookup, prefix caching with resumed
+        # prefill, sliding-window KV rings, block attention and lane kernels, temperature sampling, draft trees) are on
+        # by default in the model class. The settings below are the prefill settings the plain gpt-oss entry shares.
         DFLASH_NO_BATCHED_PREFILL: 1
-        DFLASH_DRAFT_DTYPE: bfp4
-        # prompt lookup drafts (batch-1 rounds, lanes, two-user rounds)
-        DFLASH_LOOKUP: 1
-        DFLASH_LOOKUP_MIN: 5
-        DFLASH_LANE4_LOOK: 1
-        DFLASH_B2_LOOK: 1
-        # KV pool, prefix caching with resumed prefill, sliding-window rings and snapshots
-        # DFLASH_KVX: the batch-32 routed prefill MoE reads the batch-1 GPTQ expert streams instead of its own dense
+        # KV pool. DFLASH_KVX: the batch-32 routed prefill MoE reads the batch-1 GPTQ expert streams instead of its own dense
         # copy, freeing ~830 MB/bank of DRAM for KV (exact, greedy text identical); 3.6M KV tokens wins at 16 and 32 users
         DFLASH_KVX: 1
         DFLASH_KV_TOKENS: 3600000
-        DFLASH_APC: 1
-        DFLASH_APC_ALIGN: 256
-        DFLASH_APC_WARM: "1280,1792,2048,2560,3072,3584,4096,5120,6144,7168,8192,10240,12288,14336,16384,20480,24576,28672,32768,65536"
-        DFLASH_SWR: 1
-        DFLASH_SWR_SNAP: 256
-        DFLASH_SWR_POOL: 8192
-        DFLASH_SWR_COARSE: 8192
-        DFLASH_SWR_RING_SNAP: 1
-        DFLASH_PT_PAD: 16
         # prefill buckets (fresh and resumed) and no-pad fresh prefill; prefill SDPA stays HiFi2
         DFLASH_PAD_Q: 4
         DFLASH_PAD_MIN: 4096
@@ -173,77 +152,13 @@ templates:
         # resumed prefill SDPA "S:q,k,s" (first entry with suffix length <= S): s = K split, s cores share each (head,
         # Q chunk) over 1/s of the cached prefix. AgentX temperature 1, 16 users: tok/s/user x1.081, TTFT p50 -9%
         DFLASH_RESUME_SDPA_MAP: "128:128,512,7/2048:256,512,7/131072:256,512,4"
-        # block attention: sorted rows, dynamic slice split, 2-row-per-core and 3-stage block attention kernels
-        DFLASH_BA_SORT: 1
-        DFLASH_BA_DYN: 1
-        DFLASH_BA_DYN_CAP: 4
-        DFLASH_BA_DYN_CAP_S: 1
-        DFLASH_BA_TQ2: 1
-        DFLASH_BA3: 1
-        BA_LMM: 1
-        BA3_G: 4
-        # lane small ops, fused all-reduce + residual + RMSNorm, tail fusion
-        DFLASH_COMBINE_1D_RT: 2
-        DFLASH_MM1D_RT: 2
-        DFLASH_AR_RN: 1
-        DFLASH_ARRN_HOPS: bal
-        DFLASH_ARRN_RN_PROG: 1
-        DFLASH_ARRN_RN_P1: init
-        DFLASH_ARRN_RN_XCH: faces
-        DFLASH_ARRN_RN_F32B: 1
-        DFLASH_ARRN_RN_LSUM: 1
-        DFLASH_TAIL_FUSE: 1
-        # batch-1 4-row verify and its block attention; two-user rounds
-        DFLASH_B1_V4: 1
-        DFLASH_B1_V4_T: 99
-        DFLASH_B1ATT: 1
-        DFLASH_B2: 1
-        DFLASH_B2_3: 1
-        DFLASH_B2_DEVIN: 1
-        # two-user rounds draft both users in one 8-row drafter pass (two-user round -14%, natural 2 users +3.6%)
-        DFLASH_B2_JOINT: 1
-        # temperature sampling: each request is sampled with its own temperature / top_k / top_p / seed (temperature 0
-        # takes the argmax as before). Drafts are verified by exact speculative sampling (the drafter samples from its
-        # top-32 q, the verify accepts with min(1, p/q), else draws from the residual), so the output distribution is
-        # the target's. The other four flags are exact speedups of the sampler.
-        DFLASH_SAMPLE: 1
-        DFLASH_SAMPLE_LEV: 1
-        DFLASH_SAMPLE_FOLD: 4
-        DFLASH_SAMPLE_PSEED: 1
-        DFLASH_SAMPLE_NOX16: 1
-        DFLASH_SAMPLE_2RISC: 1
-        DFLASH_SAMPLE_SEG: 4
-        # batch-1 rounds at temperature > 0: when the drafter's first-position top weight is below 0.9, verify a
-        # 2-candidate tree [t0, a, a2, b] (b the second depth-1 candidate) with recursive rejection sampling instead
-        # of a 3-draft chain (exact; greedy rounds are unchanged). 8 users per device +1.3..3.2% (4 swapped pairs)
-        DFLASH_TREE: 1
-        # lanes of 4-16 users at temperature > 0: when the drafter's top-token share is below 0.95, verify an 8-slot
-        # tree [t0, a, a2, a3, a3', a2', b, b2] instead of the 7-draft chain (exact; greedy rounds are unchanged).
-        # AgentX temperature 1: 32 users per device tok/s/user x1.11 (4 swapped pairs), 16 users x1.02
-        DFLASH_LANE_TREE: 1
-        # host scheduling: queue the next lane round from device-written inputs
-        DFLASH_LANE_EARLY: 1
-        # lane flags: +12% at 32 users per device, flat or negative at 16 (leave them off for ~16-user loads)
-        DFLASH_ARGMAX_FAST: 1
-        DFLASH_BA_LANE_PIPE: 1
-        DFLASH_TQ2_MIN_USERS: 16
-        DFLASH_INSKIP: 1
-        # batch-1 and two-user rounds queue the next round from device-written inputs (as DFLASH_LANE_EARLY); at
-        # temperature 1 neutral at 8, 16 and 32 users per device (+3% greedy at 1 user). Its spin-yield waits need a
-        # long op timeout.
-        DFLASH_EARLY: 1
-        DFLASH_EARLY_B2: 1
         # prefill (bit-exact): the expert combine writes each block straight into its output rows; 16K+ prompts fuse
-        # the combine with the ring reduce-scatter; reduce-scatters keep the op's default chunks per sync. The prefill rope reading cos / sin once for all heads
-        # and the RMS norm squaring wide rows in one pass are ttnn defaults (tenstorrent/tt-metal#70463)
+        # the combine with the ring reduce-scatter; reduce-scatters keep the op's default chunks per sync. The prefill
+        # rope reading cos / sin once for all heads and the RMS norm squaring wide rows in one pass are ttnn defaults
+        # (tenstorrent/tt-metal#70463)
         DFLASH_PCR_OUT: 1
         URX_FUSE_RS_MIN: 16384
         URX_RS_CPS_UNSET: 1
-        # batch-1 / two-user runner buffers live in unused L1 under the resident buffers (no serve-time re-captures);
-        # a 32 KB fence keeps room for CCL semaphores made after boot, and prefill keeps today's 900,928 B L1 floor
-        DFLASH_B1_DEAD: 1
-        DFLASH_L1_FENCE: 32768
-        DFLASH_PF_L1END_FORCE: 900928
         # API server (vllm-tt-plugin #419): prime the detokenizer with the last 64 prompt tokens, and cache the Harmony
         # render per message. Same text. AgentX 16 users, temperature 1: TTFT p50 384 -> 265 ms, request latency -5%,
         # total output tok/s unchanged (tok/s/user p50 reads 0.965x: tokens no longer arrive in one burst after a
