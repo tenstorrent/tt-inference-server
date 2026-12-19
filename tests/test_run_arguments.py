@@ -1584,15 +1584,15 @@ class TestMediaServerDockerEnvVars:
     @pytest.mark.parametrize(
         "model_name,runner",
         [
+            ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),
+            ("Wan2.2-I2V-A14B-Diffusers", "tt-wan2.2-i2v"),
             ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
             ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
             ("Wan2.2-I2V-LoRA", "tt-wan2.2-i2v-lora"),
             ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
         ],
     )
-    def test_wan_i2v_variants_use_cpp_server(self, model_name, runner, monkeypatch):
-        # The LoRA runner has no weight source of its own.
-        monkeypatch.setenv("LORA_HIGH_PATH", "/cache_root/lora/high.safetensors")
+    def test_wan_i2v_variants_use_cpp_server(self, model_name, runner):
         model_spec = self._dev_video_spec(model_name, "BLACKHOLE_GALAXY")
 
         env_vars = get_media_server_docker_env_vars(model_spec)
@@ -1676,14 +1676,29 @@ class TestMediaServerDockerEnvVars:
 
         assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
 
-    def test_lora_without_an_adapter_path_fails_before_the_container_starts(
-        self, monkeypatch
-    ):
-        monkeypatch.delenv("LORA_HIGH_PATH", raising=False)
-        monkeypatch.delenv("LORA_LOW_PATH", raising=False)
+    def test_lora_spec_downloads_a_public_adapter(self, monkeypatch):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH"):
+            monkeypatch.delenv(name, raising=False)
         model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
 
-        with pytest.raises(ValueError, match="LORA_HIGH_PATH or LORA_LOW_PATH"):
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["LORA_DOWNLOAD_REPO"] == "lightx2v/Wan2.2-Lightning"
+        assert env_vars["LORA_DOWNLOAD_HIGH"].endswith("high_noise_model.safetensors")
+        assert env_vars["LORA_DOWNLOAD_LOW"].endswith("low_noise_model.safetensors")
+
+    def test_lora_without_an_adapter_source_fails_before_the_container_starts(
+        self, monkeypatch
+    ):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LORA_DOWNLOAD_REPO"):
+            monkeypatch.delenv(name, raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+        for name in ("LORA_DOWNLOAD_REPO", "LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"):
+            monkeypatch.delitem(model_spec.env_vars, name)
+
+        with pytest.raises(
+            ValueError, match="LORA_HIGH_PATH or LORA_LOW_PATH or LORA_DOWNLOAD_REPO"
+        ):
             get_media_server_docker_env_vars(model_spec)
 
     def test_weight_switches_reach_the_container(self, monkeypatch):
@@ -1710,13 +1725,23 @@ class TestMediaServerDockerEnvVars:
         assert env_vars["MODEL_RUNNER"] == "tt-wan2.2-i2v-lightning"
         assert "LORA_HIGH_PATH" not in env_vars
 
-    def test_wan_i2v_base_runner_stays_on_python(self):
-        model_spec = self._dev_video_spec(
-            "Wan2.2-I2V-A14B-Diffusers", "BLACKHOLE_GALAXY"
-        )
+    @pytest.mark.parametrize(
+        "model, runner",
+        [
+            ("MiniMax-H3-FL2VA", "tt-minimax-h3-fl2va"),
+            ("MiniMax-H3-Ref2VA", "tt-minimax-h3-ref2va"),
+            ("MiniMax-H3-FL2VA-LightX2V", "tt-minimax-h3-fl2va-lightx2v"),
+            ("MiniMax-H3-Ref2VA-LightX2V", "tt-minimax-h3-ref2va-lightx2v"),
+        ],
+    )
+    def test_minimax_h3_uses_cpp_server(self, model, runner):
+        model_spec = self._dev_video_spec(model, "BLACKHOLE_GALAXY")
 
-        assert get_media_server_docker_env_vars(model_spec).get("SERVER_MODE") != "cpp"
-        assert _docker_ulimit_args(model_spec) == []
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "bh-galaxy"
 
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root
@@ -1744,6 +1769,26 @@ class TestMediaServerDockerEnvVars:
 
         if dev_mode:
             assert env_vars == {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
+        else:
+            assert env_vars == {}
+
+    @pytest.mark.parametrize("dev_mode", [True, False])
+    def test_cpp_dev_mode_fetches_media_urls_from_invalid_names_only(self, dev_mode):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="stable-diffusion-xl-base-1.0",
+            device="n150",
+        )
+        runtime_config = RuntimeConfig(
+            model="stable-diffusion-xl-base-1.0",
+            workflow="spec_tests",
+            device="n150",
+            dev_mode=dev_mode,
+        )
+
+        env_vars = get_dev_mode_media_server_env_vars(runtime_config, model_spec)
+
+        if dev_mode:
+            assert env_vars == {"MEDIA_URL_ALLOWED_DOMAINS": "*.invalid"}
         else:
             assert env_vars == {}
 

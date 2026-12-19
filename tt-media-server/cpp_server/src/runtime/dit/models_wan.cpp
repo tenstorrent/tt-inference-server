@@ -28,6 +28,18 @@ void setLoraPathsFromEnv(Json::Value& options) {
   if (const auto v = envString("LORA_LOW_PATH")) options["lora_low"] = *v;
 }
 
+/** A Hugging Face repo and the two adapter files in it, for a deployment
+ *  with no local copy; all three or none. */
+void setLoraDownloadFromEnv(Json::Value& options) {
+  const auto repo = envString("LORA_DOWNLOAD_REPO");
+  const auto high = envString("LORA_DOWNLOAD_HIGH");
+  const auto low = envString("LORA_DOWNLOAD_LOW");
+  if (!repo || !high || !low) return;
+  options["download_repo"] = *repo;
+  options["download_high"] = *high;
+  options["download_low"] = *low;
+}
+
 }  // namespace
 
 std::pair<int, int> wan22Resolution(MeshShape mesh) {
@@ -104,11 +116,15 @@ std::vector<std::pair<std::string, std::string>> WanDistillModel::envDefaults()
 Json::Value WanLoraModel::adapterOptions(const HostEnv& host) const {
   Json::Value o = WanI2VModel::adapterOptions(host);
   setLoraPathsFromEnv(o);
-  // Without a path the pipeline would run the base weights under the LoRA name.
-  if (!o.isMember("lora_high") && !o.isMember("lora_low")) {
+  setLoraDownloadFromEnv(o);
+  // Without an adapter the pipeline would run the base weights under the LoRA
+  // name.
+  if (!o.isMember("lora_high") && !o.isMember("lora_low") &&
+      !o.isMember("download_repo")) {
     throw std::runtime_error(
-        "tt-wan2.2-i2v-lora needs LORA_HIGH_PATH or LORA_LOW_PATH (at least "
-        "one adapter file); neither is set");
+        "tt-wan2.2-i2v-lora needs LORA_HIGH_PATH or LORA_LOW_PATH (an adapter "
+        "file), or LORA_DOWNLOAD_REPO with LORA_DOWNLOAD_HIGH and "
+        "LORA_DOWNLOAD_LOW; none is set");
   }
   return o;
 }
