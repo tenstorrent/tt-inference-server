@@ -8860,7 +8860,7 @@ templates:
 # frontend via `--server-url`; the device entry only lets the model resolve
 # through MODEL_SPECS / EVAL_CONFIGS and the benchmark sweep, no local serving.
 # Twelve users (the DFlash deployment's 3 decode replicas x 4 slots), each with a
-# 130048-token window (the deployment's max_seq_len); the eval config's SUPER_CLUSTER
+# 1044480-token window (the deployment's max_seq_len); the eval config's SUPER_CLUSTER
 # overrides scale concurrency to them.
 # Parsers as the GPU reference's (the model card's ripple reasoning and
 # tool-call formats).
@@ -8871,7 +8871,7 @@ templates:
   device_model_specs:
     - device: SUPER_CLUSTER
       max_concurrency: 12
-      max_context: 130048
+      max_context: 1044480
       default_impl: true
   status: EXPERIMENTAL
   env_vars:

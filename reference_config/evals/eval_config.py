@@ -16606,14 +16606,16 @@ _eval_config_list = [
                     agent_kwargs={
                         "parser_name": "json",
                         "temperature": 1.0,
-                        # the deployment's 130048-token window: input + output fit it
+                        # the card's 128Ki output; input + output inside the deployment's
+                        # 1044480-token window, with room for Terminus' token count running
+                        # ~5% under Ripple's tokenizer (a prompt over the window is a 400)
                         "model_info": {
-                            "max_input_tokens": 112000,
-                            "max_output_tokens": 16384,
+                            "max_input_tokens": 860000,
+                            "max_output_tokens": 128 * 1024,
                         },
                         "llm_kwargs": {
                             "top_p": 0.95,
-                            "max_tokens": 16384,
+                            "max_tokens": 128 * 1024,
                             "timeout": 60 * 60,
                         },
                     },
