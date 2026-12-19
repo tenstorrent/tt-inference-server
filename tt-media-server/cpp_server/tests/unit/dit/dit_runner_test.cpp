@@ -80,7 +80,9 @@ TEST(DiTRegistry, ServesTheRunnersOfThisServer) {
                                              "tt-minimax-h3-fl2va",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
+                                             "tt-minimax-h3-ref2va-fasth3-omni",
                                              "tt-minimax-h3-ref2va-lightx2v",
+                                             "tt-minimax-h3-t2va-fasth3",
                                              "tt-mochi-1",
                                              "tt-wan2.2",
                                              "tt-wan2.2-i2v",
@@ -1363,4 +1365,54 @@ TEST(DiTMiniMax, LightX2VNeedsItsAdapterFile) {
           .asInt(),
       5);
   fs::remove(file);
+}
+
+TEST(DiTMiniMax, FastH3IsTextOnlyAndNeedsItsAdapterFile) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-t2va-fasth3", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-fasth3.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "fast");
+  EXPECT_EQ(o["task"].asString(), "t2va");
+  EXPECT_EQ(o["lora_path"].asString(), file.string());
+  // The pipeline takes the checkpoint's shifts.
+  EXPECT_FALSE(o.isMember("video_shift"));
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      5);
+  expectRefused<RequestError>(
+      [&] {
+        model->validate(request(
+            R"({"prompt":"x","image_prompts":[{"image":"aGVsbG8=","frame_pos":0}]})"));
+      },
+      "image_prompts");
+  fs::remove(file);
+}
+
+TEST(DiTMiniMax, FastH3OmniNeedsItsExportDirectory) {
+  EnvGuard exportDir("MINIMAX_H3_PDD_EXPORT");
+  const auto model = make("tt-minimax-h3-ref2va-fasth3-omni", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_PDD_EXPORT");
+  const fs::path dir = fs::temp_directory_path() / "dit-fasth3-omni";
+  fs::create_directories(dir);
+  ::setenv("MINIMAX_H3_PDD_EXPORT", dir.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "pdd");
+  EXPECT_EQ(o["task"].asString(), "ref2va");
+  EXPECT_EQ(o["pdd_export_dir"].asString(), dir.string());
+  EXPECT_FALSE(o.isMember("lora_path"));
+  EXPECT_EQ(
+      model
+          ->buildCall(request(
+              R"({"prompt":"x","references":{"images":[{"b64":"aGVsbG8="}]}})"))
+              ["num_inference_steps"]
+          .asInt(),
+      9);
+  fs::remove(dir);
 }

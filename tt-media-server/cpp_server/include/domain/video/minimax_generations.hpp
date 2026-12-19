@@ -30,6 +30,8 @@
  *   POST /v1/generations/minimaxai/minimax-h3-ref2va             (base)
  *   POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v      (FL2VA)
  *   POST /v1/generations/minimaxai/minimax-h3-fl2va
+ *   POST /v1/generations/fastvideo/minimax-h3-t2va-fasth3        (text only)
+ *   POST /v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni (Ref2VA)
  *   GET  /v1/jobs/{id}                  the job; `outputs` once done
  *   GET  /v1/jobs/{id}/content/0        the mp4 with its soundtrack
  *
@@ -51,6 +53,10 @@ inline constexpr const char* kMiniMaxFl2vaLightx2vModelId =
     "lightx2v/minimax-h3-fl2va-lightx2v";
 inline constexpr const char* kMiniMaxFl2vaModelId =
     "minimaxai/minimax-h3-fl2va";
+inline constexpr const char* kMiniMaxT2vaFastH3ModelId =
+    "fastvideo/minimax-h3-t2va-fasth3";
+inline constexpr const char* kMiniMaxRef2vaFastH3OmniModelId =
+    "fastvideo/minimax-h3-ref2va-fasth3-omni";
 
 // What a MiniMax-H3 output is (tt-metal models/tt_dit/pipelines/minimax_h3):
 // 24 fps, 5 s unless asked, on a canvas with a short edge of 768 (the "768p"
@@ -95,6 +101,10 @@ inline int h3NumFrames(int seconds) {
 inline std::string miniMaxModelId() {
   const char* runner = std::getenv("MODEL_RUNNER");
   const std::string name = lowerCase(runner != nullptr ? runner : "");
+  if (name == "tt-minimax-h3-t2va-fasth3") return kMiniMaxT2vaFastH3ModelId;
+  if (name == "tt-minimax-h3-ref2va-fasth3-omni") {
+    return kMiniMaxRef2vaFastH3OmniModelId;
+  }
   const std::string suffix = "-lightx2v";
   const bool light =
       name.size() >= suffix.size() &&
@@ -298,6 +308,27 @@ inline Json::Value miniMaxFl2vaBody(const Json::Value& body) {
   } else {
     out["aspect_ratio"] = ratio.value_or(kH3DefaultRatio);
   }
+  return out;
+}
+
+/** A T2VA generations submit body as the body of `/v1/videos/generations`.
+ *  Throws ValidationErrors with every missing, unknown or invalid field, as
+ *  Python's MiniMaxH3T2VARequest: the fields every MiniMax-H3 request has,
+ *  and no keyframes. */
+inline Json::Value miniMaxT2vaBody(const Json::Value& body) {
+  Json::Value errors(Json::arrayValue);
+  if (!detail::checkFields(
+          body, {"prompt", "aspect_ratio", "size", "duration", "seed"},
+          errors)) {
+    throw ValidationErrors(errors);
+  }
+  const auto seed = detail::checkH3Fields(body, errors);
+  const auto ratio = detail::h3Ratio(body, /*adaptive=*/false, errors);
+  if (!errors.empty()) throw ValidationErrors(errors);
+
+  Json::Value out;
+  detail::h3Out(body, seed, out);
+  out["aspect_ratio"] = ratio.value_or(kH3DefaultRatio);
   return out;
 }
 

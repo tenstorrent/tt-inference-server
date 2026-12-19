@@ -216,6 +216,10 @@ TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
   EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-ref2va-lightx2v");
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-ref2va");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-fasth3-omni", 1);
+  EXPECT_EQ(miniMaxModelId(), "fastvideo/minimax-h3-ref2va-fasth3-omni");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-t2va-fasth3", 1);
+  EXPECT_EQ(miniMaxModelId(), "fastvideo/minimax-h3-t2va-fasth3");
   unsetenv("MODEL_RUNNER");
 }
 
@@ -418,6 +422,27 @@ TEST(MiniMaxFl2va, BadFieldsAreRefusedLikeInPython) {
   b["size"] = "4K";
   EXPECT_EQ(fl2vaErrors(b), (Errors{{"aspect_ratio", "value_error"},
                                     {"size", "literal_error"}}));
+}
+
+TEST(MiniMaxT2va, TakesTheSharedFieldsAndNoKeyframes) {
+  Json::Value b;
+  b["prompt"] = "a wren sings";
+  b["aspect_ratio"] = "9x16";
+  b["seed"] = 3;
+  const Json::Value out = miniMaxT2vaBody(b);
+  EXPECT_EQ(out["aspect_ratio"].asString(), "9:16");
+  EXPECT_EQ(out["seed"].asInt(), 3);
+  EXPECT_EQ(out["duration"].asInt(), 5);
+  EXPECT_TRUE(out["async"].asBool());
+  EXPECT_FALSE(out.isMember("image_prompts"));
+
+  b["aspect_ratio"] = "adaptive";
+  EXPECT_EQ(errorsOf(miniMaxT2vaBody, b),
+            (Errors{{"aspect_ratio", "literal_error"}}));
+  b.removeMember("aspect_ratio");
+  b["first_frame"] = "https://example.com/a.png";
+  EXPECT_EQ(errorsOf(miniMaxT2vaBody, b),
+            (Errors{{"first_frame", "extra_forbidden"}}));
 }
 
 TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {

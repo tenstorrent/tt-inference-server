@@ -119,6 +119,8 @@ class WanI2VA14BModel : public WanI2VModel {
 
 constexpr int kMiniMaxSteps = 50;
 constexpr int kMiniMaxLightX2VSteps = 5;
+constexpr int kMiniMaxFastH3Steps = 5;
+constexpr int kMiniMaxFastH3OmniSteps = 9;
 
 /** MiniMax-H3 text to video with sound (task t2va). Subclasses change the
  *  task, the step count, the pipeline class and the extra inputs. */
@@ -205,6 +207,31 @@ void LightX2VModel<Base>::addPipelineOptions(Json::Value& options) const {
   options["pipeline"] = "turbo";
   addLightX2VOptions(options, this->spec().logName, videoShift_, audioShift_);
 }
+
+/** FastVideo's FastH3 4-step student (MINIMAX_H3_LORA_PATH), distilled for
+ *  text to video with sound only: the pipeline refuses a keyframe. */
+class MiniMaxFastH3Model : public MiniMaxModel {
+ public:
+  using MiniMaxModel::MiniMaxModel;
+  void validate(const DiTRequest& request) const override;
+
+ protected:
+  // The pipeline refuses any other count: its sigma ladder has 5 points.
+  int numInferenceSteps() const override { return kMiniMaxFastH3Steps; }
+  void addPipelineOptions(Json::Value& options) const override;
+};
+
+/** Ref2VA on FastVideo's FastH3 OmniRef PDD export (MINIMAX_H3_PDD_EXPORT),
+ *  which replaces transformer_ref/ and fixes the shifts and the forwards. */
+class MiniMaxFastH3OmniModel : public MiniMaxRef2VAModel {
+ public:
+  using MiniMaxRef2VAModel::MiniMaxRef2VAModel;
+
+ protected:
+  // The export's 8 forwards plus one; the pipeline refuses any other count.
+  int numInferenceSteps() const override { return kMiniMaxFastH3OmniSteps; }
+  void addPipelineOptions(Json::Value& options) const override;
+};
 
 // -- LTX-2.3 ----------------------------------------------------------------
 

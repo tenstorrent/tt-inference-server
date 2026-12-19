@@ -194,7 +194,9 @@
                 "minimax_h3_fl2va",
                 "minimax_h3_ref2va",
                 "minimax_h3_fl2va_lightx2v",
-                "minimax_h3_ref2va_lightx2v"
+                "minimax_h3_ref2va_lightx2v",
+                "minimax_h3_t2va_fasth3",
+                "minimax_h3_ref2va_fasth3_omni"
             ],
             "devices": [
                 "blackhole_galaxy",
