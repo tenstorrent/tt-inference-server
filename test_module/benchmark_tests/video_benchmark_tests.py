@@ -62,6 +62,7 @@ VIDEO_INFERENCE_STEPS = {
     "Wan-AI/Wan2.2-T2V-A14B-Diffusers": 40,
     "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4": 40,
     "Wan-AI/Wan2.2-I2V-A14B-Diffusers": 40,
+    "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4": 40,
     # AniSora, Distill and Lightning ignore the client's step count and run a fixed
     # schedule (tt-media-server config/constants.py WAN22_*_NUM_STEPS), so these are
     # what actually runs. LoRA takes the client's count, like the base model. Prodia
@@ -74,6 +75,7 @@ VIDEO_INFERENCE_STEPS = {
     "MiniMaxAI/MiniMax-H3-FL2VA": 49,
     "MiniMaxAI/MiniMax-H3-Ref2VA": 49,
     "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": 4,
+    "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4": 4,
     "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V": 4,
     # LTX-2.3 distilled fixes its own schedule: 8 forwards at half resolution,
     # then 3 at full (tt-media-server LTX23_DISTILLED_NUM_FORWARDS).

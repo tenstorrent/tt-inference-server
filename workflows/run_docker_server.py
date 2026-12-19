@@ -129,6 +129,14 @@ _CPP_VIDEO_RUNNERS = {
         "tt-wan2.2",
         frozenset({"blackhole_galaxy"}),
     ),
+    "Wan2.2-I2V-A14B-Diffusers-Multihost4": (
+        "tt-wan2.2-i2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-FL2VA-LightX2V-Multihost4": (
+        "tt-minimax-h3-fl2va-lightx2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
     "Wan2.2-I2V-A14B-Diffusers": (
         "tt-wan2.2-i2v",
         frozenset({"blackhole_galaxy", "quad_galaxy"}),

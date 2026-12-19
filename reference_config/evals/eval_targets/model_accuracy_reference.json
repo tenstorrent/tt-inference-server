@@ -343,6 +343,25 @@
             "output_type": "pil"
         }
     },
+    "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4": {
+        "hf_id": "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+        "_comment": "I2V is graded by VBench against the GPU references (wan22_i2v_vbench_gate.json), not by CLIP: the eval reads only num_inference_steps here.",
+        "num_inference_steps": 40,
+        "accuracy": {
+            "5": {
+                "clip_valid_range": null
+            },
+            "20": {
+                "clip_valid_range": null
+            },
+            "65": {
+                "clip_valid_range": null
+            }
+        },
+        "extra_args": {
+            "output_type": "pil"
+        }
+    },
     "Lightricks/LTX-2.3-distilled": {
         "hf_id": "Lightricks/LTX-2.3-distilled",
         "_comment": "From TT runs on BH Galaxy, not a GPU reference: lowest CLIP seen minus 1.0 to highest plus 1.5. Same rule for the MiniMax-H3 entries.",
@@ -378,6 +397,17 @@
         }
     },
     "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": {
+        "hf_id": "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+        "accuracy": {
+            "5": {
+                "clip_valid_range": [
+                    24.0,
+                    27.0
+                ]
+            }
+        }
+    },
+    "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4": {
         "hf_id": "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
         "accuracy": {
             "5": {
