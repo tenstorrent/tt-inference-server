@@ -219,8 +219,9 @@ def build_video_generation_payload(
             payload.update(
                 aspect_ratio="16:9", images=[fixture_image_data_uri(image_b64)]
             )
-        else:
-            # The clip takes the keyframe's shape.
+        elif "T2VA" not in model_name:
+            # The clip takes the keyframe's shape. T2VA takes text alone and
+            # refuses a keyframe.
             payload["first_frame"] = fixture_image_data_uri(image_b64)
         return payload
     if is_ltx_distilled_model(model_name):
