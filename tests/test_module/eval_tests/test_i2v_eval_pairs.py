@@ -217,6 +217,19 @@ def test_a_video_api_payload_names_the_shape_in_pixels():
     assert "size" not in payload and "aspect_ratio" not in payload
 
 
+def test_a_text_only_h3_payload_carries_no_keyframe():
+    def payload(name):
+        return build_video_generation_payload(
+            prompt="p",
+            num_inference_steps=40,
+            model_name=name,
+            image_b64="ZmFrZQ==",
+        )
+
+    assert "first_frame" not in payload("MiniMaxAI/MiniMax-H3-T2VA-FastH3")
+    assert "first_frame" in payload("MiniMaxAI/MiniMax-H3-FL2VA")
+
+
 def test_the_eval_sends_each_video_its_request_and_rejects_wrong_shapes(
     monkeypatch, tmp_path, eval_data
 ):
