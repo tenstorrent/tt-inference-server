@@ -327,5 +327,61 @@
         "extra_args": {
             "output_type": "pil"
         }
+    },
+    "Lightricks/LTX-2.3-distilled": {
+        "hf_id": "Lightricks/LTX-2.3-distilled",
+        "_comment": "From TT runs on BH Galaxy, not a GPU reference: lowest CLIP seen minus 1.0 to highest plus 1.5. Same rule for the MiniMax-H3 entries.",
+        "accuracy": {
+            "5": {
+                "clip_valid_range": [
+                    27.1,
+                    29.7
+                ]
+            }
+        }
+    },
+    "MiniMaxAI/MiniMax-H3-FL2VA": {
+        "hf_id": "MiniMaxAI/MiniMax-H3-FL2VA",
+        "accuracy": {
+            "5": {
+                "clip_valid_range": [
+                    24.5,
+                    27.0
+                ]
+            }
+        }
+    },
+    "MiniMaxAI/MiniMax-H3-Ref2VA": {
+        "hf_id": "MiniMaxAI/MiniMax-H3-Ref2VA",
+        "accuracy": {
+            "5": {
+                "clip_valid_range": [
+                    29.2,
+                    31.7
+                ]
+            }
+        }
+    },
+    "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V": {
+        "hf_id": "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+        "accuracy": {
+            "5": {
+                "clip_valid_range": [
+                    24.0,
+                    27.0
+                ]
+            }
+        }
+    },
+    "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V": {
+        "hf_id": "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
+        "accuracy": {
+            "5": {
+                "clip_valid_range": [
+                    28.6,
+                    31.1
+                ]
+            }
+        }
     }
 }
