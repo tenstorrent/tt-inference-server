@@ -74,10 +74,11 @@ fi
 # `tt-run` as that many MPI ranks that each see only their own chips, as if the mesh spanned that many
 # hosts. It runs the multihost code path on one Blackhole Galaxy; it is not a faster launch.
 # The galaxy is the (4, 8) mesh the C++ server opens. Every rank must hold whole rows of the mapping
-# tt-metal gives that mesh when one process opens it (PCIe ids in mesh order), or the topology mapper
-# finds no placement. 4 ranks take one row each (host topology 4x1), 2 ranks two rows each (2x1).
+# tt-metal gives that mesh when one process opens it, or the topology mapper finds no placement. That
+# mapping differs between hosts and tt-metal versions, so it is read from the device before the launch.
+# 4 ranks take one row each (host topology 4x1), 2 ranks two rows each (2x1).
 #   TT_VIDEO_MULTIHOST_RANKS            2 or 4
-#   TT_VIDEO_MULTIHOST_CARDS_0 .. _3    PCIe ids of each rank, in mesh order
+#   TT_VIDEO_MULTIHOST_ROW_0 .. _3      device ids of each mesh row, in mesh order; skips the read
 #   TT_VIDEO_MULTIHOST_DRY_RUN=1        write the descriptor and bindings, print the command, start nothing
 # DEVICE_IDS is rewritten to the chips of rank 0: a rank's chips come from tt-run, and the server
 # would otherwise override its binding.
@@ -88,35 +89,63 @@ if [ -n "${TT_VIDEO_MULTIHOST_RANKS:-}" ] && [ "$TT_VIDEO_MULTIHOST_RANKS" != "1
     return 2 2>/dev/null || exit 2
   fi
   MH_DIR="${TT_VIDEO_MULTIHOST_DIR:-$(mktemp -d /tmp/tt-multihost-XXXXXX)}"
-  MH_ROW_0="0,1,2,3,27,26,25,24"
-  MH_ROW_1="4,5,6,7,31,30,29,28"
-  MH_ROW_2="12,13,14,15,23,22,21,20"
-  MH_ROW_3="8,9,10,11,19,18,17,16"
-  if [ "$MH_RANKS" = "4" ]; then
-    MH_HOST_TOPOLOGY="4, 1"
-    MH_CARDS_0="${TT_VIDEO_MULTIHOST_CARDS_0:-$MH_ROW_0}"
-    MH_CARDS_1="${TT_VIDEO_MULTIHOST_CARDS_1:-$MH_ROW_1}"
-    MH_CARDS_2="${TT_VIDEO_MULTIHOST_CARDS_2:-$MH_ROW_2}"
-    MH_CARDS_3="${TT_VIDEO_MULTIHOST_CARDS_3:-$MH_ROW_3}"
-  else
-    MH_HOST_TOPOLOGY="2, 1"
-    MH_CARDS_0="${TT_VIDEO_MULTIHOST_CARDS_0:-$MH_ROW_0,$MH_ROW_1}"
-    MH_CARDS_1="${TT_VIDEO_MULTIHOST_CARDS_1:-$MH_ROW_2,$MH_ROW_3}"
-  fi
-
   # A galaxy mesh is opened with FABRIC_1D_RING, which asks for a torus: with LINE axes tt-metal
   # refuses the fabric and every rank exits.
-  cat > "$MH_DIR/mesh_graph_descriptor.textproto" <<MGDEOF
+  mh_write_mgd() {
+    cat > "$1" <<MGDEOF
 mesh_descriptors {
   name: "M0"
   arch: BLACKHOLE
   device_topology { dims: [ 4, 8 ] dim_types: [ RING, RING ] }
-  host_topology   { dims: [ $MH_HOST_TOPOLOGY ] }
+  host_topology   { dims: [ $2 ] }
   channels { count: 2 policy: RELAXED }
 }
 
 top_level_instance { mesh { mesh_descriptor: "M0" mesh_id: 0 } }
 MGDEOF
+  }
+  MH_ROW_0="${TT_VIDEO_MULTIHOST_ROW_0:-}"
+  MH_ROW_1="${TT_VIDEO_MULTIHOST_ROW_1:-}"
+  MH_ROW_2="${TT_VIDEO_MULTIHOST_ROW_2:-}"
+  MH_ROW_3="${TT_VIDEO_MULTIHOST_ROW_3:-}"
+  if [ -z "$MH_ROW_0" ] || [ -z "$MH_ROW_1" ] || [ -z "$MH_ROW_2" ] || [ -z "$MH_ROW_3" ]; then
+    mh_write_mgd "$MH_DIR/one_process_mgd.textproto" "1, 1"
+    cat > "$MH_DIR/mesh_rows.py" <<'ROWSEOF'
+import ttnn
+
+ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D_RING)
+mesh = ttnn.open_mesh_device(ttnn.MeshShape(4, 8))
+ids = list(mesh.get_device_ids())
+ttnn.close_mesh_device(mesh)
+for row in range(4):
+    print("MH_ROW_%d=%s" % (row, ",".join(str(i) for i in ids[row * 8 : row * 8 + 8])))
+ROWSEOF
+    MH_PYTHON="python3"
+    if [ -x "${PYTHON_ENV_DIR:-}/bin/python3" ]; then
+      MH_PYTHON="$PYTHON_ENV_DIR/bin/python3"
+    fi
+    MH_ROWS=$(cd "${TT_METAL_HOME:-.}" && TT_MESH_GRAPH_DESC_PATH="$MH_DIR/one_process_mgd.textproto" \
+      "$MH_PYTHON" "$MH_DIR/mesh_rows.py" 2>"$MH_DIR/mesh_rows.log" | grep '^MH_ROW_[0-3]=[0-9,]*$')
+    if [ "$(echo "$MH_ROWS" | grep -c .)" != "4" ]; then
+      echo "multihost: could not read the mesh rows from the device, see $MH_DIR/mesh_rows.log" >&2
+      tail -n 20 "$MH_DIR/mesh_rows.log" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+    eval "$MH_ROWS"
+  fi
+  echo "multihost: mesh rows $MH_ROW_0 | $MH_ROW_1 | $MH_ROW_2 | $MH_ROW_3" >&2
+  if [ "$MH_RANKS" = "4" ]; then
+    MH_HOST_TOPOLOGY="4, 1"
+    MH_CARDS_0="$MH_ROW_0"
+    MH_CARDS_1="$MH_ROW_1"
+    MH_CARDS_2="$MH_ROW_2"
+    MH_CARDS_3="$MH_ROW_3"
+  else
+    MH_HOST_TOPOLOGY="2, 1"
+    MH_CARDS_0="$MH_ROW_0,$MH_ROW_1"
+    MH_CARDS_1="$MH_ROW_2,$MH_ROW_3"
+  fi
+  mh_write_mgd "$MH_DIR/mesh_graph_descriptor.textproto" "$MH_HOST_TOPOLOGY"
 
   {
     echo "rank_bindings:"
