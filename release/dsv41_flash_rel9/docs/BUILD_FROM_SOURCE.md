@@ -1,34 +1,34 @@
-# DeepSeek-V4.1-Flash 0.28.0 (rel9) on a Blackhole Galaxy: build the image from source
+# DeepSeek-V4.1-Flash 0.29.1 (rel10.1) on a Blackhole Galaxy: build the image from source
 
 Build the server image from the three release branches, then run it with [GETTING_STARTED.md](GETTING_STARTED.md).
 
 ## 1. Branches
 
-All three repositories are on GitHub under `tenstorrent`, branch `ssinghal/dsv4.1-rel9`:
+All three repositories are on GitHub under `tenstorrent`:
 
 | repo | branch |
 |---|---|
-| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel9` |
-| [vllm-tt-plugin](https://github.com/tenstorrent/vllm-tt-plugin) | `ssinghal/dsv4.1-rel9` |
-| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel9` |
+| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel10.1` |
+| [vllm-tt-plugin](https://github.com/tenstorrent/vllm-tt-plugin) | `ssinghal/dsv4.1-rel10.1` |
+| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel10.1` |
 
 ## 2. Build the image
 
 Requirements:
 - A Linux x86-64 host with Docker (with the buildx plugin), git and python3. The build needs no Tenstorrent device.
 - Network access to github.com, ghcr.io, PyPI and download.pytorch.org.
-- At least 150 GB free under Docker's data root [E]. Docker keeps the toolchain image, the build layers and the final image.
+- At least 150 GB free under Docker's data root. Docker keeps the toolchain image, the build layers and the final image.
 
 ```bash
 SRC=$HOME/dsv41-src
 mkdir -p $SRC && cd $SRC
-git clone --recurse-submodules -b ssinghal/dsv4.1-rel9 https://github.com/tenstorrent/tt-metal.git
-git clone -b ssinghal/dsv4.1-rel9 https://github.com/tenstorrent/vllm-tt-plugin.git
-git clone -b ssinghal/dsv4.1-rel9 https://github.com/tenstorrent/tt-inference-server.git
+git clone --recurse-submodules -b ssinghal/dsv4.1-rel10.1 https://github.com/tenstorrent/tt-metal.git
+git clone -b ssinghal/dsv4.1-rel10.1 https://github.com/tenstorrent/vllm-tt-plugin.git
+git clone -b ssinghal/dsv4.1-rel10.1 https://github.com/tenstorrent/tt-inference-server.git
 
 cd $SRC/tt-inference-server
 TT_METAL_DIR=$SRC/tt-metal PLUGIN_DIR=$SRC/vllm-tt-plugin TTIS_DIR=$SRC/tt-inference-server CTX_ROOT=$SRC/ctx \
-MODEL_SPEC_JSON=release/dsv41_flash_rel9/model_spec.json \
+MODEL_SPEC_JSON=release/dsv41_flash_rel8/model_spec.json \
   scripts/build_local_dsv41_image.sh
 ```
 
@@ -38,7 +38,7 @@ The script runs three steps:
 3. It builds the server image with `vllm-tt-metal/vllm.tt-metal.local.Dockerfile`:
    - compiles tt-metal and ttnn;
    - installs vLLM and the plugin;
-   - bakes in the release catalog `release/dsv41_flash_rel9/model_spec.json`, which holds the `--impl` entries for B=4, B=8 and B=16;
+   - bakes in the release catalog `release/dsv41_flash_rel8/model_spec.json`, which holds the `--impl` entries for B=4, B=8 and B=16;
    - bakes in the AgentX client environment.
 
 The last line it prints is `BUILT dsv41-flash-local:<tag>`. The tag is made of the three commits: tt-metal (11 characters), tt-inference-server (8) and the plugin (7). The image records the full commits in `/home/container_app_user/BUILD_INFO`.
