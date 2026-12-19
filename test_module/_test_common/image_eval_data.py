@@ -4,7 +4,10 @@
 
 """The image models' eval data: cases, prepared inputs and GPU references on Hugging Face.
 
-One private dataset per model, pinned to a revision. Each holds
+One dataset per model, pinned to a revision, in two copies (eval_datasets):
+the private ``-internal`` one, and the public one a run reads where that is not
+readable, which rebuilds the edit models' third-party inputs from their source
+benchmarks. Each holds
 ``cases/manifest.json`` (one entry per image to generate, with its prompt,
 inputs, ``aspect_ratio``, ``size``, seed, and ``dev`` and ``ci`` flags),
 ``inputs/`` and the GPU runs under ``refs/`` (``refs/r1/<case_id>.png``); the
@@ -21,28 +24,59 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
+
+from .eval_datasets import DatasetCopy, EvalDataset, copy_name
+from .eval_datasets import snapshot as copy_snapshot
+from .eval_datasets import with_rebuilt_inputs
 
 logger = logging.getLogger(__name__)
 
-# model_id -> (Hugging Face dataset, pinned revision)
+# model_id -> its eval data: the private copy CI reads, and the public one,
+# which has the same cases, references and scores (scripts/check_eval_data_copies.py).
 EVAL_DATA = {
-    "black-forest-labs/flux.2-klein-4b": (
-        "Tenstorrent/flux.2-klein-4b-refs-internal",
-        "6fa54cad3af7730e811cd9284324ff2c1e030c25",
+    "black-forest-labs/flux.2-klein-4b": EvalDataset(
+        internal=DatasetCopy(
+            "Tenstorrent/flux.2-klein-4b-refs-internal",
+            "6fa54cad3af7730e811cd9284324ff2c1e030c25",
+        ),
+        public=DatasetCopy(
+            "Tenstorrent/flux.2-klein-4b-refs",
+            "6d7f6cc23da2a9f2a6f39bc7f730e4fcc577e293",
+        ),
+        rebuilds_inputs=True,
     ),
-    "qwen/qwen-image-edit-2511": (
-        "Tenstorrent/qwen-image-edit-2511-refs-internal",
-        "8104d15d8e6edb0da8f43db00269ed8a24592aca",
+    "qwen/qwen-image-edit-2511": EvalDataset(
+        internal=DatasetCopy(
+            "Tenstorrent/qwen-image-edit-2511-refs-internal",
+            "8104d15d8e6edb0da8f43db00269ed8a24592aca",
+        ),
+        public=DatasetCopy(
+            "Tenstorrent/qwen-image-edit-2511-refs",
+            "10c50e2122c088af55444c4517a23c1799efbf0c",
+        ),
+        rebuilds_inputs=True,
     ),
-    "ideogram-ai/ideogram-4": (
-        "Tenstorrent/ideogram-4-refs-internal",
-        "9b8d74ca4fe1ad0fe811db1199c765e5c81faf90",
+    "ideogram-ai/ideogram-4": EvalDataset(
+        internal=DatasetCopy(
+            "Tenstorrent/ideogram-4-refs-internal",
+            "9b8d74ca4fe1ad0fe811db1199c765e5c81faf90",
+        ),
+        public=DatasetCopy(
+            "Tenstorrent/ideogram-4-refs",
+            "eaf6068e682cd55b5a6461e1f965980f7b1d0c9c",
+        ),
     ),
-    "black-forest-labs/flux-3-image-klein": (
-        "Tenstorrent/flux-3-image-klein-refs-internal",
-        "91da28bd0bf46f32c27d380fe6dcae602bc7992c",
+    "black-forest-labs/flux-3-image-klein": EvalDataset(
+        internal=DatasetCopy(
+            "Tenstorrent/flux-3-image-klein-refs-internal",
+            "91da28bd0bf46f32c27d380fe6dcae602bc7992c",
+        ),
+        public=DatasetCopy(
+            "Tenstorrent/flux-3-image-klein-refs",
+            "b24bb2c408ba83350207dc25a7c611df5e926bb7",
+        ),
+        rebuilds_inputs=True,
     ),
 }
 # model_id -> the GPU run TT is compared with, where it isn't refs/r1. Qwen's
@@ -71,18 +105,7 @@ def eval_subset(limit_samples_mode: str | None) -> str:
 
 def snapshot(model_id: str, patterns: list[str]) -> Path:
     """The model's eval data files matching ``patterns``, fetched once into the HF cache."""
-    from huggingface_hub import snapshot_download
-
-    repo, revision = EVAL_DATA[model_id]
-    return Path(
-        snapshot_download(
-            repo,
-            repo_type="dataset",
-            revision=revision,
-            allow_patterns=list(patterns),
-            token=os.environ.get("HF_TOKEN") or None,
-        )
-    )
+    return copy_snapshot(EVAL_DATA[model_id], patterns)[1]
 
 
 def select_cases(
@@ -134,6 +157,11 @@ def load_cases(
     # caption, upsampled once on the GPU and frozen.
     files |= {frozen_caption_path(case) for case in cases if case.get("caption_key")}
     root = snapshot(model_id, ["cases/*", *sorted(files)])
+    dataset = EVAL_DATA[model_id]
+    if copy_name(dataset) == "public" and dataset.rebuilds_inputs:
+        # The public copy has no third-party inputs: rebuilt from their sources.
+        inputs = {path for case in cases for path in case.get("images") or []}
+        root = with_rebuilt_inputs(dataset.public, root, inputs)
     for case in cases:
         if case.get("caption_key"):
             path = root / frozen_caption_path(case)
