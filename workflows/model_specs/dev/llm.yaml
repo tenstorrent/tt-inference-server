@@ -8876,3 +8876,134 @@ templates:
       tool_call_parser_name: qwen4_coder
       checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
       tokenizer_trust_remote_code: true
+# Qwen/Qwen4-35B-A3B on QB2 (P300X2), the OpenRouter product with MTP speculative decoding, the P300X2 default
+# (impl qwen4-35b-a3b-qb2-or1m-spec): the or1m row plus the model-owned MTP drafter at K 2 while 1 or 2 users decode,
+# adaptive per row (seeded and structured requests fall back to the plain stack), KV pool 1,223,680 tokens, HF revision
+# e45bb95 (the Dec 7 MTP head), own volume. Repeats the package recipe variant qwen4-35b-a3b-qb2-or1m-spec (agentic-models
+# stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm/tti_spec.yaml).
+- weights:
+  - Qwen/Qwen4-35B-A3B
+  impl: qwen4_35b_a3b_qb2_or1m_spec
+  inference_engine: VLLM
+  min_disk_gb: 165
+  min_ram_gb: 96
+  model_type: LLM
+  supported_modalities:
+  - text
+  - image
+  - video  # video input, opt-in per request (QWEN4_VIDEO); the video eval tasks run only on a row that lists it
+  device_model_specs:
+  - device: P300X2
+    max_concurrency: 4
+    max_context: 1048576
+    max_tokens_all_users_override: 1223680
+    default_impl: true
+    tensor_cache_timeout: 14400.0  # a fresh volume builds the caches incl. the rpb 4 GDN layers (~30 min)
+    env_vars:
+      MESH_DEVICE: P300x2
+      TT_MODEL_CLASS_OVERRIDES: Qwen4TTForCausalLM=models.autoports.qwen_qwen4_35b_a3b.tt.generator_vllm:Qwen4TTForCausalLM
+      TT_MESH_GRAPH_DESC_PATH: ../../tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qb2_1x4_ring_mgd.textproto
+      TT_METAL_TRACE_ALLOC_TRACKING: '1'
+      QWEN4_BACKEND: real
+      QWEN4_BUILD_CACHES: '1'
+      QWEN4_CACHE_IN_TT_CACHE_PATH: '1'
+      QWEN4_PLE_SOURCE: ckpt
+      QWEN4_PLE_FMT: bfp8
+      QWEN4_KV_FMT: bfp8
+      QWEN4_POOL_LONG_CORES: '1'
+      QWEN4_KV_POOL_TOKENS: '1223680'  # = max_tokens_all_users_override; the MTP layer KV + chain stacks and DRAM headroom for the 1M prefill take the rest of 1546240
+      QWEN4_OFFLOAD_GB: '96'
+      QWEN4_SPEC: mtp
+      QWEN4_SPEC_K: '2'
+      QWEN4_MTP_DEV: '1'
+      QWEN4_SPEC_ASYNC: '1'
+      QWEN4_SPEC_CHAIN: '1'
+      QWEN4_FUSE_MK: '1'
+      QWEN4_SPEC_INVARIANT: '0'
+      QWEN4_SPEC_USERS: '1,2'  # spec while 1 or 2 rows decode; QWEN4_SPEC_ADAPT turns it off per row when acceptance is too low
+      QWEN4_SPEC_ADAPT: '1'  # sticky adaptive spec: default acceptance table for 1-2 users
+      QWEN4_GUARD: '1'  # engine + API guards: bad rows end, malformed requests get 400
+      QWEN4_IMG_SEAL: '0'  # a new image key after trace capture is logged, not raised
+      QWEN4_NONFINITE: '1'  # NaN/Inf rows finish with error nonfinite_logits
+      QMK_GDN_CHAIN_SPLIT: '1'  # GDN chain split
+      QWEN4_SPEC_HOLD: '32'  # calm steps before spec re-engages
+      QWEN4_SPEC_PF_SKIP: '0'  # fill the MTP KV on every prefill
+      QWEN4_DRAM_PEAK: '0'
+      QWEN4_DEVICE_GRAMMAR: '1'  # structured requests (strict tools / response_format) decode on the plain stack with device grammar
+      QWEN4_SPEC_GRAMMAR_PLAIN: '1'
+      QWEN4_SPEC_MASK: '0'
+      QWEN4_PF_CKPT_BLOCKS: '1'
+      QWEN4_PF_CKPT_ONE: '1'
+      QWEN4_VISION: '1'
+      QWEN4_VENC: device
+      QWEN4_VIDEO: '1'  # video input, opt-in per request (video content parts)
+      QWEN4_VENC_ATT_SDPA: '1'  # vision-tower attention via SDPA
+      QMK_RPB_GDN: '4'  # GDN decode layout rpb 4 (built once per volume with the caches)
+      QMK_MV_OUT_ALIGN: '1'  # required by rpb 4
+      QMK_XP_IDDEAL: '0'
+      QWEN4_FAST_HOST_SAMPLER: '1'
+      QWEN4_PF_BUCKET_LIST: '128,512,1024,2048,3072,4096,5120,6144,8192'
+      QMK_QSA_SPLIT: '1'
+      QMK_QSA_SPLIT_MAXB: '4'
+      QMK_QSA_SPLIT_MIN: '65536'
+      QWEN4_DECODE_BUCKETS: auto
+      QWEN4_DECODE_ASYNC_READ: '1'
+      QSA_PF_KV_LATE: '1'
+      QSA_PF_SDPA_PRESCALE: '1'
+      QSA_PF_SPARSE_MIN: '65536'
+      QSA_PF_SPARSE_PAIR: '1'
+      QSA_PF_SCORE2: '1'
+      QSA_PF_SELBM: '1'
+      QSA_PF_KVRM_V3: '1'  # bfp8 KV rows decoded on all RISCs in the prefill reader (bitwise)
+      QWEN4_GDN_IMP_DEV: '1'  # GDN state import on the device (bitwise)
+      TT_METAL_OPERATION_TIMEOUT_SECONDS: '300.0'
+      VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: '600'
+    vllm_args:
+      revision: e45bb9529f2e6c3f4c2c91984926a3e1619f296d  # Dec 7 revision: only the 3 shards with the mtp.* tensors differ from 849378c8
+      tokenizer_revision: e45bb9529f2e6c3f4c2c91984926a3e1619f296d
+      trust-remote-code: true
+      hf-overrides: '{"architectures":["Qwen4TTForCausalLM"]}'
+      block_size: '32'
+      max_num_seqs: '4'
+      max_model_len: '1048576'
+      max_num_batched_tokens: '8192'
+      enable-prefix-caching: true
+      async-scheduling: true
+      override_generation_config: '{"top_k": 20, "max_new_tokens": 131072}'  # default and cap for max_tokens
+      max-num-queued-reqs: '48'  # beyond 48 queued + running: 429 with retry-after (ServeGuard)
+      # never add trust-request-mm-kwargs: per-request mm_processor_kwargs would bypass max_pixels (image check fails on it)
+      # one composite middleware: ServeGuard (503 -> 429, messages [] -> 400), the non-finite and the adaptive-spec
+      # metrics (vLLM's --middleware is an append flag: a list here would reach it as one JSON string)
+      middleware: agentic_models.models.qwen4_35b_a3b.vllm.serve_middleware.Qwen4SpecServeMiddleware
+      enable-prompt-tokens-details: true
+      limit-mm-per-prompt: '{"image": 8, "video": 1}'
+      mm-processor-kwargs: '{"max_pixels": 8388608, "videos_kwargs": {"max_pixels": 25165824}}'  # images 8 MP = 8192 image tokens (the encoder's largest bucket); videos 24 MP
+      sse-keep-alive-interval: '15'  # keeps queued / prefilling streams alive behind OpenRouter
+      chat-template: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_chat_template.jinja
+      reasoning_parser: qwen3
+      enable_auto_tool_choice: true
+      tool-parser-plugin: /home/container_app_user/tt-metal/models/autoports/qwen_qwen4_35b_a3b/tools/qwen4_tool_parser.py
+      tool_call_parser: qwen4_coder
+      tool-strict-level: parameter  # every tool call's arguments constrained to the schema; tool requests decode plain with device grammar, text speculates
+      speculative-config: '{"method":"custom_class","model":"vllm_tt_plugin.model_owned_drafter","num_speculative_tokens":2}'
+      reasoning-effort-map: '{"max": "xhigh", "medium": "high", "minimal": "low"}'
+      kv-transfer-config: '{"kv_connector": "OffloadingConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"spec_name": "TTOffloadingSpec", "spec_module_path": "agentic_models.models.qwen4_35b_a3b.vllm.offload.tt_offload_spec2",
+        "block_size": 1024}}'
+    override_tt_config:
+      sample_on_device_mode: all
+      trace_mode: decode_only
+      trace_region_size: 268435456
+      fabric_config: FABRIC_2D_TORUS_X
+      worker_l1_size: 1268832
+      l1_small_size: 24576
+      decode_interleave_prefill_steps: 1  # 1 prefill step per 4 decode steps while a prompt prefills (plugin default 2:1)
+      decode_interleave_decode_steps: 4
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen4_coder
+      eval_config_variant: qwen4-35b-a3b-qb2-agentic  # the shared Qwen4 release eval set
+      checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
+      tokenizer_trust_remote_code: true

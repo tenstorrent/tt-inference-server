@@ -599,7 +599,16 @@ qwen4_35b_a3b_qb2_or1m_impl = ImplSpec(
     impl_name="qwen4-35b-a3b-qb2-or1m",
     repo_url="https://github.com/tenstorrent/agentic-models",
     code_path="stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm",
-    code_revision="5825818e74adc857eb4a8484fadad6c7b70a808a",
+    code_revision="d7ae3b0e9d9468ec2686ab7c1848af15f23b3c4b",
+)
+# Qwen/Qwen4-35B-A3B TP4 with MTP speculative decoding, the P300X2 default: the package's recipe variant
+# qwen4-35b-a3b-qb2-or1m-spec, same agentic-models stack as or1m, linked at the spec image's commit.
+qwen4_35b_a3b_qb2_or1m_spec_impl = ImplSpec(
+    impl_id="qwen4_35b_a3b_qb2_or1m_spec",
+    impl_name="qwen4-35b-a3b-qb2-or1m-spec",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm",
+    code_revision="9eabbb3c88cc95a3e76e46af9bcd6c9226df3914",
 )
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
@@ -687,6 +696,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "ornith15_9b_qb2": ornith15_9b_qb2_impl,
     "qwen36_27b_qb2": qwen36_27b_qb2_impl,
     "qwen4_35b_a3b_qb2_or1m": qwen4_35b_a3b_qb2_or1m_impl,
+    "qwen4_35b_a3b_qb2_or1m_spec": qwen4_35b_a3b_qb2_or1m_spec_impl,
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,

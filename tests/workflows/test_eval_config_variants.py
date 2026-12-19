@@ -192,6 +192,8 @@ GROUP_VARIANTS = {
         ("glm53_flash_1m", "zai-org/GLM-5.3-Flash"),
         ("glm53_flash_128k_mm", "zai-org/GLM-5.3-Flash"),
     },
+    # Qwen4 spec row: the shared Qwen4 release set under the name the agentic-models package's metadata gives it
+    "qwen4-35b-a3b-qb2-agentic": {("qwen4_35b_a3b_qb2_or1m_spec", "Qwen/Qwen4-35B-A3B")},
 }
 
 
