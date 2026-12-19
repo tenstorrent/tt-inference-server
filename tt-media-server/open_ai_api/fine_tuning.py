@@ -2,16 +2,20 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 import io
+import math
 import os
 import zipfile
+from typing import Any, Iterator
 
 from config.constants import JobTypes
 from config.settings import get_settings
 from domain.adapter_merge_request import AdapterMergeRequest
 from domain.training_request import TrainingRequest
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from model_services.base_job_service import BaseJobService
+from model_services.training_service import holds_model_state
 from resolver.service_resolver import service_resolver
 from security.api_key_checker import get_api_key
 from security.org_id_checker import get_org_id
@@ -39,12 +43,49 @@ async def get_catalog(api_key: str = Security(get_api_key)):
     return JSONResponse(content=catalog)
 
 
+def _non_finite_numbers(value: Any, loc: tuple = ()) -> Iterator[tuple[tuple, float]]:
+    """The numbers in a parsed JSON value that are inf or NaN, with where they are."""
+    if isinstance(value, float) and not math.isfinite(value):
+        yield loc, value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _non_finite_numbers(item, (*loc, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _non_finite_numbers(item, (*loc, index))
+
+
+async def refuse_non_finite_numbers(request: Request) -> None:
+    """Refuse a body with a number that is inf or NaN, before it is validated.
+
+    JSON has neither, but Python's parser reads Infinity, NaN and 1e400 as such. A
+    job that kept one could not be listed or read back (the response can't encode
+    it), and a validation error that echoed one would fail the same way (a 500).
+    """
+    try:
+        body = await request.json()
+    except ValueError:
+        return  # not JSON: the body's own validation refuses it
+    errors = [
+        {
+            "type": "finite_number",
+            "loc": ("body", *loc),
+            "msg": "Input should be a finite number",
+            "input": str(value),
+        }
+        for loc, value in _non_finite_numbers(body)
+    ]
+    if errors:
+        raise RequestValidationError(errors)
+
+
 @router.post("/jobs")
 async def submit_fine_tuning_request(
     request: TrainingRequest,
     service: BaseJobService = Depends(service_resolver),
     api_key: str = Security(get_api_key),
     org_id: str = Depends(get_org_id),
+    _finite_numbers: None = Depends(refuse_non_finite_numbers),
 ):
     """
     Create a new fine-tuning job.
@@ -241,13 +282,16 @@ async def download_checkpoint(
     org_id: str = Depends(get_org_id),
 ):
     """
-    Download a checkpoint as a zip archive.
+    Download a LoRA checkpoint's adapter as a zip archive. A full fine-tune's
+    checkpoint, the state of every weight, isn't offered: export it as a model
+    with POST .../checkpoints/{checkpoint_id}/export.
 
     Returns:
         StreamingResponse: Zip file containing the checkpoint adapter weights.
 
     Raises:
-        HTTPException: If job or checkpoint not found.
+        HTTPException: If job or checkpoint not found, or the checkpoint is a full
+            fine-tune's.
     """
     try:
         checkpoint_path = service.get_checkpoint_download_path(
@@ -258,6 +302,14 @@ async def download_checkpoint(
     if not checkpoint_path:
         raise HTTPException(
             404, "Checkpoint not found or no longer available for download"
+        )
+    # Gigabytes, which the archive below would hold in memory.
+    if holds_model_state(checkpoint_path):
+        raise HTTPException(
+            400,
+            f"Checkpoint '{checkpoint_id}' is a full fine-tune's state of every "
+            "weight, not an adapter, and isn't offered for download: export it "
+            f"as a model with POST .../checkpoints/{checkpoint_id}/export",
         )
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -276,8 +328,8 @@ async def download_checkpoint(
     )
 
 
-@router.post("/jobs/{job_id}/checkpoints/{checkpoint_id}/merge")
-async def merge_adapter_checkpoint(
+@router.post("/jobs/{job_id}/checkpoints/{checkpoint_id}/export")
+async def export_checkpoint(
     job_id: str,
     checkpoint_id: str,
     service: BaseJobService = Depends(service_resolver),
@@ -285,24 +337,32 @@ async def merge_adapter_checkpoint(
     org_id: str = Depends(get_org_id),
 ):
     """
-    Merge a LoRA adapter checkpoint into its base model, producing a full model
-    checkpoint that can be served by the inference container.
+    Prepare a checkpoint for inference with a model_export job: a LoRA checkpoint's
+    adapter is merged into its base model, and a full fine-tune's checkpoint is
+    exported. Either way the result is a HuggingFace model directory, which the
+    inference container serves. The training job lists its exports in
+    ``export_job_ids``.
 
     Poll the returned job via GET /jobs/{job_id}; on completion its result_path
-    points at the merged checkpoint.
+    points at the model directory.
+
+    A full fine-tune's export waits for the chips, so it is refused with a 409
+    while a training job is queued or running; request it again once none is.
 
     Returns:
-        JSONResponse: Adapter merge job object with job ID and metadata.
+        JSONResponse: The export job object with job ID and metadata.
 
     Raises:
-        HTTPException: If the checkpoint is not found or the merge cannot start.
+        HTTPException: If the checkpoint is not found or the job cannot start.
     """
     request = AdapterMergeRequest(
         source_job_id=job_id,
         checkpoint_id=checkpoint_id,
     )
     try:
-        job_data = await service.create_adapter_merge_job(request, org_id=org_id)
+        job_data = await service.create_checkpoint_export_job(request, org_id=org_id)
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

@@ -5,7 +5,9 @@
 """Merge a LoRA adapter into its base model, producing a servable checkpoint.
 
 This runs under the *inference* transformers version, in a dedicated venv (see
-`scripts/build_merge_venv.py`).
+`scripts/build_merge_venv.py`). A base model whose architecture that `transformers`
+doesn't know (a model brought up for training alone, say) is merged on its
+safetensors files instead (`utils.safetensors_merge`), which needs no model code.
 """
 
 import argparse
@@ -62,11 +64,21 @@ def merge_adapter(
     verify_load: bool = True,
 ) -> None:
     """Merge `adapter_path` into `base_model_name`, writing to `output_dir`."""
-    from peft import PeftModel
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
     if not os.path.isdir(adapter_path):
         raise FileNotFoundError(f"Adapter path does not exist: {adapter_path}")
+    if not _transformers_builds(base_model_name):
+        from utils.safetensors_merge import merge_adapter_files
+
+        logger.info(
+            f"transformers doesn't know the architecture of '{base_model_name}': "
+            "merging on its safetensors files"
+        )
+        merge_adapter_files(_local_model_dir(base_model_name), adapter_path, output_dir)
+        logger.info(f"Adapter merge complete: {output_dir}")
+        return
+
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer
 
     torch_dtype = _resolve_dtype(dtype_str)
 
@@ -94,6 +106,31 @@ def merge_adapter(
     if verify_load:
         _verify_merged_model_loads(output_dir, torch_dtype)
     logger.info(f"Adapter merge complete: {output_dir}")
+
+
+def _transformers_builds(base_model_name: str) -> bool:
+    """Whether `transformers` knows the base model's architecture (its config's
+    model_type), so it can load the model to merge into."""
+    from transformers import AutoConfig
+
+    try:
+        AutoConfig.from_pretrained(base_model_name)
+    except (ValueError, KeyError):
+        return False
+    return True
+
+
+def _local_model_dir(base_model_name: str) -> str:
+    """A local directory of the base model: as given, or its hub snapshot (weights,
+    config and tokenizer files)."""
+    if os.path.isdir(base_model_name):
+        return base_model_name
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(
+        repo_id=base_model_name,
+        allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"],
+    )
 
 
 def _verify_merged_model_loads(output_dir: str, torch_dtype) -> None:
