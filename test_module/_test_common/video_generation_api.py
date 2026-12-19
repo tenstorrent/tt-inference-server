@@ -193,7 +193,10 @@ MODELS = {
         ),
         _h3(
             "lightx2v/minimax-h3-fl2va-lightx2v",
-            ("MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",),
+            (
+                "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+                "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4",
+            ),
             "keyframes",
             "minimaxai/minimax-h3-fl2va",
         ),

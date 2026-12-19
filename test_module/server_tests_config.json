@@ -43,6 +43,7 @@
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+      "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4",
       "Wan-AI/Wan2.2-I2V-AniSora-V3.2",
       "Wan-AI/Wan2.2-I2V-Distill-LightX2V",
       "Wan-AI/Wan2.2-I2V-Lightning",
@@ -50,6 +51,7 @@
       "genmo/mochi-1-preview",
       "Lightricks/LTX-2.3-distilled",
       "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4",
       "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
       "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
       "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
@@ -380,7 +382,8 @@
     "wan_i2v": {
       "id_name": "wan-i2v",
       "weights": [
-        "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
@@ -1345,7 +1348,8 @@
     "minimax_h3_fl2va_lightx2v": {
       "id_name": "minimax-h3-fl2va-lightx2v",
       "weights": [
-        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V"
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
