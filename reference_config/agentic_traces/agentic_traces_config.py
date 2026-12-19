@@ -504,6 +504,21 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # Ripple-65B-Preview on SUPER_CLUSTER (dev catalog, the Blaze d-gen 1P3D: three slots on each of three decodes, nine at
+    # the prefill). Full (1M) dataset: the spec's window is derived into the run, so no request exceeds it. concurrency 9 =
+    # one lane per user (the prefill holds nine, no lane queues); AGENTX_CONCURRENCY overrides (a short run uses 2). The
+    # InferenceX pin of the other models.
+    AgenticTracesConfig(
+        model_id="id_blaze_Ripple-65B-Preview_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126",
+                concurrency=_agentx_concurrency(9),
+            ),
+        ),
+    ),
     # Gemma-4 31B on SUPER_CLUSTER (dev catalog). InferenceX agentx replay
     # only; no SwarmOne scenario is recorded for this model. Same InferenceX
     # pin as Kimi above so numbers stay comparable across the two models.
