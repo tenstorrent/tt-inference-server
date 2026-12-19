@@ -173,7 +173,7 @@ templates:
         # resumed prefill SDPA "S:q,k,s" (first entry with suffix length <= S): s = K split, s cores share each (head,
         # Q chunk) over 1/s of the cached prefix. AgentX temperature 1, 16 users: tok/s/user x1.081, TTFT p50 -9%
         DFLASH_RESUME_SDPA_MAP: "128:128,512,7/2048:256,512,7/131072:256,512,4"
-        # block attention: sorted rows, dynamic slice split, tq2/ba3 kernels
+        # block attention: sorted rows, dynamic slice split, 2-row-per-core and 3-stage block attention kernels
         DFLASH_BA_SORT: 1
         DFLASH_BA_DYN: 1
         DFLASH_BA_DYN_CAP: 4
@@ -234,8 +234,8 @@ templates:
         DFLASH_EARLY: 1
         DFLASH_EARLY_B2: 1
         # prefill (bit-exact): the expert combine writes each block straight into its output rows; 16K+ prompts fuse
-        # the combine with the ring reduce-scatter; reduce-scatters keep the op's default chunks per sync. The kC1 rope
-        # and the block-squared RMS norm are ttnn defaults (tenstorrent/tt-metal#70463)
+        # the combine with the ring reduce-scatter; reduce-scatters keep the op's default chunks per sync. The prefill rope reading cos / sin once for all heads
+        # and the RMS norm squaring wide rows in one pass are ttnn defaults (tenstorrent/tt-metal#70463)
         DFLASH_PCR_OUT: 1
         URX_FUSE_RS_MIN: 16384
         URX_RS_CPS_UNSET: 1
