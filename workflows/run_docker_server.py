@@ -18,7 +18,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Tuple
 
-from utils.pinned_artifacts import get_pinned_revision
 from utils.submesh_engines import (
     SUBMESH_ENGINE_HOST_ENV,
     submesh_engine_count,
@@ -818,13 +817,25 @@ def generate_docker_run_command(
         ])
         # New Hub caches can link repo blobs to a cache-wide sibling store.
         # Keep that relative link chain valid inside the read-only mounts.
-        if setup_config.host_model_weights_snapshot_dir and get_pinned_revision(model_spec):
+        if setup_config.host_model_weights_snapshot_dir:
             shared_blobs = setup_config.host_model_weights_mount_dir.parent / "blobs"
             if shared_blobs.is_dir():
                 container_shared_blobs = setup_config.container_model_weights_mount_dir.parent / "blobs"
                 docker_command.extend([
                     "--mount", f"type=bind,src={shared_blobs},dst={container_shared_blobs},readonly"
                 ])
+
+    # --host-hf-cache: each extra file of the spec is in its own repo entry of the
+    # cache. Mount the file behind its links, alone and read-only.
+    hf_cache_extra_files = []
+    if setup_config and setup_config.hf_cache_extra_files:
+        hf_cache_extra_files = [
+            extra for extra in setup_config.hf_cache_extra_files if extra.host_path
+        ]
+    for extra in hf_cache_extra_files:
+        docker_command.extend([
+            "--mount", f"type=bind,src={extra.host_path.resolve()},dst={extra.container_path},readonly"
+        ])
 
     if quetzal_package_mount:
         docker_command.extend([
@@ -931,6 +942,11 @@ def generate_docker_run_command(
                     "fall back to its default bearer token. Set OPENAI_API_KEY "
                     "(preferred) or API_KEY to override."
                 )
+
+    # The server reads each mounted extra file's path from the variable its spec
+    # entry names. This overrides the spec's own value, the host-volume path.
+    for extra in hf_cache_extra_files:
+        docker_env_vars[extra.env_var] = str(extra.container_path)
 
     user_home_path = "/home/container_app_user"
     # Mount the runtime spec whenever run.py provides one (dev mode or
