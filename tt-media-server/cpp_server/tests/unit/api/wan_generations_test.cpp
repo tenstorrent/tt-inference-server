@@ -185,6 +185,12 @@ TEST(WanGenerations, JobShape) {
   EXPECT_EQ(o["fps"].asInt(), 16);
   EXPECT_EQ(o["num_frames"].asInt(), 81);
   EXPECT_EQ(o["seed"].asInt(), 42);
+  // A published output: the presigned store URL instead.
+  EXPECT_EQ(
+      wanGenerationsJob(job.toPublicJson(),
+                        "https://s/o?X-Amz-Signature=x")["outputs"][0]["url"]
+          .asString(),
+      "https://s/o?X-Amz-Signature=x");
 
   job.status = tt::domain::video::JobStatus::FAILED;
   job.errorCode = "processing_error";

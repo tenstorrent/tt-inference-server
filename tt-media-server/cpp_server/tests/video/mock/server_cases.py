@@ -21,6 +21,10 @@ tests/video/mock/run_server_tests.sh starts the server once per --phase:
               server log: "(after claim)" and no MockVideoRunner run). It has two
               device groups, so it is the worker process phase; the stage metrics
               are checked there too.
+  s3          OUTPUT_STORE=s3 against a local S3 mock (moto): a generations job
+              is published and its output URL is a presigned store URL.
+  s3-fail     OUTPUT_STORE=s3 with a bucket that does not exist: the upload
+              fails, so the job completes with the content route as its URL.
 """
 
 import argparse
@@ -1515,6 +1519,115 @@ def check_wan_generations(base, token):
     )
 
 
+def fetch_presigned(url):
+    """(status, body bytes) of a GET of a presigned URL on the local S3 mock."""
+    target = urllib.parse.urlsplit(url)
+    # The S3 mock is always on loopback; the host is a constant, not input.
+    if target.scheme != "http" or target.hostname != "127.0.0.1":
+        raise ValueError(f"not the local S3 mock: {url}")
+    conn = http.client.HTTPConnection("127.0.0.1", target.port, timeout=60)
+    try:
+        conn.request("GET", f"{target.path}?{target.query}")
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+def wan_generations_body():
+    return {
+        "prompt": "a stream",
+        "first_frame": "data:image/png;base64," + png_b64(64, 48),
+        "size": "480p",
+        "aspect_ratio": "16:9",
+        "seed": 42,
+    }
+
+
+def check_s3_publish(base, token, store_url):
+    """OUTPUT_STORE=s3: the output URL is a presigned GET of the stored mp4."""
+    status, job = expect(
+        base,
+        token,
+        "s3: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = (done.get("outputs") or [{}])[0].get("url", "")
+    note(
+        url.startswith(f"{store_url}/") and "X-Amz-Signature=" in url,
+        "s3: the output URL is a presigned store URL",
+        f"url={url[:120]}",
+    )
+    note(
+        f"/outputs/{jid}/" in url,
+        "s3: the object key is outputs/{job_id}/{file}",
+        f"url={url[:120]}",
+    )
+    if not url.startswith(f"{store_url}/"):
+        return
+    code, stored = fetch_presigned(url)
+    _, local = fetch_bytes(base, f"/v1/jobs/{jid}/content/0", token)
+    note(
+        code == 200 and len(stored) > 0 and stored == local,
+        "s3: the presigned URL serves the same bytes as /content/0",
+        f"status={code} stored={len(stored)} local={len(local)}",
+    )
+    code, _, listed = raw(base, "GET", "/v1/jobs", token=token)
+    mine = [j for j in listed if j.get("id") == jid] if isinstance(listed, list) else []
+    note(
+        code == 200
+        and len(mine) == 1
+        and (mine[0].get("outputs") or [{}])[0].get("url", "").startswith(store_url),
+        "s3: GET /v1/jobs lists the presigned URL too",
+        f"status={code} listed={len(mine)}",
+    )
+
+
+def check_s3_upload_fails(base, token):
+    """OUTPUT_STORE=s3 with a missing bucket: the job completes and serves the
+    local copy."""
+    status, job = expect(
+        base,
+        token,
+        "s3-fail: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3-fail: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = ((done.get("outputs") or [{}])[0]).get("url")
+    note(
+        url == f"v1/jobs/{jid}/content/0",
+        "s3-fail: the output URL is the content route",
+        f"url={url}",
+    )
+    status, _, data = fetch_raw(base, f"/{url}", token)
+    note(
+        status == 200 and len(data) > 0,
+        "s3-fail: the content route serves the local copy",
+        f"status={status} bytes={len(data)}",
+    )
+
+
 def check_h3_generations(base, token):
     """MiniMax-H3 Ref2VA deployment: the generations API the benchmark uses."""
     frame = "data:image/png;base64," + png_b64(64, 64)
@@ -1821,7 +1934,14 @@ def main():
             "media-url",
             "ref2va",
             "fl2va",
+            "s3",
+            "s3-fail",
         ],
+    )
+    parser.add_argument(
+        "--store-url",
+        default="",
+        help="S3_ENDPOINT_URL/S3_BUCKET of the server (phase s3)",
     )
     parser.add_argument(
         "--max-queue",
@@ -1869,6 +1989,10 @@ def main():
         elif args.phase == "fl2va":
             check_fl2va(base, token)
             check_fl2va_generations(base, token)
+        elif args.phase == "s3":
+            check_s3_publish(base, token, args.store_url)
+        elif args.phase == "s3-fail":
+            check_s3_upload_fails(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 

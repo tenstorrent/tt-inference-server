@@ -1039,6 +1039,21 @@ export MAX_BATCH_DELAY_TIME_MS=50
 | `ENABLE_JOB_PERSISTENCE` | `False` | Boolean flag to enable persistent job storage to database. When enabled, jobs are saved to disk and can survive server restarts |
 | `JOB_DATABASE_PATH` | `./jobs.db` | The file system path where the job database is stored. This setting is only applicable when job persistence is enabled |
 
+## Output Store Settings
+
+The generations API can publish each output to an S3-compatible bucket. Uploads happen before a job is `completed`. Each output's `url` is then a presigned GET URL, signed again on every read of the job. An output whose upload fails, after `S3_MAX_ATTEMPTS` tries, keeps the relative `url` of the content route, so the job still completes; the failure is logged and counted in `tt_media_server_output_upload_seconds` with `outcome="failure"`. The local copy stays, so `/v1/jobs/{job_id}/content/{index}` keeps working. Credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, a profile, or an instance role); the key needs `PutObject` and `GetObject` on the prefix. The server never deletes objects: give the bucket a lifecycle rule of at least `JOB_RETENTION_SECONDS`.
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `OUTPUT_STORE` | `local` | `local`: the job's directory only. `s3`: also upload to `S3_BUCKET` |
+| `S3_BUCKET` | `""` | Bucket for outputs. Required with `OUTPUT_STORE=s3` |
+| `S3_PREFIX` | `outputs` | Objects are written to `{S3_PREFIX}/{job_id}/{file}` |
+| `S3_ENDPOINT_URL` | unset | For a store other than AWS, e.g. MinIO or RustFS |
+| `S3_REGION` | `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1` | Region of the bucket. Requests and presigned URLs are signed for it, so a wrong region fails every upload |
+| `S3_ADDRESSING_STYLE` | `auto` | `auto` puts the bucket in the host name on AWS and in the path when `S3_ENDPOINT_URL` is set. `virtual` for a store of your own that has per-bucket DNS names; `path` to force the path on AWS |
+| `S3_URL_EXPIRY_SECONDS` | `3600` | Lifetime of a presigned URL, at most 7 days. Behind a service that stores the URL, set it to `JOB_RETENTION_SECONDS` |
+| `S3_MAX_ATTEMPTS` | `3` | Tries per S3 call, the first included |
+
 ## VLLM Settings
 
 These settings configure VLLM-based model runners and are grouped under `settings.vllm` in the configuration.
