@@ -17,9 +17,15 @@ tt-minimax-h3-ref2va	galaxy_quad	4	32
 tt-minimax-h3-ref2va-hyperflow	bh-galaxy	4	8
 tt-minimax-h3-ref2va-hyperflow	galaxy	4	8
 tt-minimax-h3-ref2va-hyperflow	galaxy_quad	4	32
+tt-minimax-h3-ref2va-fasth3-omni	bh-galaxy	4	8
+tt-minimax-h3-ref2va-fasth3-omni	galaxy	4	8
+tt-minimax-h3-ref2va-fasth3-omni	galaxy_quad	4	32
 tt-minimax-h3-ref2va-lightx2v	bh-galaxy	4	8
 tt-minimax-h3-ref2va-lightx2v	galaxy	4	8
 tt-minimax-h3-ref2va-lightx2v	galaxy_quad	4	32
+tt-minimax-h3-t2va-fasth3	bh-galaxy	4	8
+tt-minimax-h3-t2va-fasth3	galaxy	4	8
+tt-minimax-h3-t2va-fasth3	galaxy_quad	4	32
 tt-mochi-1	bh-galaxy	4	8
 tt-mochi-1	galaxy	4	8
 tt-mochi-1	galaxy_quad	4	32

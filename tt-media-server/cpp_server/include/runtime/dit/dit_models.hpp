@@ -113,6 +113,8 @@ constexpr int kMiniMaxSteps = 50;
 constexpr int kMiniMaxLightX2VSteps = 5;
 // The 9-point sigma grid (8 forwards) a HyperFlow adapter's header fixes.
 constexpr int kMiniMaxHyperFlowSteps = 9;
+constexpr int kMiniMaxFastH3Steps = 5;
+constexpr int kMiniMaxFastH3OmniSteps = 9;
 
 /** MiniMax-H3 text to video with sound (task t2va). Subclasses change the
  *  task, the step count, the pipeline class and the extra inputs. */
@@ -199,6 +201,56 @@ void LightX2VModel<Base>::addPipelineOptions(Json::Value& options) const {
   options["pipeline"] = "turbo";
   addLightX2VOptions(options, this->spec().logName, videoShift_, audioShift_);
 }
+
+/** FastVideo's FastH3 4-step student (MINIMAX_H3_LORA_PATH), distilled for
+ *  text to video with sound only: the pipeline refuses a keyframe. */
+class MiniMaxFastH3Model : public MiniMaxModel {
+ public:
+  using MiniMaxModel::MiniMaxModel;
+  void validate(const DiTRequest& request) const override;
+
+ protected:
+  // The pipeline refuses any other count: its sigma ladder has 5 points.
+  int numInferenceSteps() const override { return kMiniMaxFastH3Steps; }
+  void addPipelineOptions(Json::Value& options) const override;
+};
+
+/** Ref2VA on FastVideo's FastH3 OmniRef PDD export (MINIMAX_H3_PDD_EXPORT),
+ *  which replaces transformer_ref/ and fixes the shifts and the forwards. */
+class MiniMaxFastH3OmniModel : public MiniMaxRef2VAModel {
+ public:
+  using MiniMaxRef2VAModel::MiniMaxRef2VAModel;
+
+ protected:
+  // The export's 8 forwards plus one; the pipeline refuses any other count.
+  int numInferenceSteps() const override { return kMiniMaxFastH3OmniSteps; }
+  void addPipelineOptions(Json::Value& options) const override;
+};
+
+// -- LTX-2.3 ----------------------------------------------------------------
+
+/** The one shape the pipeline's traces are captured for. */
+constexpr int LTX_NUM_FRAMES = 153;
+constexpr int LTX_HEIGHT = 1088;
+constexpr int LTX_WIDTH = 1920;
+constexpr double LTX_FPS = 25.0;
+
+/** Nearest legal LTX frame count, (n - 1) % 8 == 0. */
+int ltxSnapNumFrames(long n);
+
+/** LTX-2.3 distilled text to audio-video. The pipeline writes the mp4 (h264 +
+ *  aac) itself, so the call names the output file and the adapter returns its
+ *  path. A request may only ask for the served shape. */
+class LtxModel : public DiTModel {
+ public:
+  LtxModel(RunnerConfig config, ModelSpec spec)
+      : DiTModel(std::move(config), std::move(spec)) {}
+  std::string adapterName() const override { return "ltx"; }
+  Json::Value adapterOptions(const HostEnv& host) const override;
+  Json::Value buildCall(const DiTRequest& request) const override;
+  DeviceParams deviceParams(const HostEnv& host) const override;
+  void validate(const DiTRequest& request) const override;
+};
 
 /** AniSora V3.2: 8 steps, real classifier-free guidance of 3.5 on both experts.
  */
@@ -292,30 +344,5 @@ void HyperFlowModel<Base>::addPipelineOptions(Json::Value& options) const {
   options["pipeline"] = "hyperflow";
   addHyperFlowOptions(options, this->spec().logName);
 }
-
-// -- LTX-2.3 ----------------------------------------------------------------
-
-/** The one shape the pipeline's traces are captured for. */
-constexpr int LTX_NUM_FRAMES = 153;
-constexpr int LTX_HEIGHT = 1088;
-constexpr int LTX_WIDTH = 1920;
-constexpr double LTX_FPS = 25.0;
-
-/** Nearest legal LTX frame count, (n - 1) % 8 == 0. */
-int ltxSnapNumFrames(long n);
-
-/** LTX-2.3 distilled text to audio-video. The pipeline writes the mp4 (h264 +
- *  aac) itself, so the call names the output file and the adapter returns its
- *  path. A request may only ask for the served shape. */
-class LtxModel : public DiTModel {
- public:
-  LtxModel(RunnerConfig config, ModelSpec spec)
-      : DiTModel(std::move(config), std::move(spec)) {}
-  std::string adapterName() const override { return "ltx"; }
-  Json::Value adapterOptions(const HostEnv& host) const override;
-  Json::Value buildCall(const DiTRequest& request) const override;
-  DeviceParams deviceParams(const HostEnv& host) const override;
-  void validate(const DiTRequest& request) const override;
-};
 
 }  // namespace tt::dit

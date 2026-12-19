@@ -435,6 +435,197 @@ templates:
         MESH_DEVICE: "(4, 8)"
   status: EXPERIMENTAL
 
+# MiniMax-H3 text-to-video-and-audio with FastVideo's FastH3 4-step student, served as
+# fastvideo/minimax-h3-t2va-fasth3, on one Blackhole Galaxy. Same layout as the LightX2V FL2VA
+# entry above; the adapter is the vsa-datafree file of FastVideo's LoRA repo.
+- weights:
+    - MiniMaxAI/MiniMax-H3-T2VA-FastH3
+  impl: tt_transformers
+  # ~144 GB of weights (the FL2VA/, Ref2VA/ and transformer_ref/ partitions of the 498 GB repo
+  # are read by no t2va deployment) plus the ttnn cache built on first start.
+  min_disk_gb: 300
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: MiniMaxAI/MiniMax-H3
+  env_vars:
+    MODEL_RUNNER: tt-minimax-h3-t2va-fasth3
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    # Under --host-volume nothing sets MODEL_WEIGHTS_DIR, so the pipeline reads this path.
+    # Setting MODEL_WEIGHTS_DIR here would override the read-only mount of the other modes.
+    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-T2VA-FastH3
+    # setup_host fetches it per hf_extra_files below.
+    MINIMAX_H3_LORA_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-T2VA-FastH3/fasth3/vsa-datafree/adapter_model.safetensors
+    MINIMAX_H3_VAE_OUTPUT: yuv420
+    # High profile, as for Wan above: the default ultrafast gives Constrained Baseline.
+    TT_VIDEO_EXPORT_PRESET: superfast
+    # Open FABRIC_1D and run Linear CCLs (needs tt-metal with the MINIMAX_H3_TOPOLOGY preset override).
+    MINIMAX_H3_TOPOLOGY: linear
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+  metadata:
+    MiniMaxAI/MiniMax-H3-T2VA-FastH3:
+      hf_download_excludes:
+        - "FL2VA/*"
+        - "Ref2VA/*"
+        - "transformer_ref/*"
+        - "assets/*"
+        - "docs/*"
+        - "scripts/*"
+      hf_required_globs:
+        - "model_index.json"
+        - "transformer/config.json"
+        - "transformer/*.safetensors"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+      hf_extra_files:
+        - repo: FastVideo/FastVideo-FastH3-4-step-Preview-v1-LoRA
+          filename: vsa-datafree/adapter_model.safetensors
+          local_subdir: fasth3
+      # What scripts/prebuilt_artifacts.py needs to know of this model.
+      prebuilt_artifacts:
+        # Env vars of this model that change the compiled kernels.
+        kernel_build_env:
+          - MINIMAX_H3_TOPOLOGY
+          - MINIMAX_H3_VAE_OUTPUT
+        # Files a start with converted weights reads, as globs relative to the checkpoint folder.
+        original_files:
+          - "model_index.json"
+          - "transformer/config.json"
+          - "vae/config.json"
+          - "vae/*"
+          - "audio_vae/*.json"
+          - "audio_vae/*.safetensors"  # audio encoder; only a request with a soundtrack loads it
+          - "text_encoder/config.json"
+          - "text_encoder/*.json"
+          - "tokenizer/**/*"
+        # Also read: each index file and its safetensors shards that hold tensors with the prefix.
+        original_shards:
+          - index: text_encoder/model.safetensors.index.json
+            tensor_prefix: model.visual.
+        # Folders that must exist in the destination, even when empty.
+        original_folders:
+          - transformer
+          - text_encoder
+          - vae
+          - audio_vae
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
+  status: EXPERIMENTAL
+
+# MiniMax-H3 omni-reference-to-video-and-audio on FastVideo's FastH3 OmniRef PDD export, served
+# as fastvideo/minimax-h3-ref2va-fasth3-omni, on one Blackhole Galaxy. The export brings its own
+# transformer_ref/; the text encoder and both VAEs come from the base repo.
+- weights:
+    - MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni
+  impl: tt_transformers
+  min_disk_gb: 300
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: MiniMaxAI/MiniMax-H3
+  env_vars:
+    MODEL_RUNNER: tt-minimax-h3-ref2va-fasth3-omni
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-FastH3-Omni
+    # setup_host fetches it per hf_extra_files below.
+    MINIMAX_H3_PDD_EXPORT: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-FastH3-Omni/fasth3_omni
+    MINIMAX_H3_VAE_OUTPUT: yuv420
+    # High profile, as for Wan above: the default ultrafast gives Constrained Baseline.
+    TT_VIDEO_EXPORT_PRESET: superfast
+    # Open FABRIC_1D and run Linear CCLs (needs tt-metal with the MINIMAX_H3_TOPOLOGY preset override).
+    MINIMAX_H3_TOPOLOGY: linear
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+  metadata:
+    MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni:
+      hf_download_excludes:
+        - "FL2VA/*"
+        - "Ref2VA/*"
+        - "transformer/*"
+        - "transformer_ref/*"
+        - "assets/*"
+        - "docs/*"
+        - "scripts/*"
+      hf_required_globs:
+        - "model_index.json"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+      hf_extra_files:
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: fastvideo_inference.json
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: checkpoint-identity.json
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/config.json
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model.safetensors.index.json
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00001-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00002-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00003-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00004-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00005-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00006-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00007-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00008-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00009-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00010-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00011-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00012-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00013-of-00014.safetensors
+          local_subdir: fasth3_omni
+        - repo: FastVideo/FastVideo-FastH3-Omni-8-Step-V1
+          filename: transformer_ref/diffusion_pytorch_model-00014-of-00014.safetensors
+          local_subdir: fasth3_omni
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
+  status: EXPERIMENTAL
+
 # MiniMax-H3 first/last-keyframe-to-video-and-audio at the base model's own 50 steps, served as
 # minimaxai/minimax-h3-fl2va, on one Blackhole Galaxy. The LightX2V FL2VA entry above without its
 # adapter: the same weights partition (transformer/), mesh and fabric settings.

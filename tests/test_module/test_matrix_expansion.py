@@ -212,6 +212,8 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-lightx2v-blackhole_galaxy",
         "minimax-h3-fl2va-hyperflow-blackhole_galaxy",
         "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
+        "minimax-h3-t2va-fasth3-blackhole_galaxy",
+        "minimax-h3-ref2va-fasth3-omni-blackhole_galaxy",
     }
     # The video models with sound run the generation API's video spec tests.
     SOUND_VIDEO_SUITE_IDS = (
@@ -222,6 +224,8 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-lightx2v-blackhole_galaxy",
         "minimax-h3-fl2va-hyperflow-blackhole_galaxy",
         "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
+        "minimax-h3-t2va-fasth3-blackhole_galaxy",
+        "minimax-h3-ref2va-fasth3-omni-blackhole_galaxy",
     )
 
     # Expected VideoGenerationLoadTest targets per expanded suite: the base

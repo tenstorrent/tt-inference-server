@@ -97,6 +97,16 @@ const Entry ENTRIES[] = {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
            c, video("MiniMaxH3-Ref2VA-LightX2V", H3_MESHES, H3), 12.0, 3.0);
      }},
+    {"tt-minimax-h3-t2va-fasth3",
+     [](const RunnerConfig& c) {
+       return make<MiniMaxFastH3Model>(
+           c, video("MiniMaxH3-T2VA-FastH3", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-ref2va-fasth3-omni",
+     [](const RunnerConfig& c) {
+       return make<MiniMaxFastH3OmniModel>(
+           c, video("MiniMaxH3-Ref2VA-FastH3-Omni", H3_MESHES, H3));
+     }},
     {"tt-wan2.2-i2v-anisora",
      [](const RunnerConfig& c) {
        auto s = video("Wan22-I2V-AniSora", BH_GALAXY_MESHES, WAN_I2V);

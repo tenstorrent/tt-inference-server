@@ -861,6 +861,7 @@ bool VideoController::servesGenerations(
   const bool serves = wanGenerationsDeployment ||
                       deployment_ == domain::video::VideoDeployment::Ref2va ||
                       deployment_ == domain::video::VideoDeployment::Fl2va ||
+                      deployment_ == domain::video::VideoDeployment::H3Text ||
                       ltxDeployment;
   if (serves && (!required || *required == deployment_) && service) {
     return true;
@@ -876,8 +877,7 @@ Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
     return domain::video::ltxGenerationsJob(job,
                                             service->jobRetentionSeconds());
   }
-  return deployment_ == domain::video::VideoDeployment::Ref2va ||
-                 deployment_ == domain::video::VideoDeployment::Fl2va
+  return domain::video::isMiniMaxH3(deployment_)
              ? domain::video::miniMaxGenerationsJob(
                    job, service->jobRetentionSeconds())
              : domain::video::wanGenerationsJob(job,
@@ -902,6 +902,13 @@ void VideoController::generateMiniMaxRef2vaHyperflow(
   submitMiniMaxRef2va(
       req, std::move(callback),
       std::string(domain::video::kMiniMaxRef2vaHyperflowModelId));
+}
+
+void VideoController::generateMiniMaxRef2vaFastH3Omni(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  submitMiniMaxRef2va(
+      req, std::move(callback),
+      std::string(domain::video::kMiniMaxRef2vaFastH3OmniModelId));
 }
 
 void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
@@ -992,6 +999,37 @@ void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
                          : domain::video::VideoRoute::Text;
   const int64_t retention = service->jobRetentionSeconds();
   handle(req, std::move(callback), route, &translated,
+         [retention](const Json::Value& job) {
+           return domain::video::miniMaxGenerationsJob(job, retention);
+         });
+}
+
+void VideoController::generateMiniMaxT2vaFastH3(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  if (!servesGenerations(callback, domain::video::VideoDeployment::H3Text)) {
+    return;
+  }
+  if (domain::video::miniMaxModelId() !=
+      domain::video::kMiniMaxT2vaFastH3ModelId) {
+    callback(videoError(drogon::k404NotFound,
+                        "This deployment does not serve that model.",
+                        "invalid_request_error"));
+    return;
+  }
+  auto json = req->getJsonObject();
+  if (!json) {
+    callback(refusal(422, "Invalid JSON body"));
+    return;
+  }
+  Json::Value translated;
+  try {
+    translated = domain::video::miniMaxT2vaBody(*json);
+  } catch (const domain::video::ValidationErrors& e) {
+    callback(validationRefusal(e.detail()));
+    return;
+  }
+  const int64_t retention = service->jobRetentionSeconds();
+  handle(req, std::move(callback), domain::video::VideoRoute::Text, &translated,
          [retention](const Json::Value& job) {
            return domain::video::miniMaxGenerationsJob(job, retention);
          });

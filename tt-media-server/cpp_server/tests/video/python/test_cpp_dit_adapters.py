@@ -179,6 +179,8 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         "tt-minimax-h3-ref2va-lightx2v",
         "tt-minimax-h3-fl2va-hyperflow",
         "tt-minimax-h3-ref2va-hyperflow",
+        "tt-minimax-h3-t2va-fasth3",
+        "tt-minimax-h3-ref2va-fasth3-omni",
         "tt-ltx-2.3-distilled",
         "tt-mochi-1",
     }
@@ -668,6 +670,33 @@ def test_minimax_hyperflow_uses_its_own_pipeline(monkeypatch):
     assert kwargs["lora_path"] == "/l" and kwargs["task"] == "ref2va"
     # The pipeline takes the checkpoint's shifts when none is passed.
     assert "video_shift" not in kwargs and "audio_shift" not in kwargs
+
+
+def test_minimax_fasth3_pipelines(monkeypatch):
+    fast, pdd = pipeline_class(minimax_output()), pipeline_class(minimax_output())
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_fast",
+        MiniMaxH3FastPipeline=fast,
+    )  # fmt: skip
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_pdd",
+        MiniMaxH3PDDPipeline=pdd,
+    )  # fmt: skip
+    options = {
+        "pipeline": "fast", "task": "t2va", "weights_dir": "/w", "dit_fsdp": False,
+        "trace_denoise": None, "bucket_denoise": None, "lora_path": "/l",
+    }  # fmt: skip
+    adapters.create("minimax", "MESH", options)
+    assert fast.created[0][1]["lora_path"] == "/l"
+    assert "video_shift" not in fast.created[0][1]
+
+    options = {
+        "pipeline": "pdd", "task": "ref2va", "weights_dir": "/w", "dit_fsdp": True,
+        "trace_denoise": None, "bucket_denoise": None, "pdd_export_dir": "/e",
+    }  # fmt: skip
+    adapters.create("minimax", "MESH", options)
+    assert pdd.created[0][1]["pdd_export_dir"] == "/e"
+    assert pdd.created[0][1]["task"] == "ref2va" and not fast.created[1:]
 
 
 def test_minimax_preset(monkeypatch):

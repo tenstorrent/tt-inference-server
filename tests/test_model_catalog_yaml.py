@@ -636,6 +636,60 @@ def test_benchmark_endpoint_rejects_unknown_values():
         _endpoint_template("responses")
 
 
+def _minimax_h3_fasth3_dev_spec(weights):
+    templates = load_templates_from_yaml(MODEL_SPECS_DIR / "dev" / "video.yaml")
+    template = next(t for t in templates if t.weights == [weights])
+    (spec,) = template.expand_to_specs()
+    assert spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
+    assert spec.model_name == weights.split("/")[1]
+    assert spec.hf_weights_repo == "MiniMaxAI/MiniMax-H3"
+    assert "MODEL_WEIGHTS_DIR" not in spec.env_vars
+    weights_dir = f"/home/container_app_user/cache_root/weights/{spec.model_name}"
+    assert spec.env_vars["MINIMAX_H3_MODEL_PATH"] == weights_dir
+    return spec, weights_dir
+
+
+def test_minimax_h3_t2va_fasth3_dev_spec_names_its_adapter_file():
+    spec, weights_dir = _minimax_h3_fasth3_dev_spec("MiniMaxAI/MiniMax-H3-T2VA-FastH3")
+    env = spec.env_vars
+    assert env["MODEL_RUNNER"] == "tt-minimax-h3-t2va-fasth3"
+    # The adapter path the runner reads is where setup_host puts the extra file.
+    (adapter,) = spec.metadata["hf_extra_files"]
+    assert adapter["repo"] == "FastVideo/FastVideo-FastH3-4-step-Preview-v1-LoRA"
+    assert env["MINIMAX_H3_LORA_PATH"] == (
+        f"{weights_dir}/{adapter['local_subdir']}/{adapter['filename']}"
+    )
+    assert "transformer_ref/*" in spec.metadata["hf_download_excludes"]
+    assert "transformer/config.json" in spec.metadata["hf_required_globs"]
+
+
+def test_minimax_h3_fasth3_omni_dev_spec_names_its_export_directory():
+    spec, weights_dir = _minimax_h3_fasth3_dev_spec(
+        "MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni"
+    )
+    env = spec.env_vars
+    assert env["MODEL_RUNNER"] == "tt-minimax-h3-ref2va-fasth3-omni"
+    assert "MINIMAX_H3_LORA_PATH" not in env
+    # Every file of the export lands under the directory the runner reads.
+    extras = spec.metadata["hf_extra_files"]
+    assert {e["repo"] for e in extras} == {"FastVideo/FastVideo-FastH3-Omni-8-Step-V1"}
+    (subdir,) = {e["local_subdir"] for e in extras}
+    assert env["MINIMAX_H3_PDD_EXPORT"] == f"{weights_dir}/{subdir}"
+    names = {e["filename"] for e in extras}
+    assert {
+        "fastvideo_inference.json",
+        "transformer_ref/config.json",
+        "transformer_ref/diffusion_pytorch_model.safetensors.index.json",
+    } <= names
+    assert sum(name.endswith(".safetensors") for name in names) == 14
+    # The export replaces both transformers of the base repo.
+    excludes = spec.metadata["hf_download_excludes"]
+    assert {"transformer/*", "transformer_ref/*"} <= set(excludes)
+    assert not any(
+        glob.startswith("transformer") for glob in spec.metadata["hf_required_globs"]
+    )
+
+
 def test_device_profile_can_narrow_the_template_modalities():
     """``supported_modalities`` is template-wide; a device block that serves the
     text model only narrows it for that profile, the others keep the template's."""

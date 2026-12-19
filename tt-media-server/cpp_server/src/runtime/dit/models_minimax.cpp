@@ -293,4 +293,40 @@ void addHyperFlowOptions(Json::Value& options, const std::string& modelName) {
   options["lora_path"] = requireAdapterFile(modelName, "HyperFlow");
 }
 
+void MiniMaxFastH3Model::validate(const DiTRequest& r) const {
+  MiniMaxModel::validate(r);
+  if (!r.imagePrompts.empty()) {
+    throw RequestError(
+        "MiniMax-H3 T2VA FastH3 does not accept image_prompts; FastH3 was "
+        "distilled for text to video only");
+  }
+}
+
+void MiniMaxFastH3Model::addPipelineOptions(Json::Value& options) const {
+  const auto lora = envString("MINIMAX_H3_LORA_PATH");
+  std::error_code ec;
+  if (!lora || !std::filesystem::is_regular_file(*lora, ec)) {
+    throw std::invalid_argument(
+        spec().logName +
+        " needs MINIMAX_H3_LORA_PATH set to the FastH3 adapter's "
+        ".safetensors file; got '" +
+        lora.value_or("") + "'");
+  }
+  options["pipeline"] = "fast";
+  options["lora_path"] = *lora;
+}
+
+void MiniMaxFastH3OmniModel::addPipelineOptions(Json::Value& options) const {
+  const auto exportDir = envString("MINIMAX_H3_PDD_EXPORT");
+  std::error_code ec;
+  if (!exportDir || !std::filesystem::is_directory(*exportDir, ec)) {
+    throw std::invalid_argument(
+        spec().logName +
+        " needs MINIMAX_H3_PDD_EXPORT set to the PDD export directory; got '" +
+        exportDir.value_or("") + "'");
+  }
+  options["pipeline"] = "pdd";
+  options["pdd_export_dir"] = *exportDir;
+}
+
 }  // namespace tt::dit

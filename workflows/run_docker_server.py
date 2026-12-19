@@ -148,6 +148,14 @@ _CPP_VIDEO_RUNNERS = {
         "tt-wan2.2-i2v-lightning",
         frozenset({"blackhole_galaxy"}),
     ),
+    "MiniMax-H3-T2VA-FastH3": (
+        "tt-minimax-h3-t2va-fasth3",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-FastH3-Omni": (
+        "tt-minimax-h3-ref2va-fasth3-omni",
+        frozenset({"blackhole_galaxy"}),
+    ),
 }
 
 # Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
