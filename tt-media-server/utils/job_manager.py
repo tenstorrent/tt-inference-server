@@ -170,6 +170,15 @@ class Job:
         return data
 
 
+def _claimed(job: Job) -> bool:
+    """Whether a worker has claimed ``job``; unknown (the shared assignment
+    can't be read) counts as claimed."""
+    try:
+        return job.assigned_worker_identity() is not None
+    except Exception:
+        return True
+
+
 class JobManager:
     def __init__(self):
         self._logger = TTLogger()
@@ -380,12 +389,23 @@ class JobManager:
                 return job.job_checkpoints
         return None
 
-    def cancel_job(self, job_id: str, org_id: Optional[str] = None) -> Optional[dict]:
-        """Cancel job, cancel if in progress, and return cancellation confirmation."""
+    def cancel_job(
+        self,
+        job_id: str,
+        org_id: Optional[str] = None,
+        *,
+        only_waiting: bool = False,
+    ) -> Optional[dict]:
+        """Cancel job, cancel if in progress, and return cancellation confirmation.
+
+        With ``only_waiting``, only a queued job no worker has claimed is
+        cancelled; any other is left as it is and None returned."""
         with self._jobs_lock:
             job = self._get_job_if_authorized(job_id, org_id)
             if not job:
                 self._logger.warning(f"Cancel failed: Job {job_id} not found.")
+                return None
+            if only_waiting and (job.status != JobStatus.QUEUED or _claimed(job)):
                 return None
             if job_id in self._deleting_job_ids:
                 self._logger.warning(f"Cancel failed: Job {job_id} is being deleted.")
