@@ -16606,13 +16606,14 @@ _eval_config_list = [
                     agent_kwargs={
                         "parser_name": "json",
                         "temperature": 1.0,
+                        # the deployment's 130048-token window: input + output fit it
                         "model_info": {
-                            "max_input_tokens": 896 * 1024,
-                            "max_output_tokens": 128 * 1024,
+                            "max_input_tokens": 112000,
+                            "max_output_tokens": 16384,
                         },
                         "llm_kwargs": {
                             "top_p": 0.95,
-                            "max_tokens": 128 * 1024,
+                            "max_tokens": 16384,
                             "timeout": 60 * 60,
                         },
                     },
@@ -16622,7 +16623,7 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 5,
                 },
                 device_overrides={
-                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 12}}
                 },
             ),
             EvalTask(

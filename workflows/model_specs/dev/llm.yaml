@@ -8859,8 +8859,9 @@ templates:
 # other blaze entries: evaluated against the deployment's OpenAI-compatible
 # frontend via `--server-url`; the device entry only lets the model resolve
 # through MODEL_SPECS / EVAL_CONFIGS and the benchmark sweep, no local serving.
-# Nine users (the blaze deployment's slots), each with the card's 1Mi window;
-# the eval config's SUPER_CLUSTER overrides scale concurrency to them.
+# Twelve users (the DFlash deployment's 3 decode replicas x 4 slots), each with a
+# 130048-token window (the deployment's max_seq_len); the eval config's SUPER_CLUSTER
+# overrides scale concurrency to them.
 # Parsers as the GPU reference's (the model card's ripple reasoning and
 # tool-call formats).
 - weights:
@@ -8869,8 +8870,8 @@ templates:
   inference_engine: MEDIA
   device_model_specs:
     - device: SUPER_CLUSTER
-      max_concurrency: 9
-      max_context: 1048576  # 1024 * 1024
+      max_concurrency: 12
+      max_context: 130048
       default_impl: true
   status: EXPERIMENTAL
   env_vars:
