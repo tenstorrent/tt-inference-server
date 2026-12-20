@@ -20,7 +20,8 @@ from workflows.workflow_types import EvalLimitMode
 REPO = "Qwen/Qwen4-35B-A3B"
 OR1M_ID = "id_qwen4-35b-a3b-qb2-or1m_Qwen4-35B-A3B_p300x2"
 SPEC_ID = "id_qwen4-35b-a3b-qb2-or1m-spec_Qwen4-35B-A3B_p300x2"
-ROW_IDS = (OR1M_ID, SPEC_ID)
+OFF_ID = "id_qwen4-35b-a3b-qb2-or1m-spec-off_Qwen4-35B-A3B_p300x2"
+ROW_IDS = (OR1M_ID, SPEC_ID, OFF_ID)
 
 
 def _row(model_id=OR1M_ID):
@@ -189,3 +190,29 @@ def test_spec_row_is_or1m_plus_speculative_decoding_and_the_default():
         '"num_speculative_tokens":2}',
     }
     assert spec.override_tt_config == or1m.override_tt_config
+
+# The spec-only env: what turns the MTP drafter on (or tunes it); everything else on the spec row is kept by its twin.
+SPEC_ONLY_ENV = {
+    "QWEN4_SPEC", "QWEN4_SPEC_K", "QWEN4_MTP_DEV", "QWEN4_SPEC_ASYNC", "QWEN4_SPEC_CHAIN", "QWEN4_FUSE_MK",
+    "QWEN4_SPEC_INVARIANT", "QWEN4_SPEC_USERS", "QWEN4_SPEC_ADAPT", "QWEN4_SPEC_HOLD", "QWEN4_SPEC_PF_SKIP",
+    "QWEN4_SPEC_GRAMMAR_PLAIN", "QWEN4_SPEC_MASK",
+}
+
+
+def test_spec_off_row_is_the_spec_row_without_speculative_decoding():
+    """The spec-off twin (test profile) = the spec row minus speculative-config and the spec-only env, with the
+    spec-off pool; weights, guards, device grammar, middleware and TT config as the spec row; not the default."""
+    spec, off = _row(SPEC_ID), _row(OFF_ID)
+    s, o = spec.device_model_spec, off.device_model_spec
+    assert off.impl.impl_id == "qwen4_35b_a3b_qb2_or1m_spec_off" and off.impl.code_revision == spec.impl.code_revision
+    assert o.default_impl is False and s.default_impl is True
+    assert o.max_tokens_all_users_override == 1546240
+    assert SPEC_ONLY_ENV <= set(s.env_vars)
+    assert o.env_vars == {
+        **{k: v for k, v in s.env_vars.items() if k not in SPEC_ONLY_ENV},
+        "QWEN4_KV_POOL_TOKENS": "1546240",
+    }
+    assert o.vllm_args == {k: v for k, v in s.vllm_args.items() if k != "speculative-config"}
+    assert o.override_tt_config == s.override_tt_config
+    for key in ("max_concurrency", "max_context", "device", "tensor_cache_timeout"):
+        assert getattr(o, key) == getattr(s, key)

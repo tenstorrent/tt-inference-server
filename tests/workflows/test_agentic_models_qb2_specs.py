@@ -49,6 +49,7 @@ QB2_IMPLS = {
 RC_IMPLS = {
     "qwen4_35b_a3b_qb2_or1m": "d7ae3b0e9d9468ec2686ab7c1848af15f23b3c4b",
     "qwen4_35b_a3b_qb2_or1m_spec": "9eabbb3c88cc95a3e76e46af9bcd6c9226df3914",
+    "qwen4_35b_a3b_qb2_or1m_spec_off": "9eabbb3c88cc95a3e76e46af9bcd6c9226df3914",
 }
 
 

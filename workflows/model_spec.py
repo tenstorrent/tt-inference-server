@@ -610,6 +610,14 @@ qwen4_35b_a3b_qb2_or1m_spec_impl = ImplSpec(
     code_path="stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm",
     code_revision="9eabbb3c88cc95a3e76e46af9bcd6c9226df3914",
 )
+# qwen4-35b-a3b-qb2-or1m-spec-off: the spec row with speculative decoding off (test profile), same image and commit.
+qwen4_35b_a3b_qb2_or1m_spec_off_impl = ImplSpec(
+    impl_id="qwen4_35b_a3b_qb2_or1m_spec_off",
+    impl_name="qwen4-35b-a3b-qb2-or1m-spec-off",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm",
+    code_revision="9eabbb3c88cc95a3e76e46af9bcd6c9226df3914",
+)
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
@@ -697,6 +705,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "qwen36_27b_qb2": qwen36_27b_qb2_impl,
     "qwen4_35b_a3b_qb2_or1m": qwen4_35b_a3b_qb2_or1m_impl,
     "qwen4_35b_a3b_qb2_or1m_spec": qwen4_35b_a3b_qb2_or1m_spec_impl,
+    "qwen4_35b_a3b_qb2_or1m_spec_off": qwen4_35b_a3b_qb2_or1m_spec_off_impl,
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,

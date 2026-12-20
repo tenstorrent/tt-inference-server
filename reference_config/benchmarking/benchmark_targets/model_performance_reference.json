@@ -8753,6 +8753,126 @@
                         "tolerance": 0.2
                     }
                 }
+            },
+            {
+                "_comment": "Qwen4 or1m-spec-off (spec-off twin, the or1m no-regression targets), ISL 4K / OSL 1024 at 1 user: no-regression target = agentic-models CI release run 49149382229 (2026-12-13), tolerance 0.1.",
+                "impl": "qwen4_35b_a3b_qb2_or1m_spec_off",
+                "isl": 4096,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 4,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 582.8,
+                        "tput_user": 160.03,
+                        "tput": 146.8,
+                        "tolerance": 0.1
+                    }
+                }
+            },
+            {
+                "_comment": "Qwen4 or1m-spec-off (spec-off twin, the or1m no-regression targets), ISL 4K / OSL 1024 at 2 users: no-regression target = agentic-models CI release run 49149382229 (2026-12-13), tolerance 0.1.",
+                "impl": "qwen4_35b_a3b_qb2_or1m_spec_off",
+                "isl": 4096,
+                "osl": 1024,
+                "max_concurrency": 2,
+                "num_prompts": 8,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 865.4,
+                        "tput_user": 134.22,
+                        "tput": 241.3,
+                        "tolerance": 0.1
+                    }
+                }
+            },
+            {
+                "_comment": "Qwen4 or1m-spec-off (spec-off twin, the or1m no-regression targets), ISL 4K / OSL 1024 at 4 users: no-regression target = agentic-models CI release run 49149382229 (2026-12-13), tolerance 0.1.",
+                "impl": "qwen4_35b_a3b_qb2_or1m_spec_off",
+                "isl": 4096,
+                "osl": 1024,
+                "max_concurrency": 4,
+                "num_prompts": 16,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 1569.2,
+                        "tput_user": 100.88,
+                        "tput": 349.7,
+                        "tolerance": 0.1
+                    }
+                }
+            },
+            {
+                "_comment": "Qwen4 or1m-spec-off (spec-off twin, the or1m no-regression targets), ISL 32K / OSL 1024 at 1 user: no-regression target = agentic-models CI release run 49149382229 (2026-12-13), tolerance 0.1.",
+                "impl": "qwen4_35b_a3b_qb2_or1m_spec_off",
+                "isl": 32768,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 4577.4,
+                        "tput_user": 151.0,
+                        "tput": 90.2,
+                        "tolerance": 0.1
+                    }
+                }
+            },
+            {
+                "_comment": "Qwen4 or1m-spec-off (spec-off twin, the or1m no-regression targets), ISL 128K (131072 - 1024 output - 128 chat template) / OSL 1024 at 1 user: no-regression target = agentic-models CI release run 49149382229 (2026-12-13), tolerance 0.2.",
+                "impl": "qwen4_35b_a3b_qb2_or1m_spec_off",
+                "isl": 129920,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 20850.0,
+                        "tput_user": 139.29,
+                        "tput": 36.3,
+                        "tolerance": 0.2
+                    }
+                }
+            },
+            {
+                "_comment": "Qwen4 or1m-spec-off (spec-off twin, the or1m no-regression targets), ISL 1M (1048576 - 1024 output - 128 chat template) / OSL 1024 at 1 user: no-regression target = agentic-models CI release run 49149382229 (2026-12-13), tolerance 0.2.",
+                "impl": "qwen4_35b_a3b_qb2_or1m_spec_off",
+                "isl": 1047424,
+                "osl": 1024,
+                "max_concurrency": 1,
+                "num_prompts": 1,
+                "task_type": "text",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "measured": {
+                        "ttft_ms": 232092.6,
+                        "tput_user": 126.13,
+                        "tput": 4.3,
+                        "tolerance": 0.2
+                    }
+                }
             }
         ]
     },

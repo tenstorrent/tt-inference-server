@@ -47,7 +47,8 @@
       ],
       "impls": [
         "qwen4_35b_a3b_qb2_or1m",
-        "qwen4_35b_a3b_qb2_or1m_spec"
+        "qwen4_35b_a3b_qb2_or1m_spec",
+        "qwen4_35b_a3b_qb2_or1m_spec_off"
       ],
       "models": [
         "Qwen/Qwen4-35B-A3B"
