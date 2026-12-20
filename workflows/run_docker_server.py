@@ -119,6 +119,14 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 # cpp_server/src/runtime/dit/dit_registry.cpp that the C++ server has been run on;
 # any other device stays on the Python server.
 _CPP_VIDEO_RUNNERS = {
+    "Wan2.2-T2V-A14B-Diffusers": (
+        "tt-wan2.2",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-A14B-Diffusers": (
+        "tt-wan2.2-i2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
     "LTX-2.3-distilled": (
         "tt-ltx-2.3-distilled",
         frozenset({"galaxy", "blackhole_galaxy"}),
@@ -156,6 +164,22 @@ _CPP_VIDEO_RUNNERS = {
         "tt-minimax-h3-ref2va-fasth3-omni",
         frozenset({"blackhole_galaxy"}),
     ),
+    "MiniMax-H3-FL2VA": (
+        "tt-minimax-h3-fl2va",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA": (
+        "tt-minimax-h3-ref2va",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-FL2VA-LightX2V": (
+        "tt-minimax-h3-fl2va-lightx2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-LightX2V": (
+        "tt-minimax-h3-ref2va-lightx2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
 }
 
 # Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
@@ -166,11 +190,14 @@ _CPP_VIDEO_WEIGHT_SWITCHES = (
     "ANISORA_LOCAL_DIR",
     "LIGHTX2V_LOCAL_DIR",
     "TT_DIT_ALLOW_HF_DOWNLOAD",
+    "LORA_DOWNLOAD_REPO",
+    "LORA_DOWNLOAD_HIGH",
+    "LORA_DOWNLOAD_LOW",
 )
 
 # Runners with no weight source of their own: at least one of these must be set.
 _CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES = {
-    "tt-wan2.2-i2v-lora": ("LORA_HIGH_PATH", "LORA_LOW_PATH"),
+    "tt-wan2.2-i2v-lora": ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LORA_DOWNLOAD_REPO"),
 }
 
 # Runners that start without a tt_dit weight cache. Mochi-1 on a Blackhole Galaxy
@@ -366,9 +393,8 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
     required = _CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES.get(runner)
     if required and not any(name in env_vars for name in required):
         raise ValueError(
-            f"{runner} needs {' or '.join(required)} (a path inside the "
-            f"container); set it in the model spec's env_vars, in .env or in the "
-            f"shell that runs run.py."
+            f"{runner} needs {' or '.join(required)}; set it in the model "
+            f"spec's env_vars, in .env or in the shell that runs run.py."
         )
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "
@@ -408,16 +434,21 @@ def _media_server_dev_mounts(repo_root_path, user_home_path, model_spec) -> List
     return mounts
 
 
-def get_dev_mode_media_server_env_vars(runtime_config):
+def get_dev_mode_media_server_env_vars(runtime_config, model_spec=None):
     """Media server environment that only --dev-mode runs (local and CI) get.
 
     The server fetches no image URLs until a deployment allows some hosts, so
     on its defaults the spec tests never reach its fetch (422) or
     private-address (400) checks. Dev runs allow any public host; private,
     loopback and metadata addresses stay blocked. Prod runs keep the defaults.
+    The C++ server has no any-public-host mode, so its dev runs allow the
+    reserved .invalid names instead (RFC 2606: they never resolve), which is
+    where the spec tests' unfetchable URL points.
     """
     if not runtime_config.dev_mode:
         return {}
+    if model_spec is not None and _is_cpp_media_spec(model_spec):
+        return {"MEDIA_URL_ALLOWED_DOMAINS": "*.invalid"}
     return {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
 
 
@@ -905,7 +936,9 @@ def generate_docker_run_command(
         docker_env_vars.update({k: str(v) for k, v in model_spec.env_vars.items()})
         docker_env_vars.update(get_media_server_docker_env_vars(model_spec))
         # A spec's own env_vars win over the dev-mode defaults.
-        for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
+        for key, value in get_dev_mode_media_server_env_vars(
+            runtime_config, model_spec
+        ).items():
             docker_env_vars.setdefault(key, value)
         # The spec may name a tt_dit cache for the Python server; these runners must
         # not get one on the C++ server.

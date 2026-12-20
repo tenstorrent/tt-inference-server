@@ -447,11 +447,26 @@ TEST(DiTWanVariants, LoraAndLightningOptions) {
                    .isMember("lora_high"));
 }
 
-TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterPath) {
+TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterSource) {
   EnvGuard high("LORA_HIGH_PATH");
   EnvGuard low("LORA_LOW_PATH");
+  EnvGuard noRepo("LORA_DOWNLOAD_REPO");
   EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
                std::runtime_error);
+  {
+    // A repo without both file names is no adapter source.
+    EnvGuard repo("LORA_DOWNLOAD_REPO", "org/adapters");
+    EnvGuard highFile("LORA_DOWNLOAD_HIGH", "high.safetensors");
+    EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
+                 std::runtime_error);
+    EnvGuard lowFile("LORA_DOWNLOAD_LOW", "low.safetensors");
+    const Json::Value d =
+        make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(d["download_repo"].asString(), "org/adapters");
+    EXPECT_EQ(d["download_high"].asString(), "high.safetensors");
+    EXPECT_EQ(d["download_low"].asString(), "low.safetensors");
+    EXPECT_FALSE(d.isMember("lora_high") || d.isMember("lora_low"));
+  }
   EnvGuard onlyLow("LORA_LOW_PATH", "/l/low.safetensors");
   const Json::Value o =
       make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
