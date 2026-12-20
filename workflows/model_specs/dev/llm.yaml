@@ -8878,7 +8878,7 @@ templates:
       tokenizer_trust_remote_code: true
 # Qwen/Qwen4-35B-A3B on QB2 (P300X2), the OpenRouter product with MTP speculative decoding, the P300X2 default
 # (impl qwen4-35b-a3b-qb2-or1m-spec): the or1m row plus the model-owned MTP drafter at K 2 while 1 or 2 users decode,
-# adaptive per row (seeded and structured requests fall back to the plain stack), KV pool 1,223,680 tokens, HF revision
+# adaptive per row (seeded and structured requests fall back to the plain stack), PLE host table on with KV pool 1,603,584 tokens, HF revision
 # e45bb95 (the Dec 7 MTP head), own volume. Repeats the package recipe variant qwen4-35b-a3b-qb2-or1m-spec (agentic-models
 # stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm/tti_spec.yaml).
 - weights:
@@ -8896,7 +8896,7 @@ templates:
   - device: P300X2
     max_concurrency: 4
     max_context: 1048576
-    max_tokens_all_users_override: 1223680
+    max_tokens_all_users_override: 1603584  # PLE host table on: the pool it frees, 1566 blocks (QSA cap corrected for the plugin's 16 blocks per seat + 1); num_gpu_blocks 1631
     default_impl: true
     tensor_cache_timeout: 14400.0  # a fresh volume builds the caches incl. the rpb 4 GDN layers (~30 min)
     env_vars:
@@ -8911,8 +8911,9 @@ templates:
       QWEN4_PLE_FMT: bfp8
       QWEN4_KV_FMT: bfp8
       QWEN4_POOL_LONG_CORES: '1'
-      QWEN4_KV_POOL_TOKENS: '1223680'  # = max_tokens_all_users_override; the MTP layer KV + chain stacks and DRAM headroom for the 1M prefill take the rest of 1546240
+      QWEN4_KV_POOL_TOKENS: '1223680'  # the PLE-host-off pool (the MTP layer KV + chain stacks and 1M-prefill DRAM headroom take the rest of 1546240); the generator sizes the PLE-host-on pool's DRAM fit from it
       QWEN4_OFFLOAD_GB: '96'
+      QWEN4_PLE_HOST: '1'  # the PLE table's last 2 head slots in pinned host memory (10.88 GB); the boot fails if the host preflight refuses
       QWEN4_SPEC: mtp
       QWEN4_SPEC_K: '2'
       QWEN4_MTP_DEV: '1'

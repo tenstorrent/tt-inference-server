@@ -177,8 +177,8 @@ def test_spec_row_is_or1m_plus_speculative_decoding_and_the_default():
     P300X2 default (or1m stays selectable with --impl)."""
     or1m, spec = _row(OR1M_ID).device_model_spec, _row(SPEC_ID).device_model_spec
     assert spec.default_impl is True and or1m.default_impl is False
-    assert spec.max_tokens_all_users_override == 1223680
-    assert spec.env_vars == {**or1m.env_vars, **SPEC_ENV}
+    assert spec.max_tokens_all_users_override == 1603584  # PLE host table on (package variant or1m-spec-plehost)
+    assert spec.env_vars == {**or1m.env_vars, **SPEC_ENV, "QWEN4_PLE_HOST": "1"}
     assert spec.vllm_args == {
         **or1m.vllm_args,
         "revision": E45,
