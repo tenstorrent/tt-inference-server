@@ -141,8 +141,7 @@
                 "t3k",
                 "galaxy",
                 "p150x8",
-                "blackhole_galaxy",
-                "quad_galaxy"
+                "blackhole_galaxy"
             ],
             "num_of_devices": 1,
             "test_cases": [

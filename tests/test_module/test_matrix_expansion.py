@@ -211,7 +211,6 @@ class TestVideoMatrixExpansion:
         "mochi-p150x8",
         "mochi-p300x2",
         "mochi-blackhole_galaxy",
-        "mochi-quad_galaxy",
         "ltx-distilled-blackhole_galaxy",
         "minimax-h3-fl2va-blackhole_galaxy",
         "minimax-h3-ref2va-blackhole_galaxy",

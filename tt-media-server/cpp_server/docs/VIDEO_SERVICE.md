@@ -216,7 +216,7 @@ Distill start with the fast image-encode switches
 (`WAN_ANISORA_*` / `WAN_DISTILL_*`: `FAST_VAE_ENCODER`, `ENCODER_T_OUT_1`,
 `ONDEVICE_COND`) set to `1` unless the environment already sets them, and open the mesh
 with a 200 MB trace region on a Blackhole Galaxy (125 MB for the others).
-| `tt-mochi-1` | text | t3k, galaxy, p150x4, p150x8, p300x2, galaxy_quad |
+| `tt-mochi-1` | text | t3k, galaxy, p150x4, p150x8, p300x2 |
 
 Any other `MODEL_RUNNER` is refused at start with the list of the supported ones.
 

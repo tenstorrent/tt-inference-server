@@ -45,12 +45,6 @@ templates:
       default_impl: true
       override_tt_config:
         trace_region_size: 30000000
-    - device: QUAD_GALAXY
-      max_concurrency: 1
-      max_context: 65536  # 64 * 1024
-      default_impl: true
-      env_vars:
-        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   metadata:
     genmo/mochi-1-preview:
       # The pipeline loads each component from its subfolder; model_index.json is not read.

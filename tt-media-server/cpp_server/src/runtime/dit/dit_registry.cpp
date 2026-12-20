@@ -28,10 +28,9 @@ const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
                            {"p150x4", {1, 4}}, {"p150x8", {2, 4}},
                            {"p300x2", {2, 2}}, {"galaxy_quad", {4, 32}}};
-const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},         {"galaxy", {4, 8}},
-                             {"bh-galaxy", {4, 8}},   {"p150x4", {1, 4}},
-                             {"p150x8", {2, 4}},      {"p300x2", {2, 2}},
-                             {"galaxy_quad", {4, 32}}};
+const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},       {"galaxy", {4, 8}},
+                             {"bh-galaxy", {4, 8}}, {"p150x4", {1, 4}},
+                             {"p150x8", {2, 4}},    {"p300x2", {2, 2}}};
 Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
