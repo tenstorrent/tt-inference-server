@@ -608,7 +608,7 @@ qwen4_35b_a3b_qb2_or1m_spec_impl = ImplSpec(
     impl_name="qwen4-35b-a3b-qb2-or1m-spec",
     repo_url="https://github.com/tenstorrent/agentic-models",
     code_path="stacks/qwen4_35b_a3b/src/agentic_models/models/qwen4_35b_a3b/vllm",
-    code_revision="9eabbb3c88cc95a3e76e46af9bcd6c9226df3914",
+    code_revision="1848c41902b7cdf30c03e97d8a418d10271b98b3",
 )
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
