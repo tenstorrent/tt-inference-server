@@ -263,7 +263,9 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
         WanPipelineI2V=P, ImagePrompt=ImagePrompt,
     )  # fmt: skip
     adapter = adapters.create("wan_i2v", "MESH", WAN_OPTIONS)
-    assert "checkpoint_name" not in P.created[0][1]  # the I2V pipeline has its own
+    assert P.created[0][1]["checkpoint_name"] == "ckpt"
+    adapters.create("wan_i2v", "MESH", {"num_frames": 81})
+    assert "checkpoint_name" not in P.created[1][1]  # the pipeline's own default
     adapter.call(
         {"prompts": ["a"], "image_prompts": [{"image": png_b64(), "frame_pos": -1}]}
     )
@@ -292,7 +294,9 @@ def test_wan_i2v_builds_the_sizes_it_is_given(monkeypatch, sizes, built):
     )  # fmt: skip
     options = {"checkpoint": "ckpt", "num_frames": 81, **sizes}
     adapter = adapters.create("wan_i2v", "MESH", options)
-    assert P.created[0][1] == {"mesh_device": "MESH", "num_frames": 81, **built}
+    assert P.created[0][1] == {
+        "mesh_device": "MESH", "checkpoint_name": "ckpt", "num_frames": 81, **built,
+    }  # fmt: skip
     adapter.call(
         {
             "prompts": ["a"],
@@ -331,7 +335,8 @@ def test_wan_anisora_and_distill_create_the_pipeline_and_pass_images(
     )  # fmt: skip
     adapter = adapters.create(name, "MESH", WAN_OPTIONS)
     assert P.created[0][1] == {
-        "mesh_device": "MESH", "height": 480, "width": 832, "num_frames": 81,
+        "mesh_device": "MESH", "checkpoint_name": "ckpt",
+        "height": 480, "width": 832, "num_frames": 81,
     }  # fmt: skip
     adapter.call(
         {
@@ -381,7 +386,8 @@ def test_wan_lora_passes_the_paths_the_cpp_model_read_from_the_environment(
     assert seen["config"] == "CONFIG" and seen["device"] == "MESH"
     # No Lightning switches: the shared defaults of the I2V config stay.
     assert seen["config_kwargs"] == {
-        "mesh_device": "MESH", "height": 480, "width": 832, "num_frames": 81,
+        "mesh_device": "MESH", "checkpoint_name": "ckpt",
+        "height": 480, "width": 832, "num_frames": 81,
     }  # fmt: skip
 
 
