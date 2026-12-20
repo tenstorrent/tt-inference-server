@@ -17196,7 +17196,8 @@ _eval_config_list = [
     # (tenstorrent/tt-inference-server#5693), so there are no CI-subset references either: the
     # preview's (tenstorrent/tt-inference-server#5581) are for another checkpoint and are not
     # reused. max_length stays 256K, the window of the preview's GPU references; the Galaxy
-    # entry serves 1,048,576.
+    # entry serves 1,048,576. ChartQA Pro is a sixth, image eval for the GPU entry (the
+    # card has no ChartQA Pro score).
     EvalConfig(
         hf_model_repo="tencent/Hy4",
         tasks=[
@@ -17293,6 +17294,61 @@ _eval_config_list = [
                     "tokenizer_num_proc": 32,
                 },
                 limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
+                # ChartQA Pro (1,948 questions), the vendored lmms-eval task as for
+                # Kimi-K3.1-Pro and Mistral Large 4. An image eval: only the GPU entry
+                # declares the image modality, so the text-only Galaxy entry skips it.
+                eval_class="openai_compatible",
+                task_name="chartqapro",
+                include_path=_CHARTQAPRO_LMMS_EVAL_TASKS,
+                workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+                apply_chat_template=False,
+                use_chat_api=True,
+                # One batch for the whole run (see the Qwen3.8-27B entry); lmms-eval
+                # keeps up to 32 requests in flight whatever max_concurrent says.
+                batch_size=2048,
+                max_concurrent=32,
+                score=EvalTaskScore(
+                    # The card's multimodal table covers the base models only and has
+                    # no ChartQA Pro.
+                    published_score=None,
+                    published_score_ref=None,
+                    # No GPU run of tencent/Hy4 yet (tenstorrent/tt-inference-server#5693).
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["relaxed_overall,none"],
+                        "unit": "percent",
+                    },
+                ),
+                # One attempt per question; lmms-eval's "timeout" model arg is
+                # only the sleep between its retries, so the real HTTP timeout
+                # (SDK default 600 s) is set here.
+                model_kwargs={
+                    "max_retries": 1,
+                },
+                request_timeout=3600,
+                gen_kwargs={
+                    "stream": "False",
+                    "max_new_tokens": "4096",
+                    "temperature": "0.9",
+                },
+                # The card's sampling; thinking stays at the template's default
+                # ("high"). A top-level reasoning_effort would override
+                # chat_template_kwargs, and any value but no_think/high is a 400.
+                # max_tokens leaves room for the image and question in the 256K
+                # window (Mistral Large 4 left replies without an answer at 32K).
+                request_body={
+                    "max_tokens": 240 * 1024,
+                    "temperature": 0.9,
+                    "top_p": 1.0,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
                     EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),

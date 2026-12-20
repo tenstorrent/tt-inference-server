@@ -144,12 +144,23 @@ def test_a_gpu_entry_exists_for_the_reference_runs():
     assert gpu.hf_model_repo == "tencent/Hy4"
 
 
+def test_chartqapro_runs_on_the_gpu_entry_only():
+    # The eval runner skips an image task on a spec that does not serve images.
+    gpu = resolve_model_spec(_all_specs(), model="tencent/Hy4", device="gpu")
+    galaxy = resolve_model_spec(
+        _all_specs(), model="tencent/Hy4", device="blackhole_galaxy"
+    )
+    assert "image" in gpu.supported_modalities
+    assert "image" not in galaxy.supported_modalities
+
+
 def test_the_five_evals_and_only_the_published_reference():
     config = ec.ALL_EVAL_CONFIGS["tencent/Hy4"]
     tasks = {t.task_name: t for t in config.tasks}
     assert list(tasks) == [
         "r1_gpqa_diamond",
         "longbench2_generate",
+        "chartqapro",
         "terminal_bench_2_1",
         "tau3_bench_banking",
         "deepswe",
@@ -158,6 +169,7 @@ def test_the_five_evals_and_only_the_published_reference():
     assert published == {
         "r1_gpqa_diamond": None,
         "longbench2_generate": None,
+        "chartqapro": None,
         "terminal_bench_2_1": None,
         "tau3_bench_banking": None,
         "deepswe": 74.9,

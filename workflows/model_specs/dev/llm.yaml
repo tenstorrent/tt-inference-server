@@ -4425,10 +4425,15 @@ templates:
 # GPU reference spec for tencent/Hy4 (bring-your-own vLLM server; see docs/gpu_workflows.md):
 # for collecting the GPU reference scores of the evals in reference_config/evals/eval_config.py
 # (none exist yet, tenstorrent/tt-inference-server#5693). The window matches the evals' 256K.
+# Text and image: ChartQA Pro runs on this entry, against a vLLM server that loads Hy4's
+# vision encoder (the Galaxy entry is text only and skips it).
 - weights:
     - tencent/Hy4
   impl: tt_transformers
   inference_engine: VLLM
+  supported_modalities:
+    - text
+    - image
   device_model_specs:
     - device: GPU
       max_concurrency: 32
