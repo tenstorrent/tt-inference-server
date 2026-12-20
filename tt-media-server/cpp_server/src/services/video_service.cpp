@@ -17,6 +17,7 @@
 
 #include "config/defaults.hpp"
 #include "config/settings.hpp"
+#include "domain/video/video_deployment.hpp"
 #include "metrics/metrics.hpp"
 #include "runtime/runners/runner_registry.hpp"
 #include "runtime/runners/video_device_runner.hpp"
@@ -27,6 +28,18 @@
 namespace tt::services {
 
 namespace {
+
+/** The stage times of a finished ok video as metric samples (see
+ *  VideoStageTimings); a failed task or an untimed one adds nothing. */
+void recordVideoStages(const domain::video::VideoResponse& response) {
+  if (!response.error.empty() || !response.stages) return;
+  // In-process timings skip VideoStageTimings::fromJson, so check them here.
+  using domain::video::VideoStageTimings;
+  tt::metrics::ServerMetrics::instance().onVideoStages(
+      response.stages->device, response.stages->resolution,
+      VideoStageTimings::validSeconds(response.stages->denoiseSeconds),
+      VideoStageTimings::validSeconds(response.stages->vaeSeconds));
+}
 
 void writeJsonFile(const std::filesystem::path& path, const Json::Value& json) {
   Json::StreamWriterBuilder builder;
@@ -64,6 +77,10 @@ domain::video::VideoResponse responseFromJson(uint32_t taskId,
   if (json.isMember("generation_time") && json["generation_time"].isNumeric()) {
     response.generationTimeSeconds = json["generation_time"].asDouble();
   }
+  if (json.isMember("stages")) {
+    response.stages =
+        domain::video::VideoStageTimings::fromJson(json["stages"]);
+  }
   if (json.isMember("error") && json["error"].isString()) {
     response.error = json["error"].asString();
   }
@@ -76,6 +93,9 @@ domain::video::VideoResponse responseFromJson(uint32_t taskId,
 constexpr size_t DEFAULT_MAX_JOBS = 10000;
 // Python job_retention_seconds
 constexpr int64_t DEFAULT_JOB_RETENTION_SECONDS = 86400;
+// Task ids of canary probes. Probes are told apart by FLAG_CANARY, not by the
+// id; the high range only keeps them clear of request ids in the logs.
+constexpr uint32_t CANARY_TASK_ID_BASE = 0xF0000000U;
 
 int64_t envInt64(const char* name, int64_t fallback) {
   const char* value = std::getenv(name);
@@ -155,6 +175,22 @@ void releaseDeviceContextOnThisThread() {
   ::dlclose(lib);
 }
 
+// Outputs are published only where a client can read their URL: on a
+// deployment without /v1/jobs an upload would never be seen.
+std::unique_ptr<utils::OutputStore> outputStoreForDeployment() {
+  if (domain::video::servesGenerationsApi(
+          domain::video::servedVideoDeployment())) {
+    return utils::OutputStore::fromEnv();
+  }
+  const char* store = std::getenv("OUTPUT_STORE");
+  if (store != nullptr && std::string(store) == "s3") {
+    TT_LOG_WARN(
+        "[VideoService] OUTPUT_STORE=s3 is ignored: this deployment does not "
+        "serve /v1/jobs, so no output is published");
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 // Output folder of the real device runner: where results may be deleted, and
@@ -209,18 +245,20 @@ VideoService::VideoService(
       jobs(
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)) {
+          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()) {
   std::filesystem::create_directories(payloadDir);
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
   }
+  makeCanaryMonitor();
   TT_LOG_INFO(
       "[VideoService] Initialized worker-backed video service "
       "(workers={}, max_queue_size={}, payload_dir='{}')",
       numWorkers(), this->maxQueueSize, payloadDir.string());
   // Last: a joinable thread must not exist while anything above can still
   // throw (the destructor would not run and std::terminate would).
-  startSweeper();
+  startThreads();
 }
 
 // In-process mode. The same limits, sweeper and output directory handling as
@@ -233,24 +271,185 @@ VideoService::VideoService(config::VideoConfig config)
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
           envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()),
       inProcess_(true) {
   videoConfig.worker_id = 0;
   videoConfig.visible_devices = config::visibleDevicesForWorker(0);
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
   }
+  makeCanaryMonitor();
   TT_LOG_INFO(
       "[VideoService] Initialized in-process video service (runner on a "
       "thread of this process, in-memory queue, max_queue_size={}, "
       "devices='{}')",
       this->maxQueueSize, videoConfig.visible_devices);
-  startSweeper();  // last, see the other constructor
+  startThreads();  // last, see the other constructor
 }
 
 VideoService::~VideoService() {
   stopSweeper();
   stop();
+  // After stop(): a task that ends while the service stops still enqueues.
+  stopUploader();
   if (outputDirLockFd_ >= 0) ::close(outputDirLockFd_);
+}
+
+// Both modes: isModelReady() and currentQueueSize() are overridden per mode,
+// and sendCanaryProbe() picks the shm queue or the in-process runner thread.
+void VideoService::makeCanaryMonitor() {
+  canary = std::make_unique<CanaryMonitor>(
+      CanaryConfig::fromEnv(), runnerInUse(),
+      CanaryMonitor::Hooks{[this] { return isModelReady(); },
+                           [this](bool deep, double timeoutSeconds) {
+                             return sendCanaryProbe(deep, timeoutSeconds);
+                           },
+                           [this] { return runningTaskCount(); }});
+}
+
+std::optional<CanaryStatus> VideoService::canaryStatus() const {
+  if (!canary) return std::nullopt;
+  return canary->status();
+}
+
+CanaryProbeResult VideoService::sendCanaryProbe(bool deep,
+                                                double timeoutSeconds) {
+  using Clock = std::chrono::steady_clock;
+  std::unique_lock<std::mutex> lock(canaryMutex);
+  if (canaryStopping) return {CanaryProbeOutcome::Skipped, 0.0};
+
+  if (canaryProbe.taskId == 0) {
+    canarySeq = (canarySeq + 1) & 0x0FFFFFFFU;
+    const uint32_t taskId = CANARY_TASK_ID_BASE | canarySeq;
+    canaryProbe = OutstandingProbe{};
+    canaryProbe.taskId = taskId;
+    canaryProbe.deep = deep;
+    canaryProbe.timeoutSeconds = timeoutSeconds;
+    canaryProbe.sentAt = Clock::now();
+    bool pushed = false;
+    if (inProcess_) {
+      // The runner thread takes the probe before its next task and answers
+      // through deliverCanaryAnswer(). Lock order: canaryMutex, then inMutex_.
+      std::lock_guard<std::mutex> inLock(inMutex_);
+      if (!inStop_ && !inLoopExited_.load(std::memory_order_acquire)) {
+        inProcessProbe = InProcessProbe{taskId, deep};
+        pushed = true;
+      }
+    } else {
+      try {
+        // Never blocks: the queue has one slot reserved for the probe, and a
+        // full queue means the system is busy, not dead (Python skips too).
+        pushed =
+            queueSet() != nullptr && queueSet()->taskQueue &&
+            queueSet()->taskQueue->tryPush(
+                tt::ipc::media_payload::MediaPayloadTask::canary(taskId, deep));
+      } catch (const std::exception& e) {
+        TT_LOG_WARN("[VideoService] Canary probe push failed: {}", e.what());
+      }
+    }
+    if (!pushed) {
+      TT_LOG_WARN("[VideoService] Cannot queue the canary probe; skipping it");
+      canaryProbe = OutstandingProbe{};
+      return {CanaryProbeOutcome::Skipped, 0.0};
+    }
+    if (inProcess_) inCv_.notify_one();
+  } else if (deep && !canaryProbe.deep) {
+    // An earlier shallow probe was never answered. A deep probe must not wait
+    // on it (for the long deep timeout) and count its miss as a deep one: skip
+    // it, and the next shallow probe waits for the stuck one again.
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  // Otherwise an earlier probe was never answered. Wait for that one again; a
+  // second probe on the queue would only pile up behind a stuck worker.
+
+  canaryProbe.waiting = true;
+  const bool answered = canaryCv.wait_for(
+      lock, std::chrono::duration<double>(timeoutSeconds),
+      [this] { return canaryProbe.answered || canaryStopping; });
+  canaryProbe.waiting = false;
+  if (canaryStopping && !canaryProbe.answered) {
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  if (!answered) {
+    TT_LOG_WARN(
+        "[VideoService] Canary {} probe (task {}) timed out after {:.1f}s",
+        deep ? "deep" : "shallow", canaryProbe.taskId, timeoutSeconds);
+    return {CanaryProbeOutcome::Miss, 0.0};
+  }
+  const OutstandingProbe done = canaryProbe;
+  canaryProbe = OutstandingProbe{};
+  const double latencySeconds =
+      std::chrono::duration<double>(done.answeredAt - done.sentAt).count();
+  if (latencySeconds > done.timeoutSeconds) {
+    // The answer to a probe that already timed out on an earlier tick, found
+    // while this tick waited for it again. Drop it like deliverCanaryAnswer()
+    // drops one that arrives between ticks: the miss is counted, and the next
+    // probe proves the recovery.
+    TT_LOG_INFO(
+        "[VideoService] Late canary result for task {} ({:.1f}s, limit "
+        "{:.1f}s)",
+        done.taskId, latencySeconds, done.timeoutSeconds);
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  if (deep && !done.deep) {
+    // A late answer to a shallow probe says nothing about the device; count
+    // neither way and let the next deep probe ask again.
+    return {CanaryProbeOutcome::Skipped, 0.0};
+  }
+  if (!done.error.empty()) {
+    TT_LOG_WARN("[VideoService] Canary probe returned error: {}", done.error);
+    return {CanaryProbeOutcome::Miss, 0.0};
+  }
+  return {CanaryProbeOutcome::Success, latencySeconds};
+}
+
+bool VideoService::interceptResult(size_t workerIdx, const IpcResult& result) {
+  if (!result.isCanary()) return false;
+  deliverCanaryAnswer(result.task_id, result.error,
+                      "worker " + std::to_string(workerIdx));
+  return true;
+}
+
+void VideoService::deliverCanaryAnswer(uint32_t taskId,
+                                       const std::string& error,
+                                       const std::string& from) {
+  std::lock_guard<std::mutex> lock(canaryMutex);
+  if (taskId != canaryProbe.taskId) {
+    TT_LOG_WARN("[VideoService] Stale canary reply for task {} from {}", taskId,
+                from);
+    return;
+  }
+  if (!canaryProbe.waiting) {
+    // Answered after its wait ran out and before the next tick: the miss is
+    // already counted, so drop it (Python logs a late canary result too).
+    TT_LOG_INFO(
+        "[VideoService] Late canary result for task {} after its timeout",
+        taskId);
+    canaryProbe = OutstandingProbe{};
+    return;
+  }
+  canaryProbe.answered = true;
+  canaryProbe.error = error;
+  canaryProbe.answeredAt = std::chrono::steady_clock::now();
+  canaryCv.notify_all();
+}
+
+void VideoService::answerCanaryInProcess(const InProcessProbe& probe) {
+  std::string error;
+  try {
+    if (!inRunner_->healthCheck(probe.deep)) {
+      error = "health check returned false";
+    }
+  } catch (const std::exception& e) {
+    error = std::string("health check raised: ") + e.what();
+  } catch (...) {
+    error = "health check raised an unknown error";
+  }
+  if (!error.empty()) {
+    TT_LOG_WARN("[VideoService] In-process canary {} probe failed: {}",
+                probe.deep ? "deep" : "shallow", error);
+  }
+  deliverCanaryAnswer(probe.taskId, error, "the in-process runner");
 }
 
 void VideoService::startSweeper() {
@@ -322,15 +521,15 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
     jobTasks_.insert(taskId);
   }
   try {
-    submitRequestAsync(
-        std::move(request), [this, taskId](domain::video::VideoResponse&& r) {
-          // Counted by what the job ended as: a cancelled or
-          // stale job's discarded result is not an "ok" task.
-          if (const auto ok = jobs.complete(taskId, r.videoPath, r.error)) {
-            tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-                *ok, r.generationTimeSeconds, r.e2eSeconds);
-          }
-        });
+    submitRequestAsync(std::move(request),
+                       [this, taskId](domain::video::VideoResponse&& r) {
+                         // This runs on the thread that feeds the device, so an
+                         // upload is handed to the uploader and the next task
+                         // starts at once.
+                         if (r.error.empty() && enqueueUpload(taskId, r))
+                           return;
+                         finishJob(taskId, r, /*publish=*/false);
+                       });
   } catch (...) {
     {
       std::lock_guard<std::mutex> lock(submitMutex_);
@@ -372,6 +571,109 @@ Json::Value VideoService::listJobs() const { return jobs.list(); }
 
 std::optional<std::string> VideoService::jobResultPath(uint32_t jobId) const {
   return jobs.resultPath(jobId);
+}
+
+std::optional<std::string> VideoService::jobOutputUrl(uint32_t jobId) const {
+  if (!outputStore_) return std::nullopt;
+  const auto key = jobs.outputKey(jobId);
+  if (!key) return std::nullopt;
+  return outputStore_->presignedUrl(*key);
+}
+
+void VideoService::finishJob(uint32_t taskId,
+                             const domain::video::VideoResponse& r,
+                             bool publish) {
+  // Published before the job completes. A failed upload leaves no key, so
+  // the job completes and its URL is the content route.
+  std::string outputKey;
+  if (publish) {
+    try {
+      outputKey = publishJobOutput(taskId, r.videoPath);
+    } catch (const std::exception& e) {
+      TT_LOG_WARN(
+          "[VideoService] Task {}: output upload failed, serving the local "
+          "copy: {}",
+          taskId, e.what());
+    }
+  }
+  // Counted by what the job ended as: a cancelled or stale job's discarded
+  // result is not an "ok" task.
+  if (const auto ok = jobs.complete(taskId, r.videoPath, r.error, outputKey)) {
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
+    if (*ok) recordVideoStages(r);
+  }
+  refreshJobGauges();
+}
+
+bool VideoService::enqueueUpload(uint32_t taskId,
+                                 const domain::video::VideoResponse& r) {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    if (!uploader_.joinable() || uploadStop_) return false;
+    uploadQueue_.emplace_back(taskId, r);
+  }
+  uploadCv_.notify_one();
+  return true;
+}
+
+void VideoService::startThreads() {
+  startSweeper();
+  try {
+    startUploader();
+  } catch (...) {
+    // The constructor is about to fail, so the destructor will not join the
+    // sweeper for us.
+    stopSweeper();
+    throw;
+  }
+}
+
+void VideoService::startUploader() {
+  if (!outputStore_) return;
+  uploader_ = std::thread([this] {
+    std::unique_lock<std::mutex> lock(uploadMutex_);
+    for (;;) {
+      uploadCv_.wait(lock,
+                     [this] { return uploadStop_ || !uploadQueue_.empty(); });
+      if (uploadQueue_.empty()) return;
+      const auto [taskId, response] = std::move(uploadQueue_.front());
+      uploadQueue_.pop_front();
+      // Jobs still waiting at shutdown complete with their local copy, so
+      // the process does not wait for one upload per job.
+      const bool publish = !uploadStop_;
+      lock.unlock();
+      finishJob(taskId, response, publish);
+      lock.lock();
+    }
+  });
+}
+
+void VideoService::stopUploader() {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    uploadStop_ = true;
+  }
+  uploadCv_.notify_all();
+  if (uploader_.joinable()) uploader_.join();
+}
+
+std::string VideoService::publishJobOutput(uint32_t taskId,
+                                           const std::string& videoPath) {
+  // `mock://` results are not files, and a path outside the output dir is
+  // failed by jobs.complete().
+  if (!outputStore_ || videoPath.empty() ||
+      videoPath.rfind("mock://", 0) == 0 ||
+      !jobs.isResultPathAllowed(videoPath)) {
+    return {};
+  }
+  // complete() drops the result of a job that was deleted, cancelled or
+  // failed while it ran.
+  const auto job = jobs.get(taskId);
+  if (!job) return {};
+  const std::string status = (*job)["status"].asString();
+  if (status != "queued" && status != "in_progress") return {};
+  return outputStore_->upload(videoPath, (*job)["id"].asString(), "video/mp4");
 }
 
 std::optional<Json::Value> VideoService::cancelJob(uint32_t jobId) {
@@ -554,8 +856,10 @@ domain::video::VideoResponse VideoService::buildResponse(
     belongsToJob = jobTasks_.count(taskId) > 0;
   }
   if (!belongsToJob) {
-    tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-        response.error.empty(), result.generation_time_seconds, e2eSeconds);
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(response.error.empty(),
+                            result.generation_time_seconds, e2eSeconds);
+    recordVideoStages(response);
   }
   return response;
 }
@@ -589,6 +893,22 @@ std::string VideoService::payloadPath(uint32_t taskId,
 // ---------------------------------------------------------------------------
 
 void VideoService::start() {
+  {
+    std::lock_guard<std::mutex> lock(canaryMutex);
+    canaryStopping = false;
+    // A probe left over from before stop() would make the first probe of this
+    // run wait for an answer that never comes. Lock order: canaryMutex, then
+    // inMutex_.
+    canaryProbe = OutstandingProbe{};
+    std::lock_guard<std::mutex> inLock(inMutex_);
+    inProcessProbe.reset();
+  }
+  startInMode();
+  // The monitor only probes once isModelReady() is true (after the warmup).
+  if (canary) canary->start();
+}
+
+void VideoService::startInMode() {
   if (!inProcess_) {
     BaseAsyncService::start();
     return;
@@ -612,6 +932,18 @@ void VideoService::start() {
 }
 
 void VideoService::stop() {
+  // Wake a probe that is waiting for its answer, then stop the monitor before
+  // the runner, the workers and the queues go away.
+  {
+    std::lock_guard<std::mutex> lock(canaryMutex);
+    canaryStopping = true;
+  }
+  canaryCv.notify_all();
+  if (canary) canary->stop();
+  stopInMode();
+}
+
+void VideoService::stopInMode() {
   if (!inProcess_) {
     BaseAsyncService::stop();
     return;
@@ -673,6 +1005,12 @@ size_t VideoService::currentQueueSize() const {
   return inQueue_.size() + (inRunning_ ? 1 : 0);
 }
 
+size_t VideoService::runningTaskCount() const {
+  if (!inProcess_) return BaseAsyncService::runningTaskCount();
+  std::lock_guard<std::mutex> lock(inMutex_);
+  return inRunning_ ? 1 : 0;
+}
+
 std::vector<tt::worker::WorkerInfo> VideoService::getWorkerInfo() const {
   if (!inProcess_) return BaseAsyncService::getWorkerInfo();
   tt::worker::WorkerInfo info;
@@ -684,7 +1022,8 @@ std::vector<tt::worker::WorkerInfo> VideoService::getWorkerInfo() const {
 }
 
 void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
-                                      Callback onComplete) {
+                                      Callback onComplete,
+                                      std::function<bool()> clientGone) {
   if (!inProcess_) {
     BaseAsyncService::submitRequestAsync(std::move(request),
                                          std::move(onComplete));
@@ -704,11 +1043,13 @@ void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
     onComplete(std::move(refused));
     return;
   }
-  enqueueInProcess(std::move(request), std::move(onComplete));
+  enqueueInProcess(std::move(request), std::move(onComplete),
+                   std::move(clientGone));
 }
 
 void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
-                                    Callback onComplete) {
+                                    Callback onComplete,
+                                    std::function<bool()> clientGone) {
   bool isJob = false;
   {
     // createJob() registers the task before it submits it, and deleteJob()
@@ -733,9 +1074,9 @@ void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
       if (inQueue_.size() + (inRunning_ ? 1 : 0) >= maxQueueSize) {
         throw QueueFullException{};
       }
-      inQueue_.push_back(
-          InProcessTask{std::move(request), std::move(onComplete),
-                        std::chrono::steady_clock::now(), isJob});
+      inQueue_.push_back(InProcessTask{
+          std::move(request), std::move(onComplete),
+          std::chrono::steady_clock::now(), isJob, std::move(clientGone)});
     }
   }
   if (stopping) {
@@ -768,7 +1109,10 @@ domain::video::VideoResponse VideoService::runInProcessTask(
   const auto started = std::chrono::steady_clock::now();
   try {
     response.videoPath = inRunner_->run(task.request);
-    faststartFinishedMp4(response.videoPath, taskId);
+    response.stages = inRunner_->lastStageTimings();
+    // Only a job's mp4 is streamed from disk (with seeks); a sync reply is
+    // read whole and deleted, so the remux would only delay the next video.
+    if (task.isJob) faststartFinishedMp4(response.videoPath, taskId);
     if (response.videoPath.empty()) {
       response.error = "video response missing video_path";
     }
@@ -792,8 +1136,7 @@ void VideoService::inProcessLoop() {
     // The interpreter (device runner) lives in the server process: keep the
     // server's own SIGINT / SIGTERM handlers.
     tt::runners::setVideoPythonSignalHandlers(false);
-    using MediaRunner =
-        tt::runners::IMediaRunner<domain::VideoGenerateRequest, std::string>;
+    using MediaRunner = tt::runners::IVideoRunner;
     inRunner_ = tt::utils::RunnerRegistry::instance().createMedia<MediaRunner>(
         config::ModelService::VIDEO, videoConfig.runner_type,
         config::RunnerConfig{videoConfig});
@@ -826,11 +1169,29 @@ void VideoService::inProcessLoop() {
 
   while (true) {
     std::optional<InProcessTask> taken;
+    std::optional<InProcessProbe> probe;
     bool cancelledBeforeClaim = false;
     {
       std::unique_lock<std::mutex> lock(inMutex_);
-      inCv_.wait(lock, [this] { return inStop_ || !inQueue_.empty(); });
+      inCv_.wait(lock, [this] {
+        return inStop_ || !inQueue_.empty() || inProcessProbe.has_value();
+      });
       if (inStop_) break;
+      // A canary probe goes first: it returns at once, and the monitor only
+      // sends one while no request is in flight.
+      if (inProcessProbe) {
+        probe = inProcessProbe;
+        inProcessProbe.reset();
+      }
+    }
+    if (probe) {
+      answerCanaryInProcess(*probe);
+      continue;
+    }
+    {
+      std::unique_lock<std::mutex> lock(inMutex_);
+      if (inStop_) break;
+      if (inQueue_.empty()) continue;
       taken.emplace(std::move(inQueue_.front()));
       inQueue_.pop_front();
       // Under the lock, so cancelJob() sees either "still in the deque" or
@@ -852,6 +1213,28 @@ void VideoService::inProcessLoop() {
       {
         std::lock_guard<std::mutex> lock(submitMutex_);
         jobTasks_.erase(task.request.task_id);
+      }
+      refreshJobGauges();
+      continue;
+    }
+    // Asked outside inMutex_: the answer comes from the connection's own
+    // thread.
+    if (task.clientGone && task.clientGone()) {
+      TT_LOG_INFO(
+          "[VideoService] Skipping sync task {}: its client disconnected while "
+          "it was queued",
+          task.request.task_id);
+      {
+        std::lock_guard<std::mutex> lock(inMutex_);
+        inRunning_.reset();
+      }
+      domain::video::VideoResponse skipped(task.request.task_id);
+      skipped.error = SYNC_CLIENT_GONE_ERROR;
+      try {
+        if (task.onComplete) task.onComplete(std::move(skipped));
+      } catch (const std::exception& e) {
+        TT_LOG_ERROR("[VideoService] task {}: skip callback failed: {}",
+                     task.request.task_id, e.what());
       }
       refreshJobGauges();
       continue;
@@ -915,6 +1298,7 @@ void VideoService::serveInProcessTask(InProcessTask& task) {
     metrics.onVideoTaskDone(response.error.empty(),
                             response.generationTimeSeconds,
                             response.e2eSeconds);
+    recordVideoStages(response);
   }
   // inRunning_ stays set until the callback has recorded the result (the loop
   // clears it), so the queue size does not drop while the job is in progress.

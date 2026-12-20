@@ -448,7 +448,9 @@ if(TT_METAL_HOME AND EXISTS "${TT_METAL_HOME}/tt_metal/api")
         "${TT_METAL_HOME}/tt_metal"
         "${TT_METAL_HOME}/tt_metal/api"
         "${TT_METAL_HOME}/tt_metal/third_party/umd"
-        "${TT_METAL_HOME}/tt_metal/third_party/umd/device/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-utils/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-workload/api"
         "${TT_METAL_HOME}/tt_metal/hostdevcommon/api"
         "${TT_METAL_HOME}/tt_metal/hw/inc"
         "${TT_METAL_HOME}/tt_metal/hw/inc/internal/tt-1xx/wormhole"
@@ -621,6 +623,16 @@ if(SANITIZE_ADDRESS)
     target_compile_options(llm_runner_lib PUBLIC ${ASAN_FLAGS})
     target_link_options(llm_runner_lib PUBLIC -fsanitize=address)
 endif()
+
+# Output store (S3 publish of generation outputs): SigV4 with OpenSSL, uploads
+# through Drogon's HTTP client.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+add_library(output_store_lib STATIC
+    src/utils/s3_signer.cpp
+    src/utils/output_store.cpp
+)
+target_link_libraries(output_store_lib PUBLIC
+    llm_runner_lib Drogon::Drogon OpenSSL::Crypto)
 
 # Transport layer (#3890). Models the Transfer Engine's two mechanisms at the
 # cpp_server level:
@@ -1237,13 +1249,25 @@ target_include_directories(image_generate_request_test PRIVATE
 
 add_executable(video_generate_request_test
     tests/unit/api/video_generate_request_test.cpp
-    tests/unit/api/video_job_store_test.cpp)
+    tests/unit/api/video_job_store_test.cpp
+    tests/unit/api/media_url_policy_test.cpp
+    tests/unit/api/wan_generations_test.cpp
+    tests/unit/api/minimax_generations_test.cpp
+    tests/unit/api/video_stage_timings_test.cpp)
 target_link_libraries(video_generate_request_test PRIVATE
     JsonCpp::JsonCpp
     GTest::gtest_main
 )
 target_include_directories(video_generate_request_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(output_store_test
+    tests/unit/utils/s3_signer_test.cpp
+    tests/unit/utils/output_store_test.cpp)
+target_link_libraries(output_store_test PRIVATE
+    output_store_lib
+    GTest::gtest_main
 )
 
 add_executable(dit_runner_test
@@ -1253,6 +1277,9 @@ add_executable(dit_runner_test
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/utils/logger.cpp)
@@ -1365,6 +1392,18 @@ target_include_directories(prefix_cache_router_test PRIVATE
     ${prometheus-cpp_SOURCE_DIR}/core/include
 )
 
+add_executable(canary_monitor_test
+    tests/unit/services/canary_monitor_test.cpp
+    src/services/canary_monitor.cpp
+    src/metrics/metrics.cpp
+)
+target_link_libraries(canary_monitor_test PRIVATE
+    llm_runner_lib Drogon::Drogon prometheus-cpp::core GTest::gtest_main)
+target_include_directories(canary_monitor_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${prometheus-cpp_SOURCE_DIR}/core/include
+)
+
 add_executable(mock_remote_kv_manager_test
     tests/unit/services/mock_remote_kv_manager_test.cpp
     src/services/mock_remote_kv_manager.cpp
@@ -1410,6 +1449,7 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/services/embedding_service.cpp
     src/services/image_service.cpp
     src/services/video_service.cpp
+    src/services/canary_monitor.cpp
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
@@ -1420,6 +1460,9 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
@@ -1460,6 +1503,7 @@ add_executable(llm_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(llm_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1480,6 +1524,7 @@ add_executable(tts_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(tts_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1513,6 +1558,7 @@ add_executable(embedding_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(embedding_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1565,6 +1611,7 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/runners/sdxl/sdxl_python_helpers.cpp
     src/services/image_service.cpp
     src/services/video_service.cpp
+    src/services/canary_monitor.cpp
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
@@ -1575,6 +1622,9 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
@@ -1610,6 +1660,7 @@ add_executable(main_integration_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(main_integration_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1638,6 +1689,7 @@ add_executable(prefill_integration_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(prefill_integration_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1666,6 +1718,7 @@ add_executable(disaggregated_e2e_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(disaggregated_e2e_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1710,6 +1763,7 @@ set_tests_properties(MainIntegrationTest PrefillIntegrationTest DisaggregatedE2E
     RESOURCE_LOCK integration_server
 )
 gtest_discover_tests(transport_test)
+gtest_discover_tests(output_store_test)
 gtest_discover_tests(dynamo_protocol_test)
 gtest_discover_tests(kube_discovery_test)
 gtest_discover_tests(worker_health_server_test)
@@ -1773,6 +1827,7 @@ gtest_discover_tests(health_controller_test)
 gtest_discover_tests(image_generate_request_test)
 gtest_discover_tests(video_generate_request_test)
 gtest_discover_tests(dit_runner_test)
+gtest_discover_tests(canary_monitor_test)
 gtest_discover_tests(embedding_ipc_test)
 gtest_discover_tests(embedding_json_test)
 gtest_discover_tests(mock_embedding_runner_test)
@@ -2096,6 +2151,7 @@ set(SOURCES
     src/api/image_controller.cpp
     src/api/video_controller.cpp
     src/api/video_ui_controller.cpp
+    src/utils/media_url_downloader.cpp
     src/runtime/runners/sdxl/sdxl_runner.cpp
     src/runtime/runners/media_ipc_runner.cpp
     src/runtime/runners/image_ipc_runner.cpp
@@ -2109,6 +2165,7 @@ set(SOURCES
     src/runtime/runners/sdxl/sdxl_python_helpers.cpp
     src/services/image_service.cpp
     src/services/video_service.cpp
+    src/services/canary_monitor.cpp
     src/runtime/runners/video_ipc_runner.cpp
     src/runtime/runners/mock_video_runner.cpp
     src/runtime/runners/video_device_runner.cpp
@@ -2119,6 +2176,9 @@ set(SOURCES
     src/runtime/dit/dit_model.cpp
     src/runtime/dit/dit_registry.cpp
     src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
     src/runtime/dit/media_export.cpp
     src/runtime/dit/dit_multihost.cpp
     src/runtime/dit/dit_python_runner.cpp
@@ -2189,6 +2249,7 @@ else()
 endif()
 # Sentry distributed tracing
 target_link_libraries(${PROJECT_NAME} PRIVATE sentry)
+target_link_libraries(${PROJECT_NAME} PRIVATE output_store_lib)
 
 # Link ZeroMQ
 if(ZMQ_FOUND AND TARGET PkgConfig::ZMQ)

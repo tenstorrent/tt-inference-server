@@ -14,6 +14,7 @@ tests that run against the server with the mock runner. The unit tests are C++ t
 | `run_server_tests.sh` | starts the server with the mock runner once per phase (private shm names) and runs `contract_cases.py` and `server_cases.py` |
 | `worker_crash_cases.py` | starts its own server with the mock runner, kills the worker with `SIGKILL` and checks that the server exits, and that a worker whose warmup fails exits |
 | `inprocess_cases.py` | in process mode (one `DEVICE_IDS` group: the runner on a thread of the server, queue in memory): how the mode is chosen (one group, one group with four chips, two groups, a refused configuration), no child process / shm queue / ipc folder, cancel takes a queued job out of the queue, sync and the `429` limit, SIGTERM idle and during a generation, a failed warmup stops the server. `--only a,b` runs some cases |
+| `canary_cases.py` | the canary monitor, once in process and once with worker processes, with fast canary settings and the mock runner failing, delaying or passing the health check (`TT_VIDEO_MOCK_CANARY_FAIL`, `_DELAY_MS`, `_DEEP_FAIL`). Cases: healthy, fail (gate off: still 200), fail-gate (503 on `/tt-liveness` and `/health`), disabled, deep, deep-off, deep-fail (misses counted per tier), timeout, busy (a running request is proof of life). `--only a,b` and `--mode inprocess,worker` select a part |
 
 `contract_cases.py` checks the job API (async mode; sync mode is covered by
 `server_cases.py`): `POST /v1/videos/generations` returns 202 and a job id,
@@ -31,7 +32,17 @@ the queue is full, 503 at `MAX_JOBS` and during warmup, and the cancel/CLAIMED
 race. No device is needed. The script needs a built `./build/tt_media_server_cpp`.
 
 Phases of `server_cases.py`: `main`, `sync-error`, `limits`, `warmup`,
-`cancel-race`.
+`cancel-race`, `i2v`, `media-url`, `ref2va`, `s3`, `s3-fail`.
+
+The `s3` phases run when moto is installed (`pip install "moto[server]"`): the
+script starts a local S3 mock (`S3_PORT`, default 18097) and a server with
+`OUTPUT_STORE=s3`. `s3` checks that a generations job is published and that its
+presigned URL serves the same bytes as `/v1/jobs/{id}/content/0`; `s3-fail`
+that with a missing bucket the job still completes and its URL is the content
+route; `s3-config` that `OUTPUT_STORE=s3` without
+`S3_BUCKET` stops the server; `s3-text` that a text-to-video deployment, which
+has no `/v1/jobs`, ignores it. moto does not check signatures; they are checked
+by `build/output_store_test` against AWS and botocore vectors.
 
 ## Execution mode in the tests
 

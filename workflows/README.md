@@ -217,13 +217,14 @@ Usage: python3 run.py --model <model> --workflow <workflow> [options]
 | `--kernel-cache-dir` | None | Host directory mounted read-write as the tt-metal kernel cache (`TT_METAL_CACHE`), to capture the kernels a run compiles for `scripts/prebuilt_artifacts.py`. Docker only, single host; stays empty for cpp server models. |
 | `--image-user` | `1000` | UID passed to `docker run --user`. Docker only; `--local-server` ignores this flag and runs as the invoking host user. Must match the UID the image was built with. Default release images use UID `1000`. Only override when using a custom image built with a different UID. |
 
-Only one of `--host-volume`, `--host-hf-cache`, `--host-weights-dir` can be specified explicitly. For `--local-server`, omitting all three still uses the repo `persistent_volume/` path for TT caches and logs.
+`--host-weights-dir` cannot be combined with `--host-volume` or `--host-hf-cache`. `--host-volume` and `--host-hf-cache` can be given together, except for multi-host deployments: the weights are read from the cache and the host volume holds TT caches and logs. For `--local-server`, omitting all three still uses the repo `persistent_volume/` path for TT caches and logs.
 
 **Advanced Arguments:**
 
 | Argument | Description |
 |---|---|
 | `--dev-mode` | Resolve the model spec from the dev catalog (`workflows/model_specs/dev/`) and forward it to the container, overriding its prebuilt prod catalog. Also bind-mounts host source dirs (`benchmarking/`, `evals/`, `utils/`, `tests/`, plus `vllm-tt-metal/src` or `tt-media-server/`) so live host edits are picked up. Overridden by `--runtime-model-spec-json`. |
+| `--no-source-mounts` | With `--dev-mode` and `--docker-server`: do not bind-mount the host source dirs, so the container runs the server code of its image. The spec is still resolved from the dev catalog and forwarded. For an image that is tested as it will be published, one that was not built from this checkout. |
 | `--override-docker-image` | Override the Docker image used by `--docker-server`. |
 | `--device-id` | Tenstorrent device IDs, comma-separated PCI indices (e.g. `0` or `0,1,2`). |
 | `--override-tt-config` | Override TT config as JSON string (e.g., '{"data_parallel": 16}'). |
@@ -248,7 +249,7 @@ export JWT_SECRET=my-secret-string
 
 ### Host Storage Options
 
-When running with `--docker-server`, `run.py` supports four mutually exclusive strategies for how model weights and caches are persisted. For `--local-server`, the same flags choose the model weights source, but logs and TT caches always live on the host filesystem under a persistent volume root.
+When running with `--docker-server`, `run.py` supports four strategies for how model weights and caches are persisted. `--host-hf-cache` can be combined with `--host-volume`; the others are mutually exclusive. For `--local-server`, the same flags choose the model weights source, but logs and TT caches always live on the host filesystem under a persistent volume root.
 
 ```mermaid
 flowchart TD
@@ -273,7 +274,7 @@ flowchart TD
   hostVol -->|"Host downloads weights"| weightsDir
 
   hostHF -->|"Readonly bind mount"| roMount
-  hostHF -->|"Docker volume"| ttCache
+  hostHF -->|"Docker volume, or host dir with --host-volume"| ttCache
 
   hostWeights -->|"Readonly bind mount"| roMount
   hostWeights -->|"Docker volume"| ttCache
@@ -285,7 +286,7 @@ flowchart TD
 |---|---|
 | Docker named volume (default) | None. Docker seeds the volume from the image with correct ownership. |
 | `--host-volume` (bind mount) | Host directory must be **writable** by the image UID (e.g. `sudo chown 1000 <path>`). |
-| `--host-hf-cache` / `--host-weights-dir` (readonly bind mounts) | Host path must be **readable** by the image UID. TT Metal caches use a separate Docker named volume. |
+| `--host-hf-cache` / `--host-weights-dir` (readonly bind mounts) | Host path must be **readable** by the image UID. TT Metal caches use a separate Docker named volume, or the `--host-volume` directory when it is given with `--host-hf-cache`. |
 
 **1. Docker volume (default)**
 
@@ -308,9 +309,17 @@ python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --dock
 
 Mounts the host's existing HuggingFace cache directory readonly into the container. TT Metal caches use a separate Docker named volume, so no host write access is needed for caches. The `run.py` script will find that snapshot weights directory and mount that to docker container.
 
+The container gets the cache readonly. `setup_host()` downloads into it when it lacks the weights, and at every start for a spec with a pinned revision. Each file of a spec's `hf_extra_files` is kept in the cache entry of its own repo, mounted alone and readonly, and the environment variable its entry names (`env_var`) is set to the mounted path.
+
+Add `--host-volume` to keep TT Metal caches and logs in a host directory instead of a Docker named volume. The weights are still read from the cache; nothing is downloaded into the host volume.
+
 ```bash
 python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --docker-server \
   --host-hf-cache ~/.cache/huggingface
+
+# weights from the cache, TT Metal caches and logs in a host directory
+python3 run.py --model meta-llama/Llama-3.1-8B-Instruct --workflow server --docker-server \
+  --host-hf-cache ~/.cache/huggingface --host-volume /mnt/data/tt-cache
 ```
 
 **4. Host weights directory (`--host-weights-dir`)**

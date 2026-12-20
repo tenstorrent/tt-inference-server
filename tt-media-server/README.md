@@ -99,7 +99,7 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | Endpoint            | Method | Description                                                                                  |
 |---------------------|--------|----------------------------------------------------------------------------------------------|
 | `/tt-liveness`      | GET    | Service liveness + model readiness payload (Tenstorrent-specific)                            |
-| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 503 when not                            |
+| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 405 while loading, 503 after a failed startup |
 | `/tt-deep-reset`    | POST   | Schedules a deep reset of the service and its model                                          |
 | `/tt-reset-device`  | POST   | Schedules a reset for a single device. Requires `device_id` query parameter                  |
 | `/metrics`          | GET    | Prometheus metrics (path configurable via `PROMETHEUS_ENDPOINT`)                              |
@@ -108,13 +108,15 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | `/openapi.json`     | GET    | OpenAPI schema (only when `ENVIRONMENT=development`)                                         |
 | `/static/*`         | GET    | Static assets served from `tt-media-server/static/`                                           |
 
+`/health` (while not ready) and `/tt-liveness` carry the startup state: `ever_ready`, `startup_failed`, `startup_seconds` and, after a failed startup, `error` and `startup_error`.
+
 Examples:
 
 ```bash
 # Liveness (no auth required)
 curl 'http://127.0.0.1:8000/tt-liveness'
 
-# Health (200 when model is ready, 503 otherwise)
+# Health (200 when model is ready, 405 while loading, 503 after a failed startup)
 curl -i 'http://127.0.0.1:8000/health'
 
 # Schedule a deep reset of the service and its model
@@ -1024,6 +1026,7 @@ export MAX_BATCH_DELAY_TIME_MS=50
 |---------------------|---------------|-------------|
 | `REQUEST_PROCESSING_TIMEOUT_SECONDS` | `1000` | Default timeout for processing requests in seconds |
 | `WEIGHTS_DISTRIBUTION_TIMEOUT_SECONDS` | `1200` | Maximum time in seconds to wait for weights to be distributed to all workers before failing startup |
+| `STARTUP_TIMEOUT_SECONDS` | `0` | Seconds after the workers were started before `/health` reports a failed startup when no worker is ready; `0` means no limit |
 
 ## Job Management Settings
 
@@ -1035,6 +1038,21 @@ export MAX_BATCH_DELAY_TIME_MS=50
 | `JOB_MAX_STUCK_TIME_SECONDS` | `10800` | Maximum time in seconds a job can remain in "in_progress" status before being automatically cancelled as stuck. Helps prevent zombie jobs from consuming resources. Default is 3 hours |
 | `ENABLE_JOB_PERSISTENCE` | `False` | Boolean flag to enable persistent job storage to database. When enabled, jobs are saved to disk and can survive server restarts |
 | `JOB_DATABASE_PATH` | `./jobs.db` | The file system path where the job database is stored. This setting is only applicable when job persistence is enabled |
+
+## Output Store Settings
+
+The generations API can publish each output to an S3-compatible bucket. Uploads happen before a job is `completed`. Each output's `url` is then a presigned GET URL, signed again on every read of the job. An output whose upload fails, after `S3_MAX_ATTEMPTS` tries, keeps the relative `url` of the content route, so the job still completes; the failure is logged and counted in `tt_media_server_output_upload_seconds` with `outcome="failure"`. The local copy stays, so `/v1/jobs/{job_id}/content/{index}` keeps working. Credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, a profile, or an instance role); the key needs `PutObject` and `GetObject` on the prefix. The server never deletes objects: give the bucket a lifecycle rule of at least `JOB_RETENTION_SECONDS`.
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `OUTPUT_STORE` | `local` | `local`: the job's directory only. `s3`: also upload to `S3_BUCKET` |
+| `S3_BUCKET` | `""` | Bucket for outputs. Required with `OUTPUT_STORE=s3` |
+| `S3_PREFIX` | `outputs` | Objects are written to `{S3_PREFIX}/{job_id}/{file}` |
+| `S3_ENDPOINT_URL` | unset | For a store other than AWS, e.g. MinIO or RustFS |
+| `S3_REGION` | `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1` | Region of the bucket. Requests and presigned URLs are signed for it, so a wrong region fails every upload |
+| `S3_ADDRESSING_STYLE` | `auto` | `auto` puts the bucket in the host name on AWS and in the path when `S3_ENDPOINT_URL` is set. `virtual` for a store of your own that has per-bucket DNS names; `path` to force the path on AWS |
+| `S3_URL_EXPIRY_SECONDS` | `3600` | Lifetime of a presigned URL, at most 7 days. Behind a service that stores the URL, set it to `JOB_RETENTION_SECONDS` |
+| `S3_MAX_ATTEMPTS` | `3` | Tries per S3 call, the first included |
 
 ## VLLM Settings
 
@@ -1403,7 +1421,7 @@ sudo docker run -d -it \
 
 ## Image with prebuilt kernels and weights
 
-CI can bake the tt-metal kernel cache of a server start into the server image, publish the converted weights to a private Hugging Face repo and write a release file that names both. The baked image is pushed under the same tag and replaces the image the run started from, so a deployment pins the digest from the release file. It is pushed even when the tests of the run fail; the release file records their result in `tests_outcome` (`success` or `failure`), and the converted weights are published only when the tests pass. Only content that is not published yet is uploaded: when the repo already holds the same converted weights, under any tag, nothing is sent and the release file names that version. The option exists for the models whose spec in `workflows/model_specs/` has `prebuilt_artifacts` metadata: it names the variables of the model that change the compiled kernels and the files of the original checkpoint that a start with converted weights still reads. `python3 scripts/prebuilt_artifacts.py model-info --model <model> --device <device> --out <file>` (with `--dev-mode` for the dev catalog) fails for a model without it and else writes what CI takes from the spec: the variant name, the name of the weights repo and the container folders of the converted weights and the original checkpoint. A server started from the image and the weights loads the kernels and the weights instead of compiling and converting them:
+CI can bake the tt-metal kernel cache of a server start into the server image, publish the converted weights to a private Hugging Face repo and write a release file that names both. The baked image is pushed under the same tag and replaces the image the run started from, so a deployment pins the digest from the release file. In the lane that does all of this in one job, around its tests, the image is pushed even when the tests of the run fail; the release file records their result in `tests_outcome` (`success` or `failure`), and the converted weights are published only when the tests pass. `build`, below, runs no tests and has other rules. Only content that is not published yet is uploaded: when the repo already holds the same converted weights, under any tag, nothing is sent and the release file names that version. The option exists for the models whose spec in `workflows/model_specs/` has `prebuilt_artifacts` metadata: it names the variables of the model that change the compiled kernels and the files of the original checkpoint that a start with converted weights still reads. `python3 scripts/prebuilt_artifacts.py model-info --model <model> --device <device> --out <file>` (with `--dev-mode` for the dev catalog) fails for a model without it and else writes what CI takes from the spec: the variant name, the name of the weights repo and the container folders of the converted weights and the original checkpoint. A server started from the image and the weights loads the kernels and the weights instead of compiling and converting them:
 
 - Deploy the image by the digest in the release file (`image.digest`).
 - Leave `TT_METAL_CACHE` as baked and mount nothing over it: tt-metal reuses a kernel cache only at the path it was written at. Keep it writable; tt-metal writes into it on every start.
@@ -1417,8 +1435,28 @@ CI can bake the tt-metal kernel cache of a server start into the server image, p
   ```
 
   `<checkpoint folder>` is the folder the server reads the original checkpoint from. This fetches the converted weights and the part of the original checkpoint the server still reads; the script prints the size of the converted weights first, which can exceed 100 GB. Extra files such as a LoRA land where `hf_extra_files` of the spec puts them, `<checkpoint folder>/<local_subdir>/<filename>`; a server variable that names such a file must point there. A plain Hub download is not enough: the script marks each cache folder complete after verifying it, and the server loads only marked folders. A run on a folder that the same revision already completed re-checks it locally against the manifest saved in it (converted files by name and size plus the completeness marker, original files by sha256) and needs neither the Hub nor the token. Host setup in `run.py` still downloads the full checkpoint, so this download is for deployments that start the container themselves.
+- To start the download before the server image is pulled, use the small image of `tt-media-server/Dockerfile.weights-download`. It holds only the script, at `/opt/tt-weights/tt_weights_download.py`, and `huggingface_hub`; it runs as any user id and has no entrypoint, so run `python /opt/tt-weights/tt_weights_download.py` with the options above. Build it from the repo root:
+
+  ```bash
+  docker build -f tt-media-server/Dockerfile.weights-download -t tt-weights-download .
+  ```
 - To tell that nothing was compiled, look at the server log: a start that used the cache has no `compiled <kernel>/<hash>/ in <N> ms` lines. The count is only meaningful when `TT_METAL_LOG_KERNEL_COMPILE` is not `0`. `python3 scripts/prebuilt_artifacts.py kernel-cache check-log --server-log <log>` counts the lines.
 - The kernels also depend on the host, so another host may compile again; that start is slow and still works. A start that compiles nothing has been shown on the host that built the cache only.
+
+One job can build the image and another test it. `kernel-cache build-image` with `--model`, `--device`, `--tt-metal-sha`, `--server-sha` and `--weights-manifest` labels the image (`com.tenstorrent.prebuilt.*`) and puts the weights manifest into it, next to the kernel manifest. The later job needs the image reference alone: `image-info --image <ref> --out <file> --extract-dir <dir>` writes what the image was built for and copies the two manifests out, and `release-file` takes them without `--base-image`. After the server start of that job, `kernel-cache check-log` shows that no kernel was compiled, and the download command above with `--check` that the start wrote no converted weights: it fetches nothing, needs no token, compares the fetched files with the saved record (converted files by name and size, original files by sha256) and fails on a file in `<TT_DIT_CACHE_DIR>` that no download recorded.
+
+`build --model <model> --device <device> --base-image <image> --server-sha <commit> --host-volume <dir> --tt-weights-repo auto|none|<org>/<name> --out-dir <dir>` is the building job as one command, on a host with the device (`auto` also needs `--tt-weights-org <org>`). It starts the server from the base image to capture the kernels and the weights, publishes the weights, bakes and labels the image, starts the server from the baked image to check that nothing is compiled, and only then pushes that image and writes `build_record.json` next to the two manifests. Its rules: the weights are published before the bake, so that the image can name them, and before any test; the image is pushed only after the check start passed; the tests are the later job's. It captures what one server start compiles and converts and sends no request, so a model has to warm up at start everything it serves: what a first request would compile or convert is neither baked nor published. It reads `JWT_SECRET` and `HF_TOKEN` for the server and `HF_TT_WEIGHTS_TOKEN` for the upload from the environment; the server never gets the upload token. It works in `<out-dir>/work` and removes that folder at the end. For the testing job, `model-info --host-volume <dir> --override-docker-image <image>` also names the host folders to download the weights into.
+
+`build --host-hf-cache <dir>` has the server read the original checkpoint in a Hugging Face cache of the host instead of downloading it. `<dir>` is the Hugging Face home, the folder that holds `hub/`, as for `run.py --host-hf-cache`, for example `--host-volume /tmp/prebuilt-run --host-hf-cache ~/.cache/huggingface`. Without the option nothing changes: host setup downloads the checkpoint into `--host-volume`.
+
+- Both starts are `run.py --host-volume <dir> --host-hf-cache <dir>`. The server reads the checkpoint repo in a read-only mount of its cache entry and each file of `hf_extra_files` in a read-only mount of that file, from the newest snapshot of its own repo that holds it (`hub/models--<org>--<name>/snapshots/<commit>/<filename>`). Nothing is copied or downloaded. An `hf_extra_files` entry has to name `env_var`, the variable the server reads the path of the file from.
+- `--host-volume` gets what the starts write: the converted weights, the caches and the logs. It can be an empty folder of the run that is removed afterwards. A checkpoint it already holds is not read.
+- The upload reads the original files in the cache too and publishes what it does after a download: the same paths, an extra file at `<local_subdir>/<filename>`, the same bytes and the same manifest.
+- The cache is only read, so it can be shared and mounted read-only.
+- The commit of the snapshot `run.py` mounts, the newest snapshot of the checkpoint repo in the cache, is recorded as the source revision of the weights. `--source-revision` is not needed and, when given, has to be that commit. `run.py` resolves the snapshot again at each start, so the build fails when a start read another one: the cache changed meanwhile.
+- It stops before any start and names what is missing when `run.py` would not take the cache as complete, as it would then download into the cache: no snapshot of the checkpoint repo, a file the spec requires, or an extra file. Host setup's check for `--host-volume` with `--host-hf-cache` is the only one.
+- Disk: host setup asks for `min_disk_gb` of the spec before a download and for nothing once the checkpoint is complete, so a build that reads the cache asks nothing of the disk of `--host-volume`.
+- `model-info --host-hf-cache <dir>` tells all of this without a start: its JSON gets `hf_cache`, with `complete` and, for the checkpoint repo and for the repo of each extra file, `missing` and `commit`. A cache lists only what was fetched into it, so a file that no `hf_required_globs` pattern of the spec requires is not missed. `model-info` always writes `min_disk_gb` of the spec, null when it names none: the free space a build that downloads needs.
 
 # Profiling
 

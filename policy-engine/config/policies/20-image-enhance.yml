@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Image prompt enhancement for text-to-image only.
+#
+# /v1/images/edits and /image-to-image are deliberately NOT matched: their
+# prompt is an *instruction* ("make the sky purple"), and rewriting it into a
+# scene description would change what the user asked for.
+name: image-enhance
+description: Rewrite text-to-image prompts.
+priority: 100
+match:
+  method: POST
+  path:
+    - /v1/images/generations
+    - /image/generations       # deprecated alias served by the same media-server handler
+  content_type: json
+  json:
+    # Models that take a pre-structured prompt (e.g. Ideogram-4's `structured_prompt`) opt out by sending it.
+    - { pointer: /structured_prompt, exists: false }
+request:
+  - stage: prompt_enhancer
+    with:
+      llm: enhancer
+      style: image
+      max_words: 80

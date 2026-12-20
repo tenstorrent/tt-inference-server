@@ -10,7 +10,11 @@
       "black-forest-labs/FLUX.1-dev",
       "black-forest-labs/FLUX.1-schnell",
       "Motif-Technologies/Motif-Image-6B-Preview",
-      "Tongyi-MAI/Z-Image-Turbo"
+      "Tongyi-MAI/Z-Image-Turbo",
+      "black-forest-labs/FLUX.2-klein-4B",
+      "black-forest-labs/flux-3-image-klein",
+      "Qwen/Qwen-Image-Edit-2511",
+      "ideogram-ai/ideogram-4"
     ],
     "AUDIO": [
       "distil-whisper/distil-large-v3",
@@ -38,7 +42,18 @@
     "VIDEO": [
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
-      "genmo/mochi-1-preview"
+      "Wan-AI/Wan2.2-I2V-AniSora-V3.2",
+      "Wan-AI/Wan2.2-I2V-Distill-LightX2V",
+      "Wan-AI/Wan2.2-I2V-Lightning",
+      "Wan-AI/Wan2.2-I2V-LoRA",
+      "genmo/mochi-1-preview",
+      "Lightricks/LTX-2.3-distilled",
+      "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+      "MiniMaxAI/MiniMax-H3-FL2VA",
+      "MiniMaxAI/MiniMax-H3-Ref2VA"
     ],
     "LLM": [
       "openai/gpt-oss-120b",
@@ -65,11 +80,16 @@
       "MiniMaxAI/MiniMax-M3",
       "tencent/Hy4-preview",
       "tencent/Hy4",
+      "tencent/Hy4-flash",
+      "mistralai/Mistral-Large-4-1T-A52B",
       "MiniMaxAI/MiniMax-M2.7",
       "moonshotai/Kimi-K2.7-Code",
+      "moonshotai/Kimi-K3.1-Pro",
       "google/gemma-4-31B-it",
       "google/gemma-4-12B-it",
       "zai-org/GLM-5.3",
+      "XiaomiMiMo/MiMo-V2.6-Flash-RL",
+      "XiaomiMiMo/MiMo-V2.6-Flash-MOPD",
       "deepcogito/cogito-v1-preview-llama-3B",
       "arcee-ai/Arcee-Spark",
       "Qwen/Qwen2.5-7B-Instruct",
@@ -109,7 +129,8 @@
       "ornith-ai/Ornith-1.5-9B",
       "Qwen/Qwen3.6-27B",
       "ornith-ai/Ornith-1.5-35B-A3B",
-      "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+      "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "Nanbeige/Nanbeige4.3-33B"
     ]
   },
   "available_markers": {
@@ -160,9 +181,24 @@
       "speecht5": "SpeechT5 TTS model tests",
       "wan": "Wan video generation model tests",
       "wan_i2v": "Wan image-to-video generation model tests",
+      "wan_i2v_anisora": "Wan2.2-I2V-AniSora-V3.2 video API tests",
+      "wan_i2v_distill": "Wan2.2-I2V-Distill-LightX2V video API tests",
+      "wan_i2v_lora": "Wan2.2-I2V-LoRA video API tests",
+      "wan_i2v_lightning": "Wan2.2-I2V-Lightning video API tests",
       "mochi": "Mochi video generation model tests",
       "mobilenetv2": "MobileNetV2 CNN model tests",
-      "bge_m3": "BGE-M3 embedding model tests"
+      "bge_m3": "BGE-M3 embedding model tests",
+      "flux2_klein": "FLUX.2 klein 4B generation API tests",
+      "flux3_klein": "FLUX 3 Image klein generation API tests",
+      "qwen_image_edit": "Qwen-Image-Edit-2511 generation API tests",
+      "ideogram4": "Ideogram 4 generation API tests",
+      "ltx_distilled": "LTX-2.3 22B distilled generation API tests",
+      "minimax_h3_fl2va_lightx2v": "MiniMax-H3 FL2VA LightX2V generation API tests",
+      "minimax_h3_ref2va_lightx2v": "MiniMax-H3 Ref2VA LightX2V generation API tests",
+      "minimax_h3_fl2va_hyperflow": "MiniMax-H3 FL2VA HyperFlow generation API tests",
+      "minimax_h3_ref2va_hyperflow": "MiniMax-H3 Ref2VA HyperFlow generation API tests",
+      "minimax_h3_fl2va": "MiniMax-H3 FL2VA generation API tests",
+      "minimax_h3_ref2va": "MiniMax-H3 Ref2VA generation API tests"
     }
   },
   "model_configs": {
@@ -337,7 +373,8 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "blackhole_galaxy"
       ]
     },
     "wan_i2v": {
@@ -347,11 +384,7 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "t3k",
-        "galaxy",
-        "p150x4",
-        "p150x8",
-        "p300x2"
+        "blackhole_galaxy"
       ]
     },
     "mochi": {
@@ -364,7 +397,48 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_anisora": {
+      "id_name": "wan-i2v-anisora",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-AniSora-V3.2"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_distill": {
+      "id_name": "wan-i2v-distill",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-Distill-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_lora": {
+      "id_name": "wan-i2v-lora",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-LoRA"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_lightning": {
+      "id_name": "wan-i2v-lightning",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-Lightning"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
       ]
     },
     "sdxl": {
@@ -650,6 +724,26 @@
         "blackhole_galaxy"
       ]
     },
+    "hy4_flash": {
+      "id_name": "hy4-flash",
+      "weights": [
+        "tencent/Hy4-flash"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
+      ]
+    },
+    "mistral_large_4": {
+      "id_name": "mistral-large-4",
+      "weights": [
+        "mistralai/Mistral-Large-4-1T-A52B"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
+      ]
+    },
     "minimax_m2_7": {
       "id_name": "minimax-m2.7",
       "weights": [
@@ -670,10 +764,40 @@
         "super_cluster"
       ]
     },
+    "kimi_k3_1_pro": {
+      "id_name": "kimi-k3.1-pro",
+      "weights": [
+        "moonshotai/Kimi-K3.1-Pro"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "gpu"
+      ]
+    },
     "glm_5_3": {
       "id_name": "glm-5.3",
       "weights": [
         "zai-org/GLM-5.3"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "super_cluster"
+      ]
+    },
+    "mimo_v2_6_flash_rl": {
+      "id_name": "mimo-v2.6-flash-rl",
+      "weights": [
+        "XiaomiMiMo/MiMo-V2.6-Flash-RL"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "super_cluster"
+      ]
+    },
+    "mimo_v2_6_flash_mopd": {
+      "id_name": "mimo-v2.6-flash-mopd",
+      "weights": [
+        "XiaomiMiMo/MiMo-V2.6-Flash-MOPD"
       ],
       "category": "LLM",
       "compatible_devices": [
@@ -1179,6 +1303,126 @@
       "weights": [
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
       ]
+    },
+    "Nanbeige/Nanbeige4.3-33B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "Nanbeige--Nanbeige4.3-33B",
+      "weights": [
+        "Nanbeige/Nanbeige4.3-33B"
+      ]
+    },
+    "flux2_klein": {
+      "id_name": "flux2-klein",
+      "weights": [
+        "black-forest-labs/FLUX.2-klein-4B"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "flux3_klein": {
+      "id_name": "flux3-klein",
+      "weights": [
+        "black-forest-labs/flux-3-image-klein"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "qwen_image_edit": {
+      "id_name": "qwen-image-edit",
+      "weights": [
+        "Qwen/Qwen-Image-Edit-2511"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "ideogram4": {
+      "id_name": "ideogram4",
+      "weights": [
+        "ideogram-ai/ideogram-4"
+      ],
+      "category": "IMAGE",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "ltx_distilled": {
+      "id_name": "ltx-distilled",
+      "weights": [
+        "Lightricks/LTX-2.3-distilled"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va_lightx2v": {
+      "id_name": "minimax-h3-fl2va-lightx2v",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_lightx2v": {
+      "id_name": "minimax-h3-ref2va-lightx2v",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va_hyperflow": {
+      "id_name": "minimax-h3-fl2va-hyperflow",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_hyperflow": {
+      "id_name": "minimax-h3-ref2va-hyperflow",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_fl2va": {
+      "id_name": "minimax-h3-fl2va",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-FL2VA"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va": {
+      "id_name": "minimax-h3-ref2va",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
     }
   },
   "hardware_defaults": {
@@ -1580,6 +1824,21 @@
         "mock_mode": false
       }
     },
+    "WanI2VCreateContractTest": {
+      "module": "test_module.load_param_tests.wan_i2v_create_contract_test",
+      "markers": [
+        "param",
+        "e2e",
+        "fast"
+      ],
+      "test_config": {
+        "test_timeout": 300,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
     "VideoGenerationI2VParamTest": {
       "module": "test_module.load_param_tests.video_generation_i2v_param_test",
       "markers": [
@@ -1590,8 +1849,8 @@
       ],
       "test_config": {
         "test_timeout": 3600,
-        "retry_attempts": 1,
-        "retry_delay": 60,
+        "retry_attempts": 0,
+        "retry_delay": 0,
         "break_on_failure": false,
         "mock_mode": false
       }
@@ -1704,6 +1963,98 @@
         "verify_loops": 1,
         "pass_rate_threshold": 1.0,
         "non_blocking": false
+      }
+    },
+    "ImageGenerationAPIContractTest": {
+      "module": "test_module.load_param_tests.image_generation_api_contract_test",
+      "markers": [
+        "param",
+        "e2e",
+        "fast"
+      ],
+      "test_config": {
+        "test_timeout": 300,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "ImageGenerationAPITest": {
+      "module": "test_module.load_param_tests.image_generation_api_test",
+      "markers": [
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 1800,
+        "retry_attempts": 1,
+        "retry_delay": 60,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "ImageGenerationAPIParamTest": {
+      "module": "test_module.load_param_tests.image_generation_api_param_test",
+      "markers": [
+        "param",
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 7200,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "VideoGenerationAPIContractTest": {
+      "module": "test_module.load_param_tests.video_generation_api_contract_test",
+      "markers": [
+        "param",
+        "e2e",
+        "fast"
+      ],
+      "test_config": {
+        "test_timeout": 300,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "VideoGenerationAPITest": {
+      "module": "test_module.load_param_tests.video_generation_api_test",
+      "markers": [
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 5400,
+        "retry_attempts": 1,
+        "retry_delay": 60,
+        "break_on_failure": false,
+        "mock_mode": false
+      }
+    },
+    "VideoGenerationAPIParamTest": {
+      "module": "test_module.load_param_tests.video_generation_api_param_test",
+      "markers": [
+        "param",
+        "e2e",
+        "slow",
+        "heavy"
+      ],
+      "test_config": {
+        "test_timeout": 14400,
+        "retry_attempts": 0,
+        "retry_delay": 0,
+        "break_on_failure": false,
+        "mock_mode": false
       }
     }
   },

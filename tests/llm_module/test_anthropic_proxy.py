@@ -191,7 +191,10 @@ def test_run_points_the_agent_at_the_proxy(tmp_path):
     captured = {}
 
     def fake_run_with_progress(cmd, *a, **k):
-        captured["cmd"] = cmd
+        # harbor.run deletes its config file once the run ends.
+        captured["config"] = json.loads(
+            Path(cmd[cmd.index("--config") + 1]).read_text()
+        )
         return 0
 
     with patch.object(harbor.anthropic_proxy, "serve", fake_serve), patch.object(
@@ -204,8 +207,7 @@ def test_run_points_the_agent_at_the_proxy(tmp_path):
     assert served["served_model"] == "org/model"
     assert served["upstream_api_base"] == "http://localhost:8000/v1"
     assert served["host_address"] == "172.17.0.1"
-    cmd = captured["cmd"]
-    (agent,) = json.loads(Path(cmd[cmd.index("--config") + 1]).read_text())["agents"]
+    (agent,) = captured["config"]["agents"]
     assert agent["kwargs"] == {
         "disable_web_search": True,
         "base_url": "http://172.17.0.1:4321",

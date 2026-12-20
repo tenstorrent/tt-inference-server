@@ -566,6 +566,20 @@ class TestGalaxyQuadDevice:
             assert {**config, "device_mesh_shape": (4, 8)} == single, runner
 
 
+class TestStartupTimeoutSetting:
+    """startup_timeout_seconds is off unless STARTUP_TIMEOUT_SECONDS is set."""
+
+    @pytest.mark.parametrize("env, seconds", [(None, 0), ("600", 600)])
+    def test_read_from_the_environment(self, monkeypatch, env, seconds):
+        monkeypatch.delenv("STARTUP_TIMEOUT_SECONDS", raising=False)
+        if env is not None:
+            monkeypatch.setenv("STARTUP_TIMEOUT_SECONDS", env)
+        with _fresh_project_modules():
+            from config.settings import Settings
+
+            assert Settings().startup_timeout_seconds == seconds
+
+
 # --------------------------------------------------------------------------- main.py
 
 # Run in a fresh interpreter: importing main.py registers Prometheus metrics and

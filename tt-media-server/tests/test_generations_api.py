@@ -351,8 +351,10 @@ async def generations_app(monkeypatch, tmp_path):
         service._createStartEvent = lambda: asyncio.Event()
         service.process = device.process
 
+        module = _router_module(monkeypatch, runner)
         app = FastAPI()
-        app.include_router(_router_module(monkeypatch, runner).router)
+        app.include_router(module.router)
+        app.add_middleware(module.CaseInsensitiveModelPath)
         app.dependency_overrides[service_resolver] = lambda: service
         if not auth:
             app.dependency_overrides[get_api_key] = lambda: None
@@ -397,7 +399,7 @@ def _sound_video(frames: int, sampling_rate: int, fps: int) -> str:
 
 
 # A video model's endpoint and a request it takes without media.
-_LTX = ("tt-ltx-2.3-distilled", "/v1/generations/lightricks/ltx-2.3-22b-distilled")
+_LTX = ("tt-ltx-2.3-distilled", "/v1/generations/lightricks/ltx-2.3-fast")
 
 
 def _ltx_app(generations_app, delay: float = 0.0):
@@ -420,13 +422,22 @@ def _wan_app(generations_app):
 _WAN = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
 
 
+async def test_model_path_matches_in_any_case(generations_app):
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(
+        "/v1/generations/Lightricks/LTX-2.3-Fast", json={"prompt": "a violinist"}
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["model"] == "lightricks/ltx-2.3-fast"
+
+
 async def test_job_lifecycle(generations_app, tmp_path):
     client, device = _ltx_app(generations_app)
     response = await client.post(_LTX[1], json={"prompt": "a violinist", "seed": 7})
     assert response.status_code == 202, response.text
     job = response.json()
     assert set(job) == {"id", "model", "status", "created_at"}
-    assert job["model"] == "lightricks/ltx-2.3-22b-distilled"
+    assert job["model"] == "lightricks/ltx-2.3-fast"
 
     job = await _wait_final(client, job["id"])
     assert job["status"] == "completed"
@@ -460,6 +471,140 @@ async def test_job_lifecycle(generations_app, tmp_path):
     }
     assert not (tmp_path / job["id"]).exists()
     assert (await client.get(f"/v1/jobs/{job['id']}")).status_code == 404
+
+
+_BUCKET = "media-outputs"
+
+
+@pytest.fixture
+def s3_store(monkeypatch):
+    """The S3 output store on, against moto's in-memory S3. Yields the client
+    to inspect the bucket with; the bucket is not created."""
+    import boto3
+    from moto import mock_aws
+    from utils import output_store
+
+    # The object the store reads: another test may have re-imported
+    # config.settings since.
+    settings = output_store.settings
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(name, "testing")
+    monkeypatch.setattr(settings, "output_store", "s3")
+    monkeypatch.setattr(settings, "s3_bucket", _BUCKET)
+    monkeypatch.setattr(settings, "s3_prefix", "/outputs/dc-a/")
+    monkeypatch.setattr(settings, "s3_region", "us-east-1")
+    output_store._client.cache_clear()
+    with mock_aws():
+        yield boto3.client("s3", region_name="us-east-1")
+    output_store._client.cache_clear()
+
+
+async def test_outputs_are_published_to_the_s3_store(
+    generations_app, s3_store, tmp_path
+):
+    from urllib.parse import parse_qs, urlsplit
+
+    s3_store.create_bucket(Bucket=_BUCKET)
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(_LTX[1], json={"prompt": "a violinist"})
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+
+    key = f"outputs/dc-a/{job['id']}/0.mp4"
+    stored = s3_store.get_object(Bucket=_BUCKET, Key=key)
+    assert stored["ContentType"] == "video/mp4"
+    local = (tmp_path / job["id"] / "0.mp4").read_bytes()
+    assert stored["Body"].read() == local
+
+    (output,) = job["outputs"]
+    url = urlsplit(output["url"])
+    assert url.scheme == "https" and url.path.endswith(f"/{key}")
+    query = parse_qs(url.query)
+    assert query["X-Amz-Expires"] == ["3600"] and "X-Amz-Signature" in query
+    # Signed anew on every read; the local copy is still served.
+    assert "key" not in output
+    content = await client.get(f"v1/jobs/{job['id']}/content/0")
+    assert content.content == local
+
+
+async def test_a_failed_upload_serves_the_local_copy(
+    generations_app, s3_store, tmp_path
+):
+    # No bucket: every upload is refused.
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(_LTX[1], json={"prompt": "a violinist"})
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed", job
+    (output,) = job["outputs"]
+    assert output["url"] == f"v1/jobs/{job['id']}/content/0"
+    content = await client.get(output["url"])
+    assert content.content == (tmp_path / job["id"] / "0.mp4").read_bytes()
+
+
+async def test_a_store_turned_off_serves_the_local_copy(
+    generations_app, s3_store, monkeypatch
+):
+    from utils import output_store
+
+    s3_store.create_bucket(Bucket=_BUCKET)
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(_LTX[1], json={"prompt": "a violinist"})
+    job = await _wait_final(client, response.json()["id"])
+    monkeypatch.setattr(output_store.settings, "output_store", "local")
+    (output,) = (await client.get(f"/v1/jobs/{job['id']}")).json()["outputs"]
+    assert output["url"] == f"v1/jobs/{job['id']}/content/0"
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"s3_bucket": ""}, "s3_bucket is not set"),
+        ({"s3_url_expiry_seconds": 0}, "s3_url_expiry_seconds must be"),
+        ({"s3_url_expiry_seconds": 7 * 24 * 3600 + 1}, "s3_url_expiry_seconds must"),
+        ({"s3_max_attempts": 0}, "s3_max_attempts must be at least 1"),
+    ],
+)
+def test_a_broken_s3_store_is_refused_at_startup(monkeypatch, changes, message):
+    from utils import output_store
+
+    settings = output_store.settings
+    monkeypatch.setattr(settings, "output_store", "s3")
+    monkeypatch.setattr(settings, "s3_bucket", _BUCKET)
+    for name, value in changes.items():
+        monkeypatch.setattr(settings, name, value)
+    with pytest.raises(ValueError, match=message):
+        output_store.check_settings()
+    monkeypatch.setattr(settings, "output_store", "local")
+    output_store.check_settings()
+
+
+def test_the_s3_region_falls_back_to_the_aws_variables(monkeypatch):
+    from utils import output_store
+
+    settings = output_store.settings
+    for name in ("AWS_REGION", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(settings, "s3_region", None)
+    assert output_store.region() == "us-east-1"
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    assert output_store.region() == "eu-west-1"
+    monkeypatch.setenv("AWS_REGION", "eu-north-1")
+    assert output_store.region() == "eu-north-1"
+    monkeypatch.setattr(settings, "s3_region", "ap-south-1")
+    assert output_store.region() == "ap-south-1"
+
+
+def test_s3_max_attempts_counts_the_first_try(monkeypatch):
+    pytest.importorskip("boto3")
+    from utils import output_store
+
+    monkeypatch.setattr(output_store.settings, "s3_max_attempts", 3)
+    output_store._client.cache_clear()
+    try:
+        retries = output_store._client().meta.config.retries
+    finally:
+        output_store._client.cache_clear()
+    assert retries["total_max_attempts"] == 3
 
 
 @pytest.fixture
@@ -544,7 +689,7 @@ async def test_video_with_sound_job(generations_app):
     client, device = generations_app("tt-ltx-2.3-distilled")
     device.video = lambda request: _sound_video(9, 16000, 25)
     response = await client.post(
-        "/v1/generations/lightricks/ltx-2.3-22b-distilled",
+        "/v1/generations/lightricks/ltx-2.3-fast",
         json={"prompt": "a violinist", "duration": 6},
     )
     assert response.status_code == 202, response.text
@@ -1179,7 +1324,7 @@ async def test_what_a_runner_leaves_in_a_failed_jobs_directory_goes_with_it(
 
     device.video = video
     response = await client.post(
-        "/v1/generations/lightricks/ltx-2.3-22b-distilled",
+        "/v1/generations/lightricks/ltx-2.3-fast",
         json={"prompt": "a violinist"},
     )
     job = await _wait_final(client, response.json()["id"])

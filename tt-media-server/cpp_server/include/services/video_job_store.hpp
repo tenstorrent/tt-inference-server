@@ -209,9 +209,13 @@ class VideoJobStore {
    * false = FAILED, nullopt = the result was discarded (cancelled, already
    * failed by sweep(), or the job is gone), which is neither a success nor a
    * failure of the task.
+   *
+   * `outputKey` is where the result was published in the output store (empty
+   * when it was not).
    */
   std::optional<bool> complete(uint32_t taskId, const std::string& videoPath,
-                               const std::string& error) {
+                               const std::string& error,
+                               const std::string& outputKey = {}) {
     std::string orphanFile;
     std::optional<bool> outcome;
     {
@@ -254,6 +258,7 @@ class VideoJobStore {
           job.completedAt = domain::video::nowSeconds();
           job.status = domain::video::JobStatus::COMPLETED;
           job.resultPath = videoPath;
+          job.outputKey = outputKey;
           outcome = true;
         }
       }
@@ -299,6 +304,18 @@ class VideoJobStore {
       return std::nullopt;
     }
     return it->second.resultPath;
+  }
+
+  /** Output store key of a COMPLETED job that was published. */
+  std::optional<std::string> outputKey(uint32_t taskId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = jobs_.find(taskId);
+    if (it == jobs_.end() ||
+        it->second.status != domain::video::JobStatus::COMPLETED ||
+        it->second.outputKey.empty()) {
+      return std::nullopt;
+    }
+    return it->second.outputKey;
   }
 
   /**
