@@ -177,6 +177,8 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
         "tt-minimax-h3-ref2va",
         "tt-minimax-h3-fl2va-lightx2v",
         "tt-minimax-h3-ref2va-lightx2v",
+        "tt-minimax-h3-fl2va-hyperflow",
+        "tt-minimax-h3-ref2va-hyperflow",
         "tt-ltx-2.3-distilled",
         "tt-mochi-1",
     }
@@ -648,6 +650,24 @@ def test_minimax_variants_and_planar_video(monkeypatch):
     )
     result = adapter.call({"prompt": "x", "aspect_ratio": [16, 9]})
     assert result["pixel_format"] == "yuv420p" and result["frames"].dtype == np.uint8
+
+
+def test_minimax_hyperflow_uses_its_own_pipeline(monkeypatch):
+    Turbo, HyperFlow = pipeline_class(None), pipeline_class(None)
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo",
+        MiniMaxH3TurboPipeline=Turbo, MiniMaxH3HyperFlowPipeline=HyperFlow,
+    )  # fmt: skip
+    options = {
+        "pipeline": "hyperflow", "task": "ref2va", "weights_dir": "/w", "dit_fsdp": True,
+        "trace_denoise": False, "bucket_denoise": None, "lora_path": "/l",
+    }  # fmt: skip
+    adapters.create("minimax", "MESH", options)
+    assert not Turbo.created
+    kwargs = HyperFlow.created[0][1]
+    assert kwargs["lora_path"] == "/l" and kwargs["task"] == "ref2va"
+    # The pipeline takes the checkpoint's shifts when none is passed.
+    assert "video_shift" not in kwargs and "audio_shift" not in kwargs
 
 
 def test_minimax_preset(monkeypatch):

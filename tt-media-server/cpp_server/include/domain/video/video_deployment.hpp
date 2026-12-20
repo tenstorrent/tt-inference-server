@@ -37,10 +37,12 @@ inline VideoDeployment classifyVideoRunner(const std::string& runnerName) {
     return VideoDeployment::ImageOnly;
   }
   if (name == "tt-minimax-h3-ref2va" ||
-      name == "tt-minimax-h3-ref2va-lightx2v") {
+      name == "tt-minimax-h3-ref2va-lightx2v" ||
+      name == "tt-minimax-h3-ref2va-hyperflow") {
     return VideoDeployment::Ref2va;
   }
-  if (name == "tt-minimax-h3-fl2va" || name == "tt-minimax-h3-fl2va-lightx2v") {
+  if (name == "tt-minimax-h3-fl2va" || name == "tt-minimax-h3-fl2va-lightx2v" ||
+      name == "tt-minimax-h3-fl2va-hyperflow") {
     return VideoDeployment::Fl2va;
   }
   if (name == "tt-minimax-h3-t2va" || name == "tt-minimax-h3-fasth3") {
