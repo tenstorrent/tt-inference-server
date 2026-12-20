@@ -16538,7 +16538,7 @@ _eval_config_list = [
     # reasoning-effort levels. Published scores are the card's instruct table,
     # which notes that Terminal-Bench is hard to replicate and does not give
     # its tau3 harness; it has no AutomationBench score. GPU reference scores
-    # are filled in after the run. The SUPER_CLUSTER (blaze) overrides
+    # are from #5786. The SUPER_CLUSTER (blaze) overrides
     # scale request and trial concurrency to that deployment's 9 slots (tau3
     # 4: its agent, user simulator and verifier share them).
     EvalConfig(
@@ -16553,8 +16553,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=85.2,
                     published_score_ref="https://huggingface.co/ricursiveAI/Ripple-65B-Preview",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=86.36,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883363276",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": [
@@ -16588,8 +16588,8 @@ _eval_config_list = [
                     # Terminus 2 row also reads 80.5.
                     published_score=80.5,
                     published_score_ref="https://huggingface.co/ricursiveAI/Ripple-65B-Preview",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=72.73,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883377770",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -16599,7 +16599,8 @@ _eval_config_list = [
                 agentic_eval_config=TerminalBenchEvalConfig(
                     dataset="terminal-bench/terminal-bench-2-1",
                     agent="terminus-2",
-                    n_concurrent_trials=16,
+                    # Below Docker's ~30 default network pools (one per trial).
+                    n_concurrent_trials=28,
                     n_attempts=1,
                     n_tasks=89,
                     agent_timeout_sec=2 * 60 * 60,
@@ -16632,8 +16633,8 @@ _eval_config_list = [
                     # Card: tau3-bench banking 31.27 (harness not given).
                     published_score=31.27,
                     published_score_ref="https://huggingface.co/ricursiveAI/Ripple-65B-Preview",
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=23.71,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883379764",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -16646,7 +16647,7 @@ _eval_config_list = [
                     agent="tau3_llm_agent",
                     agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
                     task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
-                    n_concurrent_trials=8,
+                    n_concurrent_trials=14,
                     n_attempts=1,
                     n_tasks=97,
                     override_cpus=4,
@@ -16684,8 +16685,8 @@ _eval_config_list = [
                 score=EvalTaskScore(
                     published_score=None,
                     published_score_ref=None,
-                    gpu_reference_score=None,
-                    gpu_reference_score_ref=None,
+                    gpu_reference_score=41.17,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883382058",
                     score_func=score_task_single_key,
                     score_func_kwargs={
                         "result_keys": ["accuracy"],
@@ -16696,8 +16697,8 @@ _eval_config_list = [
                     domains=list(AUTOMATION_BENCH_DOMAINS),
                     toolset="api",
                     max_steps=50,
-                    # One in-flight request per task, at the server's 16 slots.
-                    n_concurrent_trials=16,
+                    # One in-flight request per task.
+                    n_concurrent_trials=32,
                     agent_kwargs={
                         # max_tokens caps each call: on the blaze 1P3D one task's call (70,400-token prompt)
                         # generated without stopping (~326K tokens per 30-min client timeout, resent each
