@@ -16530,9 +16530,8 @@ _eval_config_list = [
             ),
         ],
     ),
-    # Ripple-65B-Preview GPU reference (2xB200 TP2, SGLang 0.5.19 with the
-    # model card's inference/server: BF16, DFlash2 drafts, 1Mi context, 16
-    # running requests; served as ricursiveAI/Ripple-65B-Preview). Sampling is
+    # Ripple-65B-Preview GPU reference (8xH200, vLLM, BF16, 1Mi context;
+    # served as ricursiveAI/Ripple-65B-Preview). Sampling is
     # the checkpoint's generation_config.json (temperature 1.0, top_p 0.95);
     # the card gives no other. The template has no thinking switch or
     # reasoning-effort levels. Published scores are the card's instruct table,

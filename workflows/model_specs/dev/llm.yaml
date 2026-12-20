@@ -8832,11 +8832,8 @@ templates:
 # GPU reference spec (bring-your-own server; see docs/gpu_workflows.md).
 # No TT device entry yet. Dense 65B (custom RicursiveForCausalLM: 4:1
 # sliding-window/global hybrid, gated attention, value residuals), BF16.
-# Served as the model card's inference/server/serve.py does: SGLang 0.5.19
-# with the repo's model.py, chat_template.jinja and its `ripple` reasoning and
-# tool-call parsers, TP2 on 2xB200, DFlash2 drafts, 1Mi context, 16 running
-# requests (one TP2 server at 16, or two at 8 each behind one port), under the
-# served name ricursiveAI/Ripple-65B-Preview (`--served-model-name`; serve.py
+# Served with vLLM on 8xH200 at 1Mi context, under the served name
+# ricursiveAI/Ripple-65B-Preview (`--served-model-name`; the card's serve.py
 # defaults to "ripple", which tau3's user simulator and verifier would not find).
 - weights:
     - ricursiveAI/Ripple-65B-Preview
