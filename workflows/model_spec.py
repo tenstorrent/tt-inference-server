@@ -609,7 +609,7 @@ nemochonk_nano_qb2_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/agentic-models",
     code_path="src/agentic_models/models/nemochonk_nano_95b_a7b_preview/vllm",
     # agentic-models #576 (draft; PR head until it merges): the NemoChonk package on tt-metal 57d4ca8d; its own revision.
-    code_revision="f0a7d22dac40f0fdedb23cfc84ab7f309c3f60ee",
+    code_revision="495c9256ff34048912e3785371e7a6fba94944e9",
 )
 
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,

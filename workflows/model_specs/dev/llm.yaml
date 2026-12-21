@@ -2204,10 +2204,11 @@ templates:
 # import-time NEMO_* env, so all of them are listed. The checkpoint is Mistral-native (params.json, tekken.json,
 # consolidated shards, no config.json): vLLM reads the package's text config (hf_config_path) and the local
 # Tekken tokenizer from a tekken.json-only view (metadata tokenizer_files; vLLM would parse params.json in a
-# --tokenizer directory and reject its BLOCK activation scales). No revision pin: setup_host cannot fetch a pinned checkpoint without config.json; the adapter
-# checks the downloaded commit is 734979ee and stops otherwise. The scheduler and the middleware share the burst
-# hint file; importing the middleware installs the model's Mistral chat bridge in the API server. First start packs
-# ~90 GiB of expert weights under $HF_HOME/tt-nemochonk (later starts read it).
+# --tokenizer directory and reject its BLOCK activation scales). No revision pin: setup_host cannot fetch a pinned
+# checkpoint without config.json. The adapter checks that the downloaded files are 734979ee's (HF etags; the later
+# commits are README-only) and stops otherwise. The scheduler and the middleware share the burst hint file;
+# importing the middleware installs the model's Mistral chat bridge in the API server. First start packs ~90 GiB
+# of expert weights under $HF_HOME/tt-nemochonk (later starts read it).
 # Licence: Mistral 5 Ecosystem Open-Weight (modified MIT): keep the "2026 - Mistral" notice; Model-as-a-Service
 # operators and organisations above USD 1B revenue need a separate commercial licence from Mistral.
 - weights:
