@@ -31,6 +31,7 @@ from config.constants import (
     LTX_WIDTH,
     WAN22_I2V_A14B_NUM_STEPS,
     WAN22_NUM_FRAMES,
+    DeviceTypes,
     Resolution,
     generation_job_dir,
 )
@@ -518,7 +519,10 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         # as tt-metal's test_serving_flux3_klein; SHARED_MESH_PARAMS for the
         # resident upsampler
         router = ttnn.FabricRouterConfig()
-        router.max_packet_payload_size_bytes = 8192
+        # the Wormhole Galaxy pipeline is tuned and measured with 4 KiB packets
+        router.max_packet_payload_size_bytes = (
+            4096 if self.settings.device == DeviceTypes.GALAXY.value else 8192
+        )
         return {
             "fabric_config": ttnn.FabricConfig.FABRIC_1D_RING,
             "fabric_router_config": router,
