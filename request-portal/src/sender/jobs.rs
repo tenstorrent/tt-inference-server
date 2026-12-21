@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+//! Calls about a job that exists, on the sender.
+//!
+//! ```text
+//!   caller ──► job route ──► envelope ──produce──► jobs topic ──► every processor
+//!     ▲                                                              │ asks its own
+//!     └── the owner's answer, or 404 once every ◄── completions ◄────┘ inference server
+//!         processor said "not mine"
+//! ```
+//!
+//! An inference server keeps a job in its own memory, so only the server that
+//! accepted a job can answer for it, and nothing here knows which one that is.
+//! The call goes to all of them: each processor asks the server it stands in
+//! front of and reports a [`Verdict`]. The first `owner` is the answer.
+//!
+//! **"Not found" needs every processor.** A `404` is passed on only when every
+//! processor that was there when the call went out has said `not_mine`, and
+//! none has gone away within `jobs.departure_grace`. Otherwise the job may be
+//! on the server that did not answer, and the caller gets `503 owner_unknown`
+//! with `Retry-After` instead. To know who "every processor" is, the sender
+//! reads the processors' presence from the same topic.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::{BufMut, Bytes, BytesMut};
+use dashmap::DashMap;
+use http::request::Parts;
+use http::{HeaderValue, Method, Response, StatusCode, header};
+use hyper::body::Incoming;
+use serde_json::value::RawValue;
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+use super::Sender;
+use super::handler::{Rejected, reject};
+use crate::config::model::JobsConfig;
+use crate::envelope::{Completion, JobCall, Presence, RequestEnvelope, Verdict};
+use crate::error::{ApiError, Body};
+use crate::http::headers::request_for_envelope;
+use crate::jobs::{Hit, JobRoute, JobRouteTable};
+use crate::lifecycle::now_ms;
+use crate::observability::metrics::{JobResult, Rejection};
+
+/// No inference server issues job ids anywhere near this long.
+const MAX_JOB_ID_BYTES: usize = 128;
+
+/// Seconds a caller should wait before retrying when a server could not be
+/// asked: long enough for a restart to be noticed, short enough for a poll loop.
+const RETRY_AFTER_SECS: u32 = 2;
+
+/// On a job list that lacks the jobs of servers that could not be asked: how
+/// many. The body stays the API's plain array, so a header is the only place
+/// left to say it.
+const LIST_INCOMPLETE: &str = "x-portal-list-incomplete";
+
+#[derive(Default)]
+struct Roster {
+    /// When each processor was last heard from.
+    live: HashMap<Arc<str>, Instant>,
+    /// When each processor that fell silent was noticed.
+    departed: HashMap<Arc<str>, Instant>,
+}
+
+pub struct Jobs {
+    pub(crate) table: JobRouteTable,
+    pub(crate) topic: Arc<str>,
+    timeout: Duration,
+    max_body_bytes: usize,
+    processor_timeout: Duration,
+    departure_grace: Duration,
+    /// Before this the sender has not listened long enough to have heard from
+    /// every processor, so it cannot say that nobody has a job.
+    settled_at: Instant,
+    roster: Mutex<Roster>,
+    /// Bumped whenever a processor appears or falls silent.
+    roster_version: watch::Sender<u64>,
+    waiting: DashMap<Uuid, mpsc::UnboundedSender<Completion>>,
+}
+
+/// Removes a call from the waiting set however it ends.
+struct Waiting<'a> {
+    jobs: &'a Jobs,
+    id: Uuid,
+    rx: mpsc::UnboundedReceiver<Completion>,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.jobs.waiting.remove(&self.id);
+    }
+}
+
+impl Jobs {
+    pub fn new(config: &JobsConfig) -> Result<Self, Vec<String>> {
+        Ok(Self {
+            table: JobRouteTable::build(&config.routes)?,
+            topic: config.topic.as_str().into(),
+            timeout: config.timeout.0,
+            max_body_bytes: config.max_body_bytes.as_usize(),
+            processor_timeout: config.processor_timeout.0,
+            departure_grace: config.departure_grace.0,
+            settled_at: Instant::now() + config.heartbeat.0 * 2,
+            roster: Mutex::default(),
+            roster_version: watch::Sender::new(0),
+            waiting: DashMap::new(),
+        })
+    }
+
+    /// How often [`Jobs::sweep`] should run.
+    pub fn sweep_interval(&self) -> Duration {
+        (self.processor_timeout / 4).clamp(Duration::from_millis(20), Duration::from_secs(1))
+    }
+
+    /// A record from the jobs topic. Only presence matters here; the calls on
+    /// it are for the processors.
+    pub fn on_record(&self, presence: Option<Presence>) -> Option<usize> {
+        let who: Arc<str> = presence?.processor.into();
+        let mut roster = self.roster.lock().unwrap();
+        let new = roster.live.insert(who.clone(), Instant::now()).is_none();
+        if new {
+            roster.departed.remove(&who);
+            self.roster_version.send_modify(|v| *v += 1);
+        }
+        Some(roster.live.len())
+    }
+
+    /// Move the processors that fell silent out of the live set, and forget
+    /// the ones that left longer ago than the grace time. Returns how many
+    /// are live.
+    pub fn sweep(&self) -> usize {
+        let now = Instant::now();
+        let mut roster = self.roster.lock().unwrap();
+        let silent: Vec<Arc<str>> = roster
+            .live
+            .iter()
+            .filter(|(_, seen)| now.duration_since(**seen) > self.processor_timeout)
+            .map(|(who, _)| who.clone())
+            .collect();
+        for who in &silent {
+            roster.live.remove(who);
+            roster.departed.insert(who.clone(), now);
+            tracing::warn!(processor = %who, "a processor that answers job calls fell silent");
+        }
+        roster
+            .departed
+            .retain(|_, at| now.duration_since(*at) <= self.departure_grace);
+        if !silent.is_empty() {
+            self.roster_version.send_modify(|v| *v += 1);
+        }
+        roster.live.len()
+    }
+
+    fn live(&self) -> Vec<Arc<str>> {
+        self.roster.lock().unwrap().live.keys().cloned().collect()
+    }
+
+    fn is_live(&self, who: &str) -> bool {
+        self.roster.lock().unwrap().live.contains_key(who)
+    }
+
+    fn everyone_is_settled(&self) -> bool {
+        Instant::now() >= self.settled_at
+    }
+
+    /// Whether every server that could hold a job can be asked right now.
+    fn everyone_is_known(&self) -> bool {
+        self.everyone_is_settled() && self.roster.lock().unwrap().departed.is_empty()
+    }
+
+    fn register(&self, id: Uuid) -> Waiting<'_> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.waiting.insert(id, tx);
+        Waiting { jobs: self, id, rx }
+    }
+
+    /// Hand a processor's answer to the call waiting for it. `false` if nobody
+    /// is: the call was already answered, or the caller gave up.
+    pub fn on_answer(&self, completion: Completion) -> bool {
+        match self.waiting.get(&completion.id) {
+            Some(tx) => tx.send(completion).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// Wake every waiting call with "shutting down".
+    pub fn close(&self) {
+        self.waiting.clear();
+    }
+}
+
+/// What the processors said about one call.
+#[derive(Default)]
+struct Tally {
+    answered: HashSet<String>,
+    not_mine: Option<Completion>,
+    unknown: usize,
+    lists: Vec<Bytes>,
+}
+
+fn trim_trailing_slash(path: &str) -> &str {
+    if path.len() > 1 {
+        path.strip_suffix('/').unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+fn owner_unknown() -> Rejected {
+    reject(
+        Rejection::OwnerUnknown,
+        ApiError::unavailable(
+            "owner_unknown",
+            "not every server could say whether it holds the job; retry shortly",
+        )
+        .with_retry_after(RETRY_AFTER_SECS),
+    )
+}
+
+impl Sender {
+    /// One call about a job: send it to every processor and answer with what
+    /// the owner said.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn job_call(
+        &self,
+        jobs: &Jobs,
+        hit: Hit<'_>,
+        parts: &Parts,
+        body: Incoming,
+        path: &str,
+        id: Uuid,
+        started: Instant,
+        received_ms: i64,
+    ) -> Result<Response<Body>, Rejected> {
+        let route = hit.route();
+        let call = match hit {
+            Hit::List(_) if parts.method != Method::GET => {
+                let mut response = ApiError::new(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "method_not_allowed",
+                    "a job list can only be read",
+                )
+                .to_response(&id.to_string());
+                response
+                    .headers_mut()
+                    .insert(header::ALLOW, HeaderValue::from_static("GET"));
+                return Ok(response);
+            }
+            Hit::List(_) => JobCall::List,
+            Hit::Job(_, job) if job.len() > MAX_JOB_ID_BYTES => {
+                return Err(reject(
+                    Rejection::NoRoute,
+                    ApiError::not_found("no job has an id that long"),
+                ));
+            }
+            Hit::Job(route, job) => {
+                let probe = route.probe_path(job);
+                let is_the_probe =
+                    parts.method == Method::GET && trim_trailing_slash(path) == probe;
+                JobCall::One {
+                    probe: (!is_the_probe).then_some(probe),
+                }
+            }
+        };
+        let is_list = call == JobCall::List;
+
+        let remaining = || jobs.timeout.saturating_sub(started.elapsed());
+        let (body, buffered) = self
+            .read_body(
+                &parts.headers,
+                body,
+                jobs.max_body_bytes,
+                &jobs.topic,
+                remaining(),
+            )
+            .await?;
+
+        let expected = jobs.live();
+        if expected.is_empty() {
+            return Err(reject(
+                Rejection::NoProcessors,
+                ApiError::unavailable(
+                    "no_processors",
+                    "no processor is there to ask its server about jobs; retry shortly",
+                )
+                .with_retry_after(RETRY_AFTER_SECS),
+            ));
+        }
+
+        let envelope = RequestEnvelope {
+            id,
+            method: parts.method.clone(),
+            path: path.to_string(),
+            query: parts.uri.query().map(str::to_string),
+            route: Some(route.name.to_string()),
+            deadline_ms: received_ms + jobs.timeout.as_millis() as i64,
+            reply: self.reply.clone(),
+            headers: request_for_envelope(&parts.headers, &self.opts.drop_headers),
+            body,
+            job: Some(call),
+        };
+        let record = envelope.into_record(jobs.topic.clone(), now_ms());
+
+        // Registered before it is produced: no answer can beat us here.
+        let mut waiting = jobs.register(id);
+        let mut roster = jobs.roster_version.subscribe();
+        let sent = self.produce(record, id, &jobs.topic, remaining()).await;
+        drop(buffered);
+        sent?;
+
+        let mut tally = Tally::default();
+        loop {
+            let outstanding = expected
+                .iter()
+                .any(|who| !tally.answered.contains(&**who) && jobs.is_live(who));
+            if !outstanding {
+                break;
+            }
+            tokio::select! {
+                answer = waiting.rx.recv() => {
+                    let Some(c) = answer else {
+                        return Err(reject(
+                            Rejection::Shutdown,
+                            ApiError::unavailable("shutting_down", "the sender is shutting down"),
+                        ));
+                    };
+                    match c.verdict {
+                        Some(Verdict::Owner) => {
+                            self.metrics.job_call(&route.name, JobResult::Owner);
+                            return self.owners_answer(c, id);
+                        }
+                        Some(Verdict::Denied) => {
+                            self.metrics.job_call(&route.name, JobResult::Denied);
+                            return Ok(self.replay(c, id));
+                        }
+                        Some(Verdict::NotMine) => {
+                            tally.answered.insert(c.processor.clone());
+                            tally.not_mine.get_or_insert(c);
+                        }
+                        Some(Verdict::List) => {
+                            tally.answered.insert(c.processor.clone());
+                            tally.lists.push(c.body);
+                        }
+                        Some(Verdict::Unknown) | None => {
+                            tally.answered.insert(c.processor.clone());
+                            tally.unknown += 1;
+                        }
+                    }
+                }
+                _ = roster.changed() => {}
+                _ = tokio::time::sleep(remaining()) => break,
+            }
+        }
+
+        let silent = expected
+            .iter()
+            .filter(|who| !tally.answered.contains(&***who))
+            .count();
+        if is_list {
+            return self.joined_list(jobs, route, tally, silent, id);
+        }
+        match tally.not_mine {
+            Some(not_found) if silent == 0 && tally.unknown == 0 && jobs.everyone_is_known() => {
+                self.metrics.job_call(&route.name, JobResult::NotFound);
+                Ok(self.replay(not_found, id))
+            }
+            _ => {
+                tracing::debug!(%id, route = %route.name, silent, unknown = tally.unknown, "a job's owner is unknown");
+                self.metrics.job_call(&route.name, JobResult::Unknown);
+                Err(owner_unknown())
+            }
+        }
+    }
+
+    /// The owner's completion: its server's answer, or why there is none.
+    fn owners_answer(&self, c: Completion, id: Uuid) -> Result<Response<Body>, Rejected> {
+        match Rejection::from_outcome(c.outcome) {
+            None => Ok(self.replay(c, id)),
+            Some(reason) => Err(reject(reason, Self::upstream_failure(&c))),
+        }
+    }
+
+    /// Every server's list in one array, each item byte for byte.
+    fn joined_list(
+        &self,
+        jobs: &Jobs,
+        route: &JobRoute,
+        tally: Tally,
+        silent: usize,
+        id: Uuid,
+    ) -> Result<Response<Body>, Rejected> {
+        let missing = silent + tally.unknown;
+        if tally.lists.is_empty() {
+            return match tally.not_mine {
+                // No server serves this list.
+                Some(not_found) if missing == 0 => Ok(self.replay(not_found, id)),
+                _ => {
+                    self.metrics.job_call(&route.name, JobResult::Unknown);
+                    Err(reject(
+                        Rejection::OwnerUnknown,
+                        ApiError::unavailable(
+                            "servers_unavailable",
+                            "no server could be asked for its jobs; retry shortly",
+                        )
+                        .with_retry_after(RETRY_AFTER_SECS),
+                    ))
+                }
+            };
+        }
+        let mut parsed: Vec<Vec<Box<RawValue>>> = Vec::with_capacity(tally.lists.len());
+        for list in &tally.lists {
+            match serde_json::from_slice(list) {
+                Ok(items) => parsed.push(items),
+                Err(_) => {
+                    return Err(reject(
+                        Rejection::Internal,
+                        ApiError::new(
+                            StatusCode::BAD_GATEWAY,
+                            "bad_list",
+                            "a server's job list is not a JSON array",
+                        ),
+                    ));
+                }
+            }
+        }
+        let items: Vec<&RawValue> = parsed.iter().flatten().map(|item| &**item).collect();
+        let size = items.iter().map(|i| i.get().len() + 1).sum::<usize>() + 2;
+        let mut joined = BytesMut::with_capacity(size);
+        joined.put_u8(b'[');
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                joined.put_u8(b',');
+            }
+            joined.put_slice(item.get().as_bytes());
+        }
+        joined.put_u8(b']');
+
+        // A sender that has not heard from every processor yet cannot count
+        // the ones it lacks, so it says at least one.
+        let missing = if missing == 0 && !jobs.everyone_is_settled() {
+            1
+        } else {
+            missing
+        };
+        let mut response = Response::new(Body::new(joined.freeze()));
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        if missing > 0 {
+            response
+                .headers_mut()
+                .insert(LIST_INCOMPLETE, HeaderValue::from(missing));
+            self.metrics.job_call(&route.name, JobResult::PartialList);
+        } else {
+            self.metrics.job_call(&route.name, JobResult::List);
+        }
+        Ok(response)
+    }
+}

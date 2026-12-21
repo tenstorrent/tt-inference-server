@@ -189,6 +189,7 @@ pub fn validate(c: &Config, mode: Mode) -> Result<(), ConfigError> {
 
     validate_kafka(c, &mut p);
     validate_topics(c, &mut p);
+    validate_jobs(c, mode, &mut p);
 
     if tracing_subscriber::EnvFilter::try_new(&c.logging.level).is_err() {
         p.push(format!(
@@ -380,6 +381,68 @@ fn validate_sender(c: &Config, p: &mut Vec<String>) {
             p.push(format!(
                 "sender.drop_request_headers: {name:?} is not a header name"
             ));
+        }
+    }
+}
+
+fn validate_jobs(c: &Config, mode: Mode, p: &mut Vec<String>) {
+    let Some(j) = &c.jobs else { return };
+    if !valid_topic_name(&j.topic) {
+        p.push(format!(
+            "jobs.topic: {:?} is not a valid Kafka topic name",
+            j.topic
+        ));
+    }
+    if j.topic == c.completions.topic || c.topics.contains_key(&j.topic) {
+        p.push(format!(
+            "jobs.topic: {:?} is already a task topic or the completions topic",
+            j.topic
+        ));
+    }
+    if j.partitions == 0 {
+        p.push("jobs.partitions must be at least 1".into());
+    }
+    if j.replication_factor == 0 {
+        p.push("jobs.replication_factor must be at least 1".into());
+    }
+    if j.retention.0.is_zero() {
+        p.push("jobs.retention must be greater than zero".into());
+    }
+    if j.max_message_bytes.0 < j.max_body_bytes.0.saturating_add(ENVELOPE_HEADROOM) {
+        p.push(format!(
+            "jobs.max_message_bytes must be at least jobs.max_body_bytes plus {ENVELOPE_HEADROOM} bytes for the envelope"
+        ));
+    }
+    if j.timeout.0.is_zero() {
+        p.push("jobs.timeout must be greater than zero".into());
+    }
+    if j.heartbeat.0.is_zero() {
+        p.push("jobs.heartbeat must be greater than zero".into());
+    }
+    if j.processor_timeout.0 < j.heartbeat.0 * 2 {
+        p.push(
+            "jobs.processor_timeout must be at least twice jobs.heartbeat, or a processor is taken for gone between two heartbeats".into(),
+        );
+    }
+    if j.concurrency == 0 {
+        p.push("jobs.concurrency must be at least 1".into());
+    }
+    if j.routes.is_empty() {
+        p.push("jobs.routes: at least one job route must be defined".into());
+    }
+    if let Err(problems) = crate::jobs::JobRouteTable::build(&j.routes) {
+        p.extend(problems);
+    }
+    if mode.processor() {
+        match j.upstream.as_deref() {
+            None => p.push(
+                "jobs.upstream: the processor needs the inference server it answers job calls for"
+                    .into(),
+            ),
+            Some(u) if !c.upstreams.contains_key(u) => p.push(format!(
+                "jobs.upstream: {u:?} is not listed under `upstreams`"
+            )),
+            Some(_) => {}
         }
     }
 }
@@ -680,5 +743,67 @@ upstreams:
             )
             .replace("topic: image", "topic: request-portal.completions");
         assert!(problems(&yaml).contains("cannot also be a task topic"));
+    }
+
+    const JOBS: &str = "
+jobs:
+  upstream: media
+  routes:
+    - name: jobs
+      paths: ['/v1/jobs/{job}']
+      probe: '/v1/jobs/{job}'
+      lists: ['/v1/jobs']
+";
+
+    #[test]
+    fn a_jobs_section_loads_with_defaults_and_the_sender_does_not_need_its_upstream() {
+        let c = parse(&format!("{MINIMAL}{JOBS}")).unwrap();
+        let j = c.jobs.unwrap();
+        assert_eq!(j.topic, "request-portal.jobs");
+        assert_eq!(j.partitions, 1);
+        assert_eq!(j.heartbeat.0, std::time::Duration::from_secs(1));
+
+        let no_upstream = format!("{MINIMAL}{}", JOBS.replace("  upstream: media\n", ""));
+        parse_with_env(&no_upstream, Path::new("t.yml"), Mode::Sender, &|_| None).unwrap();
+        assert!(problems(&no_upstream).contains("jobs.upstream: the processor needs"));
+        assert!(parse(MINIMAL).unwrap().jobs.is_none());
+    }
+
+    #[test]
+    fn every_problem_of_the_jobs_section_is_reported() {
+        let p = problems(&format!(
+            "{MINIMAL}
+jobs:
+  topic: image
+  upstream: nope
+  partitions: 0
+  concurrency: 0
+  heartbeat: 2s
+  processor_timeout: 3s
+  timeout: 0s
+  max_body_bytes: 4MiB
+  routes:
+    - name: jobs
+      paths: ['/v1/jobs/*']
+      probe: '/v1/jobs'
+"
+        ));
+        for expected in [
+            "jobs.topic: \"image\" is already a task topic",
+            "jobs.upstream: \"nope\" is not listed",
+            "jobs.partitions must be at least 1",
+            "jobs.concurrency must be at least 1",
+            "jobs.processor_timeout must be at least twice jobs.heartbeat",
+            "jobs.timeout must be greater than zero",
+            "jobs.max_message_bytes must be at least jobs.max_body_bytes",
+            "needs exactly one `{job}` segment",
+            "probe \"/v1/jobs\" must be a literal path",
+        ] {
+            assert!(p.contains(expected), "{expected}\n---\n{p}");
+        }
+        assert!(
+            problems(&format!("{MINIMAL}\njobs: {{ upstream: media }}"))
+                .contains("jobs.routes: at least one")
+        );
     }
 }

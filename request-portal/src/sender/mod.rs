@@ -19,6 +19,7 @@
 
 pub mod budget;
 pub mod handler;
+pub mod jobs;
 pub mod pending;
 
 use std::sync::Arc;
@@ -31,12 +32,13 @@ use tokio::sync::watch;
 
 use crate::bus::{Bus, Consumer, Delivery, Producer, RecvError};
 use crate::config::Config;
-use crate::envelope::{Completion, ReplyAddress};
+use crate::envelope::{Completion, Presence, ReplyAddress};
 use crate::lifecycle::{ErrorPacer, now_ms, wait_for_topics, wait_stop};
 use crate::observability::logging::Throttle;
 use crate::observability::metrics::{CompletionResult, Metrics, SenderMetrics};
 use crate::routing::RouteTable;
 use budget::BufferBudget;
+use jobs::Jobs;
 use pending::Pending;
 
 /// The sender's limits and switches, resolved from the config.
@@ -81,6 +83,7 @@ pub struct Sender {
     pub(crate) pending: Arc<Pending>,
     pub(crate) reply: ReplyAddress,
     pub(crate) draining: AtomicBool,
+    pub(crate) jobs: Option<Jobs>,
 }
 
 impl Sender {
@@ -100,7 +103,14 @@ impl Sender {
             pending: Pending::new(),
             reply,
             draining: AtomicBool::new(false),
+            jobs: None,
         }
+    }
+
+    /// Also take calls about jobs that exist.
+    pub fn with_jobs(mut self, jobs: Jobs) -> Self {
+        self.jobs = Some(jobs);
+        self
     }
 
     pub fn reply(&self) -> &ReplyAddress {
@@ -112,7 +122,7 @@ impl Sender {
     }
 
     pub fn parked(&self) -> usize {
-        self.pending.len()
+        self.pending.len() + self.jobs.as_ref().map_or(0, Jobs::waiting)
     }
 
     pub fn healthy(&self) -> bool {
@@ -123,6 +133,9 @@ impl Sender {
     /// after the grace period.
     pub fn close(&self) {
         self.pending.close();
+        if let Some(jobs) = &self.jobs {
+            jobs.close();
+        }
     }
 
     /// Stop taking new requests; the ones parked keep their completions coming.
@@ -155,7 +168,11 @@ impl Sender {
                         .completion_lag
                         .observe((now_ms() - ts).max(0) as f64 / 1000.0);
                 }
-                let result = if self.pending.complete(c) {
+                let delivered = match (&self.jobs, c.verdict) {
+                    (Some(jobs), Some(_)) => jobs.on_answer(c),
+                    _ => self.pending.complete(c),
+                };
+                let result = if delivered {
                     CompletionResult::Matched
                 } else {
                     CompletionResult::Unknown
@@ -186,6 +203,9 @@ pub fn reply_partition_for(instance: &str, partitions: usize) -> i32 {
 pub struct Started {
     pub sender: Arc<Sender>,
     pub completions: Arc<dyn Consumer>,
+    /// The jobs topic, read for the processors' presence; for
+    /// [`pump_presence`]. `None` without a `jobs` section.
+    pub presence: Option<Arc<dyn Consumer>>,
 }
 
 /// Wait for the brokers and topics, pick the reply partition, start reading it.
@@ -210,6 +230,16 @@ pub async fn start(
     needed.sort();
     needed.dedup();
     needed.push(config.completions.topic.clone());
+    let jobs =
+        match &config.jobs {
+            Some(j) => {
+                needed.push(j.topic.clone());
+                Some(Jobs::new(j).map_err(|p| {
+                    anyhow::anyhow!("invalid job routes:\n  - {}", p.join("\n  - "))
+                })?)
+            }
+            None => None,
+        };
     wait_for_topics(bus, &needed, config.sender.startup_timeout.0)
         .await
         .context("the brokers are not ready")?;
@@ -231,10 +261,23 @@ pub async fn start(
         .await
         .context("starting the completions reader")?;
 
-    let names: Vec<&str> = routes.routes().iter().map(|r| &*r.name).collect();
+    let presence = match &jobs {
+        Some(j) => Some(
+            bus.broadcast(&j.topic)
+                .await
+                .context("starting the reader of the jobs topic")?,
+        ),
+        None => None,
+    };
+
+    // Job routes take the metric slots after the queue routes'.
+    let mut names: Vec<&str> = routes.routes().iter().map(|r| &*r.name).collect();
+    if let Some(j) = &jobs {
+        names.extend(j.table.routes().iter().map(|r| &*r.name));
+    }
     let sender_metrics = SenderMetrics::new(metrics, &names);
     sender_metrics.reply_partition.set(i64::from(partition));
-    let sender = Arc::new(Sender::new(
+    let mut sender = Sender::new(
         Options::from_config(config),
         routes,
         sender_metrics,
@@ -244,7 +287,11 @@ pub async fn start(
             partition,
             instance: instance.into(),
         },
-    ));
+    );
+    if let Some(jobs) = jobs {
+        sender = sender.with_jobs(jobs);
+    }
+    let sender = Arc::new(sender);
     tracing::info!(
         instance,
         completions = %config.completions.topic,
@@ -256,7 +303,45 @@ pub async fn start(
     Ok(Started {
         sender,
         completions,
+        presence,
     })
+}
+
+/// Read the jobs topic for the processors' presence until told to stop, and
+/// notice the ones that fall silent.
+pub async fn pump_presence(
+    sender: Arc<Sender>,
+    consumer: Arc<dyn Consumer>,
+    shutdown: watch::Receiver<bool>,
+) {
+    let Some(jobs) = &sender.jobs else { return };
+    let stopped = wait_stop(shutdown);
+    tokio::pin!(stopped);
+    let mut sweep = tokio::time::interval(jobs.sweep_interval());
+    let mut pacer = ErrorPacer::default();
+    loop {
+        tokio::select! {
+            received = consumer.recv() => match received {
+                Ok(d) => {
+                    pacer.reset();
+                    if let Some(live) = jobs.on_record(Presence::from_delivery(&d)) {
+                        sender.metrics.processors.set(live as i64);
+                    }
+                }
+                Err(RecvError::Transient(e)) => {
+                    tracing::warn!(error = %e, "reading the jobs topic");
+                    let pause = pacer.record();
+                    if !pause.is_zero() {
+                        tokio::time::sleep(pause).await;
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            },
+            _ = sweep.tick() => sender.metrics.processors.set(jobs.sweep() as i64),
+            _ = &mut stopped => break,
+        }
+    }
+    consumer.close().await;
 }
 
 /// Read the completions topic until told to stop.

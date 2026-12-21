@@ -21,6 +21,7 @@
 //! | `tt-route`             | the route that chose the topic (diagnostic)        |
 //! | `tt-deadline`          | unix ms after which nobody is waiting              |
 //! | `tt-reply-topic`/`-partition`/`-to` | where the completion goes and for whom |
+//! | `tt-job`, `tt-probe`   | a call about a job: its kind, and the path that says whether a server holds the job |
 //! | `h-<name>`             | an HTTP request header                             |
 //!
 //! | completion header      | meaning                                            |
@@ -31,9 +32,13 @@
 //! | `tt-status`            | the inference server's HTTP status (502/504 if none) |
 //! | `tt-queue-ms`, `tt-exec-ms`, `tt-attempts`, `tt-processor` | timing and who ran it |
 //! | `tt-detail`            | human-readable reason when `outcome` is not `ok`   |
+//! | `tt-verdict`           | on the answer to a job call: what this server is to the job |
 //! | `h-<name>`             | an HTTP response header                            |
 //!
 //! The completion's value is the response body, again untouched.
+//!
+//! A third kind, `presence`, has no value: a processor that answers job calls
+//! says with it, every little while, that it is there (`tt-processor`).
 
 use std::sync::Arc;
 
@@ -64,12 +69,16 @@ pub mod key {
     pub const ATTEMPTS: &str = "tt-attempts";
     pub const PROCESSOR: &str = "tt-processor";
     pub const DETAIL: &str = "tt-detail";
+    pub const JOB: &str = "tt-job";
+    pub const PROBE: &str = "tt-probe";
+    pub const VERDICT: &str = "tt-verdict";
     /// Prefix of record headers that are HTTP headers.
     pub const HTTP_PREFIX: &str = "h-";
 }
 
 const KIND_REQUEST: &str = "request";
 const KIND_COMPLETION: &str = "completion";
+const KIND_PRESENCE: &str = "presence";
 
 /// The longest `tt-detail` a completion carries; it is for humans and logs.
 const MAX_DETAIL: usize = 512;
@@ -185,6 +194,20 @@ pub struct RequestEnvelope {
     pub reply: ReplyAddress,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Bytes,
+    /// Set on a call about a job, which every processor reads.
+    pub job: Option<JobCall>,
+}
+
+/// A call about a job that exists somewhere: every processor gets it and
+/// answers for the inference server it stands in front of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobCall {
+    /// A call for one job. `probe` is the read-only path that answers 2xx on
+    /// the server that holds the job; `None` when the call is that question
+    /// itself.
+    One { probe: Option<String> },
+    /// The list of jobs: every server answers with its own.
+    List,
 }
 
 impl RequestEnvelope {
@@ -218,6 +241,16 @@ impl RequestEnvelope {
             key::REPLY_TO,
             Bytes::copy_from_slice(self.reply.instance.as_bytes()),
         );
+        match self.job {
+            None => {}
+            Some(JobCall::List) => h.push(key::JOB, Bytes::from_static(b"list")),
+            Some(JobCall::One { probe }) => {
+                h.push(key::JOB, Bytes::from_static(b"one"));
+                if let Some(probe) = probe {
+                    h.push(key::PROBE, Bytes::from(probe));
+                }
+            }
+        }
         push_http_headers(&mut h, &self.headers);
         OutRecord {
             topic,
@@ -227,6 +260,12 @@ impl RequestEnvelope {
             payload: self.body,
             timestamp_ms,
         }
+    }
+
+    /// Whether a record is a request at all, without decoding it: the topic of
+    /// job calls also carries the processors' presence.
+    pub fn is_request(d: &Delivery) -> bool {
+        d.headers.get_str(key::KIND) == Some(KIND_REQUEST)
     }
 
     pub fn from_delivery(d: &Delivery) -> Result<Self, EnvelopeError> {
@@ -249,6 +288,19 @@ impl RequestEnvelope {
             reply: reply_address(h)?,
             headers: http_headers(h)?,
             body: d.payload.clone(),
+            job: match h.get_str(key::JOB) {
+                None => None,
+                Some("list") => Some(JobCall::List),
+                Some("one") => {
+                    let probe = h.get_str(key::PROBE).map(str::to_string);
+                    if let Some(p) = &probe {
+                        http::uri::PathAndQuery::try_from(p.as_str())
+                            .map_err(|e| invalid(key::PROBE, e))?;
+                    }
+                    Some(JobCall::One { probe })
+                }
+                Some(other) => return Err(invalid(key::JOB, format!("unknown kind {other:?}"))),
+            },
         };
         // The target ends up in a URI; refuse what a URI cannot hold now,
         // not when the call is made.
@@ -321,6 +373,78 @@ impl Outcome {
     }
 }
 
+/// What an inference server is to the job a call is about, as its processor
+/// found out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Verdict {
+    /// It holds the job; the completion is its answer to the call.
+    Owner,
+    /// It does not have the job; the completion is its "not found".
+    NotMine,
+    /// It refused the caller (401/403) before saying anything about the job.
+    Denied,
+    /// It could not say: unreachable, or an answer that is neither.
+    Unknown,
+    /// Its own list of jobs.
+    List,
+}
+
+impl Verdict {
+    pub const ALL: [Verdict; 5] = [
+        Verdict::Owner,
+        Verdict::NotMine,
+        Verdict::Denied,
+        Verdict::Unknown,
+        Verdict::List,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::NotMine => "not_mine",
+            Self::Denied => "denied",
+            Self::Unknown => "unknown",
+            Self::List => "list",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// "I am here", from a processor that answers job calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presence {
+    pub processor: String,
+}
+
+impl Presence {
+    pub fn to_record(&self, topic: Arc<str>, timestamp_ms: i64) -> OutRecord {
+        let mut h = Headers::with_capacity(3);
+        h.push(key::VERSION, Bytes::from_static(VERSION.as_bytes()));
+        h.push(key::KIND, Bytes::from_static(KIND_PRESENCE.as_bytes()));
+        let who = Bytes::copy_from_slice(self.processor.as_bytes());
+        h.push(key::PROCESSOR, who.clone());
+        OutRecord {
+            topic,
+            partition: None,
+            key: who,
+            headers: h,
+            payload: Bytes::new(),
+            timestamp_ms,
+        }
+    }
+
+    /// `None` for any other kind of record.
+    pub fn from_delivery(d: &Delivery) -> Option<Self> {
+        check_preamble(&d.headers, KIND_PRESENCE).ok()?;
+        Some(Self {
+            processor: d.headers.get_str(key::PROCESSOR)?.to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Completion {
     pub id: Uuid,
@@ -335,6 +459,8 @@ pub struct Completion {
     pub attempts: u32,
     pub processor: String,
     pub detail: Option<String>,
+    /// Set on the answer to a job call.
+    pub verdict: Option<Verdict>,
 }
 
 impl Completion {
@@ -370,6 +496,12 @@ impl Completion {
             h.push(
                 key::DETAIL,
                 Bytes::copy_from_slice(truncated_utf8(detail, MAX_DETAIL).as_bytes()),
+            );
+        }
+        if let Some(verdict) = self.verdict {
+            h.push(
+                key::VERDICT,
+                Bytes::from_static(verdict.as_str().as_bytes()),
             );
         }
         push_http_headers(&mut h, &self.headers);
@@ -416,6 +548,13 @@ impl Completion {
                 .unwrap_or(1),
             processor: h.get_str(key::PROCESSOR).unwrap_or_default().to_string(),
             detail: h.get_str(key::DETAIL).map(str::to_string),
+            verdict: match h.get_str(key::VERDICT) {
+                None => None,
+                Some(v) => Some(
+                    Verdict::parse(v)
+                        .ok_or_else(|| invalid(key::VERDICT, format!("unknown verdict {v:?}")))?,
+                ),
+            },
         })
     }
 }
@@ -471,6 +610,7 @@ mod tests {
                 ),
             ],
             body: Bytes::from_static(b"{\"prompt\":\"a cat\"}"),
+            job: None,
         }
     }
 
@@ -686,6 +826,7 @@ mod tests {
             attempts: 2,
             processor: "proc-1".into(),
             detail: None,
+            verdict: None,
         }
     }
 
@@ -776,5 +917,69 @@ mod tests {
             assert_eq!(Outcome::parse(o.as_str()), Some(o));
         }
         assert_eq!(Outcome::parse("nope"), None);
+    }
+
+    #[test]
+    fn a_job_call_and_its_verdict_survive_the_bus() {
+        let d = |record: OutRecord| Delivery {
+            partition: 0,
+            offset: 0,
+            timestamp_ms: Some(record.timestamp_ms),
+            key: Some(record.key),
+            headers: record.headers,
+            payload: record.payload,
+        };
+        for job in [
+            None,
+            Some(JobCall::List),
+            Some(JobCall::One { probe: None }),
+            Some(JobCall::One {
+                probe: Some("/v1/jobs/abc".into()),
+            }),
+        ] {
+            let env = RequestEnvelope {
+                id: Uuid::now_v7(),
+                method: Method::DELETE,
+                path: "/v1/jobs/abc".into(),
+                query: None,
+                route: Some("jobs".into()),
+                deadline_ms: 5,
+                reply: reply(),
+                headers: Vec::new(),
+                body: Bytes::new(),
+                job: job.clone(),
+            };
+            let delivery = d(env.into_record("request-portal.jobs".into(), 1));
+            assert!(RequestEnvelope::is_request(&delivery));
+            assert_eq!(Presence::from_delivery(&delivery), None);
+            assert_eq!(RequestEnvelope::from_delivery(&delivery).unwrap().job, job);
+        }
+
+        for verdict in Verdict::ALL.into_iter().map(Some).chain([None]) {
+            let completion = Completion {
+                id: Uuid::now_v7(),
+                reply_to: "sender-0".into(),
+                outcome: Outcome::Ok,
+                status: 404,
+                headers: Vec::new(),
+                body: Bytes::from_static(b"{}"),
+                queue_ms: None,
+                exec_ms: Some(1),
+                attempts: 1,
+                processor: "p-1".into(),
+                detail: None,
+                verdict,
+            };
+            let back = Completion::from_delivery(&d(completion.to_record(&reply(), 1))).unwrap();
+            assert_eq!(back.verdict, verdict);
+            assert_eq!(back.processor, "p-1");
+        }
+
+        let here = Presence {
+            processor: "p-1".into(),
+        };
+        let delivery = d(here.to_record("request-portal.jobs".into(), 1));
+        assert!(!RequestEnvelope::is_request(&delivery));
+        assert_eq!(Presence::from_delivery(&delivery), Some(here));
     }
 }

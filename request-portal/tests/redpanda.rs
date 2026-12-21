@@ -205,6 +205,7 @@ impl Builder {
         let Started {
             sender,
             completions,
+            ..
         } = sender::start(&config, bus.as_ref(), &metrics, "test-sender")
             .await
             .unwrap();
@@ -724,6 +725,7 @@ async fn senders_sharing_a_reply_partition_on_the_broker_still_get_only_their_ow
     let Started {
         sender: sender_b,
         completions,
+        ..
     } = sender::start(&rp.config, bus_b.as_ref(), &metrics_b, "sender-b")
         .await
         .unwrap();
@@ -886,4 +888,144 @@ async fn thousands_of_requests_through_redpanda_all_come_back_to_the_right_calle
     assert_eq!(wrong, 0);
     assert_eq!(rp.mock.calls(), N, "each ran exactly once");
     assert_eq!(rp.sender.parked(), 0);
+}
+
+/// Job calls on a real broker: the jobs topic is read whole by every
+/// processor, so a call reaches both, and the one whose server has the job
+/// answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_call_reaches_every_processor_and_the_owner_answers() {
+    let brokers = require_broker!();
+    let prefix = format!("rp{}", &uuid::Uuid::now_v7().simple().to_string()[20..28]);
+    let server = |name: &'static str| {
+        MockInference::start(move |req| {
+            if req.target == "/v1/jobs" {
+                Answer::ok(format!(r#"[{{"id":"job-{name}"}}]"#))
+            } else if req.target == format!("/v1/jobs/job-{name}") {
+                Answer::ok(format!(r#"{{"id":"job-{name}","server":"{name}"}}"#))
+            } else {
+                Answer::status(404, r#"{"detail":"Job not found"}"#)
+            }
+        })
+    };
+    let servers = [server("a").await, server("b").await];
+    let config = |upstream: &str| {
+        let yaml = format!(
+            "version: 1
+kafka: {{ brokers: '{brokers}', consumer: {{ session_timeout: 6s }}{} }}
+completions: {{ topic: '{prefix}-completions', partitions: 4 }}
+topics: {{ {prefix}-video: {{ partitions: 2, upstream: mock }} }}
+routes: [ {{ match: {{ method: POST }}, topic: '{prefix}-video' }} ]
+upstreams: {{ mock: {{ url: '{upstream}' }} }}
+sender: {{ request_timeout: 30s, admin_listen: null }}
+processor: {{ admin_listen: null, graceful_shutdown: 5s }}
+logging: {{ level: warn }}
+jobs:
+  topic: '{prefix}-jobs'
+  partitions: 2
+  upstream: mock
+  heartbeat: 200ms
+  processor_timeout: 3s
+  timeout: 15s
+  routes:
+    - name: jobs
+      paths: ['/v1/jobs/{{job}}']
+      probe: '/v1/jobs/{{job}}'
+      lists: ['/v1/jobs']
+",
+            security_yaml()
+        );
+        parse_with_env(&yaml, std::path::Path::new("rp.yml"), Mode::Both, &|_| None)
+            .unwrap_or_else(|e| panic!("bad test config: {e}\n{yaml}"))
+    };
+    let sender_config = config("http://127.0.0.1:9");
+    let created = admin::create_missing(&sender_config, &admin::topic_specs(&sender_config))
+        .await
+        .expect("creating topics");
+    assert!(
+        created.iter().all(|r| r.status == Status::Created),
+        "{created:?}"
+    );
+
+    let bus = KafkaBus::connect(&sender_config, "test-sender").expect("connecting to the broker");
+    let metrics = Metrics::new("test");
+    let Started {
+        sender,
+        completions,
+        presence,
+    } = sender::start(&sender_config, bus.as_ref(), &metrics, "test-sender")
+        .await
+        .unwrap();
+    let (stop, rx) = watch::channel(false);
+    tokio::spawn(sender::pump(sender.clone(), completions, rx.clone()));
+    tokio::spawn(sender::pump_presence(
+        sender.clone(),
+        presence.expect("the config has a jobs section"),
+        rx.clone(),
+    ));
+    let listener = server::bind("127.0.0.1:0".parse().unwrap(), false).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(server::serve(
+        sender.clone(),
+        listener,
+        ServeOptions {
+            header_read_timeout: Duration::from_secs(5),
+            max_header_bytes: 64 * 1024,
+            graceful_shutdown: Duration::from_secs(5),
+        },
+        wait_stop(rx.clone()),
+    ));
+    let mut processors = Vec::new();
+    for (i, server) in servers.iter().enumerate() {
+        let name = format!("test-processor-{i}");
+        let processor_config = config(&server.url());
+        let bus: Arc<dyn Bus> =
+            KafkaBus::connect(&processor_config, &name).expect("connecting to the broker");
+        let processor =
+            Processor::start(&processor_config, bus, &Metrics::new("test"), &name, None)
+                .await
+                .unwrap();
+        let rx = rx.clone();
+        processors.push(tokio::spawn(async move { processor.run(rx).await }));
+    }
+    let heard = || {
+        metrics
+            .render()
+            .lines()
+            .any(|l| l.trim() == "portal_sender_processors 2")
+    };
+    for _ in 0..300 {
+        if heard() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(heard(), "the sender never heard from both processors");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let get = |target: &'static str| {
+        let base = base.clone();
+        async move { send(&base, "GET", target, &[], Bytes::new()).await }
+    };
+    for name in ["a", "b", "a", "b"] {
+        let r = get(if name == "a" {
+            "/v1/jobs/job-a"
+        } else {
+            "/v1/jobs/job-b"
+        })
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        assert_eq!(r.json()["server"], name);
+    }
+    let r = get("/v1/jobs/nope").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
+    assert_eq!(r.json()["detail"], "Job not found");
+    let r = get("/v1/jobs").await;
+    assert_eq!(r.json().as_array().unwrap().len(), 2, "{}", r.text());
+    assert!(r.headers.get("x-portal-list-incomplete").is_none());
+
+    let _ = stop.send(true);
+    for p in processors {
+        p.await.unwrap().unwrap();
+    }
 }

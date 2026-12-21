@@ -453,6 +453,7 @@ mod tests {
                 ),
             ],
             body: Bytes::from_static(b"{}"),
+            job: None,
         }
     }
 
