@@ -16,7 +16,6 @@ from typing import Any, List, Optional
 
 from utils.model_naming import slugify_model_id
 from workflow_module.engine_types import EvalLimitMode
-from workflows.eval_shard import ShardError, parse_eval_shard, shard_doc_ids
 
 from llm_module.request_overrides import (
     agent_kwargs_with_request_body,
@@ -294,14 +293,6 @@ def resolve_task_names(task: Any, runtime_config: Any = None) -> List[str]:
     limit_mode = _get_limit_mode(runtime_config)
     if limit_mode is not None and limit_mode in agentic_config.task_names_map:
         return agentic_config.task_names_map[limit_mode]
-    shard = getattr(runtime_config, "eval_shard", None)
-    if isinstance(shard, str) and shard:
-        if not agentic_config.task_names:
-            raise ShardError(
-                f"--eval-shard needs {task.task_name}'s task_names listed in its config"
-            )
-        index, count = parse_eval_shard(shard)
-        return shard_doc_ids(sorted(agentic_config.task_names), index, count)
     return agentic_config.task_names
 
 

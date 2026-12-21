@@ -21,7 +21,10 @@ import textwrap
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from reference_config.agentic_traces.agentic_traces_config import AGENTIC_TRACES_CONFIGS
-from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+from reference_config.evals.eval_config import (
+    ALL_EVAL_CONFIGS,
+    TERMINAL_BENCH_4_1_GPU_TASKS,
+)
 from workflows.model_spec import (
     get_perf_reference_map,
     load_templates_from_yaml,
@@ -33,6 +36,7 @@ from workflows.workflow_types import DeviceTypes, EvalLimitMode
 ERGO = "Amazon-FMR/Ergo"
 ERGO_BF16 = "Amazon-FMR/Ergo-bf16"
 GPQA = "gpqa_diamond_cot_zeroshot"
+EIGHT_HOURS = 8 * 60 * 60
 
 
 def _specs(repo):
@@ -69,7 +73,7 @@ def _task(repo, name):
 
 
 def test_ergo_runs_ioannis_plan_gpqa_terminal_bench_and_tau3():
-    # issue #5686's plan of record; AA-Omniscience stays Ergo-bf16's (its grader needs an OpenAI key)
+    # issue #5686's plan of record
     assert [t.task_name for t in ALL_EVAL_CONFIGS[ERGO].tasks] == [
         GPQA,
         "terminal_bench_4_1",
@@ -77,50 +81,36 @@ def test_ergo_runs_ioannis_plan_gpqa_terminal_bench_and_tau3():
     ]
 
 
-# Terminal-Bench 4.1's tasks that ask for a GPU (task.toml environment.gpus = 1, H100; checked on every task.toml at
-# harbor-framework/terminal-bench tag v4.1.0, which has 66). The Kubernetes sandbox of KIX1 has none, and Harbor raises at
-# trial creation ("Task requires 1 GPU(s) but EnvironmentType.KUBERNETES ..."), which aborts the whole job: tt-shield
-# smoke run 49398852913 lost its two running trials 25 minutes in.
-TERMINAL_BENCH_GPU_TASKS = {
-    "terminal-bench/fp8-rmsnorm-gemm",
-    "terminal-bench/jax-speedrun-gpu",
-    "terminal-bench/math-eval-grader",
-}
-
-
-def test_ergo_terminal_bench_is_ergo_bf16s_without_the_gpu_tasks():
+def test_ergo_terminal_bench_is_ergo_bf16s_with_five_trials_and_the_eight_hour_limit():
     task, bf16_task = (
         _task(ERGO, "terminal_bench_4_1"),
         _task(ERGO_BF16, "terminal_bench_4_1"),
     )
     config, bf16_config = task.agentic_eval_config, bf16_task.agentic_eval_config
-    assert TERMINAL_BENCH_GPU_TASKS <= set(bf16_config.task_names)
-    assert not TERMINAL_BENCH_GPU_TASKS & set(config.task_names)
-    assert (
-        len(config.task_names)
-        == len(bf16_config.task_names) - len(TERMINAL_BENCH_GPU_TASKS)
-        == config.n_tasks
-    )
-    # the CI-nightly subset: Ioannis's first 20 tasks of the dataset have one GPU task (fp8-rmsnorm-gemm), which his
-    # H200 run left unscored, so 19 are graded (9 of them solved = 47.37); the first 19 without the GPU tasks are those
-    assert task.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 19
-    # the CI-long subset (seven tasks chosen by seed) has none of them
-    assert not TERMINAL_BENCH_GPU_TASKS & set(
-        config.task_names_map[EvalLimitMode.CI_LONG]
-    )
+    # Ergo-bf16's list is the 63 tasks that need no GPU. The Kubernetes sandbox of KIX1 has none, and Harbor raises at
+    # trial creation for a task that asks for one, which aborts the whole job: tt-shield smoke run 49398852913 lost its
+    # two running trials 25 minutes in.
+    assert not set(TERMINAL_BENCH_4_1_GPU_TASKS) & set(config.task_names)
+    assert list(config.task_names) == list(bf16_config.task_names)
+    assert len(config.task_names) == config.n_tasks == 63
+    # the CI-nightly subset is the first 20 of them, graded against the H200 reference (9 of 20, so 8 pass)
+    assert task.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 20
+    assert task.score == bf16_task.score
+    # one trial fewer than the release's six slots (tt-shield's exabox docs keep a client's concurrency below the slot
+    # pool), and the tasks' own agent limit (every task.toml sets 28,800 s): left unset, the runner's stall check
+    # budgets 3,600 s a task plus its overhead and stopped tt-shield run 49420543165 after 129 minutes
+    assert config.n_concurrent_trials == 5
+    assert config.agent_timeout_sec == EIGHT_HOURS
     # everything else is Ergo-bf16's task unchanged: the agent reaches the model through the run's own server and name
     restored = replace(
         task,
         agentic_eval_config=replace(
-            config, task_names=bf16_config.task_names, n_tasks=bf16_config.n_tasks
+            config,
+            n_concurrent_trials=bf16_config.n_concurrent_trials,
+            agent_timeout_sec=bf16_config.agent_timeout_sec,
         ),
-        limit_samples_map={**task.limit_samples_map, EvalLimitMode.CI_NIGHTLY: 20},
     )
     assert restored == bf16_task
-    # the order of the remaining tasks is the dataset's, as in Ergo-bf16's list
-    assert list(config.task_names) == [
-        t for t in bf16_config.task_names if t not in TERMINAL_BENCH_GPU_TASKS
-    ]
 
 
 def test_ergo_tau3_is_ergo_bf16s_with_the_user_simulator_and_verifier_on_our_name():

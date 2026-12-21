@@ -802,6 +802,16 @@ TERMINAL_BENCH_4_1_TASKS = (
     "terminal-bench/wal-recovery-ordering",
     "terminal-bench/wdm-design",
 )
+# The tasks whose task.toml asks for a GPU (gpus = 1, H100) at TERMINAL_BENCH_4_1_DATASET_REF.
+TERMINAL_BENCH_4_1_GPU_TASKS = (
+    "terminal-bench/fp8-rmsnorm-gemm",
+    "terminal-bench/jax-speedrun-gpu",
+    "terminal-bench/math-eval-grader",
+)
+# Ergo runs the 63 tasks that need no GPU.
+ERGO_TERMINAL_BENCH_TASKS = tuple(
+    t for t in TERMINAL_BENCH_4_1_TASKS if t not in TERMINAL_BENCH_4_1_GPU_TASKS
+)
 # Ergo's ci-long subset: random.Random(20261205).sample(7) of the 66 tasks.
 ERGO_TERMINAL_BENCH_SUBSET = (
     "terminal-bench/batched-eval-parity",
@@ -818,11 +828,6 @@ ERGO_TERMINAL_BENCH_SUBSET = (
 # venv that include_path is normally joined with.
 _K2_HORIZON_LM_EVAL_TASKS = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "lm_eval_tasks", "k2_horizon"
-)
-
-# AA-Omniscience v1.1 task; its grade.py scores the run with the card's LLM grader.
-_AA_OMNISCIENCE_LM_EVAL_TASKS = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "lm_eval_tasks", "aa_omniscience"
 )
 
 # Per-request client timeout for QwQ-32B r1_* tasks (lm-eval local-completions
@@ -14503,44 +14508,22 @@ _eval_config_list = [
                 },
             ),
             EvalTask(
-                task_name="aa_omniscience",
-                include_path=_AA_OMNISCIENCE_LM_EVAL_TASKS,
-                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
-                max_concurrent=3,
-                # The d-gen Dynamo frontend serves /v1/chat/completions.
-                use_chat_api=True,
-                thinking=True,
-                # Keep <ctrl2> so grade.py can drop the reasoning.
-                request_body={"skip_special_tokens": False},
-                model_kwargs={
-                    "max_length": 1048576,
-                    "timeout": 7200,
-                },
-                gen_kwargs={
-                    "max_gen_toks": 131072,
-                    # Ergo's end-of-turn token (tokenizer_config eos_token).
-                    "until": ["<ctrl100>"],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_p": 0.99,
-                    "stream": "true",
-                },
-            ),
-            EvalTask(
                 task_name="terminal_bench_4_1",
                 workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
                 score=EvalTaskScore(
                     published_score=49.0,
                     published_score_ref="https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-                    gpu_reference_score=52.38,
-                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
-                    # CI nightly runs the dataset's first 20 tasks (registry
-                    # order, not alphabetical); fp8-rmsnorm-gemm needs a GPU and
-                    # errors unscored, so 19 are graded.
+                    # The H200 run's 66 tasks re-scored without the three GPU
+                    # tasks: 33 of the 62 that scored (cumulative-layout-shift
+                    # errored unscored).
+                    gpu_reference_score=53.23,
+                    gpu_reference_score_ref="H200 run without TERMINAL_BENCH_4_1_GPU_TASKS: 33/62, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                    # CI nightly runs the first 20 non-GPU tasks in registry
+                    # order (not alphabetical).
                     mode_reference_scores={
                         EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                            score=47.37,
-                            ref="H200 run on the first 20 tasks: 9 of 19 scored; needs 8/19, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
+                            score=45.0,
+                            ref="H200 run on the first 20 non-GPU tasks: 9/20; needs 8/20, https://github.com/tenstorrent/tt-inference-server/issues/5686#issuecomment-7510376444",
                             tolerance=0.10,
                         ),
                     },
@@ -14554,11 +14537,11 @@ _eval_config_list = [
                     dataset="terminal-bench/terminal-bench",
                     dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
                     agent="mini-swe-agent",
-                    n_concurrent_trials=3,
+                    n_concurrent_trials=6,
                     n_attempts=1,
                     n_attempts_map={EvalLimitMode.CI_LONG: 3},
-                    n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
-                    task_names=list(TERMINAL_BENCH_4_1_TASKS),
+                    n_tasks=len(ERGO_TERMINAL_BENCH_TASKS),
+                    task_names=list(ERGO_TERMINAL_BENCH_TASKS),
                     task_names_map={
                         EvalLimitMode.CI_LONG: list(ERGO_TERMINAL_BENCH_SUBSET)
                     },
@@ -14650,9 +14633,10 @@ _eval_config_list = [
 # Amazon-FMR/Ergo: the MXFP4 checkpoint under its own name, as tt-shield's exabox 2P2D release serves it.
 # lm-eval sends hf_model_repo as the request's model, so the release needs a config of that name. Its tasks are
 # Ergo-bf16's (whose H200 references ran these same MXFP4 weights, #5686), issue #5686's plan of record: GPQA at the
-# release's six users, and Terminal-Bench 4.1 and tau3 banking unchanged except that tau3's user simulator and
-# verifier call the model by this name, and that Terminal-Bench leaves out its GPU tasks. The agentic two need the
-# ergo parsers (agentic-models #420's patched tt-d-gen images); AA-Omniscience stays Ergo-bf16's.
+# release's six users, and Terminal-Bench 4.1 (the 63 tasks that need no GPU) and tau3 banking unchanged except that
+# tau3's user simulator and verifier call the model by this name, and that Terminal-Bench runs five trials at once
+# (below the release's six slots) under the tasks' own eight-hour agent limit. The agentic two need the ergo parsers
+# (agentic-models #420's patched tt-d-gen images).
 _ERGO_BF16_TASKS = {
     task.task_name: task
     for config in _eval_config_list
@@ -14660,25 +14644,12 @@ _ERGO_BF16_TASKS = {
     for task in config.tasks
 }
 _ERGO_BF16_TAU3 = _ERGO_BF16_TASKS["tau3_bench_banking"]
-# Terminal-Bench 4.1's tasks that ask for a GPU (task.toml environment.gpus = 1, H100; checked on all 66 task.toml files at
-# harbor-framework/terminal-bench tag v4.1.0). The Kubernetes sandbox of KIX1 has no GPU, and Harbor raises at trial
-# creation ("Task requires 1 GPU(s) but EnvironmentType.KUBERNETES ..."), which aborts the whole job and cancels the
-# running trials (tt-shield smoke run 49398852913, 25 minutes in). Ioannis's H200 CI-nightly run took the dataset's first
-# 20 tasks, left the one GPU task among them (fp8-rmsnorm-gemm) unscored and graded 19; the first 19 tasks without the
-# GPU tasks are those 19.
-_ERGO_TERMINAL_BENCH_GPU_TASKS = frozenset(
-    {
-        "terminal-bench/fp8-rmsnorm-gemm",
-        "terminal-bench/jax-speedrun-gpu",
-        "terminal-bench/math-eval-grader",
-    }
-)
 _ERGO_BF16_TERMINAL_BENCH = _ERGO_BF16_TASKS["terminal_bench_4_1"]
-_ERGO_TERMINAL_BENCH_CPU_TASKS = [
-    name
-    for name in _ERGO_BF16_TERMINAL_BENCH.agentic_eval_config.task_names
-    if name not in _ERGO_TERMINAL_BENCH_GPU_TASKS
-]
+# Terminal-Bench 4.1's own agent limit: all 66 task.toml files (harbor-framework/terminal-bench tag v4.1.0) set the agent
+# timeout_sec to 28,800. Passing it keeps that limit exact for Harbor (an override equal to each task's own) and tells
+# the runner's stall check what to budget: unset, it budgets 3,600 s a task plus its overhead, which stopped
+# tt-shield run 49420543165 after 129 minutes with trials still working.
+_ERGO_TERMINAL_BENCH_AGENT_TIMEOUT_SEC = 8 * 60 * 60
 _eval_config_list.append(
     EvalConfig(
         hf_model_repo="Amazon-FMR/Ergo",
@@ -14688,13 +14659,9 @@ _eval_config_list.append(
                 _ERGO_BF16_TERMINAL_BENCH,
                 agentic_eval_config=replace(
                     _ERGO_BF16_TERMINAL_BENCH.agentic_eval_config,
-                    task_names=_ERGO_TERMINAL_BENCH_CPU_TASKS,
-                    n_tasks=len(_ERGO_TERMINAL_BENCH_CPU_TASKS),
+                    n_concurrent_trials=5,
+                    agent_timeout_sec=_ERGO_TERMINAL_BENCH_AGENT_TIMEOUT_SEC,
                 ),
-                limit_samples_map={
-                    **_ERGO_BF16_TERMINAL_BENCH.limit_samples_map,
-                    EvalLimitMode.CI_NIGHTLY: 19,
-                },
             ),
             replace(
                 _ERGO_BF16_TAU3,
