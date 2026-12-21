@@ -6479,6 +6479,63 @@ _eval_config_list = [
     #   - The deployment serves one request at a time, so a full 198-question
     #     run is sequential.
     # =========================================================================
+    # =========================================================================
+    # DeepSeek-V4.1-Flash-1214 on the Blaze d-gen P/D deployment (exabox, 1P1D):
+    # the MiMo-V2.6-Flash-RL d-gen config below, with DeepSeek's own sampling.
+    #   - Sampling is the model card's recommendation (temperature=1.0,
+    #     top_p=1.0).
+    #   - No reference score yet, so the score is informational.
+    #   - The deployment serves four requests at a time and 65536 positions
+    #     per request.
+    # =========================================================================
+    EvalConfig(
+        hf_model_repo="deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        tasks=[
+            EvalTask(
+                # R1-style zero-shot reasoning GPQA Diamond: the model reasons
+                # then emits a final answer; the task's extractor scores
+                # exact_match,none.
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="no published GPQA-Diamond score for the 1214 checkpoint",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref="no GPU reference run yet",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                # Chat endpoint so the server applies the chat template and
+                # reasoning parser.
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 65536,
+                },
+                # stream=false is REQUIRED: lm-eval's local-chat-completions
+                # streaming parser raises KeyError 'message' on every response.
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 32 * 1024,
+                    # Never empty: the Dynamo frontend rejects `stop: []` with 400
+                    # "Stop sequences array cannot be empty". DeepSeek's EOS
+                    # token; generation still ends at the model's EOS.
+                    "until": ["<｜end▁of▁sentence｜>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.05,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
     EvalConfig(
         hf_model_repo="XiaomiMiMo/MiMo-V2.6-Flash-RL",
         tasks=[

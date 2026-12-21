@@ -4123,6 +4123,29 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# DeepSeek-V4.1-Flash-1214 on the Blaze d-gen P/D deployment on exabox, 1P1D on two galaxies (decode: tt-blaze's
+# DeepSeek-V4.1-Flash reload ring, one galaxy; prefill: tt-metal's deepseek_v41_flash_d_p runner, one galaxy; chart
+# values in tt-orchestration charts/ttop-pmix-disaggregated-dgen/values/values.dsv41-flash.yaml). Remote-served like
+# the MiMo entries: evaluated against the dynamo frontend via `--server-url`; the device entry lets the model resolve
+# through MODEL_SPECS / EVAL_CONFIGS. max_concurrency is the chart's global.pd.maxSlots (4); max_context is
+# global.model.maxSeqLen (65536, the ring's reload.MAX_SEQ_LEN). The parsers are the dgen-workers'
+# (--reasoning-parser deepseek_v41, --tool-call-parser deepseek_v41).
+- weights:
+    - deepseek-ai/DeepSeek-V4.1-Flash-1214
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 4
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+  metadata:
+    deepseek-ai/DeepSeek-V4.1-Flash-1214:
+      remote_api_model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+      reasoning_parser_name: deepseek_v41
+      tool_call_parser_name: deepseek_v41
+
 # MiMo-V2.6-Flash-MOPD on the Blaze d-gen P/D deployment on exabox: the -RL setup above with the MOPD checkpoint, the
 # same model implementation (tt-orchestration values.mimo-v2.6-flash-mopd.yaml, at agentic-models main 166a553a:
 # Mooncake store, tt-d-gen 50af33e3). Remote-served like the -RL entry; its GPU eval config above grades the runs
