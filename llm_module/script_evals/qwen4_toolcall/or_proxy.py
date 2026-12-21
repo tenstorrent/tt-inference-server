@@ -14,7 +14,8 @@ import os, http.client, http.server, json, select, socket, sys, time, threading,
 
 PORT, UP, LOG = int(sys.argv[1]), sys.argv[2].rstrip("/"), sys.argv[3]
 UP_TIMEOUT = float(os.environ.get("UP_TIMEOUT", "7200"))
-WATCH_S = float(os.environ.get("OR_PROXY_WATCH_S", "0.5"))  # client-disconnect poll interval
+# client-disconnect poll interval
+WATCH_S = float(os.environ.get("OR_PROXY_WATCH_S", "0.5"))
 UP_AUTH = "Bearer " + os.environ.get("UP_API_KEY", "EMPTY")
 DROP = ("provider", "plugins", "models", "transforms", "route", "usage")
 LK = threading.Lock()
@@ -84,7 +85,8 @@ class ClientWatch:
             r, _, _ = select.select([self.sock], [], [], WATCH_S)
             if not r:
                 return False
-            return self.sock.recv(1, socket.MSG_PEEK) == b""  # EOF; any data (a pipelined request) is not a close
+            # EOF; any data (a pipelined request) is not a close
+            return self.sock.recv(1, socket.MSG_PEEK) == b""
         except (OSError, ValueError):
             return True
 
@@ -131,9 +133,11 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b)
             return None, None, 404
         u = urllib.parse.urlsplit(UP + t)
-        conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(
-            u.hostname, u.port, timeout=UP_TIMEOUT
-        )
+        conn = (
+            http.client.HTTPSConnection
+            if u.scheme == "https"
+            else http.client.HTTPConnection
+        )(u.hostname, u.port, timeout=UP_TIMEOUT)
         try:
             return self._relay_on(conn, method, u, t, body)
         finally:
@@ -198,7 +202,8 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(c), c))
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
-            except (OSError, http.client.HTTPException):  # client gone (or upstream cut): close upstream now
+            # client gone (or upstream cut): close upstream
+            except (OSError, http.client.HTTPException):
                 watch.gone = watch.gone or not self._client_alive()
                 watch.close_upstream()
                 return t, b"".join(chunks), 499 if watch.gone else st

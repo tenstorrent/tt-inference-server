@@ -8,12 +8,13 @@ disconnect handling turns into an abort. The proxy runs as a subprocess, as tool
 
 import http.server
 import json
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -37,7 +38,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
     watching its connection; {"stream": true} sends one SSE event every 0.1 s for "hold" seconds."""
 
     protocol_version = "HTTP/1.1"
-    events = []  # (kind, time)
+    events: ClassVar[list] = []  # (kind, time)
 
     def log_message(self, *a):
         pass
@@ -87,7 +88,9 @@ class Stub(http.server.BaseHTTPRequestHandler):
                 return
             time.sleep(0.05)
         Stub.events.append(("finished", time.time()))
-        b = json.dumps({"choices": [{"message": {"content": "ok"}}], "echo": q}).encode()
+        b = json.dumps(
+            {"choices": [{"message": {"content": "ok"}}], "echo": q}
+        ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
@@ -157,7 +160,10 @@ def test_non_stream_relays_the_response(proxy):
     s.close()
     assert data.startswith(b"HTTP/1.1 200")
     body = json.loads(data.split(b"\r\n\r\n", 1)[1])
-    assert body["echo"] == {"model": "m", "hold": 0.2}  # OpenRouter-only fields dropped, the rest forwarded
+    assert body["echo"] == {
+        "model": "m",
+        "hold": 0.2,
+    }  # OpenRouter-only fields dropped, the rest forwarded
     time.sleep(0.2)
     rec = json.loads(log.read_text().splitlines()[-1])
     assert rec["status"] == 200 and rec["dropped"] == ["provider"]
@@ -178,7 +184,7 @@ def test_non_stream_client_disconnect_aborts_upstream_within_5s(proxy):
 
 
 def test_stream_client_disconnect_aborts_upstream_within_5s(proxy):
-    port, log = proxy
+    port, _log = proxy
     s = _send(port, {"model": "m", "hold": 60, "stream": True})
     s.settimeout(5)
     assert s.recv(4096).startswith(b"HTTP/1.1 200")  # streaming started
@@ -190,7 +196,7 @@ def test_stream_client_disconnect_aborts_upstream_within_5s(proxy):
 
 
 def test_stream_relays_to_the_end(proxy):
-    port, log = proxy
+    port, _log = proxy
     s = _send(port, {"model": "m", "hold": 0.5, "stream": True})
     s.settimeout(10)
     data = b""
