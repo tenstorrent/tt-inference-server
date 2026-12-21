@@ -17148,7 +17148,7 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                         EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
                             score=67.5,
                             ref="local p150 GPQA on the first 40 questions: 27/40 (bring-up release build "
-                            "9e3b32d36df, run 20261220T030438Z, 2026-12-20); needs 22/40",
+                            "9e3b32d36df, run 20261220T030438Z, 2026-12-20); needs 24/40",
                             tolerance=0.10,
                         ),
                     },
