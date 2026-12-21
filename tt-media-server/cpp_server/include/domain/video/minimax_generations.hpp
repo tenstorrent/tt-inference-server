@@ -6,7 +6,10 @@
 #include <json/json.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -92,6 +95,21 @@ inline void checkSize(const Json::Value& body) {
   }
 }
 
+/** The request's `seed`, or a random one in [0, 2^31 - 1] when it has none, as
+ *  the Python server picks it. Throws MediaRequestError(422) for a non-integer.
+ */
+inline Json::Value seedOrRandom(const Json::Value& body) {
+  if (body.isMember("seed") && !body["seed"].isNull()) {
+    if (!body["seed"].isIntegral()) {
+      throw MediaRequestError(422, "seed must be an integer");
+    }
+    return body["seed"];
+  }
+  static thread_local std::mt19937 generator{std::random_device{}()};
+  return Json::Value(std::uniform_int_distribution<Json::Int>(
+      0, std::numeric_limits<int32_t>::max())(generator));
+}
+
 }  // namespace detail
 
 /** A Ref2VA generations submit body as the body of
@@ -128,12 +146,7 @@ inline Json::Value miniMaxRef2vaBody(const Json::Value& body) {
     }
     out["duration"] = body["duration"];
   }
-  if (body.isMember("seed") && !body["seed"].isNull()) {
-    if (!body["seed"].isIntegral()) {
-      throw MediaRequestError(422, "seed must be an integer");
-    }
-    out["seed"] = body["seed"];
-  }
+  out["seed"] = detail::seedOrRandom(body);
 
   Json::Value references(Json::objectValue);
   for (const char* group : {"images", "videos", "audios"}) {
@@ -220,21 +233,18 @@ inline Json::Value miniMaxFl2vaBody(const Json::Value& body) {
     }
     out["duration"] = body["duration"];
   }
-  if (body.isMember("seed") && !body["seed"].isNull()) {
-    if (!body["seed"].isIntegral()) {
-      throw MediaRequestError(422, "seed must be an integer");
-    }
-    out["seed"] = body["seed"];
-  }
+  out["seed"] = detail::seedOrRandom(body);
   // A generations job is always polled: never the synchronous mp4 reply.
   out["async"] = true;
   return out;
 }
 
 /** A video job record (`VideoJob::toPublicJson()`) as the generations `Job`:
- *  `outputs` once it is completed, with the download path relative to the
- *  server's base URL. */
-inline Json::Value miniMaxGenerationsJob(const Json::Value& job) {
+ *  `outputs` once it is completed. The output URL is `url` (a presigned
+ *  output store URL) or, when that is empty, the download path relative to
+ *  the server's base URL. */
+inline Json::Value miniMaxGenerationsJob(const Json::Value& job,
+                                         const std::string& url = {}) {
   const std::string id = job["id"].asString();
   const std::string status = job["status"].asString();
   Json::Value out;
@@ -248,7 +258,7 @@ inline Json::Value miniMaxGenerationsJob(const Json::Value& job) {
     const Json::Value& params = job["request_parameters"];
     Json::Value output;
     output["type"] = "video";
-    output["url"] = "v1/jobs/" + id + "/content/0";
+    output["url"] = url.empty() ? "v1/jobs/" + id + "/content/0" : url;
     output["content_type"] = "video/mp4";
     if (params["seed"].isIntegral()) output["seed"] = params["seed"];
     output["prompt"] = params["prompt"];
