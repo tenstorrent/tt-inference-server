@@ -11,6 +11,7 @@
 
 using tt::services::AdmitResult;
 using tt::services::admitInOrder;
+using tt::services::streamsWithoutBatchPlace;
 
 namespace {
 
@@ -97,4 +98,14 @@ TEST(TtsAdmission, AServerThatFilledMeanwhileRejectsAfterReleasingTheLock) {
   EXPECT_NE(seenTask, nullptr) << "the late rejection gets the prepared task";
   EXPECT_EQ(copy, "task");
   EXPECT_TRUE(rejectedWithLockFree);
+}
+
+TEST(TtsAdmission, EveryAdmittedStreamNeedsABatchPlaceOfItsOwn) {
+  // As deployed: as many places as admitted streams, or more.
+  EXPECT_EQ(streamsWithoutBatchPlace(1000, 1000), 0u);
+  EXPECT_EQ(streamsWithoutBatchPlace(512, 1000), 0u);
+  // Fewer places than admitted streams: the rest can wait for one.
+  EXPECT_EQ(streamsWithoutBatchPlace(1000, 600), 400u);
+  // The server's default batch size of 1 with any real capacity.
+  EXPECT_EQ(streamsWithoutBatchPlace(1000, 1), 999u);
 }

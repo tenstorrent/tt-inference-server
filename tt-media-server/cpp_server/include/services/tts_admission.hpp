@@ -52,4 +52,14 @@ AdmitResult admitInOrder(std::mutex& lock, size_t capacity, Inflight inflight,
   return AdmitResult::FullAfterPrepare;
 }
 
+// The scheduler keeps at most `maxBatchSize` streams inside a chunk at once
+// (TTS_MAX_BATCH_SIZE); a stream takes one of these places for every chunk.
+// When the service admits more streams than there are places, a stream that
+// is already playing can find every place taken when its next chunk is due,
+// and its audio is late. Returns how many admitted streams have no place of
+// their own: 0 when the settings leave no such stream.
+inline size_t streamsWithoutBatchPlace(size_t capacity, size_t maxBatchSize) {
+  return capacity > maxBatchSize ? capacity - maxBatchSize : 0;
+}
+
 }  // namespace tt::services

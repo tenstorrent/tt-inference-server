@@ -57,6 +57,17 @@ TtsService::TtsService(config::TtsConfig config,
       runnerInUse(), capacityLimit(), ttsConfig.taskQueueCapacity,
       ttsConfig.maxUsers, ttsConfig.audioSampleRateHz, ttsConfig.audioChannels,
       this->queueManager->audioQueues.size());
+  const size_t over =
+      streamsWithoutBatchPlace(capacityLimit(), ttsConfig.maxBatchSize);
+  if (over > 0 && ttsConfig.runner_type == config::ModelRunnerType::TT_TTS) {
+    TT_LOG_WARN(
+        "[TtsService] TTS_MAX_BATCH_SIZE={} is below the {} requests the "
+        "service admits: {} of them have no place of their own in the "
+        "scheduler. Under load a playing stream can wait for a place before "
+        "its next chunk, and its audio is then late. Set TTS_MAX_BATCH_SIZE "
+        "to at least {}.",
+        ttsConfig.maxBatchSize, capacityLimit(), over, capacityLimit());
+  }
 }
 
 TtsService::~TtsService() { stop(); }
