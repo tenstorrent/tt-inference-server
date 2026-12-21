@@ -2396,6 +2396,87 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 3,
                 },
             ),
+            EvalTask(
+                task_name="tau3_bench_airline",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # No published or GPU reference score for this domain yet.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.10,
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-airline-*"],
+                    # A single served instance is shared by the agent,
+                    # the simulated user, and the Natural Language verifier.
+                    n_concurrent_trials=40,
+                    n_attempts=1,
+                    n_tasks=50,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=3600,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 1.0,
+                        "max_steps": 200,
+                        # Default is 120s; a single reasoning user-sim turn under
+                        # load can exceed that and trip an MCP request timeout.
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 120,
+                    },
+                    # NOTE: values injected here are passed to the Harbor
+                    # container verbatim. Unlike the task.toml env, the
+                    # "${VAR:-default}" template syntax is NOT resolved on this
+                    # path, so use literal values -- a templated model name
+                    # reaches litellm unexpanded and fails with "LLM Provider
+                    # NOT provided". OPENAI_BASE_URL / OPENAI_API_KEY are
+                    # injected into environment.env by build_harbor_config after
+                    # runtime authentication configures the endpoint.
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/zai-org/GLM-5.3",
+                    },
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/zai-org/GLM-5.3",
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+            ),
+            EvalTask(
+                # AA-Omniscience v1.1 public set (300 questions). The run records the responses;
+                # lm_eval_tasks/aa_omniscience/grade.py scores them with the card's LLM grader.
+                task_name="aa_omniscience",
+                include_path=_AA_OMNISCIENCE_LM_EVAL_TASKS,
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=80,
+                # The d-gen Dynamo frontend serves /v1/chat/completions. Its reasoning parser
+                # keeps the reasoning out of the content, so the response is the final answer.
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 400 * 1024,
+                    "timeout": 7200,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 131072,
+                    # https://huggingface.co/zai-org/GLM-5.3
+                    "until": ["<|endoftext|>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "stream": "true",
+                },
+            ),
         ],
     ),
     EvalConfig(
