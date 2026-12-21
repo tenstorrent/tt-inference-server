@@ -2337,6 +2337,9 @@ templates:
         NEMO_DECODE_CLOCK: ""
         NEMO_PREFILL_CHUNK: "4096"
         NEMO_BURST_HINT: "/tmp/nemochonk-burst-hint"
+        # Packed experts (~90 GiB, written on first start) on the persistent cache_root volume; the model's
+        # default is $HF_HOME/tt-nemochonk/<revision>, and vLLM containers get no HF_HOME.
+        NEMO_CACHE_DIR: "/home/container_app_user/cache_root/tt-nemochonk/734979ee6f2e51b194a223139ce58b00f7a6dde2"
         NEMO_COALESCE_MS: "12"
         NEMO_COLD_FINISH: "1"
         VLLM_RPC_TIMEOUT: "7200000"
