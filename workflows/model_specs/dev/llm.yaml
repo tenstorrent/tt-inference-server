@@ -956,6 +956,71 @@ templates:
               tolerance: 0.10
               ref: "QB2 CI LiveCodeBench v6, 96/131 (tt-shield run 45719501496); needs 86/131"
 
+# google/gemma-4-12B-it (text decoder only) on one Blackhole chip (P150) from the
+# tenstorrent/agentic-models package gemma_4_12b_it_p150 (tenstorrent/agentic-models#574;
+# tt-model-bringup on one chip of a QB2 p300c card, release commit 9e3b32d36df on tt-metal
+# 37178622, 2026-12-19/20; shipped on the agentic-models pins, tt-metal 57d4ca8d). A separate port
+# from gemma4_12b_qb2: one fused decode program per layer (BFP8 weights streamed on 16 cores, a
+# batch-invariant attention stage on the rest), bf16 KV pool sized from measured DRAM (7339
+# 32-token blocks), 16 slots, the full 262144 context, prefill chunk 4096, worker L1 1386560 B.
+# Thinking on by default; card sampling is the generation-config default (T 1.0, top_p 0.95,
+# top_k 64, on the device sampler). The adapter registers through EXTRA_MODELS_DIR and switches on
+# its opt-in tt-metal SDPA patch and its plugin capability. Same values as the package's
+# vllm/tti_spec.yaml. Default impl on P150: no other impl serves this model on that device.
+- weights:
+    - google/gemma-4-12B-it
+  impl: gemma4_12b_p150
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P150
+      max_concurrency: 16
+      max_context: 262144
+      default_impl: true
+      env_vars:
+        MESH_DEVICE: "(1, 1)"
+        EXTRA_MODELS_DIR: /home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it_p150
+        TT_MESH_GRAPH_DESC_PATH: /home/container_app_user/tt-metal/tt_metal/fabric/mesh_graph_descriptors/p150_mesh_graph_descriptor.textproto
+        # The bring-up served with trace allocation tracking on (a replay over a live buffer fails loudly).
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        VLLM_RPC_TIMEOUT: "300000"
+      vllm_args:
+        revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+        tokenizer_revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+        hf-overrides: '{"architectures": ["TTGemma4P150ForCausalLM"]}'
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "262144"
+        max_num_batched_tokens: "4096"
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        async-scheduling: true
+        reasoning-parser: gemma4
+        enable-auto-tool-choice: true
+        tool-call-parser: gemma4
+        # Thinking on for the card evals (the chat template suppresses it otherwise); requests may override it.
+        default-chat-template-kwargs: '{"enable_thinking": true}'
+      override_tt_config:
+        sample_on_device_mode: all
+        trace_mode: all
+        trace_region_size: 100000000
+        enable_model_warmup: true
+        worker_l1_size: 1386560
+  status: COMPLETE
+  has_builtin_warmup: true
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    google/gemma-4-12B-it:
+      reasoning_parser_name: gemma4
+      tool_call_parser_name: gemma4
+      # GPQA Diamond graded against this port's own bring-up result on the first 40 questions,
+      # plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets
+      # (EVAL_CONFIG_VARIANTS["gemma4-12b-p150"] in reference_config/evals/eval_config.py).
+      eval_config_variant: gemma4-12b-p150
+
 # Dedicated Gemma 4 26B A4B implementation (single user): selectable with --impl gemma4-26b-a4b-qb2; the QB2 default
 # is the tt_transformers entry below (32 users, the MTP speculative contract).
 - weights:

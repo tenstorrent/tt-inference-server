@@ -9387,6 +9387,43 @@
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
             }
+        ],
+        "p150": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the QB2 agentic-models entries; the release sweep is reported ungated. First single-chip (P150) agentic-models entry.",
+                    "Theoretical: bf16 weight-streaming roofline on one Blackhole chip at ~560 GB/s, over the decoder plus the LM head (tied to the input embedding, read once per decoded token; the embedding lookup reads one row and is excluded; vision and audio towers not served); config.json arithmetic:",
+                    "attention 2.41B (40 sliding layers x 47.2M: q 15.7M + k 7.9M + v 7.9M + o 15.7M; 8 full layers x 64.9M: q 31.5M + k=v 2.0M + o 31.5M) + MLP 8.49B (48 x 177.0M) + LM head 1.01B",
+                    "= 11.91B params = 23.8 GB bf16 on 1 chip = 42.5 ms per step = 23.5 t/s/u; dense TTFT floor two step-times = 85 ms.",
+                    "All weights of this port are BFP8 (LM head included; about 12.65 GB streamed per step), below the bf16 bytes of the roofline, so the measured decode exceeds the bf16 ceiling.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates at TOP_PERF (tolerance 0.3, the runner-spread cap of the QB2 entries).",
+                    "Measured: bring-up release commit 9e3b32d36df on tt-metal 37178622 (2026-12-20, one chip of a QB2 p300c card as a p150, served through vLLM), 128/128 c1, 3 warm runs:",
+                    "TTFT 70 ms, TPOT 27.8 ms (36.2 t/s/u), 36.2 tok/s. To be replaced with the agentic-models CI benchmarks run on the shipped pins.",
+                    "Tier: COMPLETE (36.2 >= 11.75 t/s/u, 3.1x margin; TTFT 70 <= 170 ms, 2.4x margin)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "gemma4_12b_p150",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 85,
+                        "tput_user": 23.5,
+                        "tput": 23.5
+                    },
+                    "measured": {
+                        "ttft_ms": 70.0,
+                        "tput_user": 36.2,
+                        "tput": 36.2,
+                        "tolerance": 0.3
+                    }
+                }
+            }
         ]
     },
     "allenai/olmOCR-2-7B-1025": {

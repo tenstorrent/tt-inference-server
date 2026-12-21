@@ -1325,6 +1325,30 @@
           }
         }
       ]
+    },
+    {
+      "devices": [
+        "p150"
+      ],
+      "impls": [
+        "gemma4_12b_p150"
+      ],
+      "models": [
+        "google/gemma-4-12B-it"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "The single-chip (p150) agentic-models gemma-4-12B-it spec (gemma4_12b_p150). Known failures are waived in the dev spec known_issues.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
     }
   ]
 }

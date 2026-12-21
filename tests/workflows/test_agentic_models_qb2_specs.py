@@ -48,6 +48,32 @@ QB2_IMPLS = {
     "nanbeige43_33b_qb2": ("Nanbeige/Nanbeige4.3-33B", True),
 }
 
+# Single-card agentic-models impls: impl_id -> (HF repo, device, default on that device).
+# They link at their own agentic-models revision.
+SINGLE_CARD_IMPLS = {
+    "gemma4_12b_p150": ("google/gemma-4-12B-it", DeviceTypes.P150, True),
+}
+
+
+@pytest.mark.parametrize("impl_id", sorted(SINGLE_CARD_IMPLS))
+def test_single_card_impl_is_default_only_where_it_is_the_only_impl(impl_id):
+    repo, device, default = SINGLE_CARD_IMPLS[impl_id]
+    specs = [
+        spec
+        for template in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        for spec in template.expand_to_specs()
+        if spec.device_type == device
+        and spec.inference_engine == InferenceEngine.VLLM.value
+        and spec.hf_model_repo == repo
+    ]
+    own = next(s for s in specs if s.impl.impl_id == impl_id)
+    others = [s for s in specs if s.impl.impl_id != impl_id]
+    assert own.device_model_spec.default_impl is default
+    assert default is (not others)
+    assert own.impl.repo_url == AGENTIC_MODELS_URL
+    resolved = resolve_model_spec(specs, model=repo, device=device.name.lower())
+    assert resolved.impl.impl_id == impl_id
+
 
 def _p300x2_specs():
     return [
@@ -95,11 +121,11 @@ def test_agentic_models_impls_link_at_their_own_revision():
         for impl_id, impl in _IMPL_REGISTRY.items()
         if impl.repo_url == AGENTIC_MODELS_URL
     }
-    assert set(agentic) == set(QB2_IMPLS)
+    assert set(agentic) == set(QB2_IMPLS) | set(SINGLE_CARD_IMPLS)
     assert {
         impl.code_revision
         for impl_id, impl in agentic.items()
-        if impl_id != "nanbeige43_33b_qb2"
+        if impl_id != "nanbeige43_33b_qb2" and impl_id not in SINGLE_CARD_IMPLS
     } == {AGENTIC_MODELS_QB2_REVISION}
     tt_metal = [
         impl
@@ -238,7 +264,7 @@ def test_agentic_models_impl_is_recognised_by_its_repository():
         impl_id
         for impl_id, impl in _IMPL_REGISTRY.items()
         if is_agentic_models_impl(impl)
-    } == set(QB2_IMPLS)
+    } == set(QB2_IMPLS) | set(SINGLE_CARD_IMPLS)
     assert not is_agentic_models_impl(None)
 
 

@@ -1290,6 +1290,16 @@
         "Nanbeige/Nanbeige4.3-33B"
       ]
     },
+    "google/gemma-4-12B-it": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p150"
+      ],
+      "id_name": "google--gemma-4-12B-it",
+      "weights": [
+        "google/gemma-4-12B-it"
+      ]
+    },
     "flux2_klein": {
       "id_name": "flux2-klein",
       "weights": [

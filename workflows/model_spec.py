@@ -519,6 +519,18 @@ gemma4_12b_qb2_impl = ImplSpec(
     code_path="src/agentic_models/models/gemma_4_12b_it/vllm",
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
+# google/gemma-4-12B-it on one Blackhole chip (P150) from the tenstorrent/agentic-models package
+# gemma_4_12b_it_p150 (architecture TTGemma4P150ForCausalLM, registered through EXTRA_MODELS_DIR),
+# a separate tt-model-bringup port: one fused decode program per layer, BFP8 weights, bf16 KV.
+# agentic-models #574 (draft) head; its own revision, after the shared one.
+AGENTIC_MODELS_GEMMA4_12B_P150_REVISION = "cda69cf299997bd836017b27f39f4d2d436329dc"
+gemma4_12b_p150_impl = ImplSpec(
+    impl_id="gemma4_12b_p150",
+    impl_name="gemma4-12b-p150",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/gemma_4_12b_it_p150/vllm",
+    code_revision=AGENTIC_MODELS_GEMMA4_12B_P150_REVISION,
+)
 # C++ Blaze media server. Remote SUPER_CLUSTER catalog entries use this.
 blaze_impl = ImplSpec(
     impl_id="blaze",
@@ -677,6 +689,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "gemma4_dflash_contract": gemma4_dflash_contract_impl,
     "gemma4_31b_qb2": gemma4_31b_qb2_impl,
     "gemma4_12b_qb2": gemma4_12b_qb2_impl,
+    "gemma4_12b_p150": gemma4_12b_p150_impl,
     "gemma4_26b_a4b_qb2": gemma4_26b_a4b_qb2_impl,
     "granite42_30b_qb2": granite42_30b_qb2_impl,
     "qwen38_27b_qb2": qwen38_27b_qb2_impl,

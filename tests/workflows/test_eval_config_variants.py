@@ -43,6 +43,8 @@ QB2_VARIANTS = {
     "gemma4_12b_qb2": (GEMMA, "gemma4-12b-qb2"),
     "qwen36_27b_qb2": (QWEN27, "qwen36-27b-qb2"),
     "qwen36_35b_a3b_qb2": (QWEN35, "qwen36-35b-a3b-qb2"),
+    # The single-chip (P150) gemma-4-12B-it agentic-models profile.
+    "gemma4_12b_p150": (GEMMA, "gemma4-12b-p150"),
 }
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
 QB2_ONLY_REPOS = {

@@ -1147,6 +1147,11 @@ _ORNITH_CODING_SAMPLING = _QB2Sampling(
 _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
     temperature=1.0, top_p=0.95, presence_penalty=0.0
 )
+# gemma-4-12B-it model-card sampling (temperature 1.0, top_p 0.95, top_k 64), thinking on per
+# request; top_k 64 is inside the gemma4-12b-p150 device sampler (top-64).
+_GEMMA4_CARD_SAMPLING = _QB2Sampling(
+    temperature=1.0, top_p=0.95, top_k=64, chat_template_kwargs=_THINKING_ON
+)
 
 
 def _qb2_one_of_five_score() -> EvalTaskScore:
@@ -17117,6 +17122,75 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 max_output_tokens=80 * 1024,
             ),
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # gemma4_12b_p150 (agentic-models gemma_4_12b_it_p150, one Blackhole chip): GPQA Diamond
+    # graded against this port's own bring-up result, plus the QB2 five-task Terminal-Bench 2.1
+    # and SWE-bench Verified subsets. The tt_transformers and gemma4_12b_qb2 profiles keep
+    # their own configs.
+    "gemma4-12b-p150": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            # The bring-up's GPQA Diamond setting (138/198 = 69.7 on the release build; three
+            # runs pooled 425/594 = 71.5): thinking on, card sampling, 65536 output tokens.
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=78.8,
+                    published_score_ref="https://ai.google.dev/gemma/docs/core/model_card_4",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local p150 accuracy on exactly those questions; tolerance
+                    # 0.10 keeps P(fail) under 5% for a binomial at the local rate.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=67.5,
+                            ref="local p150 GPQA on the first 40 questions: 27/40 (bring-up release build "
+                            "9e3b32d36df, run 20261220T030438Z, 2026-12-20); needs 22/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                thinking=True,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 65536,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 64,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # The QB2 five-task subsets with the card sampling (thinking on), 96K input /
+            # 32K output as the gemma4-12b-qb2 profile.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_GEMMA4_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_GEMMA4_CARD_SAMPLING),
         ],
     ),
 }
