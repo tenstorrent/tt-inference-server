@@ -16998,12 +16998,12 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 score=replace(
                     task.score,
                     # tolerance 0.10 keeps P(fail) under 5% for a binomial at the reference rate
-                    # (2.1% at 56/80; TTI rule: round(score/100*n) >= floor(n*ref/100*0.9), or the
+                    # (2.4% at 63/80; TTI rule: round(score/100*n) >= floor(n*ref/100*0.9), or the
                     # shortfall within 1.96 binomial SE).
                     mode_reference_scores={
                         EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                            score=70.0,
-                            ref="p300 bring-up GPQA Diamond on the first 80 questions: 56/80 (release model code 027c884b645, 2026-12-19, thinking on, T=1.0 top-p 0.95 top-k 64, 32K cap); needs 50/80",
+                            score=78.75,
+                            ref="p300 CI GPQA Diamond on the first 80 questions: 63/80 (agentic-models run 50884016036, full set 146/198 = 73.74, 2026-12-21, this task's protocol); needs 56/80",
                             tolerance=0.10,
                         ),
                     },
