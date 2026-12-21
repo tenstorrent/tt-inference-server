@@ -43,6 +43,8 @@ QB2_VARIANTS = {
     "gemma4_12b_qb2": (GEMMA, "gemma4-12b-qb2"),
     "qwen36_27b_qb2": (QWEN27, "qwen36-27b-qb2"),
     "qwen36_35b_a3b_qb2": (QWEN35, "qwen36-35b-a3b-qb2"),
+    # One p300 card (P300, agentic-models gemma_4_12b_it_p300), not QB2; same rule.
+    "gemma4_12b_p300": (GEMMA, "gemma4-12b-p300"),
 }
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
 QB2_ONLY_REPOS = {
@@ -163,6 +165,34 @@ def test_qb2_variants_replace_the_shared_qwen36_configs():
         for name in ("qwen36-27b-qb2", "qwen36-35b-a3b-qb2")
     }
     assert limits == {"qwen36-27b-qb2": 80, "qwen36-35b-a3b-qb2": 40}
+
+
+def test_gemma_p300_variant_keeps_the_shared_gpqa_task_with_its_own_ci_bar():
+    shared = next(
+        t for t in ALL_EVAL_CONFIGS[GEMMA].tasks if t.task_name == "r1_gpqa_diamond"
+    )
+    variant = EVAL_CONFIG_VARIANTS["gemma4-12b-p300"]
+    assert _names(variant.tasks) == [
+        "r1_gpqa_diamond",
+        "terminal_bench_2_1",
+        "swe_bench_verified",
+    ]
+    gpqa = variant.tasks[0]
+    # Same request protocol as the shared task (the A100 reference's); only the ci-nightly
+    # subset and its bar are this profile's.
+    assert (
+        dataclasses.replace(
+            gpqa,
+            score=dataclasses.replace(
+                gpqa.score, mode_reference_scores=shared.score.mode_reference_scores
+            ),
+            limit_samples_map=shared.limit_samples_map,
+        )
+        == shared
+    )
+    assert gpqa.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 80
+    assert gpqa.score.mode_reference_scores[EvalLimitMode.CI_NIGHTLY].tolerance == 0.10
+    assert gpqa.score.gpu_reference_score == shared.score.gpu_reference_score == 74.24
 
 
 def test_resolve_eval_config_uses_variant_only_when_named():

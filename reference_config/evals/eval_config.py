@@ -16984,6 +16984,47 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
         ],
     ),
+    # gemma4_12b_p300 (agentic-models gemma_4_12b_it_p300, one p300 card, TP2): the shared GPQA
+    # Diamond task unchanged (the protocol of the A100 bf16 reference 74.24: thinking on, T=1.0 /
+    # top-k 20 / top-p 0.95, 124K cap, all 198 without a limit mode) with this profile's own
+    # ci-nightly bar on the first 80 questions in dataset order, plus the QB2 five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each) as for gemma4-12b-qb2.
+    # The other gemma-4-12B-it profiles keep their configs.
+    "gemma4-12b-p300": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            replace(
+                task,
+                score=replace(
+                    task.score,
+                    # tolerance 0.10 keeps P(fail) under 5% for a binomial at the reference rate
+                    # (2.1% at 56/80; TTI rule: round(score/100*n) >= floor(n*ref/100*0.9), or the
+                    # shortfall within 1.96 binomial SE).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=70.0,
+                            ref="p300 bring-up GPQA Diamond on the first 80 questions: 56/80 (release model code 027c884b645, 2026-12-19, thinking on, T=1.0 top-p 0.95 top-k 64, 32K cap); needs 50/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            )
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
+        ]
+        + [
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
     # qwen36_27b_qb2 (agentic-models qwen3_6_27b): GPQA Diamond plus the QB2 five-task
     # Terminal-Bench 2.1 and SWE-bench Verified subsets. The qwen36_blackhole and quetzal
     # profiles keep the shared Qwen/Qwen3.6-27B config.
