@@ -259,6 +259,12 @@ The seams exist for each; none was needed to meet the brief.
   reference would lift it at the price of another dependency.
 - **Metering of job-based APIs.** See *What the queue does and does not meter*: holding a slot
   until a job is done needs the processor to speak each API's job protocol.
+- **Remembering where a job is.** Every call about a job asks every server (section 9). A sender
+  could remember the owner and address the call to its processor alone, at the price of a cache
+  that has to be right when a server restarts.
+- **Streaming a job's output.** A download travels as one completion, whole in memory and under
+  the completions topic's message limit. Streaming it would need a chunked completion protocol
+  (as streaming responses would) or a direct HTTP path to the owner.
 - **TLS and authentication on the sender.** It is an internal component, behind whatever
   authenticates callers; put TLS and authentication there. This matters because the caller's
   `Authorization` is not queued by default (`sender.drop_request_headers`: it would sit on the
@@ -273,16 +279,19 @@ src/
   config/        YAML schema (strict), units, loader (env expansion, validation of everything at once),
                  redaction (what `check` may print)
   routing.rs     the route table: method / path glob / path regex / header predicates -> topic, first match wins
-  envelope.rs    the wire format: request and completion <-> record headers + body
+  jobs.rs        the job routes: which paths are calls about a job, where the id is, the probe, the lists
+  envelope.rs    the wire format: request, completion and presence <-> record headers + body
   bus/           the only layer that knows about Kafka
     mod.rs         Producer / Consumer / Bus traits
-    kafka.rs       librdkafka implementation (producer, task consumers, completions reader)
+    kafka.rs       librdkafka implementation (producer, task consumers, completions reader, broadcast reader)
     memory.rs      in-process implementation with the same semantics, plus failure injection
     offsets.rs     in-order commits for out-of-order completions
     admin.rs       topic provisioning and verification
   sender/        HTTP server, route -> envelope -> produce -> wait -> replay; pending-request table; reply pump
+                 (jobs.rs: a job call to every processor, the verdicts put together, who the processors are)
   processor/     per-topic consumers, concurrency slots, upstream client with retries, completions
-                 (publish.rs: a completion is retried until its caller's deadline)
+                 (publish.rs: a completion is retried until its caller's deadline;
+                 jobs.rs: answer job calls for the server next to it, say "I am here")
   http/          listener, admin endpoints, path normalization, header hygiene
   observability/ Prometheus metrics, logging
   cli.rs         sender | processor | check | explain | topics create|list
@@ -290,3 +299,64 @@ examples/mock_inference.rs   a stand-in inference server for benchmarks and `doc
 scripts/bench.sh             oha -> sender -> Redpanda -> processor -> mock, against the direct path
 tests/                       memory-bus integration tests; shipped config and CLI tests; Redpanda tests (need a broker)
 ```
+
+## 9. Jobs: every processor answers for its own server
+
+**The problem.** An inference server keeps a job in its own memory: the job table and the result
+files die with the process. A call about a job has to be answered by the server that accepted it,
+and with several servers behind one address nothing knows which one that is.
+
+**The decision.** No new component and no shared state. One processor runs next to each
+inference server, and a call about a job is asked of all of them over the bus that is already
+there:
+
+```text
+  sender ──► jobs topic (read whole by every processor, no group)
+                 │
+     processor A ├─► probe A: 404  ──► verdict not_mine ─┐
+     processor B ├─► probe B: 200  ──► the call ──► owner ├─► completions ──► sender
+     processor C └─► probe C: 404  ──► verdict not_mine ─┘
+```
+
+- **The jobs topic is a broadcast.** Task topics are read through a consumer group, so a record
+  goes to one processor. The jobs topic is read by every processor with `assign` at the end
+  offset, the way a sender reads its completions partition: a record goes to all of them, and
+  one that starts later does not replay old calls.
+- **The probe decides, the call follows.** A processor first asks its server the route's
+  read-only probe. Only a `2xx` there makes it send the call itself. So a call that changes a job
+  reaches one server, the owner, although every processor saw it. A status poll is the probe.
+- **Verdicts ride on completions.** A processor answers on the sender's completions partition
+  with `tt-verdict`: `owner`, `not_mine`, `denied`, `unknown`, or `list`. The sender takes the
+  first `owner` or `denied` and does not wait for the rest.
+- **"Not found" needs every processor.** A `404` is passed on only when every processor that was
+  there when the call went out said `not_mine`, none of them went away since, none said
+  `unknown`, and no processor left within `jobs.departure_grace`. Otherwise the answer is
+  `503 owner_unknown`: the job may be on the server that did not answer. A wrong `404` makes a
+  client drop a job that exists; a `503` makes it ask again.
+- **Presence tells the sender who "every processor" is.** Each processor produces a small record
+  to the jobs topic every `jobs.heartbeat`, and the senders read the topic for those. A
+  processor produces its first one, and is already reading the topic, before it takes its first
+  task: a job cannot exist on a server the senders do not know. A sender that has listened for
+  less than two heartbeats does not say "not found" yet.
+- **Job calls have their own slots.** They do not draw on a topic's `concurrency`, or a poll
+  would wait behind the generation it asks about.
+- **Lists are joined, and say when they are incomplete.** Each server lists its own jobs; the
+  sender concatenates the arrays without re-encoding an item. If a server cannot be asked, the
+  caller still gets the jobs of the others, with `x-portal-list-incomplete` set to the number of
+  servers left out. The body stays the API's plain array, so the header is the only mark.
+
+**What it costs.** Every call about a job costs a round trip through the brokers and one probe
+per server; nothing is remembered. A download is one completion: whole in memory at both ends,
+at most `processor.max_response_bytes`, and stored on the brokers for the retention of the
+completions topic. `Range` is passed to the owner, so a larger file can be fetched in pieces.
+
+### Alternatives that were rejected
+
+- **A router in front of the servers** (a separate HTTP service that probes every server, caches
+  the owner and streams the call through). It streams downloads and adds a fraction of a
+  millisecond, but it is one more thing to deploy, and it needs to discover the servers by
+  itself.
+- **A shared job store inside the media server.** Every server would read and write job records
+  and result files in one place. That changes the media server and adds a dependency to it.
+- **Sticky routing by a hash of the job id.** The id is issued by the server after the submit
+  was already placed, so it cannot choose the server.
