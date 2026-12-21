@@ -16605,7 +16605,8 @@ _eval_config_list = [
                     agent_timeout_sec=2 * 60 * 60,
                     agent_kwargs={
                         "parser_name": "json",
-                        "temperature": 1.0,
+                        # greedy: an A/B against the card's temperature 1.0 on the same deployment
+                        "temperature": 0.0,
                         # the card's 128Ki output; input + output inside the deployment's
                         # 1044480-token window, with room for Terminus' token count running
                         # ~5% under Ripple's tokenizer (a prompt over the window is a 400)
