@@ -6482,11 +6482,12 @@ _eval_config_list = [
     # =========================================================================
     # DeepSeek-V4.1-Flash-1214 on the Blaze d-gen P/D deployment (exabox, 1P1D):
     # the MiMo-V2.6-Flash-RL d-gen config below, with DeepSeek's own sampling.
-    #   - Sampling is the model card's recommendation (temperature=1.0,
-    #     top_p=1.0).
+    #   - Thinking mode at reasoning effort "high", the chat template's
+    #     defaults, so the request sets neither.
+    #   - Sampling: temperature=1.0 and top_p=1.0 (the model card), top_k=32.
+    #   - Up to 100000 generated tokens: the deployment holds 131072
+    #     positions per request and serves four requests at a time.
     #   - No reference score yet, so the score is informational.
-    #   - The deployment serves four requests at a time and 65536 positions
-    #     per request.
     # =========================================================================
     EvalConfig(
         hf_model_repo="deepseek-ai/DeepSeek-V4.1-Flash-1214",
@@ -6514,13 +6515,13 @@ _eval_config_list = [
                 # reasoning parser.
                 use_chat_api=True,
                 model_kwargs={
-                    "max_length": 65536,
+                    "max_length": 128 * 1024,
                 },
                 # stream=false is REQUIRED: lm-eval's local-chat-completions
                 # streaming parser raises KeyError 'message' on every response.
                 gen_kwargs={
                     "stream": "false",
-                    "max_gen_toks": 32 * 1024,
+                    "max_gen_toks": 100000,
                     # Never empty: the Dynamo frontend rejects `stop: []` with 400
                     # "Stop sequences array cannot be empty". DeepSeek's EOS
                     # token; generation still ends at the model's EOS.
@@ -6528,6 +6529,7 @@ _eval_config_list = [
                     "do_sample": "true",
                     "temperature": 1.0,
                     "top_p": 1.0,
+                    "top_k": 32,
                 },
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.05,

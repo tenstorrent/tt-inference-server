@@ -4128,7 +4128,7 @@ templates:
 # values in tt-orchestration charts/ttop-pmix-disaggregated-dgen/values/values.dsv41-flash.yaml). Remote-served like
 # the MiMo entries: evaluated against the dynamo frontend via `--server-url`; the device entry lets the model resolve
 # through MODEL_SPECS / EVAL_CONFIGS. max_concurrency is the chart's global.pd.maxSlots (4); max_context is
-# global.model.maxSeqLen (65536, the ring's reload.MAX_SEQ_LEN). The parsers are the dgen-workers'
+# global.model.maxSeqLen (131072). The parsers are the dgen-workers'
 # (--reasoning-parser deepseek_v41, --tool-call-parser deepseek_v41).
 - weights:
     - deepseek-ai/DeepSeek-V4.1-Flash-1214
@@ -4137,7 +4137,7 @@ templates:
   device_model_specs:
     - device: SUPER_CLUSTER
       max_concurrency: 4
-      max_context: 65536  # 64 * 1024
+      max_context: 131072  # 128 * 1024
       default_impl: true
   status: EXPERIMENTAL
   metadata:
