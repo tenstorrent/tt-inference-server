@@ -48,7 +48,7 @@ QB2_IMPLS = {
 # Agentic impls frozen at their own release revision, not the shared QB2 revision: impl_id -> code_revision.
 RC_IMPLS = {
     "qwen4_35b_a3b_qb2_or1m": "d7ae3b0e9d9468ec2686ab7c1848af15f23b3c4b",
-    "qwen4_35b_a3b_qb2_or1m_spec": "2eb13fb0f455ead6b80f4a861a8779d6259098c7",
+    "qwen4_35b_a3b_qb2_or1m_spec": "12335bdc9362d802eac225244e4898d616c6337c",
 }
 
 
