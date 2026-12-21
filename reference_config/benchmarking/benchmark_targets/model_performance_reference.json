@@ -9397,9 +9397,9 @@
                     "= 11.91B params = 23.8 GB bf16 on 1 chip = 42.5 ms per step = 23.5 t/s/u; dense TTFT floor two step-times = 85 ms.",
                     "All weights of this port are BFP8 (LM head included; about 12.65 GB streamed per step), below the bf16 bytes of the roofline, so the measured decode exceeds the bf16 ceiling.",
                     "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates at TOP_PERF (tolerance 0.3, the runner-spread cap of the QB2 entries).",
-                    "Measured: bring-up release commit 9e3b32d36df on tt-metal 37178622 (2026-12-20, one chip of a QB2 p300c card as a p150, served through vLLM), 128/128 c1, 3 warm runs:",
-                    "TTFT 70 ms, TPOT 27.8 ms (36.2 t/s/u), 36.2 tok/s. To be replaced with the agentic-models CI benchmarks run on the shipped pins.",
-                    "Tier: COMPLETE (36.2 >= 11.75 t/s/u, 3.1x margin; TTFT 70 <= 170 ms, 2.4x margin)."
+                    "Measured: agentic-models Manual QB2 vLLM Test benchmarks run 50882491934 (2026-12-21, qb2-120-p03t02, device p150 device-id 0) of package cda69cf29 on tt-metal 57d4ca8d, 128/128 c1 n=8:",
+                    "TTFT 69.1 ms, TPOT 27.8 ms (36.0 t/s/u), 35.6 tok/s. Bring-up (release commit 9e3b32d36df on tt-metal 37178622, 2026-12-20): 70 ms / 27.8 ms (36.2 t/s/u).",
+                    "Tier: COMPLETE (36.0 >= 11.75 t/s/u, 3.1x margin; TTFT 69.1 <= 170 ms, 2.5x margin)."
                 ],
                 "isl": 128,
                 "osl": 128,
@@ -9417,9 +9417,9 @@
                         "tput": 23.5
                     },
                     "measured": {
-                        "ttft_ms": 70.0,
-                        "tput_user": 36.2,
-                        "tput": 36.2,
+                        "ttft_ms": 69.1,
+                        "tput_user": 36.0,
+                        "tput": 35.6,
                         "tolerance": 0.3
                     }
                 }
