@@ -367,17 +367,21 @@ engine_tts::TtsSchedulerParams makeEngineTtsParams(
   // pages in flight, i.e. B >= P * m, so B has to be free to exceed m — which
   // is why TTS_PAGE_WIDTH exists and B is no longer clamped to the wire.
   //
-  // TTS_PAGE_WIDTH=0 (the default) keeps the old coupling: m follows B. Either
-  // way m is clamped to the wire limit, so an oversized B cannot corrupt page
-  // assembly. m must still match the m the launched device pipeline was
+  // TTS_PAGE_WIDTH=0 (the default) keeps the old coupling: m follows B, up to
+  // the default 8-row wire. Either way m is clamped, so an oversized B cannot
+  // corrupt page assembly; a width above the wire's rows (TTS_WIRE_ROWS, read
+  // by the engine) is refused by TtsScheduler at start-up. m must still match
+  // the m the launched device pipeline was
   // compiled for: the socket descriptor carries no width field, so a mismatch
   // is a silent misread of every page rather than an error.
   static_assert(tt::config::defaults::TTS_PAGE_WIDTH_MAX ==
                     engine_pipeline::MAX_PAGE_ROWS,
                 "TTS_PAGE_WIDTH_MAX must track pipeline::MAX_PAGE_ROWS");
   const size_t resolvedPageWidth =
-      std::min(config.pageWidth != 0 ? config.pageWidth : config.maxBatchSize,
-               tt::config::defaults::TTS_PAGE_WIDTH_MAX);
+      config.pageWidth != 0
+          ? std::min(config.pageWidth, tt::config::defaults::TTS_PAGE_WIDTH_MAX)
+          : std::min(config.maxBatchSize,
+                     tt::config::defaults::TTS_PAGE_WIDTH_FOLLOW_MAX);
   params.page_width = static_cast<uint32_t>(resolvedPageWidth);
   params.speech_end_token = tt::utils::tts_tokenizer::tokenIdFor(
       tokenizer, tt::utils::tts_tokenizer::SPEECH_END_TOKEN);

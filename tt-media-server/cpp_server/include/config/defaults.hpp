@@ -179,10 +179,15 @@ constexpr size_t TTS_MAX_BATCH_SIZE = 1;
 // TTS_MAX_BATCH_SIZE", which reproduces the behaviour from before the two
 // knobs were split.
 constexpr size_t TTS_PAGE_WIDTH = 0;
-// Hard wire limit on m: BlazeWireCodec::BATCH == pipeline::MAX_PAGE_ROWS == 8.
-// Mirrored here (rather than included) so this header stays engine-agnostic;
-// blaze_tts_scheduler_factory.cpp static_asserts the two against each other.
-constexpr size_t TTS_PAGE_WIDTH_MAX = 8;
+// Hard limit on m: pipeline::MAX_PAGE_ROWS == 16 (the wire carries 8 or 16
+// rows, the engine's TTS_WIRE_ROWS, default 8, which must match the device and
+// be at least m). Mirrored here (rather than included) so this header stays
+// engine-agnostic; blaze_tts_scheduler_factory.cpp static_asserts the two
+// against each other.
+constexpr size_t TTS_PAGE_WIDTH_MAX = 16;
+// With TTS_PAGE_WIDTH=0, m follows TTS_MAX_BATCH_SIZE up to the default 8-row
+// wire only; a 16-row page is always asked for by name.
+constexpr size_t TTS_PAGE_WIDTH_FOLLOW_MAX = 8;
 constexpr size_t TTS_AUDIO_QUEUE_CAPACITY = 1024;
 // Tokenizers shared by the HTTP threads for prompt preparation, built in
 // parallel before the server listens. A request holds one for one encode
