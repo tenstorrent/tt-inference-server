@@ -602,6 +602,16 @@ nanbeige43_33b_qb2_impl = ImplSpec(
     code_revision="6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00",
 )
 
+# mistralai/NemoChonk-Nano-95B-A7B-Preview TP4 (hybrid MoE, 512 experts / 10 active)
+nemochonk_nano_qb2_impl = ImplSpec(
+    impl_id="nemochonk_nano_qb2",
+    impl_name="nemochonk-nano-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nemochonk_nano_95b_a7b_preview/vllm",
+    # agentic-models #576 (draft; PR head until it merges): the NemoChonk package on tt-metal 57d4ca8d; its own revision.
+    code_revision="f581c16e2489dd4dc14069ebad5d93e12b71c2d0",
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -689,6 +699,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
+    "nemochonk_nano_qb2": nemochonk_nano_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,

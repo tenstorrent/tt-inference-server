@@ -46,6 +46,8 @@ QB2_IMPLS = {
     "k2_horizon_mova_qb2": ("IFM/K2-Horizon-MoVA-36B-A4B", True),
     # Nanbeige links at its own agentic-models revision (its package lands after the shared one).
     "nanbeige43_33b_qb2": ("Nanbeige/Nanbeige4.3-33B", True),
+    # NemoChonk links at its own agentic-models revision (its package is on tt-metal 57d4ca8d).
+    "nemochonk_nano_qb2": ("mistralai/NemoChonk-Nano-95B-A7B-Preview", True),
 }
 
 
@@ -99,7 +101,7 @@ def test_agentic_models_impls_link_at_their_own_revision():
     assert {
         impl.code_revision
         for impl_id, impl in agentic.items()
-        if impl_id != "nanbeige43_33b_qb2"
+        if impl_id not in ("nanbeige43_33b_qb2", "nemochonk_nano_qb2")
     } == {AGENTIC_MODELS_QB2_REVISION}
     tt_metal = [
         impl

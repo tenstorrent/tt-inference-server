@@ -2195,6 +2195,190 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# mistralai/NemoChonk-Nano-95B-A7B-Preview TP4, hybrid MoE (72 layers, 512 routed experts / 10 active, ~6.0B
+# parameters read per token) from the tenstorrent/agentic-models package nemochonk_nano_95b_a7b_preview (bring-up:
+# tt-metal 0057aa75c29 on 37178622, m1, Dec 2026; ported to 57d4ca8d in the package). The bring-up's standard
+# profile verbatim (package provenance/launch_standard.json): 16 slots, 73728 context, 4096-token prefill chunks,
+# no prefix caching, packed BFP8 experts, decode traces, on-device sampling with the card defaults (T 1.0, min_p
+# 0.005), direct answers by default (enable_thinking false, reasoning_effort low). The model's settings are
+# import-time NEMO_* env, so all of them are listed. The checkpoint is Mistral-native (params.json, tekken.json,
+# consolidated shards, no config.json): vLLM reads the package's text config (hf_config_path) and the local
+# Tekken tokenizer. No revision pin: setup_host cannot fetch a pinned checkpoint without config.json; the adapter
+# checks the downloaded commit is 734979ee and stops otherwise. The scheduler and the middleware share the burst
+# hint file; importing the middleware installs the model's Mistral chat bridge in the API server. First start packs
+# ~90 GiB of expert weights under $HF_HOME/tt-nemochonk (later starts read it).
+# Licence: Mistral 5 Ecosystem Open-Weight (modified MIT): keep the "2026 - Mistral" notice; Model-as-a-Service
+# operators and organisations above USD 1B revenue need a separate commercial licence from Mistral.
+- weights:
+    - mistralai/NemoChonk-Nano-95B-A7B-Preview
+  impl: nemochonk_nano_qb2
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  # The repo name's last NNB is the active count (7B): set the floors explicitly. Disk: 63 GB checkpoint + ~97 GB
+  # packed experts + kernel caches. RAM: estimate (no server RSS was recorded in the bring-up).
+  min_disk_gb: 200
+  min_ram_gb: 96
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 73728
+      max_tokens_all_users_override: 589312
+      default_impl: true
+      tensor_cache_timeout: 7200
+      env_vars:
+        MESH_DEVICE: "P300x2"
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        TT_MODEL_CLASS_OVERRIDES: "NemoChonkForCausalLM=agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serving.adapter:NemoChonkForCausalLM"
+        VLLM_PLUGINS: "tt,tt_model_registry"
+        NEMO_PAGE_ORDER: ""
+        NEMO_DEVICE_PENALTIES: "0"
+        NEMO_RESUME_HIT_CAP: "1"
+        NEMO_REPLAY_GENERATED: "1"
+        NEMO_STANDIN: "0"
+        NEMO_KV_TOKENS: "589312"
+        NEMO_BFP8_W1: "0"
+        NEMO_PROTECT_SHARED: "0"
+        NEMO_SORT_SHARED: "0"
+        NEMO_PROTECT_4K: "0"
+        NEMO_PROTECT_GDP: ""
+        NEMO_SHADOW_V: "1"
+        NEMO_DUAL: "1"
+        NEMO_ROLLING_GDP: "1"
+        NEMO_GDP_TRANSPORT: "wave64_lag_compact_x24"
+        NEMO_GDP_INPUT: "off"
+        NEMO_GDP_CONTROL: "off"
+        NEMO_GDP_HISTORY: "off"
+        NEMO_GDP_WIDE_GATE: "off"
+        NEMO_GDP_PACK_ROUND: "off"
+        NEMO_EXPERT_READ: "half_both"
+        NEMO_EXPERT_READ_1024: ""
+        NEMO_EXPERT_READ_2048: "medium_replica"
+        NEMO_LOCAL_PLANS: "1"
+        NEMO_SHORT_READ: "carry-low"
+        NEMO_ROUTE_INPUT: "2"
+        NEMO_EARLY_TP: "5"
+        NEMO_SPLIT_EXPANSION: "16"
+        NEMO_SHORT_FOURTH: "0"
+        NEMO_WINDOW_KV: ""
+        NEMO_RETAIN_DOWN: "1"
+        NEMO_TILED_UP: "1"
+        NEMO_JOIN_FIRST: "1"
+        NEMO_DENSE_ALIAS: "0"
+        NEMO_DENSE_PIPELINE: "18"
+        NEMO_FOUR_SCATTER: "1"
+        NEMO_SHORT_PROJECTION: "1"
+        NEMO_REUSE_MIXED: "1"
+        NEMO_RETAIN_BATCH: "1"
+        NEMO_PROMPT_PRECISION: "standard"
+        NEMO_RMS_SCALE: "both"
+        NEMO_BATCH_ATTENTION_DEPTH: "4"
+        NEMO_BATCH_SHARED_DEPTH: "3"
+        NEMO_BATCH_PROJECTION: "row12_tall"
+        NEMO_GATE_FRACTION: "3"
+        NEMO_WIDE_DENSE: "0"
+        NEMO_WIDE_SHARED: "0"
+        NEMO_GDP_TP: "0"
+        NEMO_GDP_PROMPT_TP: "0"
+        NEMO_SHARED_TP: "0"
+        NEMO_DENSE_TP: "0"
+        NEMO_ROUTED_RMS: "off"
+        NEMO_ROUTED_PRECISION: "0"
+        NEMO_BATCH_ROUTE: "both14"
+        NEMO_BATCH_STAGE: "1"
+        NEMO_BATCH_TRANSFER: "10"
+        NEMO_BATCH_IDLE: "2"
+        NEMO_GDP_SHORT: "fold"
+        NEMO_SAMPLE_REGION: "64"
+        NEMO_VOCAB_STREAM: "split"
+        NEMO_BATCH_STARTUP: "3"
+        NEMO_BATCH_RETURN: "15"
+        NEMO_BATCH_UNPACK: "1"
+        NEMO_DEEP_EXPERTS: "1"
+        NEMO_GDP_GAINS: "2"
+        NEMO_ROW_DECODE: "1"
+        NEMO_STAGE_INPUT: "6"
+        NEMO_B1_TAIL: "0"
+        NEMO_B1_INPUT: "0"
+        NEMO_STAGGER_INPUT: "1"
+        NEMO_INDEX_OVERLAP: ""
+        NEMO_SPARSE_WAVES: "32"
+        NEMO_SPARSE_EXPERTS: "48"
+        NEMO_EARLY_EXPERTS: "1"
+        NEMO_STRIPE_DECODE: "1"
+        NEMO_OVERLAP_DECODE: "1"
+        NEMO_CONVERSATION_POOL: "0"
+        NEMO_BF16_MILLION: "0"
+        NEMO_EXTENDED_SCAN: "0"
+        NEMO_KV_PHASE: "0"
+        NEMO_MILLION_SCAN: "striped"
+        NEMO_RESIDENT_OPTIONS: ""
+        NEMO_PACK_PREFILL: "16"
+        NEMO_PACK_GDP: "1"
+        NEMO_PACK_JOIN: "1"
+        NEMO_PACK_DSA: "1"
+        NEMO_PACK_HEAD: "1"
+        NEMO_PACK_MIXED: "1"
+        NEMO_PREFILL_256: "0"
+        NEMO_PREFILL_1024: "0"
+        NEMO_PREFIX_SLOTS: "0"
+        NEMO_DEVICE_SEEDED_COMPANIONS: "1"
+        NEMO_DEVICE_PREFILL: "1"
+        NEMO_PREFIX_RETIRE: "0"
+        NEMO_PREFIX_CONSUMED: "0"
+        NEMO_PREFIX_TAIL: "0"
+        NEMO_PREFIX_PROMPT_ONLY: "0"
+        NEMO_PREFIX_AUDIT: ""
+        NEMO_PREFIX_GENERATED: "0"
+        NEMO_STATS: ""
+        NEMO_DECODE_CLOCK: ""
+        NEMO_PREFILL_CHUNK: "4096"
+        NEMO_BURST_HINT: "/tmp/nemochonk-burst-hint"
+        NEMO_COALESCE_MS: "12"
+        NEMO_COLD_FINISH: "1"
+        VLLM_RPC_TIMEOUT: "7200000"
+      override_tt_config:
+        trace_mode: decode_only
+        trace_region_size: 192000000
+        sample_on_device_mode: all
+        seeded_sampling_policy: auto
+        enable_model_warmup: true
+        prefill_chunk_alignment: 0
+        fabric_config: FABRIC_1D_RING
+        l1_small_size: 24576
+        worker_l1_size: 1378400
+        decode_interleave_prefill_steps: 1
+        decode_interleave_decode_steps: 16
+      vllm_args:
+        tokenizer: /home/container_app_user/cache_root/model_file_symlinks_map/NemoChonk-Nano-95B-A7B-Preview
+        tokenizer_mode: mistral
+        config_format: hf
+        hf_config_path: /home/container_app_user/agentic-models/src/agentic_models/models/nemochonk_nano_95b_a7b_preview/vllm/serving/text
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "73728"
+        max_num_batched_tokens: "4096"
+        shutdown-timeout: "45"
+        enable-chunked-prefill: true
+        no-enable-prefix-caching: true
+        enable-prompt-tokens-details: true
+        async_scheduling: true
+        default_chat_template_kwargs: '{"reasoning_effort": "low", "enable_thinking": false}'
+        reasoning_parser: mistral
+        enable_auto_tool_choice: true
+        tool_call_parser: mistral
+        generation-config: vllm
+        override_generation_config: '{"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}'
+        scheduler-cls: agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serving.burst_scheduler.CohortScheduler
+        middleware: agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serve.api.NemoChonkApi
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    mistralai/NemoChonk-Nano-95B-A7B-Preview:
+      reasoning_parser_name: mistral
+      tool_call_parser_name: mistral
+
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
 # 4x p300c QB2). EXTRA_MODELS_DIR assumes the same image layout as gemma-4-12B-it above. The TT plugin registers
