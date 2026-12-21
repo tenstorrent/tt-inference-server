@@ -184,7 +184,7 @@ def test_non_stream_client_disconnect_aborts_upstream_within_5s(proxy):
 
 
 def test_stream_client_disconnect_aborts_upstream_within_5s(proxy):
-    port, _log = proxy
+    port, log = proxy
     s = _send(port, {"model": "m", "hold": 60, "stream": True})
     s.settimeout(5)
     assert s.recv(4096).startswith(b"HTTP/1.1 200")  # streaming started
@@ -193,6 +193,11 @@ def test_stream_client_disconnect_aborts_upstream_within_5s(proxy):
     ev = _wait_event(5)
     assert ev is not None and ev[0] == "aborted", Stub.events
     assert ev[1] - t_close <= 5
+    time.sleep(0.3)
+    rows = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [r["status"] for r in rows] == [499], (
+        rows
+    )  # one row: the client-gone status, not 200 and not missing
 
 
 def test_stream_relays_to_the_end(proxy):
@@ -208,3 +213,146 @@ def test_stream_relays_to_the_end(proxy):
     s.close()
     assert data.count(b'data: {"x": 1}') >= 3
     assert _wait_event(2)[0] == "finished"
+
+
+# --- the watcher / reader race, forced deterministically ------------------------------------------------------------
+# The real watcher thread cuts the upstream at an arbitrary point. Here the cut is pinned to the worst point: the relay
+# thread is blocked in http.client's chunk-size readline of a streamed response; the watcher cuts (all of
+# close_upstream runs), and only then does that readline return - with EOF, as a read on a shut-down socket does.
+# The watcher is replaced by a manual one (no thread) and the interleave is replayed in that order on the relay thread,
+# after the client has really closed its socket. 0839e47f's close_upstream also closed the connection, which nulls the
+# response's fp under the reader: http.client's EOF handling then raises AttributeError ('NoneType' .close), the
+# handler dies and no row is logged. Wanted: one log row with 499, the upstream aborted, no exception in the handler.
+
+
+def _load_proxy(path, up, log):
+    """The proxy module, in-process, without its serve_forever line (argv as toolcall.sh passes it)."""
+    src = (
+        Path(path)
+        .read_text()
+        .replace(
+            'http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()',
+            "",
+        )
+    )
+    ns = {"__name__": "or_proxy_under_test"}
+    argv = sys.argv
+    sys.argv = ["or_proxy.py", "0", up, str(log)]
+    try:
+        exec(compile(src, str(path), "exec"), ns)  # noqa: S102 - the proxy is a script; load it in-process
+    finally:
+        sys.argv = argv
+    return ns
+
+
+def run_forced_stream_cut(proxy_path, tmp_path):
+    """Returns (log rows, stub events, client-close time, exceptions raised in the proxy's handler threads)."""
+    import http.client
+
+    Stub.events = []
+    up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    log = tmp_path / "or_proxy.jsonl"
+    ns = _load_proxy(proxy_path, f"http://127.0.0.1:{up.server_address[1]}", log)
+
+    watches = []
+
+    class ManualWatch(ns["ClientWatch"]):
+        def __init__(
+            self, client_sock, conn
+        ):  # no watcher thread: the test decides when the cut happens
+            self.sock, self.conn, self.gone = client_sock, conn, False
+            self.done = threading.Event()
+            watches.append(self)
+
+    ns["ClientWatch"] = ManualWatch
+    client_closed = threading.Event()
+
+    class HookFP:
+        """The response's socket file. 2nd readline = the next chunk-size line: the watcher cuts, then the blocked
+        read returns EOF."""
+
+        def __init__(self, fp):
+            self._fp, self._n = fp, 0
+
+        def readline(self, *a):
+            self._n += 1
+            if self._n == 2:
+                client_closed.wait(5)
+                w = watches[-1]
+                w.gone = True  # as ClientWatch._run: gone first, then the cut
+                w.close_upstream()
+                return b""  # the in-flight read, woken by the shutdown
+            return self._fp.readline(*a)
+
+        def __getattr__(self, k):
+            return getattr(self._fp, k)
+
+    real_getresponse = http.client.HTTPConnection.getresponse
+
+    def getresponse(conn):
+        r = real_getresponse(conn)
+        r.fp = HookFP(r.fp)
+        return r
+
+    errors = []  # exceptions that escaped the relay (do_POST); not the keep-alive read of a reset client afterwards
+
+    class H(ns["H"]):
+        def do_POST(self):
+            try:
+                super().do_POST()
+            except BaseException as e:
+                errors.append(e)
+                raise
+
+    class Server(http.server.ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            pass
+
+    http.client.HTTPConnection.getresponse = getresponse
+    srv = Server(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        s = _send(srv.server_address[1], {"model": "m", "hold": 60, "stream": True})
+        s.settimeout(5)
+        # read all the proxy writes before the cut point (the first event and its blank line, re-chunked per line),
+        # so no client write can fail first: the relay is then parked in the forced readline
+        want = b'f\r\ndata: {"x": 1}\n\r\n1\r\n\n\r\n'
+        data = b""
+        while want not in data:
+            chunk = s.recv(4096)
+            assert chunk, data
+            data += chunk
+        assert data.startswith(b"HTTP/1.1 200")  # streaming started
+        t_close = time.time()
+        s.close()
+        client_closed.set()
+        ev = _wait_event(5)
+        t_end = time.time() + 5
+        while time.time() < t_end and not (log.exists() and log.read_text().strip()):
+            time.sleep(0.05)
+        time.sleep(0.2)
+        rows = (
+            [json.loads(x) for x in log.read_text().splitlines()]
+            if log.exists()
+            else []
+        )
+        return rows, list(Stub.events), t_close, errors, ev
+    finally:
+        http.client.HTTPConnection.getresponse = real_getresponse
+        srv.shutdown()
+        up.shutdown()
+
+
+def test_stream_cut_mid_read_logs_499_aborts_upstream_no_exception(tmp_path):
+    rows, events, t_close, errors, ev = run_forced_stream_cut(PROXY, tmp_path)
+    assert errors == [], (
+        errors
+    )  # no exception escaped the relay (0839e47f: AttributeError / ValueError here)
+    assert [r["status"] for r in rows] == [499], (
+        rows
+    )  # exactly one row, with the client-gone status
+    assert ev is not None and ev[0] == "aborted", (
+        events
+    )  # the upstream saw the cut (vLLM aborts the request)
+    assert ev[1] - t_close <= 5

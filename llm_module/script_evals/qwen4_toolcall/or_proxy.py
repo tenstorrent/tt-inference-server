@@ -100,15 +100,15 @@ class ClientWatch:
                 self.done.wait(0)  # select() above already waited WATCH_S
 
     def close_upstream(self):
+        """Shut the upstream socket down; nothing else. This runs on the watcher thread while the relay thread may be
+        inside http.client reading the response, so it must not touch the connection / response objects
+        (conn.close() there nulls the response's fp under the reader: AttributeError / ValueError on the relay thread).
+        The reader sees EOF or an error, maps it to 499 (gone is set first) and closes the connection itself."""
         s = getattr(self.conn, "sock", None)
         try:
             if s is not None:
                 s.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        try:
-            self.conn.close()
-        except OSError:
+        except (OSError, ValueError):
             pass
 
     def stop(self):
@@ -165,6 +165,7 @@ class H(http.server.BaseHTTPRequestHandler):
             TimeoutError,
             OSError,
             http.client.HTTPException,
+            ValueError,
         ) as e:  # upstream read timeout: socket closed -> vLLM aborts the request
             if watch.gone:  # the client left first; the upstream was closed on purpose
                 return t, None, 499
@@ -201,16 +202,19 @@ class H(http.server.BaseHTTPRequestHandler):
                     chunks.append(c)
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(c), c))
                     self.wfile.flush()
+                # the upstream ended because the watcher cut it: the client is gone
+                if watch.gone:
+                    return t, b"".join(chunks), 499
                 self.wfile.write(b"0\r\n\r\n")
             # client gone (or upstream cut): close upstream
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException, ValueError):
                 watch.gone = watch.gone or not self._client_alive()
                 watch.close_upstream()
                 return t, b"".join(chunks), 499 if watch.gone else st
             return t, b"".join(chunks), st
         try:
             b = r.read()
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException, ValueError):
             if watch.gone:
                 return t, None, 499
             raise
