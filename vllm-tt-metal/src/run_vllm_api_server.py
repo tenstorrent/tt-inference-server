@@ -831,6 +831,49 @@ def register_tt_models(impl_id=None):
     )
 
 
+def set_tokenizer_view(model_spec_json, view_dir, weights_dir):
+    """Point vLLM's --tokenizer at a directory holding only metadata.tokenizer_files.
+
+    vLLM also parses the model config it finds in the --tokenizer directory. For a
+    checkpoint whose native config vLLM cannot parse (the model config then comes from
+    hf_config_path), the tokenizer files are linked into a directory of their own.
+    """
+    names = model_spec_json["metadata"]["tokenizer_files"]
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(
+            isinstance(name, str) and name not in ("", ".", "..") and "/" not in name
+            for name in names
+        )
+    ):
+        raise ValueError(
+            f"metadata.tokenizer_files must be a non-empty list of file names, got {names!r}"
+        )
+    vllm_args = model_spec_json["device_model_spec"]["vllm_args"]
+    if "tokenizer" in vllm_args:
+        raise ValueError(
+            "metadata.tokenizer_files and vllm_args.tokenizer both set the tokenizer: "
+            f"tokenizer={vllm_args['tokenizer']!r}, tokenizer_files={names!r}"
+        )
+    missing = [name for name in names if not (weights_dir / name).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"metadata.tokenizer_files not found in MODEL_WEIGHTS_DIR {weights_dir}: {missing}"
+        )
+    view_dir.mkdir(parents=True, exist_ok=True)
+    for entry in view_dir.iterdir():
+        if not entry.is_symlink():
+            raise ValueError(
+                f"tokenizer view {view_dir} holds {entry.name}, which is not a link"
+            )
+        entry.unlink()
+    for name in names:
+        (view_dir / name).symlink_to(weights_dir / name)
+    vllm_args["tokenizer"] = str(view_dir)
+    logger.info(f"tokenizer view {view_dir}: {names}")
+
+
 def model_setup(model_spec_json):
     # step 1: validate env vars passed in
     cache_root = Path(os.getenv("CACHE_ROOT"))
@@ -868,6 +911,11 @@ def model_setup(model_spec_json):
         ):
             raise ValueError("model_path_env must be an environment variable name")
         dynamic_env_vars[model_path_env] = str(weights_dir)
+    tokenizer_files = model_spec_json.get("metadata", {}).get("tokenizer_files")
+    if tokenizer_files is not None:
+        set_tokenizer_view(
+            model_spec_json, symlinks_dir / f"{model_dir_name}-tokenizer", weights_dir
+        )
 
     # Set dynamic environment variables
     logger.info("setting dynamic runtime environment variables:")
