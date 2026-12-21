@@ -10,10 +10,11 @@ calling a provider; everything else is forwarded as sent. Logs request + non-str
 Usage: or_proxy.py PORT UPSTREAM LOG   (UP_API_KEY: bearer token sent upstream, default EMPTY)
 From the Qwen4 release tool-call test (agentic-models ci/toolcall/or_proxy.py, workstream C)."""
 
-import os, http.server, json, sys, time, threading, urllib.request
+import os, http.client, http.server, json, select, socket, sys, time, threading, urllib.parse
 
 PORT, UP, LOG = int(sys.argv[1]), sys.argv[2].rstrip("/"), sys.argv[3]
 UP_TIMEOUT = float(os.environ.get("UP_TIMEOUT", "7200"))
+WATCH_S = float(os.environ.get("OR_PROXY_WATCH_S", "0.5"))  # client-disconnect poll interval
 UP_AUTH = "Bearer " + os.environ.get("UP_API_KEY", "EMPTY")
 DROP = ("provider", "plugins", "models", "transforms", "route", "usage")
 LK = threading.Lock()
@@ -68,6 +69,50 @@ def patch_event(line):
     return line
 
 
+class ClientWatch:
+    """Closes the upstream connection when the client goes away while the request is still in flight, so vLLM's
+    disconnect handling aborts the request (a non-stream request otherwise runs to its output limit: the proxy only
+    notices the client is gone when it writes the response)."""
+
+    def __init__(self, client_sock, conn):
+        self.sock, self.conn, self.gone = client_sock, conn, False
+        self.done = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _client_closed(self):
+        try:
+            r, _, _ = select.select([self.sock], [], [], WATCH_S)
+            if not r:
+                return False
+            return self.sock.recv(1, socket.MSG_PEEK) == b""  # EOF; any data (a pipelined request) is not a close
+        except (OSError, ValueError):
+            return True
+
+    def _run(self):
+        while not self.done.is_set():
+            if self._client_closed():
+                self.gone = True
+                self.close_upstream()
+                return
+            if not self.done.is_set():
+                self.done.wait(0)  # select() above already waited WATCH_S
+
+    def close_upstream(self):
+        s = getattr(self.conn, "sock", None)
+        try:
+            if s is not None:
+                s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+
+    def stop(self):
+        self.done.set()
+
+
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -85,23 +130,40 @@ class H(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
             return None, None, 404
-        req = urllib.request.Request(
-            UP + t,
-            data=body,
-            method=method,
-            headers={"Content-Type": "application/json", "Authorization": UP_AUTH},
+        u = urllib.parse.urlsplit(UP + t)
+        conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(
+            u.hostname, u.port, timeout=UP_TIMEOUT
         )
         try:
-            r = urllib.request.urlopen(req, timeout=UP_TIMEOUT)
+            return self._relay_on(conn, method, u, t, body)
+        finally:
+            conn.close()
+
+    def _relay_on(self, conn, method, u, t, body):
+        watch = ClientWatch(self.connection, conn)
+        try:
+            return self._relay_watched(conn, watch, method, u, t, body)
+        finally:
+            watch.stop()
+
+    def _relay_watched(self, conn, watch, method, u, t, body):
+        path = u.path + ("?" + u.query if u.query else "")
+        try:
+            conn.request(
+                method,
+                path,
+                body=body,
+                headers={"Content-Type": "application/json", "Authorization": UP_AUTH},
+            )
+            r = conn.getresponse()
             st = r.status
-        except urllib.error.HTTPError as e:
-            r = e
-            st = e.code
         except (
             TimeoutError,
             OSError,
-            urllib.error.URLError,
+            http.client.HTTPException,
         ) as e:  # upstream read timeout: socket closed -> vLLM aborts the request
+            if watch.gone:  # the client left first; the upstream was closed on purpose
+                return t, None, 499
             b = json.dumps(
                 {
                     "error": {
@@ -125,18 +187,28 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             chunks = []
-            while True:
-                c = r.readline()
-                if not c:
-                    break
-                if t == "/v1/responses" and c.startswith(b"data: {"):
-                    c = patch_event(c)
-                chunks.append(c)
-                self.wfile.write(b"%x\r\n%s\r\n" % (len(c), c))
-                self.wfile.flush()
-            self.wfile.write(b"0\r\n\r\n")
+            try:
+                while True:
+                    c = r.readline()
+                    if not c:
+                        break
+                    if t == "/v1/responses" and c.startswith(b"data: {"):
+                        c = patch_event(c)
+                    chunks.append(c)
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(c), c))
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except (OSError, http.client.HTTPException):  # client gone (or upstream cut): close upstream now
+                watch.gone = watch.gone or not self._client_alive()
+                watch.close_upstream()
+                return t, b"".join(chunks), 499 if watch.gone else st
             return t, b"".join(chunks), st
-        b = r.read()
+        try:
+            b = r.read()
+        except (OSError, http.client.HTTPException):
+            if watch.gone:
+                return t, None, 499
+            raise
         if (
             st in (400, 422)
         ):  # as OpenRouter's gateway relays a provider rejection: error.metadata.provider_name
@@ -154,6 +226,13 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
         return t, b, st
+
+    def _client_alive(self):
+        try:
+            r, _, _ = select.select([self.connection], [], [], 0)
+            return not (r and self.connection.recv(1, socket.MSG_PEEK) == b"")
+        except (OSError, ValueError):
+            return False
 
     def do_GET(self):
         self._relay("GET", None)
