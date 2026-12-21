@@ -4,7 +4,7 @@
 
 import os
 from dataclasses import dataclass, replace
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from workflows.utils_report import BenchmarkTaskParams, BenchmarkTaskParamsCNN
 from workflows.workflow_types import (
@@ -169,6 +169,16 @@ SMOKE_TEST_BENCHMARK_PAIR = (16, 4)
 # above it is ignored. Perf reference rows are never lowered; those above the
 # cap are left out.
 BENCHMARK_MAX_CONCURRENCY_ENV = "BENCHMARK_MAX_CONCURRENCY"
+# A sparser text sweep, e.g. to characterize an endpoint at a few lengths and
+# loads instead of the whole grid. Unset, the sweep is unchanged.
+#   BENCHMARK_ISL_OSL_PAIRS=8192:128,32768:128   the sweep's pairs, in place of
+#       the standard, per-model and SUPER_CLUSTER ones. A pair the model's
+#       context cannot hold is still left out.
+#   BENCHMARK_CONCURRENCIES=1,8,224              the concurrencies of every pair,
+#       in place of 1 and the pair's maximum. They run as given: the spec's
+#       max_concurrency and token budget do not cap them.
+BENCHMARK_ISL_OSL_PAIRS_ENV = "BENCHMARK_ISL_OSL_PAIRS"
+BENCHMARK_CONCURRENCIES_ENV = "BENCHMARK_CONCURRENCIES"
 
 
 # Image resolution pairs for multimodal benchmarks
@@ -207,16 +217,18 @@ def _expand_text_sweep_params(
     max_tokens_all_users: int,
     model_max_concurrency: int,
     min_num_prompts: int = 0,
+    concurrencies: Optional[List[int]] = None,
 ) -> List[BenchmarkTaskParams]:
     if isl + osl > max_context:
         return []
 
-    allowed_max_concurrency = get_benchmark_max_concurrency(
-        isl, osl, max_context, max_tokens_all_users, model_max_concurrency
-    )
-    concurrencies = [1]
-    if allowed_max_concurrency > 1:
-        concurrencies.append(allowed_max_concurrency)
+    if concurrencies is None:
+        allowed_max_concurrency = get_benchmark_max_concurrency(
+            isl, osl, max_context, max_tokens_all_users, model_max_concurrency
+        )
+        concurrencies = [1]
+        if allowed_max_concurrency > 1:
+            concurrencies.append(allowed_max_concurrency)
 
     return [
         BenchmarkTaskParams(
@@ -402,6 +414,51 @@ def benchmark_max_concurrency(spec_max_concurrency: int) -> int:
             f"{BENCHMARK_MAX_CONCURRENCY_ENV} must be a positive integer, got {value!r}"
         )
     return min(cap, spec_max_concurrency)
+
+
+def _positive_ints(env_name: str, text: str, what: str) -> List[int]:
+    try:
+        values = [int(part) for part in text.split(":")]
+    except ValueError:
+        values = []
+    if not values or any(value < 1 for value in values):
+        raise ValueError(f"{env_name} must be {what}, got {text!r}")
+    return values
+
+
+def benchmark_isl_osl_pairs() -> Optional[List[Tuple[int, int]]]:
+    """The sweep's own pairs from BENCHMARK_ISL_OSL_PAIRS, or None when unset."""
+    value = os.getenv(BENCHMARK_ISL_OSL_PAIRS_ENV, "").strip()
+    if not value:
+        return None
+    what = "comma-separated isl:osl pairs of positive integers"
+    pairs: List[Tuple[int, int]] = []
+    for part in value.split(","):
+        numbers = _positive_ints(BENCHMARK_ISL_OSL_PAIRS_ENV, part.strip(), what)
+        if len(numbers) != 2:
+            raise ValueError(
+                f"{BENCHMARK_ISL_OSL_PAIRS_ENV} must be {what}, got {value!r}"
+            )
+        if (numbers[0], numbers[1]) not in pairs:
+            pairs.append((numbers[0], numbers[1]))
+    return pairs
+
+
+def benchmark_concurrencies() -> Optional[List[int]]:
+    """The sweep's own concurrencies from BENCHMARK_CONCURRENCIES, or None when unset."""
+    value = os.getenv(BENCHMARK_CONCURRENCIES_ENV, "").strip()
+    if not value:
+        return None
+    what = "comma-separated positive integers"
+    concurrencies = set()
+    for part in value.split(","):
+        numbers = _positive_ints(BENCHMARK_CONCURRENCIES_ENV, part.strip(), what)
+        if len(numbers) != 1:
+            raise ValueError(
+                f"{BENCHMARK_CONCURRENCIES_ENV} must be {what}, got {value!r}"
+            )
+        concurrencies.add(numbers[0])
+    return sorted(concurrencies)
 
 
 def powers_of_two_up_to(max_value: int) -> List[int]:
@@ -663,6 +720,10 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
         sweep_min_num_prompts = (
             SUPER_CLUSTER_MIN_NUM_PROMPTS_BATCH_MULTIPLE * model_max_concurrency
         )
+    own_isl_osl_pairs = benchmark_isl_osl_pairs()
+    if own_isl_osl_pairs is not None:
+        text_isl_osl_pairs = own_isl_osl_pairs
+    sweep_concurrencies = benchmark_concurrencies()
 
     vllm_benchmark_venv = select_vllm_benchmark_venv(model_spec)
 
@@ -747,6 +808,7 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
                             max_tokens_all_users=max_tokens_all_users,
                             model_max_concurrency=model_max_concurrency,
                             min_num_prompts=sweep_min_num_prompts,
+                            concurrencies=sweep_concurrencies,
                         )
                     ]
                     + (

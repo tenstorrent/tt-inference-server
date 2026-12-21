@@ -597,3 +597,89 @@ def test_gemma4_default_entries_gate_at_their_max_users():
         assert multi == {dms.max_concurrency}, (
             f"{spec.model_id}: multi-user rows at {multi}, max users {dms.max_concurrency}"
         )
+
+
+def test_isl_osl_pairs_env_replaces_the_sweep_pairs(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _super_cluster_spec(1048576)
+    monkeypatch.setenv(
+        "BENCHMARK_ISL_OSL_PAIRS", "8192:128, 32768:128,131072:128,524160:128"
+    )
+
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+
+    assert {(p.isl, p.osl) for p in sweep} == {
+        (8192, 128),
+        (32768, 128),
+        (131072, 128),
+        (524160, 128),
+    }
+    assert {p.max_concurrency for p in sweep} == {1, 64}
+
+
+def test_isl_osl_pairs_env_still_leaves_out_what_the_context_cannot_hold(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_ISL_OSL_PAIRS", "8192:128,524160:128")
+
+    sweep = _text_sweep(
+        benchmark_config.get_benchmark_config(_super_cluster_spec(262144))
+    )
+
+    assert {(p.isl, p.osl) for p in sweep} == {(8192, 128)}
+
+
+def test_concurrencies_env_replaces_one_and_max(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _super_cluster_spec(1048576, max_concurrency=64)
+    monkeypatch.setenv("BENCHMARK_ISL_OSL_PAIRS", "8192:128,524160:128")
+    # 224 is above the spec's 64 and is run as given: the list is the operator's choice.
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "8, 1,224,8")
+
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+
+    assert _extract_sweep_triplets(sweep) == [
+        (8192, 128, 1),
+        (8192, 128, 8),
+        (8192, 128, 224),
+        (524160, 128, 1),
+        (524160, 128, 8),
+        (524160, 128, 224),
+    ]
+    by_shape = {(p.isl, p.max_concurrency): p.num_prompts for p in sweep}
+    # One user sends the plain multiple; more users keep the SUPER_CLUSTER floor of two spec batches.
+    assert by_shape[(8192, 1)] == 2
+    assert by_shape[(524160, 1)] == 1
+    assert by_shape[(524160, 8)] == 128
+    assert by_shape[(8192, 224)] == 448
+    assert by_shape[(524160, 224)] == 224
+
+
+def test_concurrencies_env_alone_keeps_the_standard_pairs(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _super_cluster_spec(262144)
+    monkeypatch.setenv("BENCHMARK_CONCURRENCIES", "4")
+
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+
+    assert {p.max_concurrency for p in sweep} == {4}
+    assert {p.isl for p in sweep} >= {128, 131072, 256000 - 128}
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("BENCHMARK_ISL_OSL_PAIRS", "8192"),
+        ("BENCHMARK_ISL_OSL_PAIRS", "8192:128,x:128"),
+        ("BENCHMARK_ISL_OSL_PAIRS", "0:128"),
+        ("BENCHMARK_ISL_OSL_PAIRS", "8192:0"),
+        ("BENCHMARK_ISL_OSL_PAIRS", ","),
+        ("BENCHMARK_CONCURRENCIES", "1,eight"),
+        ("BENCHMARK_CONCURRENCIES", "0"),
+        ("BENCHMARK_CONCURRENCIES", ","),
+    ],
+)
+def test_sweep_grid_envs_reject_bad_values(monkeypatch, name, value):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=name):
+        benchmark_config.get_benchmark_config(_super_cluster_spec(262144))
