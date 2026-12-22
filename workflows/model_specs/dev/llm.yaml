@@ -2233,6 +2233,9 @@ templates:
         # Served with the trace allocation tracker on, as in the bring-up.
         TT_METAL_TRACE_ALLOC_TRACKING: "1"
         VLLM_RPC_TIMEOUT: "1800000"
+        # vLLM 0.32 times chat rendering (incl. the wait in its 1-worker render pool) against this; 30 s default failed
+        # 3 sweep requests at c=11 x 32K / c=5 x 64K (AM run 51001811607). Our own template, so no untrusted-template risk.
+        VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT: "300"
         QWEN4_DECODE_BACKEND: fused
         QWEN4_DECODE_BUCKETS: "1,8,32"
         QWEN4_KV_TOKENS: "393216"  # = max_tokens_all_users_override
