@@ -6516,6 +6516,9 @@ _eval_config_list = [
                 use_chat_api=True,
                 model_kwargs={
                     "max_length": 128 * 1024,
+                    # HTTP timeout per request: a 100000-token reply takes
+                    # well over lm-eval's default.
+                    "timeout": 7200,
                 },
                 # stream=false is REQUIRED: lm-eval's local-chat-completions
                 # streaming parser raises KeyError 'message' on every response.
