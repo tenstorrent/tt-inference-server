@@ -1148,14 +1148,37 @@ _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
     temperature=1.0, top_p=0.95, presence_penalty=0.0
 )
 
+
+@dataclass(frozen=True)
+class _ReasoningEffortSampling(_QB2Sampling):
+    """_QB2Sampling plus a request-level ``reasoning_effort``, sent in extra_body.
+
+    For Mistral-tokenizer servers, which refuse any request that carries
+    ``chat_template_kwargs`` (HTTP 400, "chat_template is not supported for
+    Mistral tokenizers"). vLLM turns a request ``reasoning_effort`` other than
+    "none" into enable_thinking itself.
+    """
+
+    reasoning_effort: Optional[str] = None
+
+    def openai_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().openai_kwargs()
+        if self.reasoning_effort is not None:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["reasoning_effort"] = self.reasoning_effort
+            kwargs["extra_body"] = extra_body
+        return kwargs
+
+
 # NemoChonk-Nano-95B-A7B-Preview bring-up agentic sampling: card temperature 1.0 and top_p 1.0 (min_p 0.005 is the
-# server default) with explicit Max reasoning. _QB2Sampling has no reasoning_effort field, so the effort goes in the
-# chat template kwargs with enable_thinking on, which is what vLLM sets for a request-level Mistral effort; the
-# server's own default is a direct answer (enable_thinking false, effort low).
-_NEMOCHONK_AGENTIC_SAMPLING = _QB2Sampling(
+# server default) with explicit Max reasoning, sent as the request's reasoning_effort in extra_body as the bring-up's
+# SWE-bench harness did (eval/swe.py). No chat_template_kwargs: the server runs the Mistral tokenizer, which answers
+# 400 to any request that carries them (release run 51008042448 lost every agentic trial to that). The server's own
+# default is a direct answer (enable_thinking false, effort low); a request effort of max turns thinking on.
+_NEMOCHONK_AGENTIC_SAMPLING = _ReasoningEffortSampling(
     temperature=1.0,
     top_p=1.0,
-    chat_template_kwargs={"reasoning_effort": "max", "enable_thinking": True},
+    reasoning_effort="max",
 )
 
 
