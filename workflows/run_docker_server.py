@@ -1368,18 +1368,6 @@ def _monitor_multihost_containers(
         elif error_info["source"] == "user":
             logger.info("User requested shutdown")
 
-        # Stop all containers
-        logger.info("Stopping Controller container...")
-        try:
-            subprocess.run(
-                ["docker", "stop", controller_name],
-                capture_output=True,
-                timeout=30,
-            )
-        except Exception as e:
-            logger.warning(f"Failed to stop Controller: {e}")
-
-        logger.info("Stopping Worker containers...")
         orchestrator.stop_all_workers()
 
         logger.info("All multihost containers stopped")
@@ -1420,6 +1408,8 @@ def run_multihost_with_monitoring(
         text=True,
     )
 
+    orchestrator.controller_name = controller_name
+
     # Wait for container to appear
     container_id = _wait_for_container_id(controller_name, timeout=30)
     if not container_id:
@@ -1447,14 +1437,6 @@ def run_multihost_with_monitoring(
 
         def teardown_multihost():
             logger.info("atexit: Stopping multihost inference server containers...")
-            try:
-                subprocess.run(
-                    ["docker", "stop", controller_name],
-                    capture_output=True,
-                    timeout=30,
-                )
-            except Exception as e:
-                logger.warning(f"Failed to stop Controller: {e}")
             orchestrator.stop_all_workers()
             docker_log_file.close()
             clean_log_file(docker_log_file_path)
