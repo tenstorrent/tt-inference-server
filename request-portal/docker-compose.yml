@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# The whole thing on one machine: Redpanda, the request portal (sender and
+# processor) and a stand-in inference server.
+#
+#   docker compose up --build
+#   curl -s localhost:8090/v1/images/generations \
+#        -H 'content-type: application/json' -d '{"prompt": "a cat on a skateboard"}'
+#   curl -s localhost:8090/v1/images/generations -H 'x-priority: high' \
+#        -H 'content-type: application/json' -d '{"prompt": "urgent"}'     # the priority lane
+#   curl -s localhost:9902/metrics | grep portal_sender_overhead            # what the portal adds
+#
+#   docker compose up --scale processor=3          # more processors share the topics' partitions
+#
+# To use a real inference server instead of the mock, point MEDIA_SERVER_URL at
+# it (and drop the mock-inference service).
+
+x-portal-env: &portal-env
+  REQUEST_PORTAL_KAFKA_BROKERS: redpanda:9092
+  MEDIA_SERVER_URL: ${MEDIA_SERVER_URL:-http://mock-inference:18000}
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v26.3.2
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=2
+      - --memory=2G
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --node-id=0
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092" # for tools on the host (rpk, kcat); the portal uses redpanda:9092
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  # Creates the topics listed in config/request-portal.yml, with the message
+  # size limits the portal needs, then exits.
+  topics:
+    image: tt-request-portal
+    build: { context: ., target: runtime }
+    command: ["topics", "create"]
+    environment: *portal-env
+    depends_on:
+      redpanda: { condition: service_healthy }
+    restart: "no"
+
+  mock-inference:
+    image: tt-request-portal-mock
+    build: { context: ., target: mock-inference }
+    command: ["--listen", "0.0.0.0:18000", "--delay-ms", "200", "--response-bytes", "2048"]
+
+  sender:
+    image: tt-request-portal-sender
+    build: { context: ., target: sender }
+    environment: *portal-env
+    ports:
+      - "8090:8090" # the "inference server" the policy engine (or a client) talks to
+      - "127.0.0.1:9902:9902" # admin: healthz, readyz, metrics (unauthenticated: keep it local)
+    depends_on:
+      topics: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9902 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  processor:
+    image: tt-request-portal-processor
+    build: { context: ., target: processor }
+    environment: *portal-env
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      mock-inference: { condition: service_started }
