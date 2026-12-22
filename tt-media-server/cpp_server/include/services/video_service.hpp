@@ -116,6 +116,8 @@ class VideoService
   bool isResultPathAllowed(const std::string& path) const {
     return jobs.isResultPathAllowed(path);
   }
+  /** How long a final job and its mp4 are kept (JOB_RETENTION_SECONDS). */
+  int64_t jobRetentionSeconds() const { return jobs.retentionSeconds(); }
   /** nullopt = unknown or already terminal. */
   std::optional<Json::Value> cancelJob(uint32_t jobId);
   /** false = unknown; throws JobStillActiveException if not terminal. */
