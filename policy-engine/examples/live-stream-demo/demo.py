@@ -38,9 +38,8 @@ ENGINE_BIN = os.environ.get(
 UI_PORT, LLM_PORT, ENGINE_PORT, ADMIN_PORT = 8090, 8091, 8080, 9901
 RENDER_PORTS = [18200, 18201]
 CLIP_SECONDS = 10
-RENDER_SECONDS = float(
-    os.environ.get("RENDER_SECONDS", "17")
-)  # mock render time; the real model takes 16-19
+# Mock render time in seconds.
+RENDER_SECONDS = float(os.environ.get("RENDER_SECONDS", "17"))
 
 # Switches the page flips at run time.
 MOCK = {
@@ -50,9 +49,8 @@ MOCK = {
     "render_seconds": RENDER_SECONDS,
 }
 WORK = tempfile.mkdtemp(prefix="live-stream-demo-")
-RNG = (
-    random.SystemRandom()
-)  # jitter only; an OS-backed source keeps static analysis quiet
+# Use OS-backed randomness for jitter.
+RNG = random.SystemRandom()
 
 
 def wrap(text, width=44, lines=6):
@@ -489,7 +487,9 @@ def parse_args(argv=None):
         help="send the frame as image_prompts (C++ media server) instead of first_frame",
     )
     p.add_argument(
-        "--ffmpeg", default="ffmpeg", help="ffmpeg binary for --chain-frames and --anchor-clip-seconds"
+        "--ffmpeg",
+        default="ffmpeg",
+        help="ffmpeg binary for --chain-frames and --anchor-clip-seconds",
     )
     p.add_argument(
         "--queue-depth",
