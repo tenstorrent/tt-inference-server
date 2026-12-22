@@ -461,6 +461,12 @@ MINIMAX_H3_MAX_PAYLOAD_BYTES_WH_GALAXY = 4096
 
 
 FLUX3_WARMUP_REFERENCE_SHAPES = "FLUX3_WARMUP_REFERENCE_SHAPES"
+# On Wormhole the pipeline pads a prompt to the smallest of 512, 1024, 2048 and
+# 4096 text rows, one compiled shape each, and its own warmup compiles only the
+# first. One word is about one token, so each count lands inside one of the others.
+FLUX3_WH_WARMUP_PROMPT_WORDS = (700, 1400, 3000)
+# Squares that fill the pipeline's two reference token buckets; None: no reference.
+FLUX3_WARMUP_REFERENCE_SIDES = (None, 1024, 2048)
 
 
 def _flux3_warmup_reference_shapes() -> list[tuple[int, int]]:
@@ -531,7 +537,8 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         }
 
     def warmup_requests(self) -> list[GenerationRequest]:
-        # the pipeline warmed its own shapes; only extra reference shapes are left
+        # the pipeline warmed its own shapes; only extra reference shapes and
+        # Wormhole's longer text buckets are left
         return [
             _warmup_request(
                 Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
@@ -540,7 +547,27 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                 {"images": [_png(width, height)]},
             )
             for width, height in _flux3_warmup_reference_shapes()
-        ]
+        ] + self._long_prompt_warmup_requests()
+
+    def _long_prompt_warmup_requests(self) -> list[GenerationRequest]:
+        """Every served size and reference bucket at each longer text bucket.
+        Not with the upsampler resident: it rewrites the prompt, so the prompt's
+        length does not choose the bucket."""
+        if self.settings.device != DeviceTypes.GALAXY.value or not upsampler_frozen():
+            return []
+        requests = []
+        for width, height in Flux3ImageKleinRequest.warmup_sizes():
+            for side in FLUX3_WARMUP_REFERENCE_SIDES:
+                for words in FLUX3_WH_WARMUP_PROMPT_WORDS:
+                    request = _warmup_request(
+                        Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
+                        width,
+                        height,
+                        {} if side is None else {"images": [_png(side, side)]},
+                    )
+                    request._prompt = " ".join(["a"] * words)
+                    requests.append(request)
+        return requests
 
     def _build_warmup_video_request(self) -> GenerationRequest:
         """A multi-host deep canary's request: the smallest text-to-image."""

@@ -381,6 +381,7 @@ def flux3_runner(monkeypatch):
     monkeypatch.delenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", raising=False)
     monkeypatch.delenv("FLUX3_WARMUP_REFERENCE_SHAPES", raising=False)
     runner = _runner("TTFlux3ImageKleinRunner")
+    runner.settings.device = "bh-galaxy"
     runner.pipeline = _Flux3Pipeline()
     return runner
 
@@ -538,6 +539,37 @@ def test_flux3_warms_only_the_extra_reference_shapes_it_is_given(
     monkeypatch.setenv("FLUX3_WARMUP_REFERENCE_SHAPES", "1600")
     with pytest.raises(ValueError, match="FLUX3_WARMUP_REFERENCE_SHAPES"):
         flux3_runner.warmup_requests()
+
+
+def test_flux3_warms_the_longer_text_buckets_on_wormhole_galaxy(
+    flux3_runner, monkeypatch
+):
+    flux3_runner.settings.device = "galaxy"
+    # resident, the upsampler decides the prompt's length
+    assert flux3_runner.warmup_requests() == []
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    flux3_runner._warming_up = True
+    for request in flux3_runner.warmup_requests():
+        flux3_runner.run([request])
+    warmed = [
+        (
+            call.width,
+            tuple(image.size for image in call.images),
+            len(call.prompt.split()),
+        )
+        for call in flux3_runner.pipeline.calls
+    ]
+    assert len(warmed) == len(set(warmed)) == 27
+    assert set(warmed) == {
+        (size, images, words)
+        for size in (1024, 2048, 4096)
+        for images in ((), ((1024, 1024),), ((2048, 2048),))
+        for words in (700, 1400, 3000)
+    }
+    assert {call.steps for call in flux3_runner.pipeline.calls} == {2}
+    # Blackhole pads every prompt to one length
+    flux3_runner.settings.device = "bh-galaxy"
+    assert flux3_runner.warmup_requests() == []
 
 
 def test_flux3_deep_canary_is_the_smallest_size_at_warmup_steps(flux3_runner):

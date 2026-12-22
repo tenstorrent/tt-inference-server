@@ -506,6 +506,7 @@ templates:
       env_vars:
         FLUX3_PROMPT_UPSAMPLER_FROZEN: "1"
         KLEIN_SDPA_STREAMING: "1"
+        TT_MM_THROTTLE_PERF: "0"  # the server image sets 5, which slows matmuls
       known_issues:
       - workflow_type: SPEC_TESTS
         task_name: shape_16x9_1K
