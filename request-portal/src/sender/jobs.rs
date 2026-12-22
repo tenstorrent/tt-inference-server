@@ -462,9 +462,9 @@ impl Sender {
         }
         joined.put_u8(b']');
 
-        // A sender that has not heard from every processor yet cannot count
-        // the ones it lacks, so it says at least one.
-        let missing = if missing == 0 && !jobs.everyone_is_settled() {
+        // During startup or a departure grace period, even a complete
+        // set of live replies may omit jobs. Report at least one missing.
+        let missing = if missing == 0 && !jobs.everyone_is_known() {
             1
         } else {
             missing
