@@ -129,6 +129,22 @@ TEST(VideoJobStoreTest, InProgressThenCompleteKeepsTheFileAndResultPath) {
   removeQuietly(clip);
 }
 
+TEST(VideoJobStoreTest, OutputKeyIsKeptOnlyForACompletedJob) {
+  VideoJobStore store(10, 0);
+  store.create(21, "tt-wan2.2", params("published"));
+  EXPECT_FALSE(store.outputKey(21).has_value());
+  store.complete(21, "mock://video/21", "", "outputs/j/v.mp4");
+  EXPECT_EQ(store.outputKey(21), std::optional<std::string>("outputs/j/v.mp4"));
+
+  store.create(22, "tt-wan2.2", params("failed"));
+  store.complete(22, "", "boom", "outputs/j/w.mp4");
+  EXPECT_FALSE(store.outputKey(22).has_value());
+
+  store.create(23, "tt-wan2.2", params("local"));
+  store.complete(23, "mock://video/23", "");
+  EXPECT_FALSE(store.outputKey(23).has_value());
+}
+
 TEST(VideoJobStoreTest, MarkInProgressDoesNotOverrideCancel) {
   VideoJobStore store(10, 0);
   store.create(5, "tt-wan2.2", params("queued cancel"));

@@ -314,12 +314,13 @@ inline Json::Value miniMaxFl2vaBody(const Json::Value& body) {
 }
 
 /** A video job record (`VideoJob::toPublicJson()`) as the generations `Job`:
- *  `expires_at` once it is final, `outputs` once it is completed, with the
- *  download path relative to the server's base URL. The output's size is the
- *  canvas of its ratio, or of its first keyframe for an `adaptive` request
- *  (`keyframe_width`, `keyframe_height` in the record). */
+ *  `expires_at` once it is final, `outputs` once it is completed, using the
+ *  presigned output store URL or, when empty, the relative download path.
+ *  The output's size follows its aspect ratio or, for `adaptive` requests,
+ *  the first keyframe (`keyframe_width`, `keyframe_height` in the record). */
 inline Json::Value miniMaxGenerationsJob(const Json::Value& job,
-                                         int64_t retentionSeconds) {
+                                         int64_t retentionSeconds,
+                                         const std::string& url = {}) {
   const std::string id = job["id"].asString();
   const std::string status = job["status"].asString();
   Json::Value out;
@@ -353,7 +354,7 @@ inline Json::Value miniMaxGenerationsJob(const Json::Value& job,
                                                    : kH3DefaultDuration);
     Json::Value output;
     output["type"] = "video";
-    output["url"] = "v1/jobs/" + id + "/content/0";
+    output["url"] = url.empty() ? "v1/jobs/" + id + "/content/0" : url;
     output["content_type"] = "video/mp4";
     if (params["seed"].isIntegral()) output["seed"] = params["seed"];
     output["prompt"] = params["prompt"];

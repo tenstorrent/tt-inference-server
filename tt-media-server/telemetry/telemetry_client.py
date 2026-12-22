@@ -385,6 +385,20 @@ download_result_counter = Counter(
     ["model_type", "status"],
 )
 
+# Generation outputs copied to the S3 output store (output_store=s3), per file.
+output_upload_duration = Histogram(
+    "tt_media_server_output_upload_seconds",
+    "Time to copy one output file to the S3 output store",
+    ["model_type", "outcome"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120),
+)
+
+output_upload_bytes = Counter(
+    "tt_media_server_output_upload_bytes_total",
+    "Bytes copied to the S3 output store",
+    ["model_type"],
+)
+
 # Live concurrency gauge: jobs that have left the HTTP layer and are
 # actively being processed by the model service (post-queue, pre-response).
 # multiprocess_mode='livesum' so the parent's /metrics scrape sums the

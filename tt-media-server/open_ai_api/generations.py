@@ -24,6 +24,7 @@ from model_services.generation_service import (
 from pydantic import BaseModel, Field
 from resolver.service_resolver import service_resolver
 from security.api_key_checker import get_api_key
+from utils import output_store
 
 router = APIRouter(dependencies=[Security(get_api_key)])
 
@@ -126,11 +127,19 @@ def _outputs(service: GenerationService, job_id: str) -> Optional[list[dict]]:
         return None
     return [
         {
-            **{k: v for k, v in output.items() if k != "file"},
-            "url": f"v1/jobs/{job_id}/content/{index}",
+            **{k: v for k, v in output.items() if k not in ("file", "key")},
+            "url": _output_url(job_id, index, output),
         }
         for index, output in enumerate(outputs)
     ]
+
+
+def _output_url(job_id: str, index: int, output: dict) -> str:
+    """A presigned URL to the output's object in the store, signed anew on
+    every read; else the path of the content route."""
+    if "key" in output and output_store.enabled():
+        return output_store.presigned_url(output["key"])
+    return f"v1/jobs/{job_id}/content/{index}"
 
 
 def _job(service: GenerationService, metadata: dict) -> Optional[Job]:

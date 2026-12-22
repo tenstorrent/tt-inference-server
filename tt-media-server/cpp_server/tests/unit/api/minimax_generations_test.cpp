@@ -70,7 +70,7 @@ Errors fl2vaErrors(const Json::Value& body) {
   return errorsOf(miniMaxFl2vaBody, body);
 }
 
-const char* const K_IMAGE = "data:image/png;base64,QUJD";
+const char* const IMAGE = "data:image/png;base64,QUJD";
 
 }  // namespace
 
@@ -116,7 +116,7 @@ TEST(MiniMaxGenerations, RefusesWhatPythonRefuses) {
     const char* type;
   };
   Json::Value tooMany(Json::arrayValue);
-  for (int i = 0; i < 10; ++i) tooMany.append(K_IMAGE);
+  for (int i = 0; i < 10; ++i) tooMany.append(IMAGE);
   Json::Value fourVideos(Json::arrayValue), fourAudios(Json::arrayValue);
   for (int i = 0; i < 4; ++i) {
     fourVideos.append("data:video/mp4;base64,AAAA");
@@ -138,13 +138,13 @@ TEST(MiniMaxGenerations, RefusesWhatPythonRefuses) {
       {"num_inference_steps", 8, "extra_forbidden"},
       {"negative_prompt", "blurry", "extra_forbidden"},
       {"fps", 24, "extra_forbidden"},
-      {"first_frame", K_IMAGE, "extra_forbidden"},
+      {"first_frame", IMAGE, "extra_forbidden"},
       {"use_audio", Json::Value(Json::arrayValue), "extra_forbidden"},
       {"images", tooMany, "too_long"},
       {"videos", fourVideos, "too_long"},
       {"audios", fourAudios, "too_long"},
       {"images", bare, "value_error"},
-      {"images", K_IMAGE, "list_type"},
+      {"images", IMAGE, "list_type"},
   };
   for (const Case& c : cases) {
     Json::Value b = clientBody();
@@ -171,7 +171,7 @@ TEST(MiniMaxGenerations, RefusesWhatPythonRefuses) {
   b["audios"].append("data:audio/wav;base64,AAAA");
   EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
   b = clientBody();
-  for (int i = 0; i < 8; ++i) b["images"].append(K_IMAGE);
+  for (int i = 0; i < 8; ++i) b["images"].append(IMAGE);
   for (int i = 0; i < 3; ++i) b["videos"].append("data:video/mp4;base64,AAAA");
   b["audios"].append("data:audio/wav;base64,AAAA");
   EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
@@ -183,7 +183,7 @@ TEST(MiniMaxGenerations, DefaultsAreRecordedAndTheRatioNormalized) {
   Json::Value b;
   b["prompt"] = "a stream";
   b["aspect_ratio"] = " 9 x 16 ";
-  b["images"].append(K_IMAGE);
+  b["images"].append(IMAGE);
   const Json::Value out = miniMaxRef2vaBody(b);
   EXPECT_EQ(out["aspect_ratio"].asString(), "9:16");
   EXPECT_EQ(out["duration"].asInt(), 5);
@@ -259,6 +259,11 @@ TEST(MiniMaxGenerations, JobShape) {
   EXPECT_EQ(o["audio"]["codec"].asString(), "aac");
   EXPECT_EQ(o["audio"]["sample_rate"].asInt(), 32000);
   EXPECT_EQ(o["audio"]["channels"].asInt(), 2);
+
+  const auto published =
+      miniMaxGenerationsJob(job.toPublicJson(), 86400, "https://s/o");
+  EXPECT_EQ(published["outputs"][0]["url"].asString(), "https://s/o");
+  EXPECT_EQ(published["expires_at"].asInt64(), 160 + 86400);
 
   // A ratio, a duration; then an adaptive request, sized by its keyframe.
   job.requestParameters["aspect_ratio"] = "3:4";
@@ -365,15 +370,24 @@ TEST(MiniMaxFl2va, TextOnlyKeepsTheRatioAndHasNoImagePrompts) {
   EXPECT_EQ(out["duration"].asInt(), 5);
 }
 
+TEST(MiniMaxFl2va, ARequestWithoutASeedGetsARandomOne) {
+  Json::Value b = fl2vaBody();
+  b.removeMember("seed");
+  const Json::Value out = miniMaxFl2vaBody(b);
+  ASSERT_TRUE(out["seed"].isIntegral());
+  EXPECT_GE(out["seed"].asInt64(), 0);
+  EXPECT_LE(out["seed"].asInt64(), 2147483647);
+}
+
 TEST(MiniMaxFl2va, TheRatioMustFitTheFrames) {
   // A rule about the body: a frame takes only `adaptive`, and `adaptive`
   // needs a frame.
   Json::Value withFrame = fl2vaBody();
-  withFrame["first_frame"] = K_IMAGE;
+  withFrame["first_frame"] = IMAGE;
   withFrame["aspect_ratio"] = "16:9";
   EXPECT_EQ(fl2vaErrors(withFrame), (Errors{{"", "value_error"}}));
   withFrame.removeMember("first_frame");
-  withFrame["last_frame"] = K_IMAGE;
+  withFrame["last_frame"] = IMAGE;
   EXPECT_EQ(fl2vaErrors(withFrame), (Errors{{"", "value_error"}}));
   withFrame["aspect_ratio"] = "adaptive";
   EXPECT_NO_THROW(miniMaxFl2vaBody(withFrame));
@@ -392,7 +406,7 @@ TEST(MiniMaxFl2va, BadFieldsAreRefusedLikeInPython) {
     const char* type;
   };
   Json::Value images(Json::arrayValue);
-  images.append(K_IMAGE);
+  images.append(IMAGE);
   const Case cases[] = {
       {"prompt", Json::Value(), "missing"},
       {"prompt", "   ", "value_error"},
