@@ -1687,13 +1687,23 @@ class TestMediaServerDockerEnvVars:
         assert env_vars["LORA_DOWNLOAD_HIGH"].endswith("high_noise_model.safetensors")
         assert env_vars["LORA_DOWNLOAD_LOW"].endswith("low_noise_model.safetensors")
 
+    @pytest.mark.parametrize(
+        "missing",
+        [
+            ("LORA_DOWNLOAD_REPO", "LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"),
+            ("LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"),
+            ("LORA_DOWNLOAD_REPO",),
+            ("LORA_DOWNLOAD_HIGH",),
+            ("LORA_DOWNLOAD_LOW",),
+        ],
+    )
     def test_lora_without_an_adapter_source_fails_before_the_container_starts(
-        self, monkeypatch
+        self, monkeypatch, missing
     ):
-        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LORA_DOWNLOAD_REPO"):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", *missing):
             monkeypatch.delenv(name, raising=False)
         model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
-        for name in ("LORA_DOWNLOAD_REPO", "LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"):
+        for name in missing:
             monkeypatch.delitem(model_spec.env_vars, name)
 
         with pytest.raises(
