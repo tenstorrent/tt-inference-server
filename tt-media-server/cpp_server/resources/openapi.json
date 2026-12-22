@@ -3581,7 +3581,15 @@
               "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
             }
           },
+          "use_audio": {
+            "type": "array",
+            "items": {
+              "type": "boolean"
+            },
+            "description": "One flag per video, in order. Omit to enable all soundtracks. Set false to use a video for motion only."
+          },
           "audios": {
+            "description": "At most 3 audio references and 15 seconds combined, including enabled video soundtracks.",
             "type": "array",
             "items": {
               "type": "string",
