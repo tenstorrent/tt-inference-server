@@ -118,6 +118,8 @@ TEST(LtxGenerations, RefusesWhatPythonRefuses) {
       {"duration", 5},
       {"duration", 7},
       {"duration", "6"},
+      {"duration", Json::Value::maxUInt64},
+      {"fps", Json::Value::maxUInt64},
       {"fps", 24},
       {"fps", true}};
   for (const auto& [name, value] : literals) {
@@ -188,6 +190,10 @@ TEST(LtxGenerations, JobShape) {
   EXPECT_EQ(o["audio"]["codec"].asString(), "aac");
   EXPECT_EQ(o["audio"]["sample_rate"].asInt(), 48000);
   EXPECT_EQ(o["audio"]["channels"].asInt(), 2);
+
+  const std::string url = "https://store.example/video.mp4?X-Amz-Signature=abc";
+  out = ltxGenerationsJob(job.toPublicJson(), 86400, url);
+  EXPECT_EQ(out["outputs"][0]["url"].asString(), url);
 
   job.status = tt::domain::video::JobStatus::FAILED;
   job.errorCode = "processing_error";

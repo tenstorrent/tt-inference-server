@@ -1393,7 +1393,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -1423,7 +1423,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
@@ -1518,7 +1518,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -1548,7 +1548,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
@@ -1643,7 +1643,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -1673,7 +1673,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
@@ -2042,7 +2042,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2072,7 +2072,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
@@ -2167,7 +2167,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2197,7 +2197,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
@@ -2534,22 +2534,12 @@
               }
             }
           },
-          "400": {
-            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2564,28 +2554,18 @@
               }
             }
           },
-          "413": {
-            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
           "422": {
-            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "description": "Field validation returns a list of errors in detail. Malformed JSON or an invalid async query parameter returns a string in detail.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
           },
           "429": {
-            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2603,8 +2583,18 @@
               }
             }
           },
+          "500": {
+            "description": "Unexpected error creating the job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "description": "Model warming up, output directory not writable, or stored job limit reached",
             "content": {
               "application/json": {
                 "schema": {
@@ -2657,7 +2647,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2716,7 +2706,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2773,7 +2763,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2875,7 +2865,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2919,7 +2909,7 @@
           "Generations"
         ],
         "summary": "Cancel a generations job",
-        "description": "A queued job becomes `cancelled` at once. A running job becomes `cancelling` and turns `cancelled` when the worker returns. 404 also covers a job that is already finished or already cancelling.",
+        "description": "A queued job becomes cancelled immediately. A running job becomes cancelling until the worker returns.",
         "operationId": "cancelGenerationsJob",
         "security": [
           {
@@ -2954,13 +2944,23 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
           },
           "404": {
-            "description": "No such active job, or this deployment does not serve the generations API",
+            "description": "No such job, or this deployment does not serve the generations API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job is already finished or cancelling",
             "content": {
               "application/json": {
                 "schema": {
@@ -4157,10 +4157,13 @@
             "default": 25
           },
           "seed": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 0,
             "maximum": 2147483647,
-            "description": "Omitted = random. Each output reports the seed it was made with."
+            "description": "Omit or pass null for a random seed. The output reports the chosen seed."
           }
         },
         "additionalProperties": false,
@@ -4252,7 +4255,7 @@
           },
           "url": {
             "type": "string",
-            "description": "Download path relative to the server's base URL: `v1/jobs/{job_id}/content/0`"
+            "description": "Presigned S3 URL when the output was published, otherwise the relative download path v1/jobs/{job_id}/content/0."
           },
           "content_type": {
             "type": "string",
@@ -4268,23 +4271,46 @@
           },
           "width": {
             "type": "integer",
-            "description": "Wan2.2 I2V only"
+            "description": "Wan2.2 I2V and LTX-2.3"
           },
           "height": {
             "type": "integer",
-            "description": "Wan2.2 I2V only"
+            "description": "Wan2.2 I2V and LTX-2.3"
           },
           "fps": {
             "type": "integer",
-            "description": "Wan2.2 I2V only"
+            "description": "Wan2.2 I2V and LTX-2.3"
           },
           "num_frames": {
             "type": "integer",
-            "description": "Wan2.2 I2V only"
+            "description": "Wan2.2 I2V and LTX-2.3"
           },
           "duration": {
             "type": "number",
             "description": "Seconds"
+          },
+          "audio": {
+            "type": "object",
+            "description": "Audio track of the LTX-2.3 video.",
+            "required": [
+              "codec",
+              "sample_rate",
+              "channels"
+            ],
+            "properties": {
+              "codec": {
+                "type": "string",
+                "const": "aac"
+              },
+              "sample_rate": {
+                "type": "integer",
+                "const": 48000
+              },
+              "channels": {
+                "type": "integer",
+                "const": 2
+              }
+            }
           }
         }
       },
@@ -4342,8 +4368,60 @@
             "items": {
               "$ref": "#/components/schemas/GenerationsOutput"
             }
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "Unix time in seconds when a finished LTX-2.3 job expires."
           }
         }
+      },
+      "GenerationsValidationError": {
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "loc",
+                "msg",
+                "type"
+              ],
+              "properties": {
+                "loc": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  }
+                },
+                "msg": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "GenerationsUnprocessableEntity": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/GenerationsValidationError"
+          },
+          {
+            "$ref": "#/components/schemas/VideoError"
+          }
+        ]
       },
       "VideoError": {
         "type": "object",

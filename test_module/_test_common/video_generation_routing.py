@@ -30,9 +30,11 @@ GENERATIONS_API_JOBS_ENDPOINT = "v1/jobs"
 # full repo ID match.
 GENERATIONS_API_SUBMIT_ENDPOINTS = {
     "Wan2.2-I2V-A14B-Diffusers": "v1/generations/wan-ai/wan2.2-i2v-a14b",
+    "Wan2.2-I2V-A14B-Diffusers-Multihost4": "v1/generations/wan-ai/wan2.2-i2v-a14b",
     "MiniMax-H3-FL2VA": "v1/generations/minimaxai/minimax-h3-fl2va",
     "MiniMax-H3-Ref2VA": "v1/generations/minimaxai/minimax-h3-ref2va",
     "MiniMax-H3-FL2VA-LightX2V": "v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
+    "MiniMax-H3-FL2VA-LightX2V-Multihost4": "v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
     "MiniMax-H3-Ref2VA-LightX2V": "v1/generations/lightx2v/minimax-h3-ref2va-lightx2v",
     "MiniMax-H3-FL2VA-HyperFlow": "v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow",
     "MiniMax-H3-Ref2VA-HyperFlow": "v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow",

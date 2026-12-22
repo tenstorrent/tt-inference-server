@@ -1043,3 +1043,119 @@ fn the_shipped_config_routes_and_enhances_what_it_says_it_does() {
         );
     }
 }
+
+/// The example that puts the request portal below the policy engine
+/// (`config/examples/request-portal/`) queues every call that submits work and
+/// leaves the rest (polling a job, downloading it, cancelling it) direct. The
+/// portal's own route table for the same paths is `request-portal/config/
+/// request-portal.yml`; its tests (`tests/shipped_config.rs` there) hold the
+/// other half of this list, so a path added here needs a route there.
+#[test]
+fn the_request_portal_example_queues_what_submits_work_and_leaves_jobs_direct() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("config/examples/request-portal/policy-engine.yml");
+    let engine = Engine::from_path(
+        &path,
+        Registry::with_builtins(),
+        AccessLog::disabled(),
+        BuildOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("the example must build: {e}"));
+    let snapshot = engine.snapshot();
+    let body = bytes::Bytes::from_static(br#"{"prompt":"a cat"}"#);
+    let json = "application/json";
+    let multipart = "multipart/form-data; boundary=x";
+
+    let queued = [
+        // The generation API: one submit path per model, in any case, with or
+        // without a trailing slash.
+        (
+            "POST",
+            "/v1/generations/black-forest-labs/flux-3-image-klein",
+            json,
+        ),
+        (
+            "POST",
+            "/v1/generations/Black-Forest-Labs/FLUX-3-Image-Klein",
+            json,
+        ),
+        (
+            "POST",
+            "/v1/generations/black-forest-labs/flux.2-klein-4b",
+            json,
+        ),
+        ("POST", "/v1/generations/ideogram-ai/ideogram-4", json),
+        ("POST", "/v1/generations/qwen/qwen-image-edit-2511", json),
+        ("POST", "/v1/generations/lightricks/ltx-2.3-fast", json),
+        ("POST", "/v1/generations/wan-ai/wan2.2-i2v-a14b/", json),
+        ("POST", "/v1/generations/minimaxai/minimax-h3-fl2va", json),
+        (
+            "POST",
+            "/v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni",
+            json,
+        ),
+        // The image and video APIs, and their deprecated aliases.
+        ("POST", "/v1/images/generations", json),
+        ("POST", "/v1/images/edits", multipart),
+        ("POST", "/v1/images/image-to-image", json),
+        ("POST", "/image/generations", json),
+        ("POST", "/image/edits", multipart),
+        ("POST", "/image/image-to-image", json),
+        ("POST", "/v1/videos/generations", json),
+        ("POST", "/v1/videos/generations/i2v", json),
+        ("POST", "/v1/videos/generations/i2v/upload", multipart),
+        ("POST", "/v1/videos/generations/ref2va", json),
+        ("POST", "/video/generations", json),
+        ("POST", "/video/generations/i2v", json),
+        ("POST", "/video/generations/i2v/upload", multipart),
+    ];
+    let direct = [
+        // A job is polled, downloaded, listed and cancelled on the media server:
+        // behind the queue, a cancel would arrive after the job it meant to stop.
+        ("GET", "/v1/jobs/0199c2a0-0000-7000-8000-000000000001", ""),
+        (
+            "GET",
+            "/v1/jobs/0199c2a0-0000-7000-8000-000000000001/content/0",
+            "",
+        ),
+        (
+            "DELETE",
+            "/v1/jobs/0199c2a0-0000-7000-8000-000000000001",
+            "",
+        ),
+        ("GET", "/v1/videos/generations/abc123", ""),
+        ("GET", "/v1/videos/generations/abc123/download", ""),
+        ("POST", "/v1/videos/generations/abc123/cancel", json),
+        (
+            "GET",
+            "/v1/generations/black-forest-labs/flux-3-image-klein",
+            "",
+        ),
+        // Not a model's submit path.
+        ("POST", "/v1/generations/black-forest-labs", json),
+        (
+            "POST",
+            "/v1/generations/black-forest-labs/flux-3-image-klein/extra",
+            json,
+        ),
+        ("GET", "/v1/models", ""),
+    ];
+    for (expected, cases) in [("proxy:portal", &queued[..]), ("proxy:media", &direct[..])] {
+        for (method, path, content_type) in cases {
+            let method = http::Method::from_bytes(method.as_bytes()).unwrap();
+            let mut headers = http::HeaderMap::new();
+            if !content_type.is_empty() {
+                headers.insert("content-type", content_type.parse().unwrap());
+            }
+            let e = snapshot.explain(&RequestView {
+                method: &method,
+                path,
+                query: None,
+                headers: &headers,
+                peer: "127.0.0.1:1".parse().unwrap(),
+                body: Some(&body),
+            });
+            assert_eq!(e.route.as_deref(), Some(expected), "{method} {path}");
+        }
+    }
+}
