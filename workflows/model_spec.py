@@ -605,7 +605,7 @@ nanbeige43_33b_qb2_impl = ImplSpec(
 # Qwen/Qwen4-35B-A3B TP2 on one p300 card (1x2 mesh): its own agentic-models package
 # qwen4_35b_a3b_p300 on the standard agentic-models pins (not the QB2 4-chip Qwen4 release).
 # Until the package PR merges: the PR head; after the merge: the merge commit.
-AGENTIC_MODELS_QWEN4_35B_A3B_P300_REVISION = "72d56a8bf084ac55ddfbfe87210d1c6b83a63943"
+AGENTIC_MODELS_QWEN4_35B_A3B_P300_REVISION = "6a327bfe664ea9bff8465e1cd743116040800aab"
 qwen4_35b_a3b_p300_impl = ImplSpec(
     impl_id="qwen4_35b_a3b_p300",
     impl_name="qwen4-35b-a3b-p300",

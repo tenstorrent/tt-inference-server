@@ -173,6 +173,8 @@ def _qwen4_p300_spec():
 def test_the_qwen4_p300_catalog_spec_names_the_checkpoints_compat_tokenizer(tmp_path):
     spec = _qwen4_p300_spec()
     assert spec.metadata["checkpoint_tokenizer_file"] == COMPAT
+    # Host minimums set from the real size: the name's last "<n>B" is A3B (3B -> 7.5 GB RAM).
+    assert (spec.min_ram_gb, spec.min_disk_gb) == (88, 170)
     assert spec.device_model_spec.vllm_args["revision"] == (
         "c93e56b88723044caa5fb44d752795e41f7a0cc8"
     )

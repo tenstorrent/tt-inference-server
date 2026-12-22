@@ -2213,6 +2213,9 @@ templates:
   model_type: LLM
   # checkpoint 106 GB (pinned snapshot) + ttnn weight caches ~41 GB (TT_CACHE_PATH) + 20 GB after download
   min_disk_gb: 170
+  # 2.5 x 35B (TTI's rule for the real count; the repo name's last "<n>B" is A3B, which would give 7.5 GB):
+  # the host holds the 41 GB PLE n-gram table (mmap of the checkpoint) and the 1 GB embedding tables
+  min_ram_gb: 88
   supported_modalities:
     - text
   device_model_specs:
