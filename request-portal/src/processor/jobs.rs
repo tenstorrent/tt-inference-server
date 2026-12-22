@@ -223,8 +223,10 @@ async fn handle(jobs: &JobsRuntime, shared: &Shared, d: Delivery) {
         }
         JobCall::One { probe: None } => {
             let result = ask(env.clone(), budget).await;
-            // A conditional GET is itself the probe. Replay the owner's 304.
-            let verdict = if result.outcome == Outcome::Ok && result.status == 304 {
+            // When the GET is its own probe, replay redirects and responses to
+            // conditional or range requests. Transport failures remain unknown.
+            let replay = matches!(result.status, 300..=399 | 412 | 416);
+            let verdict = if result.outcome == Outcome::Ok && replay {
                 Verdict::Owner
             } else {
                 verdict_of(&result)
