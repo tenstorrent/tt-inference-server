@@ -2376,7 +2376,9 @@ templates:
         override_generation_config: '{"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}'
         scheduler-cls: agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serving.burst_scheduler.CohortScheduler
         middleware: agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serve.api.NemoChonkApi
-  status: FUNCTIONAL
+  # COMPLETE from agentic-models benchmarks 51002280967 (healthy qb2-120-p03t02): 38.9 ms / 173.4 t/s/u at 128/128 c1,
+  # >= 15% margin on both complete bars (155.4 ms, 94.05 t/s/u).
+  status: COMPLETE
   has_builtin_warmup: true
   metadata:
     mistralai/NemoChonk-Nano-95B-A7B-Preview:
