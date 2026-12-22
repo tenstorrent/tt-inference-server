@@ -258,6 +258,8 @@ impl JobResult {
 
 /// The sender's metric families, registered once per registry.
 struct SenderFamilies {
+    cache_events: IntCounterVec,
+    cache_size: IntGauge,
     requests: IntCounterVec,
     duration: HistogramVec,
     overhead: HistogramVec,
@@ -344,6 +346,17 @@ impl SenderFamilies {
                 "portal_sender_reply_partition",
                 "The partition of the completions topic this sender reads.",
             ),
+            cache_events: counter_vec(
+                r,
+                "portal_sender_owner_cache_events_total",
+                "Status poll owner cache events by kind.",
+                &["event"],
+            ),
+            cache_size: gauge(
+                r,
+                "portal_sender_owner_cache_entries",
+                "Number of stored job owner hints.",
+            ),
             processors: gauge(
                 r,
                 "portal_sender_processors",
@@ -355,6 +368,32 @@ impl SenderFamilies {
                 "Calls about a job, by job route and how they ended.",
                 &["route", "result"],
             ),
+        }
+    }
+}
+
+pub(crate) struct OwnerMetrics {
+    pub hit: IntCounter,
+    pub miss: IntCounter,
+    pub fallback: IntCounter,
+    pub eviction: IntCounter,
+    pub coalesced: IntCounter,
+    pub size: IntGauge,
+}
+
+impl OwnerMetrics {
+    pub fn new(m: &Metrics) -> Self {
+        let f = m
+            .sender
+            .get_or_init(|| SenderFamilies::register(&m.registry));
+        let event = |name| f.cache_events.with_label_values(&[name]);
+        Self {
+            hit: event("hit"),
+            miss: event("miss"),
+            fallback: event("fallback"),
+            eviction: event("eviction"),
+            coalesced: event("coalesced"),
+            size: f.cache_size.clone(),
         }
     }
 }

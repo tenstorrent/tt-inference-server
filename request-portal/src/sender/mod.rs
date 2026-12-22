@@ -234,7 +234,7 @@ pub async fn start(
         match &config.jobs {
             Some(j) => {
                 needed.push(j.topic.clone());
-                Some(Jobs::new(j).map_err(|p| {
+                Some(Jobs::new(j, metrics).map_err(|p| {
                     anyhow::anyhow!("invalid job routes:\n  - {}", p.join("\n  - "))
                 })?)
             }

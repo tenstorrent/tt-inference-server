@@ -295,11 +295,16 @@ What it costs, and what it does not do:
 - **Status polls cache the owner, never the response.** After a successful poll, the sender
   remembers the processor for that route and job ID for 60 seconds. All processors still read
   the jobs topic, but only the named processor queries its server on a hit. A missing job,
-  an uncertain result or a slow reply (up to 100 ms, capped at half the remaining budget)
+  an uncertain result or a slow reply (up to 100 ms after publish, capped at half the remaining budget)
   triggers fresh discovery within the original deadline. An authorization denial is final.
   A departed processor loses its entries. Lists, downloads and mutations keep their original
   broadcast behavior. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
   entries per sender). At capacity new jobs use discovery until space becomes available.
+  Concurrent cold polls for one key share discovery while capacity permits. Each caller
+  still fetches its own status. If discovery yields no hint, waiters retry independently.
+  Monitor `portal_sender_owner_cache_entries` and `portal_sender_owner_cache_events_total`
+  by `event` (hit, miss, coalesced, fallback, eviction). Coalesced polls count as misses.
+  Evictions include expired, invalidated and departed owners.
   Use unique processor IDs and globally unique job IDs within each route.
 - **A call takes a round trip through the brokers**, like a queued request, not a direct hop.
 - The caller's `authorization` is dropped by default (`sender.drop_request_headers`), so the

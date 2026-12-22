@@ -23,6 +23,7 @@
 //! reads the processors' presence from the same topic.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,7 +44,7 @@ use crate::error::{ApiError, Body};
 use crate::http::headers::request_for_envelope;
 use crate::jobs::{Hit, JobRoute, JobRouteTable};
 use crate::lifecycle::now_ms;
-use crate::observability::metrics::{JobResult, Rejection};
+use crate::observability::metrics::{JobResult, Metrics, OwnerMetrics, Rejection};
 
 /// No inference server issues job ids anywhere near this long.
 const MAX_JOB_ID_BYTES: usize = 128;
@@ -61,15 +62,21 @@ type PollKey = (Arc<str>, String);
 const OWNER_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
+mod poll_tests;
+
+#[cfg(test)]
 mod owner_tests {
     use super::*;
 
     #[test]
     fn hints_are_bounded_scoped_and_expire() {
-        let jobs = Jobs::new(&JobsConfig {
-            owner_cache_capacity: 1,
-            ..Default::default()
-        })
+        let jobs = Jobs::new(
+            &JobsConfig {
+                owner_cache_capacity: 1,
+                ..Default::default()
+            },
+            &Metrics::new("test"),
+        )
         .unwrap();
         let key: PollKey = ("jobs".into(), "42".into());
         let other: PollKey = ("videos".into(), "42".into());
@@ -89,7 +96,7 @@ mod owner_tests {
 
     #[test]
     fn departed_processor_does_not_recover_old_hints_on_rejoin() {
-        let jobs = Jobs::new(&JobsConfig::default()).unwrap();
+        let jobs = Jobs::new(&JobsConfig::default(), &Metrics::new("test")).unwrap();
         let key: PollKey = ("jobs".into(), "42".into());
         let presence = Presence {
             processor: "a".into(),
@@ -106,6 +113,7 @@ mod owner_tests {
 
 #[derive(Default)]
 struct Roster {
+    flights: HashMap<PollKey, watch::Sender<()>>,
     owners: HashMap<PollKey, (Arc<str>, Instant)>,
     /// When each processor was last heard from.
     live: HashMap<Arc<str>, Instant>,
@@ -113,7 +121,18 @@ struct Roster {
     departed: HashMap<Arc<str>, Instant>,
 }
 
+// Drop the channel on every exit, including cancellation. Followers only
+// reuse a processor name. Each request still gets its own authorization and body.
+struct Discovery<'a>(&'a Jobs, PollKey);
+impl Drop for Discovery<'_> {
+    fn drop(&mut self) {
+        self.0.roster.lock().unwrap().flights.remove(&self.1);
+    }
+}
+
 pub struct Jobs {
+    closed: AtomicBool,
+    cache: OwnerMetrics,
     pub(crate) table: JobRouteTable,
     pub(crate) topic: Arc<str>,
     timeout: Duration,
@@ -144,8 +163,10 @@ impl Drop for Waiting<'_> {
 }
 
 impl Jobs {
-    pub fn new(config: &JobsConfig) -> Result<Self, Vec<String>> {
+    pub fn new(config: &JobsConfig, metrics: &Metrics) -> Result<Self, Vec<String>> {
         Ok(Self {
+            cache: OwnerMetrics::new(metrics),
+            closed: AtomicBool::new(false),
             table: JobRouteTable::build(&config.routes)?,
             topic: config.topic.as_str().into(),
             timeout: config.timeout.0,
@@ -199,7 +220,10 @@ impl Jobs {
             .departed
             .retain(|_, at| now.duration_since(*at) <= self.departure_grace);
         let Roster { live, owners, .. } = &mut *roster;
+        let before = owners.len();
         owners.retain(|_, (who, at)| live.contains_key(who) && at.elapsed() < OWNER_TTL);
+        self.cache.eviction.inc_by((before - owners.len()) as u64);
+        self.cache.size.set(owners.len() as i64);
         if !silent.is_empty() {
             self.roster_version.send_modify(|v| *v += 1);
         }
@@ -207,9 +231,41 @@ impl Jobs {
     }
 
     fn owner(&self, key: &PollKey) -> Option<Arc<str>> {
-        let roster = self.roster.lock().unwrap();
+        Self::lookup(&self.roster.lock().unwrap(), key)
+    }
+
+    fn lookup(roster: &Roster, key: &PollKey) -> Option<Arc<str>> {
         let (who, at) = roster.owners.get(key)?;
         (at.elapsed() < OWNER_TTL && roster.live.contains_key(who)).then(|| who.clone())
+    }
+
+    async fn discover(
+        &self,
+        key: &PollKey,
+        budget: Duration,
+    ) -> Result<(Option<Arc<str>>, Option<Discovery<'_>>), Rejected> {
+        let mut done = {
+            let mut roster = self.roster.lock().unwrap();
+            if let Some(owner) = Self::lookup(&roster, key) {
+                self.cache.hit.inc();
+                return Ok((Some(owner), None));
+            }
+            self.cache.miss.inc();
+            if let Some(tx) = roster.flights.get(key) {
+                self.cache.coalesced.inc();
+                tx.subscribe()
+            } else if roster.flights.len() < self.owner_cache_capacity {
+                roster.flights.insert(key.clone(), watch::Sender::new(()));
+                return Ok((None, Some(Discovery(self, key.clone()))));
+            } else {
+                return Ok((None, None));
+            }
+        };
+        // Closed means the leader finished. No hint means we must ask independently.
+        let _ = tokio::time::timeout(budget, done.changed())
+            .await
+            .map_err(|_| owner_unknown())?;
+        Ok((self.owner(key), None))
     }
 
     fn remember(&self, key: PollKey, who: &str) {
@@ -218,6 +274,7 @@ impl Jobs {
             && (roster.owners.len() < self.owner_cache_capacity || roster.owners.contains_key(&key))
         {
             roster.owners.insert(key, (who.into(), Instant::now()));
+            self.cache.size.set(roster.owners.len() as i64);
         }
     }
 
@@ -259,6 +316,7 @@ impl Jobs {
 
     /// Wake every waiting call with "shutting down".
     pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
         self.waiting.clear();
     }
 }
@@ -278,6 +336,13 @@ fn trim_trailing_slash(path: &str) -> &str {
     } else {
         path
     }
+}
+
+fn shutting_down() -> Rejected {
+    reject(
+        Rejection::Shutdown,
+        ApiError::unavailable("shutting_down", "the sender is shutting down"),
+    )
 }
 
 fn owner_unknown() -> Rejected {
@@ -304,6 +369,9 @@ impl Sender {
         let mut poll = envelope.clone();
         poll.id = Uuid::now_v7();
         let mut waiting = jobs.register(poll.id);
+        if jobs.closed.load(Ordering::Acquire) {
+            return Err(shutting_down());
+        }
         let mut record = poll.into_record(jobs.topic.clone(), now_ms());
         record.headers.push(
             crate::envelope::key::POLL_OWNER,
@@ -312,16 +380,18 @@ impl Sender {
         let started = Instant::now();
         self.produce(record, waiting.id, &jobs.topic, remaining)
             .await?;
-        let wait = (remaining / 2)
-            .min(Duration::from_millis(100))
-            .saturating_sub(started.elapsed());
-        Ok(tokio::time::timeout(wait, waiting.rx.recv())
-            .await
-            .ok()
-            .flatten()
-            .filter(|c| {
-                c.processor == owner && matches!(c.verdict, Some(Verdict::Owner | Verdict::Denied))
-            }))
+        let wait =
+            (remaining.saturating_sub(started.elapsed()) / 2).min(Duration::from_millis(100));
+        match tokio::time::timeout(wait, waiting.rx.recv()).await {
+            Ok(None) => Err(shutting_down()),
+            Ok(Some(c))
+                if c.processor == owner
+                    && matches!(c.verdict, Some(Verdict::Owner | Verdict::Denied)) =>
+            {
+                Ok(Some(c))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Discover ownership on a miss, or recheck a cached status poll.
@@ -408,25 +478,37 @@ impl Sender {
             body,
             job: Some(call),
         };
-        if let Some(key) = &poll_key
-            && let Some(owner) = jobs.owner(key)
-        {
-            if let Some(c) = self
-                .poll_owner(jobs, &envelope, &owner, remaining())
-                .await?
-            {
-                if c.verdict == Some(Verdict::Denied) {
-                    self.metrics.job_call(&route.name, JobResult::Denied);
-                    return Ok(self.replay(c, id));
-                }
-                self.metrics.job_call(&route.name, JobResult::Owner);
-                return self.owners_answer(c, id);
+        let _discovery;
+        if let Some(key) = &poll_key {
+            let (hint, guard) = jobs.discover(key, remaining()).await?;
+            _discovery = guard;
+            if jobs.closed.load(Ordering::Acquire) {
+                return Err(shutting_down());
             }
-            {
-                let mut roster = jobs.roster.lock().unwrap();
-                if roster.owners.get(key).is_some_and(|(who, _)| who == &owner) {
-                    roster.owners.remove(key);
+            if remaining().is_zero() {
+                return Err(owner_unknown());
+            }
+            if let Some(owner) = hint {
+                if let Some(c) = self
+                    .poll_owner(jobs, &envelope, &owner, remaining())
+                    .await?
+                {
+                    if c.verdict == Some(Verdict::Denied) {
+                        self.metrics.job_call(&route.name, JobResult::Denied);
+                        return Ok(self.replay(c, id));
+                    }
+                    self.metrics.job_call(&route.name, JobResult::Owner);
+                    return self.owners_answer(c, id);
                 }
+                {
+                    let mut roster = jobs.roster.lock().unwrap();
+                    if roster.owners.get(key).is_some_and(|(who, _)| who == &owner) {
+                        roster.owners.remove(key);
+                        jobs.cache.eviction.inc();
+                        jobs.cache.size.set(roster.owners.len() as i64);
+                    }
+                }
+                jobs.cache.fallback.inc();
             }
             expected = jobs.live();
             if expected.is_empty() || remaining().is_zero() {
@@ -437,6 +519,9 @@ impl Sender {
 
         // Registered before it is produced: no answer can beat us here.
         let mut waiting = jobs.register(id);
+        if jobs.closed.load(Ordering::Acquire) {
+            return Err(shutting_down());
+        }
         let mut roster = jobs.roster_version.subscribe();
         let sent = self.produce(record, id, &jobs.topic, remaining()).await;
         drop(buffered);
@@ -453,10 +538,7 @@ impl Sender {
             tokio::select! {
                 answer = waiting.rx.recv() => {
                     let Some(c) = answer else {
-                        return Err(reject(
-                            Rejection::Shutdown,
-                            ApiError::unavailable("shutting_down", "the sender is shutting down"),
-                        ));
+                        return Err(shutting_down());
                     };
                     match c.verdict {
                         Some(Verdict::Owner) => {
