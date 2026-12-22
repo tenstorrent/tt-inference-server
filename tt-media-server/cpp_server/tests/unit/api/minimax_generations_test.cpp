@@ -149,6 +149,10 @@ TEST(MiniMaxGenerations, JobShape) {
   EXPECT_EQ(o["type"].asString(), "video");
   EXPECT_EQ(o["seed"].asInt(), 0);
   EXPECT_EQ(o["duration"].asInt(), 5);
+  EXPECT_EQ(miniMaxGenerationsJob(job.toPublicJson(),
+                                  "https://s/o")["outputs"][0]["url"]
+                .asString(),
+            "https://s/o");
   unsetenv("MODEL_RUNNER");
 }
 
@@ -217,6 +221,15 @@ TEST(MiniMaxFl2va, TextOnlyKeepsTheRatioAndHasNoImagePrompts) {
   EXPECT_EQ(out["aspect_ratio"].asString(), "9:16");
   EXPECT_EQ(out["seed"].asInt(), 3);
   EXPECT_EQ(out["duration"].asInt(), 5);
+}
+
+TEST(MiniMaxFl2va, ARequestWithoutASeedGetsARandomOne) {
+  Json::Value b = fl2vaBody();
+  b.removeMember("seed");
+  const Json::Value out = miniMaxFl2vaBody(b);
+  ASSERT_TRUE(out["seed"].isIntegral());
+  EXPECT_GE(out["seed"].asInt64(), 0);
+  EXPECT_LE(out["seed"].asInt64(), 2147483647);
 }
 
 TEST(MiniMaxFl2va, TheRatioMustFitTheFrames) {
