@@ -1325,6 +1325,30 @@
           }
         }
       ]
+    },
+    {
+      "devices": [
+        "p300"
+      ],
+      "impls": [
+        "qwen4_35b_a3b_p300"
+      ],
+      "models": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "qwen4_35b_a3b_p300 (agentic-models qwen4_35b_a3b_p300) on one p300 card. Same test_config as the QB2 agentic-models matrix above (the Qwen4 template's enable_thinking switch: false = reasoning_effort off); the bring-up passed 22/22 with it, no waivers.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
     }
   ]
 }

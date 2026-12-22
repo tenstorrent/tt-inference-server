@@ -2195,6 +2195,95 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# Qwen/Qwen4-35B-A3B (text) TP2 on one p300 card (2 Blackhole chips, mesh 1x2) from the tenstorrent/agentic-models
+# package qwen4_35b_a3b_p300 (its own package and impl on the standard agentic-models pins; not the QB2 4-chip Qwen4
+# release). tt-model-bringup pipeline on a QB2 host's p300 (devices 0,1), Dec 18-20 2026: tt-metal release head
+# 609810346f9 on base 37178622, ported to the agentic-models pins (tt-metal 57d4ca8d). The only catalog impl of this
+# model on P300, so the P300 default.
+# Server settings are the bring-up's release state (agentic-models vllm/tti_spec.yaml, identical values): fused traced
+# decoder (GDN / QSA / MoE / PLE programs), decode buckets 1/8/32, 32 slots, 262144 context (QSA_STREAM), a
+# 393,216-token KV pool, 8192-token prefill budget, prefix caching, async scheduling, device sampling (top_k <= 32).
+# Precision: bfp8 weights (GDN b|a projection bf16), bf16 activations. vLLM 0.32's transformers has no qwen4_moe
+# config: --hf-config-path names the package's served config (model_type qwen4_exp, the same schema, text only); the
+# checkpoint's tokenizer is remote code (tiktoken), and --enable-prompt-embeds makes the chat path tokenize through it.
+- weights:
+    - Qwen/Qwen4-35B-A3B
+  impl: qwen4_35b_a3b_p300
+  inference_engine: VLLM
+  model_type: LLM
+  # checkpoint 106 GB (pinned snapshot) + ttnn weight caches ~41 GB (TT_CACHE_PATH) + 20 GB after download
+  min_disk_gb: 170
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300
+      max_concurrency: 32
+      max_context: 262144
+      max_tokens_all_users_override: 393216
+      default_impl: true
+      # a fresh volume builds the ttnn weight caches (~41 GB) and packed decode weights from the checkpoint
+      tensor_cache_timeout: 14400.0
+      env_vars:
+        MESH_DEVICE: P300
+        EXTRA_MODELS_DIR: /home/container_app_user/agentic-models/src/agentic_models/models/qwen4_35b_a3b_p300
+        TT_MESH_GRAPH_DESC_PATH: /home/container_app_user/tt-metal/tt_metal/fabric/mesh_graph_descriptors/p300_mesh_graph_descriptor.textproto
+        # Served with the trace allocation tracker on, as in the bring-up.
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        VLLM_RPC_TIMEOUT: "1800000"
+        QWEN4_DECODE_BACKEND: fused
+        QWEN4_DECODE_BUCKETS: "1,8,32"
+        QWEN4_KV_TOKENS: "393216"  # = max_tokens_all_users_override
+        # release-state switches (bring-up SERVING_NOTES 7.19); everything else at its code default (MOE_RT_STATIC on
+        # for B > 1: batch-invariant MoE, needed by test_non_uniform_seeding)
+        QWEN4_PF_GDNPRO: "1"
+        QWEN4_PF_ARSEM: "1"
+        QSA_STREAM: "1"  # needed above 122880 tokens of context
+        QWEN4_PF_ROUTE_TILE: "0"
+        MOE_XM_DIRECT: "0"
+        MOE_H_DIRECT: "0"
+        GDN_XF_DIRECT: "0"
+        GDN_H_DIRECT: "0"
+        GDN_XF_SPLIT: "0"
+      override_tt_config:
+        sample_on_device_mode: decode_only
+        trace_mode: decode_only
+        trace_region_size: 268435456
+        # the fused programs' L1 plan (kernel-config ring +72 KB) and the ~16 KB margin the adapter checks
+        worker_l1_size: 1386560
+        fabric_config: FABRIC_1D
+      vllm_args:
+        revision: c93e56b88723044caa5fb44d752795e41f7a0cc8
+        tokenizer_revision: c93e56b88723044caa5fb44d752795e41f7a0cc8
+        hf-config-path: /home/container_app_user/agentic-models/src/agentic_models/models/qwen4_35b_a3b_p300/vllm/serve_config
+        hf-overrides: '{"architectures": ["TTQwen4P300ForCausalLM"]}'
+        trust-remote-code: true
+        chat-template: /home/container_app_user/agentic-models/src/agentic_models/models/qwen4_35b_a3b_p300/vllm/serve_config/chat_template.jinja
+        enable-prompt-embeds: true
+        block_size: "64"
+        max_num_seqs: "32"
+        max_model_len: "262144"
+        max_num_batched_tokens: "8192"
+        enable-prefix-caching: true
+        async-scheduling: true
+        enable-prompt-tokens-details: true
+        reasoning-parser: qwen3
+        enable-auto-tool-choice: true
+        tool-call-parser: qwen3_coder
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    Qwen/Qwen4-35B-A3B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+      tokenizer_trust_remote_code: true
+      # no top-level tokenizer.json in the checkpoint (tiktoken tokenizer); its tokenizers-format copy
+      checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
+      # GPQA Diamond with this profile's own CI bar plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified
+      # subsets (EVAL_CONFIG_VARIANTS["qwen4-35b-a3b-p300"]); any shared Qwen/Qwen4-35B-A3B config is another profile's.
+      eval_config_variant: qwen4-35b-a3b-p300
+
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
 # 4x p300c QB2). EXTRA_MODELS_DIR assumes the same image layout as gemma-4-12B-it above. The TT plugin registers

@@ -17119,6 +17119,76 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
         ],
     ),
+    # qwen4_35b_a3b_p300 (agentic-models qwen4_35b_a3b_p300, one p300 card, TP2): GPQA Diamond with the
+    # bring-up's protocol and this profile's own ci-nightly bar, plus the QB2 five-task Terminal-Bench 2.1
+    # and SWE-bench Verified subsets. A variant so that any shared Qwen/Qwen4-35B-A3B config stays the
+    # other profiles'.
+    "qwen4-35b-a3b-p300": EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            # The bring-up's GPQA Diamond setting: thinking on at the server default (reasoning_effort
+            # high, as the bring-up sent it), the card's sampling (T 1.0, top_p 0.95, top_k 20), 32 at
+            # once, no output cap short of the context: max_gen_toks is the 262144 context minus ~2K for
+            # the prompt and chat template.
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=86.9,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (Benchmark Results image, GPQA panel)",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order) against the
+                    # bring-up's accuracy on exactly those questions; tolerance 0.10 keeps P(fail) under 5%
+                    # for a binomial at that rate (0.9% at 37/40). 40, not 80: one of the first 40 took 98 min.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=92.5,
+                            ref="local p300 GPQA on the first 40 questions: 37/40 (bring-up gpqa198_release, release root bcf9a1605a2 = the packaged model code 609810346f9, 2026-12-20, full set 176/198); needs 33/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                # The checkpoint's tokenizer is remote code the eval venv cannot load; chat requests need none.
+                tokenizer_backend="None",
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 254 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # The Qwen3.6 model-card Terminal-Bench harness (the same card sampling); thinking on per
+            # request (enable_thinking true = reasoning_effort high in this chat template).
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=256 * 1024,
+                max_output_tokens=80 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
 }
 
 

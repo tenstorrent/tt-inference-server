@@ -612,6 +612,22 @@
                 }
             }
         },
+        "Qwen/Qwen4-35B-A3B": {
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen4-35b-a3b-p300",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300"
+                            ]
+                        }
+                    }
+                }
+            ]
+        },
         "google/gemma-4-31b-it": {
             "inference_engine": "FORGE",
             "ci": {
