@@ -248,6 +248,11 @@ TEST(DiTWan, I2VA14BServesEverySizeOfItsMesh) {
   EXPECT_FALSE(isBlackholeDevice("galaxy"));
   EXPECT_FALSE(isBlackholeDevice("t3k"));
 
+  EXPECT_THROW(make("tt-wan2.2-i2v", "galaxy")->deviceParams({true}),
+               std::runtime_error);
+  EXPECT_THROW(make("tt-wan2.2-i2v", "bh-galaxy")->deviceParams({false}),
+               std::runtime_error);
+
   // The pipeline builds the policy's sizes itself; only the quad names them.
   const auto bh = make("tt-wan2.2-i2v", "bh-galaxy");
   const Json::Value options = bh->adapterOptions({true});
@@ -332,7 +337,8 @@ TEST(DiTWanVariants, RejectSizesNotServedByTheMesh) {
   EXPECT_NO_THROW(quad->buildCall(r));
 
   r.width.reset();
-  expectRefused<RequestError>([&] { bh->buildCall(r); }, "both width and height");
+  expectRefused<RequestError>([&] { bh->buildCall(r); },
+                              "both width and height");
   r.height.reset();
   EXPECT_FALSE(bh->buildCall(r).isMember("width"));
 }
@@ -484,16 +490,34 @@ TEST(DiTWanVariants, LoraAndLightningOptions) {
                    .isMember("lora_high"));
 }
 
-TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterPath) {
+TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterSource) {
   EnvGuard high("LORA_HIGH_PATH");
   EnvGuard low("LORA_LOW_PATH");
+  EnvGuard noRepo("LORA_DOWNLOAD_REPO");
+  EnvGuard noLowFile("LORA_DOWNLOAD_LOW");
   EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
                std::runtime_error);
-  EnvGuard onlyLow("LORA_LOW_PATH", "/l/low.safetensors");
-  const Json::Value o =
-      make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
-  EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
-  EXPECT_FALSE(o.isMember("lora_high"));
+  {
+    // A repo without both file names is no adapter source.
+    EnvGuard repo("LORA_DOWNLOAD_REPO", "org/adapters");
+    EnvGuard highFile("LORA_DOWNLOAD_HIGH", "high.safetensors");
+    EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
+                 std::runtime_error);
+    EnvGuard lowFile("LORA_DOWNLOAD_LOW", "low.safetensors");
+    const Json::Value d =
+        make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(d["download_repo"].asString(), "org/adapters");
+    EXPECT_EQ(d["download_high"].asString(), "high.safetensors");
+    EXPECT_EQ(d["download_low"].asString(), "low.safetensors");
+    EXPECT_FALSE(d.isMember("lora_high") || d.isMember("lora_low"));
+
+    EnvGuard onlyLow("LORA_LOW_PATH", "/l/low.safetensors");
+    const Json::Value o =
+        make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
+    EXPECT_FALSE(o.isMember("lora_high"));
+    EXPECT_FALSE(o.isMember("download_repo"));
+  }
 }
 
 // -- Mochi-1 ----------------------------------------------------------------
