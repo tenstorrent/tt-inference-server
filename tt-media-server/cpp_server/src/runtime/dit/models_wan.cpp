@@ -89,12 +89,12 @@ Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
 }
 
 namespace {
-const MeshShape kQuadMesh{4, 32};
+const MeshShape K_QUAD_MESH{4, 32};
 }  // namespace
 
 std::vector<std::pair<int, int>> wan22I2VServedSizes(MeshShape mesh,
                                                      bool blackhole) {
-  if (blackhole && mesh == kQuadMesh) return {{1280, 720}, {720, 1280}};
+  if (blackhole && mesh == K_QUAD_MESH) return {{1280, 720}, {720, 1280}};
   if (blackhole && mesh == MeshShape{4, 8}) {
     return {{1280, 720}, {720, 1280}, {832, 480}, {480, 832}};
   }
@@ -118,7 +118,7 @@ Json::Value WanI2VA14BModel::adapterOptions(const HostEnv& host) const {
   // named only where the policy must be narrowed.
   o.removeMember("height");
   o.removeMember("width");
-  if (host.blackhole && mesh() == kQuadMesh) {
+  if (host.blackhole && mesh() == K_QUAD_MESH) {
     for (const auto& [width, height] :
          wan22I2VServedSizes(mesh(), host.blackhole)) {
       Json::Value size(Json::arrayValue);
