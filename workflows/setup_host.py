@@ -55,15 +55,15 @@ def _dir_bytes(path: Path) -> int:
     return total
 
 
-# Optional keys of a spec's `metadata` that shape a host-volume weight download:
+# Optional keys of a spec's `metadata` that shape a host weight download:
 #   hf_download_excludes: extra `hf download --exclude` globs, on top of `original/**`.
 #   hf_required_globs: globs that must each match under the weights dir before it counts as
-#     complete. They replace the generic format check, which accepts any one safetensors file
-#     and misses layouts such as a diffusers checkpoint without model_index.json.
-#   hf_extra_files: [{repo, filename, local_subdir}] single files from other repos, fetched
-#     into <weights dir>/<local_subdir>/ after the snapshot; with --host-hf-cache, into that
-#     cache. The spec's env names them at their host-volume path, so a read-only weights
-#     mount gets each one mounted there (SetupConfig.extra_file_mounts).
+#     complete; the generic format check accepts any one safetensors file.
+#   hf_extra_files: [{repo, filename, local_subdir, env_var}] single files from other repos.
+#     --host-volume fetches each into <weights dir>/<local_subdir>/ after the snapshot.
+#     --host-hf-cache fetches each into its own repo entry of the cache, mounts that file
+#     into the container and sets env_var, the variable the server reads the file's path
+#     from, to the mounted path. env_var is optional, and needed for --host-hf-cache.
 def _hf_download_exclude_args(model_spec: ModelSpec) -> list:
     args = []
     for pattern in [
@@ -74,44 +74,33 @@ def _hf_download_exclude_args(model_spec: ModelSpec) -> list:
     return args
 
 
-def _cached_hub_file(hf_cache: Path, repo: str, filename: str) -> Optional[Path]:
-    """``filename`` of ``repo`` in the HF cache at ``hf_cache``: in the snapshot refs/main
-    names, else in any snapshot."""
-    repo_dir = Path(hf_cache) / "hub" / f"models--{repo.replace('/', '--')}"
-    ref = repo_dir / "refs" / "main"
-    if ref.is_file():
-        path = repo_dir / "snapshots" / ref.read_text().strip() / filename
-        if path.is_file():
-            return path
-    return next(
-        (p for p in sorted(repo_dir.glob(f"snapshots/*/{filename}")) if p.is_file()),
-        None,
-    )
-
-
-def _missing_spec_files(
-    model_spec: ModelSpec, weights_dir: Path, hf_cache: Optional[Path] = None
-) -> list:
-    """What the spec's metadata requires under weights_dir that is not there, plus any
-    interrupted `hf download` staging file (a resumable download that never finished).
-    With ``hf_cache``, the extra files are looked for in that HF cache."""
+def _missing_spec_files(model_spec: ModelSpec, weights_dir: Path) -> list:
+    """The globs the spec's metadata requires that match nothing under weights_dir, plus
+    any interrupted `hf download` staging file (a resumable download that never finished)."""
     missing = [
         pattern
         for pattern in model_spec.metadata.get("hf_required_globs", [])
         if not any(weights_dir.glob(pattern))
     ]
-    for extra in model_spec.metadata.get("hf_extra_files", []):
-        if hf_cache:
-            if not _cached_hub_file(hf_cache, extra["repo"], extra["filename"]):
-                missing.append(f"{extra['repo']}/{extra['filename']}")
-            continue
-        path = weights_dir / extra["local_subdir"] / extra["filename"]
-        if not path.is_file():
-            missing.append(str(path.relative_to(weights_dir)))
     missing.extend(
         str(p.relative_to(weights_dir)) for p in weights_dir.rglob("*.incomplete")
     )
     return missing
+
+
+@dataclass
+class HfCacheExtraFile:
+    """One `hf_extra_files` entry of the spec as --host-hf-cache serves it."""
+
+    repo: str
+    filename: str
+    local_subdir: str
+    env_var: str  # the variable the server reads the file's path from
+    # Newest snapshot of the repo that holds the file, and the file in it; None
+    # when the cache lacks the file.
+    host_snapshot_dir: Optional[Path]
+    host_path: Optional[Path]
+    container_path: Path  # where the file is mounted, read-only
 
 
 @dataclass
@@ -144,6 +133,8 @@ class SetupConfig:
     repacked_str: str = ""
     model_weights_format: str = ""
     container_readonly_model_weights_dir: Path = None
+    # --host-hf-cache: the spec's hf_extra_files as the cache holds them; None otherwise
+    hf_cache_extra_files: list = None
 
     def __post_init__(self):
         self._infer_data()
@@ -211,6 +202,7 @@ class SetupConfig:
             )
             if snapshot_dir:
                 self.update_host_model_weights_snapshot_dir(snapshot_dir)
+            self.resolve_hf_cache_extra_files()
 
         # --host-weights-dir: direct bind mount of pre-downloaded weights
         elif self.host_weights_dir:
@@ -301,30 +293,45 @@ class SetupConfig:
                 self.container_model_weights_snapshot_dir
             )
 
-    def extra_file_mounts(self) -> list:
-        """(host path, container path) of each of the spec's hf_extra_files when the
-        weights are a read-only mount: the container path is where the host-volume
-        layout puts it, the path the spec's env names. Files not on the host are left
-        out."""
-        if not self.host_model_weights_mount_dir:
-            return []
-        mounts = []
+    def resolve_hf_cache_extra_files(self):
+        """Find each `hf_extra_files` entry of the spec in its own repo entry of the cache.
+
+        The check of the weights, the mounts and the env of the container all read
+        the result. Called again after a download into the cache."""
+        self.hf_cache_extra_files = []
         for extra in self.model_spec.metadata.get("hf_extra_files", []):
-            relative = Path(extra["local_subdir"]) / extra["filename"]
-            if self.host_hf_cache:
-                host = _cached_hub_file(
-                    Path(self.host_hf_cache), extra["repo"], extra["filename"]
+            if not extra.get("env_var"):
+                raise ValueError(
+                    f"⛔ --host-hf-cache: the hf_extra_files entry for "
+                    f"{extra['filename']} of {self.model_spec.model_name} has no "
+                    "env_var, so the server could not find the file. Name the "
+                    "variable the server reads its path from, or use --host-volume."
                 )
-            elif self.host_weights_dir:
-                host = Path(self.host_weights_dir) / relative
-            else:
-                host = self.host_model_weights_mount_dir / relative
-            if host and host.is_file():
-                container = (
-                    self.cache_root / "weights" / self.model_spec.model_name / relative
+            # A later download of another file of the repo makes a newer snapshot
+            # without this one, so take the newest snapshot that holds the file.
+            newest = resolve_hf_snapshot_dir(extra["repo"], Path(self.host_hf_cache))
+            snapshots = sorted(
+                newest.parent.iterdir() if newest else [],
+                key=lambda snapshot: snapshot.stat().st_mtime,
+                reverse=True,
+            )
+            snapshot_dir = next(
+                (s for s in snapshots if (s / extra["filename"]).is_file()), None
+            )
+            self.hf_cache_extra_files.append(
+                HfCacheExtraFile(
+                    repo=extra["repo"],
+                    filename=extra["filename"],
+                    local_subdir=extra["local_subdir"],
+                    env_var=extra["env_var"],
+                    host_snapshot_dir=snapshot_dir,
+                    host_path=snapshot_dir and snapshot_dir / extra["filename"],
+                    container_path=self.container_readonly_model_weights_dir
+                    / "extra_files"
+                    / extra["local_subdir"]
+                    / extra["filename"],
                 )
-                mounts.append((host.resolve(), container))
-        return mounts
+            )
 
     def update_host_model_weights_mount_dir(self, host_model_weights_mount_dir):
         assert self.model_source == ModelSource.LOCAL.value, (
@@ -420,21 +427,14 @@ class HostSetupManager:
                 logger.warning("Incomplete pinned checkpoint: %s", exc)
                 return False
 
-        hf_cache = self.setup_config.host_hf_cache
-        missing = _missing_spec_files(
-            self.model_spec, host_weights_dir, Path(hf_cache) if hf_cache else None
-        )
+        missing = _missing_spec_files(self.model_spec, host_weights_dir)
+        missing += self._missing_extra_files(host_weights_dir)
         if missing:
             logger.warning(
                 f"Incomplete model setup for {self.model_spec.model_name}, "
                 f"missing or partial: {missing}"
             )
             return False
-        if self.model_spec.metadata.get("hf_required_globs"):
-            logger.info(
-                f"✅ Setup already completed for model {self.model_spec.model_name}."
-            )
-            return True
 
         # Define supported model formats
         model_formats = [
@@ -499,6 +499,26 @@ class HostSetupManager:
             f"checked: {host_weights_dir}"
         )
         return False
+
+    def _missing_extra_files(self, weights_dir: Path) -> list:
+        """The spec's hf_extra_files that are not there: under weights_dir, or, when
+        weights_dir is the snapshot --host-hf-cache mounts, each in the cache entry of
+        its own repo."""
+        config = self.setup_config
+        if (
+            config.hf_cache_extra_files is not None
+            and weights_dir == config.host_model_weights_snapshot_dir
+        ):
+            return [
+                f"{extra.repo}: {extra.filename}"
+                for extra in config.hf_cache_extra_files
+                if not extra.host_path
+            ]
+        return [
+            str(Path(extra["local_subdir"]) / extra["filename"])
+            for extra in self.model_spec.metadata.get("hf_extra_files", [])
+            if not (weights_dir / extra["local_subdir"] / extra["filename"]).is_file()
+        ]
 
     def check_setup(self) -> bool:
         if self.setup_config.model_source == ModelSource.HUGGINGFACE.value:
@@ -624,13 +644,6 @@ class HostSetupManager:
         data, status, _ = http_request(
             model_url, headers={"Authorization": f"Bearer {token}"}
         )
-        # A repo can leave the Hub; weights already complete on this host still serve.
-        if status != 200 and self._local_weights_complete():
-            logger.warning(
-                f"⚠️ Hugging Face answers HTTP {status} for "
-                f"{self.model_spec.hf_weights_repo}; using the complete weights on this host."
-            )
-            return True
         try:
             json_data = json.loads(data.decode("utf-8"))
         except json.JSONDecodeError:
@@ -653,18 +666,6 @@ class HostSetupManager:
             return False
         logger.info("✅ HF_TOKEN is valid.")
         return True
-
-    def _local_weights_complete(self) -> bool:
-        """Whether the pre-downloaded weights that run.py mounts readonly are complete."""
-        if self.setup_config.host_hf_cache:
-            return self.check_model_weights_dir(
-                self.setup_config.host_model_weights_snapshot_dir
-            )
-        if self.setup_config.host_weights_dir:
-            return self.check_model_weights_dir(
-                Path(self.setup_config.host_weights_dir)
-            )
-        return False
 
     def setup_model_environment(self):
         assert self.check_ram(), "⛔ Insufficient host RAM."
@@ -822,17 +823,29 @@ class HostSetupManager:
             logger.info(f"Command: {shlex.join(cmd)}")
             result = subprocess.run(cmd)
             assert result.returncode == 0, f"⛔ Error during: {' '.join(cmd)}"
-            for extra in self.model_spec.metadata.get("hf_extra_files", []):
-                extra_cmd = [str(hf_exec), "download", extra["repo"], extra["filename"]]
+            snapshot_dir = resolve_hf_snapshot_dir(
+                self.model_spec.hf_weights_repo, Path(self.setup_config.host_hf_cache)
+            )
+            self.setup_config.update_host_model_weights_snapshot_dir(snapshot_dir)
+            # Each extra file goes into its own repo entry of the cache, where the
+            # check of the weights and the container mounts look for it.
+            for extra in self.setup_config.hf_cache_extra_files:
+                extra_cmd = [str(hf_exec), "download", extra.repo, extra.filename]
                 logger.info(f"Command: {shlex.join(extra_cmd)}")
                 extra_result = subprocess.run(extra_cmd)
                 assert extra_result.returncode == 0, (
                     f"⛔ Error during: {shlex.join(extra_cmd)}"
                 )
-            snapshot_dir = resolve_hf_snapshot_dir(
-                self.model_spec.hf_weights_repo, Path(self.setup_config.host_hf_cache)
+            self.setup_config.resolve_hf_cache_extra_files()
+            not_found = [
+                f"{extra.repo}: {extra.filename}"
+                for extra in self.setup_config.hf_cache_extra_files
+                if not extra.host_path
+            ]
+            assert not not_found, (
+                f"⛔ Not in any snapshot of its repo in "
+                f"{self.setup_config.host_hf_cache} after the download: {not_found}"
             )
-            self.setup_config.update_host_model_weights_snapshot_dir(snapshot_dir)
             logger.info(
                 f"✅ Using weights directory: {self.setup_config.host_model_weights_mount_dir}"
             )

@@ -426,7 +426,8 @@ def parse_arguments():
         help="Host directory for persistent cache/log/tensor storage. "
         "If the flag is given without a path, defaults to persistent_volume/ in the repo root. "
         "For --docker-server, omitting it uses a Docker named volume. "
-        "For --local-server, omitting it still uses the repo persistent_volume/ path.",
+        "For --local-server, omitting it still uses the repo persistent_volume/ path. "
+        "With --host-hf-cache the weights are read from that cache, not downloaded here.",
     )
     parser.add_argument(
         "--host-hf-cache",
@@ -435,6 +436,9 @@ def parse_arguments():
         default=None,
         help="Host HuggingFace cache directory to reuse for model weights. "
         "If the flag is given without a path, defaults to HOST_HF_HOME, then HF_HOME, then ~/.cache/huggingface. "
+        "The container gets the cache read-only. Host setup downloads into it when it lacks "
+        "the weights, and at every start for a spec with a pinned revision. "
+        "Can be combined with --host-volume, which then holds the tensor cache/logs only. "
         "For --local-server, tensor cache/logs still use the host volume path.",
     )
     parser.add_argument(
@@ -581,7 +585,8 @@ def parse_arguments():
         help="Comma-separated agentic benchmark(s) to run under --workflow agentic, "
         "or by the agentic child of --workflow release. "
         "Aliases: tau3 (tau3_bench_*), tb2.0 (terminal_bench_2), tb2.1 "
-        "(terminal_bench_2_1), swebench (swe_bench_*). Raw task names are also "
+        "(terminal_bench_2_1), automationbench (automation_bench), swebench "
+        "(swe_bench_*). Raw task names are also "
         "accepted. When unset (or 'all'), runs every EVALS_AGENTIC task configured "
         "for the model.",
     )

@@ -4,6 +4,7 @@
 //! Built-in handlers: APIs the engine serves itself.
 
 pub mod enhance;
+pub mod enhancer_status;
 pub mod pup_status;
 pub mod respond;
 
@@ -15,6 +16,11 @@ pub fn register(registry: &mut Registry) {
     registry
         .register_handler("enhance", |ctx, with| {
             Ok(Arc::new(enhance::EnhanceHandler::build(ctx, with)?))
+        })
+        .register_handler("enhancer_status", |ctx, with| {
+            Ok(Arc::new(enhancer_status::EnhancerStatusHandler::build(
+                ctx, with,
+            )?))
         })
         .register_handler("pup_status", |ctx, with| {
             Ok(Arc::new(pup_status::PupStatusHandler::build(ctx, with)?))

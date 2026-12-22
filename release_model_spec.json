@@ -1,6 +1,6 @@
 {
   "schema_version": "0.1.0",
-  "release_version": "0.27.0",
+  "release_version": "0.28.0",
   "model_specs": {
     "openai/gpt-oss-120b": {
       "T3K": {
@@ -110,6 +110,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -272,6 +273,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -434,6 +436,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -538,6 +541,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -629,6 +633,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -711,6 +716,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -855,6 +861,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -1002,6 +1009,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -1148,6 +1156,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -1236,6 +1245,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -1384,6 +1394,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -1579,6 +1590,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -1775,6 +1787,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -1925,6 +1938,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -2016,6 +2030,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -2106,6 +2121,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -2262,6 +2278,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -2466,6 +2483,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -2626,6 +2644,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -2707,6 +2726,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -2789,6 +2809,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -2933,6 +2954,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -3080,6 +3102,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -3171,6 +3194,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -3383,6 +3407,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -3591,6 +3616,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -3683,6 +3709,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -3837,6 +3864,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -3986,6 +4014,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -4078,6 +4107,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -4236,6 +4266,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -4397,6 +4428,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -4563,6 +4595,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -4726,6 +4759,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -4886,6 +4920,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -4985,6 +5020,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -5151,6 +5187,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -5312,6 +5349,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -5418,6 +5456,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -5521,6 +5560,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -5681,6 +5721,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -5780,6 +5821,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -5946,6 +5988,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6107,6 +6150,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6213,6 +6257,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6316,6 +6361,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6476,6 +6522,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6575,6 +6622,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6681,6 +6729,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6783,6 +6832,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6890,6 +6940,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -6994,6 +7045,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -7095,6 +7147,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -7195,6 +7248,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -7295,6 +7349,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -7385,6 +7440,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -7482,6 +7538,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -7633,6 +7690,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -7776,6 +7834,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -7920,6 +7979,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -8065,6 +8125,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -8208,6 +8269,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -8352,6 +8414,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -8499,6 +8562,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -8643,6 +8707,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -8786,6 +8851,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -8932,6 +8998,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -9076,6 +9143,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -9219,6 +9287,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -9365,6 +9434,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -9511,6 +9581,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -9717,6 +9788,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -9800,6 +9872,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -9943,6 +10016,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -10124,6 +10198,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -10247,6 +10322,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -10465,6 +10541,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -10565,6 +10642,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -10725,6 +10803,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -10871,6 +10950,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -11018,6 +11098,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -11101,6 +11182,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -11269,6 +11351,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -11410,6 +11493,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -11552,6 +11636,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -11673,6 +11758,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -11922,6 +12008,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -12055,6 +12142,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -12214,6 +12302,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -12314,6 +12403,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": {
@@ -12795,6 +12885,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -13258,6 +13349,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -13725,6 +13817,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -13840,6 +13933,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -14025,6 +14119,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -14133,6 +14228,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -14250,6 +14346,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -14732,6 +14829,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -14902,6 +15000,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -15044,6 +15143,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -15235,6 +15335,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -15352,6 +15453,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -15523,6 +15625,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -15691,6 +15794,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -16096,6 +16200,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -16271,6 +16376,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -16544,6 +16650,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -16712,6 +16819,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -16905,6 +17013,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -17091,6 +17200,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -17274,6 +17384,7 @@
               ],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -17448,6 +17559,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -17490,6 +17602,190 @@
             "has_builtin_warmup": true,
             "metadata": {
               "reasoning_parser_name": "nemotron_v3",
+              "tool_call_parser_name": "qwen3_coder"
+            },
+            "cli_args": {}
+          }
+        }
+      }
+    },
+    "Nanbeige/Nanbeige4.3-33B": {
+      "P300X2": {
+        "vLLM": {
+          "nanbeige43_33b_qb2": {
+            "model_id": "id_nanbeige43-33b-qb2_Nanbeige4.3-33B_p300x2",
+            "impl": {
+              "impl_id": "nanbeige43_33b_qb2",
+              "impl_name": "nanbeige43-33b-qb2",
+              "repo_url": "https://github.com/tenstorrent/agentic-models",
+              "code_path": "src/agentic_models/models/nanbeige_4_3_33b/vllm",
+              "code_revision": "6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00"
+            },
+            "hf_model_repo": "Nanbeige/Nanbeige4.3-33B",
+            "model_name": "Nanbeige4.3-33B",
+            "inference_engine": "vLLM",
+            "device_type": "P300X2",
+            "device_model_spec": {
+              "device": "P300X2",
+              "max_concurrency": 16,
+              "max_context": 131072,
+              "max_tokens_all_users_override": 589824,
+              "perf_targets_map": {},
+              "default_impl": true,
+              "perf_reference": [
+                {
+                  "isl": 128,
+                  "osl": 128,
+                  "max_concurrency": 1,
+                  "num_prompts": 8,
+                  "image_height": null,
+                  "image_width": null,
+                  "images_per_prompt": null,
+                  "task_type": "text",
+                  "data_parallel": null,
+                  "theoretical_ttft_ms": null,
+                  "theoretical_tput_user": null,
+                  "targets": {
+                    "functional": {
+                      "ttft_ms": 570.0,
+                      "tput_user": 3.5100000000000002,
+                      "tput": 3.5100000000000002,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "complete": {
+                      "ttft_ms": 114.0,
+                      "tput_user": 17.55,
+                      "tput": 17.55,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.0
+                    },
+                    "target": {
+                      "ttft_ms": 107.2,
+                      "tput_user": 26.4,
+                      "tput": 26.0,
+                      "tpot_ms": null,
+                      "e2el_ms": null,
+                      "tput_total": null,
+                      "tput_input": null,
+                      "goodput": null,
+                      "tolerance": 0.3
+                    }
+                  },
+                  "target_peak_perf": {
+                    "customer_functional": 0.1,
+                    "customer_complete": 0.5,
+                    "customer_sellable": 0.8
+                  },
+                  "num_inference_steps": null,
+                  "structured_dataset": null,
+                  "structured_output_ratio": null,
+                  "priority": null,
+                  "target_priorities": null,
+                  "goodput": null
+                }
+              ],
+              "vllm_args": {
+                "model": "Nanbeige/Nanbeige4.3-33B",
+                "block_size": "32",
+                "max_model_len": "131072",
+                "max_num_seqs": "16",
+                "max_num_batched_tokens": "896",
+                "max-log-len": "32",
+                "seed": "9472",
+                "additional_config": "{\"tt\": {\"trace_mode\": \"decode_only\", \"enable_model_warmup\": true, \"sample_on_device_mode\": \"all\", \"seeded_sampling_policy\": \"auto\", \"trace_region_size\": 536870912, \"fabric_config\": \"FABRIC_1D\"}}",
+                "revision": "df919e1e2cf077a22204c78b6c826bf3db18bc08",
+                "tokenizer_revision": "df919e1e2cf077a22204c78b6c826bf3db18bc08",
+                "dtype": "bfloat16",
+                "async_scheduling": true,
+                "enable-chunked-prefill": true,
+                "enable-prefix-caching": true,
+                "reasoning_parser": "qwen3",
+                "enable_auto_tool_choice": true,
+                "tool_call_parser": "qwen3_coder",
+                "chat_template_content_format": "string",
+                "default_chat_template_kwargs": "{\"enable_thinking\": true, \"preserve_thinking\": true, \"tool_call_format\": \"xml\"}",
+                "override_generation_config": "{\"temperature\": 0.6, \"top_p\": 0.95, \"top_k\": -1}"
+              },
+              "override_tt_config": {
+                "trace_mode": "decode_only",
+                "enable_model_warmup": true,
+                "sample_on_device_mode": "all",
+                "seeded_sampling_policy": "auto",
+                "trace_region_size": 536870912,
+                "fabric_config": "FABRIC_1D"
+              },
+              "env_vars": {
+                "MESH_DEVICE": "P300x2",
+                "ARCH_NAME": "blackhole",
+                "TT_MODEL_CLASS_OVERRIDES": "TTLlamaForCausalLM=agentic_models.models.nanbeige_4_3_33b.vllm.tt.generator_vllm:NanbeigeVLLM",
+                "TTNN_NANBEIGE_PRECISION": "1",
+                "VLLM_RPC_TIMEOUT": "7200000",
+                "TT_METAL_TRACE_ALLOC_TRACKING": "0"
+              },
+              "tensor_cache_timeout": 5400,
+              "docker_shm_size": null,
+              "system_requirements": null,
+              "known_issues": [
+                {
+                  "workflow_type": "SPEC_TESTS",
+                  "reason": "Same-seed requests under 32-way concurrent load can return different (coherent) text: decode samples on device per batch slot, so a seed reproduces only within the same batch layout (as qwen36_27b_qb2 and ornith15_35b_a3b_qb2). Lone-request seed reproducibility passes (test_seed_reproducibility, test_determinism_parameters); spec_tests run 49573985127 passed the other 21 cases.",
+                  "task_name": "test_non_uniform_seeding"
+                }
+              ],
+              "eval_max_retries": null,
+              "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
+              "supported_modalities": null
+            },
+            "system_requirements": null,
+            "env_vars": {
+              "VLLM_CONFIGURE_LOGGING": "1",
+              "VLLM_RPC_TIMEOUT": "7200000",
+              "VLLM_TARGET_DEVICE": "tt",
+              "TORCHDYNAMO_DISABLE": "1",
+              "MESH_DEVICE": "P300x2",
+              "ARCH_NAME": "blackhole",
+              "TT_MODEL_CLASS_OVERRIDES": "TTLlamaForCausalLM=agentic_models.models.nanbeige_4_3_33b.vllm.tt.generator_vllm:NanbeigeVLLM",
+              "TTNN_NANBEIGE_PRECISION": "1",
+              "TT_METAL_TRACE_ALLOC_TRACKING": "0"
+            },
+            "tt_metal_commit": "37178622051a06321789c9962d1c4b9b753a8131",
+            "vllm_commit": "f6fe76b",
+            "hf_weights_repo": "Nanbeige/Nanbeige4.3-33B",
+            "param_count": 33,
+            "min_disk_gb": 86,
+            "min_ram_gb": 82.5,
+            "model_type": "LLM",
+            "repacked": 0,
+            "version": "0.28.0",
+            "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.28.0-37178622051a-f6fe76b",
+            "status": "FUNCTIONAL",
+            "code_link": "https://github.com/tenstorrent/agentic-models/tree/4c5ea8385dd89ba6328ceaee21acb77402b3514b/src/agentic_models/models/nanbeige_4_3_33b/vllm",
+            "override_tt_config": {
+              "trace_mode": "decode_only",
+              "enable_model_warmup": true,
+              "sample_on_device_mode": "all",
+              "seeded_sampling_policy": "auto",
+              "trace_region_size": 536870912,
+              "fabric_config": "FABRIC_1D"
+            },
+            "supported_modalities": [
+              "text"
+            ],
+            "subdevice_type": null,
+            "uses_tensor_model_cache": true,
+            "has_builtin_warmup": true,
+            "metadata": {
+              "reasoning_parser_name": "qwen3",
               "tool_call_parser_name": "qwen3_coder"
             },
             "cli_args": {}
@@ -17610,6 +17906,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -17759,6 +18056,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -17905,6 +18203,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -18055,6 +18354,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -18328,6 +18628,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -18542,6 +18843,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -18757,6 +19059,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -18905,6 +19208,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19041,6 +19345,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19178,6 +19483,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19318,6 +19624,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19454,6 +19761,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19591,6 +19899,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19730,6 +20039,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19869,6 +20179,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -19947,6 +20258,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -20085,6 +20397,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -20221,6 +20534,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -20358,6 +20672,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -20494,6 +20809,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -20631,6 +20947,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -20767,6 +21084,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -20904,6 +21222,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21040,6 +21359,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21178,6 +21498,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21314,6 +21635,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21452,6 +21774,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21588,6 +21911,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21723,6 +22047,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21858,6 +22183,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -21993,6 +22319,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -22130,6 +22457,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -22270,6 +22598,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -22406,6 +22735,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -22541,6 +22871,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -22676,6 +23007,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -22811,6 +23143,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -22948,6 +23281,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23087,6 +23421,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23224,6 +23559,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23300,6 +23636,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23436,6 +23773,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23572,6 +23910,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23709,6 +24048,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23846,6 +24186,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -23984,6 +24325,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24060,6 +24402,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24196,6 +24539,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24332,6 +24676,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24469,6 +24814,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24606,6 +24952,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24685,6 +25032,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24762,6 +25110,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -24906,6 +25255,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -25054,6 +25404,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -25203,6 +25554,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -25352,6 +25704,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -25500,6 +25853,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -25644,6 +25998,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -25789,6 +26144,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -25934,6 +26290,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -26087,6 +26444,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -26246,6 +26604,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -26405,6 +26764,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -26553,6 +26913,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -26689,6 +27050,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -26827,6 +27189,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -26963,6 +27326,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -27101,6 +27465,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -27237,6 +27602,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -27375,6 +27741,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -27511,6 +27878,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -27649,6 +28017,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -27785,6 +28154,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,
@@ -27923,6 +28293,7 @@
               "known_issues": [],
               "eval_max_retries": null,
               "image_benchmark_num_batches": 3,
+              "benchmark_endpoint": "chat",
               "supported_modalities": null
             },
             "system_requirements": null,

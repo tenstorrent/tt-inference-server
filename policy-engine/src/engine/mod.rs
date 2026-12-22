@@ -250,6 +250,7 @@ impl Engine {
                 policies: Vec::new(),
                 stages: Vec::new(),
                 upstream_ttfb: None,
+                overhead: None,
                 outcome: "ok",
                 error: None,
                 fields: Vec::new(),
@@ -334,55 +335,101 @@ impl Engine {
                 .collect()
         };
 
-        // Body predicates in `match` cannot be decided without the body, so it is
-        // read now. Anything else waits: a stage (or handler) that needs the body
-        // asks for it just before it runs, so header-only checks that come first
-        // can still turn a request away without a byte of it being buffered.
-        if candidates.iter().any(|(_, tri)| *tri == Tri::NeedsBody)
-            && let Err(e) = self.buffer_body(snap, &mut ctx, completion, None).await
-        {
-            let outcome = refusal_outcome(&e);
-            return refuse(completion, &id, e, outcome);
-        }
-
-        // Settle which policies apply now that the body (if any) is known. A body
-        // predicate that cannot be evaluated is refused, never skipped: the
-        // upstream's parser might read the same bytes differently.
+        // Leading policies that already matched on headers alone and whose
+        // request stages do not need the body (e.g. `bearer_auth` at
+        // priority 0) run before any later policy's `match` body predicate
+        // buffers the request body. Unauthenticated or blocked requests are
+        // therefore rejected before a single byte of the body is read, even
+        // on routes with `json:` match predicates.
+        let mut stage_logs: Vec<StageLog> = Vec::new();
         let mut applicable: Vec<&Arc<Policy>> = Vec::with_capacity(candidates.len());
-        for (policy, tri) in candidates {
-            let verdict = if tri == Tri::Yes {
-                Tri::Yes
-            } else {
-                policy.matcher.eval(&RequestView {
-                    method: &ctx.method,
-                    path: ctx.uri.path(),
-                    query: ctx.uri.query(),
-                    headers: &ctx.headers,
-                    peer,
-                    body: ctx.body(),
+        let mut early: Option<EarlyExit> = None;
+        let mut terminal: Option<&Arc<Terminal>> = None;
+
+        let needs_body_match = candidates.iter().any(|(_, tri)| *tri == Tri::NeedsBody);
+        let pre_body_len = if needs_body_match {
+            candidates
+                .iter()
+                .take_while(|(p, tri)| {
+                    *tri == Tri::Yes
+                        && p.request
+                            .iter()
+                            .all(|s| matches!(s.stage.request_body(&ctx), BodyNeed::None))
                 })
-            };
-            match verdict {
-                Tri::Yes => applicable.push(policy),
-                Tri::Ambiguous => {
-                    let e = ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        "ambiguous_body",
-                        format!(
-                            "the request body is malformed or ambiguous (for example, duplicate keys), so policy `{}` cannot decide whether it applies",
-                            policy.name
-                        ),
-                    );
-                    return refuse(completion, &id, e, "denied");
-                }
-                Tri::No | Tri::NeedsBody => {}
+                .count()
+        } else {
+            0
+        };
+
+        if pre_body_len > 0 {
+            for (policy, _) in &candidates[..pre_body_len] {
+                applicable.push(policy);
+            }
+            early = self
+                .run_request_stages(snap, &applicable, &mut ctx, &mut stage_logs, completion)
+                .await;
+            if early.is_some() {
+                terminal = candidates
+                    .iter()
+                    .filter(|(_, tri)| *tri == Tri::Yes)
+                    .find_map(|(p, _)| p.terminal.as_ref())
+                    .or(snap.default_terminal.as_ref());
             }
         }
 
-        let terminal: Option<&Arc<Terminal>> = applicable
-            .iter()
-            .find_map(|p| p.terminal.as_ref())
-            .or(snap.default_terminal.as_ref());
+        if early.is_none() {
+            // Body predicates in `match` cannot be decided without the body, so it is
+            // read now. Anything else waits: a stage (or handler) that needs the body
+            // asks for it just before it runs, so header-only checks that come first
+            // can still turn a request away without a byte of it being buffered.
+            if needs_body_match
+                && let Err(e) = self.buffer_body(snap, &mut ctx, completion, None).await
+            {
+                completion.record.stages = stage_logs;
+                let outcome = refusal_outcome(&e);
+                return refuse(completion, &id, e, outcome);
+            }
+
+            // Settle which remaining policies apply now that the body (if any) is
+            // known. A body predicate that cannot be evaluated is refused, never
+            // skipped: the upstream's parser might read the same bytes differently.
+            for (policy, tri) in &candidates[pre_body_len..] {
+                let verdict = if *tri == Tri::Yes {
+                    Tri::Yes
+                } else {
+                    policy.matcher.eval(&RequestView {
+                        method: &ctx.method,
+                        path: ctx.uri.path(),
+                        query: ctx.uri.query(),
+                        headers: &ctx.headers,
+                        peer,
+                        body: ctx.body(),
+                    })
+                };
+                match verdict {
+                    Tri::Yes => applicable.push(policy),
+                    Tri::Ambiguous => {
+                        completion.record.stages = stage_logs;
+                        let e = ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            "ambiguous_body",
+                            format!(
+                                "the request body is malformed or ambiguous (for example, duplicate keys), so policy `{}` cannot decide whether it applies",
+                                policy.name
+                            ),
+                        );
+                        return refuse(completion, &id, e, "denied");
+                    }
+                    Tri::No | Tri::NeedsBody => {}
+                }
+            }
+
+            terminal = applicable
+                .iter()
+                .find_map(|p| p.terminal.as_ref())
+                .or(snap.default_terminal.as_ref());
+        }
+
         if let Some(t) = terminal {
             completion.route_metrics = t.metrics().clone();
             if completion.access.enabled() {
@@ -393,11 +440,18 @@ impl Engine {
             completion.record.policies = applicable.iter().map(|p| p.name.clone()).collect();
         }
 
-        // Request phase.
-        let mut stage_logs: Vec<StageLog> = Vec::new();
-        let early = self
-            .run_request_stages(snap, &applicable, &mut ctx, &mut stage_logs, completion)
-            .await;
+        // Request phase (remaining policies after any pre-body prefix).
+        if early.is_none() {
+            early = self
+                .run_request_stages(
+                    snap,
+                    &applicable[pre_body_len..],
+                    &mut ctx,
+                    &mut stage_logs,
+                    completion,
+                )
+                .await;
+        }
         completion.record.stages = stage_logs;
 
         let mut idle = None;
@@ -802,6 +856,12 @@ fn outcome_name(o: StageOutcome) -> &'static str {
 
 fn seal(reply: Reply, mut completion: Completion) -> Response<Body> {
     completion.record.status = reply.response.status().as_u16();
+    let head = completion.started.elapsed();
+    let overhead = head.saturating_sub(completion.record.upstream_ttfb.unwrap_or_default());
+    completion
+        .route_metrics
+        .observe_overhead(overhead.as_secs_f64());
+    completion.record.overhead = Some(overhead);
     let (parts, body) = reply.response.into_parts();
     let tap = Tap::new(body, reply.chunk_stages, reply.rctx, reply.idle, completion);
     Response::from_parts(parts, boxed(tap))

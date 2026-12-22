@@ -262,6 +262,12 @@ TEST(WanGenerations, JobShape) {
   EXPECT_EQ(o["seed"].asInt(), 42);
   EXPECT_NEAR(o["duration"].asDouble(), 81.0 / 16, 1e-9);
   EXPECT_TRUE(o.isMember("audio") && o["audio"].isNull());
+  // A published output keeps its expiry and uses the presigned store URL.
+  const auto published = wanGenerationsJob(job.toPublicJson(), 86400,
+                                           "https://s/o?X-Amz-Signature=x");
+  EXPECT_EQ(published["outputs"][0]["url"].asString(),
+            "https://s/o?X-Amz-Signature=x");
+  EXPECT_EQ(published["expires_at"].asInt64(), 160 + 86400);
 
   job.status = tt::domain::video::JobStatus::FAILED;
   job.errorCode = "processing_error";

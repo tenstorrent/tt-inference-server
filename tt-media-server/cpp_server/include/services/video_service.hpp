@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -16,18 +17,25 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "config/runner_config.hpp"
 #include "domain/video/video_response.hpp"
 #include "domain/video_generate_request.hpp"
 #include "ipc/media_payload_ipc.hpp"
-#include "runtime/runners/media_runner.hpp"
+#include "runtime/runners/video_runner.hpp"
 #include "runtime/worker/worker_manager.hpp"
 #include "services/canary_monitor.hpp"
 #include "services/request_pipeline.hpp"
 #include "services/video_job_store.hpp"
+#include "utils/output_store.hpp"
 
 namespace tt::services {
+
+/** The error a sync request's callback gets when its client disconnected
+ *  while the request was queued, so the runner skipped it. */
+inline constexpr const char* SYNC_CLIENT_GONE_ERROR =
+    "client disconnected before the video started";
 
 /** Video service backed by WorkerManager + MediaPayloadQueueSet.
  *
@@ -69,9 +77,12 @@ class VideoService
   bool hasFatalError() const override;
 
   /** Same as the base class, plus the in-process queue. Used by the sync
-   *  (`?async=false`) endpoint. */
+   *  (`?async=false`) endpoint. In-process, a request whose `clientGone`
+   *  answers true when the runner reaches it is not run: its callback gets
+   *  SYNC_CLIENT_GONE_ERROR. */
   void submitRequestAsync(domain::VideoGenerateRequest request,
-                          Callback onComplete);
+                          Callback onComplete,
+                          std::function<bool()> clientGone = {});
 
   std::string runnerInUse() const override;
   std::optional<CanaryStatus> canaryStatus() const override;
@@ -97,6 +108,8 @@ class VideoService
   std::optional<Json::Value> getJob(uint32_t jobId) const;
   Json::Value listJobs() const;
   std::optional<std::string> jobResultPath(uint32_t jobId) const;
+  /** Presigned output store URL of a completed job that was published. */
+  std::optional<std::string> jobOutputUrl(uint32_t jobId) const;
   /** Whether a result file the runner reported may be served: the same rule a
    *  job's result goes through (inside the output directory). Used by the sync
    *  path, which has no job. */
@@ -138,10 +151,31 @@ class VideoService
   std::filesystem::path payloadDir;
   std::filesystem::path outputDir_;  // empty when the runner writes no mp4
   int outputDirLockFd_ = -1;         // flock on the output dir, see .cpp
+  /** Starts the sweeper and the uploader, or neither. */
+  void startThreads();
   void startSweeper();
   void stopSweeper();
 
   VideoJobStore jobs;
+  // Set when OUTPUT_STORE is s3: a job's mp4 is published there before the
+  // job completes.
+  std::unique_ptr<utils::OutputStore> outputStore_;
+  /** Publishes a finished job's mp4; returns its object key, or empty when
+   *  there is nothing to publish. Throws utils::OutputUploadError. */
+  std::string publishJobOutput(uint32_t taskId, const std::string& videoPath);
+  /** Gives a job its final status, after publishing its output if asked. */
+  void finishJob(uint32_t taskId, const domain::video::VideoResponse& r,
+                 bool publish);
+  /** false when there is no uploader, so the caller finishes the job. */
+  bool enqueueUpload(uint32_t taskId, const domain::video::VideoResponse& r);
+  void startUploader();
+  void stopUploader();
+  // One thread publishes outputs in order, off the thread that runs tasks.
+  std::thread uploader_;
+  std::mutex uploadMutex_;
+  std::condition_variable uploadCv_;
+  std::deque<std::pair<uint32_t, domain::video::VideoResponse>> uploadQueue_;
+  bool uploadStop_ = false;
 
   // Telemetry: when each task was handed to the pipeline (for e2e time).
   void refreshJobGauges() const;
@@ -166,18 +200,19 @@ class VideoService
     Callback onComplete;
     std::chrono::steady_clock::time_point submitTime;
     bool isJob = false;  // created by createJob(); false for a sync request
+    // A sync request: true once its client has disconnected. Empty for a job.
+    std::function<bool()> clientGone;
   };
   void enqueueInProcess(domain::VideoGenerateRequest request,
-                        Callback onComplete);
+                        Callback onComplete,
+                        std::function<bool()> clientGone = {});
   void inProcessLoop();
   void serveInProcessTask(InProcessTask& task);
   void failQueuedInProcess(const std::string& error);
   domain::video::VideoResponse runInProcessTask(const InProcessTask& task);
 
   bool inProcess_ = false;
-  std::unique_ptr<
-      tt::runners::IMediaRunner<domain::VideoGenerateRequest, std::string>>
-      inRunner_;
+  std::unique_ptr<tt::runners::IVideoRunner> inRunner_;
   std::thread inThread_;
   mutable std::mutex inMutex_;  // guards inQueue_, inRunning_, inStop_
   std::condition_variable inCv_;

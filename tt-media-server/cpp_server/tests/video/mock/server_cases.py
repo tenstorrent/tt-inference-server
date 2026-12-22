@@ -7,16 +7,24 @@
 Run against a server started with MODEL_RUNNER_TYPE=video_mock.
 tests/video/mock/run_server_tests.sh starts the server once per --phase:
 
-  main        TT_VIDEO_MOCK_DELAY_MS=3000, TT_VIDEO_MOCK_WRITE_FILE=1,
+  main        (one device group: the runner runs in the server process)
+              TT_VIDEO_MOCK_DELAY_MS=3000, TT_VIDEO_MOCK_WRITE_FILE=1,
               MAX_QUEUE_SIZE=3 (--max-queue 3): 401, 409, cancel queued /
-              running, sync mode returns an mp4, async download, 429.
+              running, sync mode returns an mp4, stage metrics, async download,
+              429.
   sync-error  default mock (result is mock://, not a file): sync answers 500.
   limits      MAX_JOBS=2: the third job gets 503 (job limit).
   warmup      TT_VIDEO_MOCK_WARMUP_MS=6000: POST during warmup gets 503.
   cancel-race TT_MEDIA_TEST_PRECLAIM_DELAY_MS=1500 + TT_VIDEO_MOCK_DELAY_MS=3000:
               a cancel that lands after the worker popped the task but before
               CLAIMED must still stop it (the shell script then checks the
-              server log: "(after claim)" and no MockVideoRunner run).
+              server log: "(after claim)" and no MockVideoRunner run). It has two
+              device groups, so it is the worker process phase; the stage metrics
+              are checked there too.
+  s3          OUTPUT_STORE=s3 against a local S3 mock (moto): a generations job
+              is published and its output URL is a presigned store URL.
+  s3-fail     OUTPUT_STORE=s3 with a bucket that does not exist: the upload
+              fails, so the job completes with the content route as its URL.
 """
 
 import argparse
@@ -175,6 +183,63 @@ def check_queue_cancel_delete(base, token):
         note(status == 200, f"DELETE of cancelled job {label}", f"status={status}")
 
 
+def stage_series(base):
+    """{series: value} of the two stage histograms on /metrics."""
+    _, _, content = cc.http_call(base, "GET", "/metrics", None, {}, timeout=30)
+    series = {}
+    for line in content.decode().splitlines():
+        if line.startswith(("tt_video_denoise_seconds", "tt_video_vae_decode_seconds")):
+            key, _, value = line.rpartition(" ")
+            series[key] = float(value)
+    return series
+
+
+def check_stage_metrics(base, token):
+    """A finished job leaves one denoising and one VAE sample, labelled with the
+    device group and the size of the video. The mock reports 80 % and 10 % of its
+    delay as the two stages, so the denoising sum is 8 times the VAE sum."""
+    before = stage_series(base)
+    status, _, job = raw(
+        base,
+        "POST",
+        GEN,
+        {"prompt": "stages", "seed": 3, "width": 640, "height": 384},
+        token,
+    )
+    note(status == 202, "stage metrics: job accepted", f"status={status}")
+    done = wait_for(base, token, job.get("id"), ("completed",), timeout=30)
+    note(done, "stage metrics: job completed", f"id={job.get('id')}")
+    after = stage_series(base)
+
+    labels = '{device_id="mock",resolution="640x384"}'
+    deltas = {}
+    for name in ("tt_video_denoise_seconds", "tt_video_vae_decode_seconds"):
+        for part in ("count", "sum"):
+            key = f"{name}_{part}{labels}"
+            deltas[(name, part)] = after.get(key, 0.0) - before.get(key, 0.0)
+    for name in ("tt_video_denoise_seconds", "tt_video_vae_decode_seconds"):
+        note(
+            deltas[(name, "count")] == 1,
+            f"stage metrics: one {name} sample with device and resolution labels",
+            f"count delta={deltas[(name, 'count')]} (series {name}_count{labels})",
+        )
+    denoise = deltas[("tt_video_denoise_seconds", "sum")]
+    vae = deltas[("tt_video_vae_decode_seconds", "sum")]
+    note(
+        denoise > 0 and abs(denoise - 8 * vae) < 0.1,
+        "stage metrics: denoising is 8 times the VAE decode (mock 80 % / 10 %)",
+        f"denoise={denoise:.3f}s vae={vae:.3f}s",
+    )
+    # +Inf bucket: one sample of each, none lost to a missing bucket
+    for name in ("tt_video_denoise_seconds", "tt_video_vae_decode_seconds"):
+        inf_key = f'{name}_bucket{{device_id="mock",resolution="640x384",le="+Inf"}}'
+        note(
+            after.get(inf_key, 0.0) - before.get(inf_key, 0.0) == 1,
+            f"stage metrics: {name} has a +Inf bucket sample",
+            f"before={before.get(inf_key)} after={after.get(inf_key)}",
+        )
+
+
 def fetch_raw(base, path, token, method="GET", body=None):
     """(status, headers, raw bytes) for non-JSON answers such as the mp4."""
     data = None if body is None else json.dumps(body).encode()
@@ -249,6 +314,58 @@ def check_sync_ok(base, token):
             "download: faststart (moov before mdat), the worker did the remux",
             f"moov={data.find(b'moov')} mdat={data.find(b'mdat')}",
         )
+    raw(base, "DELETE", f"{GEN}/{job.get('id')}", token=token)
+
+
+def post_and_hang_up(base, token, body, after_s):
+    """Sends a sync POST and closes the socket after `after_s`, unread."""
+    import socket
+
+    port = urllib.parse.urlparse(base).port
+    data = json.dumps(body).encode()
+    head = (
+        f"POST {GEN}?async=false HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        f"Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(data)}\r\n\r\n"
+    ).encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(head + data)
+        time.sleep(after_s)
+
+
+def check_sync_client_gone(base, token):
+    """A sync client that hangs up: skipped if queued, its mp4 deleted if running.
+
+    run_server_tests.sh checks the two log lines; here the server must keep
+    answering and create no job record.
+    """
+    _, _, before = fetch_raw(base, "/v1/videos/jobs", token)
+    count_before = len(json.loads(before))
+    # a job holds the runner (3 s), so the sync request behind it waits, and its
+    # client leaves before the runner reaches it
+    status, _, job = raw(base, "POST", GEN, {"prompt": "holds the runner"}, token)
+    post_and_hang_up(base, token, {"prompt": "gone while queued"}, 0.5)
+    wait_for(
+        base, token, job.get("id"), ("completed", "failed", "cancelled"), timeout=30
+    )
+    # the runner is free: this one starts at once, its client leaves mid-run
+    time.sleep(0.5)
+    post_and_hang_up(base, token, {"prompt": "gone while running"}, 1.0)
+    time.sleep(3.0)
+    status, headers, data = fetch_raw(
+        base, GEN + "?async=false", token, "POST", {"prompt": "after the hang-ups"}
+    )
+    note(
+        status == 200 and data[4:8] == b"ftyp",
+        "sync after two clients hung up: 200 + mp4",
+        f"status={status} bytes={len(data)} type={headers.get('Content-Type')!r}",
+    )
+    _, _, after = fetch_raw(base, "/v1/videos/jobs", token)
+    note(
+        len(json.loads(after)) == count_before + 1,
+        "hung-up sync requests create no job record",
+        f"jobs before={count_before} after={len(json.loads(after))} (+1 job)",
+    )
     raw(base, "DELETE", f"{GEN}/{job.get('id')}", token=token)
 
 
@@ -1058,6 +1175,20 @@ def start_media_server():
                 self.send(302, headers={"Location": "/loop.png"})
             elif path == "/missing.png":
                 self.send(404, b"gone")
+            elif path == "/chunked.png":
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                # Leave the stream unfinished. Waiting for EOF instead of
+                # enforcing the cap while reading would give a fetch error.
+                try:
+                    for _ in range(33):
+                        self.wfile.write(b"10000\r\n" + b"x" * 65536 + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             elif path == "/huge.png":
                 self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
             elif path == "/page.png":
@@ -1153,6 +1284,15 @@ def check_media_url(base, token):
             "media url: a body over the cap is 413",
             I2V,
             body(f"{here}/huge.png"),
+            413,
+            "download cap",
+        )
+        expect(
+            base,
+            token,
+            "media url: a chunked body over the cap is 413",
+            I2V,
+            body(f"{here}/chunked.png"),
             413,
             "download cap",
         )
@@ -1604,6 +1744,115 @@ def check_ltx_generations(base, token):
     )
 
 
+def fetch_presigned(url):
+    """(status, body bytes) of a GET of a presigned URL on the local S3 mock."""
+    target = urllib.parse.urlsplit(url)
+    # The S3 mock is always on loopback; the host is a constant, not input.
+    if target.scheme != "http" or target.hostname != "127.0.0.1":
+        raise ValueError(f"not the local S3 mock: {url}")
+    conn = http.client.HTTPConnection("127.0.0.1", target.port, timeout=60)
+    try:
+        conn.request("GET", f"{target.path}?{target.query}")
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+def wan_generations_body():
+    return {
+        "prompt": "a stream",
+        "first_frame": "data:image/png;base64," + png_b64(64, 48),
+        "size": "480p",
+        "aspect_ratio": "16:9",
+        "seed": 42,
+    }
+
+
+def check_s3_publish(base, token, store_url):
+    """OUTPUT_STORE=s3: the output URL is a presigned GET of the stored mp4."""
+    status, job = expect(
+        base,
+        token,
+        "s3: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = (done.get("outputs") or [{}])[0].get("url", "")
+    note(
+        url.startswith(f"{store_url}/") and "X-Amz-Signature=" in url,
+        "s3: the output URL is a presigned store URL",
+        f"url={url[:120]}",
+    )
+    note(
+        f"/outputs/{jid}/" in url,
+        "s3: the object key is outputs/{job_id}/{file}",
+        f"url={url[:120]}",
+    )
+    if not url.startswith(f"{store_url}/"):
+        return
+    code, stored = fetch_presigned(url)
+    _, local = fetch_bytes(base, f"/v1/jobs/{jid}/content/0", token)
+    note(
+        code == 200 and len(stored) > 0 and stored == local,
+        "s3: the presigned URL serves the same bytes as /content/0",
+        f"status={code} stored={len(stored)} local={len(local)}",
+    )
+    code, _, listed = raw(base, "GET", "/v1/jobs", token=token)
+    mine = [j for j in listed if j.get("id") == jid] if isinstance(listed, list) else []
+    note(
+        code == 200
+        and len(mine) == 1
+        and (mine[0].get("outputs") or [{}])[0].get("url", "").startswith(store_url),
+        "s3: GET /v1/jobs lists the presigned URL too",
+        f"status={code} listed={len(mine)}",
+    )
+
+
+def check_s3_upload_fails(base, token):
+    """OUTPUT_STORE=s3 with a missing bucket: the job completes and serves the
+    local copy."""
+    status, job = expect(
+        base,
+        token,
+        "s3-fail: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3-fail: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = ((done.get("outputs") or [{}])[0]).get("url")
+    note(
+        url == f"v1/jobs/{jid}/content/0",
+        "s3-fail: the output URL is the content route",
+        f"url={url}",
+    )
+    status, _, data = fetch_raw(base, f"/{url}", token)
+    note(
+        status == 200 and len(data) > 0,
+        "s3-fail: the content route serves the local copy",
+        f"status={status} bytes={len(data)}",
+    )
+
+
 def check_h3_generations(base, token):
     """MiniMax-H3 Ref2VA deployment: the generations API the benchmark uses."""
     frame = "data:image/png;base64," + png_b64(64, 64)
@@ -1974,7 +2223,14 @@ def main():
             "ref2va",
             "fl2va",
             "ltx",
+            "s3",
+            "s3-fail",
         ],
+    )
+    parser.add_argument(
+        "--store-url",
+        default="",
+        help="S3_ENDPOINT_URL/S3_BUCKET of the server (phase s3)",
     )
     parser.add_argument(
         "--max-queue",
@@ -1997,6 +2253,8 @@ def main():
             check_auth(base, token)
             check_queue_cancel_delete(base, token)
             check_sync_ok(base, token)
+            check_sync_client_gone(base, token)
+            check_stage_metrics(base, token)
             check_download(base, token)
             if args.max_queue > 0:
                 check_queue_full(base, token, args.max_queue)
@@ -2006,6 +2264,9 @@ def main():
             check_job_limit(base, token)
         elif args.phase == "cancel-race":
             check_cancel_race(base, token)
+            # two device groups: the worker process mode, so the stage times
+            # travel from the worker to the server
+            check_stage_metrics(base, token)
         elif args.phase == "i2v":
             check_i2v(base, token)
             check_wan_generations(base, token)
@@ -2019,6 +2280,10 @@ def main():
             check_fl2va_generations(base, token)
         elif args.phase == "ltx":
             check_ltx_generations(base, token)
+        elif args.phase == "s3":
+            check_s3_publish(base, token, args.store_url)
+        elif args.phase == "s3-fail":
+            check_s3_upload_fails(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 

@@ -22,6 +22,7 @@ from report_module.schema import Block
 from utils.auth_helpers import setup_tests_auth
 from workflow_module.engine_types import WorkflowVenvType
 from workflow_module import accept_blocks
+from workflow_module.target_pack import get_target_pack
 
 from .._test_common import sweep_envelope
 from ..context import MediaContext
@@ -40,6 +41,7 @@ _AGENTIC_BENCHMARK_PREFIX_ALIASES = {
 _AGENTIC_BENCHMARK_EXACT_ALIASES = {
     "tb2.0": "terminal_bench_2",
     "tb2.1": "terminal_bench_2_1",
+    "automationbench": "automation_bench",
 }
 
 
@@ -123,6 +125,10 @@ def _select_agentic_tasks(ctx: MediaContext) -> list:
     selection = getattr(getattr(ctx, "runtime_config", None), "agentic_benchmark", None)
     if isinstance(selection, str) and selection.strip():
         agentic = _filter_agentic_tasks_by_benchmark(agentic, selection)
+    device = getattr(ctx, "device", None)
+    if device is not None:
+        pack = get_target_pack()
+        agentic = [pack.resolve_eval_task_for_device(t, device) for t in agentic]
     return agentic
 
 

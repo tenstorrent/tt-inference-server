@@ -7,7 +7,6 @@
 #include <cctype>
 #include <cstdlib>
 #include <optional>
-#include <set>
 #include <string>
 
 namespace tt::domain::video {
@@ -56,6 +55,13 @@ inline VideoDeployment classifyVideoRunner(const std::string& runnerName) {
 inline VideoDeployment servedVideoDeployment() {
   const char* runner = std::getenv("MODEL_RUNNER");
   return classifyVideoRunner(runner != nullptr ? runner : "");
+}
+
+/** Whether the deployment serves the generations API (`/v1/generations/...`
+ *  and `/v1/jobs`), the only API whose jobs carry an output URL. */
+inline bool servesGenerationsApi(VideoDeployment d) {
+  return d == VideoDeployment::ImageOnly || d == VideoDeployment::Ref2va ||
+         d == VideoDeployment::Fl2va;
 }
 
 inline bool isMiniMaxH3(VideoDeployment d) {

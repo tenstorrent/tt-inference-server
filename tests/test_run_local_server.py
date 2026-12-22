@@ -332,6 +332,10 @@ class TestRunLocalServer:
         assert env["HF_HOME"] == str(hf_home.resolve())
         assert env["HOST_HF_HOME"] == str(hf_home.resolve())
         assert env["MODEL_WEIGHTS_DIR"] == str(snapshot_dir.resolve())
+        # The host volume stays the cache root: only the weights come from the cache.
+        cache_root = (tmp_path / "persistent_volume" / "volume_id_test").resolve()
+        assert env["CACHE_ROOT"] == str(cache_root)
+        assert env["TT_CACHE_PATH"].startswith(f"{cache_root}/tt_metal_cache/")
 
     def test_build_local_server_env_uses_host_weights_dir(self, tmp_path):
         repo_root = tmp_path / "repo"

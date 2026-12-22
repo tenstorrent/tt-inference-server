@@ -17,6 +17,8 @@
 
 #include "config/defaults.hpp"
 #include "config/settings.hpp"
+#include "domain/video/ltx_generations.hpp"
+#include "domain/video/video_deployment.hpp"
 #include "metrics/metrics.hpp"
 #include "runtime/runners/runner_registry.hpp"
 #include "runtime/runners/video_device_runner.hpp"
@@ -27,6 +29,18 @@
 namespace tt::services {
 
 namespace {
+
+/** The stage times of a finished ok video as metric samples (see
+ *  VideoStageTimings); a failed task or an untimed one adds nothing. */
+void recordVideoStages(const domain::video::VideoResponse& response) {
+  if (!response.error.empty() || !response.stages) return;
+  // In-process timings skip VideoStageTimings::fromJson, so check them here.
+  using domain::video::VideoStageTimings;
+  tt::metrics::ServerMetrics::instance().onVideoStages(
+      response.stages->device, response.stages->resolution,
+      VideoStageTimings::validSeconds(response.stages->denoiseSeconds),
+      VideoStageTimings::validSeconds(response.stages->vaeSeconds));
+}
 
 void writeJsonFile(const std::filesystem::path& path, const Json::Value& json) {
   Json::StreamWriterBuilder builder;
@@ -63,6 +77,10 @@ domain::video::VideoResponse responseFromJson(uint32_t taskId,
   }
   if (json.isMember("generation_time") && json["generation_time"].isNumeric()) {
     response.generationTimeSeconds = json["generation_time"].asDouble();
+  }
+  if (json.isMember("stages")) {
+    response.stages =
+        domain::video::VideoStageTimings::fromJson(json["stages"]);
   }
   if (json.isMember("error") && json["error"].isString()) {
     response.error = json["error"].asString();
@@ -158,6 +176,23 @@ void releaseDeviceContextOnThisThread() {
   ::dlclose(lib);
 }
 
+// Outputs are published only where a client can read their URL: on a
+// deployment without /v1/jobs an upload would never be seen.
+std::unique_ptr<utils::OutputStore> outputStoreForDeployment() {
+  const auto deployment = domain::video::servedVideoDeployment();
+  if (domain::video::servesGenerationsApi(deployment) ||
+      domain::video::servesLtx()) {
+    return utils::OutputStore::fromEnv();
+  }
+  const char* store = std::getenv("OUTPUT_STORE");
+  if (store != nullptr && std::string(store) == "s3") {
+    TT_LOG_WARN(
+        "[VideoService] OUTPUT_STORE=s3 is ignored: this deployment does not "
+        "serve /v1/jobs, so no output is published");
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 // Output folder of the real device runner: where results may be deleted, and
@@ -212,7 +247,8 @@ VideoService::VideoService(
       jobs(
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)) {
+          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()) {
   std::filesystem::create_directories(payloadDir);
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
@@ -224,7 +260,7 @@ VideoService::VideoService(
       numWorkers(), this->maxQueueSize, payloadDir.string());
   // Last: a joinable thread must not exist while anything above can still
   // throw (the destructor would not run and std::terminate would).
-  startSweeper();
+  startThreads();
 }
 
 // In-process mode. The same limits, sweeper and output directory handling as
@@ -237,6 +273,7 @@ VideoService::VideoService(config::VideoConfig config)
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
           envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()),
       inProcess_(true) {
   videoConfig.worker_id = 0;
   videoConfig.visible_devices = config::visibleDevicesForWorker(0);
@@ -249,12 +286,14 @@ VideoService::VideoService(config::VideoConfig config)
       "thread of this process, in-memory queue, max_queue_size={}, "
       "devices='{}')",
       this->maxQueueSize, videoConfig.visible_devices);
-  startSweeper();  // last, see the other constructor
+  startThreads();  // last, see the other constructor
 }
 
 VideoService::~VideoService() {
   stopSweeper();
   stop();
+  // After stop(): a task that ends while the service stops still enqueues.
+  stopUploader();
   if (outputDirLockFd_ >= 0) ::close(outputDirLockFd_);
 }
 
@@ -484,15 +523,15 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
     jobTasks_.insert(taskId);
   }
   try {
-    submitRequestAsync(
-        std::move(request), [this, taskId](domain::video::VideoResponse&& r) {
-          // Counted by what the job ended as: a cancelled or
-          // stale job's discarded result is not an "ok" task.
-          if (const auto ok = jobs.complete(taskId, r.videoPath, r.error)) {
-            tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-                *ok, r.generationTimeSeconds, r.e2eSeconds);
-          }
-        });
+    submitRequestAsync(std::move(request),
+                       [this, taskId](domain::video::VideoResponse&& r) {
+                         // This runs on the thread that feeds the device, so an
+                         // upload is handed to the uploader and the next task
+                         // starts at once.
+                         if (r.error.empty() && enqueueUpload(taskId, r))
+                           return;
+                         finishJob(taskId, r, /*publish=*/false);
+                       });
   } catch (...) {
     {
       std::lock_guard<std::mutex> lock(submitMutex_);
@@ -534,6 +573,109 @@ Json::Value VideoService::listJobs() const { return jobs.list(); }
 
 std::optional<std::string> VideoService::jobResultPath(uint32_t jobId) const {
   return jobs.resultPath(jobId);
+}
+
+std::optional<std::string> VideoService::jobOutputUrl(uint32_t jobId) const {
+  if (!outputStore_) return std::nullopt;
+  const auto key = jobs.outputKey(jobId);
+  if (!key) return std::nullopt;
+  return outputStore_->presignedUrl(*key);
+}
+
+void VideoService::finishJob(uint32_t taskId,
+                             const domain::video::VideoResponse& r,
+                             bool publish) {
+  // Published before the job completes. A failed upload leaves no key, so
+  // the job completes and its URL is the content route.
+  std::string outputKey;
+  if (publish) {
+    try {
+      outputKey = publishJobOutput(taskId, r.videoPath);
+    } catch (const std::exception& e) {
+      TT_LOG_WARN(
+          "[VideoService] Task {}: output upload failed, serving the local "
+          "copy: {}",
+          taskId, e.what());
+    }
+  }
+  // Counted by what the job ended as: a cancelled or stale job's discarded
+  // result is not an "ok" task.
+  if (const auto ok = jobs.complete(taskId, r.videoPath, r.error, outputKey)) {
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
+    if (*ok) recordVideoStages(r);
+  }
+  refreshJobGauges();
+}
+
+bool VideoService::enqueueUpload(uint32_t taskId,
+                                 const domain::video::VideoResponse& r) {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    if (!uploader_.joinable() || uploadStop_) return false;
+    uploadQueue_.emplace_back(taskId, r);
+  }
+  uploadCv_.notify_one();
+  return true;
+}
+
+void VideoService::startThreads() {
+  startSweeper();
+  try {
+    startUploader();
+  } catch (...) {
+    // The constructor is about to fail, so the destructor will not join the
+    // sweeper for us.
+    stopSweeper();
+    throw;
+  }
+}
+
+void VideoService::startUploader() {
+  if (!outputStore_) return;
+  uploader_ = std::thread([this] {
+    std::unique_lock<std::mutex> lock(uploadMutex_);
+    for (;;) {
+      uploadCv_.wait(lock,
+                     [this] { return uploadStop_ || !uploadQueue_.empty(); });
+      if (uploadQueue_.empty()) return;
+      const auto [taskId, response] = std::move(uploadQueue_.front());
+      uploadQueue_.pop_front();
+      // Jobs still waiting at shutdown complete with their local copy, so
+      // the process does not wait for one upload per job.
+      const bool publish = !uploadStop_;
+      lock.unlock();
+      finishJob(taskId, response, publish);
+      lock.lock();
+    }
+  });
+}
+
+void VideoService::stopUploader() {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    uploadStop_ = true;
+  }
+  uploadCv_.notify_all();
+  if (uploader_.joinable()) uploader_.join();
+}
+
+std::string VideoService::publishJobOutput(uint32_t taskId,
+                                           const std::string& videoPath) {
+  // `mock://` results are not files, and a path outside the output dir is
+  // failed by jobs.complete().
+  if (!outputStore_ || videoPath.empty() ||
+      videoPath.rfind("mock://", 0) == 0 ||
+      !jobs.isResultPathAllowed(videoPath)) {
+    return {};
+  }
+  // complete() drops the result of a job that was deleted, cancelled or
+  // failed while it ran.
+  const auto job = jobs.get(taskId);
+  if (!job) return {};
+  const std::string status = (*job)["status"].asString();
+  if (status != "queued" && status != "in_progress") return {};
+  return outputStore_->upload(videoPath, (*job)["id"].asString(), "video/mp4");
 }
 
 std::optional<Json::Value> VideoService::cancelJob(uint32_t jobId) {
@@ -716,8 +858,10 @@ domain::video::VideoResponse VideoService::buildResponse(
     belongsToJob = jobTasks_.count(taskId) > 0;
   }
   if (!belongsToJob) {
-    tt::metrics::ServerMetrics::instance().onVideoTaskDone(
-        response.error.empty(), result.generation_time_seconds, e2eSeconds);
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(response.error.empty(),
+                            result.generation_time_seconds, e2eSeconds);
+    recordVideoStages(response);
   }
   return response;
 }
@@ -880,7 +1024,8 @@ std::vector<tt::worker::WorkerInfo> VideoService::getWorkerInfo() const {
 }
 
 void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
-                                      Callback onComplete) {
+                                      Callback onComplete,
+                                      std::function<bool()> clientGone) {
   if (!inProcess_) {
     BaseAsyncService::submitRequestAsync(std::move(request),
                                          std::move(onComplete));
@@ -900,11 +1045,13 @@ void VideoService::submitRequestAsync(domain::VideoGenerateRequest request,
     onComplete(std::move(refused));
     return;
   }
-  enqueueInProcess(std::move(request), std::move(onComplete));
+  enqueueInProcess(std::move(request), std::move(onComplete),
+                   std::move(clientGone));
 }
 
 void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
-                                    Callback onComplete) {
+                                    Callback onComplete,
+                                    std::function<bool()> clientGone) {
   bool isJob = false;
   {
     // createJob() registers the task before it submits it, and deleteJob()
@@ -929,9 +1076,9 @@ void VideoService::enqueueInProcess(domain::VideoGenerateRequest request,
       if (inQueue_.size() + (inRunning_ ? 1 : 0) >= maxQueueSize) {
         throw QueueFullException{};
       }
-      inQueue_.push_back(
-          InProcessTask{std::move(request), std::move(onComplete),
-                        std::chrono::steady_clock::now(), isJob});
+      inQueue_.push_back(InProcessTask{
+          std::move(request), std::move(onComplete),
+          std::chrono::steady_clock::now(), isJob, std::move(clientGone)});
     }
   }
   if (stopping) {
@@ -964,7 +1111,10 @@ domain::video::VideoResponse VideoService::runInProcessTask(
   const auto started = std::chrono::steady_clock::now();
   try {
     response.videoPath = inRunner_->run(task.request);
-    faststartFinishedMp4(response.videoPath, taskId);
+    response.stages = inRunner_->lastStageTimings();
+    // Only a job's mp4 is streamed from disk (with seeks); a sync reply is
+    // read whole and deleted, so the remux would only delay the next video.
+    if (task.isJob) faststartFinishedMp4(response.videoPath, taskId);
     if (response.videoPath.empty()) {
       response.error = "video response missing video_path";
     }
@@ -988,8 +1138,7 @@ void VideoService::inProcessLoop() {
     // The interpreter (device runner) lives in the server process: keep the
     // server's own SIGINT / SIGTERM handlers.
     tt::runners::setVideoPythonSignalHandlers(false);
-    using MediaRunner =
-        tt::runners::IMediaRunner<domain::VideoGenerateRequest, std::string>;
+    using MediaRunner = tt::runners::IVideoRunner;
     inRunner_ = tt::utils::RunnerRegistry::instance().createMedia<MediaRunner>(
         config::ModelService::VIDEO, videoConfig.runner_type,
         config::RunnerConfig{videoConfig});
@@ -1070,6 +1219,28 @@ void VideoService::inProcessLoop() {
       refreshJobGauges();
       continue;
     }
+    // Asked outside inMutex_: the answer comes from the connection's own
+    // thread.
+    if (task.clientGone && task.clientGone()) {
+      TT_LOG_INFO(
+          "[VideoService] Skipping sync task {}: its client disconnected while "
+          "it was queued",
+          task.request.task_id);
+      {
+        std::lock_guard<std::mutex> lock(inMutex_);
+        inRunning_.reset();
+      }
+      domain::video::VideoResponse skipped(task.request.task_id);
+      skipped.error = SYNC_CLIENT_GONE_ERROR;
+      try {
+        if (task.onComplete) task.onComplete(std::move(skipped));
+      } catch (const std::exception& e) {
+        TT_LOG_ERROR("[VideoService] task {}: skip callback failed: {}",
+                     task.request.task_id, e.what());
+      }
+      refreshJobGauges();
+      continue;
+    }
     // Nothing a task does may end the loop: an exception that left this thread
     // would reach std::terminate and take the whole server down. The runner's
     // own errors are already turned into a failed response; this covers the
@@ -1129,6 +1300,7 @@ void VideoService::serveInProcessTask(InProcessTask& task) {
     metrics.onVideoTaskDone(response.error.empty(),
                             response.generationTimeSeconds,
                             response.e2eSeconds);
+    recordVideoStages(response);
   }
   // inRunning_ stays set until the callback has recorded the result (the loop
   // clears it), so the queue size does not drop while the job is in progress.

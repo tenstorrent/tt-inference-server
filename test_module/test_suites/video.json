@@ -173,10 +173,6 @@
                         "mochi+blackhole_galaxy": {
                             "video_generation_target_time": 750,
                             "poll_timeout": 1000
-                        },
-                        "mochi+quad_galaxy": {
-                            "video_generation_target_time": 750,
-                            "poll_timeout": 1000
                         }
                     }
                 },
@@ -193,7 +189,9 @@
                 "minimax_h3_fl2va",
                 "minimax_h3_ref2va",
                 "minimax_h3_fl2va_lightx2v",
-                "minimax_h3_ref2va_lightx2v"
+                "minimax_h3_ref2va_lightx2v",
+                "minimax_h3_fl2va_hyperflow",
+                "minimax_h3_ref2va_hyperflow"
             ],
             "devices": [
                 "blackhole_galaxy",

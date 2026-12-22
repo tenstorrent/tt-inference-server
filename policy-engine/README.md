@@ -109,8 +109,11 @@ just a directory:
 ```
 config/policies/
   00-universal.yml        # no match: applies to all traffic
+  01-bearer-auth.yml      # opt-in Bearer API-key auth (POLICY_ENGINE_AUTH_ENABLED=true)
   10-video-enhance.yml    # video prompt enhancement
   20-image-enhance.yml    # image prompt enhancement
+  25-pup.yml              # FLUX.3 klein prompt upsampling + /v1/prompt-enhancement/status
+  26-ideogram46-pup.yml   # Ideogram 4.6 prompt upsampling
   30-dynamo-routes.yml    # chat, completions, embeddings and Dynamo's video API → Dynamo
   90-own-api.yml          # POST /v1/prompts/enhance, served by the engine itself
 ```
@@ -139,6 +142,8 @@ future security stages to `reject`.
     skip_above_words: 150      # leave already-rich prompts alone
     max_input_chars: 4000      # longer prompts pass through
     cache: { enabled: true, max_bytes: 64MiB, ttl: 1h }
+    client_switch: true        # the client's `prompt_enhancement` key turns it off or makes it required, as for klein;
+                               # list the stage under `response:` too for the report in the reply
     # system_prompt / system_prompt_file / user_template / temperature / max_tokens /
     # refusal_patterns / strip_reasoning / expose_header / max_body_bytes: see src/stages/enhancer.rs and prompt_enhancer.rs
 ```
@@ -219,11 +224,14 @@ because the upstream's more lenient parser might read it differently; non-JSON c
 uploads simply does not match), `all`, `any`, `not`,
 `filter: {type, with}` (a custom class).
 
-**Built-in stages**: `prompt_enhancer`, `pup` (FLUX.3 klein prompt upsampler, see
+**Built-in stages**: `bearer_auth` (Bearer API-key verification via `token_env` / `token_file`,
+constant-time comparison, optional `strip_header` or `upstream_token_env`, see
+[config/policies/01-bearer-auth.yml](config/policies/01-bearer-auth.yml) — enable with
+`POLICY_ENGINE_AUTH_ENABLED=true` and `POLICY_ENGINE_API_KEY=<secret>`), `prompt_enhancer`, `pup` (FLUX.3 klein prompt upsampler, see
 [config/policies/25-pup.yml](config/policies/25-pup.yml); opt-in policies for the sync
 `/v1/images/*` routes are in [config/examples/pup-sync](config/examples/pup-sync); list it under both `request:` and
 `response:`; a browser demo is in [examples/pup-demo](examples/pup-demo)), `request_headers` / `response_headers`
-(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
+(`set`/`add`/`remove`). **Built-in handlers**: `enhance`, `enhancer_status` (enhancer LLM breaker state), `pup_status` (PUP readiness), `respond` (a fixed status/JSON/text).
 
 ## Extending it
 
@@ -341,12 +349,17 @@ the LLM or waiting for the upstream), is logged with outcome `aborted`, and stat
 response was ever produced, so cancellations are visible rather than silent.
 
 **Metrics**: `policy_http_requests_total{route,class}`, `policy_http_request_duration_seconds`,
-`policy_http_inflight_requests`, `policy_stage_duration_seconds` / `policy_stage_outcomes_total`
+`policy_overhead_seconds{route}`, `policy_http_inflight_requests`, `policy_stage_duration_seconds` / `policy_stage_outcomes_total`
 `{policy,stage,…}`, `policy_upstream_ttfb_seconds`, `policy_upstream_errors_total`,
 `policy_llm_requests_total{llm,outcome}`, `policy_llm_duration_seconds`, `policy_llm_inflight`,
 `policy_llm_circuit_open`, `policy_enhancer_results_total`, `policy_shed_total`,
 `policy_config_generation`, `policy_config_reloads_total`. Labels come from the config, never from
 request content.
+
+**Overhead.** `policy_overhead_seconds` (and `overhead_ms` in the access log) is the time to the
+response head minus the upstream's time to first byte: what the engine adds. It includes stages,
+LLM calls and reading a body a stage needs; it excludes streaming the response body.
+`policy_stage_duration_seconds` and `policy_llm_duration_seconds` say which part of it is which.
 
 **Sizing.** Buffered bodies cost roughly 2.5× their size while in flight (the original plus the
 rewritten copy, plus allocator slack). Set `max_buffered_bytes` to about
@@ -385,6 +398,19 @@ with the same layout (`policy-engine.yml`, `policies/`, any `system_prompt_file`
 `/etc/policy-engine`. `docker build` itself has not been run yet (no Docker on the development
 host); the build and run steps were replayed in the `rust:1.96.1-bookworm` and
 `debian:bookworm-slim` root filesystems and work there.
+
+**Queueing generation requests.** To absorb bursts and slow servers, point the engine at the
+[request portal](../request-portal) instead of the media server for the calls that *start* work:
+the portal's sender looks like an inference server and parks each call on Redpanda until a
+processor has run it. The engine only needs an upstream and a routing policy; prompt enhancement
+and every other stage still run first. See
+[config/examples/request-portal](config/examples/request-portal) (`policy-engine check -c
+config/examples/request-portal/policy-engine.yml`). Set the upstream's `response_timeout` to at
+least the longest portal route timeout, and list the job-submitting paths explicitly rather than
+with a `**` glob so that polling, downloading and cancelling a video job still reach the media
+server directly. The generation API has one submit path per model
+(`POST /v1/generations/{org}/{model}`, in any case), so the example matches it with a
+`path_regex` that accepts any model; its jobs are polled at `/v1/jobs/{id}`, which stays direct.
 
 ## Performance
 
@@ -444,7 +470,7 @@ upstream errors do not leak internal addresses; secrets are read from the enviro
 the config; config typos are errors.
 
 Not in v1: TLS termination (put it behind your load balancer; `https://` upstreams and LLMs
-work), authentication and rate limiting (the stage model is where they go), WebSocket upgrades
+work), rate limiting (the stage model is where it goes), WebSocket upgrades
 (not proxied), automatic retries (deliberately: job-creating POSTs are not idempotent).
 
 ## Development
@@ -453,7 +479,7 @@ work), authentication and rate limiting (the stage model is where they go), WebS
 cargo test                              # 163 tests: unit + integration (mock upstream, mock LLM, real sockets)
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 cargo bench --bench json_pointer        # the JSON splice
-scripts/bench.sh                        # end to end (needs oha: cargo install oha)
+scripts/bench.sh                        # end to end, with engine overhead (needs oha: cargo install oha)
 ```
 
 The integration tests drive the real engine over real sockets against a mock backend

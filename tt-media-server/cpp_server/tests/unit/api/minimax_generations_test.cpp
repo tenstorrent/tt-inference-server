@@ -258,6 +258,11 @@ TEST(MiniMaxGenerations, JobShape) {
   EXPECT_EQ(o["audio"]["sample_rate"].asInt(), 32000);
   EXPECT_EQ(o["audio"]["channels"].asInt(), 2);
 
+  const auto published =
+      miniMaxGenerationsJob(job.toPublicJson(), 86400, "https://s/o");
+  EXPECT_EQ(published["outputs"][0]["url"].asString(), "https://s/o");
+  EXPECT_EQ(published["expires_at"].asInt64(), 160 + 86400);
+
   // A ratio, a duration; then an adaptive request, sized by its keyframe.
   job.requestParameters["aspect_ratio"] = "3:4";
   job.requestParameters["duration"] = 15;
@@ -361,6 +366,15 @@ TEST(MiniMaxFl2va, TextOnlyKeepsTheRatioAndHasNoImagePrompts) {
   EXPECT_EQ(out["aspect_ratio"].asString(), "9:16");
   EXPECT_EQ(out["seed"].asInt(), 3);
   EXPECT_EQ(out["duration"].asInt(), 5);
+}
+
+TEST(MiniMaxFl2va, ARequestWithoutASeedGetsARandomOne) {
+  Json::Value b = fl2vaBody();
+  b.removeMember("seed");
+  const Json::Value out = miniMaxFl2vaBody(b);
+  ASSERT_TRUE(out["seed"].isIntegral());
+  EXPECT_GE(out["seed"].asInt64(), 0);
+  EXPECT_LE(out["seed"].asInt64(), 2147483647);
 }
 
 TEST(MiniMaxFl2va, TheRatioMustFitTheFrames) {

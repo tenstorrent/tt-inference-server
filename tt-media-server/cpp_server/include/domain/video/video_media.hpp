@@ -294,20 +294,16 @@ inline std::optional<std::string> runFfprobe(
   ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
                                      O_WRONLY, 0);
   const std::string path = file.string();
-  // The bytes are user-supplied and ffprobe sniffs the container: a playlist
-  // inside must not make it open http:, tcp: or other protocols, so only file:
-  // is whitelisted.
-  std::vector<char*> argv = {const_cast<char*>("ffprobe"),
-                             const_cast<char*>("-v"),
-                             const_cast<char*>("error"),
-                             const_cast<char*>("-protocol_whitelist"),
-                             const_cast<char*>("file"),
-                             const_cast<char*>("-print_format"),
-                             const_cast<char*>("json"),
-                             const_cast<char*>("-show_format"),
-                             const_cast<char*>("-show_streams"),
-                             const_cast<char*>(path.c_str()),
-                             nullptr};
+  std::vector<char*> argv = {
+      const_cast<char*>("ffprobe"), const_cast<char*>("-v"),
+      const_cast<char*>("error"),
+      // The bytes are user-supplied and ffprobe sniffs
+      // the container: a playlist inside must not make
+      // it open http:, tcp: or other protocols.
+      const_cast<char*>("-protocol_whitelist"), const_cast<char*>("file"),
+      const_cast<char*>("-print_format"), const_cast<char*>("json"),
+      const_cast<char*>("-show_format"), const_cast<char*>("-show_streams"),
+      const_cast<char*>(path.c_str()), nullptr};
   pid_t pid = 0;
   const int rc =
       ::posix_spawnp(&pid, "ffprobe", &actions, nullptr, argv.data(), environ);

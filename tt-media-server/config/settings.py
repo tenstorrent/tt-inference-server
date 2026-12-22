@@ -152,6 +152,31 @@ class Settings(BaseSettings):
     media_url_timeout_seconds: float = 300.0
     media_url_max_redirects: int = 5
 
+    # Where the generations API keeps output files. "local": the job's
+    # directory only. "s3": also copied to an S3-compatible bucket, and each
+    # output's `url` is a presigned GET URL to its object. The local copy stays
+    # either way, so /v1/jobs/{id}/content/{index} keeps working.
+    # Credentials come from the standard AWS chain (AWS_ACCESS_KEY_ID and
+    # AWS_SECRET_ACCESS_KEY, a profile, or an instance role), never from here.
+    output_store: Literal["local", "s3"] = "local"
+    s3_bucket: str = ""
+    # Objects are written to {s3_prefix}/{job_id}/{file}. The server never
+    # deletes them: give the bucket a lifecycle rule of at least
+    # job_retention_seconds.
+    s3_prefix: str = "outputs"
+    # For a store other than AWS, e.g. MinIO or RustFS.
+    s3_endpoint_url: Optional[str] = None
+    s3_region: Optional[str] = None
+    # "path" for a store without per-bucket DNS names, as most MinIO and
+    # RustFS setups are.
+    s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
+    # Lifetime of a presigned URL. A new one is signed on every read of the
+    # job, so this only bounds how long a client may hold one. SigV4 allows at
+    # most 7 days.
+    s3_url_expiry_seconds: int = 3600
+    # Tries per S3 call, the first included, with backoff between them.
+    s3_max_attempts: int = 3
+
     # Prompt enhancer for Ideogram 4. "ideogram-api" sends each plain `prompt` to
     # Ideogram's hosted magic-prompt API, which needs a key, and gets back a
     # structured caption. "none" serves `structured_prompt` only; a request

@@ -306,6 +306,7 @@ All fields under `defaults` apply to every model/engine/device/impl unless overr
 | `Mistral-7B-Instruct-v0.3` | n150, n300, t3k |
 | `Muse-Glimmer-30B` | p300x2 |
 | `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | p300x2 |
+| `Nanbeige4.3-33B` | p300x2 |
 | `Ornith-1.5-35B-A3B` | p300x2 |
 | `Ornith-1.5-9B` | p300x2 |
 | `QwQ-32B` | galaxy, t3k |

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-// MODEL_RUNNER -> model. One row per runner of the Python server's
-// tt_model_runners/dit_runners.py that this server runs: Wan2.2 T2V and I2V,
-// MiniMax-H3, LTX-2.3 distilled, the I2V fine-tunes (AniSora, Distill, LoRA,
-// Lightning) and Mochi-1.
+// MODEL_RUNNER -> model. One row per runner of the Python server that this
+// server runs: Wan2.2 T2V and I2V, MiniMax-H3, Mochi-1, LTX-2.3 distilled and
+// the I2V fine-tunes (AniSora, Distill, LoRA, Lightning).
 
 #include <algorithm>
 
@@ -37,7 +36,6 @@ Meshes withoutN150(Meshes m) {
 }
 // One 4x8 Galaxy ring, under both names the Python server's config knows it by.
 const Meshes LTX_MESHES = {{"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}};
-
 // The I2V fine-tunes are deployed on Blackhole Galaxy-class meshes only.
 const Meshes BH_GALAXY_MESHES = {{"bh-galaxy", {4, 8}},
                                  {"galaxy_quad", {4, 32}}};
@@ -98,13 +96,6 @@ const Entry ENTRIES[] = {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
            c, video("MiniMaxH3-Ref2VA-LightX2V", H3_MESHES, H3), 12.0, 3.0);
      }},
-    // LTX-2.3
-    {"tt-ltx-2.3-distilled",
-     [](const RunnerConfig& c) {
-       auto s = video("LTX-2.3-distilled", LTX_MESHES, LTX_DISTILLED);
-       s.defaultFps = LTX_FPS;
-       return make<LtxModel>(c, s);
-     }},
     {"tt-wan2.2-i2v-anisora",
      [](const RunnerConfig& c) {
        auto s = video("Wan22-I2V-AniSora", BH_GALAXY_MESHES, WAN_I2V);
@@ -131,6 +122,13 @@ const Entry ENTRIES[] = {
     {"tt-mochi-1",
      [](const RunnerConfig& c) {
        return make<MochiModel>(c, video("Mochi1", MOCHI_MESHES, MOCHI));
+     }},
+    // LTX-2.3
+    {"tt-ltx-2.3-distilled",
+     [](const RunnerConfig& c) {
+       auto s = video("LTX-2.3-distilled", LTX_MESHES, LTX_DISTILLED);
+       s.defaultFps = LTX_FPS;
+       return make<LtxModel>(c, s);
      }},
 };
 

@@ -143,6 +143,26 @@ templates:
         TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   status: COMPLETE
 
+# Wan2.2 T2V as 4 MPI ranks on one Blackhole Galaxy: the multihost code path of the C++
+# server on one machine (run_cpp.sh). Same weights as Wan-AI/Wan2.2-T2V-A14B-Diffusers.
+- weights:
+    - Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4
+  impl: tt_transformers
+  min_disk_gb: 60
+  min_ram_gb: 32
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: Wan-AI/Wan2.2-T2V-A14B-Diffusers
+  env_vars:
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    TT_VIDEO_MULTIHOST_RANKS: "4"
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+
 - weights:
     - Wan-AI/Wan2.2-I2V-A14B-Diffusers
   impl: tt_transformers
@@ -346,7 +366,8 @@ templates:
     # Under --host-volume nothing sets MODEL_WEIGHTS_DIR, so the pipeline reads this path.
     # Setting MODEL_WEIGHTS_DIR here would override the read-only mount of the other modes.
     MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-LightX2V
-    # setup_host fetches it per hf_extra_files below.
+    # Where --host-volume fetches the file of hf_extra_files below. Under --host-hf-cache
+    # run.py sets this, the env_var of that entry, to the path the file is mounted at.
     MINIMAX_H3_LORA_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-LightX2V/lightx2v/minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16.safetensors
     MINIMAX_H3_VAE_OUTPUT: yuv420
     # High profile, as for Wan above: the default ultrafast gives Constrained Baseline.
@@ -354,6 +375,8 @@ templates:
     # Open FABRIC_1D and run Linear CCLs (needs tt-metal with the MINIMAX_H3_TOPOLOGY preset override).
     MINIMAX_H3_TOPOLOGY: linear
     TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    # Switches off tt-metal's per-process device memory statistics: ready in 204 s instead of 351 s.
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
   metadata:
     MiniMaxAI/MiniMax-H3-FL2VA-LightX2V:
       hf_download_excludes:
@@ -375,6 +398,7 @@ templates:
         - repo: lightx2v/Minimax-h3-Turbo
           filename: minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16.safetensors
           local_subdir: lightx2v
+          env_var: MINIMAX_H3_LORA_PATH
       # What scripts/prebuilt_artifacts.py needs to know of this model.
       prebuilt_artifacts:
         # Env vars of this model that change the compiled kernels.
@@ -442,6 +466,7 @@ templates:
     # Open FABRIC_1D and run Linear CCLs (needs tt-metal with the MINIMAX_H3_TOPOLOGY preset override).
     MINIMAX_H3_TOPOLOGY: linear
     TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
   metadata:
     MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V:
       hf_download_excludes:
@@ -463,6 +488,7 @@ templates:
         - repo: lightx2v/Minimax-h3-Turbo
           filename: minimax_h3_ref2v_turbo_4step_v1.0_768p_bf16.safetensors
           local_subdir: lightx2v
+          env_var: MINIMAX_H3_LORA_PATH
       # What scripts/prebuilt_artifacts.py needs to know of this model.
       prebuilt_artifacts:
         # Env vars of this model that change the compiled kernels.
@@ -528,6 +554,7 @@ templates:
     TT_VIDEO_EXPORT_PRESET: superfast
     MINIMAX_H3_TOPOLOGY: linear
     TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
   metadata:
     MiniMaxAI/MiniMax-H3-FL2VA:
       hf_download_excludes:
@@ -582,6 +609,7 @@ templates:
     TT_VIDEO_EXPORT_PRESET: superfast
     MINIMAX_H3_TOPOLOGY: linear
     TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
   metadata:
     MiniMaxAI/MiniMax-H3-Ref2VA:
       hf_download_excludes:
@@ -616,6 +644,183 @@ templates:
         MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
+# MiniMax-H3 first/last-keyframe-to-video-and-audio with the HyperFlow 8-step adapter, served as
+# videorebirthai/minimax-h3-fl2va-hyperflow; same layout as the LightX2V FL2VA entry above.
+- weights:
+    - MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow
+  impl: tt_transformers
+  # ~144 GB of weights (the FL2VA/, Ref2VA/ and transformer_ref/ partitions of the 498 GB repo
+  # are read by no fl2va deployment) plus the ttnn cache built on first start.
+  min_disk_gb: 300
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: MiniMaxAI/MiniMax-H3
+  env_vars:
+    MODEL_RUNNER: tt-minimax-h3-fl2va-hyperflow
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    # Under --host-volume nothing sets MODEL_WEIGHTS_DIR, so the pipeline reads this path.
+    # Setting MODEL_WEIGHTS_DIR here would override the read-only mount of the other modes.
+    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-HyperFlow
+    # Where --host-volume fetches the file of hf_extra_files below. Under --host-hf-cache
+    # run.py sets this, the env_var of that entry, to the path the file is mounted at.
+    MINIMAX_H3_LORA_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-HyperFlow/hyperflow/minimax_h3_hyperflow_8step_v1.0.safetensors
+    MINIMAX_H3_VAE_OUTPUT: yuv420
+    # High profile, as for Wan above: the default ultrafast gives Constrained Baseline.
+    TT_VIDEO_EXPORT_PRESET: superfast
+    # Open FABRIC_1D and run Linear CCLs (needs tt-metal with the MINIMAX_H3_TOPOLOGY preset override).
+    MINIMAX_H3_TOPOLOGY: linear
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    # Switches off tt-metal's per-process device memory statistics: ready in 204 s instead of 351 s.
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
+  metadata:
+    MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow:
+      hf_download_excludes:
+        - "FL2VA/*"
+        - "Ref2VA/*"
+        - "transformer_ref/*"
+        - "assets/*"
+        - "docs/*"
+        - "scripts/*"
+      hf_required_globs:
+        - "model_index.json"
+        - "transformer/config.json"
+        - "transformer/*.safetensors"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+      hf_extra_files:
+        - repo: VideoRebirthAI/hyperflow
+          filename: minimax_h3_hyperflow_8step_v1.0.safetensors
+          local_subdir: hyperflow
+          env_var: MINIMAX_H3_LORA_PATH
+      # What scripts/prebuilt_artifacts.py needs to know of this model.
+      prebuilt_artifacts:
+        # Env vars of this model that change the compiled kernels.
+        kernel_build_env:
+          - MINIMAX_H3_TOPOLOGY
+          - MINIMAX_H3_VAE_OUTPUT
+        # Files a start with converted weights reads, as globs relative to the checkpoint folder.
+        original_files:
+          - "model_index.json"
+          - "transformer/config.json"
+          - "vae/config.json"
+          - "vae/*"
+          - "audio_vae/*.json"
+          - "audio_vae/*.safetensors"  # audio encoder; only a request with a soundtrack loads it
+          - "text_encoder/config.json"
+          - "text_encoder/*.json"
+          - "tokenizer/**/*"
+        # Also read: each index file and its safetensors shards that hold tensors with the prefix.
+        original_shards:
+          - index: text_encoder/model.safetensors.index.json
+            tensor_prefix: model.visual.
+        # Folders that must exist in the destination, even when empty.
+        original_folders:
+          - transformer
+          - text_encoder
+          - vae
+          - audio_vae
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      # A cold boot compiles every warmup shape of the adapter's grid before /health answers
+      # (~1.5 h for fl2va on a 4x8, longer for ref2va's bucket ladder); the default is 3600.
+      tensor_cache_timeout: 7200.0
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
+  status: EXPERIMENTAL
+
+# MiniMax-H3 omni-reference-to-video-and-audio with the HyperFlow 8-step adapter, served as
+# videorebirthai/minimax-h3-ref2va-hyperflow; same layout as the LightX2V Ref2VA entry above.
+- weights:
+    - MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow
+  impl: tt_transformers
+  min_disk_gb: 300
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: MiniMaxAI/MiniMax-H3
+  env_vars:
+    MODEL_RUNNER: tt-minimax-h3-ref2va-hyperflow
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-HyperFlow
+    MINIMAX_H3_LORA_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-HyperFlow/hyperflow/minimax_h3_hyperflow_8step_v1.0.safetensors
+    MINIMAX_H3_VAE_OUTPUT: yuv420
+    # High profile, as for Wan above: the default ultrafast gives Constrained Baseline.
+    TT_VIDEO_EXPORT_PRESET: superfast
+    # Open FABRIC_1D and run Linear CCLs (needs tt-metal with the MINIMAX_H3_TOPOLOGY preset override).
+    MINIMAX_H3_TOPOLOGY: linear
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
+  metadata:
+    MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow:
+      hf_download_excludes:
+        - "FL2VA/*"
+        - "Ref2VA/*"
+        - "transformer/*"
+        - "assets/*"
+        - "docs/*"
+        - "scripts/*"
+      hf_required_globs:
+        - "model_index.json"
+        - "transformer_ref/config.json"
+        - "transformer_ref/*.safetensors"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+      hf_extra_files:
+        - repo: VideoRebirthAI/hyperflow
+          filename: minimax_h3_hyperflow_8step_v1.0.safetensors
+          local_subdir: hyperflow
+          env_var: MINIMAX_H3_LORA_PATH
+      # What scripts/prebuilt_artifacts.py needs to know of this model.
+      prebuilt_artifacts:
+        # Env vars of this model that change the compiled kernels.
+        kernel_build_env:
+          - MINIMAX_H3_TOPOLOGY
+          - MINIMAX_H3_VAE_OUTPUT
+        # Files a start with converted weights reads, as globs relative to the checkpoint folder.
+        original_files:
+          - "model_index.json"
+          - "transformer_ref/config.json"
+          - "vae/config.json"
+          - "vae/*"
+          - "audio_vae/*.json"
+          - "audio_vae/*.safetensors"  # audio encoder; only a request with a soundtrack loads it
+          - "text_encoder/config.json"
+          - "text_encoder/*.json"
+          - "tokenizer/**/*"
+        # Also read: each index file and its safetensors shards that hold tensors with the prefix.
+        original_shards:
+          - index: text_encoder/model.safetensors.index.json
+            tensor_prefix: model.visual.
+        # Folders that must exist in the destination, even when empty.
+        original_folders:
+          - transformer_ref
+          - text_encoder
+          - vae
+          - audio_vae
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      # A cold boot compiles every warmup shape of the adapter's grid before /health answers
+      # (~1.5 h for fl2va on a 4x8, longer for ref2va's bucket ladder); the default is 3600.
+      tensor_cache_timeout: 7200.0
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
+  status: EXPERIMENTAL
+
 # LTX-2.3 22B distilled through the generations API (TTLtx23DistilledRunner): text to video with
 # sound, one shape (1920x1088, 153 frames at 25 fps), on one Blackhole Galaxy (4x8 ring). The
 # weights basename is the MODEL the container receives and must match tt-media-server's ModelNames
@@ -641,4 +846,118 @@ templates:
       max_concurrency: 1
       max_context: 65536
       default_impl: true
+  status: EXPERIMENTAL
+
+# Wan2.2 I2V as 4 MPI ranks on one Blackhole Galaxy (run_cpp.sh); same weights as the base I2V.
+- weights:
+    - Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4
+  impl: tt_transformers
+  min_disk_gb: 60
+  min_ram_gb: 32
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: Wan-AI/Wan2.2-I2V-A14B-Diffusers
+  env_vars:
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    TT_VIDEO_MULTIHOST_RANKS: "4"
+    # The generation API serves H.264 High profile. video_manager defaults to
+    # ultrafast, which drops the stream to Constrained Baseline; superfast is
+    # the fastest preset that keeps High.
+    TT_VIDEO_EXPORT_PRESET: superfast
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      # Declares the step caching the deployment runs, so the eval compares with
+      # the cached GPU references (refs/r2/tt) and benchmarks pick the cached
+      # targets. The generation runner keeps tt-metal's default for I2V, which
+      # is DBCache on; the server does not read this variable.
+      env_vars:
+        WAN22_DBCACHE: "on"
+  status: EXPERIMENTAL
+
+# MiniMax-H3 FL2VA LightX2V as 4 MPI ranks on one Blackhole Galaxy (run_cpp.sh).
+- weights:
+    - MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4
+  impl: tt_transformers
+  # ~144 GB of weights (the FL2VA/, Ref2VA/ and transformer_ref/ partitions of the 498 GB repo
+  # are read by no fl2va deployment) plus the ttnn cache built on first start.
+  min_disk_gb: 300
+  min_ram_gb: 64
+  model_type: VIDEO
+  inference_engine: MEDIA
+  hf_weights_repo: MiniMaxAI/MiniMax-H3
+  env_vars:
+    MODEL_RUNNER: tt-minimax-h3-fl2va-lightx2v
+    MAX_QUEUE_SIZE: "2"
+    TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
+    TT_VIDEO_MULTIHOST_RANKS: "4"
+    # Under --host-volume nothing sets MODEL_WEIGHTS_DIR, so the pipeline reads this path.
+    # Setting MODEL_WEIGHTS_DIR here would override the read-only mount of the other modes.
+    MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-LightX2V-Multihost4
+    # setup_host fetches it per hf_extra_files below.
+    MINIMAX_H3_LORA_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-FL2VA-LightX2V-Multihost4/lightx2v/minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16.safetensors
+    MINIMAX_H3_VAE_OUTPUT: yuv420
+    # High profile, as for Wan above: the default ultrafast gives Constrained Baseline.
+    TT_VIDEO_EXPORT_PRESET: superfast
+    # Open FABRIC_1D and run Linear CCLs (needs tt-metal with the MINIMAX_H3_TOPOLOGY preset override).
+    MINIMAX_H3_TOPOLOGY: linear
+    TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+  metadata:
+    MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4:
+      hf_download_excludes:
+        - "FL2VA/*"
+        - "Ref2VA/*"
+        - "transformer_ref/*"
+        - "assets/*"
+        - "docs/*"
+        - "scripts/*"
+      hf_required_globs:
+        - "model_index.json"
+        - "transformer/config.json"
+        - "transformer/*.safetensors"
+        - "text_encoder/*"
+        - "tokenizer/*"
+        - "vae/*"
+        - "audio_vae/*"
+      hf_extra_files:
+        - repo: lightx2v/Minimax-h3-Turbo
+          filename: minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16.safetensors
+          local_subdir: lightx2v
+      # What scripts/prebuilt_artifacts.py needs to know of this model.
+      prebuilt_artifacts:
+        # Env vars of this model that change the compiled kernels.
+        kernel_build_env:
+          - MINIMAX_H3_TOPOLOGY
+          - MINIMAX_H3_VAE_OUTPUT
+        # Files a start with converted weights reads, as globs relative to the checkpoint folder.
+        original_files:
+          - "model_index.json"
+          - "transformer/config.json"
+          - "vae/config.json"
+          - "vae/*"
+          - "audio_vae/*.json"
+          - "audio_vae/*.safetensors"  # audio encoder; only a request with a soundtrack loads it
+          - "text_encoder/config.json"
+          - "text_encoder/*.json"
+          - "tokenizer/**/*"
+        # Also read: each index file and its safetensors shards that hold tensors with the prefix.
+        original_shards:
+          - index: text_encoder/model.safetensors.index.json
+            tensor_prefix: model.visual.
+        # Folders that must exist in the destination, even when empty.
+        original_folders:
+          - transformer
+          - text_encoder
+          - vae
+          - audio_vae
+  device_model_specs:
+    - device: BLACKHOLE_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 8)"
   status: EXPERIMENTAL

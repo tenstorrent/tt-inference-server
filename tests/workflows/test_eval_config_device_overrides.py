@@ -75,6 +75,29 @@ def test_unknown_field_rejected():
         )
 
 
+def test_dict_override_of_dataclass_field_replaces_only_named_keys():
+    from reference_config.evals.eval_config import HarborEvalConfig
+
+    base = HarborEvalConfig(
+        dataset="terminal-bench/terminal-bench-2-1",
+        agent="terminus-2",
+        n_concurrent_trials=16,
+    )
+    task = EvalTask(
+        task_name="t",
+        agentic_eval_config=base,
+        device_overrides={
+            "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+        },
+    )
+    resolved = resolve_task_for_device(task, "SUPER_CLUSTER")
+    assert resolved.agentic_eval_config.n_concurrent_trials == 9
+    assert resolved.agentic_eval_config.dataset == base.dataset
+    assert resolved.agentic_eval_config.agent == base.agent
+    assert task.agentic_eval_config is base
+    assert resolve_task_for_device(task, "GPU") is task
+
+
 def test_chat_api_override_reinfers_eval_class():
     task = EvalTask(
         task_name="t",

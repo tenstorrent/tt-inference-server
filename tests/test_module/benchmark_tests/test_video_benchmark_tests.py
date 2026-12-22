@@ -600,6 +600,62 @@ def test_minimax_h3_ref2va_benchmark_loads_the_reference(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "repo",
+    ["MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow", "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow"],
+)
+def test_minimax_h3_hyperflow_has_its_eight_step_profile(repo):
+    assert mod.VIDEO_INFERENCE_STEPS[repo] == 8
+
+
+@pytest.mark.parametrize(
+    ("model_name", "endpoint"),
+    [
+        (
+            "MiniMax-H3-FL2VA-HyperFlow",
+            "v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow",
+        ),
+        (
+            "MiniMax-H3-Ref2VA-HyperFlow",
+            "v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow",
+        ),
+    ],
+)
+def test_minimax_h3_hyperflow_generation_routes_to_its_endpoint(
+    monkeypatch, model_name, endpoint
+):
+    captured = {}
+
+    class _Resp:
+        status_code = 202
+
+        @staticmethod
+        def json():
+            return {"id": "job-hyperflow"}
+
+    def _fake_post(url, json, headers, timeout):
+        captured["url"] = url
+        return _Resp()
+
+    monkeypatch.setattr(mod.requests, "post", _fake_post)
+    monkeypatch.setattr(
+        mod, "_poll_video_completion", lambda *args, **kwargs: "/tmp/hyperflow.mp4"
+    )
+
+    ctx = SimpleNamespace(
+        model_spec=SimpleNamespace(model_name=model_name),
+        base_url="http://localhost:8000",
+        device=SimpleNamespace(name="BLACKHOLE_GALAXY"),
+    )
+    ok, _elapsed, job_id, _path = mod._generate_video(
+        ctx, prompt="a volcano erupting", num_inference_steps=8, image_b64="ZmFrZQ=="
+    )
+
+    assert ok is True
+    assert job_id == "job-hyperflow"
+    assert captured["url"].endswith(endpoint)
+
+
+@pytest.mark.parametrize(
     ("model_name", "endpoint", "keys"),
     [
         (

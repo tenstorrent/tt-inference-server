@@ -216,6 +216,8 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-blackhole_galaxy",
         "minimax-h3-fl2va-lightx2v-blackhole_galaxy",
         "minimax-h3-ref2va-lightx2v-blackhole_galaxy",
+        "minimax-h3-fl2va-hyperflow-blackhole_galaxy",
+        "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
         "minimax-h3-fl2va-quad_galaxy",
         "minimax-h3-ref2va-quad_galaxy",
         "minimax-h3-fl2va-lightx2v-quad_galaxy",
@@ -228,6 +230,8 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-blackhole_galaxy",
         "minimax-h3-fl2va-lightx2v-blackhole_galaxy",
         "minimax-h3-ref2va-lightx2v-blackhole_galaxy",
+        "minimax-h3-fl2va-hyperflow-blackhole_galaxy",
+        "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
         "minimax-h3-fl2va-quad_galaxy",
         "minimax-h3-ref2va-quad_galaxy",
         "minimax-h3-fl2va-lightx2v-quad_galaxy",
@@ -247,7 +251,6 @@ class TestVideoMatrixExpansion:
             "video_generation_target_time": 250,
             "poll_timeout": 550,
         },
-        "wan-quad_galaxy": {"video_generation_target_time": 400, "poll_timeout": 800},
     }
     # The I2V variants run one load test each, on the video API's I2V route.
     WAN_I2V_VARIANT_LOAD_TARGETS = {
@@ -303,10 +306,6 @@ class TestVideoMatrixExpansion:
     # spec tests run on BH Galaxy only for now.
     WAN_I2V_TARGETS = {
         "wan-i2v-blackhole_galaxy": {
-            "poll_timeout": 1200,
-            "poll_interval": 5,
-        },
-        "wan-i2v-quad_galaxy": {
             "poll_timeout": 1200,
             "poll_interval": 5,
         },

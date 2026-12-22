@@ -37,10 +37,6 @@
       "description": "Text-to-video jobs (Wan2.2). Only registered when MODEL_SERVICE=video. POST returns a job id; poll it, download the mp4, cancel or delete it."
     },
     {
-      "name": "Generations",
-      "description": "The generations API of the video models (Wan2.2 I2V, MiniMax-H3, LTX-2.3): POST /v1/generations/{model} queues a job; poll, download, cancel or delete it under /v1/jobs. Only the served model's route answers; the others are 404."
-    },
-    {
       "name": "Text to speech processing",
       "description": "Text-to-speech audio generation endpoints. Only registered when MODEL_SERVICE=tts."
     },
@@ -542,7 +538,7 @@
           "Video"
         ],
         "summary": "Create an image-to-video job",
-        "description": "Queues an image-to-video generation and answers 202 with the job; poll GET /v1/videos/generations/{job_id} and fetch the mp4 from `/download`. Same `async` rules as the text-to-video route. Only registered when MODEL_SERVICE=video. Media must be inline base64: a URL is refused with 400.",
+        "description": "Queues an image-to-video generation and answers 202 with the job; poll GET /v1/videos/generations/{job_id} and fetch the mp4 from `/download`. Same `async` rules as the text-to-video route. Only registered when MODEL_SERVICE=video. An image URL is downloaded under the media URL policy (MEDIA_URL_ALLOWED_DOMAINS) before the job is queued.",
         "operationId": "createVideoI2VGeneration",
         "security": [
           {
@@ -608,7 +604,7 @@
             }
           },
           "400": {
-            "description": "An image URL (downloads are not enabled)",
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -853,6 +849,153 @@
                 "schema": {
                   "type": "integer",
                   "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/videos/generations/ref2va": {
+      "post": {
+        "tags": [
+          "Video"
+        ],
+        "summary": "Create a reference-to-video-and-audio (Ref2VA) job",
+        "description": "Queues a MiniMax-H3 Ref2VA generation from reference images, videos and audio clips. Same `async` rules as the text-to-video route. Reference counts and media limits are checked before the job is queued. A reference `url` is downloaded under the media URL policy.",
+        "operationId": "createVideoRef2vaGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "description": "false = sync mode: wait and return the mp4. One of true/false/1/0/yes/no/on/off.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoRef2vaGenerateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sync mode: the finished mp4",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Job accepted (async mode)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Sync mode: generation failed or the file is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -1201,26 +1344,17 @@
         }
       }
     },
-    "/v1/videos/generations/ref2va": {
+    "/v1/generations/wan-ai/wan2.2-i2v-a14b": {
       "post": {
-        "tags": ["Video"],
-        "summary": "Create a reference-to-video job",
-        "description": "Queues a MiniMax-H3 Ref2VA generation and answers 202 with the job; poll GET /v1/videos/generations/{job_id} and fetch the mp4 from `/download`. Same `async` rules as the text-to-video route. Only registered when MODEL_SERVICE=video, and served by a Ref2VA runner.",
-        "operationId": "createVideoRef2vaGeneration",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a Wan2.2 image-to-video job (generations API)",
+        "description": "The Python server's generations API for Wan2.2 I2V. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitWanI2VGeneration",
         "security": [
           {
             "BearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "async",
-            "in": "query",
-            "required": false,
-            "description": "false = sync mode: wait and return the mp4. One of true/false/1/0/yes/no/on/off.",
-            "schema": {
-              "type": "boolean"
-            }
           }
         ],
         "requestBody": {
@@ -1228,50 +1362,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VideoRef2VAGenerateRequest"
+                "$ref": "#/components/schemas/GenerationsWanI2VRequest"
               }
             }
           }
         },
         "responses": {
-          "200": {
-            "description": "Sync mode: the finished mp4",
-            "headers": {
-              "X-Generation-Time": {
-                "description": "Generation time in seconds",
-                "schema": {
-                  "type": "string",
-                  "example": "123.45"
-                }
-              },
-              "Content-Disposition": {
-                "description": "attachment; filename=video_<task_id>.mp4",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "video/mp4": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
           "202": {
-            "description": "Job accepted (async mode)",
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoJob"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "400": {
-            "description": "A media URL the policy refuses",
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -1285,13 +1393,23 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
           },
           "413": {
-            "description": "Inline media over 64,000,000 characters, or a file over its limit",
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
             "content": {
               "application/json": {
                 "schema": {
@@ -1301,17 +1419,17 @@
             }
           },
           "422": {
-            "description": "Invalid JSON body or field value, invalid `async`, or media the model cannot take",
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
           },
           "429": {
-            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE) or the queue is full",
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
             "content": {
               "application/json": {
                 "schema": {
@@ -1329,18 +1447,8 @@
               }
             }
           },
-          "500": {
-            "description": "Sync mode: generation failed or the file is missing",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "The model is still warming up (poll /tt-liveness for model_ready) or the stored job limit (MAX_JOBS) is reached",
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
             "content": {
               "application/json": {
                 "schema": {
@@ -1361,184 +1469,42 @@
         }
       }
     },
-    "/v1/generations/wan-ai/wan2.2-i2v-a14b": {
-      "post": {
-        "tags": ["Generations", "Wan2.2 I2V A14B"],
-        "summary": "Submit a Wan2.2 image-to-video job",
-        "operationId": "submit_v1_generations_wan_ai_wan2_2_i2v_a14b_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Wan22i2vA14bRequest"
-              },
-              "examples": {
-                "example": {
-                  "value": {
-                    "prompt": "A close-up of pink plumeria blossoms; the view slowly pulls back and turns into a sailboat drifting across the sea at dawn.",
-                    "first_frame": "https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg",
-                    "last_frame": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEABAMAAACuXLVVAAAAFVBMVEX0smbwjFr61oz/7KooTm4cOFQeHiinjRUIAAAB7klEQVR42u2d222DQBBF90EBSyqIqGDTQ8pOC2khogOoAPIRRVEk46xmZ3dMOPfLNmZ9dOeFANt+dLYKDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIQQQgghhBBCCCGEEEIIIYQQQsbyVXvH7Jxz71YAXx9fieAn0W6v7s359PN8EQMM4j1/fWN63FfhMkEpduJQigHSPUN6AOS/iFoDRKV6UryFI3UE8Ldi4DsCpFsxkFkQ5CWoY0HQjHbqBOAP6kBkQU0VZI3aCar1lroA+MNeJIlBVSPKRiE4bsd9AJJqO66bBdnCAa87Es9+R2W2BogGAOmuBelqOVAfg2oHsjWAuQPR3IFsDRCvngO1MVAAiJ0B1oqtjXIgWydhNK+C3BVgF29s50BNDIZJg+Bl/n70dMVOWLeKkgPP1gDBGsB+HItjID5b/vFgDpwXoCQEU+GL29zIgdJ1Z5EDBRcaSs86jK1yoHDG7u2SsOxAbz1pFRRd8Ss57bAt53QgqBXY3BJgU3nLqWfB3CoCpQBbqwicZxzPjSLwAJ1Q55fbd/EyxceEi3EO/ONjwuXqDgAAAAAADPyPCTnANAQAAADohExDcoBpCAAAANAJmYbkANMQAAAAoBMyDckBpiEAAABweYBPtZUsv0RpNtoAAAAASUVORK5CYII=",
-                    "aspect_ratio": "16:9",
-                    "size": "480p",
-                    "frames": 81,
-                    "seed": 1234
-                  }
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Job"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong API key.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "This deployment does not serve that model.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds; 60 today.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
     "/v1/generations/minimaxai/minimax-h3-ref2va": {
       "post": {
-        "tags": ["Generations", "MiniMax-H3 Ref2VA"],
-        "summary": "Submit a MiniMax-H3 Ref2VA job",
-        "description": "Video with sound from text plus reference images, videos and audio clips. Runs the `Ref2VA` checkpoint of `MiniMaxAI/MiniMax-H3`.",
-        "operationId": "submit_v1_generations_minimaxai_minimax_h3_ref2va_post",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 Ref2VA job (generations API)",
+        "description": "The Python server's generations API for MiniMax-H3 Ref2VA. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxRef2vaGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MiniMaxH3Ref2VARequest"
-              },
-              "examples": {
-                "example": {
-                  "value": {
-                    "prompt": "The plumeria from Picture 1 sways in the garden from Video 1 while the wren from Audio 2 sings nearby.",
-                    "images": [
-                      "https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg"
-                    ],
-                    "videos": [
-                      "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4"
-                    ],
-                    "audios": [
-                      "https://upload.wikimedia.org/wikipedia/commons/c/ce/Carolina_Wren_%28Thryothorus_ludovicianus%29_-_New_Jersey_2023-02-23.mp3"
-                    ],
-                    "duration": 5
-                  }
-                }
+                "$ref": "#/components/schemas/GenerationsMiniMaxRef2vaRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
-            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "400": {
-            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -1548,7 +1514,7 @@
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -1558,7 +1524,7 @@
             }
           },
           "404": {
-            "description": "This deployment does not serve that model.",
+            "description": "This deployment does not serve that model",
             "content": {
               "application/json": {
                 "schema": {
@@ -1568,7 +1534,7 @@
             }
           },
           "413": {
-            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
             "content": {
               "application/json": {
                 "schema": {
@@ -1578,104 +1544,92 @@
             }
           },
           "422": {
-            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
           },
           "429": {
-            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds; 60 today.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
                 }
               }
             }
           },
           "503": {
-            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v": {
       "post": {
-        "tags": ["Generations", "MiniMax-H3 Ref2VA LightX2V"],
-        "summary": "Submit a MiniMax-H3 Ref2VA LightX2V job",
-        "description": "MiniMax-H3 Ref2VA with lightx2v's Turbo distillation adapter: the same request as `minimaxai/minimax-h3-ref2va`, generated in far fewer denoising steps, so faster, with somewhat different output.",
-        "operationId": "submit_v1_generations_lightx2v_minimax_h3_ref2va_lightx2v_post",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 Ref2VA LightX2V job (generations API)",
+        "description": "The few-step LightX2V variant of MiniMax-H3 Ref2VA. Same body as /v1/generations/minimaxai/minimax-h3-ref2va. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxRef2vaLightx2vGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MiniMaxH3Ref2VARequest"
-              },
-              "examples": {
-                "example": {
-                  "value": {
-                    "prompt": "The plumeria from Picture 1 sways in the garden from Video 1 while the wren from Audio 2 sings nearby.",
-                    "images": [
-                      "https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg"
-                    ],
-                    "videos": [
-                      "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4"
-                    ],
-                    "audios": [
-                      "https://upload.wikimedia.org/wikipedia/commons/c/ce/Carolina_Wren_%28Thryothorus_ludovicianus%29_-_New_Jersey_2023-02-23.mp3"
-                    ],
-                    "duration": 5
-                  }
-                }
+                "$ref": "#/components/schemas/GenerationsMiniMaxRef2vaRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
-            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "400": {
-            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -1685,7 +1639,7 @@
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -1695,7 +1649,7 @@
             }
           },
           "404": {
-            "description": "This deployment does not serve that model.",
+            "description": "This deployment does not serve that model",
             "content": {
               "application/json": {
                 "schema": {
@@ -1705,7 +1659,7 @@
             }
           },
           "413": {
-            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
             "content": {
               "application/json": {
                 "schema": {
@@ -1715,96 +1669,92 @@
             }
           },
           "422": {
-            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
           },
           "429": {
-            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds; 60 today.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
                 }
               }
             }
           },
           "503": {
-            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/generations/minimaxai/minimax-h3-fl2va": {
       "post": {
-        "tags": ["Generations", "MiniMax-H3 FL2VA"],
-        "summary": "Submit a MiniMax-H3 FL2VA job",
-        "description": "Video with sound from text, optionally pinned to a first and/or last frame. Runs the `FL2VA` checkpoint of `MiniMaxAI/MiniMax-H3`; without frames it is text-to-video.",
-        "operationId": "submit_v1_generations_minimaxai_minimax_h3_fl2va_post",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 FL2VA job (generations API)",
+        "description": "The Python server's generations API for MiniMax-H3 FL2VA. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxFl2vaGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MiniMaxH3FL2VARequest"
-              },
-              "examples": {
-                "example": {
-                  "value": {
-                    "prompt": "The plumeria flower sways in a warm breeze as soft morning light moves across its petals.",
-                    "first_frame": "https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg",
-                    "duration": 5
-                  }
-                }
+                "$ref": "#/components/schemas/GenerationsMiniMaxFl2vaRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
-            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "400": {
-            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -1814,7 +1764,7 @@
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -1824,7 +1774,7 @@
             }
           },
           "404": {
-            "description": "This deployment does not serve that model.",
+            "description": "This deployment does not serve that model",
             "content": {
               "application/json": {
                 "schema": {
@@ -1834,7 +1784,7 @@
             }
           },
           "413": {
-            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
             "content": {
               "application/json": {
                 "schema": {
@@ -1844,96 +1794,92 @@
             }
           },
           "422": {
-            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
           },
           "429": {
-            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds; 60 today.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
                 }
               }
             }
           },
           "503": {
-            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v": {
       "post": {
-        "tags": ["Generations", "MiniMax-H3 FL2VA LightX2V"],
-        "summary": "Submit a MiniMax-H3 FL2VA LightX2V job",
-        "description": "MiniMax-H3 FL2VA with lightx2v's Turbo distillation adapter: the same request as `minimaxai/minimax-h3-fl2va`, generated in far fewer denoising steps, so faster, with somewhat different output.",
-        "operationId": "submit_v1_generations_lightx2v_minimax_h3_fl2va_lightx2v_post",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 FL2VA LightX2V job (generations API)",
+        "description": "The few-step LightX2V variant of MiniMax-H3 FL2VA. Same body as /v1/generations/minimaxai/minimax-h3-fl2va. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxFl2vaLightx2vGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MiniMaxH3FL2VARequest"
-              },
-              "examples": {
-                "example": {
-                  "value": {
-                    "prompt": "The plumeria flower sways in a warm breeze as soft morning light moves across its petals.",
-                    "first_frame": "https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg",
-                    "duration": 5
-                  }
-                }
+                "$ref": "#/components/schemas/GenerationsMiniMaxFl2vaRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
-            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "400": {
-            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -1943,7 +1889,7 @@
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -1953,7 +1899,7 @@
             }
           },
           "404": {
-            "description": "This deployment does not serve that model.",
+            "description": "This deployment does not serve that model",
             "content": {
               "application/json": {
                 "schema": {
@@ -1963,7 +1909,7 @@
             }
           },
           "413": {
-            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
             "content": {
               "application/json": {
                 "schema": {
@@ -1973,105 +1919,92 @@
             }
           },
           "422": {
-            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
           },
           "429": {
-            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds; 60 today.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
                 }
               }
             }
           },
           "503": {
-            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/generations/lightricks/ltx-2.3-fast": {
       "post": {
-        "tags": ["Generations", "LTX-2.3 22B distilled"],
-        "summary": "Submit an LTX-2.3 22B distilled job",
-        "description": "Video with sound from text. Runs the distilled checkpoint of `Lightricks/LTX-2.3` (`ltx-2.3-22b-distilled-1.1`).",
-        "operationId": "submit_v1_generations_lightricks_ltx_2_3_fast_post",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit an LTX-2.3 22B distilled job (generations API)",
+        "description": "Video with sound from text. Runs the distilled checkpoint of `Lightricks/LTX-2.3` (`ltx-2.3-22b-distilled-1.1`). Always asynchronous: `?async=false` is ignored. Served only when the deployment runs that model.",
+        "operationId": "submitLtx23DistilledGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Ltx23DistilledRequest"
-              },
-              "examples": {
-                "example": {
-                  "value": {
-                    "prompt": "A fishing boat rocks in a harbour at dawn as gulls call overhead and waves slap against the hull.",
-                    "seed": 42
-                  }
-                }
+                "$ref": "#/components/schemas/GenerationsLtx23DistilledRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
-            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -2081,17 +2014,7 @@
             }
           },
           "404": {
-            "description": "This deployment does not serve that model.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
+            "description": "This deployment does not serve that model",
             "content": {
               "application/json": {
                 "schema": {
@@ -2101,25 +2024,36 @@
             }
           },
           "422": {
-            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
+            "description": "Field validation returns a list of errors in detail. Malformed JSON or an invalid async query parameter returns a string in detail.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/GenerationsUnprocessableEntity"
                 }
               }
             }
           },
           "429": {
-            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds; 60 today.",
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE)",
+            "content": {
+              "application/json": {
                 "schema": {
-                  "type": "integer"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error creating the job",
             "content": {
               "application/json": {
                 "schema": {
@@ -2129,53 +2063,66 @@
             }
           },
           "503": {
-            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
+            "description": "Model warming up, output directory not writable, or stored job limit reached",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/jobs": {
       "get": {
-        "tags": ["Generations", "Jobs"],
-        "summary": "List jobs",
-        "description": "Every job this deployment still holds, any status.",
-        "operationId": "list_jobs_v1_jobs_get",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "List generations jobs",
+        "description": "Every job this deployment still holds, any status. Served only when the deployment serves the generations API; any other deployment answers 404.",
+        "operationId": "listGenerationsJobs",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The jobs.",
+            "description": "The jobs",
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/Job"
-                  },
                   "type": "array",
-                  "title": "Response List Jobs V1 Jobs Get"
+                  "items": {
+                    "$ref": "#/components/schemas/GenerationsJob"
+                  }
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
             "content": {
               "application/json": {
                 "schema": {
@@ -2184,20 +2131,17 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/jobs/{job_id}": {
       "get": {
-        "tags": ["Generations", "Jobs"],
-        "summary": "Get a job's status",
-        "description": "Poll until the status is final (`completed`, `failed`, `cancelled`). A\ncompleted job carries its `outputs`, so no second call is needed.",
-        "operationId": "get_job_v1_jobs__job_id__get",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Get a generations job",
+        "description": "Poll until the status is final (`completed`, `failed`, `cancelled`). A completed job carries its `outputs`.",
+        "operationId": "getGenerationsJob",
         "security": [
           {
             "BearerAuth": []
@@ -2208,25 +2152,26 @@
             "name": "job_id",
             "in": "path",
             "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
             "schema": {
               "type": "string",
-              "title": "Job Id"
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "The job.",
+            "description": "The job",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -2236,21 +2181,11 @@
             }
           },
           "404": {
-            "description": "Unknown or deleted.",
+            "description": "No such job, or this deployment does not serve the generations API",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2258,10 +2193,12 @@
         }
       },
       "delete": {
-        "tags": ["Generations", "Jobs"],
-        "summary": "Delete a job and its files",
-        "description": "Only a job in a final state can be deleted; cancel an active one first.",
-        "operationId": "delete_job_v1_jobs__job_id__delete",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Delete a finished generations job and its mp4",
+        "description": "Only a finished job (completed, failed or cancelled) can be deleted. Cancel an active job first.",
+        "operationId": "deleteGenerationsJob",
         "security": [
           {
             "BearerAuth": []
@@ -2272,25 +2209,26 @@
             "name": "job_id",
             "in": "path",
             "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
             "schema": {
               "type": "string",
-              "title": "Job Id"
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Deleted.",
+            "description": "Deleted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Deleted"
+                  "$ref": "#/components/schemas/VideoDeleteResponse"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -2300,7 +2238,7 @@
             }
           },
           "404": {
-            "description": "Unknown or deleted.",
+            "description": "No such job, or this deployment does not serve the generations API",
             "content": {
               "application/json": {
                 "schema": {
@@ -2310,21 +2248,11 @@
             }
           },
           "409": {
-            "description": "The job is still `queued`, `in_progress` or `cancelling`.",
+            "description": "The job is still queued, running or cancelling",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2334,10 +2262,12 @@
     },
     "/v1/jobs/{job_id}/content/{index}": {
       "get": {
-        "tags": ["Generations", "Jobs"],
-        "summary": "Download one output file",
-        "description": "The file behind `outputs[index].url`. Videos are MP4: H.264 (High\nprofile, yuv420p), faststart, with an AAC audio track when the model\ngenerates sound (see `VideoOutput.audio`).",
-        "operationId": "get_job_content_v1_jobs__job_id__content__index__get",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Download a generations job's output",
+        "description": "The mp4 of a completed job. A job has one output, so `index` must be 0. Supports a single byte `Range`.",
+        "operationId": "getGenerationsJobContent",
         "security": [
           {
             "BearerAuth": []
@@ -2348,54 +2278,59 @@
             "name": "job_id",
             "in": "path",
             "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
             "schema": {
               "type": "string",
-              "title": "Job Id"
+              "format": "uuid"
             }
           },
           {
             "name": "index",
             "in": "path",
             "required": true,
+            "description": "Output index; only 0 exists",
             "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "title": "Index"
+              "type": "string",
+              "enum": [
+                "0"
+              ]
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "One byte range, for example `bytes=0-1023`",
+            "schema": {
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "The file.",
+            "description": "The mp4",
             "content": {
-              "image/png": {
-                "schema": {
-                  "type": "string",
-                  "contentMediaType": "image/png"
-                }
-              },
-              "image/jpeg": {
-                "schema": {
-                  "type": "string",
-                  "contentMediaType": "image/jpeg"
-                }
-              },
-              "image/webp": {
-                "schema": {
-                  "type": "string",
-                  "contentMediaType": "image/webp"
-                }
-              },
               "video/mp4": {
                 "schema": {
                   "type": "string",
-                  "contentMediaType": "video/mp4"
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested byte range of the mp4",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -2405,7 +2340,7 @@
             }
           },
           "404": {
-            "description": "Unknown or deleted.",
+            "description": "No such job or output, the file is missing, or this deployment does not serve the generations API",
             "content": {
               "application/json": {
                 "schema": {
@@ -2415,7 +2350,7 @@
             }
           },
           "409": {
-            "description": "The job is not `completed` (still active, failed or cancelled).",
+            "description": "The job is not completed",
             "content": {
               "application/json": {
                 "schema": {
@@ -2424,12 +2359,12 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "416": {
+            "description": "The range cannot be served",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/VideoError"
                 }
               }
             }
@@ -2439,10 +2374,12 @@
     },
     "/v1/jobs/{job_id}/cancel": {
       "post": {
-        "tags": ["Generations", "Jobs"],
-        "summary": "Cancel a job",
-        "description": "A queued job is cancelled at once (`cancelled`). A running one moves to\n`cancelling`, then to `cancelled` once the pipeline stops.",
-        "operationId": "cancel_job_v1_jobs__job_id__cancel_post",
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Cancel a generations job",
+        "description": "A queued job becomes cancelled immediately. A running job becomes cancelling until the worker returns.",
+        "operationId": "cancelGenerationsJob",
         "security": [
           {
             "BearerAuth": []
@@ -2453,25 +2390,26 @@
             "name": "job_id",
             "in": "path",
             "required": true,
+            "description": "Job id returned by a POST /v1/generations/... route",
             "schema": {
               "type": "string",
-              "title": "Job Id"
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "The job, now `cancelled` or `cancelling`.",
+            "description": "The job after the cancel",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/GenerationsJob"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or wrong API key.",
+            "description": "Missing or invalid authentication token",
             "content": {
               "application/json": {
                 "schema": {
@@ -2481,7 +2419,7 @@
             }
           },
           "404": {
-            "description": "Unknown or deleted.",
+            "description": "No such job, or this deployment does not serve the generations API",
             "content": {
               "application/json": {
                 "schema": {
@@ -2491,21 +2429,11 @@
             }
           },
           "409": {
-            "description": "The job is already `completed`, `failed` or `cancelled`.",
+            "description": "The job is already finished or cancelling",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -3476,6 +3404,463 @@
           }
         }
       },
+      "VideoMediaSource": {
+        "type": "object",
+        "description": "Exactly one of `b64` and `url`",
+        "properties": {
+          "b64": {
+            "type": "string",
+            "description": "Base64 of the file"
+          },
+          "url": {
+            "type": "string",
+            "description": "https URL, downloaded under the media URL policy"
+          }
+        }
+      },
+      "VideoRef2vaGenerateRequest": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "references"
+        ],
+        "description": "Ref2VA request: the text-to-video fields plus `references`. Limits that depend on the served model are checked at submit.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt. Must not be empty"
+          },
+          "negative_prompt": {
+            "type": "string"
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "maximum": 50
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "For example `16:9`"
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "duration": {
+            "type": "number",
+            "description": "Length in seconds"
+          },
+          "async": {
+            "type": "boolean",
+            "description": "false = sync mode (see the `async` query parameter)"
+          },
+          "references": {
+            "type": "object",
+            "description": "At least one reference. Audio must come with at least one image or video.",
+            "properties": {
+              "images": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VideoMediaSource"
+                }
+              },
+              "videos": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VideoMediaSource"
+                }
+              },
+              "audios": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VideoMediaSource"
+                }
+              }
+            }
+          }
+        }
+      },
+      "GenerationsWanI2VRequest": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "first_frame",
+          "aspect_ratio",
+          "size"
+        ],
+        "additionalProperties": false,
+        "description": "Wan2.2 I2V generations request. This server serves only 480p 16:9 (832x480), 81 frames at 16 fps, 40 steps.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "Defaults to Wan2.2's reference negative prompt"
+          },
+          "first_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+          },
+          "last_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "enum": [
+              "16:9",
+              "9:16"
+            ]
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "480p",
+              "720p"
+            ]
+          },
+          "frames": {
+            "type": "integer",
+            "enum": [
+              81
+            ]
+          },
+          "seed": {
+            "type": "integer"
+          }
+        }
+      },
+      "GenerationsMiniMaxRef2vaRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false,
+        "description": "MiniMax-H3 Ref2VA generations request. At least one image or video reference.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "For example `16:9`"
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "768p"
+            ]
+          },
+          "duration": {
+            "type": "integer",
+            "description": "Length in whole seconds"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+            }
+          },
+          "videos": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+            }
+          },
+          "audios": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+            }
+          }
+        }
+      },
+      "GenerationsLtx23DistilledRequest": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "const": "16:9",
+            "title": "Aspect Ratio",
+            "description": "Output shape. Only `16:9` for now.",
+            "default": "16:9"
+          },
+          "size": {
+            "type": "string",
+            "const": "1080p",
+            "title": "Size",
+            "description": "Size tier: `1080p` is 1920×1088 at `16:9`.",
+            "default": "1080p"
+          },
+          "duration": {
+            "type": "integer",
+            "const": 6,
+            "title": "Duration",
+            "description": "Seconds. 6 s at 25 fps is 153 frames (6.12 s): the frame count must be 8k + 1. Each output reports its exact `duration` and `num_frames`.",
+            "default": 6
+          },
+          "fps": {
+            "type": "integer",
+            "const": 25,
+            "title": "Fps",
+            "description": "Frames per second. Only 25 for now: it sets the audio length and the audio-video alignment, both fixed when the pipeline starts.",
+            "default": 25
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Omit or pass null for a random seed. The output reports the chosen seed."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "GenerationsLtx23DistilledRequest",
+        "description": "One output shape for now: 1920×1088, 6 s at 25 fps. The shape fields are kept so more can be allowed later without a schema change."
+      },
+      "GenerationsMiniMaxFl2vaRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false,
+        "description": "MiniMax-H3 FL2VA generations request. `first_frame` and `last_frame` are optional: without them the video comes from the prompt alone.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "With a frame only `adaptive` (the default then): the video follows the frame's shape. Without frames a ratio such as `16:9`, never `adaptive`."
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "768p"
+            ]
+          },
+          "duration": {
+            "type": "integer",
+            "description": "Length in whole seconds"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "first_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+          },
+          "last_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+          }
+        }
+      },
+      "GenerationsOutput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "video"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "Presigned S3 URL when the output was published, otherwise the relative download path v1/jobs/{job_id}/content/0."
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "video/mp4"
+            ]
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer",
+            "description": "Wan2.2 I2V and LTX-2.3"
+          },
+          "height": {
+            "type": "integer",
+            "description": "Wan2.2 I2V and LTX-2.3"
+          },
+          "fps": {
+            "type": "integer",
+            "description": "Wan2.2 I2V and LTX-2.3"
+          },
+          "num_frames": {
+            "type": "integer",
+            "description": "Wan2.2 I2V and LTX-2.3"
+          },
+          "duration": {
+            "type": "number",
+            "description": "Seconds"
+          },
+          "audio": {
+            "type": "object",
+            "description": "Audio track of the LTX-2.3 video.",
+            "required": [
+              "codec",
+              "sample_rate",
+              "channels"
+            ],
+            "properties": {
+              "codec": {
+                "type": "string",
+                "const": "aac"
+              },
+              "sample_rate": {
+                "type": "integer",
+                "const": 48000
+              },
+              "channels": {
+                "type": "integer",
+                "const": 2
+              }
+            }
+          }
+        }
+      },
+      "GenerationsJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "model",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "model": {
+            "type": "string",
+            "example": "wan-ai/wan2.2-i2v-a14b"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "in_progress",
+              "completed",
+              "failed",
+              "cancelled",
+              "cancelling"
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix time in seconds"
+          },
+          "completed_at": {
+            "type": "integer",
+            "description": "Unix time in seconds. Present once the job is finished"
+          },
+          "error": {
+            "type": "object",
+            "description": "Present when the job failed",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "description": "Present once the job is completed",
+            "items": {
+              "$ref": "#/components/schemas/GenerationsOutput"
+            }
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "Unix time in seconds when a finished LTX-2.3 job expires."
+          }
+        }
+      },
+      "GenerationsValidationError": {
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "loc",
+                "msg",
+                "type"
+              ],
+              "properties": {
+                "loc": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  }
+                },
+                "msg": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "GenerationsUnprocessableEntity": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/GenerationsValidationError"
+          },
+          {
+            "$ref": "#/components/schemas/VideoError"
+          }
+        ]
+      },
       "VideoError": {
         "type": "object",
         "description": "FastAPI-style `detail` plus the OpenAI-style `error` object",
@@ -3521,721 +3906,6 @@
             }
           }
         }
-      },
-      "VideoMediaSource": {
-        "type": "object",
-        "description": "One reference: inline base64 or a URL, exactly one of the two. A URL is fetched before the job is queued, under the media URL policy (MEDIA_URL_ALLOWED_DOMAINS); with none set, it is refused with 400.",
-        "properties": {
-          "b64": {
-            "type": "string",
-            "description": "Base64 of the file"
-          },
-          "url": {
-            "type": "string",
-            "description": "An https:// URL"
-          }
-        }
-      },
-      "VideoRef2VAGenerateRequest": {
-        "type": "object",
-        "required": ["prompt", "references"],
-        "description": "Reference-to-video request (MiniMax-H3 Ref2VA): the text-to-video fields plus `references`. At least one image or video; the counts, clip lengths and the served shapes are checked at submit (422).",
-        "properties": {
-          "prompt": {
-            "type": "string",
-            "description": "Text prompt. Must not be empty or only spaces"
-          },
-          "negative_prompt": {
-            "type": "string",
-            "description": "What to avoid"
-          },
-          "num_inference_steps": {
-            "type": "integer",
-            "minimum": 4,
-            "maximum": 50,
-            "default": 20,
-            "description": "Number of denoising steps"
-          },
-          "seed": {
-            "type": "integer",
-            "description": "Random seed. The same seed gives the same video"
-          },
-          "aspect_ratio": {
-            "type": "string",
-            "description": "For example `16:9`. Must not be empty"
-          },
-          "height": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "width": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "fps": {
-            "type": "number",
-            "exclusiveMinimum": 0
-          },
-          "duration": {
-            "type": "number",
-            "exclusiveMinimum": 0,
-            "description": "Length in seconds"
-          },
-          "num_frames": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "async": {
-            "type": "boolean",
-            "description": "false = sync mode (see the `async` query parameter)"
-          },
-          "references": {
-            "type": "object",
-            "description": "Reference images, video clips and audio clips",
-            "properties": {
-              "images": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/VideoMediaSource"
-                },
-                "maxItems": 9
-              },
-              "videos": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/VideoMediaSource"
-                },
-                "maxItems": 3
-              },
-              "audios": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/VideoMediaSource"
-                },
-                "maxItems": 3
-              }
-            }
-          }
-        }
-      },
-      "AudioTrack": {
-        "properties": {
-          "codec": {
-            "type": "string",
-            "const": "aac",
-            "title": "Codec"
-          },
-          "sample_rate": {
-            "type": "integer",
-            "title": "Sample Rate",
-            "description": "Hz.",
-            "examples": [32000]
-          },
-          "channels": {
-            "type": "integer",
-            "title": "Channels",
-            "examples": [2]
-          }
-        },
-        "type": "object",
-        "required": ["codec", "sample_rate", "channels"],
-        "title": "AudioTrack"
-      },
-      "Deleted": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "deleted": {
-            "type": "boolean",
-            "const": true,
-            "title": "Deleted"
-          }
-        },
-        "type": "object",
-        "required": ["id", "deleted"],
-        "title": "Deleted"
-      },
-      "HTTPValidationError": {
-        "properties": {
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
-            },
-            "type": "array",
-            "title": "Detail"
-          }
-        },
-        "type": "object",
-        "title": "HTTPValidationError"
-      },
-      "ImageOutput": {
-        "properties": {
-          "url": {
-            "type": "string",
-            "format": "uri-reference",
-            "title": "Url",
-            "description": "Where to download the file. Today it is a path relative to this server's base URL, `v1/jobs/{job_id}/content/{index}`, fetched with the same API key; the runner does not know the host the console reaches it by, so it never returns one. If outputs later move to shared storage, it becomes an absolute URL. Clients handle both: an absolute URL is used as given, a relative one is resolved against the runner's base URL with a trailing `/` (RFC 3986), so a base URL with a path keeps it. Otherwise opaque.\n\nInternal only. The console's public API returns its own signed storage URLs and never exposes, proxies or rewrites this one, so customers never come to depend on a runner path.",
-            "examples": ["v1/jobs/j_8f2c1d/content/0"]
-          },
-          "content_type": {
-            "type": "string",
-            "title": "Content Type",
-            "examples": ["image/png", "video/mp4"]
-          },
-          "seed": {
-            "type": "integer",
-            "title": "Seed",
-            "description": "The job's seed (the one chosen at random if the request had none). The same for every output of a job, since a batch is generated from one seed: resubmitting with this seed and the same request, `count` included, reproduces all of them."
-          },
-          "prompt": {
-            "type": "string",
-            "title": "Prompt",
-            "description": "The prompt as the model received it. For Ideogram 4, the `structured_prompt` caption as compact JSON, in the model's key order."
-          },
-          "width": {
-            "type": "integer",
-            "title": "Width"
-          },
-          "height": {
-            "type": "integer",
-            "title": "Height"
-          },
-          "type": {
-            "type": "string",
-            "const": "image",
-            "title": "Type"
-          }
-        },
-        "type": "object",
-        "required": ["url", "content_type", "seed", "prompt", "width", "height", "type"],
-        "title": "ImageOutput"
-      },
-      "Job": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "model": {
-            "type": "string",
-            "title": "Model",
-            "description": "The `{org}/{model}` it was submitted to.",
-            "examples": ["wan-ai/wan2.2-i2v-a14b", "qwen/qwen-image-edit-2511"]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "queued",
-              "in_progress",
-              "cancelling",
-              "completed",
-              "failed",
-              "cancelled"
-            ],
-            "title": "Status",
-            "description": "Final states are `completed`, `failed` and `cancelled`."
-          },
-          "created_at": {
-            "type": "integer",
-            "title": "Created At",
-            "description": "Unix seconds."
-          },
-          "completed_at": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Completed At",
-            "description": "Unix seconds, once the status is final."
-          },
-          "expires_at": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expires At",
-            "description": "Unix seconds when the job and its output files are deleted, once the status is final: `completed_at` plus the server's retention period, 24 hours by default. Applies to completed, failed and cancelled jobs alike. Download outputs before then; after it, the job returns 404."
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobError"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Set when `failed`."
-          },
-          "outputs": {
-            "anyOf": [
-              {
-                "items": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ImageOutput"
-                    },
-                    {
-                      "$ref": "#/components/schemas/VideoOutput"
-                    }
-                  ],
-                  "discriminator": {
-                    "propertyName": "type",
-                    "mapping": {
-                      "image": "#/components/schemas/ImageOutput",
-                      "video": "#/components/schemas/VideoOutput"
-                    }
-                  }
-                },
-                "type": "array",
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Outputs",
-            "description": "Set when `completed`: one per image (`count` of them) or one video."
-          }
-        },
-        "type": "object",
-        "required": ["id", "model", "status", "created_at"],
-        "title": "Job"
-      },
-      "JobError": {
-        "properties": {
-          "code": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "processing_error",
-                  "stale_job",
-                  "server_restart",
-                  "prompt_enhancement_error"
-                ]
-              },
-              {
-                "type": "string"
-              }
-            ],
-            "title": "Code",
-            "description": "Why the job failed. More codes may be added; treat an unknown one like `processing_error`.\n\n- `processing_error`: the pipeline raised an error. Resubmitting the same request is unlikely to help.\n- `stale_job`: the job made no progress for too long and was force-cancelled. An infrastructure failure: safe to resubmit, preferably to another runner.\n- `server_restart`: the server restarted while the job was queued or running. Safe to resubmit.\n- `prompt_enhancement_error`: the prompt enhancer failed or returned an unusable caption (models with an enhancer, e.g. Ideogram 4 with `prompt`). Usually safe to resubmit."
-          },
-          "message": {
-            "type": "string",
-            "title": "Message",
-            "description": "Human-readable."
-          }
-        },
-        "type": "object",
-        "required": ["code", "message"],
-        "title": "JobError"
-      },
-      "Media": {
-        "type": "string",
-        "description": "An `https://` URL, which the server fetches, or a data URI (`data:image/png;base64,…`). Inline images must be data URIs: bare base64 without the `data:` prefix is rejected with 422.\n\nPNG, JPEG or WebP, at most 30 MB per image. All data URIs in one request together may hold at most 64,000,000 characters (about 48 MB); send larger inputs by URL. URLs are fetched when the job is submitted, so a URL only has to stay valid until then (a presigned URL is fine). Which hosts may be fetched is set per deployment: an allowlist of domains, or any public host; private, loopback and cloud-metadata addresses never are, including after a redirect. Submission fails with 400 if a URL is not allowed, 413 if an image is too large, and 422 if a URL can't be fetched (expired, network error, timeout) or doesn't hold a supported image."
-      },
-      "Seed": {
-        "type": "integer",
-        "maximum": 2147483647.0,
-        "minimum": 0.0,
-        "description": "Omitted = random. Each output reports the seed it was made with."
-      },
-      "ValidationError": {
-        "properties": {
-          "loc": {
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
-            },
-            "type": "array",
-            "title": "Location"
-          },
-          "msg": {
-            "type": "string",
-            "title": "Message"
-          },
-          "type": {
-            "type": "string",
-            "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
-          }
-        },
-        "type": "object",
-        "required": ["loc", "msg", "type"],
-        "title": "ValidationError"
-      },
-      "VideoOutput": {
-        "properties": {
-          "url": {
-            "type": "string",
-            "format": "uri-reference",
-            "title": "Url",
-            "description": "Where to download the file. Today it is a path relative to this server's base URL, `v1/jobs/{job_id}/content/{index}`, fetched with the same API key; the runner does not know the host the console reaches it by, so it never returns one. If outputs later move to shared storage, it becomes an absolute URL. Clients handle both: an absolute URL is used as given, a relative one is resolved against the runner's base URL with a trailing `/` (RFC 3986), so a base URL with a path keeps it. Otherwise opaque.\n\nInternal only. The console's public API returns its own signed storage URLs and never exposes, proxies or rewrites this one, so customers never come to depend on a runner path.",
-            "examples": ["v1/jobs/j_8f2c1d/content/0"]
-          },
-          "content_type": {
-            "type": "string",
-            "title": "Content Type",
-            "examples": ["image/png", "video/mp4"]
-          },
-          "seed": {
-            "type": "integer",
-            "title": "Seed",
-            "description": "The job's seed (the one chosen at random if the request had none). The same for every output of a job, since a batch is generated from one seed: resubmitting with this seed and the same request, `count` included, reproduces all of them."
-          },
-          "prompt": {
-            "type": "string",
-            "title": "Prompt",
-            "description": "The prompt as the model received it. For Ideogram 4, the `structured_prompt` caption as compact JSON, in the model's key order."
-          },
-          "width": {
-            "type": "integer",
-            "title": "Width"
-          },
-          "height": {
-            "type": "integer",
-            "title": "Height"
-          },
-          "type": {
-            "type": "string",
-            "const": "video",
-            "title": "Type"
-          },
-          "fps": {
-            "type": "integer",
-            "title": "Fps"
-          },
-          "num_frames": {
-            "type": "integer",
-            "title": "Num Frames"
-          },
-          "duration": {
-            "type": "number",
-            "title": "Duration",
-            "description": "Seconds."
-          },
-          "audio": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AudioTrack"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "url",
-          "content_type",
-          "seed",
-          "prompt",
-          "width",
-          "height",
-          "type",
-          "fps",
-          "num_frames",
-          "duration"
-        ],
-        "title": "VideoOutput",
-        "description": "An MP4 file: H.264 (High profile, yuv420p), faststart. When the model\ngenerates sound, an AAC track described by `audio`; otherwise no audio\ntrack and `audio` is null."
-      },
-      "Wan22i2vA14bRequest": {
-        "properties": {
-          "prompt": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Prompt"
-          },
-          "negative_prompt": {
-            "type": "string",
-            "title": "Negative Prompt",
-            "description": "Omitted = Wan2.2's reference default (`sample_neg_prompt` in `wan/configs/shared_config.py`), a list of common defects in Chinese: oversaturated, overexposed, static, blurry details, subtitles, worst quality, JPEG artifacts, deformed hands and faces, extra fingers, three legs, cluttered background, walking backwards, and similar. A request's `negative_prompt` replaces it rather than adding to it.",
-            "default": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
-          },
-          "first_frame": {
-            "$ref": "#/components/schemas/Media",
-            "description": "The image the video starts from. Resized and center-cropped to the output size."
-          },
-          "last_frame": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Media"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The image the video ends on. Resized and center-cropped to the output size."
-          },
-          "aspect_ratio": {
-            "type": "string",
-            "enum": ["16:9", "9:16"],
-            "title": "Aspect Ratio",
-            "description": "Output shape. With `size`, it fixes the output size (see `size`)."
-          },
-          "size": {
-            "type": "string",
-            "enum": ["480p", "720p"],
-            "title": "Size",
-            "description": "Size tier. With `aspect_ratio`, it fixes the output size:\n\n| `aspect_ratio` | `480p`  | `720p`   |\n| -------------- | ------- | -------- |\n| `16:9`         | 832×480 | 1280×720 |\n| `9:16`         | 480×832 | 720×1280 |\n\nThese are Wan2.2's reference sizes."
-          },
-          "frames": {
-            "type": "integer",
-            "maximum": 81.0,
-            "minimum": 81.0,
-            "title": "Frames",
-            "description": "Number of frames. Only 81 for now, the default of Wan2.2's reference config. Played at a fixed 16 fps (the reference config's), so about 5 s; the output reports `fps` and `duration`.",
-            "default": 81
-          },
-          "seed": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Seed"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["prompt", "first_frame", "aspect_ratio", "size"],
-        "title": "Wan22i2vA14bRequest"
-      },
-      "AudioMedia": {
-        "type": "string",
-        "description": "An audio clip: an `https://` URL or a data URI (`data:audio/wav;base64,…`), fetched and checked as for `Media`.\n\nWAV or MP3, mono or stereo; at most 15 MB. Each model states the durations it accepts."
-      },
-      "MiniMaxH3Ref2VARequest": {
-        "properties": {
-          "prompt": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Prompt",
-            "description": "Refer to references by kind and position: `Picture i` is the i-th of `images` and `Video k` the k-th of `videos`. `Audio j` numbers everything with sound: first the enabled soundtracks of `videos` (see `use_audio`), in order, then `audios`. So with one video whose soundtrack is enabled, the first of `audios` is `Audio 2`. The model sees each reference under that label."
-          },
-          "aspect_ratio": {
-            "type": "string",
-            "enum": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
-            "title": "Aspect Ratio",
-            "description": "Output shape, as for text-to-video: the references don't set it. Each output reports its exact size.",
-            "default": "16:9"
-          },
-          "size": {
-            "type": "string",
-            "const": "768p",
-            "title": "Size",
-            "description": "Size tier: a short edge of 768, the area capped at 768×1344, sides multiples of 32:\n\n| `aspect_ratio` | `768p`    |\n| -------------- | --------- |\n| `21:9`         | 1536×672  |\n| `16:9`         | 1344×768  |\n| `4:3`          | 1024×768  |\n| `1:1`          | 768×768   |\n| `3:4`          | 768×1024  |\n| `9:16`         | 768×1344  |\n\nOnly `768p` for now; kept so other tiers can be added without a schema change.",
-            "default": "768p"
-          },
-          "duration": {
-            "type": "integer",
-            "maximum": 15.0,
-            "minimum": 4.0,
-            "title": "Duration",
-            "description": "Seconds. The video runs at 24 fps and its length is rounded up to the frame counts the model generates (17k + 5): 5 s gives 124 frames (5.17 s). Each output reports its exact `duration` and `num_frames`.",
-            "default": 5
-          },
-          "seed": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Seed"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "images": {
-            "items": {
-              "$ref": "#/components/schemas/Media"
-            },
-            "type": "array",
-            "maxItems": 9,
-            "title": "Images",
-            "description": "Reference images, aspect ratio from 1:4 to 4:1."
-          },
-          "videos": {
-            "items": {
-              "$ref": "#/components/schemas/VideoMedia"
-            },
-            "type": "array",
-            "maxItems": 3,
-            "title": "Videos",
-            "description": "Reference video clips, 2–15 s each, at most 15 s combined. A clip's soundtrack, if it has one and its `use_audio` entry is on, is also audio conditioning and counts toward the audio limits (see `audios`)."
-          },
-          "audios": {
-            "items": {
-              "$ref": "#/components/schemas/AudioMedia"
-            },
-            "type": "array",
-            "maxItems": 3,
-            "title": "Audios",
-            "description": "Reference audio clips, 2–15 s each. The audio limits cover these clips plus the enabled soundtracks of `videos` (see `use_audio`): at most 3 audio references and at most 15 s of audio combined, or 422."
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["prompt"],
-        "title": "MiniMaxH3Ref2VARequest",
-        "description": "Shared by every MiniMax-H3 Ref2VA deployment, whatever its sampling\n(e.g. `lightx2v/minimax-h3-ref2va-lightx2v`).\n\nReferences: at most 12 in total, and at least one image or video (audio\nalone is rejected with 422). Video and audio clips are 2–15 s each and\nat most 15 s combined per kind.\n\nThe soundtrack of every video whose `use_audio` entry is on (the default)\nis audio conditioning: it counts toward the audio limits (at most 3 audio\nreferences, at most 15 s of audio combined) as well as\nthe video ones. A video with sound counts once toward the 12-reference\ntotal.\n\nThis server does not take `use_audio`: every video's soundtrack is a reference (a request with `use_audio` is a 422)."
-      },
-      "VideoMedia": {
-        "type": "string",
-        "description": "A video clip: an `https://` URL or a data URI (`data:video/mp4;base64,…`), fetched and checked as for `Media`.\n\nMP4 or MOV, H.264 or H.265 video, optionally with an AAC or MP3 audio track; at most 50 MB. Each model states the durations it accepts."
-      },
-      "MiniMaxH3FL2VARequest": {
-        "properties": {
-          "prompt": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Prompt"
-          },
-          "aspect_ratio": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Aspect Ratio",
-            "description": "Output shape.\n\n- With a frame: only `adaptive` (the default), meaning the output follows the first frame's shape, or the last frame's when there is no first frame. Any other value is rejected with 422.\n- Without frames: one of the listed ratios, default `16:9`; `adaptive` is rejected with 422.\n\nEach output reports its exact size."
-          },
-          "size": {
-            "type": "string",
-            "const": "768p",
-            "title": "Size",
-            "description": "Size tier: a short edge of 768, the area capped at 768×1344, sides multiples of 32. For the listed ratios:\n\n| `aspect_ratio` | `768p`    |\n| -------------- | --------- |\n| `21:9`         | 1536×672  |\n| `16:9`         | 1344×768  |\n| `4:3`          | 1024×768  |\n| `1:1`          | 768×768   |\n| `3:4`          | 768×1024  |\n| `9:16`         | 768×1344  |\n\n`adaptive` applies the same rule to the frame's own shape. Only `768p` for now; kept so other tiers can be added without a schema change.",
-            "default": "768p"
-          },
-          "duration": {
-            "type": "integer",
-            "maximum": 15.0,
-            "minimum": 4.0,
-            "title": "Duration",
-            "description": "Seconds. The video runs at 24 fps and its length is rounded up to the frame counts the model generates (17k + 5), so it is slightly longer: 5 s gives 124 frames (5.17 s), 15 s gives 362 frames (15.08 s). Each output reports its exact `duration` and `num_frames`.",
-            "default": 5
-          },
-          "seed": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Seed"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "first_frame": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Media"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The frame the video starts on. 256–5760 pixels per side, aspect ratio from 1:4 to 4:1."
-          },
-          "last_frame": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Media"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The frame the video ends on. Allowed with or without `first_frame`. Same limits as `first_frame`."
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["prompt"],
-        "title": "MiniMaxH3FL2VARequest",
-        "description": "Shared by every MiniMax-H3 FL2VA deployment, whatever its sampling\n(e.g. `lightx2v/minimax-h3-fl2va-lightx2v`)."
-      },
-      "Ltx23DistilledRequest": {
-        "properties": {
-          "prompt": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Prompt"
-          },
-          "aspect_ratio": {
-            "type": "string",
-            "const": "16:9",
-            "title": "Aspect Ratio",
-            "description": "Output shape. Only `16:9` for now.",
-            "default": "16:9"
-          },
-          "size": {
-            "type": "string",
-            "const": "1080p",
-            "title": "Size",
-            "description": "Size tier: `1080p` is 1920×1088 at `16:9`.",
-            "default": "1080p"
-          },
-          "duration": {
-            "type": "integer",
-            "const": 6,
-            "title": "Duration",
-            "description": "Seconds. 6 s at 25 fps is 153 frames (6.12 s): the frame count must be 8k + 1. Each output reports its exact `duration` and `num_frames`.",
-            "default": 6
-          },
-          "fps": {
-            "type": "integer",
-            "const": 25,
-            "title": "Fps",
-            "description": "Frames per second. Only 25 for now: it sets the audio length and the audio-video alignment, both fixed when the pipeline starts.",
-            "default": 25
-          },
-          "seed": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Seed"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["prompt"],
-        "title": "Ltx23DistilledRequest",
-        "description": "One output shape for now: 1920×1088, 6 s at 25 fps. The shape fields are\nkept so more can be allowed later without a schema change."
       }
     },
     "securitySchemes": {

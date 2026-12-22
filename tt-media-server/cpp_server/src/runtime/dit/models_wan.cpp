@@ -97,8 +97,19 @@ DeviceParams WanModel::deviceParams(const HostEnv& host) const {
 Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
   Json::Value call = WanModel::buildCall(r);
   call["image_prompts"] = imagePromptsJson(r.imagePrompts);
-  // Neither: the pipeline's default, the first size it serves.
+  if (r.width.has_value() != r.height.has_value()) {
+    throw RequestError("Wan2.2 I2V requires both width and height");
+  }
+  // With neither dimension set, the pipeline uses its default size.
   if (r.width && r.height) {
+    const auto sizes =
+        wan22I2VServedSizes(mesh(), isBlackholeDevice(config().device));
+    const auto size = std::make_pair(*r.width, *r.height);
+    if (std::find(sizes.begin(), sizes.end(), size) == sizes.end()) {
+      throw RequestError("unsupported Wan2.2 I2V size " +
+                         std::to_string(*r.width) + "x" +
+                         std::to_string(*r.height) + " for " + config().device);
+    }
     call["width"] = *r.width;
     call["height"] = *r.height;
   }
@@ -106,12 +117,12 @@ Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
 }
 
 namespace {
-const MeshShape kQuadMesh{4, 32};
+const MeshShape QUAD_MESH{4, 32};
 }  // namespace
 
 std::vector<std::pair<int, int>> wan22I2VServedSizes(MeshShape mesh,
                                                      bool blackhole) {
-  if (blackhole && mesh == kQuadMesh) return {{1280, 720}, {720, 1280}};
+  if (blackhole && mesh == QUAD_MESH) return {{1280, 720}, {720, 1280}};
   if (blackhole && mesh == MeshShape{4, 8}) {
     return {{1280, 720}, {720, 1280}, {832, 480}, {480, 832}};
   }
@@ -135,7 +146,7 @@ Json::Value WanI2VModel::adapterOptions(const HostEnv& host) const {
   // named only where the policy must be narrowed.
   o.removeMember("height");
   o.removeMember("width");
-  if (host.blackhole && mesh() == kQuadMesh) {
+  if (host.blackhole && mesh() == QUAD_MESH) {
     for (const auto& [width, height] :
          wan22I2VServedSizes(mesh(), host.blackhole)) {
       Json::Value size(Json::arrayValue);
@@ -148,13 +159,21 @@ Json::Value WanI2VModel::adapterOptions(const HostEnv& host) const {
 }
 
 DeviceParams WanI2VModel::deviceParams(const HostEnv& host) const {
+  // The controller only sees DEVICE. Reject a mismatched mesh policy
+  // before opening the device or warming a different set of resolutions.
+  const auto sizes =
+      wan22I2VServedSizes(mesh(), isBlackholeDevice(config().device));
+  if (sizes != wan22I2VServedSizes(mesh(), host.blackhole)) {
+    throw std::runtime_error("Wan2.2 I2V DEVICE=" + config().device +
+                             " disagrees with the detected hardware. Check "
+                             "DEVICE (galaxy vs bh-galaxy).");
+  }
   DeviceParams p = WanModel::deviceParams(host);
   // Where a trace region is reserved, one per spatial bucket; sizes of the
   // same area share a bucket.
   if (p.traceRegionBytes) {
     std::set<long> areas;
-    for (const auto& [width, height] :
-         wan22I2VServedSizes(mesh(), host.blackhole)) {
+    for (const auto& [width, height] : sizes) {
       areas.insert(static_cast<long>(width) * height);
     }
     p.traceRegionBytes = static_cast<long>(areas.size()) *
@@ -208,11 +227,12 @@ std::vector<std::pair<std::string, std::string>> WanDistillModel::envDefaults()
 Json::Value WanLoraModel::adapterOptions(const HostEnv& host) const {
   Json::Value o = WanI2VModel::adapterOptions(host);
   setLoraPathsFromEnv(o);
+  // A single local adapter is valid. Never pair it with a downloaded one.
+  if (o.isMember("lora_high") || o.isMember("lora_low")) return o;
   setLoraDownloadFromEnv(o);
   // Without an adapter the pipeline would run the base weights under the LoRA
   // name.
-  if (!o.isMember("lora_high") && !o.isMember("lora_low") &&
-      !o.isMember("download_repo")) {
+  if (!o.isMember("download_repo")) {
     throw std::runtime_error(
         "tt-wan2.2-i2v-lora needs LORA_HIGH_PATH or LORA_LOW_PATH (an adapter "
         "file), or LORA_DOWNLOAD_REPO with LORA_DOWNLOAD_HIGH and "

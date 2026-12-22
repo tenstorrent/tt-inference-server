@@ -46,6 +46,7 @@ struct Inner {
     registry: Registry,
     http_requests: IntCounterVec,
     http_duration: HistogramVec,
+    http_overhead: HistogramVec,
     http_inflight: IntGauge,
     shed: IntCounter,
     stage_duration: HistogramVec,
@@ -119,6 +120,14 @@ impl Metrics {
                 &r,
                 "policy_http_request_duration_seconds",
                 "Time from request received to response head sent (to body end for non-streamed replies).",
+                &["route"],
+            ),
+            http_overhead: histogram_vec(
+                &r,
+                "policy_overhead_seconds",
+                "Time the engine adds before the response head: request received to response head \
+                 ready, minus the upstream's time to first byte. Includes stages, LLM calls and \
+                 reading a body a stage needs; excludes streaming the body.",
                 &["route"],
             ),
             http_inflight: gauge(
@@ -220,6 +229,7 @@ impl Metrics {
         RouteMetrics {
             requests: Arc::new(classes),
             duration: self.inner.http_duration.with_label_values(&[route]),
+            overhead: self.inner.http_overhead.with_label_values(&[route]),
         }
     }
 
@@ -301,9 +311,14 @@ impl Metrics {
 pub struct RouteMetrics {
     requests: Arc<[IntCounter; 5]>,
     duration: Histogram,
+    overhead: Histogram,
 }
 
 impl RouteMetrics {
+    pub fn observe_overhead(&self, secs: f64) {
+        self.overhead.observe(secs);
+    }
+
     pub fn observe(&self, status: u16, secs: f64) {
         let idx = match status / 100 {
             c @ 2..=5 => c as usize - 2,
