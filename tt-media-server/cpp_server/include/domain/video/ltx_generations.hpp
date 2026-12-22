@@ -64,7 +64,7 @@ inline void checkLiteral(const Json::Value& body, const char* name,
   const bool same =
       allowed.isString()
           ? value.isString() && value.asString() == allowed.asString()
-          : value.isIntegral() && !value.isBool() &&
+          : value.isInt64() && !value.isBool() &&
                 value.asInt64() == allowed.asInt64();
   if (!same)
     addError(errors, name, "Input should be " + shown, "literal_error");
@@ -109,10 +109,11 @@ inline Json::Value ltxBody(const Json::Value& body) {
 }
 
 /** A video job record (`VideoJob::toPublicJson()`) as the generations `Job`:
- *  `expires_at` once it is final, `outputs` once it is completed, with the
- *  download path relative to the server's base URL. */
+ *  `expires_at` once it is final, `outputs` once it is completed, with a
+ *  presigned URL when published or the local download path otherwise. */
 inline Json::Value ltxGenerationsJob(const Json::Value& job,
-                                     int64_t retentionSeconds) {
+                                     int64_t retentionSeconds,
+                                     const std::string& url = {}) {
   const std::string id = job["id"].asString();
   const std::string status = job["status"].asString();
   Json::Value out;
@@ -130,7 +131,7 @@ inline Json::Value ltxGenerationsJob(const Json::Value& job,
     const Json::Value& params = job["request_parameters"];
     Json::Value output;
     output["type"] = "video";
-    output["url"] = "v1/jobs/" + id + "/content/0";
+    output["url"] = url.empty() ? "v1/jobs/" + id + "/content/0" : url;
     output["content_type"] = "video/mp4";
     output["seed"] = params["seed"];
     output["prompt"] = params["prompt"];

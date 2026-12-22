@@ -17,6 +17,7 @@
 
 #include "config/defaults.hpp"
 #include "config/settings.hpp"
+#include "domain/video/ltx_generations.hpp"
 #include "domain/video/video_deployment.hpp"
 #include "metrics/metrics.hpp"
 #include "runtime/runners/runner_registry.hpp"
@@ -178,8 +179,9 @@ void releaseDeviceContextOnThisThread() {
 // Outputs are published only where a client can read their URL: on a
 // deployment without /v1/jobs an upload would never be seen.
 std::unique_ptr<utils::OutputStore> outputStoreForDeployment() {
-  if (domain::video::servesGenerationsApi(
-          domain::video::servedVideoDeployment())) {
+  const auto deployment = domain::video::servedVideoDeployment();
+  if (domain::video::servesGenerationsApi(deployment) ||
+      domain::video::servesLtx()) {
     return utils::OutputStore::fromEnv();
   }
   const char* store = std::getenv("OUTPUT_STORE");

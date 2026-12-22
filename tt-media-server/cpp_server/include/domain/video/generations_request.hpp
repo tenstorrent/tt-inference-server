@@ -110,14 +110,14 @@ inline void checkIntRange(const Json::Value& body, const char* name,
   const Json::Value& value = body[name];
   if (!value.isIntegral() || value.isBool()) {
     addError(errors, name, "Input should be a valid integer", "int_type");
+  } else if (!value.isInt64() || value.asInt64() > max) {
+    addError(errors, name,
+             "Input should be less than or equal to " + std::to_string(max),
+             "less_than_equal");
   } else if (value.asInt64() < min) {
     addError(errors, name,
              "Input should be greater than or equal to " + std::to_string(min),
              "greater_than_equal");
-  } else if (value.asInt64() > max) {
-    addError(errors, name,
-             "Input should be less than or equal to " + std::to_string(max),
-             "less_than_equal");
   }
 }
 
