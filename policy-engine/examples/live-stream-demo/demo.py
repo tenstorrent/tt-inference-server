@@ -66,27 +66,32 @@ def wrap(text, width=44, lines=6):
 
 
 # ---------------------------------------------------------------- mock renderer
-def one_line(text):
-    """The text without CR or LF, so it cannot split an HTTP message."""
-    return text.replace("\r", "").replace("\n", "")
-
-
 def json_line(obj):
     """JSON bytes on one line (json.dumps escapes CR and LF in strings)."""
-    return one_line(json.dumps(obj)).encode()
+    # Keep JSON round trips lossless without emitting HTML delimiters.
+    return (
+        json.dumps(obj)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .encode()
+    )
 
 
 class Renderer(BaseHTTPRequestHandler):
+    media_type = "video/mp4"
     jobs = None  # per server class, set below
     port = 0
 
     def log_message(self, *a):
         pass
 
-    def reply(self, code, body, ctype="application/json"):
-        data = body if isinstance(body, bytes) else json_line(body)
+    def reply(self, code, body):
+        is_media = isinstance(body, bytes)
+        data = body if is_media else json_line(body)
         self.send_response(code)
-        self.send_header("content-type", one_line(ctype))
+        ctype = self.media_type if is_media else "application/json"
+        self.send_header("content-type", ctype)
         self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -173,7 +178,7 @@ class Renderer(BaseHTTPRequestHandler):
             if job["status"] != "completed":
                 return self.reply(409, {"detail": "not completed"})
             with open(job["file"], "rb") as f:
-                return self.reply(200, f.read(), "video/mp4")
+                return self.reply(200, f.read())
         self.reply(200, {"id": jid, "status": job["status"]})
 
 
@@ -338,11 +343,10 @@ class UI(BaseHTTPRequestHandler):
         except Exception as e:  # engine not up yet
             return self.send_json({"detail": f"engine unreachable: {e}"}, 502)
         self.send_response(r.status)
-        ctype = (
-            r.getheader("content-type", "application/json")
-            .replace("\r", "")
-            .replace("\n", "")
-        )
+        media = r.getheader("content-type", "application/json")
+        ctype = media.split(";", 1)[0].strip().lower()
+        if ctype not in {"application/json", "video/mp4", "image/jpeg", "image/png"}:
+            ctype = "application/octet-stream"
         self.send_header("content-type", ctype)
         self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
