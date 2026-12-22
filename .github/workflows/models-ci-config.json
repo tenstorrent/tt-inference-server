@@ -1,4 +1,5 @@
 {
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.27.0-37178622051a06321789c9962d1c4b9b753a8131-f6fe76b-203720010122416",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
@@ -16,16 +17,6 @@
                 "nightly": {
                     "devices": [
                         "P300X2"
-                    ]
-                }
-            }
-        },
-        "tiiuae/Falcon3-7B-Instruct": {
-            "inference_engine": "FORGE",
-            "ci": {
-                "nightly": {
-                    "devices": [
-                        "P150"
                     ]
                 }
             }
@@ -265,9 +256,26 @@
         "Qwen/Qwen2.5-VL-7B-Instruct": {
             "inference_engine": "vLLM",
             "ci": {
+                "nightly": {
+                    "devices": [
+                        "T3K",
+                        "GALAXY"
+                    ]
+                },
                 "weekly": {
                     "devices": [
                         "N300"
+                    ]
+                }
+            }
+        },
+        "allenai/olmOCR-2-7B-1025": {
+            "inference_engine": "vLLM",
+            "ci": {
+                "nightly": {
+                    "devices": [
+                        "T3K",
+                        "GALAXY"
                     ]
                 }
             }
@@ -282,11 +290,6 @@
                                 "GALAXY",
                                 "BH_GALAXY",
                                 "P300X2"
-                            ]
-                        },
-                        "release": {
-                            "devices": [
-                                "BH_GALAXY"
                             ]
                         },
                         "weekly": {
@@ -337,11 +340,27 @@
             ]
         },
         "Qwen/Qwen3.6-27B": {
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen36-blackhole",
+                    "ci": {
+                        "nightly": {
+                            "devices": [
+                                "P300X2",
+                                "P150X4"
+                            ]
+                        }
+                    }
+                }
+            ]
+        },
+        "Qwen/Qwen3.5-27B": {
             "inference_engine": "vLLM",
             "ci": {
                 "nightly": {
                     "devices": [
-                        "P300X2"
+                        "P150X4"
                     ]
                 }
             }
@@ -438,11 +457,6 @@
                         "BH_GALAXY",
                         "P300X2",
                         "T3K"
-                    ]
-                },
-                "release": {
-                    "devices": [
-                        "BH_GALAXY"
                     ]
                 }
             }
@@ -563,11 +577,37 @@
                         "P300X2",
                         "BH_GALAXY"
                     ]
-                },
+                }
+            }
+        },
+        "IFM/K2-Horizon-7B": {
+            "inference_engine": "vLLM",
+            "ci": {
+                "nightly": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "meta-models/Muse-Glimmer-30B": {
+            "inference_engine": "vLLM",
+            "ci": {
+                "nightly": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "Nanbeige/Nanbeige4.3-33B": {
+            "inference_engine": "vLLM",
+            "impl": "nanbeige43-33b-qb2",
+            "image_source": "agentic-models",
+            "ci": {
                 "release": {
                     "devices": [
-                        "P300X2",
-                        "BH_GALAXY"
+                        "P300X2"
                     ]
                 }
             }
@@ -583,21 +623,19 @@
             }
         },
         "google/gemma-4-12B-it": {
-            "inference_engine": "vLLM",
-            "ci": {
-                "nightly": {
-                    "devices": [
-                        "P300X2",
-                        "BH_GALAXY"
-                    ]
-                },
-                "release": {
-                    "devices": [
-                        "P300X2",
-                        "BH_GALAXY"
-                    ]
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "ci": {
+                        "nightly": {
+                            "devices": [
+                                "P300X2",
+                                "BH_GALAXY"
+                            ]
+                        }
+                    }
                 }
-            }
+            ]
         },
         "openai/gpt-oss-120b": {
             "inference_engine": "vLLM",
@@ -608,11 +646,6 @@
                         "BH_GALAXY",
                         "P300X2",
                         "T3K"
-                    ]
-                },
-                "release": {
-                    "devices": [
-                        "BH_GALAXY"
                     ]
                 }
             }
@@ -814,6 +847,36 @@
         },
         "Tongyi-MAI/Z-Image-Turbo": {
             "inference_engine": "MEDIA",
+            "ci": {
+                "nightly": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "Aleph-Alpha/Kolibri-1-BF16": {
+            "inference_engine": "vLLM",
+            "ci": {
+                "nightly": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "google/gemma-4-26B-A4B-it": {
+            "inference_engine": "vLLM",
+            "ci": {
+                "nightly": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "ibm-granite/granite-4.2-30b": {
+            "inference_engine": "vLLM",
             "ci": {
                 "nightly": {
                     "devices": [

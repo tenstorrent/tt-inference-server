@@ -385,6 +385,20 @@ download_result_counter = Counter(
     ["model_type", "status"],
 )
 
+# Generation outputs copied to the S3 output store (output_store=s3), per file.
+output_upload_duration = Histogram(
+    "tt_media_server_output_upload_seconds",
+    "Time to copy one output file to the S3 output store",
+    ["model_type", "outcome"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120),
+)
+
+output_upload_bytes = Counter(
+    "tt_media_server_output_upload_bytes_total",
+    "Bytes copied to the S3 output store",
+    ["model_type"],
+)
+
 # Live concurrency gauge: jobs that have left the HTTP layer and are
 # actively being processed by the model service (post-queue, pre-response).
 # multiprocess_mode='livesum' so the parent's /metrics scrape sums the
@@ -709,9 +723,7 @@ video_last_generation_timestamp = Gauge(
 )
 
 # MP4 encode (ffmpeg) cost, recorded where the encode actually runs. Emitted
-# by in-process runners and the CPU postprocessing workers; a multihost
-# SP_RUNNER deployment encodes inside the external peer process, which does
-# not serve /metrics, so these series are absent there by design.
+# by in-process runners and the CPU postprocessing workers.
 video_encode_duration = Histogram(
     "tt_media_server_video_encode_duration_seconds",
     "ffmpeg mp4 encode duration in seconds",
@@ -726,6 +738,16 @@ video_encode_frames_per_second = Histogram(
     buckets=VIDEO_FRAMES_PER_SECOND_BUCKETS,
 )
 
+# One call to the prompt enhancer's outside service; a retry is another call.
+# outcome: ok, rejected (400/422), auth_error (401/403), rate_limited (429),
+# server_error (5xx), timeout, transport_error, other_error.
+prompt_enhancement_call_duration = Histogram(
+    "tt_media_server_prompt_enhancement_call_duration_seconds",
+    "Prompt enhancer call duration in seconds",
+    ["outcome"],
+    buckets=(0.5, 1, 2, 4, 8, 15, 30, 60),
+)
+
 video_encode_counter = Counter(
     "tt_media_server_video_encode_total",
     "Total number of mp4 encode operations",
@@ -738,8 +760,8 @@ class VideoGenerationStats:
     """Content-aware facts about one finished video generation.
 
     Everything except ``request_type``, ``duration_seconds`` and ``status`` is
-    optional: the SP_RUNNER path only learns frame count and resolution by
-    probing the produced mp4, which can fail (no PyAV, truncated file). Unknown
+    optional: frame count and resolution are learned by probing the produced
+    mp4, which can fail (no PyAV, truncated file). Unknown
     fields are skipped rather than guessed, so a bogus 0 never lands in a
     throughput histogram.
 
@@ -943,8 +965,8 @@ class TelemetryClient:
         """Fan one generation out across the video metric family.
 
         Derived throughputs are recorded only when both operands are known and
-        positive: a failed generation has no frames, and the SP_RUNNER path can
-        fail to probe the mp4. Observing 0 there would drag every quantile down
+        positive: a failed generation has no frames, and probing the mp4 can
+        fail. Observing 0 there would drag every quantile down
         and make a broken probe look like a slow pipeline.
         """
         model_type = self.settings.model_runner

@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
+import json
 import os
 import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -9,13 +10,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from config.constants import (
     DEFAULT_VIDEO_INFERENCE_STEPS,
-    LTX_NUM_INFERENCE_STEPS,
     LTX_TEMPORAL_COMPRESSION,
     MAX_VIDEO_INFERENCE_STEPS,
     MIN_VIDEO_INFERENCE_STEPS,
     JobTypes,
-    ModelRunners,
-    ltx_served_shape,
     snap_num_frames,
 )
 from domain.video_generate_request import VideoGenerateRequest
@@ -28,6 +26,7 @@ from pydantic import ValidationError
 from open_ai_api.video import (
     _is_i2v_only_deployment,
     cancel_video_job,
+    delete_video_job,
     download_video_content,
     get_jobs_metadata,
     get_video_metadata,
@@ -88,7 +87,7 @@ class TestIsI2VOnlyDeployment:
     the code under test keeps its reference to the real settings object.
     """
 
-    @patch("open_ai_api.video.settings.model_runner", "tt-wan2.2-i2v")
+    @patch("open_ai_api.video.settings.model_runner", "tt-wan2.2-i2v-lightning")
     def test_i2v_runner_is_detected(self):
         assert _is_i2v_only_deployment() is True
 
@@ -100,28 +99,12 @@ class TestIsI2VOnlyDeployment:
     @patch("open_ai_api.video.settings.model_runner", "tt-wan2.2")
     def test_t2v_runner_ignores_a_contradictory_model_env(self):
         """The runner is 1:1 with its model, so a stale MODEL must not win."""
-        with patch.dict(os.environ, {"MODEL": "Wan2.2-I2V-A14B-Diffusers"}):
+        with patch.dict(os.environ, {"MODEL": "Wan2.2-I2V-A14B-Prodia"}):
             assert _is_i2v_only_deployment() is False
 
     @patch("open_ai_api.video.settings.model_runner", "not-a-runner")
     def test_unknown_runner_is_not_i2v(self):
-        with patch.dict(os.environ, {"MODEL": "Wan2.2-I2V-A14B-Diffusers"}):
-            assert _is_i2v_only_deployment() is False
-
-    @patch("open_ai_api.video.settings.model_runner", "sp_runner")
-    def test_proxy_runner_falls_back_to_model_env(self):
-        """SP_RUNNER serves either T2V or I2V, so MODEL disambiguates it."""
-        with patch.dict(os.environ, {"MODEL": "Wan2.2-I2V-A14B-Diffusers"}):
-            assert _is_i2v_only_deployment() is True
-
-    @patch("open_ai_api.video.settings.model_runner", "sp_runner")
-    def test_proxy_runner_with_t2v_model_is_not_i2v(self):
-        with patch.dict(os.environ, {"MODEL": "Wan2.2-T2V-A14B-Diffusers"}):
-            assert _is_i2v_only_deployment() is False
-
-    @patch("open_ai_api.video.settings.model_runner", "sp_runner")
-    def test_unknown_model_env_is_not_i2v(self):
-        with patch.dict(os.environ, {"MODEL": "not-a-model"}):
+        with patch.dict(os.environ, {"MODEL": "Wan2.2-I2V-A14B-Prodia"}):
             assert _is_i2v_only_deployment() is False
 
 
@@ -151,7 +134,9 @@ class TestSubmitGenerateVideoRequest:
 
         assert response.status_code == 202
         assert response.body is not None
-        mock_service.create_job.assert_called_once_with(JobTypes.VIDEO, request)
+        mock_service.create_job.assert_called_once_with(
+            JobTypes.VIDEO, request, request_parameters=request.model_dump(mode="json")
+        )
 
     @pytest.mark.asyncio
     async def test_submit_generate_video_request_failure(self):
@@ -473,7 +458,7 @@ class TestDownloadVideoContent:
 
 
 class TestCancelVideoJob:
-    """Tests for DELETE /generations/{job_id} endpoint"""
+    """Tests for POST /generations/{job_id}/cancel endpoint"""
 
     def test_cancel_video_job_success(self):
         """Test successful video job cancellation"""
@@ -510,6 +495,204 @@ class TestCancelVideoJob:
 
         assert exc_info.value.status_code == 404
         assert exc_info.value.detail == "Video job not found"
+
+
+class TestDownloadTempFileCleanup:
+    """The faststart copy is a per-response artefact and must not accumulate."""
+
+    @pytest.fixture
+    def client(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from open_ai_api.video import router
+        from resolver.service_resolver import service_resolver
+        from security.api_key_checker import get_api_key
+
+        self.service = MagicMock()
+        app = FastAPI()
+        app.include_router(router, prefix="/v1/videos")
+        app.dependency_overrides[service_resolver] = lambda: self.service
+        app.dependency_overrides[get_api_key] = lambda: "test-key"
+        return TestClient(app)
+
+    def test_remuxed_copy_is_removed_after_the_response(self, client, tmp_path):
+        src = tmp_path / "result.mp4"
+        src.write_bytes(b"original bytes")
+        self.service.get_job_result_path.return_value = str(src)
+        made = []
+
+        def fake_faststart(inp, out):
+            made.append(out)
+            with open(out, "wb") as f:
+                f.write(b"remuxed bytes")
+
+        with patch(
+            "open_ai_api.video.VideoManager.ensure_faststart",
+            side_effect=fake_faststart,
+        ):
+            response = client.get("/v1/videos/generations/job_123/download")
+
+        assert response.status_code == 200
+        assert response.content == b"remuxed bytes"  # the remux was served
+        assert len(made) == 1
+        assert not os.path.exists(made[0]), "faststart temp copy leaked"
+        assert src.exists(), "the job's own result must survive a download"
+
+    def test_temp_file_is_removed_when_the_remux_fails(self, client, tmp_path):
+        src = tmp_path / "result.mp4"
+        src.write_bytes(b"original bytes")
+        self.service.get_job_result_path.return_value = str(src)
+        made = []
+
+        def failing_faststart(inp, out):
+            made.append(out)
+            raise RuntimeError("ffmpeg exploded")
+
+        with patch(
+            "open_ai_api.video.VideoManager.ensure_faststart",
+            side_effect=failing_faststart,
+        ):
+            response = client.get("/v1/videos/generations/job_123/download")
+
+        assert response.status_code == 200
+        assert response.content == b"original bytes"  # fell back to the original
+        assert len(made) == 1
+        assert not os.path.exists(made[0]), "empty temp file leaked on the failure path"
+
+
+class TestDeleteVideoJob:
+    """Tests for DELETE /generations/{job_id} endpoint"""
+
+    def test_route_is_registered_as_delete(self):
+        """The same path serves GET (metadata) and DELETE (remove)."""
+        from open_ai_api.video import router
+
+        methods = {
+            m
+            for r in router.routes
+            if getattr(r, "path", None) == "/generations/{job_id}"
+            for m in r.methods
+        }
+        assert {"GET", "DELETE"} <= methods
+
+    async def test_delete_video_job_success(self):
+        """A finished job is deleted and the OpenAI-style receipt is returned."""
+        mock_service = MagicMock()
+        mock_service.delete_job = AsyncMock(return_value=True)
+
+        response = await delete_video_job(
+            job_id="job_123",
+            service=mock_service,
+            api_key="test_key",
+        )
+
+        assert response.status_code == 200
+        assert json.loads(response.body) == {
+            "id": "job_123",
+            "object": JobTypes.VIDEO.value,
+            "deleted": True,
+        }
+        mock_service.delete_job.assert_awaited_once_with("job_123")
+
+    async def test_delete_video_job_not_found(self):
+        mock_service = MagicMock()
+        mock_service.delete_job = AsyncMock(return_value=False)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await delete_video_job(
+                job_id="non_existent_job",
+                service=mock_service,
+                api_key="test_key",
+            )
+
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Video job not found"
+
+    async def test_delete_video_job_active_conflict(self):
+        """The manager refuses an unfinished video job; the client gets a 409."""
+        mock_service = MagicMock()
+        mock_service.delete_job = AsyncMock(
+            side_effect=ValueError("Only active training jobs can be force-deleted")
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await delete_video_job(
+                job_id="job_123",
+                service=mock_service,
+                api_key="test_key",
+            )
+
+        assert exc_info.value.status_code == 409
+
+
+class TestDeleteVideoJobHTTP:
+    """DELETE through the real router, under both the /v1 and the legacy prefix."""
+
+    @pytest.fixture
+    def mock_service(self):
+        service = MagicMock()
+        service.delete_job = AsyncMock()
+        return service
+
+    @pytest.fixture
+    def client(self, mock_service):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from open_ai_api.video import router
+        from resolver.service_resolver import service_resolver
+        from security.api_key_checker import get_api_key
+
+        app = FastAPI()
+        # Same shape as open_ai_api.__init__: primary /v1 prefix + deprecated alias.
+        app.include_router(router, prefix="/v1/videos")
+        app.include_router(router, prefix="/video", deprecated=True)
+        app.dependency_overrides[service_resolver] = lambda: mock_service
+        app.dependency_overrides[get_api_key] = lambda: "test-key"
+        return TestClient(app)
+
+    @pytest.mark.parametrize("prefix", ["/v1/videos", "/video"])
+    def test_delete_finished_job(self, client, mock_service, prefix):
+        mock_service.delete_job.return_value = True
+
+        response = client.delete(f"{prefix}/generations/job_123")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "id": "job_123",
+            "object": JobTypes.VIDEO.value,
+            "deleted": True,
+        }
+        mock_service.delete_job.assert_awaited_once_with("job_123")
+
+    def test_delete_unknown_job_is_404(self, client, mock_service):
+        mock_service.delete_job.return_value = False
+
+        response = client.delete("/v1/videos/generations/nope")
+
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Video job not found"
+
+    def test_delete_active_job_is_409(self, client, mock_service):
+        mock_service.delete_job.side_effect = ValueError(
+            "Only active training jobs can be force-deleted; job 'job_123' is in_progress"
+        )
+
+        response = client.delete("/v1/videos/generations/job_123")
+
+        assert response.status_code == 409
+        assert "in_progress" in response.json()["detail"]
+
+    def test_get_on_same_path_still_works(self, client, mock_service):
+        """Adding DELETE must not shadow the existing GET on /generations/{job_id}."""
+        mock_service.get_job_metadata.return_value = {
+            "id": "job_123",
+            "status": "queued",
+        }
+
+        response = client.get("/v1/videos/generations/job_123")
+
+        assert response.status_code == 200
+        assert response.json()["id"] == "job_123"
 
 
 class TestVideoGenerateRequestValidation:
@@ -569,164 +752,38 @@ class TestVideoGenerateRequestValidation:
                 num_inference_steps=MAX_VIDEO_INFERENCE_STEPS + 1,
             )
 
+    @pytest.mark.parametrize("prompt", ["", "   "])
+    def test_empty_prompt_rejected(self, prompt):
+        with pytest.raises(ValidationError, match="prompt must not be empty"):
+            VideoGenerateRequest(prompt=prompt)
 
-class TestLTXShapeValidation:
-    """VideoGenerateRequest shape validation against the served LTX config."""
 
-    @staticmethod
-    def _ltx():
-        """Patch settings so the validator takes its LTX branch."""
-        return patch(
-            "domain.video_generate_request.get_settings",
-            return_value=MagicMock(
-                model_runner=ModelRunners.TT_LTX_2_3_DISTILLED.value
-            ),
-        )
-
-    @staticmethod
-    def _wan():
-        return patch(
-            "domain.video_generate_request.get_settings",
-            return_value=MagicMock(model_runner=ModelRunners.TT_WAN_2_2.value),
-        )
-
-    def test_prompt_only_resolves_to_served_shape(self):
-        """The pre-existing client contract: no shape fields at all."""
-        served = ltx_served_shape()
-        with self._ltx():
-            r = VideoGenerateRequest(prompt="A cat walking in the park")
-        assert r.num_frames == served.num_frames
-        assert (r.height, r.width) == (served.height, served.width)
-        assert r.fps == served.fps
-        assert r.duration == pytest.approx(served.num_frames / served.fps)
-        assert r.num_inference_steps == LTX_NUM_INFERENCE_STEPS
-
-    @pytest.mark.parametrize("duration", [6, 6.0, 6.12])
-    def test_duration_snaps_to_served_frame_count(self, duration):
-        """6s at 25fps is 150 frames, which is not 8k+1; it snaps to 153."""
-        with self._ltx():
-            r = VideoGenerateRequest(prompt="p", duration=duration)
-        assert r.num_frames == ltx_served_shape().num_frames
-
-    def test_explicit_served_shape_accepted(self):
-        served = ltx_served_shape()
-        with self._ltx():
-            r = VideoGenerateRequest(
-                prompt="p",
-                duration=6,
-                fps=served.fps,
-                height=served.height,
-                width=served.width,
-            )
-        assert r.num_frames == served.num_frames
-
-    def test_explicit_num_frames_accepted(self):
-        with self._ltx():
-            r = VideoGenerateRequest(
-                prompt="p", num_frames=ltx_served_shape().num_frames
-            )
-        assert r.num_frames == ltx_served_shape().num_frames
-
-    def test_short_duration_rejected(self):
-        """5.8s snaps to 145 frames, which under-delivers and is not served."""
-        with self._ltx(), pytest.raises(ValidationError, match="not served"):
-            VideoGenerateRequest(prompt="p", duration=5.8)
-
-    def test_illegal_frame_count_rejected(self):
-        """150 is not 8k+1 and is not the served count."""
-        with self._ltx(), pytest.raises(ValidationError, match="not served"):
-            VideoGenerateRequest(prompt="p", num_frames=150)
-
-    def test_mismatched_fps_rejected(self):
-        with self._ltx(), pytest.raises(ValidationError, match="fps=24 is not served"):
-            VideoGenerateRequest(prompt="p", fps=24)
-
-    def test_mismatched_height_rejected(self):
-        with self._ltx(), pytest.raises(ValidationError, match="height=720"):
-            VideoGenerateRequest(prompt="p", height=720)
-
-    def test_mismatched_width_rejected(self):
-        with self._ltx(), pytest.raises(ValidationError, match="width=1280"):
-            VideoGenerateRequest(prompt="p", width=1280)
-
-    def test_duration_contradicting_num_frames_rejected(self):
-        with self._ltx(), pytest.raises(ValidationError, match="contradicts"):
-            VideoGenerateRequest(prompt="p", duration=6, num_frames=145)
-
-    def test_error_message_names_the_served_shape(self):
-        """A 422 the caller can act on without reading the source."""
-        served = ltx_served_shape()
-        with self._ltx(), pytest.raises(ValidationError) as exc:
-            VideoGenerateRequest(prompt="p", fps=24)
-        msg = str(exc.value)
-        assert str(served.num_frames) in msg
-        assert f"{served.height}x{served.width}" in msg
-
-    def test_fixed_step_count_reported_not_echoed(self):
-        """The job record reports the fixed schedule, not a client step count."""
-        with self._ltx():
-            r = VideoGenerateRequest(prompt="p")
-        assert r.num_inference_steps == LTX_NUM_INFERENCE_STEPS
-        with self._ltx():
-            r = VideoGenerateRequest(
-                prompt="p", num_inference_steps=LTX_NUM_INFERENCE_STEPS
-            )
-        assert r.num_inference_steps == LTX_NUM_INFERENCE_STEPS
-
-    def test_client_supplied_step_count_rejected(self):
-        with self._ltx(), pytest.raises(ValidationError, match="fixed distilled"):
-            VideoGenerateRequest(prompt="p", num_inference_steps=20)
-
-    # --- the other video models must be unaffected -------------------------
-
-    def test_non_ltx_keeps_default_step_count(self):
-        with self._wan():
-            r = VideoGenerateRequest(prompt="p")
+class TestVideoRequestShape:
+    def test_keeps_default_step_count(self):
+        r = VideoGenerateRequest(prompt="p")
         assert r.num_inference_steps == DEFAULT_VIDEO_INFERENCE_STEPS
 
     @pytest.mark.parametrize(
         "steps", [MIN_VIDEO_INFERENCE_STEPS, 20, MAX_VIDEO_INFERENCE_STEPS]
     )
-    def test_non_ltx_accepts_conventional_step_range(self, steps):
-        with self._wan():
-            r = VideoGenerateRequest(prompt="p", num_inference_steps=steps)
+    def test_accepts_conventional_step_range(self, steps):
+        r = VideoGenerateRequest(prompt="p", num_inference_steps=steps)
         assert r.num_inference_steps == steps
 
     @pytest.mark.parametrize(
         "steps", [MIN_VIDEO_INFERENCE_STEPS - 1, MAX_VIDEO_INFERENCE_STEPS + 1]
     )
-    def test_non_ltx_still_enforces_step_bounds(self, steps):
+    def test_still_enforces_step_bounds(self, steps):
         """Defaulting the field to None must not relax the shared step bounds."""
-        with self._wan(), pytest.raises(ValidationError):
+        with pytest.raises(ValidationError):
             VideoGenerateRequest(prompt="p", num_inference_steps=steps)
 
-    def test_non_ltx_leaves_shape_fields_unresolved(self):
+    def test_leaves_shape_fields_unresolved(self):
         """Wan resolves its shape from settings/mesh, so the request must not
-        pin one. sp_runner's `or DEFAULT` turns these Nones into its defaults."""
-        with self._wan():
-            r = VideoGenerateRequest(prompt="p")
+        pin one."""
+        r = VideoGenerateRequest(prompt="p")
         assert r.height is None and r.width is None
         assert r.num_frames is None and r.fps is None
-
-    # --- LTX and MiniMax-H3 refuse each other's shape fields ----------------
-
-    @pytest.mark.parametrize(
-        "field,value", [("aspect_ratio", "16:9"), ("duration_seconds", 6)]
-    )
-    def test_ltx_rejects_h3_shape_fields(self, field, value):
-        with self._ltx(), pytest.raises(ValidationError, match="not supported"):
-            VideoGenerateRequest(prompt="p", **{field: value})
-
-    @pytest.mark.parametrize(
-        "field,value", [("duration", 6), ("height", 768), ("num_frames", 124)]
-    )
-    def test_h3_rejects_ltx_shape_fields(self, field, value):
-        h3 = patch(
-            "domain.video_generate_request.get_settings",
-            return_value=MagicMock(model_runner=ModelRunners.TT_MINIMAX_H3_T2VA.value),
-        )
-        with h3, pytest.raises(ValidationError, match="unknown field"):
-            VideoGenerateRequest(prompt="p", **{field: value})
 
 
 class TestSnapNumFrames:
@@ -813,7 +870,9 @@ class TestSubmitGenerateVideoI2VRequest:
         )
 
         assert response.status_code == 202
-        mock_service.create_job.assert_called_once_with(JobTypes.VIDEO, request)
+        mock_service.create_job.assert_called_once_with(
+            JobTypes.VIDEO, request, request_parameters=request.model_dump(mode="json")
+        )
 
     @pytest.mark.asyncio
     async def test_submit_i2v_request_queue_full_returns_429(self):
@@ -909,11 +968,16 @@ class TestVideoI2VGenerateRequestValidation:
                 ],
             )
 
-    def test_negative_frame_pos_rejected(self):
+    def test_negative_one_is_last_frame_sentinel(self):
+        """frame_pos=-1 is last-frame (Python list indexing); Wan and FL2VA both use it."""
+        entry = ImagePromptEntry(image=_tiny_png_base64(), frame_pos=-1)
+        assert entry.frame_pos == -1
+
+    def test_negative_two_rejected(self):
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            ImagePromptEntry(image=_tiny_png_base64(), frame_pos=-1)
+            ImagePromptEntry(image=_tiny_png_base64(), frame_pos=-2)
 
     def test_empty_base64_rejected(self):
         from pydantic import ValidationError
@@ -992,26 +1056,24 @@ class TestVideoI2VGenerateRequestValidation:
         entry = ImagePromptEntry(image=prefixed, frame_pos=0)
         assert entry.image == prefixed
 
-    def test_invalid_base64_rejected(self):
-        """Garbage string that isn't valid base64 should fail validation."""
-        from pydantic import ValidationError
+    @pytest.mark.parametrize(
+        "image",
+        [
+            "not-a-real-image!!!",
+            "aGVsbG8gd29ybGQgdGhpcyBpcyBub3QgYW4gaW1hZ2U=",
+        ],
+    )
+    def test_undecodable_image_rejected_at_submit(self, image):
+        """Garbage, or valid base64 of non-image bytes, is a 422 at submit."""
+        from open_ai_api.video import _check_request_media
 
-        with pytest.raises(
-            ValidationError, match="could not be decoded to a valid PIL image"
-        ):
-            ImagePromptEntry(image="not-a-real-image!!!", frame_pos=0)
-
-    def test_valid_base64_non_image_rejected(self):
-        """Valid base64 encoding of non-image bytes should fail validation."""
-        import base64
-
-        from pydantic import ValidationError
-
-        fake = base64.b64encode(b"hello world this is not an image").decode()
-        with pytest.raises(
-            ValidationError, match="could not be decoded to a valid PIL image"
-        ):
-            ImagePromptEntry(image=fake, frame_pos=0)
+        request = VideoI2VGenerateRequest(
+            prompt="A cat", image_prompts=[ImagePromptEntry(image=image, frame_pos=0)]
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            _check_request_media(request)
+        assert exc_info.value.status_code == 422
+        assert "image_prompts[0] is not a decodable image" in exc_info.value.detail
 
     def test_raw_base64_png_accepted(self):
         """Raw base64 PNG without data URI prefix should pass."""

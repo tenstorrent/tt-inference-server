@@ -30,6 +30,12 @@ This server is built to serve non-LLM models. Currently supported models:
 
 More details about each folder will be provided below
 
+# Request flow: validation at submit, then a job
+
+![Request flow: every check runs at submit and answers with an HTTP code and message; an accepted request becomes a job that a device worker runs on the model pipeline](docs/request-flow.svg)
+
+A request is checked in the server before anything is queued (schema, model readiness, media, the model's own policy, room in the queue) and rejected with an HTTP code and message; once accepted it becomes a job that a device worker runs on the model pipeline, and its outputs or error are read back from the job record. Endpoint names follow the per-model generation API design (#5466).
+
 # API Versioning
 
 All API endpoints use the `/v1` prefix to match the OpenAI API standard. Legacy paths without the `/v1` prefix are still supported during a deprecation period but will be removed after **2026-06-30**.
@@ -48,7 +54,8 @@ All API endpoints use the `/v1` prefix to match the OpenAI API standard. Legacy 
 | `/v1/videos/generations/i2v`                                | `/video/generations/i2v`                             | POST   | Image-to-video generation (Wan2.2 I2V)     |
 | `/v1/videos/generations/{job_id}`                           | `/video/generations/{job_id}`                        | GET    | Get video job metadata                     |
 | `/v1/videos/generations/{job_id}/download`                  | `/video/generations/{job_id}/download`               | GET    | Download generated video                   |
-| `/v1/videos/generations/{job_id}/cancel`                    | `/video/generations/{job_id}/cancel`                 | POST   | Cancel video job and assets                |
+| `/v1/videos/generations/{job_id}/cancel`                    | `/video/generations/{job_id}/cancel`                 | POST   | Cancel video job (record is kept)          |
+| `/v1/videos/generations/{job_id}`                           | `/video/generations/{job_id}`                        | DELETE | Delete finished video job and its file     |
 | `/v1/videos/jobs`                                           | `/video/jobs`                                        | GET    | List all video jobs                        |
 | `/v1/cnn/search-image`                                      | `/cnn/search-image`                                  | POST   | CNN image search                           |
 | `/v1/fine_tuning/catalog`                                   | n/a                                                  | GET    | Available fine-tuning catalog              |
@@ -92,7 +99,7 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | Endpoint            | Method | Description                                                                                  |
 |---------------------|--------|----------------------------------------------------------------------------------------------|
 | `/tt-liveness`      | GET    | Service liveness + model readiness payload (Tenstorrent-specific)                            |
-| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 503 when not                            |
+| `/health`           | GET    | OpenAI/vLLM-compatible health check. 200 when ready, 405 while loading, 503 after a failed startup |
 | `/tt-deep-reset`    | POST   | Schedules a deep reset of the service and its model                                          |
 | `/tt-reset-device`  | POST   | Schedules a reset for a single device. Requires `device_id` query parameter                  |
 | `/metrics`          | GET    | Prometheus metrics (path configurable via `PROMETHEUS_ENDPOINT`)                              |
@@ -101,13 +108,15 @@ These endpoints are always registered (regardless of `MODEL_SERVICE`) and do not
 | `/openapi.json`     | GET    | OpenAPI schema (only when `ENVIRONMENT=development`)                                         |
 | `/static/*`         | GET    | Static assets served from `tt-media-server/static/`                                           |
 
+`/health` (while not ready) and `/tt-liveness` carry the startup state: `ever_ready`, `startup_failed`, `startup_seconds` and, after a failed startup, `error` and `startup_error`.
+
 Examples:
 
 ```bash
 # Liveness (no auth required)
 curl 'http://127.0.0.1:8000/tt-liveness'
 
-# Health (200 when model is ready, 503 otherwise)
+# Health (200 when model is ready, 405 while loading, 503 after a failed startup)
 curl -i 'http://127.0.0.1:8000/health'
 
 # Schedule a deep reset of the service and its model
@@ -203,13 +212,36 @@ The setup for other supported DiT models is very similar to [Standard SD-3.5 Set
 | qwen-image | galaxy, t3k |
 | qwen-image-2512 | galaxy, t3k |
 | mochi-1-preview | galaxy, t3k |
-| Wan2.2-T2V-A14B-Diffusers | galaxy, t3k, qbge |
+| Wan2.2-T2V-A14B-Diffusers | galaxy, t3k, qbge, galaxy_quad |
 | Wan2.2-I2V-A14B-Diffusers | galaxy, t3k, p150x4, p150x8, p300x2 |
+| MiniMax-H3-FL2VA | galaxy, galaxy_quad |
+| MiniMax-H3-Ref2VA | galaxy, galaxy_quad |
+| MiniMax-H3-FL2VA-LightX2V | galaxy, galaxy_quad |
+| MiniMax-H3-Ref2VA-LightX2V | galaxy, galaxy_quad |
+| MiniMax-H3-FL2VA-HyperFlow | galaxy, galaxy_quad |
+| MiniMax-H3-Ref2VA-HyperFlow | galaxy, galaxy_quad |
+| MiniMax-H3-T2VA-FastH3 | galaxy, galaxy_quad |
+| MiniMax-H3-Ref2VA-FastH3-Omni | galaxy, galaxy_quad |
 
-For example, to run flux.1-dev on t3k
-1. Set the model special env variable e.g ```export MODEL=flux.1-dev```.
-2. Set device special env variable e.g ```export DEVICE=t3k```.
-3. Run the server ```uvicorn main:app --lifespan on --port 8000```.
+A server can start from compiled kernels and converted weights that CI produced; see [Image with prebuilt kernels and weights](#image-with-prebuilt-kernels-and-weights).
+
+## Basic Single Host Deployment
+
+```bash
+MODEL=<MODEL> DEVICE=<DEVICE> uvicorn main:app --lifespan on --port 8000
+```
+
+## Basic Multi-host (tt-run) Deployment
+
+A mesh that spans several hosts (e.g. a 4x32 mesh across four Blackhole Galaxies, "the quad") starts with the same server command as a single host, wrapped in `tt-run`:
+
+```bash
+tt-run --rank-binding <rank_bindings.yaml> \
+       --mpi-args "--host <host0>,<host1>,<host2>,<host3> --rankfile <rankfile> --bind-to none --tag-output" \
+       bash -c "source <env.sh> && source <media-server>/python_env/bin/activate && cd <media-server> && \
+                MODEL=<MODEL> DEVICE=galaxy_quad \
+                uvicorn main:app --host 0.0.0.0 --lifespan on --port 8000"
+```
 
 ## VLLM with TT Plugin Setup
 
@@ -711,13 +743,32 @@ curl -X 'GET' \
   -o output.mp4
 ```
 
-## Cancel video job and assets
+## Cancel video job
+
+Stops a queued or running job. The job record is kept (status moves to `cancelling`, then `cancelled`), so it still appears in `/v1/videos/jobs`.
 
 ```bash
 curl -X 'POST' \
   'http://127.0.0.1:8000/v1/videos/generations/{video_id}/cancel' \
   -H 'accept: application/json' \
   -H 'Authorization: Bearer your-secret-key'
+```
+
+## Delete video job and assets
+
+Permanently removes a **finished** job (`completed`, `failed` or `cancelled`) together with its stored video file. A job that is still queued or running is refused with `409 Conflict`: cancel it first, then delete it once it has reached a terminal state. Unknown ids return `404`.
+
+```bash
+curl -X 'DELETE' \
+  'http://127.0.0.1:8000/v1/videos/generations/{video_id}' \
+  -H 'accept: application/json' \
+  -H 'Authorization: Bearer your-secret-key'
+```
+
+Response:
+
+```json
+{"id": "{video_id}", "object": "video", "deleted": true}
 ```
 
 **Note:** Replace `your-secret-key` with the value of your `API_KEY` environment variable.
@@ -975,7 +1026,7 @@ export MAX_BATCH_DELAY_TIME_MS=50
 |---------------------|---------------|-------------|
 | `REQUEST_PROCESSING_TIMEOUT_SECONDS` | `1000` | Default timeout for processing requests in seconds |
 | `WEIGHTS_DISTRIBUTION_TIMEOUT_SECONDS` | `1200` | Maximum time in seconds to wait for weights to be distributed to all workers before failing startup |
-| `VIDEO_REQUEST_TIMEOUT_SECONDS` | `300.0` | SHM response deadline used by the video sub-process runner (`SPRunner` proxy to `video_runner`). Tune for long video generations |
+| `STARTUP_TIMEOUT_SECONDS` | `0` | Seconds after the workers were started before `/health` reports a failed startup when no worker is ready; `0` means no limit |
 
 ## Job Management Settings
 
@@ -987,6 +1038,21 @@ export MAX_BATCH_DELAY_TIME_MS=50
 | `JOB_MAX_STUCK_TIME_SECONDS` | `10800` | Maximum time in seconds a job can remain in "in_progress" status before being automatically cancelled as stuck. Helps prevent zombie jobs from consuming resources. Default is 3 hours |
 | `ENABLE_JOB_PERSISTENCE` | `False` | Boolean flag to enable persistent job storage to database. When enabled, jobs are saved to disk and can survive server restarts |
 | `JOB_DATABASE_PATH` | `./jobs.db` | The file system path where the job database is stored. This setting is only applicable when job persistence is enabled |
+
+## Output Store Settings
+
+The generations API can publish each output to an S3-compatible bucket. Uploads happen before a job is `completed`. Each output's `url` is then a presigned GET URL, signed again on every read of the job. An output whose upload fails, after `S3_MAX_ATTEMPTS` tries, keeps the relative `url` of the content route, so the job still completes; the failure is logged and counted in `tt_media_server_output_upload_seconds` with `outcome="failure"`. The local copy stays, so `/v1/jobs/{job_id}/content/{index}` keeps working. Credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, a profile, or an instance role); the key needs `PutObject` and `GetObject` on the prefix. The server never deletes objects: give the bucket a lifecycle rule of at least `JOB_RETENTION_SECONDS`.
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `OUTPUT_STORE` | `local` | `local`: the job's directory only. `s3`: also upload to `S3_BUCKET` |
+| `S3_BUCKET` | `""` | Bucket for outputs. Required with `OUTPUT_STORE=s3` |
+| `S3_PREFIX` | `outputs` | Objects are written to `{S3_PREFIX}/{job_id}/{file}` |
+| `S3_ENDPOINT_URL` | unset | For a store other than AWS, e.g. MinIO or RustFS |
+| `S3_REGION` | `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1` | Region of the bucket. Requests and presigned URLs are signed for it, so a wrong region fails every upload |
+| `S3_ADDRESSING_STYLE` | `auto` | `auto` puts the bucket in the host name on AWS and in the path when `S3_ENDPOINT_URL` is set. `virtual` for a store of your own that has per-bucket DNS names; `path` to force the path on AWS |
+| `S3_URL_EXPIRY_SECONDS` | `3600` | Lifetime of a presigned URL, at most 7 days. Behind a service that stores the URL, set it to `JOB_RETENTION_SECONDS` |
+| `S3_MAX_ATTEMPTS` | `3` | Tries per S3 call, the first included |
 
 ## VLLM Settings
 
@@ -1022,11 +1088,18 @@ These settings configure VLLM-based model runners and are grouped under `setting
 | Environment Variable | Default Value | Description |
 |---------------------|---------------|-------------|
 | `USE_ASYNC_VIDEO` | `True` | When `True`, video generation creates a job and returns metadata; when `False`, the request blocks and the MP4 is streamed back directly |
-| `TT_VIDEO_SHM_INPUT` | `"tt_video_in"` | Name of the shared-memory segment used to send requests to the video runner sub-process |
-| `TT_VIDEO_SHM_OUTPUT` | `"tt_video_out"` | Name of the shared-memory segment used to receive results from the video runner sub-process |
-| `TT_VIDEO_FILE_DIR` | `"/dev/shm"` | Directory used by the video pipeline to write intermediate / output video files |
+| `VIDEO_ASYNC_ENCODE` | `False` | When `True`, the device worker encodes MP4s on a background thread so the device starts the next request while ffmpeg runs. Runners that export inside `run()` (Wan Prodia) hand back raw frames instead. Applies to video-service runners only: generation deployments (Wan2.2 I2V A14B, LTX-2.3, MiniMax-H3) encode in the runner and ignore it |
 | `TT_VIDEO_EXPORT_CRF` | `"23"` | x264 CRF used when exporting MP4 (lower = higher quality) |
 | `TT_VIDEO_EXPORT_PRESET` | `"ultrafast"` | x264 preset used when exporting MP4 (e.g. `ultrafast`, `fast`, `medium`) |
+| `MINIMAX_H3_LORA_PATH` | _unset_ | MiniMax-H3 LightX2V, HyperFlow and FastH3 runners: the adapter's `.safetensors` file. Required by those runners |
+| `MINIMAX_H3_PDD_EXPORT` | _unset_ | MiniMax-H3 FastH3-Omni runner: the PDD export directory (with `transformer_ref/`). The export fixes the shifts and the step count. Required by that runner |
+
+## Image Generation Settings
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `FLUX3_PROMPT_UPSAMPLER_FROZEN` | `false` | FLUX.3 Image klein: `true` when prompts are upsampled before they reach the server; the pipeline is built without its upsampler and also serves `4K`. With the default (upsampler in the deployment), a `4K` request is refused with 422. `1`/`true` or `0`/`false` |
+| `FLUX3_WARMUP_REFERENCE_SHAPES` | _unset_ | FLUX.3 Image klein: extra reference image shapes to warm up, `WxH` separated by commas (e.g. `4032x3024,3024x4032`). A reference of an unwarmed shape compiles the VAE encoder the first time it is seen. |
 
 ## Operational TT Settings
 
@@ -1040,7 +1113,6 @@ These environment variables are typically set automatically by the worker bootst
 | `TT_SMI_TIMEOUT` | `30` | Timeout in seconds for `tt-smi` calls performed by `DeviceManager` |
 | `TT_SYSTEM_HEALTH_TIMEOUT` | `60` | Timeout in seconds for `Cluster.ReportSystemHealth` based device discovery |
 | `TT_VISIBLE_DEVICES` | _set per worker_ | Set internally by the worker bootstrap to expose a single device id to a worker process |
-| `TT_METAL_CACHE` | _set per worker_ | Set internally to `${TT_METAL_HOME}/built/<device_ids>` so each worker uses a distinct cache directory |
 | `TT_MM_THROTTLE_PERF` | _runner-dependent_ | Set internally based on `DEFAULT_THROTTLE_LEVEL`; some DiT runners disable throttling automatically |
 | `TT_MESH_GRAPH_DESC_PATH` | _runner-dependent_ | Set internally to point at the correct mesh graph descriptor for the current `device_mesh_shape` |
 
@@ -1057,6 +1129,19 @@ These environment variables are typically set automatically by the worker bootst
 |---------------------|---------------|-------------|
 | `API_KEY` | `"your-secret-key"` | Secret key used for API authentication. All requests must include `Authorization: Bearer <API_KEY>` header |
 | `ORG_ID_HEADER` | `"X-TT-Organization"` | Name of the HTTP header that fine-tuning endpoints read to scope jobs to a tenant. Requests to `/v1/fine_tuning/*` must include this header |
+
+## Prompt Enhancer (Ideogram 4)
+
+Off by default: an Ideogram 4 deployment serves `structured_prompt` only, and a request with a plain `prompt` is a 422. With `IDEOGRAM_PROMPT_ENHANCER=ideogram-api`, a plain `prompt` is expanded into a structured caption by Ideogram's hosted magic-prompt API while the job is queued, before it reaches the device. A request with `structured_prompt` skips it. If the enhancer fails, the job fails with `prompt_enhancement_error`.
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `IDEOGRAM_PROMPT_ENHANCER` | `"none"` | `none` to serve `structured_prompt` only (a `prompt` request is then a 422), or `ideogram-api` to expand a `prompt` with Ideogram's hosted API |
+| `IDEOGRAM_API_KEY` | _required with `ideogram-api`_ | Ideogram API key. An Ideogram 4 deployment with the enhancer on and no key fails at startup. Never logged |
+| `IDEOGRAM_MAGIC_PROMPT_URL` | `"https://api.ideogram.ai/v1/ideogram-v4/magic-prompt"` | The magic-prompt endpoint |
+| `PROMPT_ENHANCER_TIMEOUT_SECONDS` | `30.0` | Timeout of one call |
+| `PROMPT_ENHANCER_MAX_IN_FLIGHT` | `8` | Calls in flight per server process; keep it under the key's in-flight limit |
+| `PROMPT_ENHANCER_MAX_RETRIES` | `2` | Retries of a timeout, 429 or 5xx, after `Retry-After` (at most 30 s) or 1 s |
 
 ## Hugging Face Configuration
 
@@ -1144,7 +1229,6 @@ The server supports special environment variables for configuring device mesh sh
 | `SD_3_5_FAST` | `None` | Configures device mesh for SD-3.5 in fast configuration (4x8 mesh = 32 devices total) when set to `"true"` (case-insensitive) |
 | `SD_3_5_BASE` | `None` | Configures device mesh for SD-3.5 in base configuration (2x4 mesh = 8 devices total) when set to `"true"` (case-insensitive) |
 | `TP2` | `None` | Enables tensor parallelism across 2 devices (2x1 mesh) when set to `"true"` (case-insensitive). **Compatible with SDXL models only** |
-| `SP_MESH_4X32` | `None` | Configures device mesh as 4x32 (sequence-parallel mesh) when set to `"true"` (case-insensitive). Used for very large mesh deployments |
 
 ### Usage Examples
 
@@ -1334,6 +1418,45 @@ sudo docker run -d -it \
 ```
 
 **Note:** Sample above will run Whisper model on devices 24 to 26 - 3 devices.
+
+## Image with prebuilt kernels and weights
+
+CI can bake the tt-metal kernel cache of a server start into the server image, publish the converted weights to a private Hugging Face repo and write a release file that names both. The baked image is pushed under the same tag and replaces the image the run started from, so a deployment pins the digest from the release file. In the lane that does all of this in one job, around its tests, the image is pushed even when the tests of the run fail; the release file records their result in `tests_outcome` (`success` or `failure`), and the converted weights are published only when the tests pass. `build`, below, runs no tests and has other rules. Only content that is not published yet is uploaded: when the repo already holds the same converted weights, under any tag, nothing is sent and the release file names that version. The option exists for the models whose spec in `workflows/model_specs/` has `prebuilt_artifacts` metadata: it names the variables of the model that change the compiled kernels and the files of the original checkpoint that a start with converted weights still reads. `python3 scripts/prebuilt_artifacts.py model-info --model <model> --device <device> --out <file>` (with `--dev-mode` for the dev catalog) fails for a model without it and else writes what CI takes from the spec: the variant name, the name of the weights repo and the container folders of the converted weights and the original checkpoint. A server started from the image and the weights loads the kernels and the weights instead of compiling and converting them:
+
+- Deploy the image by the digest in the release file (`image.digest`).
+- Leave `TT_METAL_CACHE` as baked and mount nothing over it: tt-metal reuses a kernel cache only at the path it was written at. Keep it writable; tt-metal writes into it on every start.
+- Do not override the variables listed under `kernel_cache.env` in the release file. Another value makes tt-metal compile again.
+- Fetch the weights inside a container of the image, with `HF_TOKEN` set. The release file gives the repo, the variant and the tag and commit under `tt_weights`:
+
+  ```bash
+  source "${PYTHON_ENV_DIR}/bin/activate" && python /home/container_app_user/tt_weights_download.py \
+    --repo <org>/<name> --revision <tag or commit from the release file> --variant <variant> \
+    --dest-cache <TT_DIT_CACHE_DIR> --dest-original <checkpoint folder>
+  ```
+
+  `<checkpoint folder>` is the folder the server reads the original checkpoint from. This fetches the converted weights and the part of the original checkpoint the server still reads; the script prints the size of the converted weights first, which can exceed 100 GB. Extra files such as a LoRA land where `hf_extra_files` of the spec puts them, `<checkpoint folder>/<local_subdir>/<filename>`; a server variable that names such a file must point there. A plain Hub download is not enough: the script marks each cache folder complete after verifying it, and the server loads only marked folders. A run on a folder that the same revision already completed re-checks it locally against the manifest saved in it (converted files by name and size plus the completeness marker, original files by sha256) and needs neither the Hub nor the token. Host setup in `run.py` still downloads the full checkpoint, so this download is for deployments that start the container themselves.
+- To start the download before the server image is pulled, use the small image of `tt-media-server/Dockerfile.weights-download`. It holds only the script, at `/opt/tt-weights/tt_weights_download.py`, and `huggingface_hub`; it runs as any user id and has no entrypoint, so run `python /opt/tt-weights/tt_weights_download.py` with the options above. Build it from the repo root:
+
+  ```bash
+  docker build -f tt-media-server/Dockerfile.weights-download -t tt-weights-download .
+  ```
+- To tell that nothing was compiled, look at the server log: a start that used the cache has no `compiled <kernel>/<hash>/ in <N> ms` lines. The count is only meaningful when `TT_METAL_LOG_KERNEL_COMPILE` is not `0`. `python3 scripts/prebuilt_artifacts.py kernel-cache check-log --server-log <log>` counts the lines.
+- The kernels also depend on the host, so another host may compile again; that start is slow and still works. A start that compiles nothing has been shown on the host that built the cache only.
+
+One job can build the image and another test it. `kernel-cache build-image` with `--model`, `--device`, `--tt-metal-sha`, `--server-sha` and `--weights-manifest` labels the image (`com.tenstorrent.prebuilt.*`) and puts the weights manifest into it, next to the kernel manifest. The later job needs the image reference alone: `image-info --image <ref> --out <file> --extract-dir <dir>` writes what the image was built for and copies the two manifests out, and `release-file` takes them without `--base-image`. After the server start of that job, `kernel-cache check-log` shows that no kernel was compiled, and the download command above with `--check` that the start wrote no converted weights: it fetches nothing, needs no token, compares the fetched files with the saved record (converted files by name and size, original files by sha256) and fails on a file in `<TT_DIT_CACHE_DIR>` that no download recorded.
+
+`build --model <model> --device <device> --base-image <image> --server-sha <commit> --host-volume <dir> --tt-weights-repo auto|none|<org>/<name> --out-dir <dir>` is the building job as one command, on a host with the device (`auto` also needs `--tt-weights-org <org>`). It starts the server from the base image to capture the kernels and the weights, publishes the weights, bakes and labels the image, starts the server from the baked image to check that nothing is compiled, and only then pushes that image and writes `build_record.json` next to the two manifests. Its rules: the weights are published before the bake, so that the image can name them, and before any test; the image is pushed only after the check start passed; the tests are the later job's. It captures what one server start compiles and converts and sends no request, so a model has to warm up at start everything it serves: what a first request would compile or convert is neither baked nor published. It reads `JWT_SECRET` and `HF_TOKEN` for the server and `HF_TT_WEIGHTS_TOKEN` for the upload from the environment; the server never gets the upload token. It works in `<out-dir>/work` and removes that folder at the end. For the testing job, `model-info --host-volume <dir> --override-docker-image <image>` also names the host folders to download the weights into.
+
+`build --host-hf-cache <dir>` has the server read the original checkpoint in a Hugging Face cache of the host instead of downloading it. `<dir>` is the Hugging Face home, the folder that holds `hub/`, as for `run.py --host-hf-cache`, for example `--host-volume /tmp/prebuilt-run --host-hf-cache ~/.cache/huggingface`. Without the option nothing changes: host setup downloads the checkpoint into `--host-volume`.
+
+- Both starts are `run.py --host-volume <dir> --host-hf-cache <dir>`. The server reads the checkpoint repo in a read-only mount of its cache entry and each file of `hf_extra_files` in a read-only mount of that file, from the newest snapshot of its own repo that holds it (`hub/models--<org>--<name>/snapshots/<commit>/<filename>`). Nothing is copied or downloaded. An `hf_extra_files` entry has to name `env_var`, the variable the server reads the path of the file from.
+- `--host-volume` gets what the starts write: the converted weights, the caches and the logs. It can be an empty folder of the run that is removed afterwards. A checkpoint it already holds is not read.
+- The upload reads the original files in the cache too and publishes what it does after a download: the same paths, an extra file at `<local_subdir>/<filename>`, the same bytes and the same manifest.
+- The cache is only read, so it can be shared and mounted read-only.
+- The commit of the snapshot `run.py` mounts, the newest snapshot of the checkpoint repo in the cache, is recorded as the source revision of the weights. `--source-revision` is not needed and, when given, has to be that commit. `run.py` resolves the snapshot again at each start, so the build fails when a start read another one: the cache changed meanwhile.
+- It stops before any start and names what is missing when `run.py` would not take the cache as complete, as it would then download into the cache: no snapshot of the checkpoint repo, a file the spec requires, or an extra file. Host setup's check for `--host-volume` with `--host-hf-cache` is the only one.
+- Disk: host setup asks for `min_disk_gb` of the spec before a download and for nothing once the checkpoint is complete, so a build that reads the cache asks nothing of the disk of `--host-volume`.
+- `model-info --host-hf-cache <dir>` tells all of this without a start: its JSON gets `hf_cache`, with `complete` and, for the checkpoint repo and for the repo of each extra file, `missing` and `commit`. A cache lists only what was fetched into it, so a file that no `hf_required_globs` pattern of the spec requires is not missed. `model-info` always writes `min_disk_gb` of the spec, null when it names none: the free space a build that downloads needs.
 
 # Profiling
 

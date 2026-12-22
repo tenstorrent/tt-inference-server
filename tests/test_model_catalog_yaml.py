@@ -516,3 +516,154 @@ def test_performance_references_are_scoped_to_implementation(monkeypatch):
     assert rates("tt_transformers") == [10.0]
     assert rates(None) == [10.0]
     assert rates("llama31_8b_qb2") == [10.0, 130.0]
+
+
+@pytest.mark.parametrize(
+    "weights, runner, adapter_repo, adapter_file, served, skipped",
+    [
+        (
+            "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+            "tt-minimax-h3-fl2va-lightx2v",
+            "lightx2v/Minimax-h3-Turbo",
+            "minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16.safetensors",
+            "transformer",
+            "transformer_ref",
+        ),
+        (
+            "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
+            "tt-minimax-h3-ref2va-lightx2v",
+            "lightx2v/Minimax-h3-Turbo",
+            "minimax_h3_ref2v_turbo_4step_v1.0_768p_bf16.safetensors",
+            "transformer_ref",
+            "transformer",
+        ),
+        (
+            "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
+            "tt-minimax-h3-fl2va-hyperflow",
+            "VideoRebirthAI/hyperflow",
+            "minimax_h3_hyperflow_8step_v1.0.safetensors",
+            "transformer",
+            "transformer_ref",
+        ),
+        (
+            "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+            "tt-minimax-h3-ref2va-hyperflow",
+            "VideoRebirthAI/hyperflow",
+            "minimax_h3_hyperflow_8step_v1.0.safetensors",
+            "transformer_ref",
+            "transformer",
+        ),
+    ],
+)
+def test_minimax_h3_adapter_dev_spec_serves_its_runner(
+    weights, runner, adapter_repo, adapter_file, served, skipped
+):
+    templates = load_templates_from_yaml(MODEL_SPECS_DIR / "dev" / "video.yaml")
+    template = next(t for t in templates if t.weights == [weights])
+    (spec,) = template.expand_to_specs()
+
+    # MODEL in the container is the weights basename; each runner accepts only its own name.
+    assert spec.model_name == weights.split("/")[1]
+    assert spec.hf_weights_repo == "MiniMaxAI/MiniMax-H3"
+    assert spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
+    assert spec.device_model_spec.max_concurrency == 1
+
+    env = spec.env_vars
+    assert env["MODEL_RUNNER"] == runner
+    assert "MODEL_WEIGHTS_DIR" not in env
+    weights_dir = f"/home/container_app_user/cache_root/weights/{spec.model_name}"
+    assert env["MINIMAX_H3_MODEL_PATH"] == weights_dir
+
+    # The adapter path the runner reads is where setup_host puts the extra file.
+    (adapter,) = spec.metadata["hf_extra_files"]
+    assert adapter["repo"] == adapter_repo
+    assert adapter["filename"] == adapter_file
+    assert env["MINIMAX_H3_LORA_PATH"] == (
+        f"{weights_dir}/{adapter['local_subdir']}/{adapter['filename']}"
+    )
+    # Under --host-hf-cache run.py mounts the file from its own cache entry and sets the
+    # variable the entry names, which is the one the runner reads.
+    assert adapter["env_var"] == "MINIMAX_H3_LORA_PATH"
+    # The pipeline defaults steps and shifts to the adapter; an env override would desync them.
+    for pinned in (
+        "MINIMAX_H3_NUM_INFERENCE_STEPS",
+        "MINIMAX_H3_VIDEO_SHIFT",
+        "MINIMAX_H3_AUDIO_SHIFT",
+        "MINIMAX_H3_LORA_STRENGTH",
+    ):
+        assert pinned not in env
+
+    # Each task loads one 66 GB transformer partition and never reads the other.
+    excludes = spec.metadata["hf_download_excludes"]
+    assert {"FL2VA/*", "Ref2VA/*", f"{skipped}/*"} <= set(excludes)
+    assert f"{served}/*" not in excludes
+    assert f"{served}/config.json" in spec.metadata["hf_required_globs"]
+
+    # A start with converted weights reads the config of the served transformer only, and
+    # the kernel variables the spec names are ones it sets.
+    prebuilt = spec.metadata["prebuilt_artifacts"]
+    assert f"{served}/config.json" in prebuilt["original_files"]
+    assert not any(skipped in path.split("/") for path in prebuilt["original_files"])
+    assert prebuilt["original_folders"][0] == served
+    assert skipped not in prebuilt["original_folders"]
+    assert set(prebuilt["kernel_build_env"]) <= set(env)
+
+
+def _endpoint_template(endpoint):
+    return _build_template(
+        {
+            "weights": ["openai/gpt-oss-20b"],
+            "impl": "gpt_oss",
+            "inference_engine": "VLLM",
+            "device_model_specs": [
+                {
+                    "device": "P300X2",
+                    "max_concurrency": 1,
+                    "max_context": 131072,
+                    "default_impl": True,
+                    "benchmark_endpoint": endpoint,
+                },
+            ],
+        },
+        "dev",
+    )
+
+
+def test_benchmark_endpoint_reaches_the_runtime_spec():
+    runtime_spec = _endpoint_template("completions").expand_to_specs()[0]
+    assert runtime_spec.device_model_spec.benchmark_endpoint == "completions"
+
+
+def test_benchmark_endpoint_rejects_unknown_values():
+    with pytest.raises(ValueError, match="benchmark_endpoint"):
+        _endpoint_template("responses")
+
+
+def test_device_profile_can_narrow_the_template_modalities():
+    """``supported_modalities`` is template-wide; a device block that serves the
+    text model only narrows it for that profile, the others keep the template's."""
+    template = _build_template(
+        {
+            "weights": ["google/gemma-4-31B-it"],
+            "impl": "tt_transformers",
+            "inference_engine": "VLLM",
+            "supported_modalities": ["text", "image", "video"],
+            "device_model_specs": [
+                {
+                    "device": "N150",
+                    "max_concurrency": 32,
+                    "max_context": 32768,
+                    "supported_modalities": ["text"],
+                },
+                {"device": "N300", "max_concurrency": 32, "max_context": 32768},
+            ],
+        },
+        "dev",
+    )
+    specs = {s.device_type: s for s in template.expand_to_specs()}
+    assert specs[DeviceTypes.N150].supported_modalities == ["text"]
+    assert specs[DeviceTypes.N300].supported_modalities == ["text", "image", "video"]
+    # The narrowing survives the JSON round trip the runtime reads the spec from.
+    assert specs[DeviceTypes.N150].get_serialized_dict()["supported_modalities"] == [
+        "text"
+    ]

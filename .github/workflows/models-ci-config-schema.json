@@ -68,6 +68,11 @@
     }
   },
   "properties": {
+    "agentic_image": {
+      "type": "string",
+      "pattern": "^ghcr\\.io/tenstorrent/agentic-models/vllm-server:[0-9]+(\\.[0-9]+)*-[0-9a-f]{40}-[0-9a-f]{7}-[0-9]+$",
+      "description": "The tenstorrent/agentic-models vLLM server image that rows marked image_source: agentic-models run on and a release publishes. One exact tag, <version>-<tt-metal commit, 40 hex>-<vllm-tt-plugin commit, 7 hex>-<build key, digits>: run.py reads the commits from it. Never a moving tag (stable, latest) or a digest."
+    },
     "models": {
       "type": "object",
       "description": "Dictionary of model configurations",
@@ -91,6 +96,11 @@
                 "impl": {
                   "type": "string",
                   "description": "Optional. run.py --impl value (hyphenated impl_name), e.g. trainer-training-lora."
+                },
+                "image_source": {
+                  "type": "string",
+                  "enum": ["agentic-models"],
+                  "description": "Optional. The row is served from a prebuilt image another repository publishes, not from the image built from this one. agentic-models = the image pinned in the top-level agentic_image line. Absent = built from tt-inference-server."
                 },
                 "ci": {
                   "type": "object",
@@ -140,6 +150,11 @@
                       "impl": {
                         "type": "string",
                         "description": "Optional. run.py --impl value (hyphenated impl_name), e.g. trainer-training-lora."
+                      },
+                      "image_source": {
+                        "type": "string",
+                        "enum": ["agentic-models"],
+                        "description": "Optional. The row is served from a prebuilt image another repository publishes, not from the image built from this one. agentic-models = the image pinned in the top-level agentic_image line. Absent = built from tt-inference-server."
                       },
                       "ci": {
                         "type": "object",

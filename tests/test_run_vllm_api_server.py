@@ -52,6 +52,60 @@ def _build_catalog():
     }
 
 
+# The vllm serve flag shapes set_vllm_sys_argv has to tell apart, taken from the
+# real parser in the serving image (vLLM 0.26.0):
+#
+#   from vllm.entrypoints.openai.cli_args import make_arg_parser
+#   from vllm.utils.argparse_utils import FlexibleArgumentParser
+#   for a in make_arg_parser(FlexibleArgumentParser())._actions:
+#       print(a.dest, a.nargs, getattr(a.type, "__name__", a.type))
+#
+# nargs='+' (one token per value): lora_modules, api_key, allowed_media_domains,
+#   served_model_name, logits_processors, ignore_patterns, numa_bind_nodes,
+#   numa_bind_cpus, kv_cache_dtype_skip_layers, cpu_offload_params, offload_params,
+#   lora_target_modules, collect_detailed_traces, cudagraph_capture_sizes.
+# nargs=None with type=json.loads (one JSON token, list or dict): allowed_origins,
+#   allowed_methods, allowed_headers, default_chat_template_kwargs.
+_MOCK_VLLM_SERVE_FLAGS = (
+    ("served_model_name", "+"),
+    ("cudagraph_capture_sizes", "+"),
+    ("lora_modules", "+"),
+    ("allowed_origins", None),
+    ("default_chat_template_kwargs", None),
+    ("hf_overrides", None),
+    ("max_model_len", None),
+)
+
+
+def _install_mock_vllm_serve_parser(monkeypatch, vllm, namespace="openai"):
+    parser = types.SimpleNamespace(
+        _actions=[
+            types.SimpleNamespace(dest=dest, nargs=nargs)
+            for dest, nargs in _MOCK_VLLM_SERVE_FLAGS
+        ]
+    )
+    vllm.__path__ = []
+    entrypoints = types.ModuleType("vllm.entrypoints")
+    entrypoints.__path__ = []
+    frontend = types.ModuleType(f"vllm.entrypoints.{namespace}")
+    frontend.__path__ = []
+    cli_args = types.ModuleType(f"{frontend.__name__}.cli_args")
+    cli_args.make_arg_parser = MagicMock(return_value=parser)
+    utils = types.ModuleType("vllm.utils")
+    utils.__path__ = []
+    argparse_utils = types.ModuleType("vllm.utils.argparse_utils")
+    argparse_utils.FlexibleArgumentParser = MagicMock()
+    for name, module in (
+        ("vllm.entrypoints", entrypoints),
+        (frontend.__name__, frontend),
+        (cli_args.__name__, cli_args),
+        ("vllm.utils", utils),
+        ("vllm.utils.argparse_utils", argparse_utils),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    return cli_args
+
+
 @pytest.fixture
 def run_vllm_api_server_module(monkeypatch):
     monkeypatch.delenv("QZ_TRACE_REGION_BYTES", raising=False)
@@ -66,6 +120,7 @@ def run_vllm_api_server_module(monkeypatch):
     vllm = types.ModuleType("vllm")
     vllm.ModelRegistry = MagicMock()
     monkeypatch.setitem(sys.modules, "vllm", vllm)
+    _install_mock_vllm_serve_parser(monkeypatch, vllm)
 
     utils = types.ModuleType("utils")
     utils.__path__ = [str(get_repo_root_path() / "utils")]
@@ -606,6 +661,224 @@ def test_set_vllm_sys_argv_logs_multiline_bash_command(
     )
 
 
+def _vllm_argv_for(run_vllm_api_server_module, monkeypatch, passthrough, defaults):
+    monkeypatch.setattr(sys, "argv", ["run_vllm_api_server.py"])
+    run_vllm_api_server_module.set_vllm_sys_argv(
+        argparse.Namespace(service_port=None), passthrough, defaults
+    )
+    return sys.argv[1:]
+
+
+@pytest.fixture(params=["openai", "launchers", "common"])
+def vllm_cli_args(monkeypatch, run_vllm_api_server_module, request):
+    monkeypatch.delitem(sys.modules, "vllm.entrypoints.openai.cli_args")
+    cli_args = _install_mock_vllm_serve_parser(
+        monkeypatch, sys.modules["vllm"], namespace=request.param
+    )
+    if request.param == "launchers":
+        # vLLM 0.32 ships the common package without cli_args
+        common = types.ModuleType("vllm.entrypoints.common")
+        common.__path__ = []
+        monkeypatch.setitem(sys.modules, common.__name__, common)
+    return cli_args
+
+
+def test_set_vllm_sys_argv_supports_vllm_parser_locations(
+    monkeypatch, run_vllm_api_server_module, vllm_cli_args
+):
+    origins = '["https://example.com"]'
+    assert _vllm_argv_for(
+        run_vllm_api_server_module,
+        monkeypatch,
+        ["--served-model-name", '["model", "alias"]', "--allowed-origins", origins],
+        {"cudagraph_capture_sizes": [1, 2, 4]},
+    ) == [
+        "--served-model-name",
+        "model",
+        "alias",
+        "--allowed-origins",
+        origins,
+        "--cudagraph_capture_sizes",
+        "1",
+        "2",
+        "4",
+    ]
+    vllm_cli_args.make_arg_parser.assert_called_once()
+
+
+def test_multi_value_arg_names_falls_back_when_launchers_has_no_cli_args(
+    monkeypatch, run_vllm_api_server_module
+):
+    launchers = types.ModuleType("vllm.entrypoints.launchers")
+    launchers.__path__ = []
+    monkeypatch.setitem(sys.modules, launchers.__name__, launchers)
+
+    names = run_vllm_api_server_module._vllm_multi_value_arg_names()
+
+    assert "served_model_name" in names
+    assert "allowed_origins" not in names
+
+
+@pytest.mark.parametrize(
+    "failing_location",
+    ["vllm.entrypoints.common.cli_args", "vllm.entrypoints.launchers.cli_args"],
+)
+def test_multi_value_arg_names_preserves_missing_dependency_error(
+    monkeypatch, run_vllm_api_server_module, failing_location
+):
+    real_import = builtins.__import__
+    missing_dependency = ModuleNotFoundError("No module named 'torch'", name="torch")
+
+    def import_with_missing_dependency(name, *args, **kwargs):
+        if name == failing_location:
+            raise missing_dependency
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_with_missing_dependency)
+
+    with pytest.raises(ModuleNotFoundError) as exc_info:
+        run_vllm_api_server_module._vllm_multi_value_arg_names()
+
+    assert exc_info.value is missing_dependency
+    sys.modules["vllm.entrypoints.openai.cli_args"].make_arg_parser.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "passthrough",
+    [
+        ["--served-model-name", '["Qwen/Qwen3.6-27B", "local-vlm"]'],
+        ['--served-model-name=["Qwen/Qwen3.6-27B", "local-vlm"]'],
+    ],
+    ids=["separate", "equals"],
+)
+def test_set_vllm_sys_argv_splits_json_list_for_multi_value_flag(
+    monkeypatch, run_vllm_api_server_module, passthrough
+):
+    assert _vllm_argv_for(run_vllm_api_server_module, monkeypatch, passthrough, {}) == [
+        "--served-model-name",
+        "Qwen/Qwen3.6-27B",
+        "local-vlm",
+    ]
+
+
+def test_multi_value_arg_names_does_not_load_vllm_general_plugins(
+    monkeypatch, run_vllm_api_server_module, vllm_cli_args
+):
+    # vLLM's EngineArgs.add_cli_args runs load_general_plugins() while the serve
+    # parser is built. A plugin that refuses before model/context are on argv
+    # (Quetzal: "manifest-selected Quetzal serving requires exact model and
+    # context") must not end the entrypoint while it only reads flag shapes.
+    def refusing_plugins():
+        raise RuntimeError(
+            "Quetzal generated-provider registration failed; "
+            "refusing to serve the tt_transformers reference model"
+        )
+
+    plugins = types.ModuleType("vllm.plugins")
+    plugins.load_general_plugins = refusing_plugins
+    engine = types.ModuleType("vllm.engine")
+    engine.__path__ = []
+    arg_utils = types.ModuleType("vllm.engine.arg_utils")
+    arg_utils.load_general_plugins = refusing_plugins
+    for name, module in (
+        ("vllm.plugins", plugins),
+        ("vllm.engine", engine),
+        ("vllm.engine.arg_utils", arg_utils),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    cli_args = vllm_cli_args
+    parser = cli_args.make_arg_parser.return_value
+
+    def make_arg_parser(_parser):
+        # Both binding styles vLLM has used: a module-level import in
+        # arg_utils, and a function-local `from vllm.plugins import ...`.
+        arg_utils.load_general_plugins()
+        sys.modules["vllm.plugins"].load_general_plugins()
+        return parser
+
+    monkeypatch.setattr(cli_args, "make_arg_parser", make_arg_parser)
+
+    names = run_vllm_api_server_module._vllm_multi_value_arg_names()
+
+    assert {"served_model_name", "cudagraph_capture_sizes", "lora_modules"} <= names
+    assert "allowed_origins" not in names
+    # The real loader is restored for vLLM's own startup.
+    assert plugins.load_general_plugins is refusing_plugins
+    assert arg_utils.load_general_plugins is refusing_plugins
+
+
+def test_set_vllm_sys_argv_keeps_json_list_for_single_value_flag(
+    monkeypatch, run_vllm_api_server_module
+):
+    # nargs=None, type=json.loads: splitting it makes vLLM exit at parsing.
+    origins = '["https://a.example", "https://b.example"]'
+    assert _vllm_argv_for(
+        run_vllm_api_server_module,
+        monkeypatch,
+        ["--allowed-origins", origins],
+        {"default_chat_template_kwargs": {"enable_thinking": False}},
+    ) == [
+        "--allowed-origins",
+        origins,
+        "--default_chat_template_kwargs",
+        '{"enable_thinking": false}',
+    ]
+
+
+def test_set_vllm_sys_argv_leaves_plain_multi_value_tokens_alone(
+    monkeypatch, run_vllm_api_server_module
+):
+    assert _vllm_argv_for(
+        run_vllm_api_server_module,
+        monkeypatch,
+        ["--served-model-name", "Qwen/Qwen3.6-27B", "local-vlm"],
+        {},
+    ) == ["--served-model-name", "Qwen/Qwen3.6-27B", "local-vlm"]
+
+
+def test_set_vllm_sys_argv_splits_spec_default_lists_for_multi_value_flags(
+    monkeypatch, run_vllm_api_server_module
+):
+    assert _vllm_argv_for(
+        run_vllm_api_server_module,
+        monkeypatch,
+        [],
+        {
+            "served_model_name": ["Qwen/Qwen3.6-27B", "local-vlm"],
+            "cudagraph_capture_sizes": [1, 2, 4],
+            "lora_modules": [{"name": "adapter", "path": "/adapters/a"}],
+            "hf_overrides": {"max_seq_len": 4096},
+        },
+    ) == [
+        "--served_model_name",
+        "Qwen/Qwen3.6-27B",
+        "local-vlm",
+        "--cudagraph_capture_sizes",
+        "1",
+        "2",
+        "4",
+        "--lora_modules",
+        '{"name": "adapter", "path": "/adapters/a"}',
+        "--hf_overrides",
+        '{"max_seq_len": 4096}',
+    ]
+
+
+def test_set_vllm_sys_argv_drops_empty_list_for_multi_value_flag(
+    monkeypatch, run_vllm_api_server_module
+):
+    # A bare nargs='+' flag is an argparse error, so an empty list falls back to vLLM's default.
+    assert (
+        _vllm_argv_for(
+            run_vllm_api_server_module,
+            monkeypatch,
+            ["--served-model-name", "[]"],
+            {"cudagraph_capture_sizes": []},
+        )
+        == []
+    )
+
+
 def test_diffusiongemma_launch_uses_standalone_plugin_vllm_024_contract(
     monkeypatch, run_vllm_api_server_module
 ):
@@ -666,6 +939,21 @@ def test_vllm_dockerfile_checks_out_supplied_standalone_plugin_ref():
     assert "git fetch --depth 1 origin ${TT_VLLM_COMMIT_SHA_OR_TAG}" not in dockerfile
     assert "source docs/install-vllm-tt.sh" in dockerfile
     assert "git clone https://github.com/tenstorrent/vllm.git" not in dockerfile
+    # The tt-metal venv is Python 3.12 with its interpreter bundled, created and activated
+    # before ttnn is built (build_metal.sh builds the bindings for the python3 on PATH); the
+    # runtime stage keeps the venv's own links instead of re-linking a system python.
+    create = dockerfile.index(
+        "bash ./create_venv.sh --python-version 3.12 --bundle-python"
+    )
+    activate = dockerfile.index("source ${PYTHON_ENV_DIR}/bin/activate", create)
+    assert create < activate < dockerfile.index("bash ./build_metal.sh")
+    assert "/usr/bin/python3" not in dockerfile
+
+
+def test_vllm_dockerfile_exposes_tt_metal_device_build_in_both_stages():
+    dockerfile = VLLM_DOCKERFILE_PATH.read_text()
+
+    assert dockerfile.count("TT_METAL_DEVICE_BUILD=${TT_METAL_HOME}/build") == 2
 
 
 @pytest.mark.parametrize(
@@ -1102,6 +1390,9 @@ def test_ensure_weights_available_resumes_partial_download(
     kwargs = run_vllm_api_server_module.snapshot_download.call_args.kwargs
     assert kwargs["repo_id"] == spec["hf_model_repo"]
     assert Path(kwargs["local_dir"]) == weights_path
+    # Meta's duplicate original/ checkpoint is never loaded; skip it like the host
+    # download does.
+    assert kwargs["ignore_patterns"] == ["original/**"]
     assert result == weights_path
     assert os.environ["MODEL_WEIGHTS_DIR"] == str(weights_path)
 
@@ -1279,6 +1570,7 @@ def test_llama_qb2_download_and_tt_model_use_the_same_pinned_snapshot(
         repo_id=spec["hf_model_repo"],
         revision="0e9e39f249a16976918f6564b8830bc894c89659",
         cache_dir=tmp_path / "weights" / "hub",
+        ignore_patterns=["original/**"],
     )
     # Track mutation through monkeypatch so the fixture restores the environment.
     monkeypatch.setenv("HF_MODEL", "stale")
@@ -1322,3 +1614,264 @@ def test_llama_qb2_failed_download_does_not_use_shared_partial_weights(
     module.snapshot_download.side_effect = RuntimeError("offline")
     with pytest.raises(RuntimeError, match="offline"):
         module.ensure_weights_available(spec)
+
+
+def _install_fake_transformers(monkeypatch, calls):
+    transformers = types.ModuleType("transformers")
+
+    class _Auto:
+        def __init__(self, name):
+            self.name = name
+
+        def from_pretrained(self, path, **kwargs):
+            calls.append((self.name, kwargs))
+            return object()
+
+    transformers.AutoConfig = _Auto("AutoConfig")
+    transformers.AutoTokenizer = _Auto("AutoTokenizer")
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+
+
+def _install_fake_hf_compat(monkeypatch, calls):
+    package = types.ModuleType("tt_quetzalcoatlus")
+    package.__path__ = []
+    hf_compat = types.ModuleType("tt_quetzalcoatlus.hf_compat")
+    hf_compat.register_vendored_architectures = lambda: calls.append(("register", {}))
+    monkeypatch.setitem(sys.modules, "tt_quetzalcoatlus", package)
+    monkeypatch.setitem(sys.modules, "tt_quetzalcoatlus.hf_compat", hf_compat)
+
+
+def test_quetzal_metadata_registers_vendored_architectures_before_config(
+    run_vllm_api_server_module, monkeypatch, tmp_path
+):
+    """Vendored remote-code checkpoints (K2-Horizon, Kolibri) resolve locally:
+    quetzal's vendored classes are registered before AutoConfig loads, and
+    remote code is still never trusted."""
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
+    calls = []
+    _install_fake_transformers(monkeypatch, calls)
+    _install_fake_hf_compat(monkeypatch, calls)
+
+    run_vllm_api_server_module._ensure_quetzal_metadata(_quetzal_model_spec())
+
+    assert [name for name, _ in calls] == ["register", "AutoConfig", "AutoTokenizer"]
+    for name, kwargs in calls[1:]:
+        assert kwargs["trust_remote_code"] is False, name
+        assert kwargs["local_files_only"] is True, name
+
+
+def test_quetzal_metadata_without_vendored_registry_is_unchanged(
+    run_vllm_api_server_module, monkeypatch, tmp_path
+):
+    """A quetzal predating hf_compat keeps today's behaviour: no registration,
+    the same trust_remote_code=False loads."""
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
+    calls = []
+    _install_fake_transformers(monkeypatch, calls)
+    monkeypatch.setitem(sys.modules, "tt_quetzalcoatlus.hf_compat", None)
+
+    run_vllm_api_server_module._ensure_quetzal_metadata(_quetzal_model_spec())
+
+    assert [name for name, _ in calls] == ["AutoConfig", "AutoTokenizer"]
+    assert all(kwargs["trust_remote_code"] is False for _, kwargs in calls)
+
+
+# --- submesh engines (vllm_args data_parallel_size + data_parallel_external_lb) --------------------------------------
+
+
+def test_submesh_engine_command_serves_its_own_port_on_loopback(
+    run_vllm_api_server_module, monkeypatch
+):
+    module = run_vllm_api_server_module
+    argv = [
+        "--model",
+        "m",
+        "--port",
+        "8000",
+        "--service-port=8071",
+        "--host",
+        "0.0.0.0",
+        "--host=::",
+        # vLLM's data-parallel flags in every spelling the launcher can receive (the docker runner forwards
+        # --vllm-override-args as --data-parallel-size 4 / a bare --data-parallel-external-lb): the launcher runs
+        # each engine as one rank at data_parallel_size 1, so none reaches an engine
+        "--data-parallel-size",
+        "4",
+        "--data-parallel-external-lb",
+        "--data_parallel_size=4",
+        "-dp",
+        "4",
+        "-dpe",
+        "--no-data-parallel-external-lb",
+        "--data-parallel-rank",
+        "0",
+        "--x",
+        "1",
+        "--flag",
+    ]
+    assert module._engine_argv(argv) == ["--model", "m", "--x", "1", "--flag"]
+    command = module.submesh_engine_command(argv, 8071, 2)
+    assert command[-4:] == ["--service-port", "8074", "--host", "127.0.0.1"]
+    assert "8000" not in command and "0.0.0.0" not in command
+    assert not any("data" in token or token.startswith("-dp") for token in command)
+    # in a container the engines bind all interfaces: the docker runner publishes their ports on the host's loopback
+    monkeypatch.setenv("TT_SUBMESH_ENGINE_HOST", "0.0.0.0")
+    assert module.submesh_engine_command(argv, 8071, 2)[-2:] == ["--host", "0.0.0.0"]
+
+
+def test_submesh_engine_count_and_engine_configuration(
+    run_vllm_api_server_module, monkeypatch
+):
+    module = run_vllm_api_server_module
+    spec = {"device_model_spec": {"vllm_args": {"data_parallel_size": 4}}}
+    assert module.submesh_engine_count(spec) is None  # in-process DP
+    spec["device_model_spec"]["vllm_args"]["data_parallel_external_lb"] = True
+    assert module.submesh_engine_count(spec) == 4
+    spec["device_model_spec"]["vllm_args"] = {
+        "data-parallel-size": 1,
+        "data-parallel-external-lb": True,
+    }
+    with pytest.raises(ValueError, match="at least 2"):
+        module.submesh_engine_count(spec)
+
+    monkeypatch.setenv(module.SUBMESH_ENGINE_INDEX_ENV, "1")
+    monkeypatch.setenv(module.SUBMESH_ENGINE_DEVICES_ENV, "4,5,6,7,31,30,29,28")
+    monkeypatch.setenv(module.SUBMESH_ENGINE_MESH_ENV, "(1, 8)")
+    monkeypatch.setenv(
+        "MESH_DEVICE", "BH-Galaxy"
+    )  # the spec's whole-machine mesh, replaced per engine
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setenv("TT_VISIBLE_DEVICES", "")
+    args = {
+        "data-parallel-size": 4,
+        "data_parallel_size": 4,
+        "data_parallel_external_lb": True,
+        "data-parallel-external-lb": True,
+        "max_num_seqs": 32,
+    }
+    module.configure_submesh_engine(4, args)
+    assert args == {"data_parallel_size": 1, "max_num_seqs": 32}
+    assert (
+        os.environ["TT_VISIBLE_DEVICES"] == "4,5,6,7,31,30,29,28"
+        and os.environ["MESH_DEVICE"] == "(1, 8)"
+    )
+    assert int(os.environ["OMP_NUM_THREADS"]) >= 1
+
+    # an engine inherits the launcher's model setup instead of racing the other engines on its symlink
+    setups = []
+    monkeypatch.setattr(module, "handle_secrets", lambda **_: None)
+    monkeypatch.setattr(module, "model_setup", setups.append)
+    module.runtime_settings({"model_id": "id_x"}, no_auth=True)
+    assert setups == []
+    monkeypatch.delenv(module.SUBMESH_ENGINE_INDEX_ENV)
+    module.runtime_settings({"model_id": "id_x"}, no_auth=True)
+    assert setups == [{"model_id": "id_x"}]
+
+
+def test_stop_submesh_engines_kills_an_engine_that_ignores_sigterm(
+    run_vllm_api_server_module,
+):
+    import subprocess
+
+    module = run_vllm_api_server_module
+    code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE
+    )
+    assert proc.stdout.readline().strip() == b"up"
+    module.stop_submesh_engines([proc], timeout_s=0.5)
+    assert proc.returncode == -9
+
+    # the discovery child: one that does not exit after sending its groups is stopped and fails the launch, and a
+    # non-zero exit fails it too
+    import multiprocessing
+    import signal
+    import time
+
+    def hang():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(60)
+
+    ctx = multiprocessing.get_context("fork")
+    child = ctx.Process(target=hang)
+    child.start()
+    with pytest.raises(RuntimeError, match="did not exit"):
+        module.join_discovery_process_or_raise(child, join_s=0.5)
+    assert not child.is_alive()
+    child = ctx.Process(target=sys.exit, args=(3,))
+    child.start()
+    with pytest.raises(RuntimeError, match="exited with 3"):
+        module.join_discovery_process_or_raise(child, join_s=5.0)
+
+
+def test_vllm_router_starts_once_every_engine_is_healthy_and_stops_with_them(
+    run_vllm_api_server_module, monkeypatch
+):
+    import asyncio
+    import subprocess
+
+    module = run_vllm_api_server_module
+    backends = ["http://127.0.0.1:8072", "http://127.0.0.1:8073"]
+    monkeypatch.setenv(module.VLLM_ROUTER_ARGS_ENV, "--max-tree-size 67108864")
+    command = module.vllm_router_command(backends, "0.0.0.0", 8071)
+    assert command[:3] == [sys.executable, "-m", "vllm_router.launch_router"]
+    assert (
+        command[command.index("--worker-urls") + 1 : command.index("--policy")]
+        == backends
+    )
+    assert command[command.index("--policy") + 1] == "cache_aware"
+    assert not any(token.startswith("--balance") for token in command)  # defaults
+    assert command[-2:] == ["--max-tree-size", "67108864"]
+
+    # The router's own /health is 200 before its workers are up, so it starts only once both engines answer; an
+    # engine exit ends the serve loop with its code and stops the router.
+    healthy = {backends[0]: False, backends[1]: True}
+    monkeypatch.setattr(module, "engine_healthy", healthy.__getitem__)
+    monkeypatch.setattr(
+        module,
+        "vllm_router_command",
+        lambda *_: [sys.executable, "-c", "import time; time.sleep(60)"],
+    )
+    routers = []
+    popen = subprocess.Popen
+
+    def record_router(command, **kwargs):
+        routers.append(popen(command, **kwargs))
+        return routers[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", record_router)
+
+    class Engine:
+        returncode, polls = None, 0
+
+        def poll(self):
+            self.polls += 1
+            if self.polls == 3:
+                assert not routers, "router started before every engine was healthy"
+                healthy[backends[0]] = True
+            if self.polls == 6:
+                assert routers and routers[0].poll() is None
+                self.returncode = 7
+            return self.returncode
+
+    code = asyncio.run(
+        module.serve_vllm_router([Engine()], backends, "127.0.0.1", 8071, poll_s=0.01)
+    )
+    assert code == 7
+    assert len(routers) == 1 and routers[0].returncode == -15
+
+    # a router that exits ends the serve loop with its code (the launcher then stops the engines)
+    monkeypatch.setattr(
+        module, "vllm_router_command", lambda *_: [sys.executable, "-c", "exit(5)"]
+    )
+
+    class RunningEngine:
+        def poll(self):
+            return None
+
+    code = asyncio.run(
+        module.serve_vllm_router(
+            [RunningEngine()], backends, "127.0.0.1", 8071, poll_s=0.01
+        )
+    )
+    assert code == 5

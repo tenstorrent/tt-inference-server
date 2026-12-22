@@ -11,6 +11,12 @@ import aiohttp
 from report_module.schema import Block
 
 from .._test_common import BaseTest, HardwareRequirement, TestConfig
+from .._test_common.video_generation_routing import (
+    VIDEO_GENERATION_I2V_SUBMIT_ENDPOINT,
+    build_video_generation_payload,
+    is_i2v_video_model,
+    uses_generations_api,
+)
 
 if TYPE_CHECKING:
     from ..context import MediaContext
@@ -39,6 +45,12 @@ class VideoGenerationLoadTest(BaseTest):
 
     async def _run_specific_test_async(self):
         self.url = f"{self.base_url}/v1/videos/generations"
+        # The I2V variants submit to their own route; their jobs live under self.url.
+        self.submit_url = self.url
+        self.payload = payload
+        model_name = self.ctx.model_spec.hf_model_repo if self.ctx else ""
+        if is_i2v_video_model(model_name) and not uses_generations_api(model_name):
+            self.submit_url = f"{self.base_url}/{VIDEO_GENERATION_I2V_SUBMIT_ENDPOINT}"
         logger.info(self.targets)
         num_concurrent_requests = self._get_num_concurrent_requests(default=1)
         video_generation_target_time = self.targets.get(
@@ -48,6 +60,13 @@ class VideoGenerationLoadTest(BaseTest):
         num_inference_steps = self.targets.get("num_inference_steps", 20)
 
         payload["num_inference_steps"] = num_inference_steps
+        if self.submit_url != self.url:
+            self.payload = build_video_generation_payload(
+                prompt=payload["prompt"],
+                num_inference_steps=num_inference_steps,
+                model_name=model_name,
+                device=self.ctx.model_spec.device_type,
+            )
 
         (
             requests_duration,
@@ -110,6 +129,34 @@ class VideoGenerationLoadTest(BaseTest):
                 else:
                     raise Exception(f"Unknown status '{status}' for job {job_id}")
 
+    async def delete_video_job(self, session, job_id):
+        """Delete a finished job and check it is gone.
+
+        Servers that predate ``DELETE /v1/videos/generations/{job_id}`` answer
+        405; that is logged and skipped so older images still benchmark.
+        """
+        job_url = f"{self.url}/{job_id}"
+        async with session.delete(job_url, headers=headers) as response:
+            if response.status == 405:
+                logger.warning(
+                    f"Job {job_id}: server has no DELETE endpoint; skipping delete check"
+                )
+                return
+            if response.status != 200:
+                raise Exception(
+                    f"Failed to delete job {job_id}: {response.status} {response.reason}"
+                )
+            data = await response.json()
+            if data.get("deleted") is not True:
+                raise Exception(f"Unexpected delete response for job {job_id}: {data}")
+
+        async with session.get(job_url, headers=headers) as response:
+            if response.status != 404:
+                raise Exception(
+                    f"Job {job_id} still present after delete: {response.status}"
+                )
+        logger.info(f"Job {job_id}: deleted")
+
     async def test_concurrent_video_generation(self, batch_size):
         async def timed_request(session, index):
             logger.info(f"Starting request {index}")
@@ -118,7 +165,7 @@ class VideoGenerationLoadTest(BaseTest):
 
                 # Step 1: Submit video generation job
                 async with session.post(
-                    self.url, json=payload, headers=headers
+                    self.submit_url, json=self.payload, headers=headers
                 ) as response:
                     if response.status != 202:
                         raise Exception(
@@ -140,6 +187,9 @@ class VideoGenerationLoadTest(BaseTest):
 
                 duration = time.perf_counter() - start
                 logger.info(f"[{index}] Completed in {duration:.2f}s")
+
+                # Step 3: Delete the finished job (outside the timed window)
+                await self.delete_video_job(session, job_id)
                 return duration
 
             except Exception as e:

@@ -10,57 +10,38 @@ a frame position so the caller can anchor the generation at one or more
 frames across the output video.
 
 Validation mirrors the upstream ``WanPipelineI2V.prepare_latents`` contract.
-The pipeline-level ``num_frames`` (used by both the runner and the validators
-below) is the single source of truth in ``config.constants.WAN22_NUM_FRAMES``.
+The pipeline-level ``num_frames`` for Wan (used by both the runner and the
+validators below) is the single source of truth in
+``config.constants.WAN22_NUM_FRAMES``.
 """
 
+import math
 from typing import List
 
 from config.constants import WAN22_NUM_FRAMES
 from domain.video_generate_request import VideoGenerateRequest
 from pydantic import BaseModel, Field, field_validator
-from utils.image_manager import ImageManager
-from utils.media_downloader import is_media_url
 
-# The cap exists to bound HTTP body size, not to match
-# any pipeline constraint.
-MAX_BASE64_IMAGE_LEN = 10_000_000
+# MiniMax video_generation_input per-file cap, as a base64 length.
+MAX_IMAGE_BYTES = 30_000_000
+MAX_BASE64_IMAGE_LEN = 4 * math.ceil(MAX_IMAGE_BYTES / 3)
 
 
 class ImagePromptEntry(BaseModel):
-    """One image + its frame position inside the generated video."""
+    """One image + its frame position inside the generated video.
 
+    ``frame_pos=-1`` is the last frame (Python list indexing), which Wan's
+    pipeline resolves.
+    """
+
+    # Base64 or an http(s) URL; decoded once at submit, after URL downloads
+    # (open_ai_api/video.py).
     image: str = Field(min_length=1, max_length=MAX_BASE64_IMAGE_LEN)
-    frame_pos: int = Field(default=0, ge=0, lt=WAN22_NUM_FRAMES)
-
-    @field_validator("image")
-    @classmethod
-    def validate_decodable_image(cls, v: str) -> str:
-        """Ensure the base64 string decodes to a valid PIL image via ImageManager."""
-
-        if is_media_url(v):
-            # Remote asset (e.g. presigned S3 URL): downloaded, decoded, and
-            # policy-checked at the API layer before enqueue
-            # (open_ai_api/video.py), where failures map to real HTTP
-            # statuses instead of a blanket 422 here.
-            return v
-
-        try:
-            img = ImageManager().base64_to_pil_image(v)
-        except Exception as exc:
-            raise ValueError(
-                "image could not be decoded to a valid PIL image "
-                "(supported formats: PNG, JPEG, WebP, etc.)"
-            ) from exc
-        if img.size[0] < 1 or img.size[1] < 1:
-            raise ValueError(
-                "image has invalid dimensions (width and height must be >= 1)"
-            )
-        return v
+    frame_pos: int = Field(default=0, ge=-1, lt=WAN22_NUM_FRAMES)
 
 
 class VideoI2VGenerateRequest(VideoGenerateRequest):
-    """Video generation request with image conditioning (I2V)."""
+    """Video generation request with image conditioning."""
 
     image_prompts: List[ImagePromptEntry] = Field(
         min_length=1, max_length=WAN22_NUM_FRAMES

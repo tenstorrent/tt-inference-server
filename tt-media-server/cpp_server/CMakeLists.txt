@@ -48,9 +48,13 @@ option(CLANG_TIDY "Run clang-tidy during build" OFF)
 
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-# Find Drogon and JsonCpp (tokenizer_config parsing)
+# Find Drogon and JsonCpp (tokenizer_config parsing).
+# Drogon's own config already imports JsonCpp::JsonCpp. A second find_package
+# hits Ubuntu's jsoncpp file, which creates that target again and fails.
 find_package(Drogon REQUIRED)
-find_package(jsoncpp REQUIRED)
+if(NOT TARGET JsonCpp::JsonCpp)
+    find_package(jsoncpp REQUIRED)
+endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 
 # Try to find cereal, or fetch it if not available
@@ -283,7 +287,8 @@ if(ENABLE_BLAZE)
             "(find_package failed) nor present in source tree at "
             "${CMAKE_CURRENT_SOURCE_DIR}/tt-llm-engine. "
             "Either ensure the prebuilt image's /opt/tt-llm-engine is on "
-            "CMAKE_PREFIX_PATH, or initialize the tt-llm-engine submodule.")
+            "CMAKE_PREFIX_PATH, or set TT_LLM_ENGINE_SOURCE_DIR to an "
+            "external source checkout.")
     endif()
 else()
     message(STATUS "tt-llm-engine: DISABLED (use -DENABLE_BLAZE=ON to enable)")
@@ -443,7 +448,9 @@ if(TT_METAL_HOME AND EXISTS "${TT_METAL_HOME}/tt_metal/api")
         "${TT_METAL_HOME}/tt_metal"
         "${TT_METAL_HOME}/tt_metal/api"
         "${TT_METAL_HOME}/tt_metal/third_party/umd"
-        "${TT_METAL_HOME}/tt_metal/third_party/umd/device/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-utils/api"
+        "${TT_METAL_HOME}/tt_metal/third_party/umd/tt-umd-workload/api"
         "${TT_METAL_HOME}/tt_metal/hostdevcommon/api"
         "${TT_METAL_HOME}/tt_metal/hw/inc"
         "${TT_METAL_HOME}/tt_metal/hw/inc/internal/tt-1xx/wormhole"
@@ -486,6 +493,7 @@ set(LLM_RUNNER_LIB_SOURCES
     src/utils/logger.cpp
     src/utils/conversation_hasher.cpp
     src/config/settings.cpp
+    src/config/qwen3_tts.cpp
     src/utils/tokenizers/tokenizer.cpp
     src/utils/tokenizers/deepseek_tokenizer.cpp
     src/utils/tokenizers/llama_tokenizer.cpp
@@ -615,6 +623,16 @@ if(SANITIZE_ADDRESS)
     target_compile_options(llm_runner_lib PUBLIC ${ASAN_FLAGS})
     target_link_options(llm_runner_lib PUBLIC -fsanitize=address)
 endif()
+
+# Output store (S3 publish of generation outputs): SigV4 with OpenSSL, uploads
+# through Drogon's HTTP client.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+add_library(output_store_lib STATIC
+    src/utils/s3_signer.cpp
+    src/utils/output_store.cpp
+)
+target_link_libraries(output_store_lib PUBLIC
+    llm_runner_lib Drogon::Drogon OpenSSL::Crypto)
 
 # Transport layer (#3890). Models the Transfer Engine's two mechanisms at the
 # cpp_server level:
@@ -1182,6 +1200,29 @@ target_link_libraries(tokenizer_test PRIVATE llm_runner_lib GTest::gtest_main)
 add_executable(tts_prompt_compiler_test tests/unit/model/tts_prompt_compiler_test.cpp)
 target_link_libraries(tts_prompt_compiler_test PRIVATE llm_runner_lib GTest::gtest_main)
 
+# Qwen3-TTS: release resolution and settings (llm_runner_lib holds both).
+add_executable(qwen3_tts_config_test tests/unit/config/qwen3_tts_config_test.cpp)
+target_link_libraries(qwen3_tts_config_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+add_executable(qwen3_tts_settings_test tests/unit/config/qwen3_tts_settings_test.cpp)
+target_link_libraries(qwen3_tts_settings_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+# Qwen3-TTS request fields, release validation and the preprocessor's Qwen3 path.
+add_executable(qwen3_tts_request_test
+    tests/unit/services/qwen3_tts_request_test.cpp
+    src/services/qwen3_tts_request_validator.cpp
+    src/services/tts_request_preprocessor.cpp
+)
+target_link_libraries(qwen3_tts_request_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+# TTS IPC wire: Qwen3 task fields, PCM16 audio chunks, chunking, WAV bytes.
+add_executable(tts_audio_ipc_test
+    tests/unit/ipc/tts_audio_ipc_test.cpp
+    src/utils/audio_codec.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner_support.cpp
+)
+target_link_libraries(tts_audio_ipc_test PRIVATE llm_runner_lib GTest::gtest_main)
+
 add_executable(voice_sample_cache_test tests/unit/utils/voice_sample_cache_test.cpp)
 target_link_libraries(voice_sample_cache_test PRIVATE xxhash_lib GTest::gtest_main)
 target_include_directories(voice_sample_cache_test PRIVATE
@@ -1206,21 +1247,63 @@ target_include_directories(image_generate_request_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-add_executable(embedding_codec_test tests/unit/services/embedding_codec_test.cpp)
-target_link_libraries(embedding_codec_test PRIVATE
+add_executable(video_generate_request_test
+    tests/unit/api/video_generate_request_test.cpp
+    tests/unit/api/video_job_store_test.cpp
+    tests/unit/api/media_url_policy_test.cpp
+    tests/unit/api/wan_generations_test.cpp
+    tests/unit/api/minimax_generations_test.cpp
+    tests/unit/api/video_stage_timings_test.cpp
+    tests/unit/api/ltx_generations_test.cpp
+    tests/unit/api/generations_request_test.cpp)
+target_link_libraries(video_generate_request_test PRIVATE
     JsonCpp::JsonCpp
     GTest::gtest_main
 )
-target_include_directories(embedding_codec_test PRIVATE
+target_include_directories(video_generate_request_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-add_executable(embedding_pipe_test
-    tests/unit/services/embedding_pipe_test.cpp
-    src/services/embedding_pipe.cpp
+add_executable(output_store_test
+    tests/unit/utils/s3_signer_test.cpp
+    tests/unit/utils/output_store_test.cpp)
+target_link_libraries(output_store_test PRIVATE
+    output_store_lib
+    GTest::gtest_main
 )
-target_link_libraries(embedding_pipe_test PRIVATE GTest::gtest_main)
-target_include_directories(embedding_pipe_test PRIVATE
+
+add_executable(dit_runner_test
+    tests/unit/dit/dit_runner_test.cpp
+    src/runtime/dit/dit_types.cpp
+    src/runtime/dit/device_params.cpp
+    src/runtime/dit/dit_model.cpp
+    src/runtime/dit/dit_registry.cpp
+    src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
+    src/runtime/dit/media_export.cpp
+    src/runtime/dit/dit_multihost.cpp
+    src/utils/logger.cpp)
+target_link_libraries(dit_runner_test PRIVATE
+    spdlog::spdlog
+    JsonCpp::JsonCpp
+    GTest::gtest_main
+)
+target_include_directories(dit_runner_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_definitions(dit_runner_test PRIVATE
+    DIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/dit"
+)
+
+add_executable(embedding_ipc_test tests/unit/ipc/embedding_ipc_test.cpp)
+target_link_libraries(embedding_ipc_test PRIVATE
+    llm_runner_lib
+    JsonCpp::JsonCpp
+    GTest::gtest_main
+)
+target_include_directories(embedding_ipc_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
@@ -1230,17 +1313,6 @@ target_link_libraries(embedding_json_test PRIVATE
     GTest::gtest_main
 )
 target_include_directories(embedding_json_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-
-add_executable(embedding_worker_process_test
-    tests/unit/services/embedding_worker_process_test.cpp
-    src/services/embedding_worker_process.cpp
-    src/services/embedding_pipe.cpp
-)
-target_link_libraries(embedding_worker_process_test PRIVATE
-    llm_runner_lib GTest::gtest_main)
-target_include_directories(embedding_worker_process_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
@@ -1272,6 +1344,7 @@ target_include_directories(worker_metrics_shm_test PRIVATE
 add_executable(model_service_registry_test
     tests/unit/services/model_service_registry_test.cpp
     src/services/service_container.cpp
+    src/runtime/runners/mock_embedding_runner.cpp
 )
 target_link_libraries(model_service_registry_test PRIVATE llm_runner_lib GTest::gtest_main)
 
@@ -1321,6 +1394,18 @@ target_include_directories(prefix_cache_router_test PRIVATE
     ${prometheus-cpp_SOURCE_DIR}/core/include
 )
 
+add_executable(canary_monitor_test
+    tests/unit/services/canary_monitor_test.cpp
+    src/services/canary_monitor.cpp
+    src/metrics/metrics.cpp
+)
+target_link_libraries(canary_monitor_test PRIVATE
+    llm_runner_lib Drogon::Drogon prometheus-cpp::core GTest::gtest_main)
+target_include_directories(canary_monitor_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${prometheus-cpp_SOURCE_DIR}/core/include
+)
+
 add_executable(mock_remote_kv_manager_test
     tests/unit/services/mock_remote_kv_manager_test.cpp
     src/services/mock_remote_kv_manager.cpp
@@ -1363,14 +1448,29 @@ target_include_directories(worker_manager_test PRIVATE
 # pin.
 set(SERVICE_TEST_COMMON_SOURCES
     src/services/llm_service.cpp
-    src/services/embedding_pipe.cpp
-    src/services/embedding_worker_process.cpp
-    src/services/embedding_worker_main.cpp
     src/services/embedding_service.cpp
     src/services/image_service.cpp
+    src/services/video_service.cpp
+    src/services/canary_monitor.cpp
+    src/runtime/runners/video_ipc_runner.cpp
+    src/runtime/runners/mock_video_runner.cpp
+    src/runtime/runners/video_device_runner.cpp
+    src/runtime/runners/video_multihost.cpp
+    src/runtime/runners/video_python_env.cpp
+    src/runtime/dit/dit_types.cpp
+    src/runtime/dit/device_params.cpp
+    src/runtime/dit/dit_model.cpp
+    src/runtime/dit/dit_registry.cpp
+    src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
+    src/runtime/dit/media_export.cpp
+    src/runtime/dit/dit_multihost.cpp
+    src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
     src/services/tts_request_preprocessor.cpp
-    src/services/media_worker_scheduler.cpp
+    src/services/qwen3_tts_request_validator.cpp
     src/services/model_service_registration.cpp
     src/runtime/worker/worker_manager.cpp
     src/runtime/worker/process_liveness.cpp
@@ -1383,12 +1483,14 @@ set(SERVICE_TEST_COMMON_SOURCES
     src/utils/audio_codec.cpp
     src/runtime/runners/embedding_runner.cpp
     src/runtime/runners/mock_embedding_runner.cpp
-    src/runtime/runners/embedding_runner_factory.cpp
+    src/runtime/runners/embedding_ipc_runner.cpp
     src/runtime/runners/sdxl/sdxl_runner.cpp
     src/runtime/runners/media_ipc_runner.cpp
     src/runtime/runners/image_ipc_runner.cpp
     src/runtime/runners/blaze_runner/blaze_tts_runner.cpp
     src/runtime/runners/blaze_runner/blaze_tts_scheduler_factory.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner_support.cpp
     src/runtime/runners/sdxl/sdxl_generate_runner.cpp
     src/runtime/runners/sdxl/sdxl_image_to_image_runner.cpp
     src/runtime/runners/sdxl/sdxl_edit_runner.cpp
@@ -1403,6 +1505,7 @@ add_executable(llm_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(llm_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1423,6 +1526,7 @@ add_executable(tts_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(tts_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1433,26 +1537,38 @@ target_include_directories(tts_service_test PRIVATE
     ${prometheus-cpp_SOURCE_DIR}/core/include
 )
 
+# Qwen3TtsRunner against a fake tt-metal Python package (no device, no Blaze).
+add_executable(qwen3_tts_runner_test
+    tests/integration/runners/qwen3_tts_runner_test.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner_support.cpp
+    src/runtime/worker/single_process_worker_metrics.cpp
+    src/runtime/worker/worker_metrics_shm.cpp
+)
+target_link_libraries(qwen3_tts_runner_test PRIVATE
+    llm_runner_lib pybind11::embed GTest::gtest_main)
+target_include_directories(qwen3_tts_runner_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
 # Embedding service integration test: real EmbeddingService forking 32 mock
-# workers (galaxy shape). Custom main() pins the env before config caching, so
-# no gtest_main. embedding_runner.cpp comes along because the runner factory
-# references it, which pulls in pybind11::embed at link time.
+# workers (galaxy shape) via WorkerManager + SingleProcessWorker. Custom main()
+# pins the env before config caching and routes "--worker N" to
+# SingleProcessWorker, so no gtest_main.
 add_executable(embedding_service_test
     tests/integration/services/embedding_service_test.cpp
-    src/services/embedding_service.cpp
-    src/services/embedding_pipe.cpp
-    src/services/embedding_worker_process.cpp
-    src/services/embedding_worker_main.cpp
-    src/runtime/runners/embedding_runner.cpp
-    src/runtime/runners/mock_embedding_runner.cpp
-    src/runtime/runners/embedding_runner_factory.cpp
+    ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(embedding_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
+    prometheus-cpp::core
     pybind11::embed
+    stb_image_write
     GTest::gtest)
 target_include_directories(embedding_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${prometheus-cpp_SOURCE_DIR}/core/include
 )
 
 # Common server-stack sources shared by every integration-test executable.
@@ -1461,9 +1577,6 @@ target_include_directories(embedding_service_test PRIVATE
 # rather than duplicated per target.
 set(INTEGRATION_TEST_COMMON_SOURCES
     src/services/llm_service.cpp
-    src/services/embedding_pipe.cpp
-    src/services/embedding_worker_process.cpp
-    src/services/embedding_worker_main.cpp
     src/services/embedding_service.cpp
     src/services/model_service_registration.cpp
     src/services/session_manager.cpp
@@ -1486,20 +1599,40 @@ set(INTEGRATION_TEST_COMMON_SOURCES
     src/utils/service_factory.cpp
     src/runtime/runners/embedding_runner.cpp
     src/runtime/runners/mock_embedding_runner.cpp
-    src/runtime/runners/embedding_runner_factory.cpp
+    src/runtime/runners/embedding_ipc_runner.cpp
     src/runtime/runners/sdxl/sdxl_runner.cpp
     src/runtime/runners/media_ipc_runner.cpp
     src/runtime/runners/image_ipc_runner.cpp
     src/runtime/runners/blaze_runner/blaze_tts_runner.cpp
     src/runtime/runners/blaze_runner/blaze_tts_scheduler_factory.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner_support.cpp
     src/runtime/runners/sdxl/sdxl_generate_runner.cpp
     src/runtime/runners/sdxl/sdxl_image_to_image_runner.cpp
     src/runtime/runners/sdxl/sdxl_edit_runner.cpp
     src/runtime/runners/sdxl/sdxl_python_helpers.cpp
     src/services/image_service.cpp
+    src/services/video_service.cpp
+    src/services/canary_monitor.cpp
+    src/runtime/runners/video_ipc_runner.cpp
+    src/runtime/runners/mock_video_runner.cpp
+    src/runtime/runners/video_device_runner.cpp
+    src/runtime/runners/video_multihost.cpp
+    src/runtime/runners/video_python_env.cpp
+    src/runtime/dit/dit_types.cpp
+    src/runtime/dit/device_params.cpp
+    src/runtime/dit/dit_model.cpp
+    src/runtime/dit/dit_registry.cpp
+    src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
+    src/runtime/dit/media_export.cpp
+    src/runtime/dit/dit_multihost.cpp
+    src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
     src/services/tts_request_preprocessor.cpp
-    src/services/media_worker_scheduler.cpp
+    src/services/qwen3_tts_request_validator.cpp
     src/utils/image_codec.cpp
     src/utils/audio_codec.cpp
     src/metrics/metrics.cpp
@@ -1529,6 +1662,7 @@ add_executable(main_integration_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(main_integration_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1557,6 +1691,7 @@ add_executable(prefill_integration_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(prefill_integration_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1585,6 +1720,7 @@ add_executable(disaggregated_e2e_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(disaggregated_e2e_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1629,6 +1765,7 @@ set_tests_properties(MainIntegrationTest PrefillIntegrationTest DisaggregatedE2E
     RESOURCE_LOCK integration_server
 )
 gtest_discover_tests(transport_test)
+gtest_discover_tests(output_store_test)
 gtest_discover_tests(dynamo_protocol_test)
 gtest_discover_tests(kube_discovery_test)
 gtest_discover_tests(worker_health_server_test)
@@ -1656,6 +1793,11 @@ gtest_discover_tests(sequence_test)
 gtest_discover_tests(lockfree_queue_test)
 gtest_discover_tests(tokenizer_test)
 gtest_discover_tests(tts_prompt_compiler_test)
+gtest_discover_tests(qwen3_tts_config_test)
+gtest_discover_tests(qwen3_tts_settings_test)
+gtest_discover_tests(qwen3_tts_request_test)
+gtest_discover_tests(tts_audio_ipc_test)
+gtest_discover_tests(qwen3_tts_runner_test)
 gtest_discover_tests(voice_sample_cache_test)
 gtest_discover_tests(conversation_hasher_test)
 gtest_discover_tests(cancel_queue_test)
@@ -1685,11 +1827,12 @@ set_tests_properties(EmbeddingServiceIntegrationTest PROPERTIES
 gtest_discover_tests(model_service_registry_test)
 gtest_discover_tests(health_controller_test)
 gtest_discover_tests(image_generate_request_test)
-gtest_discover_tests(embedding_codec_test)
-gtest_discover_tests(embedding_pipe_test)
+gtest_discover_tests(video_generate_request_test)
+gtest_discover_tests(dit_runner_test)
+gtest_discover_tests(canary_monitor_test)
+gtest_discover_tests(embedding_ipc_test)
 gtest_discover_tests(embedding_json_test)
 gtest_discover_tests(mock_embedding_runner_test)
-gtest_discover_tests(embedding_worker_process_test PROPERTIES TIMEOUT 30)
 gtest_discover_tests(media_payload_ipc_test)
 
 add_executable(apply_delta_prompt_test tests/unit/model/apply_delta_prompt_test.cpp)
@@ -1699,12 +1842,14 @@ target_include_directories(apply_delta_prompt_test PRIVATE
 )
 add_test(NAME ApplyDeltaPrompt COMMAND apply_delta_prompt_test)
 
-# Cancellation E2E test (starts mock server, runs Python tests, stops server)
-add_test(NAME CancellationE2E
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/scripts/run_e2e_with_server.sh
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
-set_tests_properties(CancellationE2E PROPERTIES TIMEOUT 120)
+if(ENABLE_BLAZE)
+    # Cancellation E2E test (starts Blaze mock server, runs Python tests, stops server)
+    add_test(NAME CancellationE2E
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/scripts/run_e2e_with_server.sh
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    set_tests_properties(CancellationE2E PROPERTIES TIMEOUT 120)
+endif()
 
 # Prefix cache E2E test (requires external Dynamo server)
 add_executable(prefix_cache_e2e_test tests/e2e/prefix_cache_e2e_test.cpp)
@@ -2003,25 +2148,45 @@ set(SOURCES
     src/api/embedding_controller.cpp
     src/runtime/runners/embedding_runner.cpp
     src/runtime/runners/mock_embedding_runner.cpp
-    src/runtime/runners/embedding_runner_factory.cpp
-    src/services/embedding_pipe.cpp
-    src/services/embedding_worker_process.cpp
-    src/services/embedding_worker_main.cpp
+    src/runtime/runners/embedding_ipc_runner.cpp
     src/services/embedding_service.cpp
     src/api/image_controller.cpp
+    src/api/video_controller.cpp
+    src/api/video_ui_controller.cpp
+    src/utils/media_url_downloader.cpp
     src/runtime/runners/sdxl/sdxl_runner.cpp
     src/runtime/runners/media_ipc_runner.cpp
     src/runtime/runners/image_ipc_runner.cpp
     src/runtime/runners/blaze_runner/blaze_tts_runner.cpp
     src/runtime/runners/blaze_runner/blaze_tts_scheduler_factory.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner.cpp
+    src/runtime/runners/qwen3_tts/qwen3_tts_runner_support.cpp
     src/runtime/runners/sdxl/sdxl_generate_runner.cpp
     src/runtime/runners/sdxl/sdxl_image_to_image_runner.cpp
     src/runtime/runners/sdxl/sdxl_edit_runner.cpp
     src/runtime/runners/sdxl/sdxl_python_helpers.cpp
     src/services/image_service.cpp
+    src/services/video_service.cpp
+    src/services/canary_monitor.cpp
+    src/runtime/runners/video_ipc_runner.cpp
+    src/runtime/runners/mock_video_runner.cpp
+    src/runtime/runners/video_device_runner.cpp
+    src/runtime/runners/video_multihost.cpp
+    src/runtime/runners/video_python_env.cpp
+    src/runtime/dit/dit_types.cpp
+    src/runtime/dit/device_params.cpp
+    src/runtime/dit/dit_model.cpp
+    src/runtime/dit/dit_registry.cpp
+    src/runtime/dit/models_wan.cpp
+    src/runtime/dit/models_minimax.cpp
+    src/runtime/dit/models_ltx.cpp
+    src/runtime/dit/models_mochi.cpp
+    src/runtime/dit/media_export.cpp
+    src/runtime/dit/dit_multihost.cpp
+    src/runtime/dit/dit_python_runner.cpp
     src/services/tts_service.cpp
     src/services/tts_request_preprocessor.cpp
-    src/services/media_worker_scheduler.cpp
+    src/services/qwen3_tts_request_validator.cpp
     src/utils/image_codec.cpp
     src/utils/audio_codec.cpp
     src/services/disaggregation_contract_mapping.cpp
@@ -2086,6 +2251,7 @@ else()
 endif()
 # Sentry distributed tracing
 target_link_libraries(${PROJECT_NAME} PRIVATE sentry)
+target_link_libraries(${PROJECT_NAME} PRIVATE output_store_lib)
 
 # Link ZeroMQ
 if(ZMQ_FOUND AND TARGET PkgConfig::ZMQ)

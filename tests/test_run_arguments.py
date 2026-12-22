@@ -30,7 +30,10 @@ from workflows.validate_setup import (
 from workflows.device_utils import _get_tt_smi_board_type_counts, infer_default_device
 from workflows.model_spec import get_runtime_model_spec
 from workflows.run_docker_server import (
+    _docker_ulimit_args,
+    format_docker_command,
     generate_docker_run_command,
+    get_dev_mode_media_server_env_vars,
     get_media_server_docker_env_vars,
 )
 from workflows.runtime_config import RuntimeConfig
@@ -205,6 +208,30 @@ class TestArgumentParsing:
         assert args.limit_samples_mode == "ci-long"
         assert args.skip_system_sw_validation is True
 
+    def test_eval_shard_parses_and_composes_with_eval_tasks(self, base_args):
+        argv = (
+            ["run.py"] + base_args + ["--eval-tasks", "aime25", "--eval-shard", "1/3"]
+        )
+        with patch("sys.argv", argv):
+            args = parse_arguments()
+        assert args.eval_shard == "1/3"
+        assert args.eval_tasks == "aime25"
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            ["--eval-shard", "3/3"],
+            ["--eval-shard", "0/1"],
+            ["--eval-shard", "x"],
+            ["--eval-shard", "0/2", "--eval-samples", '{"aime25": [0]}'],
+            ["--eval-shard", "0/2", "--limit-samples-mode", "ci-nightly"],
+        ],
+    )
+    def test_eval_shard_rejects_bad_values_and_subset_flags(self, base_args, extra):
+        with patch("sys.argv", ["run.py"] + base_args + extra):
+            with pytest.raises(SystemExit):
+                parse_arguments()
+
     @pytest.mark.parametrize(
         "missing_arg,remaining_args",
         [
@@ -272,6 +299,47 @@ class TestArgumentParsing:
                 stderr_output = "".join(stderr_calls).lower()
                 assert "--tools" in stderr_output
                 assert "invalid choice" in stderr_output
+
+    @pytest.mark.parametrize("workflow", ["agentic", "release"])
+    def test_agentic_benchmark_allowed_for_agentic_and_release(self, workflow):
+        """--agentic-benchmark narrows the agentic evals under --workflow agentic
+        and under the agentic child of --workflow release."""
+        args = [
+            "--model",
+            "Mistral-7B-Instruct-v0.3",
+            "--workflow",
+            workflow,
+            "--tt-device",
+            "n150",
+            "--agentic-benchmark",
+            "tb2.1,tau3",
+        ]
+        with patch("sys.argv", ["run.py"] + args):
+            parsed = parse_arguments()
+        assert parsed.agentic_benchmark == "tb2.1,tau3"
+
+    def test_agentic_benchmark_rejected_for_other_workflows(self):
+        """--agentic-benchmark has no meaning for a workflow without an agentic child."""
+        args = [
+            "--model",
+            "Mistral-7B-Instruct-v0.3",
+            "--workflow",
+            "evals",
+            "--tt-device",
+            "n150",
+            "--agentic-benchmark",
+            "tau3",
+        ]
+        with patch("sys.argv", ["run.py"] + args):
+            with patch("sys.stderr") as mock_stderr:
+                with pytest.raises(SystemExit) as exc_info:
+                    parse_arguments()
+                assert exc_info.value.code == 2
+                stderr_output = "".join(
+                    str(c) for c in mock_stderr.write.call_args_list
+                )
+                assert "--agentic-benchmark" in stderr_output
+                assert "--workflow agentic or --workflow release" in stderr_output
 
 
 class TestModelSpecCliArgsCompatibility:
@@ -551,6 +619,44 @@ class TestModelSpecCliArgsCompatibility:
         assert args.tt_metal_home is None
         assert args.vllm_dir is None
 
+    def test_no_source_mounts_is_off_unless_asked(self, base_args):
+        """--dev-mode alone keeps mounting the checkout's source into the container."""
+        with patch("sys.argv", ["run.py"] + base_args + ["--dev-mode"]):
+            args = parse_arguments()
+        assert args.no_source_mounts is False
+        assert RuntimeConfig.from_args(args).no_source_mounts is False
+        # A caller that builds its own arguments and knows nothing of the switch.
+        older = argparse.Namespace(**vars(args))
+        del older.no_source_mounts
+        assert RuntimeConfig.from_args(older).no_source_mounts is False
+
+    def test_no_source_mounts_reaches_the_runtime_config(self, base_args):
+        """What CI passes for an image it did not build: the image is tested as it is."""
+        full_args = base_args + [
+            "--docker-server",
+            "--dev-mode",
+            "--override-docker-image",
+            "custom:latest",
+            "--no-source-mounts",
+        ]
+        with patch("sys.argv", ["run.py"] + full_args):
+            args = parse_arguments()
+        assert args.dev_mode is True
+        assert args.no_source_mounts is True
+        assert RuntimeConfig.from_args(args).no_source_mounts is True
+
+    def test_run_log_says_when_the_image_keeps_its_own_server_code(
+        self, mock_runtime_config
+    ):
+        """The summary at the top of a run's log is where a reader checks how it ran."""
+        from run import format_cli_args_summary
+
+        assert "no_source_mounts" not in format_cli_args_summary(mock_runtime_config)
+        mock_runtime_config.dev_mode = True
+        mock_runtime_config.no_source_mounts = True
+        summary = format_cli_args_summary(mock_runtime_config)
+        assert "  no_source_mounts:           True" in summary.splitlines()
+
     def test_tt_metal_home_parsing(self, base_args):
         """Test --tt-metal-home parsing."""
         full_args = base_args + ["--local-server", "--tt-metal-home", "/srv/tt-metal"]
@@ -662,6 +768,41 @@ class TestModelSpecCliArgsCompatibility:
             args = parse_arguments()
 
         assert args.quetzal_package_root == "/mnt/models/sha256-package"
+
+    def test_kernel_cache_dir_parsing(self, base_args, tmp_path):
+        """--kernel-cache-dir is off by default and stored as an absolute path."""
+        with patch("sys.argv", ["run.py"] + base_args + ["--docker-server"]):
+            args = parse_arguments()
+        assert args.kernel_cache_dir is None
+
+        cache_dir = tmp_path / "kernel_cache"
+        relative = os.path.relpath(cache_dir)
+        full_args = base_args + ["--docker-server", "--kernel-cache-dir", relative]
+        with patch("sys.argv", ["run.py"] + full_args):
+            args = parse_arguments()
+        assert args.kernel_cache_dir == str(cache_dir.resolve())
+
+    def test_kernel_cache_dir_requires_docker_server(self, base_args, capsys):
+        full_args = base_args + ["--kernel-cache-dir", "/tmp/kernel_cache"]
+        with patch("sys.argv", ["run.py"] + full_args):
+            with pytest.raises(SystemExit):
+                parse_arguments()
+        assert "--kernel-cache-dir requires --docker-server" in capsys.readouterr().err
+
+    def test_kernel_cache_dir_refuses_a_comma(
+        self, base_args, tmp_path, monkeypatch, capsys
+    ):
+        """A comma in the resolved path is refused, also one the current directory adds."""
+        folder = tmp_path / "a,b"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+        for value in (str(folder / "kernel_cache"), "kernel_cache"):
+            full_args = base_args + ["--docker-server", "--kernel-cache-dir", value]
+            with patch("sys.argv", ["run.py"] + full_args):
+                with pytest.raises(SystemExit):
+                    parse_arguments()
+            error = capsys.readouterr().err
+            assert "docker --mount separates its fields with commas" in error
 
     def test_service_port_defaults_to_443_for_https_server_url(self, base_args):
         """--server-url https://host without a port targets 443 by default."""
@@ -958,6 +1099,46 @@ class TestRuntimeValidation:
         with patch.dict("workflows.validate_setup.MODEL_SPECS", {}):
             validate_runtime_args(mock_model_spec, mock_runtime_config)
 
+    def test_kernel_cache_dir_rejected_for_multihost_device(
+        self, mock_model_spec, mock_runtime_config
+    ):
+        """The multi-host launch path does not mount the kernel cache."""
+        mock_runtime_config.workflow = "server"
+        mock_runtime_config.docker_server = True
+        mock_runtime_config.kernel_cache_dir = "/tmp/kernel_cache"
+        with patch.dict(
+            "workflows.validate_setup.MODEL_SPECS",
+            {mock_model_spec.model_id: mock_model_spec},
+        ):
+            validate_runtime_args(mock_model_spec, mock_runtime_config)
+
+            mock_runtime_config.device = "dual_galaxy"
+            with pytest.raises(ValueError, match="--kernel-cache-dir is not supported"):
+                validate_runtime_args(mock_model_spec, mock_runtime_config)
+
+    def test_host_volume_with_host_hf_cache_rejected_for_multihost_device(
+        self, mock_model_spec, mock_runtime_config
+    ):
+        """The multi-host launch path gives the cache to the controller only."""
+        mock_runtime_config.workflow = "server"
+        mock_runtime_config.docker_server = True
+        mock_runtime_config.host_volume = "/tmp/volume"
+        mock_runtime_config.host_hf_cache = "/tmp/hf_home"
+        with patch.dict(
+            "workflows.validate_setup.MODEL_SPECS",
+            {mock_model_spec.model_id: mock_model_spec},
+        ):
+            validate_runtime_args(mock_model_spec, mock_runtime_config)
+
+            mock_runtime_config.device = "dual_galaxy"
+            with pytest.raises(
+                ValueError, match="--host-volume with --host-hf-cache is not supported"
+            ):
+                validate_runtime_args(mock_model_spec, mock_runtime_config)
+            # Each of the two alone stays allowed there.
+            mock_runtime_config.host_volume = None
+            validate_runtime_args(mock_model_spec, mock_runtime_config)
+
 
 class TestOverrideArgsIntegration:
     """Test override arguments integration with model_spec apply_runtime_args."""
@@ -1065,6 +1246,28 @@ class TestOverrideArgsIntegration:
             assert env_var_found, (
                 f"RUNTIME_MODEL_SPEC_JSON_PATH not found in docker command: {docker_command}"
             )
+            assert "TT_SUBMESH_ENGINE_HOST=0.0.0.0" not in docker_command
+
+            # Submesh engines: each engine port is published on the host's loopback (vllm-router does not proxy
+            # their /metrics), and the engines bind all of the container's interfaces.
+            mock_model_spec.device_model_spec.vllm_args = {
+                "data_parallel_size": 2,
+                "data_parallel_external_lb": True,
+            }
+            docker_command, _ = generate_docker_run_command(
+                mock_model_spec, mock_runtime_config, mock_setup_config, json_fpath
+            )
+            published = [
+                docker_command[i + 1]
+                for i, arg in enumerate(docker_command)
+                if arg == "--publish"
+            ]
+            assert published == [
+                "0.0.0.0:8000:8000",
+                "127.0.0.1:8001:8001",
+                "127.0.0.1:8002:8002",
+            ]
+            assert "TT_SUBMESH_ENGINE_HOST=0.0.0.0" in docker_command
 
     def test_default_mode_uses_docker_volume_and_user(self, mock_setup_config):
         """Test default mode emits type=volume mount and --user 1000."""
@@ -1282,6 +1485,43 @@ class TestOverrideArgsIntegration:
                     assert not env_setting.startswith("TT_MODEL_SPEC_JSON_PATH=")
                     assert not env_setting.startswith("RUNTIME_MODEL_SPEC_JSON_PATH=")
 
+    def test_kernel_cache_dir_mounts_host_dir_as_tt_metal_cache(
+        self, mock_setup_config
+    ):
+        """--kernel-cache-dir adds a read-write bind mount and TT_METAL_CACHE; without it neither appears."""
+        mock_model_spec = self._make_mock_model_spec()
+        mock_runtime_config = self._make_mock_runtime_config()
+        container_dir = "/home/container_app_user/tt_metal_kernel_cache"
+        mount = f"type=bind,src=/host/kernel_cache,dst={container_dir}"
+        env_setting = f"TT_METAL_CACHE={container_dir}"
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.DeviceTypes"), patch(
+            "workflows.run_docker_server.short_uuid", return_value="test123"
+        ):
+            default_command, _ = generate_docker_run_command(
+                mock_model_spec, mock_runtime_config, mock_setup_config
+            )
+            mock_runtime_config.kernel_cache_dir = "/host/kernel_cache"
+            docker_command, _ = generate_docker_run_command(
+                mock_model_spec, mock_runtime_config, mock_setup_config
+            )
+
+        assert not any(
+            container_dir in arg or arg.startswith("TT_METAL_CACHE=")
+            for arg in default_command
+        )
+        image_index = docker_command.index("test:image")
+        mount_index = docker_command.index(mount)
+        env_index = docker_command.index(env_setting)
+        assert docker_command[mount_index - 1] == "--mount"
+        assert docker_command[env_index - 1] == "-e"
+        assert mount_index < image_index and env_index < image_index
+        printed_command = format_docker_command(docker_command)
+        assert f"--mount {mount}" in printed_command
+        assert f"-e {env_setting}" in printed_command
+
 
 class TestMediaServerDockerEnvVars:
     def test_single_runner_sdxl_uses_cpp_server(self):
@@ -1311,6 +1551,231 @@ class TestMediaServerDockerEnvVars:
         assert env_vars["MODEL_RUNNER_TYPE"] == "tt_sdxl_generate"
         assert env_vars["DEVICE_IDS"].replace(" ", "").count("(") > 1
 
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "Qwen3-TTS-12Hz-1.7B-Base",
+            "Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+            "Qwen3-TTS-12Hz-0.6B-Base",
+            "Qwen3-TTS-12Hz-0.6B-CustomVoice",
+        ],
+    )
+    @pytest.mark.parametrize("device", ["N150", "P150"])
+    def test_qwen3_tts_uses_cpp_server(self, model, device):
+        # Qwen3-TTS is in the dev catalog only.
+        from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+        (model_spec,) = [
+            spec
+            for template in load_templates_from_yaml(
+                _MODEL_SPECS_DIR / "dev" / "audio_tts.yaml", env="dev"
+            )
+            for spec in template.expand_to_specs()
+            if spec.model_name == model and spec.device_type.name == device
+        ]
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "tts"
+        assert env_vars["MODEL_RUNNER_TYPE"] == "tt_qwen3_tts"
+        # The release (Base vs CustomVoice) is derived from the checkpoint id.
+        assert env_vars["HF_MODEL"] == f"Qwen/{model}"
+        assert env_vars["DEVICE_IDS"] == "(0)"
+        # Reproducible audio for the evals, and small /dev/shm queues.
+        assert env_vars["TTS_QWEN3_SEED"] == "0"
+        assert int(env_vars["TTS_TASK_QUEUE_CAPACITY"]) <= 64
+        assert int(env_vars["TTS_AUDIO_QUEUE_CAPACITY"]) <= 64
+        # The C++ parent throws on a non-LLM MODEL value.
+        assert "MODEL" not in env_vars
+
+    @staticmethod
+    def _dev_video_spec(model_name, device_name):
+        from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+        (model_spec,) = [
+            spec
+            for template in load_templates_from_yaml(
+                _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
+            )
+            for spec in template.expand_to_specs()
+            if spec.model_name == model_name and spec.device_type.name == device_name
+        ]
+        return model_spec
+
+    @pytest.mark.parametrize(
+        "model_name,runner",
+        [
+            ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),
+            ("Wan2.2-I2V-A14B-Diffusers", "tt-wan2.2-i2v"),
+            ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
+            ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
+            ("Wan2.2-I2V-LoRA", "tt-wan2.2-i2v-lora"),
+            ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
+        ],
+    )
+    def test_wan_i2v_variants_use_cpp_server(self, model_name, runner):
+        model_spec = self._dev_video_spec(model_name, "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_ltx_uses_cpp_server(self):
+        # LTX-2.3 is in the dev catalog only.
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-ltx-2.3-distilled"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        assert env_vars["TT_DIT_CACHE_DIR"].startswith(env_vars["CACHE_ROOT"])
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    @pytest.mark.parametrize("device", ["t3k", "galaxy", "p150x8"])
+    def test_mochi_stays_on_python_server_off_blackhole_galaxy(self, device):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="mochi-1-preview",
+            device=device,
+        )
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars.get("SERVER_MODE") != "cpp"
+        assert _docker_ulimit_args(model_spec) == []
+
+    def test_mochi_on_a_blackhole_galaxy_uses_cpp_server(self):
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_SERVICE"] == "video"
+        assert env_vars["MODEL_RUNNER"] == "tt-mochi-1"
+        assert env_vars["DEVICE"] == "bh-galaxy"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+        # The C++ parent throws on the Python server's model name.
+        assert "MODEL" not in env_vars
+
+    def test_mochi_container_gets_no_weight_cache_from_its_spec(self):
+        # Mochi-1 makes noise when its weights come from the tt_dit cache, and its
+        # spec names one for the Python server.
+        model_spec = self._dev_video_spec("mochi-1-preview", "BLACKHOLE_GALAXY")
+        assert "TT_DIT_CACHE_DIR" in model_spec.env_vars
+        runtime_config = RuntimeConfig(
+            model="mochi-1-preview",
+            workflow="server",
+            device="blackhole_galaxy",
+            docker_server=True,
+        )
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.short_uuid", return_value="test123"):
+            docker_command, _ = generate_docker_run_command(model_spec, runtime_config)
+
+        env_settings = [
+            docker_command[i + 1]
+            for i, arg in enumerate(docker_command[:-1])
+            if arg == "-e"
+        ]
+        assert "SERVER_MODE=cpp" in env_settings
+        assert not any(e.startswith("TT_DIT_CACHE_DIR=") for e in env_settings)
+
+    def test_cpp_video_server_gets_a_high_open_file_limit(self):
+        model_spec = self._dev_video_spec("LTX-2.3-distilled", "BLACKHOLE_GALAXY")
+
+        assert _docker_ulimit_args(model_spec) == ["--ulimit", "nofile=1048576:1048576"]
+
+    def test_lora_spec_downloads_a_public_adapter(self, monkeypatch):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH"):
+            monkeypatch.delenv(name, raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["LORA_DOWNLOAD_REPO"] == "lightx2v/Wan2.2-Lightning"
+        assert env_vars["LORA_DOWNLOAD_HIGH"].endswith("high_noise_model.safetensors")
+        assert env_vars["LORA_DOWNLOAD_LOW"].endswith("low_noise_model.safetensors")
+
+    @pytest.mark.parametrize(
+        "missing",
+        [
+            ("LORA_DOWNLOAD_REPO", "LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"),
+            ("LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"),
+            ("LORA_DOWNLOAD_REPO",),
+            ("LORA_DOWNLOAD_HIGH",),
+            ("LORA_DOWNLOAD_LOW",),
+        ],
+    )
+    def test_lora_without_an_adapter_source_fails_before_the_container_starts(
+        self, monkeypatch, missing
+    ):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", *missing):
+            monkeypatch.delenv(name, raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+        for name in missing:
+            monkeypatch.delitem(model_spec.env_vars, name)
+
+        with pytest.raises(
+            ValueError, match="LORA_HIGH_PATH or LORA_LOW_PATH or LORA_DOWNLOAD_REPO"
+        ):
+            get_media_server_docker_env_vars(model_spec)
+
+    def test_weight_switches_reach_the_container(self, monkeypatch):
+        monkeypatch.delenv("LORA_HIGH_PATH", raising=False)
+        monkeypatch.setenv("LORA_LOW_PATH", "/cache_root/lora/low.safetensors")
+        monkeypatch.setenv("LIGHTX2V_LOCAL_DIR", "/cache_root/lightx2v")
+        model_spec = self._dev_video_spec("Wan2.2-I2V-LoRA", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["LORA_LOW_PATH"] == "/cache_root/lora/low.safetensors"
+        assert env_vars["LIGHTX2V_LOCAL_DIR"] == "/cache_root/lightx2v"
+        assert "LORA_HIGH_PATH" not in env_vars
+
+    def test_variants_with_a_default_weight_source_start_without_switches(
+        self, monkeypatch
+    ):
+        for name in ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LIGHTX2V_LOCAL_DIR"):
+            monkeypatch.delenv(name, raising=False)
+        model_spec = self._dev_video_spec("Wan2.2-I2V-Lightning", "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["MODEL_RUNNER"] == "tt-wan2.2-i2v-lightning"
+        assert "LORA_HIGH_PATH" not in env_vars
+
+    @pytest.mark.parametrize(
+        "model, runner",
+        [
+            ("MiniMax-H3-FL2VA", "tt-minimax-h3-fl2va"),
+            ("MiniMax-H3-Ref2VA", "tt-minimax-h3-ref2va"),
+            ("MiniMax-H3-FL2VA-LightX2V", "tt-minimax-h3-fl2va-lightx2v"),
+            ("MiniMax-H3-Ref2VA-LightX2V", "tt-minimax-h3-ref2va-lightx2v"),
+        ],
+    )
+    def test_minimax_h3_uses_cpp_server(self, model, runner):
+        model_spec = self._dev_video_spec(model, "BLACKHOLE_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "bh-galaxy"
+
     def test_non_cpp_media_persists_hf_cache_on_cache_root(self):
         """Whisper (uvicorn media server) must place HF_HOME on the cache_root
         volume so weights survive container restarts."""
@@ -1323,6 +1788,42 @@ class TestMediaServerDockerEnvVars:
 
         assert env_vars.get("SERVER_MODE") != "cpp"
         assert env_vars["HF_HOME"] == "/home/container_app_user/cache_root/huggingface"
+
+    @pytest.mark.parametrize("dev_mode", [True, False])
+    def test_only_dev_mode_fetches_media_urls_from_public_hosts(self, dev_mode):
+        runtime_config = RuntimeConfig(
+            model="Wan2.2-I2V-A14B-Diffusers",
+            workflow="spec_tests",
+            device="blackhole_galaxy",
+            dev_mode=dev_mode,
+        )
+
+        env_vars = get_dev_mode_media_server_env_vars(runtime_config)
+
+        if dev_mode:
+            assert env_vars == {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
+        else:
+            assert env_vars == {}
+
+    @pytest.mark.parametrize("dev_mode", [True, False])
+    def test_cpp_dev_mode_fetches_media_urls_from_invalid_names_only(self, dev_mode):
+        model_spec, _, _ = get_runtime_model_spec(
+            model="stable-diffusion-xl-base-1.0",
+            device="n150",
+        )
+        runtime_config = RuntimeConfig(
+            model="stable-diffusion-xl-base-1.0",
+            workflow="spec_tests",
+            device="n150",
+            dev_mode=dev_mode,
+        )
+
+        env_vars = get_dev_mode_media_server_env_vars(runtime_config, model_spec)
+
+        if dev_mode:
+            assert env_vars == {"MEDIA_URL_ALLOWED_DOMAINS": "*.invalid"}
+        else:
+            assert env_vars == {}
 
 
 class TestSecretsHandling:

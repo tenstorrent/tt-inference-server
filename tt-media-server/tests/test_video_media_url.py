@@ -14,14 +14,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import PIL.Image
 import pytest
+from config.settings import settings
 from domain.video_generate_request import VideoGenerateRequest
 from domain.video_i2v_generate_request import (
+    MAX_IMAGE_BYTES,
     ImagePromptEntry,
     VideoI2VGenerateRequest,
 )
 from fastapi import HTTPException
 from open_ai_api.video import (
+    _check_request_media,
+    _enforce_inline_media_total,
     _resolve_image_prompt_urls,
+    _submit_video_request,
     submit_generate_video_i2v_request,
 )
 from utils.image_manager import ImageManager
@@ -53,9 +58,39 @@ class TestImagePromptEntryAcceptsUrls:
         entry = ImagePromptEntry(image=_TINY_PNG_BASE64, frame_pos=0)
         assert entry.image == _TINY_PNG_BASE64
 
-    def test_garbage_string_is_still_rejected(self):
-        with pytest.raises(Exception):
-            ImagePromptEntry(image="not-a-url-and-not-base64!!", frame_pos=0)
+    def test_garbage_string_is_rejected_at_submit(self):
+        request = VideoI2VGenerateRequest(
+            prompt="p",
+            image_prompts=[{"image": "not-a-url-and-not-base64!!", "frame_pos": 0}],
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            _check_request_media(request)
+        assert exc_info.value.status_code == 422
+
+
+def _i2v(*images: str) -> VideoI2VGenerateRequest:
+    return VideoI2VGenerateRequest(
+        prompt="p",
+        image_prompts=[
+            {"image": image, "frame_pos": index} for index, image in enumerate(images)
+        ],
+    )
+
+
+class TestInlineMediaTotal:
+    def test_total_at_cap_accepted(self):
+        with patch("open_ai_api.video.MAX_INLINE_MEDIA_LEN", 2 * len(_TINY_PNG_BASE64)):
+            _enforce_inline_media_total(_i2v(_TINY_PNG_BASE64, _TINY_PNG_BASE64))
+
+    def test_i2v_inline_images_counted(self):
+        with patch("open_ai_api.video.MAX_INLINE_MEDIA_LEN", 10):
+            with pytest.raises(HTTPException) as exc_info:
+                _enforce_inline_media_total(_i2v(_TINY_PNG_BASE64))
+        assert exc_info.value.status_code == 413
+
+    def test_url_images_not_counted(self):
+        with patch("open_ai_api.video.MAX_INLINE_MEDIA_LEN", len(_TINY_PNG_BASE64)):
+            _enforce_inline_media_total(_i2v(_TINY_PNG_BASE64, _URL))
 
 
 class TestResolveImagePromptUrls:
@@ -110,15 +145,14 @@ class TestResolveImagePromptUrls:
         assert exc_info.value.status_code == status
 
     async def test_oversized_download_is_rejected_with_413(self):
-        # 8,000,000 bytes base64-encode past the 10,000,000-char field cap;
-        # without the endpoint check this would 202 and then fail validation
+        # Without the endpoint check this would 202 and then fail validation
         # inside an SP-runner worker mid-job.
         request = VideoI2VGenerateRequest(
             prompt="p", image_prompts=[{"image": _URL, "frame_pos": 0}]
         )
         with patch(
             "open_ai_api.video.download_media_url",
-            new=AsyncMock(return_value=b"x" * 8_000_000),
+            new=AsyncMock(return_value=b"x" * (MAX_IMAGE_BYTES + 1)),
         ):
             with pytest.raises(HTTPException) as exc_info:
                 await _resolve_image_prompt_urls(request)
@@ -135,8 +169,9 @@ class TestResolveImagePromptUrls:
             "open_ai_api.video.download_media_url",
             new=AsyncMock(return_value=b"<html>not an image</html>"),
         ):
-            with pytest.raises(HTTPException) as exc_info:
-                await _resolve_image_prompt_urls(request)
+            await _resolve_image_prompt_urls(request)
+        with pytest.raises(HTTPException) as exc_info:
+            _check_request_media(request)
         assert exc_info.value.status_code == 422
 
 
@@ -171,3 +206,20 @@ class TestSubmitPathResolvesUrls:
             )
         assert response.status_code == 202
         mock_resolve.assert_awaited_once_with(request)
+
+    async def test_job_echoes_the_url_not_the_downloaded_base64(self, monkeypatch):
+        monkeypatch.setattr(settings, "use_async_video", True)
+        mock_service = MagicMock()
+        mock_service.create_job = AsyncMock(return_value={"id": "job_1"})
+        request = VideoI2VGenerateRequest(
+            prompt="p", image_prompts=[{"image": _URL, "frame_pos": 0}]
+        )
+        with patch(
+            "open_ai_api.video.download_media_url",
+            new=AsyncMock(return_value=_TINY_PNG_BYTES),
+        ):
+            await _submit_video_request(request, mock_service)
+
+        echoed = mock_service.create_job.await_args.kwargs["request_parameters"]
+        assert echoed["image_prompts"][0]["image"] == _URL.split("?")[0]
+        assert request.image_prompts[0].image == _TINY_PNG_BASE64

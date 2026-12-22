@@ -33,23 +33,14 @@ bool isImageService();
 /** True when model_service() == TTS. */
 bool isTtsService();
 
+/** True when model_service() == VIDEO. */
+bool isVideoService();
+
 /** Get runner type string based on current model service configuration. */
 std::string runnerType();
 
 /** Number of worker processes = number of bracket pairs in DEVICE_IDS. */
 size_t numWorkers();
-
-/**
- * Size of the process-wide ThreadPool that fronts inference dispatch (used by
- * `tt::utils::controllerCallbackPool()` on the image/media sync path; the
- * embedding path is callback-based and does not use it). HTTP requests block
- * one of these threads for the full inference latency, so this caps the
- * in-flight dispatch concurrency. From `CALLBACK_POOL_THREADS`; if unset or 0,
- * auto-scales to `max(numWorkers(), CALLBACK_POOL_THREADS_MIN)` and is clamped
- * to `CALLBACK_POOL_THREADS_MAX`. Auto-scaling ensures the pool never silently
- * caps below the per-deploy `DEVICE_IDS` worker count (e.g. 32 on Galaxy).
- */
-size_t callbackPoolThreads();
 
 /** Max wait (ms) to fill a batch. From MAX_BATCH_DELAY_TIME_MS. Default:
  * defaults::MAX_BATCH_DELAY_TIME_MS. */
@@ -315,6 +306,12 @@ std::string ttMediaTaskQueueName();
 /** Media payload result queue name from TT_MEDIA_RESULT_QUEUE. */
 std::string ttMediaResultQueueName();
 
+/** Embedding task queue name from TT_EMBEDDING_TASK_QUEUE. */
+std::string ttEmbeddingTaskQueueName();
+
+/** Embedding result queue name from TT_EMBEDDING_RESULT_QUEUE. */
+std::string ttEmbeddingResultQueueName();
+
 /** Memory request queue name from TT_MEMORY_REQUEST_QUEUE. Default:
  * defaults::TT_MEMORY_REQUEST_QUEUE. */
 std::string ttMemoryRequestQueueName();
@@ -450,6 +447,11 @@ BlazeConfig blazeConfig();
  * MODEL_RUNNER_TYPE, MAX_BATCH_SIZE, SDXL_IMAGE_RESOLUTION. Implemented in
  * src/config/settings.cpp. */
 ImageConfig imageEngineConfig();
+
+/** Build VideoConfig from environment variables. Reads MODEL_RUNNER_TYPE.
+ * Accepted values: video_device (the default; MODEL_RUNNER names the model) and
+ * video_mock (no device). Throws for anything else. */
+VideoConfig videoEngineConfig();
 
 /** Build TtsConfig from environment variables and runtime settings.
  * Implemented in src/config/settings.cpp. */

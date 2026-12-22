@@ -3,10 +3,22 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 
-"""Promote exact release-scoped dev leaves into a leaf-granular prod catalog."""
+"""Promote exact release-scoped dev leaves into a leaf-granular prod catalog.
+
+The scope is every ``release`` row of models-ci-config.json, or with
+``--release-input`` only the rows that file lists (scripts/release/release_input.py).
+A row built from this repository is pinned to ``--tt-metal-commit`` and
+``--vllm-commit``. A row served from the agentic-models image is pinned to the
+commits in the tag of that image (scripts/release/agentic_models.py), so those two
+flags are needed only when the scope holds a built row. Such a row also gets
+``code_revision``, the agentic-models commit the image was built from
+(``--agentic-code-revision``, read from the image by the tt-shield run), when the
+release knows it: its code link then shows the code inside the released image.
+"""
 
 import argparse
 import json
+import re
 import sys
 import tempfile
 from copy import deepcopy
@@ -22,11 +34,22 @@ from yaml import YAMLError as PyYAMLError
 # Add repo root to path for direct script execution.
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from scripts.release.agentic_models import (  # noqa: E402
+    AGENTIC_IMAGE_KEY,
+    AGENTIC_MODELS_IMAGE_SOURCE,
+    IMAGE_SOURCE_KEY,
+    agentic_image_from_ci_config,
+    is_agentic_models_spec,
+    parse_agentic_image,
+)
 from scripts.release.model_spec_resolver import (  # noqa: E402
     LeafIdentity,
-    collect_release_combos,
     load_dev_model_spec_sources,
     resolve_release_combos,
+)
+from scripts.release.release_input import (  # noqa: E402
+    collect_release_scope,
+    load_release_input,
 )
 from workflows.model_spec import (  # noqa: E402
     MODEL_SPEC_CATALOG_FILES,
@@ -42,7 +65,8 @@ DEFAULT_CI_CONFIG = REPO_ROOT / ".github" / "workflows" / "models-ci-config.json
 DEFAULT_DEV_DIR = REPO_ROOT / "workflows" / "model_specs" / "dev"
 DEFAULT_PROD_DIR = REPO_ROOT / "workflows" / "model_specs" / "prod"
 
-_PIN_FIELDS = ("version", "tt_metal_commit", "vllm_commit")
+_PIN_FIELDS = ("version", "tt_metal_commit", "vllm_commit", "code_revision")
+_FULL_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def _round_trip_yaml() -> YAML:
@@ -206,6 +230,7 @@ def _inject_pins(
     version: str,
     tt_metal_commit: str,
     vllm_commit: str | None,
+    code_revision: str | None = None,
 ) -> None:
     for field in _PIN_FIELDS:
         leaf.pop(field, None)
@@ -220,6 +245,8 @@ def _inject_pins(
     ]
     if vllm_commit is not None:
         pins.append(("vllm_commit", vllm_commit))
+    if code_revision is not None:
+        pins.append(("code_revision", code_revision))
     for offset, (key, value) in enumerate(pins):
         leaf.insert(
             insert_at + offset,
@@ -344,35 +371,93 @@ def _require_non_empty(name: str, value: str | None) -> str:
     return value
 
 
+def _is_agentic(item) -> bool:
+    return item.combo.image_source == AGENTIC_MODELS_IMAGE_SOURCE
+
+
+def _require_marks_match_catalog(resolved) -> None:
+    """A row's pins follow its mark and its image name follows its implementation.
+
+    The two must agree, or a leaf would be pinned to commits its image does not have.
+    """
+    for item in resolved:
+        if _is_agentic(item) == is_agentic_models_spec(item.model_spec):
+            continue
+        mark = f'"{IMAGE_SOURCE_KEY}": "{AGENTIC_MODELS_IMAGE_SOURCE}"'
+        if _is_agentic(item):
+            raise ValueError(
+                f"Release entry {item.identity!r} is marked {mark}, but its "
+                f"implementation lives in {item.model_spec.impl.repo_url}"
+            )
+        raise ValueError(
+            f"Release entry {item.identity!r} is served from the agentic-models image "
+            f"and its row in models-ci-config.json is not marked {mark}"
+        )
+
+
 def promote(
     ci_config_path,
     dev_dir,
     prod_dir,
     *,
-    tt_metal_commit,
     version,
+    tt_metal_commit=None,
     vllm_commit=None,
     dry_run=False,
+    release_input=None,
+    agentic_image=None,
+    agentic_code_revision=None,
 ) -> dict:
-    """Plan, validate, and optionally write exact leaf promotion."""
+    """Plan, validate, and optionally write exact leaf promotion.
+
+    ``release_input`` (a ``ReleaseInput``) limits the scope to the entries it lists;
+    without it every release row is promoted. ``agentic_image`` names the image the
+    agentic-models entries are pinned to; without it the CI configuration's
+    ``agentic_image`` line is used. ``agentic_code_revision`` is the agentic-models
+    commit that image was built from; the agentic-models entries get it as
+    ``code_revision``. Empty when the release does not know it: they then link at
+    the revision their implementation names.
+    """
     version = _require_non_empty("version", version)
-    tt_metal_commit = _require_non_empty("tt_metal_commit", tt_metal_commit)
+    agentic_code_revision = (agentic_code_revision or "").strip() or None
+    if agentic_code_revision and not _FULL_COMMIT_RE.fullmatch(agentic_code_revision):
+        raise ValueError(
+            f"agentic_code_revision must be a full commit (40 hex), "
+            f"got {agentic_code_revision!r}"
+        )
 
     ci_config = json.loads(Path(ci_config_path).read_text())
-    combos = collect_release_combos(ci_config)
+    if release_input is not None:
+        release_input.require_version(version)
+    combos = collect_release_scope(ci_config, release_input)
     sources = load_dev_model_spec_sources(Path(dev_dir))
     resolved = resolve_release_combos(combos, sources)
+    _require_marks_match_catalog(resolved)
 
     # resolve_release_combos() rejects two selectors that collide on one
     # identity, so this index keeps every resolved entry.
     resolved_by_identity = {item.identity: item for item in resolved}
 
-    needs_vllm = any(
-        item.combo.engine == InferenceEngine.VLLM
-        for item in resolved_by_identity.values()
-    )
-    if needs_vllm:
+    # The typed commits pin the entries built from this repository; an entry
+    # served from the agentic-models image is pinned to that image's own commits.
+    built = [item for item in resolved if not _is_agentic(item)]
+    if built:
+        tt_metal_commit = _require_non_empty("tt_metal_commit", tt_metal_commit)
+    if any(item.combo.engine == InferenceEngine.VLLM for item in built):
         vllm_commit = _require_non_empty("vllm_commit", vllm_commit)
+
+    agentic_pins = None
+    if any(_is_agentic(item) for item in resolved):
+        agentic_pins = (
+            parse_agentic_image(agentic_image)
+            if agentic_image
+            else agentic_image_from_ci_config(ci_config)
+        )
+        if agentic_pins is None:
+            raise ValueError(
+                f"The release holds an entry served from the agentic-models image and "
+                f"{ci_config_path} has no {AGENTIC_IMAGE_KEY} line to take its pins from"
+            )
 
     raw_dev_documents = {}
     promoted_leaves = {}
@@ -402,14 +487,23 @@ def promote(
                 f"Source provenance mismatch: expected {identity!r}, "
                 f"found {actual_identity!r}"
             )
-        _inject_pins(
-            leaf,
-            version=version,
-            tt_metal_commit=tt_metal_commit,
-            vllm_commit=vllm_commit
-            if item.combo.engine == InferenceEngine.VLLM
-            else None,
-        )
+        if _is_agentic(item):
+            _inject_pins(
+                leaf,
+                version=version,
+                tt_metal_commit=agentic_pins.tt_metal_commit,
+                vllm_commit=agentic_pins.vllm_commit,
+                code_revision=agentic_code_revision,
+            )
+        else:
+            _inject_pins(
+                leaf,
+                version=version,
+                tt_metal_commit=tt_metal_commit,
+                vllm_commit=vllm_commit
+                if item.combo.engine == InferenceEngine.VLLM
+                else None,
+            )
         promoted_leaves[identity] = leaf
         target_filenames[identity] = item.source_path.name
 
@@ -573,9 +667,35 @@ def main(argv=None) -> int:
     parser.add_argument("--ci-config", type=Path, default=DEFAULT_CI_CONFIG)
     parser.add_argument("--dev-dir", type=Path, default=DEFAULT_DEV_DIR)
     parser.add_argument("--prod-dir", type=Path, default=DEFAULT_PROD_DIR)
-    parser.add_argument("--tt-metal-commit", required=True)
+    parser.add_argument(
+        "--tt-metal-commit",
+        default=None,
+        help="tt-metal commit of the entries built from this repository "
+        "(not needed when every entry is served from the agentic-models image)",
+    )
     parser.add_argument("--version", required=True)
     parser.add_argument("--vllm-commit", default=None)
+    parser.add_argument(
+        "--release-input",
+        type=Path,
+        default=None,
+        help="release_input.yaml: promote only the release rows it lists "
+        "(default: every release row of --ci-config)",
+    )
+    parser.add_argument(
+        "--agentic-image",
+        default=None,
+        help="Exact tag of the agentic-models image the release publishes "
+        "(default: the agentic_image line of --ci-config)",
+    )
+    parser.add_argument(
+        "--agentic-code-revision",
+        default=None,
+        help="agentic-models commit the released image was built from (its label, "
+        "as the tt-shield run recorded it). Written as code_revision into the "
+        "entries served from that image, for their code links. Empty: they link at "
+        "the revision their implementation names",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true", dest="json_output")
     args = parser.parse_args(argv)
@@ -589,6 +709,11 @@ def main(argv=None) -> int:
             version=args.version,
             vllm_commit=args.vllm_commit,
             dry_run=args.dry_run,
+            release_input=(
+                load_release_input(args.release_input) if args.release_input else None
+            ),
+            agentic_image=args.agentic_image,
+            agentic_code_revision=args.agentic_code_revision,
         )
     except (OSError, PyYAMLError, RuamelYAMLError, ValueError) as exc:
         if args.json_output:

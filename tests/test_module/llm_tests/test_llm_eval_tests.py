@@ -127,6 +127,137 @@ def _command_model_kwargs(command):
 # --- eval command and model-specific request contracts -----------------------
 
 
+def test_fewshot_as_multiturn_none_keeps_the_command_line_unchanged():
+    """An unset fewshot_as_multiturn passes no flag, so every existing config
+    builds exactly the command it built before the field existed."""
+    from dataclasses import replace
+
+    task = EvalTask(task_name="mmlu_pro", num_fewshot=5)
+    assert task.fewshot_as_multiturn is None
+    baseline = [str(part) for part in _build_eval_test_command(task)]
+    assert "--fewshot_as_multiturn" not in baseline
+    assert "--apply_chat_template" in baseline
+    explicit_none = replace(task, fewshot_as_multiturn=None)
+    assert [str(part) for part in _build_eval_test_command(explicit_none)] == baseline
+
+
+@pytest.mark.parametrize("value, flag", [(False, "false"), (True, "true")])
+def test_fewshot_as_multiturn_is_passed_when_set(value, flag):
+    task = EvalTask(task_name="mmlu_pro", num_fewshot=5, fewshot_as_multiturn=value)
+    command = [str(part) for part in _build_eval_test_command(task)]
+    assert command[command.index("--fewshot_as_multiturn") + 1] == flag
+    baseline = [
+        str(part)
+        for part in _build_eval_test_command(
+            EvalTask(task_name="mmlu_pro", num_fewshot=5)
+        )
+    ]
+    assert [p for p in command if p not in ("--fewshot_as_multiturn", flag)] == baseline
+
+
+def test_client_concurrency_override_replaces_num_concurrent_and_clamp(monkeypatch):
+    """TT_EVAL_CLIENT_CONCURRENCY (bring-your-own-server GPU runs) sets
+    num_concurrent past the device_model_spec clamp; unset changes nothing."""
+
+    def num_concurrent():
+        command = [
+            str(p) for p in _build_eval_test_command(EvalTask(task_name="mmlu_pro"))
+        ]
+        args = dict(
+            i.split("=", 1)
+            for i in command[command.index("--model_args") + 1].split(",")
+        )
+        return args["num_concurrent"]
+
+    monkeypatch.delenv("TT_EVAL_CLIENT_CONCURRENCY", raising=False)
+    assert num_concurrent() == "1"  # clamped to max_concurrency=1
+    monkeypatch.setenv("TT_EVAL_CLIENT_CONCURRENCY", "")
+    assert num_concurrent() == "1"
+    monkeypatch.setenv("TT_EVAL_CLIENT_CONCURRENCY", "256")
+    assert num_concurrent() == "256"
+
+
+def test_batch_size_is_clamped_to_the_device_cap_for_every_client():
+    """lmms-eval's openai_compatible client ignores num_concurrent and keeps
+    min(batch_size, 32) requests in flight, so its batch is clamped to the
+    device concurrency like lm-eval's."""
+
+    def batch_size(task):
+        command = [str(p) for p in _build_eval_test_command(task)]
+        return command[command.index("--batch_size") + 1]
+
+    assert batch_size(EvalTask(task_name="mmlu_pro", batch_size=64)) == "1"
+    vision = EvalTask(
+        task_name="chartqapro",
+        eval_class="openai_compatible",
+        workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+        apply_chat_template=False,
+        use_chat_api=True,
+        batch_size=2048,
+    )
+    assert batch_size(vision) == "1"
+
+
+def test_mistral_7b_mmlu_pro_runs_single_turn():
+    """Mistral's template rejects consecutive user turns, which mmlu_pro's
+    multiturn few-shot layout produces (its examples carry the answer in the
+    user turn); only that task opts out."""
+    tasks = {
+        t.task_name: t
+        for t in _eval_config_map["mistralai/Mistral-7B-Instruct-v0.3"].tasks
+    }
+    assert tasks["mmlu_pro"].fewshot_as_multiturn is False
+    assert tasks["ifeval"].fewshot_as_multiturn is None
+    others = [
+        (repo, t.task_name)
+        for repo, cfg in _eval_config_map.items()
+        for t in cfg.tasks
+        if getattr(t, "fewshot_as_multiturn", None) is not None
+        and repo != "mistralai/Mistral-7B-Instruct-v0.3"
+    ]
+    assert others == []
+
+
+@pytest.mark.parametrize("task_name", ["r1_aime24", "r1_math500", "r1_gpqa_diamond"])
+def test_qwq_r1_requests_get_a_full_length_generation_timeout(task_name):
+    """Every QwQ-32B r1 task sends the same per-request timeout, and it covers
+    a max_gen_toks=32768 generation at the measured P300X2 rate.
+
+    r1_gpqa_diamond used to carry no timeout, so it fell back to lm-eval's
+    1800 s default while its siblings sent 3600 s; Shield run 38323771398 lost
+    22/198 gpqa requests to client timeouts. A timeout below a full-length
+    generation cuts the response, which a like-for-like run must never do.
+    """
+    from reference_config.evals import eval_config
+
+    task = next(
+        t for t in _eval_config_map["Qwen/QwQ-32B"].tasks if t.task_name == task_name
+    )
+    command = _build_eval_test_command(
+        task, hf_model_repo="Qwen/QwQ-32B", model_id="QwQ-32B", max_context=40960
+    )
+    model_kwargs = _command_model_kwargs(command)
+    assert "timeout" in model_kwargs, f"{task_name} falls back to lm-eval's 1800 s"
+    timeout = int(model_kwargs["timeout"])
+    assert timeout == getattr(eval_config, "QWQ_R1_REQUEST_TIMEOUT_S", None)
+    # 32768 tokens at the p10 per-request rate (6.2 tok/s) is 5285 s; the
+    # constant doubles that for scheduler queueing under KV oversubscription.
+    assert timeout >= 2 * 32768 / 6.2
+
+
+def test_mimo_gpqa_request_timeout_covers_a_full_length_generation():
+    """MiMo-V2.6-Flash r1_gpqa_diamond streams up to max_gen_toks (400K) per
+    request. At 7200 s, Shield run 39472309296 cut three Blackhole Galaxy streams
+    short and lm_eval failed the task; the timeout must cover max_gen_toks at
+    30 ms/token, the Galaxy's host-sampled decode (13.5 ms/token on device)."""
+    task = next(
+        t
+        for t in _eval_config_map["XiaomiMiMo/MiMo-V2.6-Flash-MOPD"].tasks
+        if t.task_name == "r1_gpqa_diamond"
+    )
+    assert int(task.model_kwargs["timeout"]) >= task.gen_kwargs["max_gen_toks"] * 0.030
+
+
 class TestEvalCommand:
     @pytest.mark.parametrize("field", ["wall_clock_timeout_seconds", "max_attempts"])
     @pytest.mark.parametrize("value", [0, -1, True, 1.5])
@@ -522,6 +653,64 @@ class TestResultLoading:
         assert results == {"gpqa": {"acc,none": 0.9}}
         assert counts == ({"gpqa": new_count} if new_count is not None else {})
 
+    def test_mmlu_pro_group_count_feeds_the_noise_rule(self, tmp_path):
+        """lm-eval writes n-samples for mmlu_pro's 14 leaf subjects only. Its
+        group exact_match is the size-weighted mean of the leaves (one binomial
+        over every question), so the group's n is the leaf sum, which
+        _entry_sample_counts derives through group_subtasks and the noise rule
+        then uses for the single-key mmlu_pro score."""
+        subjects = {  # the real MMLU-Pro test split sizes (12,032 questions)
+            "biology": 717, "business": 789, "chemistry": 1132,
+            "computer_science": 410, "economics": 844, "engineering": 969,
+            "health": 818, "history": 381, "law": 1101, "math": 1351,
+            "other": 924, "philosophy": 499, "physics": 1299, "psychology": 798,
+        }  # fmt: skip
+        leaves = {f"mmlu_pro_{name}": n for name, n in subjects.items()}
+        correct = {leaf: n // 9 for leaf, n in leaves.items()}
+        group = sum(correct.values()) / sum(leaves.values())
+        results = {
+            "mmlu_pro": {"exact_match,custom-extract": group, "alias": "mmlu_pro"}
+        }
+        results.update(
+            {
+                leaf: {"exact_match,custom-extract": correct[leaf] / n}
+                for leaf, n in leaves.items()
+            }
+        )
+        path = tmp_path / "results_mmlu_pro.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "results": results,
+                    "configs": {
+                        leaf: {"task": leaf, "dataset_path": "TIGER-Lab/MMLU-Pro"}
+                        for leaf in leaves
+                    },
+                    "group_subtasks": {"mmlu_pro": list(leaves)},
+                    "n-samples": {
+                        leaf: {"original": n, "effective": n}
+                        for leaf, n in leaves.items()
+                    },
+                }
+            )
+        )
+
+        _, counts = mod.load_eval_results([str(path)])
+
+        assert counts["mmlu_pro"] == 12032
+        # Size-weighted: the group score is pooled correct / pooled n.
+        assert group == pytest.approx(
+            sum(
+                results[leaf]["exact_match,custom-extract"] * n
+                for leaf, n in leaves.items()
+            )
+            / 12032
+        )
+        assert (
+            mod.binomial_noise_n(["exact_match,custom-extract"], "mmlu_pro", counts)
+            == 12032.0
+        )
+
 
 # --- orchestration -----------------------------------------------------------
 
@@ -829,6 +1018,82 @@ class TestDeadlineReachesRunCommand:
         assert rc == 0
         assert seen.get("timeout_seconds") == 3600
 
+    def test_subprocess_always_carries_an_api_key(self):
+        """A --no-auth server hands the harness no token; the OpenAI SDK client
+        lmms-eval builds still needs a key, so the subprocess gets a placeholder,
+        and a real token is passed through unchanged."""
+        _, seen = self._invoke(EvalTask(task_name="mmmu_val"))
+        assert seen["env"]["OPENAI_API_KEY"] == "no-auth"
+        seen = {}
+
+        def fake_run_command(**kwargs):
+            seen.update(kwargs)
+            return 0
+
+        with patch(f"{_MOD}.build_eval_command", return_value=["echo", "x"]), patch(
+            f"{_MOD}.run_command", side_effect=fake_run_command
+        ):
+            mod._run_eval_task(
+                _ctx(),
+                EvalTask(task_name="mmmu_val"),
+                "jwt-token",
+                output_path=tmp_output_path(),
+            )
+        assert seen["env"]["OPENAI_API_KEY"] == "jwt-token"
+
+    def _ctx_in_mode(self, mode):
+        ctx = _ctx()
+        ctx.runtime_config = SimpleNamespace(limit_samples_mode=mode)
+        return ctx
+
+    def _invoke_in(self, ctx, task):
+        seen = {}
+
+        def fake_run_command(**kwargs):
+            seen.update(kwargs)
+            return 0
+
+        with patch(f"{_MOD}.build_eval_command", return_value=["echo", "x"]), patch(
+            f"{_MOD}.run_command", side_effect=fake_run_command
+        ):
+            mod._run_eval_task(ctx, task, "", output_path=tmp_output_path())
+        return seen
+
+    def test_per_mode_deadline_bounds_only_its_mode(self):
+        task = EvalTask(
+            task_name="aime25",
+            wall_clock_timeout_seconds_map={EvalLimitMode.CI_NIGHTLY: 3600},
+        )
+        nightly = self._invoke_in(self._ctx_in_mode("ci-nightly"), task)
+        assert nightly.get("timeout_seconds") == 3600
+        # A full run (no limit mode) and an unlisted mode stay unbounded.
+        assert "timeout_seconds" not in self._invoke_in(_ctx(), task)
+        assert "timeout_seconds" not in self._invoke_in(
+            self._ctx_in_mode("ci-long"), task
+        )
+
+    def test_unlisted_mode_falls_back_to_the_task_deadline(self):
+        task = EvalTask(
+            task_name="aime25",
+            wall_clock_timeout_seconds=7200,
+            wall_clock_timeout_seconds_map={EvalLimitMode.CI_NIGHTLY: 3600},
+        )
+        assert self._invoke_in(_ctx(), task).get("timeout_seconds") == 7200
+        nightly = self._invoke_in(self._ctx_in_mode("ci-nightly"), task)
+        assert nightly.get("timeout_seconds") == 3600
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {EvalLimitMode.CI_NIGHTLY: 0},
+            {EvalLimitMode.CI_NIGHTLY: 1.5},
+            {"ci-nightly": 60},
+        ],
+    )
+    def test_per_mode_deadline_is_validated(self, bad):
+        with pytest.raises(ValueError):
+            EvalTask(task_name="aime25", wall_clock_timeout_seconds_map=bad)
+
     def test_absent_deadline_leaves_execution_unbounded(self):
         rc, seen = self._invoke(EvalTask(task_name="aime25"))
         assert rc == 0
@@ -1135,14 +1400,75 @@ class TestEvalRequestOverrides:
                 EvalTask(task_name="r1_gpqa_diamond", thinking=False)
             )
 
-    def test_lmms_eval_tasks_are_rejected(self, monkeypatch):
+    def test_lmms_eval_tasks_need_the_openai_sdk_client(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_BASE", "restore-me")
         task = EvalTask(
             task_name="vision_task",
             workflow_venv_type=WorkflowVenvType.EVALS_VISION,
             request_body={"top_k": 20},
         )
-        with pytest.raises(ValueError, match="request-overrides"):
+        with pytest.raises(ValueError, match="openai-SDK"):
+            _build_eval_test_command(task)
+
+    def test_lmms_eval_openai_compatible_launches_the_wrapper(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_BASE", "restore-me")
+        task = EvalTask(
+            task_name="vision_task",
+            eval_class="openai_compatible",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            apply_chat_template=False,
+            use_chat_api=True,
+            thinking=False,
+        )
+        ours, theirs = self._wrapper_args(_build_eval_test_command(task))
+        assert ours == [
+            "--request-body",
+            '{"chat_template_kwargs": {"enable_thinking": false}}',
+            "--harness",
+            "lmms-eval",
+        ]
+        assert theirs[:4] == ["--tasks", "vision_task", "--model", "openai_compatible"]
+        # the override is not smuggled through lmms-eval's own argument strings
+        for flag in ("--model_args", "--gen_kwargs"):
+            assert "chat_template_kwargs" not in theirs[theirs.index(flag) + 1]
+
+    def test_lmms_eval_request_timeout_rides_the_wrapper(self, monkeypatch):
+        """request_timeout alone launches the wrapper, which gives every
+        request a real HTTP timeout; the no-op "timeout" model arg is not it."""
+        monkeypatch.setenv("OPENAI_API_BASE", "restore-me")
+        task = EvalTask(
+            task_name="vision_task",
+            eval_class="openai_compatible",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            apply_chat_template=False,
+            use_chat_api=True,
+            request_timeout=3600,
+        )
+        ours, theirs = self._wrapper_args(_build_eval_test_command(task))
+        assert ours == [
+            "--request-body",
+            "{}",
+            "--harness",
+            "lmms-eval",
+            "--request-timeout",
+            "3600",
+        ]
+        assert "timeout" not in _command_model_kwargs(theirs)
+
+    def test_request_timeout_on_an_lm_eval_task_is_rejected(self):
+        with pytest.raises(ValueError, match="only lmms-eval tasks"):
+            _build_eval_test_command(
+                EvalTask(task_name="r1_gpqa_diamond", request_timeout=3600)
+            )
+
+    def test_lmms_eval_request_timeout_needs_the_openai_sdk_client(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_BASE", "restore-me")
+        task = EvalTask(
+            task_name="vision_task",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            request_timeout=3600,
+        )
+        with pytest.raises(ValueError, match="openai-SDK"):
             _build_eval_test_command(task)
 
     def test_mismatched_serving_switch_warns(self, caplog):
@@ -1161,3 +1487,107 @@ class TestEvalRequestOverrides:
         with caplog.at_level("WARNING"):
             build_eval_command(task, model_spec, "P300x2", "/tmp/evals", 8000)
         assert "set thinking_kwarg to match" in caplog.text
+
+
+def test_noise_rule_lives_in_a_dependency_free_module():
+    """llm_eval_tests re-exports the rule from workflow_module.eval_noise, which
+    tools outside the eval venvs (scripts/gpu_reference_colab) import without
+    third-party packages."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from test_module.llm_tests import llm_eval_tests as mod
+    from workflow_module import eval_noise
+
+    for name in (
+        "binomial_noise_n",
+        "noise_aware_check",
+        "NOISE_Z",
+        "BINOMIAL_METRICS",
+    ):
+        assert getattr(mod, name) is getattr(eval_noise, name)
+    repo = Path(__file__).resolve().parents[3]
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "import workflow_module.eval_noise as m; "
+        "third = {'requests', 'pydantic', 'yaml', 'jinja2', 'numpy'} & set(sys.modules); "
+        "assert not third, third; print(m.NOISE_Z)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(repo)], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "1.96"
+
+
+class TestEvalSubprocessEnv:
+    """What _run_eval_task hands the lm-eval / lmms-eval subprocess."""
+
+    def _env_for(self, task, auth_token, tmp_path, monkeypatch):
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("LMMS_EVAL_PLUGINS", raising=False)
+        ctx = SimpleNamespace(
+            model_spec=SimpleNamespace(model_id="m", hf_model_repo="org/m"),
+            runtime_config=SimpleNamespace(),
+            server_port=8000,
+            server_host="127.0.0.1",
+            device="N150",
+        )
+        seen = {}
+
+        def run_command(command, logger, env, **kwargs):
+            seen["env"] = env
+            return 0
+
+        with patch(f"{_MOD}._prepare_eval_tokenizer", return_value=None), patch(
+            f"{_MOD}.build_eval_command", return_value=["cmd"]
+        ), patch(f"{_MOD}.run_command", side_effect=run_command):
+            assert mod._run_eval_task(ctx, task, auth_token, output_path=tmp_path) == 0
+        return seen["env"]
+
+    def test_vision_task_without_auth_gets_a_placeholder_key_and_the_plugin(
+        self, tmp_path, monkeypatch
+    ):
+        task = SimpleNamespace(
+            task_name="mmmu_pro_standard",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            eval_class="openai_compatible_tt",
+        )
+        env = self._env_for(task, "", tmp_path, monkeypatch)
+        assert env["OPENAI_API_KEY"] == "no-auth"
+        assert "tt_lmms_plugins" in env["LMMS_EVAL_PLUGINS"]
+        assert any(
+            p.endswith("llm_module/lmms_plugins")
+            for p in env["PYTHONPATH"].split(os.pathsep)
+        )
+
+    def test_stock_client_vision_task_does_not_load_the_plugin(
+        self, tmp_path, monkeypatch
+    ):
+        task = SimpleNamespace(
+            task_name="chartqa",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            eval_class="openai_compatible",
+        )
+        env = self._env_for(task, "", tmp_path, monkeypatch)
+        assert env["OPENAI_API_KEY"] == "no-auth"
+        assert "LMMS_EVAL_PLUGINS" not in env
+
+    def test_auth_token_wins_over_the_placeholder(self, tmp_path, monkeypatch):
+        task = SimpleNamespace(
+            task_name="mmmu_pro_standard",
+            workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+            eval_class="openai_compatible_tt",
+        )
+        env = self._env_for(task, "secret", tmp_path, monkeypatch)
+        assert env["OPENAI_API_KEY"] == "secret"
+
+    def test_text_task_does_not_load_the_plugin(self, tmp_path, monkeypatch):
+        task = SimpleNamespace(
+            task_name="r1_gpqa_diamond",
+            workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+        )
+        env = self._env_for(task, "", tmp_path, monkeypatch)
+        assert env["OPENAI_API_KEY"] == "no-auth"
+        assert "LMMS_EVAL_PLUGINS" not in env
