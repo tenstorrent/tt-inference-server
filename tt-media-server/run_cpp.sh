@@ -79,16 +79,21 @@ fi
 # 4 ranks take one row each (host topology 4x1), 2 ranks two rows each (2x1).
 #   TT_VIDEO_MULTIHOST_RANKS            2 or 4
 #   TT_VIDEO_MULTIHOST_ROW_0 .. _3      device ids of each mesh row, in mesh order; skips the read
+#   TT_VIDEO_MULTIHOST_DIR              existing directory to keep bindings and logs, including dry runs
 #   TT_VIDEO_MULTIHOST_DRY_RUN=1        write the descriptor and bindings, print the command, start nothing
 # DEVICE_IDS is rewritten to the chips of rank 0: a rank's chips come from tt-run, and the server
 # would otherwise override its binding.
-if [ -n "${TT_VIDEO_MULTIHOST_RANKS:-}" ] && [ "$TT_VIDEO_MULTIHOST_RANKS" != "1" ]; then
+mh_run_one_host() {
   MH_RANKS="$TT_VIDEO_MULTIHOST_RANKS"
   if [ "$MH_RANKS" != "2" ] && [ "$MH_RANKS" != "4" ]; then
     echo "TT_VIDEO_MULTIHOST_RANKS must be 2 or 4 (rows of one Blackhole Galaxy), got $MH_RANKS" >&2
-    return 2 2>/dev/null || exit 2
+    return 2
   fi
-  MH_DIR="${TT_VIDEO_MULTIHOST_DIR:-$(mktemp -d /tmp/tt-multihost-XXXXXX)}"
+  MH_DIR="${TT_VIDEO_MULTIHOST_DIR:-}"
+  if [ -z "$MH_DIR" ]; then
+    MH_DIR=$(mktemp -d /tmp/tt-multihost-XXXXXX) || return 1
+    trap 'rm -rf -- "$MH_DIR"' EXIT
+  fi
   # A galaxy mesh is opened with FABRIC_1D_RING, which asks for a torus: with LINE axes tt-metal
   # refuses the fabric and every rank exits.
   mh_write_mgd() {
@@ -127,9 +132,9 @@ ROWSEOF
     MH_ROWS=$(cd "${TT_METAL_HOME:-.}" && TT_MESH_GRAPH_DESC_PATH="$MH_DIR/one_process_mgd.textproto" \
       "$MH_PYTHON" "$MH_DIR/mesh_rows.py" 2>"$MH_DIR/mesh_rows.log" | grep '^MH_ROW_[0-3]=[0-9,]*$')
     if [ "$(echo "$MH_ROWS" | grep -c .)" != "4" ]; then
-      echo "multihost: could not read the mesh rows from the device, see $MH_DIR/mesh_rows.log" >&2
+      echo "multihost: could not read the mesh rows from the device" >&2
       tail -n 20 "$MH_DIR/mesh_rows.log" >&2
-      return 2 2>/dev/null || exit 2
+      return 2
     fi
     eval "$MH_ROWS"
   fi
@@ -170,9 +175,27 @@ ROWSEOF
   echo "multihost: $MH_RANKS ranks on one host, descriptor and bindings in $MH_DIR" >&2
   if [ "${TT_VIDEO_MULTIHOST_DRY_RUN:-0}" = "1" ]; then
     echo "multihost (dry run): $MH_TTRUN --rank-binding $MH_DIR/rank_bindings.yaml --mpi-args \"--tag-output\" bash -c \"$MH_CMD\"" >&2
-    return 0 2>/dev/null || exit 0
+    return 0
   fi
-  exec "$MH_TTRUN" --rank-binding "$MH_DIR/rank_bindings.yaml" --mpi-args "--tag-output" bash -c "$MH_CMD"
+  MH_ARGS=(--rank-binding "$MH_DIR/rank_bindings.yaml" --mpi-args "--tag-output" bash -c "$MH_CMD")
+  if [ -n "${TT_VIDEO_MULTIHOST_DIR:-}" ]; then
+    exec "$MH_TTRUN" "${MH_ARGS[@]}"
+  fi
+  # Keep the shell alive for the EXIT trap and forward shutdown to tt-run.
+  "$MH_TTRUN" "${MH_ARGS[@]}" &
+  MH_PID=$!
+  trap 'kill -TERM "$MH_PID" 2>/dev/null || :; wait "$MH_PID" || :' TERM INT HUP
+  wait "$MH_PID"
+}
+
+if [ -n "${TT_VIDEO_MULTIHOST_RANKS:-}" ] && [ "$TT_VIDEO_MULTIHOST_RANKS" != "1" ]; then
+  if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+    # Keep traps local when this script is sourced.
+    (mh_run_one_host)
+    return $?
+  fi
+  mh_run_one_host
+  exit $?
 fi
 
 cd cpp_server
