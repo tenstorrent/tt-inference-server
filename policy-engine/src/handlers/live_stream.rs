@@ -258,7 +258,7 @@ impl Session {
         if r.is_none() {
             *r = Some(reason.to_string());
         }
-        let _ = self.stop.send(true);
+        self.stop.send_replace(true);
         self.wake.notify_waiters();
     }
 
@@ -711,10 +711,11 @@ async fn renderer_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize) {
         };
 
         let first_frame = chain.as_deref().and_then(|f| f.as_deref());
-        let outcome = tokio::select! {
-            r = render(&cfg, idx, &prompt, Keyframes { first: first_frame, last: None }, None) => r,
-            _ = stop.changed() => Err("stream ended".to_string()),
+        let keys = Keyframes {
+            first: first_frame,
+            last: None,
         };
+        let outcome = render(&cfg, idx, &prompt, keys, None, &mut stop).await;
         let finished = outcome.as_ref().ok().cloned();
         let backoff = finish(&s, seq, idx, prompt, outcome, &mut failures);
         if let (Some(guard), Some(job)) = (chain.as_mut(), finished) {
@@ -830,10 +831,11 @@ async fn scout_turn(
         (seq, plan(cfg, s).await)
     };
     let first = anchor.clone();
-    let outcome = tokio::select! {
-        r = render(cfg, idx, &prompt, Keyframes { first: first.as_deref(), last: None }, Some(secs)) => r,
-        _ = stop.changed() => Err("stream ended".to_string()),
+    let keys = Keyframes {
+        first: first.as_deref(),
+        last: None,
     };
+    let outcome = render(cfg, idx, &prompt, keys, Some(secs), stop).await;
     let frame = match outcome {
         Ok(job) => last_frame(cfg, idx, &job).await,
         Err(e) => Err(e),
@@ -869,10 +871,7 @@ async fn final_turn(
         first: clip.first.as_deref(),
         last: Some(clip.last.as_str()),
     };
-    let outcome = tokio::select! {
-        r = render(cfg, idx, &clip.prompt, keys, None) => r,
-        _ = stop.changed() => Err("stream ended".to_string()),
-    };
+    let outcome = render(cfg, idx, &clip.prompt, keys, None, stop).await;
     Some(finish(s, clip.seq, idx, clip.prompt, outcome, failures))
 }
 
@@ -977,7 +976,11 @@ async fn render(
     prompt: &str,
     keys: Keyframes<'_>,
     seconds: Option<u32>,
+    stop: &mut watch::Receiver<bool>,
 ) -> Result<String, String> {
+    if *stop.borrow() {
+        return Err("stream ended".to_string());
+    }
     let up = &cfg.renderers[idx];
     let bearer = cfg.bearer.as_ref();
     let mut body = cfg.s.video_params.clone();
@@ -1018,23 +1021,21 @@ async fn render(
         .ok_or("renderer answered without a job id")?
         .to_string();
 
-    let deadline = Instant::now() + cfg.s.job_timeout.0;
+    // Let submission return the job id even if the stream stops during POST.
+    // Dropping the polling future is safe once we know which job to cancel.
+    let deadline = tokio::time::Instant::now() + cfg.s.job_timeout.0;
     let job_path = job_url(&cfg.job_path, &job);
     let mut errors = 0;
-    loop {
-        tokio::time::sleep(cfg.s.poll_interval.0).await;
-        if Instant::now() > deadline {
-            let _ = send(
-                up,
-                Method::POST,
-                &format!("{job_path}/cancel"),
-                bearer,
-                None,
-            )
-            .await;
-            return Err(format!("job {job} timed out"));
-        }
-        match json_call(up, Method::GET, &job_path, bearer, None).await {
+    let reason = loop {
+        let result = tokio::select! {
+            _ = stop.changed() => break "stream ended".to_string(),
+            _ = tokio::time::sleep_until(deadline) => break format!("job {job} timed out"),
+            result = async {
+                tokio::time::sleep(cfg.s.poll_interval.0).await;
+                json_call(up, Method::GET, &job_path, bearer, None).await
+            } => result,
+        };
+        match result {
             Ok(v) => {
                 errors = 0;
                 match v.get("status").and_then(Value::as_str).unwrap_or("") {
@@ -1056,7 +1057,16 @@ async fn render(
                 }
             }
         }
-    }
+    };
+    let _ = send(
+        up,
+        Method::POST,
+        &format!("{job_path}/cancel"),
+        bearer,
+        None,
+    )
+    .await;
+    Err(reason)
 }
 
 /// The last frame of a finished clip, as a JPEG data URI for the next clip's
