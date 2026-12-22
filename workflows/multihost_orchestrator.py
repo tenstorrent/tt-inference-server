@@ -360,6 +360,7 @@ class MultiHostOrchestrator:
 
         self.setup: Optional[MultiHostSetup] = None
         self._cleanup_registered = False
+        self.controller_name: Optional[str] = None
 
     def prepare(self) -> MultiHostSetup:
         """Generate all configuration files for multi-host deployment.
@@ -625,11 +626,12 @@ class MultiHostOrchestrator:
         ssh_cmd = ["ssh", "-p", "22", host, "docker", "exec", container]
         ssh_cmd += ["pkill", "-TERM", "-f", pattern]
         try:
-            subprocess.run(ssh_cmd, capture_output=True, timeout=30)
+            subprocess.run(ssh_cmd, capture_output=True, timeout=30, check=True)
             subprocess.run(
                 ["docker", "wait", controller_name],
                 capture_output=True,
                 timeout=timeout,
+                check=True,
             )
             logger.info(f"C++ media server stopped through rank 0 on {host}")
         except Exception as e:
@@ -1144,9 +1146,24 @@ class MultiHostOrchestrator:
         self._cleanup_registered = True
 
     def stop_all_workers(self):
-        """Stop all Worker containers."""
+        """Stop the controller and workers, letting C++ rank 0 close the mesh first."""
         if not self.setup:
             return
+
+        # Signal, atexit and error cleanup can all run for the same launch.
+        controller = self.controller_name
+        if controller:
+            self.controller_name = None
+            try:
+                self.stop_cpp_media_server(controller)
+            except Exception as e:
+                logger.warning(f"Failed to request graceful media shutdown: {e}")
+            try:
+                subprocess.run(
+                    ["docker", "stop", controller], capture_output=True, timeout=30
+                )
+            except Exception as e:
+                logger.warning(f"Failed to stop Controller: {e}")
 
         for host, container_id in self.setup.worker_container_ids.items():
             try:
