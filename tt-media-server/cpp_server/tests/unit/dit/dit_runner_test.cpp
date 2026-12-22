@@ -316,6 +316,27 @@ TEST(DiTWanVariants, ServeEverySizeOfTheirMesh) {
   }
 }
 
+TEST(DiTWanVariants, RejectSizesNotServedByTheMesh) {
+  const auto bh = make("tt-wan2.2-i2v-lightning", "bh-galaxy");
+  const auto quad = make("tt-wan2.2-i2v-lightning", "galaxy_quad");
+  DiTRequest r = bh->warmupRequest();
+  r.width = 832;
+  r.height = 480;
+  EXPECT_NO_THROW(bh->buildCall(r));
+  expectRefused<RequestError>([&] { quad->buildCall(r); }, "832x480");
+
+  // Both dimensions occur on this mesh, but not in this combination.
+  r.height = 720;
+  expectRefused<RequestError>([&] { bh->buildCall(r); }, "832x720");
+  r.width = 1280;
+  EXPECT_NO_THROW(quad->buildCall(r));
+
+  r.width.reset();
+  expectRefused<RequestError>([&] { bh->buildCall(r); }, "both width and height");
+  r.height.reset();
+  EXPECT_FALSE(bh->buildCall(r).isMember("width"));
+}
+
 TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
   const std::string extra =
       std::string(R"("image_prompts":[{"image":")") + testImg +
