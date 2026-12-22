@@ -604,6 +604,20 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # DeepSeek-V4.1-Flash-1214 on SUPER_CLUSTER (dev catalog, the Blaze d-gen 1P1D). 256k dataset variant: the
+    # spec's 131072 max_context is derived into the run, so traces longer than that are dropped. concurrency 4 = one
+    # lane per slot (max_concurrency 4: no lane queues); AGENTX_CONCURRENCY overrides. Same InferenceX pin.
+    AgenticTracesConfig(
+        model_id="id_blaze_DeepSeek-V4.1-Flash-1214_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126_256k",
+                concurrency=_agentx_concurrency(4),
+            ),
+        ),
+    ),
     # Kimi-K3.1 on SUPER_CLUSTER (dev catalog), disaggregated prefill ->
     # decode endpoint. Full (1M) dataset, with prompts capped at the prefill
     # worker's 1018880-token ceiling (the spec's 1048576 max_context is
