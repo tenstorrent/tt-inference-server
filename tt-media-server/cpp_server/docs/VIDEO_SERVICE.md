@@ -508,6 +508,35 @@ Errors have the FastAPI-style `detail` and an OpenAI-style `error` object:
 | `SERVED_MODEL_NAME` | `MODEL_WEIGHTS_PATH`, else the runner name (e.g. `tt-wan2.2`) | Value of `model` in the job |
 | `USE_ASYNC_VIDEO` | async | Default mode when the request does not choose |
 
+### Output store
+
+With `OUTPUT_STORE=s3` a generations job's mp4 is uploaded to S3-compatible
+storage before the job becomes `completed`, and `outputs[].url` in
+`/v1/jobs` is a presigned GET URL of the object, signed locally. When the
+upload fails, after `S3_MAX_ATTEMPTS` tries, the job still completes and its
+`url` is the content route `v1/jobs/{id}/content/0`; the failure is logged. The settings, the object key
+(`{S3_PREFIX}/{job_id}/{file}`) and the URL are the Python server's (see
+`tt-media-server/README.md`, Output Store Settings). The local copy stays and
+`/v1/jobs/{id}/content/0` and `/v1/videos/.../download` still serve it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OUTPUT_STORE` | `local` | `s3` publishes outputs |
+| `S3_BUCKET` | (required for `s3`) | Bucket of the outputs |
+| `S3_PREFIX` | `outputs` | Key prefix; empty for none |
+| `S3_ENDPOINT_URL` | AWS (`https://s3.<region>.amazonaws.com`) | Another S3-compatible store, e.g. `http://minio:9000` |
+| `S3_REGION` | `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1` | Region the requests are signed for |
+| `S3_ADDRESSING_STYLE` | `auto` | `path`, `virtual`; `auto` is virtual except for an IP or `localhost` endpoint and a dotted bucket |
+| `S3_URL_EXPIRY_SECONDS` | 3600 | Lifetime of a presigned URL, 1 to 604800 (7 days) |
+| `S3_MAX_ATTEMPTS` | 3 | Attempts per upload; a network error, `408`, `429` and `5xx` are retried |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | (required for `s3`) | The key the server signs with. Unlike boto3, no credentials file or instance role is read |
+
+A configuration that cannot work (no bucket, no key, an expiry out of range)
+stops the server at start. Only a deployment that serves `/v1/jobs` (Wan2.2 I2V
+and MiniMax-H3 Ref2VA) publishes, and then every job it runs, whichever route
+created it, since `/v1/jobs/{id}` shows them all. Any other deployment ignores
+`OUTPUT_STORE=s3` with a warning.
+
 Test-only hooks (never set in production): `TT_VIDEO_MOCK_DELAY_MS`,
 `TT_VIDEO_MOCK_WRITE_FILE`, `TT_VIDEO_MOCK_WARMUP_MS`,
 `TT_MEDIA_TEST_PRECLAIM_DELAY_MS`, `TT_VIDEO_MOCK_CANARY_FAIL`,
@@ -716,6 +745,7 @@ codes, error cases and the `Range` behaviour are the same):
 | C++ runner layer without a device (every model's mesh, device parameters, validation and pipeline call, mp4 export with and without sound, multihost lockstep) | `tests/unit/dit/dit_runner_test.cpp`, run `build/dit_runner_test` |
 | Python adapters without a device (fake `tt_dit` pipelines; the mesh and runner tables against the Python server) | `tests/video/python/test_cpp_dit_adapters.py`, run with `python -m pytest tests/video/python` |
 | Canary monitor states, tiers and settings | `tests/unit/services/canary_monitor_test.cpp`, run `build/canary_monitor_test` |
+| Output store: SigV4 against AWS and botocore vectors, settings, object keys | `tests/unit/utils/s3_signer_test.cpp`, `tests/unit/utils/output_store_test.cpp`, run `build/output_store_test` |
 | Unit tests (job store, request validation, Range, faststart, UUID) | `tests/unit/api/video_generate_request_test.cpp`, `tests/unit/api/video_job_store_test.cpp`, run with `ctest` |
 | Contract and server tests on the mock runner | [tests/video/mock/README.md](../tests/video/mock/README.md) |
 | Tests on a real server and device | [tests/video/real_device/README.md](../tests/video/real_device/README.md) |

@@ -1594,7 +1594,7 @@
         }
       }
     },
-    "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v": {
+    "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v": {
       "post": {
         "tags": [
           "Generations"
@@ -1613,6 +1613,256 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GenerationsMiniMaxRef2vaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/generations/minimaxai/minimax-h3-fl2va": {
+      "post": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 FL2VA job (generations API)",
+        "description": "The Python server's generations API for MiniMax-H3 FL2VA. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxFl2vaGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsMiniMaxFl2vaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted. Poll GET /v1/jobs/{job_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL refused by the media URL policy: downloads are off, no MEDIA_URL_ALLOWED_DOMAINS is set, the host is not in it, or the URL is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Inline media over its limit, or a downloaded file over MEDIA_URL_MAX_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON body, an unknown or invalid field, or a media URL that could not be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished jobs (MAX_QUEUE_SIZE), or too many media downloads or checks waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is still warming up or the stored job limit (MAX_JOBS) is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer",
+                  "example": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v": {
+      "post": {
+        "tags": [
+          "Generations"
+        ],
+        "summary": "Submit a MiniMax-H3 FL2VA LightX2V job (generations API)",
+        "description": "The few-step LightX2V variant of MiniMax-H3 FL2VA. Same body as /v1/generations/minimaxai/minimax-h3-fl2va. Always asynchronous: `?async=false` is ignored. Served only when the loaded model is this one; any other deployment answers 404.",
+        "operationId": "submitMiniMaxFl2vaLightx2vGeneration",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsMiniMaxFl2vaRequest"
               }
             }
           }
@@ -3212,6 +3462,45 @@
               "type": "string",
               "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
             }
+          }
+        }
+      },
+      "GenerationsMiniMaxFl2vaRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false,
+        "description": "MiniMax-H3 FL2VA generations request. `first_frame` and `last_frame` are optional: without them the video comes from the prompt alone.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "With a frame only `adaptive` (the default then): the video follows the frame's shape. Without frames a ratio such as `16:9`, never `adaptive`."
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "768p"
+            ]
+          },
+          "duration": {
+            "type": "integer",
+            "description": "Length in whole seconds"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "first_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
+          },
+          "last_frame": {
+            "type": "string",
+            "description": "An https URL (downloaded under the media URL policy) or a data URI (`data:<mime>;base64,...`)"
           }
         }
       },

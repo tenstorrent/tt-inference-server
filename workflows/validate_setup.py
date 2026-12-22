@@ -257,15 +257,25 @@ def validate_runtime_args(model_spec, runtime_config):
             "--kernel-cache-dir is not supported for multi-host deployments"
         )
 
-    # Validate mutual exclusivity of weight source options
-    weight_source_args = [
-        args.host_volume,
-        args.host_hf_cache,
-        getattr(args, "host_weights_dir", None),
-    ]
-    if sum(1 for a in weight_source_args if a) > 1:
+    # The multi-host launcher gives the cache to the controller container only, and
+    # mounts neither its shared blobs folder nor a spec's extra files.
+    if (
+        args.host_volume
+        and args.host_hf_cache
+        and DeviceTypes.from_string(args.device).is_multihost()
+    ):
         raise ValueError(
-            "Only one of --host-volume, --host-hf-cache, --host-weights-dir can be specified."
+            "--host-volume with --host-hf-cache is not supported for multi-host deployments"
+        )
+
+    # --host-weights-dir is a weight source of its own. --host-volume and
+    # --host-hf-cache go together: the weights are read from the cache and the
+    # host volume is the server's writable cache root.
+    if getattr(args, "host_weights_dir", None) and (
+        args.host_volume or args.host_hf_cache
+    ):
+        raise ValueError(
+            "--host-weights-dir cannot be combined with --host-volume or --host-hf-cache."
         )
 
     if "ENABLE_AUTO_TOOL_CHOICE" in os.environ:

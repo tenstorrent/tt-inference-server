@@ -5,6 +5,7 @@
 """Tests for bind mount permission validation in workflows/validate_setup.py."""
 
 import os
+import stat
 from argparse import Namespace
 from unittest.mock import MagicMock, patch
 
@@ -248,6 +249,24 @@ class TestValidateBindMountPermissions:
                     validate_bind_mount_permissions(args)
         finally:
             os.chmod(d, 0o700)
+
+    def test_host_volume_with_a_read_only_host_hf_cache_passes(self, tmp_path):
+        """The volume needs read+write, the cache read only; a readable cache is left as it is."""
+        volume = tmp_path / "volume"
+        cache = tmp_path / "hf_cache"
+        cache.mkdir()
+        os.chmod(cache, 0o555)
+        try:
+            args = self._make_args(host_volume=str(volume), host_hf_cache=str(cache))
+            with patch(
+                "workflows.validate_setup._try_fix_path_permissions_for_uid"
+            ) as fix_permissions:
+                validate_bind_mount_permissions(args)
+            fix_permissions.assert_not_called()
+            assert volume.is_dir() and os.access(volume, os.W_OK)
+            assert stat.S_IMODE(cache.stat().st_mode) == 0o555
+        finally:
+            os.chmod(cache, 0o700)
 
     def test_host_weights_dir_readable_passes(self, tmp_path):
         d = tmp_path / "weights"
@@ -900,3 +919,21 @@ class TestVersionParsers:
         assert parse_image_version("ghcr.io/foo/bar:latest") is None
         assert parse_image_version("ghcr.io/foo/bar") is None
         assert parse_image_version(None) is None  # type: ignore[arg-type]
+
+
+def test_every_blackhole_galaxy_video_model_has_an_eval_config():
+    """A release run needs one (see validate_setup), dev-only models included."""
+    from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+    from workflows.model_spec import _MODEL_SPECS_DIR, load_templates_from_yaml
+
+    repos = {
+        spec.hf_model_repo
+        for template in load_templates_from_yaml(
+            _MODEL_SPECS_DIR / "dev" / "video.yaml", env="dev"
+        )
+        for spec in template.expand_to_specs()
+        if spec.device_type.name == "BLACKHOLE_GALAXY"
+    }
+
+    assert repos
+    assert sorted(repos - set(ALL_EVAL_CONFIGS)) == []

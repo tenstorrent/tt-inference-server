@@ -181,9 +181,11 @@ inline Json::Value wanI2VBody(const Json::Value& body) {
 }
 
 /** A video job record (`VideoJob::toPublicJson()`) as the generations `Job`:
- *  `outputs` once it is completed, with the download path relative to the
- *  server's base URL. */
-inline Json::Value wanGenerationsJob(const Json::Value& job) {
+ *  `outputs` once it is completed. The output URL is `url` (a presigned
+ *  output store URL) or, when that is empty, the download path relative to
+ *  the server's base URL. */
+inline Json::Value wanGenerationsJob(const Json::Value& job,
+                                     const std::string& url = {}) {
   const std::string id = job["id"].asString();
   const std::string status = job["status"].asString();
   Json::Value out;
@@ -197,7 +199,7 @@ inline Json::Value wanGenerationsJob(const Json::Value& job) {
     const Json::Value& params = job["request_parameters"];
     Json::Value output;
     output["type"] = "video";
-    output["url"] = "v1/jobs/" + id + "/content/0";
+    output["url"] = url.empty() ? "v1/jobs/" + id + "/content/0" : url;
     output["content_type"] = "video/mp4";
     if (params["seed"].isIntegral()) output["seed"] = params["seed"];
     output["prompt"] = params["prompt"];

@@ -5214,3 +5214,36 @@ models:
               - name: VLLM_TARGET_DEVICE
                 value: tt
     defaultEngine: vllm
+  Nanbeige4.3-33B:
+    vllm:
+      p300x2:
+        defaultImpl: nanbeige43_33b_qb2
+        impls:
+          nanbeige43_33b_qb2:
+            progressDeadlineSeconds: 7200
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.28.0-37178622051a-f6fe76b
+            resources:
+              requests:
+                memory: 82Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TTNN_NANBEIGE_PRECISION
+                value: '1'
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '0'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: TTLlamaForCausalLM=agentic_models.models.nanbeige_4_3_33b.vllm.tt.generator_vllm:NanbeigeVLLM
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '7200000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+    defaultEngine: vllm
