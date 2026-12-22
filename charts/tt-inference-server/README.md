@@ -2,7 +2,7 @@
 
 Deploys vLLM, media, and forge inference backends on Tenstorrent hardware.
 
-**Chart version:** 0.2.0 | **App version:** 0.12.0
+**Chart version:** 0.3.0 | **App version:** 0.12.0
 
 ## Contents
 
