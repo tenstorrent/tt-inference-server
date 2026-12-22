@@ -865,15 +865,15 @@ bool VideoController::servesGenerations(
 }
 
 Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
-  if (ltxDeployment) {
-    return domain::video::ltxGenerationsJob(job,
-                                            service->jobRetentionSeconds());
-  }
   std::string url;
   if (job["status"].asString() == "completed") {
     if (const auto id = service->resolveJobId(job["id"].asString())) {
       url = service->jobOutputUrl(*id).value_or("");
     }
+  }
+  if (ltxDeployment) {
+    const auto retention = service->jobRetentionSeconds();
+    return domain::video::ltxGenerationsJob(job, retention, url);
   }
   return deployment_ == domain::video::VideoDeployment::Ref2va ||
                  deployment_ == domain::video::VideoDeployment::Fl2va

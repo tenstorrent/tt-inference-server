@@ -74,6 +74,8 @@ TEST(GenerationsRequest, Seed) {
   EXPECT_EQ(error, "seed:greater_than_equal");
   EXPECT_FALSE(check(Json::Int64(kGenerationsSeedMax) + 1, &error).has_value());
   EXPECT_EQ(error, "seed:less_than_equal");
+  EXPECT_FALSE(check(Json::Value::maxUInt64, &error).has_value());
+  EXPECT_EQ(error, "seed:less_than_equal");
   EXPECT_FALSE(check("7", &error).has_value());
   EXPECT_EQ(error, "seed:int_type");
   EXPECT_FALSE(check(true, &error).has_value());
