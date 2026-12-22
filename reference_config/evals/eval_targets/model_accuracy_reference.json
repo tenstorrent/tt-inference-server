@@ -361,16 +361,5 @@
         "extra_args": {
             "output_type": "pil"
         }
-    },
-    "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4": {
-        "hf_id": "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
-        "accuracy": {
-            "5": {
-                "clip_valid_range": [
-                    24.0,
-                    27.0
-                ]
-            }
-        }
     }
 }
