@@ -190,7 +190,7 @@ impl Builder {
             sub(&self.processor),
         );
         let config = parse_with_env(&yaml, std::path::Path::new("rp.yml"), Mode::Both, &|_| None)
-            .unwrap_or_else(|e| panic!("bad test config: {e}\n{yaml}"));
+            .unwrap_or_else(|e| panic!("bad test config: {e}"));
 
         let created = admin::create_missing(&config, &admin::topic_specs(&config))
             .await
