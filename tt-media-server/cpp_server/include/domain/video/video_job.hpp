@@ -67,6 +67,7 @@ struct VideoJob {
   // (follow-up).
   int64_t progressAt = 0;
   std::string resultPath;
+  std::string outputKey;  // object key in the output store; empty = local only
   std::string errorCode;
   std::string errorMessage;
 

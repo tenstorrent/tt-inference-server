@@ -85,6 +85,7 @@ pub(super) async fn run(
     jobs: Arc<JobsRuntime>,
     shared: Arc<Shared>,
     consumer: Arc<dyn Consumer>,
+    graceful: Duration,
     consuming: Arc<AtomicUsize>,
     shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
@@ -126,6 +127,14 @@ pub(super) async fn run(
             }
             Err(RecvError::Closed) => break,
         }
+    }
+    // Each handler holds its slot until it publishes the completion.
+    if tokio::time::timeout(graceful, slots.acquire_many(jobs.concurrency as u32))
+        .await
+        .is_err()
+    {
+        let running = jobs.concurrency - slots.available_permits();
+        tracing::warn!(topic = %jobs.topic, running, "job calls still running at the end of the grace period");
     }
     consumer.close().await;
     consuming.fetch_sub(1, Ordering::Relaxed);
@@ -214,7 +223,12 @@ async fn handle(jobs: &JobsRuntime, shared: &Shared, d: Delivery) {
         }
         JobCall::One { probe: None } => {
             let result = ask(env.clone(), budget).await;
-            let verdict = verdict_of(&result);
+            // A conditional GET is itself the probe. Replay the owner's 304.
+            let verdict = if result.outcome == Outcome::Ok && result.status == 304 {
+                Verdict::Owner
+            } else {
+                verdict_of(&result)
+            };
             (result, verdict)
         }
         JobCall::One { probe: Some(path) } => {

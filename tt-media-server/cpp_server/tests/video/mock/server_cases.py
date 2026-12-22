@@ -21,6 +21,10 @@ tests/video/mock/run_server_tests.sh starts the server once per --phase:
               server log: "(after claim)" and no MockVideoRunner run). It has two
               device groups, so it is the worker process phase; the stage metrics
               are checked there too.
+  s3          OUTPUT_STORE=s3 against a local S3 mock (moto): a generations job
+              is published and its output URL is a presigned store URL.
+  s3-fail     OUTPUT_STORE=s3 with a bucket that does not exist: the upload
+              fails, so the job completes with the content route as its URL.
 """
 
 import argparse
@@ -74,11 +78,21 @@ def wait_for(base, token, job_id, wanted, timeout=60):
 def check_auth(base, token):
     for label, tok in (("no token", None), ("wrong token", "wrong-" + token)):
         status, _, payload = raw(base, "POST", GEN, {"prompt": "x"}, tok)
-        note(status == 401, f"401 POST {label}", f"status={status}")
+        note(
+            status == 401 and isinstance(payload.get("detail"), str),
+            f"401 POST {label}, with a string detail",
+            f"status={status} detail={payload.get('detail')!r}",
+        )
         status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=tok)
         note(status == 401, f"401 GET jobs {label}", f"status={status}")
     status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=token)
     note(status == 200, "200 with a valid token", f"status={status}")
+    status, _, payload = raw(base, "GET", "/v1/no-such-route", token=token)
+    note(
+        status == 404 and isinstance(payload.get("detail"), str),
+        "404 for an unknown path, with a string detail",
+        f"status={status} detail={payload.get('detail')!r}",
+    )
 
 
 def task_counts(base):
@@ -663,7 +677,11 @@ def post_form(base, path, fields, files, token):
 
 
 def detail(payload):
-    return payload.get("detail") or payload.get("error", {}).get("message", "")
+    """The error message; the messages of a ValidationError list, joined."""
+    found = payload.get("detail") or payload.get("error", {}).get("message", "")
+    if isinstance(found, list):
+        return " | ".join(str(e.get("msg", "")) for e in found if isinstance(e, dict))
+    return found
 
 
 def expect(base, token, name, path, body, status, text=None):
@@ -1343,8 +1361,9 @@ def check_media_url(base, token):
 # ---- the generations API (phases i2v and ref2va) ----------------------------------
 
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
-H3_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
+H3_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
 H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
+LTX_GENERATIONS = "/v1/generations/lightricks/ltx-2.3-fast"
 
 
 def fetch_bytes(base, path, token):
@@ -1427,6 +1446,12 @@ def check_generations_job(base, token, label, submit_path, body, models, downloa
     )
     code, _, _ = raw(base, "GET", f"/v1/jobs/{jid}/content/1", token=token)
     note(code == 404, f"{label}: there is no second output", f"status={code}")
+    code, _, payload = raw(base, "POST", f"/v1/jobs/{jid}/cancel", token=token)
+    note(
+        code == 409 and payload.get("detail") == "Job is already completed",
+        f"{label}: cancelling a completed job is a 409",
+        f"status={code} detail={payload.get('detail')!r}",
+    )
     code, _, _ = raw(
         base, "GET", "/v1/jobs/00000000-0000-0000-0000-000000000000", token=token
     )
@@ -1507,11 +1532,263 @@ def check_wan_generations(base, token):
     expect(
         base,
         token,
+        "generations i2v: the LTX route is not served here",
+        LTX_GENERATIONS,
+        {"prompt": "p"},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
         "generations i2v: the MiniMax route is not served here",
         H3_GENERATIONS,
         {"prompt": "p", "images": [frame]},
         404,
         "does not serve",
+    )
+
+
+# ---- the generations API of LTX-2.3 distilled (phase ltx) ---------------------------
+
+
+def error_fields(payload):
+    """The fields a ValidationError ``detail`` names, or None if it is not one."""
+    found = payload.get("detail")
+    if not isinstance(found, list) or not all(
+        isinstance(e, dict)
+        and isinstance(e.get("loc"), list)
+        and isinstance(e.get("msg"), str)
+        and isinstance(e.get("type"), str)
+        for e in found
+    ):
+        return None
+    return sorted(e["loc"][-1] for e in found)
+
+
+def expect_fields(base, token, name, body, fields):
+    status, _, payload = raw(base, "POST", LTX_GENERATIONS, body, token)
+    got = error_fields(payload)
+    note(
+        status == 422 and got == sorted(fields),
+        name,
+        f"status={status} fields={got} (want {sorted(fields)})",
+    )
+
+
+def check_ltx_generations(base, token):
+    """LTX-2.3 distilled deployment: the generations API the spec tests use."""
+    body = {"prompt": "a fishing boat at dawn", "seed": 42}
+    for label, tok in (("no token", None), ("wrong token", "wrong-" + token)):
+        status, _, _ = raw(base, "POST", LTX_GENERATIONS, body, tok)
+        note(status == 401, f"generations ltx: 401 with {label}", f"status={status}")
+    check_generations_job(
+        base,
+        token,
+        "generations ltx",
+        LTX_GENERATIONS,
+        body,
+        ("lightricks/ltx-2.3-fast",),
+        download=True,
+    )
+
+    # The output describes the one shape, its sound, and the seed chosen for a
+    # request without one; a final job says when it expires.
+    status, job = expect(
+        base,
+        token,
+        "generations ltx: a request without a seed",
+        LTX_GENERATIONS,
+        {"prompt": "a fishing boat at dawn", "duration": 6, "fps": 25},
+        202,
+    )
+    if status == 202:
+        done = poll_generations_job(base, token, job.get("id", ""))
+        output = (done.get("outputs") or [{}])[0]
+        want = {"width": 1920, "height": 1088, "fps": 25, "num_frames": 153}
+        note(
+            all(output.get(k) == v for k, v in want.items())
+            and abs(output.get("duration", 0) - 6.12) < 1e-6,
+            "generations ltx: the output is 1920x1088, 153 frames at 25 fps",
+            f"output={output}",
+        )
+        note(
+            output.get("audio")
+            == {"codec": "aac", "sample_rate": 48000, "channels": 2},
+            "generations ltx: the output has its AAC track",
+            f"audio={output.get('audio')}",
+        )
+        seed = output.get("seed")
+        note(
+            isinstance(seed, int) and 0 <= seed <= 2**31 - 1,
+            "generations ltx: the output reports the seed chosen",
+            f"seed={seed!r}",
+        )
+        completed_at = done.get("completed_at")
+        note(
+            isinstance(completed_at, int)
+            and done.get("expires_at") == completed_at + 86400,
+            "generations ltx: expires_at is completed_at + 24 h",
+            f"completed_at={completed_at} expires_at={done.get('expires_at')}",
+        )
+        raw(base, "DELETE", f"/v1/jobs/{job.get('id', '')}", token=token)
+
+    expect_fields(
+        base, token, "generations ltx: prompt is required", {"seed": 1}, ["prompt"]
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: an unknown field",
+        {**body, "num_inference_steps": 8},
+        ["num_inference_steps"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: every problem is reported",
+        {**body, "aspect_ratio": "9:16", "size": "4K"},
+        ["aspect_ratio", "size"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: a duration it does not serve",
+        {**body, "duration": 5},
+        ["duration"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: a seed above int32",
+        {**body, "seed": 2**31},
+        ["seed"],
+    )
+    expect(
+        base,
+        token,
+        "generations ltx: the Wan2.2 I2V route is not served here",
+        WAN_GENERATIONS,
+        {"prompt": "p", "first_frame": "data:image/png;base64,QUJD"},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
+        "generations ltx: the text route stays open",
+        GEN,
+        {"prompt": "a stream"},
+        202,
+    )
+
+
+def fetch_presigned(url):
+    """(status, body bytes) of a GET of a presigned URL on the local S3 mock."""
+    target = urllib.parse.urlsplit(url)
+    # The S3 mock is always on loopback; the host is a constant, not input.
+    if target.scheme != "http" or target.hostname != "127.0.0.1":
+        raise ValueError(f"not the local S3 mock: {url}")
+    conn = http.client.HTTPConnection("127.0.0.1", target.port, timeout=60)
+    try:
+        conn.request("GET", f"{target.path}?{target.query}")
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+def wan_generations_body():
+    return {
+        "prompt": "a stream",
+        "first_frame": "data:image/png;base64," + png_b64(64, 48),
+        "size": "480p",
+        "aspect_ratio": "16:9",
+        "seed": 42,
+    }
+
+
+def check_s3_publish(base, token, store_url):
+    """OUTPUT_STORE=s3: the output URL is a presigned GET of the stored mp4."""
+    status, job = expect(
+        base,
+        token,
+        "s3: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = (done.get("outputs") or [{}])[0].get("url", "")
+    note(
+        url.startswith(f"{store_url}/") and "X-Amz-Signature=" in url,
+        "s3: the output URL is a presigned store URL",
+        f"url={url[:120]}",
+    )
+    note(
+        f"/outputs/{jid}/" in url,
+        "s3: the object key is outputs/{job_id}/{file}",
+        f"url={url[:120]}",
+    )
+    if not url.startswith(f"{store_url}/"):
+        return
+    code, stored = fetch_presigned(url)
+    _, local = fetch_bytes(base, f"/v1/jobs/{jid}/content/0", token)
+    note(
+        code == 200 and len(stored) > 0 and stored == local,
+        "s3: the presigned URL serves the same bytes as /content/0",
+        f"status={code} stored={len(stored)} local={len(local)}",
+    )
+    code, _, listed = raw(base, "GET", "/v1/jobs", token=token)
+    mine = [j for j in listed if j.get("id") == jid] if isinstance(listed, list) else []
+    note(
+        code == 200
+        and len(mine) == 1
+        and (mine[0].get("outputs") or [{}])[0].get("url", "").startswith(store_url),
+        "s3: GET /v1/jobs lists the presigned URL too",
+        f"status={code} listed={len(mine)}",
+    )
+
+
+def check_s3_upload_fails(base, token):
+    """OUTPUT_STORE=s3 with a missing bucket: the job completes and serves the
+    local copy."""
+    status, job = expect(
+        base,
+        token,
+        "s3-fail: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3-fail: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = ((done.get("outputs") or [{}])[0]).get("url")
+    note(
+        url == f"v1/jobs/{jid}/content/0",
+        "s3-fail: the output URL is the content route",
+        f"url={url}",
+    )
+    status, _, data = fetch_raw(base, f"/{url}", token)
+    note(
+        status == 200 and len(data) > 0,
+        "s3-fail: the content route serves the local copy",
+        f"status={status} bytes={len(data)}",
     )
 
 
@@ -1671,7 +1948,7 @@ def check_fl2va(base, token):
     )
 
 
-FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-fl2va-lightx2v"
+FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v"
 FL2VA_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-fl2va"
 
 
@@ -1821,7 +2098,15 @@ def main():
             "media-url",
             "ref2va",
             "fl2va",
+            "ltx",
+            "s3",
+            "s3-fail",
         ],
+    )
+    parser.add_argument(
+        "--store-url",
+        default="",
+        help="S3_ENDPOINT_URL/S3_BUCKET of the server (phase s3)",
     )
     parser.add_argument(
         "--max-queue",
@@ -1869,6 +2154,12 @@ def main():
         elif args.phase == "fl2va":
             check_fl2va(base, token)
             check_fl2va_generations(base, token)
+        elif args.phase == "ltx":
+            check_ltx_generations(base, token)
+        elif args.phase == "s3":
+            check_s3_publish(base, token, args.store_url)
+        elif args.phase == "s3-fail":
+            check_s3_upload_fails(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 

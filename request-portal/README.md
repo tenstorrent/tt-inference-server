@@ -261,7 +261,8 @@ of them). Then:
   own probe and costs one call per server.
 - Each processor reports a verdict on the completions topic: `owner` (with the server's answer),
   `not_mine`, `denied` (the server answered `401`/`403`) or `unknown` (it could not say). The
-  sender answers with the first `owner` or `denied`.
+  sender answers with the first `owner`, including a conditional GET's `304`.
+  A denial is returned only if no owner answers before the wait ends.
 - **"Not found" only when every server said so.** The sender answers `404` (a server's own) once
   every processor has said `not_mine`. If one is silent, said `unknown`, or went away within
   `jobs.departure_grace`, the job may be on that server: the answer is `503 owner_unknown` with

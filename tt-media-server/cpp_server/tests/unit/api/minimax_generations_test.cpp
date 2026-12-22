@@ -115,7 +115,7 @@ TEST(MiniMaxGenerations, NoReferencesIsLeftToTheRef2vaCheck) {
 
 TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-lightx2v", 1);
-  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-ref2va-lightx2v");
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-ref2va");
   unsetenv("MODEL_RUNNER");
@@ -135,7 +135,7 @@ TEST(MiniMaxGenerations, JobShape) {
 
   Json::Value out = miniMaxGenerationsJob(job.toPublicJson());
   EXPECT_EQ(out["id"].asString(), "abc");
-  EXPECT_EQ(out["model"].asString(), "tenstorrent/minimax-h3-ref2va-lightx2v");
+  EXPECT_EQ(out["model"].asString(), "lightx2v/minimax-h3-ref2va-lightx2v");
   EXPECT_EQ(out["status"].asString(), "queued");
   EXPECT_FALSE(out.isMember("outputs"));
 
@@ -149,6 +149,10 @@ TEST(MiniMaxGenerations, JobShape) {
   EXPECT_EQ(o["type"].asString(), "video");
   EXPECT_EQ(o["seed"].asInt(), 0);
   EXPECT_EQ(o["duration"].asInt(), 5);
+  EXPECT_EQ(miniMaxGenerationsJob(job.toPublicJson(),
+                                  "https://s/o")["outputs"][0]["url"]
+                .asString(),
+            "https://s/o");
   unsetenv("MODEL_RUNNER");
 }
 
@@ -219,6 +223,15 @@ TEST(MiniMaxFl2va, TextOnlyKeepsTheRatioAndHasNoImagePrompts) {
   EXPECT_EQ(out["duration"].asInt(), 5);
 }
 
+TEST(MiniMaxFl2va, ARequestWithoutASeedGetsARandomOne) {
+  Json::Value b = fl2vaBody();
+  b.removeMember("seed");
+  const Json::Value out = miniMaxFl2vaBody(b);
+  ASSERT_TRUE(out["seed"].isIntegral());
+  EXPECT_GE(out["seed"].asInt64(), 0);
+  EXPECT_LE(out["seed"].asInt64(), 2147483647);
+}
+
 TEST(MiniMaxFl2va, TheRatioMustFitTheFrames) {
   Json::Value withFrame = fl2vaBody();
   withFrame["first_frame"] = "data:image/png;base64,QUJD";
@@ -253,7 +266,7 @@ TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {
   setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-fl2va");
   setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va-lightx2v", 1);
-  EXPECT_EQ(miniMaxModelId(), "tenstorrent/minimax-h3-fl2va-lightx2v");
+  EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-fl2va-lightx2v");
   unsetenv("MODEL_RUNNER");
 }
 

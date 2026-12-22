@@ -189,7 +189,7 @@ upstreams:
         );
         let out = printed(&c);
         for secret in ["kp-1", "cs-2", "pem-3", "jaas-4", "ks-5"] {
-            assert!(!out.contains(secret), "{secret} leaked:\n{out}");
+            assert!(!out.contains(secret), "Kafka secret leaked in output");
         }
         assert!(out.contains("fetch.max.bytes: '1048576'"), "{out}");
         assert!(out.contains("enable.idempotence: 'true'"), "{out}");

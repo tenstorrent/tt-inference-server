@@ -271,6 +271,7 @@ impl Processor {
                 j.clone(),
                 self.shared.clone(),
                 consumer,
+                self.graceful,
                 self.consuming.clone(),
                 shutdown.clone(),
             ));

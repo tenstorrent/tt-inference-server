@@ -17,6 +17,8 @@
 
 #include "config/defaults.hpp"
 #include "config/settings.hpp"
+#include "domain/video/ltx_generations.hpp"
+#include "domain/video/video_deployment.hpp"
 #include "metrics/metrics.hpp"
 #include "runtime/runners/runner_registry.hpp"
 #include "runtime/runners/video_device_runner.hpp"
@@ -174,6 +176,23 @@ void releaseDeviceContextOnThisThread() {
   ::dlclose(lib);
 }
 
+// Outputs are published only where a client can read their URL: on a
+// deployment without /v1/jobs an upload would never be seen.
+std::unique_ptr<utils::OutputStore> outputStoreForDeployment() {
+  const auto deployment = domain::video::servedVideoDeployment();
+  if (domain::video::servesGenerationsApi(deployment) ||
+      domain::video::servesLtx()) {
+    return utils::OutputStore::fromEnv();
+  }
+  const char* store = std::getenv("OUTPUT_STORE");
+  if (store != nullptr && std::string(store) == "s3") {
+    TT_LOG_WARN(
+        "[VideoService] OUTPUT_STORE=s3 is ignored: this deployment does not "
+        "serve /v1/jobs, so no output is published");
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 // Output folder of the real device runner: where results may be deleted, and
@@ -228,7 +247,8 @@ VideoService::VideoService(
       jobs(
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
-          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)) {
+          envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()) {
   std::filesystem::create_directories(payloadDir);
   if (videoConfig.runner_type == config::ModelRunnerType::VIDEO_DEVICE) {
     prepareOutputDir();
@@ -240,7 +260,7 @@ VideoService::VideoService(
       numWorkers(), this->maxQueueSize, payloadDir.string());
   // Last: a joinable thread must not exist while anything above can still
   // throw (the destructor would not run and std::terminate would).
-  startSweeper();
+  startThreads();
 }
 
 // In-process mode. The same limits, sweeper and output directory handling as
@@ -253,6 +273,7 @@ VideoService::VideoService(config::VideoConfig config)
           static_cast<size_t>(std::max<int64_t>(
               1, envInt64("MAX_JOBS", static_cast<int64_t>(DEFAULT_MAX_JOBS)))),
           envInt64("JOB_RETENTION_SECONDS", DEFAULT_JOB_RETENTION_SECONDS)),
+      outputStore_(outputStoreForDeployment()),
       inProcess_(true) {
   videoConfig.worker_id = 0;
   videoConfig.visible_devices = config::visibleDevicesForWorker(0);
@@ -265,12 +286,14 @@ VideoService::VideoService(config::VideoConfig config)
       "thread of this process, in-memory queue, max_queue_size={}, "
       "devices='{}')",
       this->maxQueueSize, videoConfig.visible_devices);
-  startSweeper();  // last, see the other constructor
+  startThreads();  // last, see the other constructor
 }
 
 VideoService::~VideoService() {
   stopSweeper();
   stop();
+  // After stop(): a task that ends while the service stops still enqueues.
+  stopUploader();
   if (outputDirLockFd_ >= 0) ::close(outputDirLockFd_);
 }
 
@@ -500,16 +523,15 @@ Json::Value VideoService::createJob(domain::VideoGenerateRequest request) {
     jobTasks_.insert(taskId);
   }
   try {
-    submitRequestAsync(
-        std::move(request), [this, taskId](domain::video::VideoResponse&& r) {
-          // Counted by what the job ended as: a cancelled or
-          // stale job's discarded result is not an "ok" task.
-          if (const auto ok = jobs.complete(taskId, r.videoPath, r.error)) {
-            auto& metrics = tt::metrics::ServerMetrics::instance();
-            metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
-            if (*ok) recordVideoStages(r);
-          }
-        });
+    submitRequestAsync(std::move(request),
+                       [this, taskId](domain::video::VideoResponse&& r) {
+                         // This runs on the thread that feeds the device, so an
+                         // upload is handed to the uploader and the next task
+                         // starts at once.
+                         if (r.error.empty() && enqueueUpload(taskId, r))
+                           return;
+                         finishJob(taskId, r, /*publish=*/false);
+                       });
   } catch (...) {
     {
       std::lock_guard<std::mutex> lock(submitMutex_);
@@ -551,6 +573,109 @@ Json::Value VideoService::listJobs() const { return jobs.list(); }
 
 std::optional<std::string> VideoService::jobResultPath(uint32_t jobId) const {
   return jobs.resultPath(jobId);
+}
+
+std::optional<std::string> VideoService::jobOutputUrl(uint32_t jobId) const {
+  if (!outputStore_) return std::nullopt;
+  const auto key = jobs.outputKey(jobId);
+  if (!key) return std::nullopt;
+  return outputStore_->presignedUrl(*key);
+}
+
+void VideoService::finishJob(uint32_t taskId,
+                             const domain::video::VideoResponse& r,
+                             bool publish) {
+  // Published before the job completes. A failed upload leaves no key, so
+  // the job completes and its URL is the content route.
+  std::string outputKey;
+  if (publish) {
+    try {
+      outputKey = publishJobOutput(taskId, r.videoPath);
+    } catch (const std::exception& e) {
+      TT_LOG_WARN(
+          "[VideoService] Task {}: output upload failed, serving the local "
+          "copy: {}",
+          taskId, e.what());
+    }
+  }
+  // Counted by what the job ended as: a cancelled or stale job's discarded
+  // result is not an "ok" task.
+  if (const auto ok = jobs.complete(taskId, r.videoPath, r.error, outputKey)) {
+    auto& metrics = tt::metrics::ServerMetrics::instance();
+    metrics.onVideoTaskDone(*ok, r.generationTimeSeconds, r.e2eSeconds);
+    if (*ok) recordVideoStages(r);
+  }
+  refreshJobGauges();
+}
+
+bool VideoService::enqueueUpload(uint32_t taskId,
+                                 const domain::video::VideoResponse& r) {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    if (!uploader_.joinable() || uploadStop_) return false;
+    uploadQueue_.emplace_back(taskId, r);
+  }
+  uploadCv_.notify_one();
+  return true;
+}
+
+void VideoService::startThreads() {
+  startSweeper();
+  try {
+    startUploader();
+  } catch (...) {
+    // The constructor is about to fail, so the destructor will not join the
+    // sweeper for us.
+    stopSweeper();
+    throw;
+  }
+}
+
+void VideoService::startUploader() {
+  if (!outputStore_) return;
+  uploader_ = std::thread([this] {
+    std::unique_lock<std::mutex> lock(uploadMutex_);
+    for (;;) {
+      uploadCv_.wait(lock,
+                     [this] { return uploadStop_ || !uploadQueue_.empty(); });
+      if (uploadQueue_.empty()) return;
+      const auto [taskId, response] = std::move(uploadQueue_.front());
+      uploadQueue_.pop_front();
+      // Jobs still waiting at shutdown complete with their local copy, so
+      // the process does not wait for one upload per job.
+      const bool publish = !uploadStop_;
+      lock.unlock();
+      finishJob(taskId, response, publish);
+      lock.lock();
+    }
+  });
+}
+
+void VideoService::stopUploader() {
+  {
+    std::lock_guard<std::mutex> lock(uploadMutex_);
+    uploadStop_ = true;
+  }
+  uploadCv_.notify_all();
+  if (uploader_.joinable()) uploader_.join();
+}
+
+std::string VideoService::publishJobOutput(uint32_t taskId,
+                                           const std::string& videoPath) {
+  // `mock://` results are not files, and a path outside the output dir is
+  // failed by jobs.complete().
+  if (!outputStore_ || videoPath.empty() ||
+      videoPath.rfind("mock://", 0) == 0 ||
+      !jobs.isResultPathAllowed(videoPath)) {
+    return {};
+  }
+  // complete() drops the result of a job that was deleted, cancelled or
+  // failed while it ran.
+  const auto job = jobs.get(taskId);
+  if (!job) return {};
+  const std::string status = (*job)["status"].asString();
+  if (status != "queued" && status != "in_progress") return {};
+  return outputStore_->upload(videoPath, (*job)["id"].asString(), "video/mp4");
 }
 
 std::optional<Json::Value> VideoService::cancelJob(uint32_t jobId) {

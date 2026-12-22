@@ -440,6 +440,26 @@ async fn a_server_that_cannot_say_makes_the_owner_unknown() {
 }
 
 #[tokio::test]
+async fn a_fast_denial_cannot_mask_the_owner() {
+    let denied = MockInference::start(|_| Answer::status(403, "denied")).await;
+    let owner =
+        MockInference::start(|_| Answer::status(200, "mine").delay(Duration::from_millis(50)))
+            .await;
+    let f = Fleet::start(vec![denied, owner]).await;
+    assert_eq!(f.get("/v1/jobs/job-a").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_conditional_poll_replays_the_owners_not_modified() {
+    let owner = MockInference::start(|_| Answer::status(304, "")).await;
+    let f = Fleet::start(vec![job_api("a", &[]).await, owner]).await;
+    let r = f
+        .call("GET", "/v1/jobs/job-b", &[("if-none-match", "\"one\"")])
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
 async fn a_wrong_key_gets_the_servers_401() {
     let locked =
         || MockInference::start(|_| Answer::status(401, r#"{"detail":"Invalid API key"}"#));

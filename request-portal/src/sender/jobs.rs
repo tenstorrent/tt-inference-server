@@ -23,7 +23,7 @@
 //! reads the processors' presence from the same topic.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -74,7 +74,8 @@ pub struct Jobs {
     departure_grace: Duration,
     /// Before this the sender has not listened long enough to have heard from
     /// every processor, so it cannot say that nobody has a job.
-    settled_at: Instant,
+    settled_at: OnceLock<Instant>,
+    settle_window: Duration,
     roster: Mutex<Roster>,
     /// Bumped whenever a processor appears or falls silent.
     roster_version: watch::Sender<u64>,
@@ -103,7 +104,8 @@ impl Jobs {
             max_body_bytes: config.max_body_bytes.as_usize(),
             processor_timeout: config.processor_timeout.0,
             departure_grace: config.departure_grace.0,
-            settled_at: Instant::now() + config.heartbeat.0 * 2,
+            settled_at: OnceLock::new(),
+            settle_window: config.heartbeat.0 * 2,
             roster: Mutex::default(),
             roster_version: watch::Sender::new(0),
             waiting: DashMap::new(),
@@ -162,8 +164,16 @@ impl Jobs {
         self.roster.lock().unwrap().live.contains_key(who)
     }
 
+    /// Time spent connecting to the broker does not count as listening.
+    pub(super) fn start_listening(&self) {
+        self.settled_at
+            .get_or_init(|| Instant::now() + self.settle_window);
+    }
+
     fn everyone_is_settled(&self) -> bool {
-        Instant::now() >= self.settled_at
+        self.settled_at
+            .get()
+            .is_some_and(|at| Instant::now() >= *at)
     }
 
     /// Whether every server that could hold a job can be asked right now.
@@ -201,6 +211,7 @@ impl Jobs {
 struct Tally {
     answered: HashSet<String>,
     not_mine: Option<Completion>,
+    denied: Option<Completion>,
     unknown: usize,
     lists: Vec<Bytes>,
 }
@@ -336,9 +347,14 @@ impl Sender {
                             self.metrics.job_call(&route.name, JobResult::Owner);
                             return self.owners_answer(c, id);
                         }
-                        Some(Verdict::Denied) => {
+                        Some(Verdict::Denied) if is_list => {
                             self.metrics.job_call(&route.name, JobResult::Denied);
                             return Ok(self.replay(c, id));
+                        }
+                        Some(Verdict::Denied) => {
+                            // A different server may still own this job.
+                            tally.answered.insert(c.processor.clone());
+                            tally.denied.get_or_insert(c);
                         }
                         Some(Verdict::NotMine) => {
                             tally.answered.insert(c.processor.clone());
@@ -365,6 +381,10 @@ impl Sender {
             .count();
         if is_list {
             return self.joined_list(jobs, route, tally, silent, id);
+        }
+        if let Some(c) = tally.denied {
+            self.metrics.job_call(&route.name, JobResult::Denied);
+            return Ok(self.replay(c, id));
         }
         match tally.not_mine {
             Some(not_found) if silent == 0 && tally.unknown == 0 && jobs.everyone_is_known() => {
