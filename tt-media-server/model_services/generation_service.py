@@ -46,6 +46,7 @@ from utils.media_downloader import (
     download_media_url,
     redact_url,
 )
+from utils import output_store
 from utils.media_probe import (
     decode_image,
     media_format_error,
@@ -181,6 +182,7 @@ class GenerationService(BaseJobService):
         model = GENERATION_MODELS.get(settings.model_runner)
         if model is not None and model.request.PROMPT_ENHANCER is not None:
             get_prompt_enhancer(model.request.PROMPT_ENHANCER)
+        output_store.check_settings()
         super().__init__()
 
     async def submit(self, request: GenerationRequest, model_id: str) -> dict:
@@ -539,6 +541,22 @@ class GenerationService(BaseJobService):
                 self._write_output(directory, index, request, result)
                 for index, result in enumerate(results)
             ]
+            if output_store.enabled():
+                # An output whose upload fails has no key, so its url is the
+                # content route: the job still completes from the local copy.
+                for output in outputs:
+                    try:
+                        output["key"] = output_store.upload(
+                            directory / output["file"],
+                            request._task_id,
+                            output["content_type"],
+                        )
+                    except Exception as e:
+                        self.logger.warning(
+                            f"Job {request._task_id}: upload of {output['file']} "
+                            f"to the output store failed, serving the local "
+                            f"copy: {e}"
+                        )
             (directory / MANIFEST).write_text(json.dumps(outputs))
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)

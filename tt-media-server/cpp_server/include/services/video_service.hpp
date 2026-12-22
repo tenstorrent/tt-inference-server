@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -16,6 +17,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "config/runner_config.hpp"
 #include "domain/video/video_response.hpp"
@@ -26,6 +28,7 @@
 #include "services/canary_monitor.hpp"
 #include "services/request_pipeline.hpp"
 #include "services/video_job_store.hpp"
+#include "utils/output_store.hpp"
 
 namespace tt::services {
 
@@ -105,6 +108,8 @@ class VideoService
   std::optional<Json::Value> getJob(uint32_t jobId) const;
   Json::Value listJobs() const;
   std::optional<std::string> jobResultPath(uint32_t jobId) const;
+  /** Presigned output store URL of a completed job that was published. */
+  std::optional<std::string> jobOutputUrl(uint32_t jobId) const;
   /** Whether a result file the runner reported may be served: the same rule a
    *  job's result goes through (inside the output directory). Used by the sync
    *  path, which has no job. */
@@ -146,10 +151,31 @@ class VideoService
   std::filesystem::path payloadDir;
   std::filesystem::path outputDir_;  // empty when the runner writes no mp4
   int outputDirLockFd_ = -1;         // flock on the output dir, see .cpp
+  /** Starts the sweeper and the uploader, or neither. */
+  void startThreads();
   void startSweeper();
   void stopSweeper();
 
   VideoJobStore jobs;
+  // Set when OUTPUT_STORE is s3: a job's mp4 is published there before the
+  // job completes.
+  std::unique_ptr<utils::OutputStore> outputStore_;
+  /** Publishes a finished job's mp4; returns its object key, or empty when
+   *  there is nothing to publish. Throws utils::OutputUploadError. */
+  std::string publishJobOutput(uint32_t taskId, const std::string& videoPath);
+  /** Gives a job its final status, after publishing its output if asked. */
+  void finishJob(uint32_t taskId, const domain::video::VideoResponse& r,
+                 bool publish);
+  /** false when there is no uploader, so the caller finishes the job. */
+  bool enqueueUpload(uint32_t taskId, const domain::video::VideoResponse& r);
+  void startUploader();
+  void stopUploader();
+  // One thread publishes outputs in order, off the thread that runs tasks.
+  std::thread uploader_;
+  std::mutex uploadMutex_;
+  std::condition_variable uploadCv_;
+  std::deque<std::pair<uint32_t, domain::video::VideoResponse>> uploadQueue_;
+  bool uploadStop_ = false;
 
   // Telemetry: when each task was handed to the pipeline (for e2e time).
   void refreshJobGauges() const;

@@ -876,12 +876,18 @@ Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
     return domain::video::ltxGenerationsJob(job,
                                             service->jobRetentionSeconds());
   }
+  std::string url;
+  if (job["status"].asString() == "completed") {
+    if (const auto id = service->resolveJobId(job["id"].asString())) {
+      url = service->jobOutputUrl(*id).value_or("");
+    }
+  }
   return deployment_ == domain::video::VideoDeployment::Ref2va ||
                  deployment_ == domain::video::VideoDeployment::Fl2va
              ? domain::video::miniMaxGenerationsJob(
-                   job, service->jobRetentionSeconds())
-             : domain::video::wanGenerationsJob(job,
-                                                service->jobRetentionSeconds());
+                   job, service->jobRetentionSeconds(), url)
+             : domain::video::wanGenerationsJob(
+                   job, service->jobRetentionSeconds(), url);
 }
 
 void VideoController::generateMiniMaxRef2va(const drogon::HttpRequestPtr& req,

@@ -5,6 +5,7 @@
 """Tests for bind mount permission validation in workflows/validate_setup.py."""
 
 import os
+import stat
 from argparse import Namespace
 from unittest.mock import MagicMock, patch
 
@@ -248,6 +249,24 @@ class TestValidateBindMountPermissions:
                     validate_bind_mount_permissions(args)
         finally:
             os.chmod(d, 0o700)
+
+    def test_host_volume_with_a_read_only_host_hf_cache_passes(self, tmp_path):
+        """The volume needs read+write, the cache read only; a readable cache is left as it is."""
+        volume = tmp_path / "volume"
+        cache = tmp_path / "hf_cache"
+        cache.mkdir()
+        os.chmod(cache, 0o555)
+        try:
+            args = self._make_args(host_volume=str(volume), host_hf_cache=str(cache))
+            with patch(
+                "workflows.validate_setup._try_fix_path_permissions_for_uid"
+            ) as fix_permissions:
+                validate_bind_mount_permissions(args)
+            fix_permissions.assert_not_called()
+            assert volume.is_dir() and os.access(volume, os.W_OK)
+            assert stat.S_IMODE(cache.stat().st_mode) == 0o555
+        finally:
+            os.chmod(cache, 0o700)
 
     def test_host_weights_dir_readable_passes(self, tmp_path):
         d = tmp_path / "weights"
