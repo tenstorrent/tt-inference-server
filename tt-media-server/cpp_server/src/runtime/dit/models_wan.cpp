@@ -116,11 +116,12 @@ std::vector<std::pair<std::string, std::string>> WanDistillModel::envDefaults()
 Json::Value WanLoraModel::adapterOptions(const HostEnv& host) const {
   Json::Value o = WanI2VModel::adapterOptions(host);
   setLoraPathsFromEnv(o);
+  // A single local adapter is valid. Never pair it with a downloaded one.
+  if (o.isMember("lora_high") || o.isMember("lora_low")) return o;
   setLoraDownloadFromEnv(o);
   // Without an adapter the pipeline would run the base weights under the LoRA
   // name.
-  if (!o.isMember("lora_high") && !o.isMember("lora_low") &&
-      !o.isMember("download_repo")) {
+  if (!o.isMember("download_repo")) {
     throw std::runtime_error(
         "tt-wan2.2-i2v-lora needs LORA_HIGH_PATH or LORA_LOW_PATH (an adapter "
         "file), or LORA_DOWNLOAD_REPO with LORA_DOWNLOAD_HIGH and "
