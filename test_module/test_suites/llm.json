@@ -1302,8 +1302,7 @@
         "qwen36_27b_qb2",
         "ornith15_35b_a3b_qb2",
         "nemotron35_lightning_qb2",
-        "nanbeige43_33b_qb2",
-        "nemochonk_nano_qb2"
+        "nanbeige43_33b_qb2"
       ],
       "models": [
         "Qwen/Qwen3.6-35B-A3B",
@@ -1311,20 +1310,38 @@
         "Qwen/Qwen3.6-27B",
         "ornith-ai/Ornith-1.5-35B-A3B",
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-        "Nanbeige/Nanbeige4.3-33B",
-        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+        "Nanbeige/Nanbeige4.3-33B"
       ],
       "test_cases": [
         {
           "template": "VLLMParamConformanceTest",
           "enabled": true,
           "description": "vLLM chat/completions parameter conformance (thinking off per request)",
-          "_comment": "The seven QB2 agentic-models specs. Known failures are waived per model in the dev spec known_issues.",
+          "_comment": "The six QB2 agentic-models specs. Known failures are waived per model in the dev spec known_issues.",
           "test_config": {
             "chat_template_kwargs": {
               "enable_thinking": false
             }
           }
+        }
+      ]
+    },
+    {
+      "devices": [
+        "p300x2"
+      ],
+      "impls": [
+        "nemochonk_nano_qb2"
+      ],
+      "models": [
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off by the server default)",
+          "_comment": "Mistral tokenizer: vLLM refuses any request-level chat_template_kwargs, so the suite sends none (as for the other Mistral rows). The serving entry's default_chat_template_kwargs turns thinking off; the package prefills an empty reasoning block for that default."
         }
       ]
     }
