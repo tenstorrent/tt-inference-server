@@ -6,10 +6,14 @@
 #include <json/json.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
-#include "domain/video/video_media.hpp"
+#include "domain/video/generations_request.hpp"
 #include "domain/video_generate_request.hpp"
 
 /**
@@ -35,12 +39,18 @@ inline constexpr int kWanI2VSteps = 40;
 inline constexpr int kWanFps = 16;
 inline constexpr int kWanFrames = 81;
 
-// The one size this server's I2V pipeline is built for: 480p 16:9, 832x480
-// (kWan22I2VWidth/Height in runtime/dit/dit_models.hpp; a test pins both).
-inline constexpr const char* kWanServedSize = "480p";
-inline constexpr const char* kWanServedRatio = "16:9";
-inline constexpr int kWanServedWidth = 832;
-inline constexpr int kWanServedHeight = 480;
+/** The runner whose generations route this is (Python GENERATION_MODELS):
+ *  the I2V fine-tunes have none. */
+inline constexpr const char* kWanI2VRunner = "tt-wan2.2-i2v";
+
+/** (width, height): tt-metal's WAN_DEFAULT_RESOLUTION, all a mesh without a
+ *  served-size entry builds. */
+inline const std::vector<std::pair<int, int>> kWanDefaultSizes = {{832, 480}};
+
+inline bool servesWanGenerations() {
+  const char* runner = std::getenv("MODEL_RUNNER");
+  return lowerCase(runner != nullptr ? runner : "") == kWanI2VRunner;
+}
 
 // sample_neg_prompt in Wan2.2's wan/configs/shared_config.py: what a request
 // without a negative_prompt gets (WAN_NEGATIVE_PROMPT in the Python server).
@@ -66,114 +76,89 @@ inline std::pair<int, int> wanSize(const std::string& size,
   return {0, 0};
 }
 
-namespace detail {
-
-inline const std::string& requiredString(const Json::Value& body,
-                                         const char* name,
-                                         std::string& storage) {
-  if (!body.isMember(name) || body[name].isNull()) {
-    throw MediaRequestError(422, std::string("Field required: ") + name);
-  }
-  if (!body[name].isString()) {
-    throw MediaRequestError(422, std::string(name) + " must be a string");
-  }
-  storage = body[name].asString();
-  return storage;
-}
-
-/** A media field as the `image` of an `image_prompts` entry: Python's `Media`
- *  is a URL or a data URI. A URL stays as it is (the controller fetches it
- *  under the media URL policy before the job is queued); a data URI becomes
- *  its bare base64. */
-inline std::string frameImage(const Json::Value& body, const char* name) {
-  std::string value;
-  requiredString(body, name, value);
-  if (isMediaUrl(value)) return value;
-  if (value.rfind("data:", 0) != 0 || value.find(',') == std::string::npos) {
-    throw MediaRequestError(
-        422,
-        std::string(name) + " must be a data URI (data:image/...;base64,)");
-  }
-  return value.substr(value.find(',') + 1);
-}
-
-}  // namespace detail
-
 /** A generations submit body as the body of `/v1/videos/generations/i2v`.
- *  Throws MediaRequestError (status and message to answer): 422 for a missing,
- *  unknown or invalid field. A size other than the served
- *  one is a 422, like Python's `media_errors()` for a size the mesh does not
- *  serve. */
-inline Json::Value wanI2VBody(const Json::Value& body) {
-  static const char* const kFields[] = {
-      "prompt", "negative_prompt", "first_frame", "last_frame", "aspect_ratio",
-      "size",   "frames",          "seed"};
-  if (!body.isObject()) {
-    throw MediaRequestError(422, "Invalid JSON body");
+ *  Throws ValidationErrors with every missing, unknown or invalid field, as
+ *  Python's Wan22i2vA14bRequest; a size not in `served` (width, height) is a
+ *  `size` error, like Python's `media_errors()` for a size the mesh does not
+ *  serve.
+ *  Throws MediaRequestError (413) for an inline frame over 30 MB. A request
+ *  without a seed gets a random one, so the job reports the seed it was made
+ *  with. */
+inline Json::Value wanI2VBody(
+    const Json::Value& body,
+    const std::vector<std::pair<int, int>>& served = kWanDefaultSizes) {
+  Json::Value errors(Json::arrayValue);
+  if (!detail::checkFields(
+          body,
+          {"prompt", "negative_prompt", "first_frame", "last_frame",
+           "aspect_ratio", "size", "frames", "seed"},
+          errors)) {
+    throw ValidationErrors(errors);
   }
-  for (const auto& name : body.getMemberNames()) {
-    if (std::find(std::begin(kFields), std::end(kFields), name) ==
-        std::end(kFields)) {
-      throw MediaRequestError(422, "Extra inputs are not permitted: " + name);
+  detail::checkPrompt(body, errors);
+  if (body.isMember("negative_prompt") && !body["negative_prompt"].isString()) {
+    detail::addError(errors, "negative_prompt",
+                     "Input should be a valid string", "string_type");
+  }
+  const auto ratio =
+      detail::checkOneOf(body, "aspect_ratio", {"16:9", "9:16"}, true, errors);
+  const auto size =
+      detail::checkOneOf(body, "size", {"480p", "720p"}, true, errors);
+  detail::checkIntRange(body, "frames", kWanFrames, kWanFrames, errors);
+  const auto seed = detail::checkSeed(body, errors);
+  std::optional<std::string> first, last;
+  if (!body.isMember("first_frame")) {
+    detail::addError(errors, "first_frame", "Field required", "missing");
+  } else {
+    first = detail::mediaValue(body["first_frame"], "image", "first_frame",
+                               std::nullopt, errors);
+  }
+  if (body.isMember("last_frame") && !body["last_frame"].isNull()) {
+    last = detail::mediaValue(body["last_frame"], "image", "last_frame",
+                              std::nullopt, errors);
+  }
+  if (!errors.empty()) throw ValidationErrors(errors);
+  const auto [width, height] = wanSize(*size, *ratio);
+  if (std::find(served.begin(), served.end(), std::make_pair(width, height)) ==
+      served.end()) {
+    // tt-metal's validate_request message, with Python's list repr.
+    std::string list;
+    for (const auto& [w, h] : served) {
+      list += (list.empty() ? "(" : ", (") + std::to_string(w) + ", " +
+              std::to_string(h) + ")";
     }
+    detail::addError(errors, "size",
+                     "unsupported size " + std::to_string(width) + "x" +
+                         std::to_string(height) + "; this deployment serves [" +
+                         list + "]",
+                     "value_error");
+    throw ValidationErrors(errors);
   }
-
-  std::string prompt, ratio, size;
-  detail::requiredString(body, "prompt", prompt);
-  if (prompt.empty()) throw MediaRequestError(422, "prompt must not be empty");
-  detail::requiredString(body, "aspect_ratio", ratio);
-  detail::requiredString(body, "size", size);
-  if (ratio != "16:9" && ratio != "9:16") {
-    throw MediaRequestError(422, "aspect_ratio must be '16:9' or '9:16'");
-  }
-  if (size != "480p" && size != "720p") {
-    throw MediaRequestError(422, "size must be '480p' or '720p'");
-  }
-  if (size != kWanServedSize || ratio != kWanServedRatio) {
-    throw MediaRequestError(
-        422, "This deployment serves only size=" + std::string(kWanServedSize) +
-                 " with aspect_ratio=" + kWanServedRatio + " (" +
-                 std::to_string(kWanServedWidth) + "x" +
-                 std::to_string(kWanServedHeight) + ")");
-  }
-  if (body.isMember("frames") && !body["frames"].isNull() &&
-      !(body["frames"].isIntegral() &&
-        body["frames"].asInt64() == kWanFrames)) {
-    throw MediaRequestError(
-        422, "frames must be " + std::to_string(kWanFrames) + " for now");
-  }
+  detail::checkMediaSize(*first, "image");
+  if (last) detail::checkMediaSize(*last, "image");
 
   Json::Value out;
-  out["prompt"] = prompt;
-  out["negative_prompt"] =
-      (body.isMember("negative_prompt") && !body["negative_prompt"].isNull())
-          ? body["negative_prompt"]
-          : Json::Value(kWanNegativePrompt);
-  if (!out["negative_prompt"].isString()) {
-    throw MediaRequestError(422, "negative_prompt must be a string");
-  }
-  if (body.isMember("seed") && !body["seed"].isNull()) {
-    if (!body["seed"].isIntegral()) {
-      throw MediaRequestError(422, "seed must be an integer");
-    }
-    out["seed"] = body["seed"];
-  }
+  out["prompt"] = body["prompt"];
+  out["negative_prompt"] = body.isMember("negative_prompt")
+                               ? body["negative_prompt"]
+                               : Json::Value(kWanNegativePrompt);
+  out["seed"] = static_cast<Json::Int64>(seed.value_or(detail::randomSeed()));
   out["num_inference_steps"] = kWanI2VSteps;
-  out["aspect_ratio"] = ratio;
-  out["width"] = kWanServedWidth;
-  out["height"] = kWanServedHeight;
+  out["aspect_ratio"] = *ratio;
+  out["width"] = width;
+  out["height"] = height;
   out["fps"] = kWanFps;
   out["num_frames"] = kWanFrames;
 
-  Json::Value first;
-  first["image"] = detail::frameImage(body, "first_frame");
-  first["frame_pos"] = 0;
-  out["image_prompts"].append(first);
-  if (body.isMember("last_frame") && !body["last_frame"].isNull()) {
-    Json::Value last;
-    last["image"] = detail::frameImage(body, "last_frame");
-    last["frame_pos"] = kWanFrames - 1;
-    out["image_prompts"].append(last);
+  // A URL stays as it is: the controller fetches it before the job is queued.
+  Json::Value entry;
+  entry["image"] = *first;
+  entry["frame_pos"] = 0;
+  out["image_prompts"].append(entry);
+  if (last) {
+    entry["image"] = *last;
+    entry["frame_pos"] = kWanFrames - 1;
+    out["image_prompts"].append(entry);
   }
   // A generations job is always polled: never the synchronous mp4 reply.
   out["async"] = true;
@@ -181,10 +166,11 @@ inline Json::Value wanI2VBody(const Json::Value& body) {
 }
 
 /** A video job record (`VideoJob::toPublicJson()`) as the generations `Job`:
- *  `outputs` once it is completed. The output URL is `url` (a presigned
- *  output store URL) or, when that is empty, the download path relative to
- *  the server's base URL. */
+ *  `expires_at` once it is final, `outputs` once it is completed. The output
+ *  URL is `url` (a presigned output store URL) or, when that is empty, the
+ *  download path relative to the server's base URL. */
 inline Json::Value wanGenerationsJob(const Json::Value& job,
+                                     int64_t retentionSeconds,
                                      const std::string& url = {}) {
   const std::string id = job["id"].asString();
   const std::string status = job["status"].asString();
@@ -193,7 +179,11 @@ inline Json::Value wanGenerationsJob(const Json::Value& job,
   out["model"] = kWanI2VModelId;
   out["status"] = status;
   out["created_at"] = job["created_at"];
-  if (job.isMember("completed_at")) out["completed_at"] = job["completed_at"];
+  if (job.isMember("completed_at")) {
+    out["completed_at"] = job["completed_at"];
+    out["expires_at"] = static_cast<Json::Int64>(job["completed_at"].asInt64() +
+                                                 retentionSeconds);
+  }
   if (job.isMember("error")) out["error"] = job["error"];
   if (status == "completed") {
     const Json::Value& params = job["request_parameters"];
@@ -203,13 +193,17 @@ inline Json::Value wanGenerationsJob(const Json::Value& job,
     output["content_type"] = "video/mp4";
     if (params["seed"].isIntegral()) output["seed"] = params["seed"];
     output["prompt"] = params["prompt"];
-    output["width"] = params["width"].isNull() ? Json::Value(kWanServedWidth)
-                                               : params["width"];
-    output["height"] = params["height"].isNull() ? Json::Value(kWanServedHeight)
-                                                 : params["height"];
+    output["width"] = params["width"].isNull()
+                          ? Json::Value(kWanDefaultSizes.front().first)
+                          : params["width"];
+    output["height"] = params["height"].isNull()
+                           ? Json::Value(kWanDefaultSizes.front().second)
+                           : params["height"];
     output["fps"] = kWanFps;
     output["num_frames"] = kWanFrames;
     output["duration"] = static_cast<double>(kWanFrames) / kWanFps;
+    // Wan2.2 makes no sound.
+    output["audio"] = Json::nullValue;
     out["outputs"].append(output);
   }
   return out;

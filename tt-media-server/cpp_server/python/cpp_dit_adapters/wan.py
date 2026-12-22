@@ -13,7 +13,14 @@ from ._common import Adapter, StageTimer, decode_image, frames_result
 
 
 def _shape(o: dict) -> dict:
-    return {"height": o["height"], "width": o["width"], "num_frames": o["num_frames"]}
+    """One (height, width), a list of (width, height) resolutions, or neither:
+    then the pipeline builds every size tt-metal's policy serves on the mesh."""
+    shape = {"num_frames": o["num_frames"]}
+    if "height" in o:
+        shape.update(height=o["height"], width=o["width"])
+    if "resolutions" in o:
+        shape["resolutions"] = [tuple(size) for size in o["resolutions"]]
+    return shape
 
 
 def _run(pipeline, kwargs: dict) -> dict:
