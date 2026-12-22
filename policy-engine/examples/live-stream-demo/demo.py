@@ -103,8 +103,9 @@ class Renderer(BaseHTTPRequestHandler):
         if self.path.endswith("/cancel"):
             jid = self.path.split("/")[-2]
             if jid in self.jobs:
-                self.jobs[jid]["status"] = "cancelled"
-                return self.reply(200, {"id": jid, "status": "cancelled"})
+                job = self.jobs[jid]
+                job["status"] = "cancelled"
+                return self.reply(200, {"id": job["id"], "status": "cancelled"})
             return self.reply(404, {"detail": "not found"})
         jid = "job-" + uuid.uuid4().hex[:8]
         job = {
@@ -179,7 +180,7 @@ class Renderer(BaseHTTPRequestHandler):
                 return self.reply(409, {"detail": "not completed"})
             with open(job["file"], "rb") as f:
                 return self.reply(200, f.read())
-        self.reply(200, {"id": jid, "status": job["status"]})
+        self.reply(200, {"id": job["id"], "status": job["status"]})
 
 
 def make_renderer(port):
@@ -345,9 +346,11 @@ class UI(BaseHTTPRequestHandler):
         self.send_response(r.status)
         media = r.getheader("content-type", "application/json")
         ctype = media.split(";", 1)[0].strip().lower()
-        if ctype not in {"application/json", "video/mp4", "image/jpeg", "image/png"}:
-            ctype = "application/octet-stream"
-        self.send_header("content-type", ctype)
+        allowed = ("application/json", "video/mp4", "image/jpeg", "image/png")
+        content_type = next(
+            (t for t in allowed if t == ctype), "application/octet-stream"
+        )
+        self.send_header("content-type", content_type)
         self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
