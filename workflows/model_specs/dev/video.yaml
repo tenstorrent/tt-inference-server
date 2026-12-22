@@ -450,6 +450,7 @@ templates:
   hf_weights_repo: MiniMaxAI/MiniMax-H3
   env_vars:
     MODEL_RUNNER: tt-minimax-h3-t2va-fasth3
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
     MAX_QUEUE_SIZE: "2"
     TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
     # Under --host-volume nothing sets MODEL_WEIGHTS_DIR, so the pipeline reads this path.
@@ -534,6 +535,7 @@ templates:
   hf_weights_repo: MiniMaxAI/MiniMax-H3
   env_vars:
     MODEL_RUNNER: tt-minimax-h3-ref2va-fasth3-omni
+    TT_METAL_SHM_TRACKING_DISABLED: "1"
     MAX_QUEUE_SIZE: "2"
     TT_DIT_CACHE_DIR: /home/container_app_user/cache_root/tt_dit_cache
     MINIMAX_H3_MODEL_PATH: /home/container_app_user/cache_root/weights/MiniMax-H3-Ref2VA-FastH3-Omni
