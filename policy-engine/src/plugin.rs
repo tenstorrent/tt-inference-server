@@ -464,6 +464,7 @@ pub struct BuildCtx<'a> {
     pub(crate) llms: &'a HashMap<String, Arc<LlmClient>>,
     pub(crate) upstreams: &'a HashMap<String, Arc<Upstream>>,
     pub(crate) metrics: &'a Metrics,
+    pub(crate) require_secrets: bool,
 }
 
 impl<'a> BuildCtx<'a> {
@@ -474,6 +475,7 @@ impl<'a> BuildCtx<'a> {
         llms: &'a HashMap<String, Arc<LlmClient>>,
         upstreams: &'a HashMap<String, Arc<Upstream>>,
         metrics: &'a Metrics,
+        require_secrets: bool,
     ) -> Self {
         Self {
             policy,
@@ -482,7 +484,15 @@ impl<'a> BuildCtx<'a> {
             llms,
             upstreams,
             metrics,
+            require_secrets,
         }
+    }
+
+    /// Whether missing secret environment variables / files must fail the
+    /// build. `true` during `run` and reload; `false` during `check` and
+    /// `explain` so configs can be validated without secrets present.
+    pub fn require_secrets(&self) -> bool {
+        self.require_secrets
     }
 
     /// The engine's metrics; register custom series through it.
@@ -531,6 +541,7 @@ pub(crate) fn with_test_ctx<R>(f: impl FnOnce(&BuildCtx<'_>) -> R) -> R {
         &llms,
         &upstreams,
         &metrics,
+        true,
     ))
 }
 

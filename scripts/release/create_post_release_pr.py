@@ -63,6 +63,10 @@ from scripts.release.model_spec_resolver import (  # noqa: E402
     load_dev_model_spec_sources,
     resolve_release_combos,
 )
+from scripts.release.release_input import (  # noqa: E402
+    collect_release_scope,
+    load_release_input,
+)
 from scripts.release.release_scope import (  # noqa: E402
     UNKNOWN,
     load_prod_leaves,
@@ -121,16 +125,28 @@ def model_name_from_weight(weight: str) -> str:
 # ---------------------------------------------------------------------------
 # release scope (exact leaves, shared with promote_dev_spec_to_prod.py)
 # ---------------------------------------------------------------------------
-def resolve_release_scope(ci_config: dict, dev_dir: Path):
+def resolve_release_scope(ci_config: dict, dev_dir: Path, release_input=None):
+    """The released leaves: every release entry, or only those ``release_input`` lists."""
     # resolve_release_combos() rejects two selectors resolving to one identity.
     resolved = resolve_release_combos(
-        collect_release_combos(ci_config),
+        collect_release_scope(ci_config, release_input),
         load_dev_model_spec_sources(dev_dir),
     )
     # Two impls of one repository/device may both be released: tt-shield names
     # an explicit impl's job ``<model>@<impl>@``, so each row links to its own
     # job, and build_rows() still refuses a job that matches two rows.
     return tuple(resolved)
+
+
+def release_candidate_models(ci_config: dict) -> list[str]:
+    """Every model with a release flag in the CI config, listed for this release or not.
+
+    tt-shield's Release run has a job for each of them, and a model is told from
+    one whose name starts with it only when the longer one is named as a rival
+    (``ci_job_matches_device``). A release that lists a few candidates still has
+    to name all of them, so build_rows() takes these as ``rival_models``.
+    """
+    return sorted({combo.model_name for combo in collect_release_combos(ci_config)})
 
 
 # ---------------------------------------------------------------------------
@@ -289,8 +305,12 @@ def _matching_ci_jobs(
     workflow=RELEASE_KIND,
     impl=None,
     job_log=None,
+    rival_models=(),
 ) -> list[dict]:
     """The tt-shield job for one release identity.
+
+    ``rival_models`` are models outside the scope that have a job in the run too
+    (release candidates this release does not list).
 
     ``workflow`` is the tt-shield workflow that ran it -- TRAINING entries run
     under ``training_tests``, so hardcoding ``release`` here would silently miss
@@ -305,6 +325,7 @@ def _matching_ci_jobs(
     if not jobs:
         return []
     other_repos = [candidate[0] for candidate in scope_identities]
+    other_repos += [model for model in rival_models if model not in other_repos]
 
     def matching(candidate_impl):
         return [
@@ -332,7 +353,15 @@ def _matching_ci_jobs(
 # row model + rendering
 # ---------------------------------------------------------------------------
 def build_rows(
-    scope, current_prod, base_prod, jobs, tt_shield_repo, run_id, version, job_log=None
+    scope,
+    current_prod,
+    base_prod,
+    jobs,
+    tt_shield_repo,
+    run_id,
+    version,
+    job_log=None,
+    rival_models=(),
 ):
     identities = tuple(item.identity for item in scope)
     # getattr: the deriver is total, so a scope item carrying no model_spec
@@ -358,6 +387,7 @@ def build_rows(
                 workflow=workflows[identity],
                 impl=impls[identity],
                 job_log=job_log,
+                rival_models=rival_models,
             )
             if len(matches) > 1:
                 raise ValueError(
@@ -722,6 +752,13 @@ def main() -> None:
     ap.add_argument("--tt-shield-repo", default=DEFAULT_TT_SHIELD_REPO)
     ap.add_argument("--ci-config", type=Path, default=DEFAULT_CI_CONFIG)
     ap.add_argument(
+        "--release-input",
+        type=Path,
+        default=None,
+        help="release_input.yaml: report only the release entries it lists "
+        "(default: every release entry of --ci-config)",
+    )
+    ap.add_argument(
         "--dev-dir",
         type=Path,
         default=DEFAULT_DEV_DIR,
@@ -799,7 +836,14 @@ def main() -> None:
 
     try:
         ci_config = json.loads(args.ci_config.read_text())
-        scope = resolve_release_scope(ci_config, _safe_repo_path(args.dev_dir))
+        # Read only, and kept outside the repository for the post-release branch
+        # (its checkout holds main's empty list), so it is not confined to the repo.
+        release_input = (
+            load_release_input(args.release_input) if args.release_input else None
+        )
+        scope = resolve_release_scope(
+            ci_config, _safe_repo_path(args.dev_dir), release_input
+        )
         current_prod = load_prod_leaves(_safe_repo_path(args.prod_dir))
         base_prod = load_prod_leaves_from_ref(args.base_ref)
         rows = build_rows(
@@ -815,6 +859,8 @@ def main() -> None:
                 if token
                 else None
             ),
+            # The run has a job for every candidate, not only for the listed ones.
+            rival_models=release_candidate_models(ci_config),
         )
     except (OSError, ValueError, yaml.YAMLError) as exc:
         sys.exit(f"ERROR: {exc}")

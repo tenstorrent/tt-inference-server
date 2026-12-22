@@ -202,6 +202,27 @@ async fn failing_renders_are_skipped_and_counted_not_fatal() {
 }
 
 #[tokio::test]
+async fn deleting_a_stream_cancels_both_pending_renders() {
+    let h = start("queue_depth: 4", 60_000).await;
+    let id = create(&h).await;
+    wait_for("two active renders", async || jobs_created(&h) == 2).await;
+    let r = h
+        .request("DELETE", &format!("/v1/streams/{id}"), &[], "")
+        .await;
+    assert_eq!(r.status, 204);
+    wait_for("both renderer cancellations", async || {
+        let requests = h.mock.state.upstream_requests();
+        (0..2).all(|i| {
+            let path = format!("/mockvideo/generations/job-{i}/cancel");
+            requests
+                .iter()
+                .any(|r| r.method == "POST" && r.target == path)
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn deleting_a_stream_stops_the_jobs() {
     let h = start("queue_depth: 4", 10).await;
     let id = create(&h).await;
@@ -985,4 +1006,27 @@ async fn keyframes_exclude_anchor_clips() {
 #[should_panic(expected = "needs `keyframe_source: image`")]
 async fn an_image_upstream_alone_is_refused() {
     start("image_upstream: media", 10).await;
+}
+
+#[tokio::test]
+async fn clip_seconds_is_the_duration_unless_video_params_sets_one() {
+    for (extra, want) in [
+        ("clip_seconds: 5", 5),
+        ("clip_seconds: 5\n        video_params: {duration: 8}", 8),
+    ] {
+        let h = start(extra, 20).await;
+        let id = create(&h).await;
+        wait_for("one clip", async || {
+            status(&h, &id).await["clips_produced"].as_u64().unwrap() >= 1
+        })
+        .await;
+        let post = h
+            .mock
+            .state
+            .upstream_requests()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.target.starts_with("/mockvideo/generations"))
+            .unwrap();
+        assert_eq!(post.json()["duration"], want, "{extra}");
+    }
 }

@@ -31,6 +31,70 @@ templates:
         MESH_DEVICE: "(4, 8)"  # Override default TG->(8,4) to use (4,8) mesh grid
       vllm_args:
         data_parallel_size: 4
+    - device: P300X2
+      max_concurrency: 1  # max_num_seqs 1 builds the fused batch-1 decode (tt/fused_decode)
+      max_context: 131072  # 128 * 1024
+      default_impl: true
+      # vllm bench serve sets ignore_eos, which generates past the Harmony stop token; the chat endpoint's
+      # Harmony parser then rejects the continuation and the stream loses its usage (TPOT reads ~2x). The
+      # completions endpoint has no chat parsing (vllm-project/vllm#59254 fixes the parser in vLLM 0.32).
+      benchmark_endpoint: completions
+      env_vars:
+        # Accuracy: tt-metal main turns gpt-oss-20b's release settings on by default on QuietBox 2
+        # (models/demos/gpt_oss/settings.py, RELEASE_DEFAULTS_20B, tenstorrent/tt-metal#66334): K-GPTQ-rounded decode
+        # experts with the exact MXFP4 top-1 expert in 6 layers, GPTQ-rounded prefill experts and dense weights (Hub,
+        # pinned revision), RMSNorm / RoPE / prefill precision fixes and the two decode speedups (without them GPQA
+        # scores 129/198, against the GPU reference's 72.8%). A tt-metal without settings.py needs the previous
+        # revision's GPT_OSS_* variables.
+        GPT_OSS_FORCE_MODEL_LOAD: 1  # the weight-cache marker does not record these settings: load and pack every start
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill ops exceed the launcher's 5 s default (64K prompt)
+      override_tt_config:
+        # the device settings of models/demos/gpt_oss/demo/text_demo.py on QuietBox 2 (tests/test_factory.py)
+        fabric_config: FABRIC_1D_RING
+        l1_small_size: 16384
+        trace_region_size: 100000000  # models/model_trace_region_sizes.yaml gpt-oss p300x2
+        sample_on_device_mode: decode_only
+      vllm_args:
+        override_generation_config: '{"top_k": 32}'  # keeps requests without top_k on device sampling
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    openai/gpt-oss-20b:
+      reasoning_parser_name: openai_gptoss
+      tool_call_parser_name: openai
+
+# gpt-oss-20b DFlash on the plugin's speculative contract (docs/SPEC_DECODE_CONTRACT.md
+# in vllm-tt-plugin): the z-lab drafter proposes 7 tokens per round, the target
+# verifies [last token, 7 drafts] in one pass (models/demos/gpt_oss/tt/dflash/).
+# Greedy requests speculate; sampled ones (temperature > 0, penalties, logprobs)
+# decode plain. Needs the drafter checkpoint: hf download z-lab/gpt-oss-20b-DFlash
+- weights:
+    - openai/gpt-oss-20b
+  impl: gpt_oss_dflash
+  inference_engine: VLLM
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 1  # one drafter session on the fused batch-1 decode
+      max_context: 131072  # 128 * 1024
+      benchmark_endpoint: completions  # the same Harmony model as the plain entry: see its benchmark_endpoint
+      env_vars:
+        TT_MODEL_CLASS_OVERRIDES: "TTGptOssForCausalLM=models.demos.gpt_oss.tt.dflash.vllm:GptOssDFlashForCausalLM"
+        GPT_OSS_FORCE_MODEL_LOAD: 1  # as the plain entry: the weight-cache marker does not record the release settings
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill ops exceed the launcher's 5 s default
+      override_tt_config:
+        fabric_config: FABRIC_1D_RING
+        l1_small_size: 16384
+        trace_region_size: 100000000  # the plain decode's and prefill's traces plus the DFlash round's
+        # 48 KB more kernel-config ring per worker (from the L1 allocator, Blackhole default 1461120 B): dispatch
+        # stages the next DFlash program's binaries while one runs (dflash_demo.py WORKER_L1_SIZE)
+        worker_l1_size: 1411968
+        sample_on_device_mode: decode_only
+      vllm_args:
+        override_generation_config: '{"top_k": 32}'  # keeps requests without top_k on device sampling
+        # the model's own drafter (vllm-tt-plugin model_owned_drafter); 7 drafts per round
+        speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 7}'
   status: EXPERIMENTAL
   has_builtin_warmup: true
   env_vars:
@@ -231,7 +295,7 @@ templates:
         GEMMA4_SPEC_K_BY_ROWS: "5:5,8:3"  # drafts per step by live decode rows (max_rows:K), measured 2026-10-29 on the QB2 block: K=5 up to 5 rows (code +20..+49 %, prose +0..+20 % over plain), K=3 at 6-8 rows (code +25 %, prose +8 %); a K=1 record at 16 rows cannot pay (2 tokens a step at 2.7x the plain step: the policy marks it hopeless), so above 8 rows the step is the plain decode
         GEMMA4_SPEC_SAMPLED_VERIFY: "1"  # the records draw the sampled rows' verify ids on the device sampler (tt-metal#64301 + vllm-tt-plugin#278): a request with a temperature above zero is speculated like a greedy one. Measured 2026-11-05 on the QB2 block, knob off -> on, fixed seeds: random 128/1K sampled c1 25.0 -> 35.6 tok/s/u, prose sampled c1 25.1 -> 37.2, prose sampled c8 176.9 -> 184.4 aggregate, greedy unchanged (57.9/61.7 -> 64.0/64.2); GPQA diamond ci-nightly subset 32/40 -> 35/40 (37/40 same per question), 0 engine errors
         GEMMA4_SDPA_DECODE_SPLITFREE: "1"  # batch-invariant decode SDPA (custom_ops/sdpa_decode_splitfree) on the global layers (tt-metal#59300); not on the sliding layers: their 4 KV groups per chip x 32 padded rows need 128 combine cores and a Blackhole chip has 120, so "2" stops the engine at KV-cache allocation
-        GEMMA4_SPEC_MAX_ISL: "16384"  # the verify-width ladder ends at the 16K rung: a decode position above it has no captured width and runs the plain step. Measured 2026-11-03 on the QB2 block (greedy c1, 128 out, fixed records vs plain steps): the record step is ~2x the plain step at 4K but 3.1-3.9x at 32K and 4.1-5.6x at 128K while acceptance stays 2.3-3.5 tokens per step, so records win through 16K and lose from 32K up on every QB2 entry (32K / 128K: 12B -36 / -52 %, 26B -12 / -36 %, 31B -42 / -47 %). The release proofs that kept records there (41376385063, 41350202054) landed below the plain baseline (the v0.25 comparison: 12B 32K / 64K / 128K -27 / -28 / -44 %); with the cap the 12B rows measure +4.6 / +3.8 / +6.5 % over v0.25 on the box tree. The release benchmark child passes acceptance with the cap on all three entries.
+        GEMMA4_SPEC_VERIFY_PREFIX_LSE: "1"  # speculation at every context length (no GEMMA4_SPEC_MAX_ISL ladder cap): the global layers verify each row's committed prefix once (causal decode) plus the candidates' own keys, merged by their LSE, instead of the rung-wide masked attention that made the 32K+ rungs lose (3-5x the plain step). Measured 2026-12-07/08 on the QB2 block vs the 16K cap, 512 out: needle and echo checks pass at 32K / 128K / 240K and prefill TTFT is unchanged; 32K x 4 users greedy code 22.4 -> 51.4 tok/s/user (aggregate 89 -> 204), from lifting the cap (this entry's (1,5) records keep the masked verify below S_k 131072); single-user prose and code unchanged within 3 %, except greedy code at 32K once the adaptive policy has calibrated (29.2 -> 53.6).
         GEMMA4_PACKED_KV_WRITE_OP: "1"  # loop-free packed-verify KV write (custom op, bit-identical to the per-position loop)
         GEMMA4_SPEC_SHARDED_VERIFY_ARGMAX: "1"  # verify ids from the lm_head TP shards: no 16 MiB vocab all-gather per speculative round
         GEMMA4_SPEC_LEAN_SEED: "1"  # the reseed forward returns the hidden only (no lm_head / softcap / gather)
@@ -371,8 +435,10 @@ templates:
         # TPOT 100 -> 79 ms, total 37.2K -> 44.9K tok/s; 131K / 248K needles pass.
         GEMMA4_MAX_TOKENS_ALL_USERS: "1835008"
         GEMMA4_KV_BFP8: "1"
-        # Decode graphs for 1, 4, 8 and 32 residents: the fastest set measured (2-8 residents per
-        # engine decode up to 2x faster than in the 32-row graph alone). RoPE is held identical
+        # Decode graphs for 1, 4, 8, 16 and 32 residents: 2-8 residents per engine decode up to 2x faster than in
+        # the 32-row graph alone, and the 16-row graph takes the steps with 9-16 live rows, ~20 % of the plain steps:
+        # 67.6 -> 51.3 ms each (AgentX c32, 256K traces, tt-metal 3f0cd86af86 with renderer_num_workers 8, 2026-12-03,
+        # one run per side; total 53,032 -> 55,019 tok/s against a 1.7 % run-to-run spread). RoPE is held identical
         # across the graphs (the batch-1 graph used a different op than the wider graphs, PCC
         # 0.99999, not bitwise; GEMMA4_ROPE_PERUSER_B1 keeps every graph on the elementwise form).
         # The decode SDPA core split is no longer pinned to the widest graph's value: the =3 pin
@@ -382,8 +448,10 @@ templates:
         # speeds the lone-row long-context step. GEMMA4_SDPA_DECODE_SPLITFREE above makes the sliding
         # layers batch-invariant; the global layers run the pair split, whose bits can still follow the
         # decode graph, but test_non_uniform_seeding passes on this entry (shield release 45727170736
-        # and a local served check, 2026-11-26), so it carries no known issue.
-        GEMMA4_DECODE_WARMUP_BATCHES: "1,4,8,32"
+        # and a local served check, 2026-11-26). That test's 32-request burst lands on one engine, in the 32-row
+        # graph; its checks on bursts of 6 - 32 requests (thinking off), which decode in the 8-, 16- and 32-row
+        # graphs, passed on the served entry (2026-12-03), so it carries no known issue.
+        GEMMA4_DECODE_WARMUP_BATCHES: "1,4,8,16,32"
         GEMMA4_ROPE_PERUSER_B1: "1"
         GEMMA4_VLLM_SINGLE_CHUNK: "0"
         # Prefix caching needs vLLM-managed sliding KV (hybrid kv-cache groups), so the
@@ -396,14 +464,16 @@ templates:
         GEMMA4_CHUNKED_PREFILL_TRACE: "0"
       override_tt_config:
         fabric_config: FABRIC_1D
-        trace_region_size: 1200000000  # four resident decode-bucket traces (~110 MB) + 16 speculative records (4 shapes x 4 rungs, GEMMA4_SPEC_WIDTH_RUNGS) x ~37 MB = ~700 MB per engine; the boot log's "[spec-serving] plan: ... of trace region" line is the check
+        trace_region_size: 1200000000  # five resident decode-bucket traces (262.6 MB; 225.3 MB with four) + 16 speculative records (4 shapes x 4 rungs, GEMMA4_SPEC_WIDTH_RUNGS) = 1037.6 MB in use per engine after the boot captures (2026-12-03); the boot log's "[spec-serving] captured record ... MB in use" lines are the check (the "plan" line counts the records at ~32 MB; they capture at ~48 MB on average)
         l1_small_size: 24576
         sample_on_device_mode: decode_only  # host sampling (logprobs etc.) is correct but slower
       vllm_args:
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B and 26B Galaxy and 31B QB2 entries) beside the prompt ends and shared-prefix junctions the default (0) keeps, so a follow-up turn that diverges inside an earlier prompt still finds its prefix up to the last checkpoint before the divergence. AgentX full c32, same tree, unset (2026-12-02) -> 16384 (2026-12-03): total 50,324 -> 51,823 tok/s, prefix hit 93.6 -> 93.8 % (theoretical 95.9), TTFT p90 8.9 -> 7.7 s, p99 79.3 -> 66.6 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 4
         data_parallel_external_lb: true  # one vLLM engine per (1, 8) row behind vllm-router (cache_aware policy): a long agentic prefill on one row no longer stalls the other three rows' decode, and a follow-up turn lands on the row that holds its prefix
+        enable_scale_out: true  # vLLM 0.34 serves /v1/chat/completions/render only with this flag (else HTTP 403); vllm-router's cache_aware policy keys its prefix tree on those tokens and without them routes each request to the least-loaded engine. AgentX full c32 (2026-12-10, vLLM 0.34 image): prefix hit 71.4 -> 94.4 %, total 33,863 -> 56,924 tok/s
         max_num_seqs: 32  # per-engine; max_concurrency above is whole-box
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
         # "model_owned_drafter" is the plugin's sentinel: the model proposes and verifies on device.
@@ -546,6 +616,13 @@ templates:
       max_concurrency: 32
       max_context: 204800  # 200 * 1024; native ctx is 256K but a single H100 NVL (94GB, bf16 KV) caps servable ctx at ~205K (KV cache = 210,605 tokens)
       default_impl: true
+      vllm_args:
+        # The TT entries' chat frontend, so GPU references answer chat requests
+        # alike: thinking on by default, reasoning and tool calls split out.
+        enable-auto-tool-choice: true
+        tool-call-parser: gemma4
+        default-chat-template-kwargs: '{"enable_thinking": true}'
+        reasoning-parser: gemma4
   status: COMPLETE
   supported_modalities:
     - text
@@ -693,8 +770,9 @@ templates:
         # 6 x 256K users per engine (24 per Galaxy); bfloat8_b KV halves pool bytes.
         GEMMA4_MAX_TOKENS_ALL_USERS: "1523712"
         GEMMA4_KV_BFP8: "1"
-        # Decode graphs for 1, 4, 8 and 32 residents: the fastest set measured (2-8 residents per
-        # engine decode up to 2x faster than in the 32-row graph alone). Seeded requests must
+        # Decode graphs for 1, 4, 8 and 32 residents, the MTP entry's set before its 16-row graph (that
+        # graph is unmeasured here); 2-8 residents per engine decode up to 2x faster than in the 32-row
+        # graph alone. Seeded requests must
         # reproduce whichever graph they decode in (spec test_non_uniform_seeding at DP=4), so two
         # things are held identical across the graphs (tt-metal#59300, measured 2026-10-06 22/22):
         #  - RoPE: the batch-1 graph used a different op than the wider graphs (PCC 0.99999, not
@@ -717,7 +795,7 @@ templates:
         GEMMA4_CHUNKED_PREFILL_TRACE: "0"
       override_tt_config:
         fabric_config: FABRIC_1D
-        trace_region_size: 1200000000  # as on the MTP default (four resident decode-bucket traces ~110 MB + the speculative captures); the dFlash width set's record size is unmeasured on the contract rail, so the boot log's trace-region projection line is the check
+        trace_region_size: 1200000000  # four resident decode-bucket traces (1,4,8,32: 225.3 MB on the MTP entry, 2026-12-03) + the speculative captures; the dFlash width set's record size is unmeasured on the contract rail, so the boot log's trace-region projection line is the check
         l1_small_size: 24576
         sample_on_device_mode: decode_only  # host sampling (logprobs etc.) is correct but slower
       vllm_args:
@@ -1255,7 +1333,7 @@ templates:
         GEMMA4_SPEC_K_BY_ROWS: "5:5,8:3"  # drafts per step by live decode rows (max_rows:K), measured 2026-10-29 on the QB2 block: the K=5 record is 1.8x the plain step and the drafter commits 2.2-3.3 tokens a step, so the policy serves plain unless the text accepts (+0..+8 % at 1-5 rows, +3..+8 % at 6-8 rows); a K=1 record at 16 rows cannot pay, so above 8 rows the step is the plain decode
         GEMMA4_SPEC_SAMPLED_VERIFY: "1"  # the records draw the sampled rows' verify ids on the device sampler (tt-metal#64301 + vllm-tt-plugin#278): a request with a temperature above zero is speculated like a greedy one. Measured 2026-11-04 on the QB2 block, knob off -> on, fixed seeds: random 128/1K sampled c1 48.0 -> 79.6 / 65.0 tok/s/u (two seeds), prose sampled c1 48.5 -> 55.3, prose c8 335 -> 334 aggregate, greedy unchanged per prompt; GPQA diamond ci-nightly subset 27/40 -> 27/40 (40/40 same per question, 31/40 byte-identical), 0 engine errors
         GEMMA4_SDPA_DECODE_SPLITFREE: "2"  # batch-invariant decode SDPA (custom_ops/sdpa_decode_splitfree) on every layer the pair / group split does not serve: a row's bits do not depend on the padded batch (tt-metal#59300)
-        GEMMA4_SPEC_MAX_ISL: "16384"  # the verify-width ladder ends at the 16K rung: a decode position above it has no captured width and runs the plain step. Measured 2026-11-03 on the QB2 block (greedy c1, 128 out, fixed records vs plain steps): the record step is ~2x the plain step at 4K but 3.1-3.9x at 32K and 4.1-5.6x at 128K while acceptance stays 2.3-3.5 tokens per step, so records win through 16K and lose from 32K up on every QB2 entry (32K / 128K: 12B -36 / -52 %, 26B -12 / -36 %, 31B -42 / -47 %). The release proofs that kept records there (41376385063, 41350202054) landed below the plain baseline (the v0.25 comparison: 12B 32K / 64K / 128K -27 / -28 / -44 %); with the cap the 12B rows measure +4.6 / +3.8 / +6.5 % over v0.25 on the box tree. The release benchmark child passes acceptance with the cap on all three entries.
+        GEMMA4_SPEC_VERIFY_PREFIX_LSE: "1"  # speculation at every context length (no GEMMA4_SPEC_MAX_ISL ladder cap): the global layers verify each row's committed prefix once (causal decode) plus the candidates' own keys, merged by their LSE, instead of the rung-wide masked attention that made the 32K+ rungs lose (3-5x the plain step). Measured 2026-12-07/08 on the QB2 block vs the 16K cap, 512 out: needle and echo checks pass at 32K / 128K / 240K and prefill TTFT is unchanged; decode unchanged within 3 % (prose and code, 4K-240K, 32K x 4 users), except greedy code at 32K once the adaptive policy has calibrated (53.0 -> 77.6 tok/s/user). Fixed records (GEMMA4_SPEC_ADAPTIVE=0) measured +22..+38 % on code but -16..-36 % on prose, so the policy stays.
         GEMMA4_PACKED_KV_WRITE_OP: "1"  # loop-free packed-verify KV write (custom op, bit-identical to the per-position loop)
         GEMMA4_SPEC_SHARDED_VERIFY_ARGMAX: "1"  # verify ids from the lm_head TP shards: no 16 MiB vocab all-gather per speculative round
         GEMMA4_SPEC_LEAN_SEED: "1"  # the reseed forward returns the hidden only (no lm_head / softcap / gather)
@@ -1289,7 +1367,7 @@ templates:
         sample_on_device_mode: decode_only
       vllm_args:
         max_num_seqs: 32  # scheduler cap above max users (8): AgentX sessions fan out to 10-13 requests in flight, and the plugin sizes the KV pool as GEMMA4_MAX_TOKENS_ALL_USERS + max_num_seqs x (block + 8 x sliding window), the pool the max-users runs measured
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks; at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy and 31B QB2 entries): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so the engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c8, same tree, 4096 (2026-11-30) -> 16384 (2026-12-03): total 15,759 -> 16,588 tok/s, prefix hit 94.0 -> 95.3 % (theoretical 96.1), TTFT p99 18.5 -> 8.6 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
@@ -1328,6 +1406,7 @@ templates:
         GEMMA4_PREFILL_SDPA_SPLITK: "1"  # split-K global prefill SDPA (tt-metal #64930), taken from a 16K prefix where it pays on the chip; 16K continuation after a 64K prefix: 3141 -> 1918 ms per (1,8) row (measured on the previous (1,8) engine layout)
         GEMMA4_PREFILL_SDPA_NARROW: "wide"  # the sliding layers prefill SDPA (narrow chips) on the whole grid at q = k = 128 (2K prose gate neutral on the 12B): QB2 block prefill 4K..32K -7..-12 %, Galaxy row -1..-5 %
         GEMMA4_SDPA_GROUP_SPLIT: "1"  # decode SDPA of the global layers split over the chips holding the KV head (12B: 4, 26B: 2; tt-metal #64930), merged by log-sum-exp: traced plain step at 86K context, 12B 8 / 16 rows 36.2 -> 26.5 / 52.4 -> 31.4 ms, 26B 35.3 -> 30.8 / 46.6 -> 38.1 ms; 64-position HF gate top-1 12B 52 -> 54 / 64, 26B 48 -> 48 / 64
+        GEMMA4_SDPA_K_FROM_V: "1"  # the group-split decode attention of the K=V-tied global layers reads only the K tiles RoPE rotates and takes the rest from V (tt-metal #68425; no effect on a tree without it): traced plain step off -> on at 131K, 12B 16 / 8 rows -3.4 / -1.8 % (1 row flat); per-engine needles at 32K and 131K 16/16 (2026-12-04)
         GEMMA4_PRECISION_LM_HEAD: "bfp8"  # the lm_head in bfloat8_b, as the 12B P300X2 entry
         GEMMA4_SDPA_MAX_CORES_PER_HEAD: "32"  # stock decode SDPA core cap per (row, head): measured 2026-10-30/31 on the Galaxy finals vs the default 16: 12B 256K 36.0 vs 31.3 tok/s, 128K 39.0 vs 36.4; 31B 256K 20.9 vs 19.0, 128K 22.5 vs 21.3; short-context and multi-row points unchanged (the c128 spread was the host, present at cap 16 too)
         GEMMA4_PREFILL_PAD_BUCKETS: "256,512,1024"  # Gemma 4 prefill padding: 129-256-token prompts pad to 256 and 257-512 to 512 instead of 1024 (tt_transformers default). A chat-templated 128-token benchmark prompt is ~144 tokens; measured 2026-10-31 on the Galaxy DP=4 entry vs the knob off (same tree): 128/128 c1 TTFT 137 -> 87 ms, c8 214 -> 173 ms, c128 2.82 -> 1.60 s with 38.2 -> 42.6 tok/s/user; 128K/256K TTFT and decode unchanged.
@@ -1339,7 +1418,7 @@ templates:
         # drafter on the plugin's speculative contract; vLLM schedules the drafts (speculative_config below)
         # and plain decode is the fallback (rows above the cap, a declined step, or an unsupported request).
         GEMMA4_SPEC_K_BY_ROWS: "5:5,8:3"  # as the 12B P300X2 entry (4-chip engines)
-        GEMMA4_SPEC_MAX_ISL: "16384"  # as the 12B P300X2 entry: on 4 chips the records lose from the 32K rung up
+        GEMMA4_SPEC_VERIFY_PREFIX_LSE: "1"  # as the 12B P300X2 entry (no ladder cap). Measured 2026-12-07/08 on this entry (8 engines x 4 chips) vs the 16K cap: needle and echo checks pass at 32K / 128K / 240K and prefill TTFT is unchanged; decode unchanged within 3 %, except greedy code at 32K once calibrated (50.0 -> 81.8 tok/s/user).
         GEMMA4_PACKED_KV_WRITE_OP: "1"
         GEMMA4_SPEC_SHARDED_VERIFY_ARGMAX: "1"
         GEMMA4_SPEC_LEAN_SEED: "1"
@@ -1375,11 +1454,12 @@ templates:
         # reachable (host sampling only sees device 0's vocab shard).
         sample_on_device_mode: decode_only
       vllm_args:
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) the mask is dense and every cached prefix keeps all its sliding-window blocks (40 of 48 layers); at 4096 a quarter of them, ~2-2.6x the prefixes a 4-chip engine holds (MiMo-V2.6-Flash measured 1.26M -> 2.7M tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 31B QB2 entry): a cached prefix keeps 1/16 of its sliding-window blocks (40 of 48 layers) instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 -> 16384 (both 2026-12-02): total 109,592 -> 131,185 tok/s, prefix hit 85.4 -> 91.4 % (theoretical 95.1), TTFT p90 16.3 -> 6.8 s
         # Default to the device sampler's top-k limit. Requests can override this value.
         override_generation_config: '{"top_k": 32}'
         data_parallel_size: 8
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy): the global KV head sits on 4 chips per copy instead of 8 and twice the engines prefill and decode; per-engine settings from the 12B P300X2 entry (4-chip blocks)
+        enable_scale_out: true  # vllm-router prefix routing on vLLM 0.34, see the 31B Galaxy entry
         max_num_seqs: 32  # per-engine; max_concurrency above is whole-box
         async_scheduling: true  # the MTP contract class declares supports_async_decode / supports_async_spec_decode; the measured tables above were taken with asynchronous scheduling on both sides
         # "model_owned_drafter" is the plugin's sentinel: the model proposes and verifies on device.
@@ -2055,6 +2135,66 @@ templates:
       reasoning_parser_name: nemotron_v3
       tool_call_parser_name: qwen3_coder
 
+# Nanbeige/Nanbeige4.3-33B TP4, dense Llama (agentic-models nanbeige_4_3_33b; bring-up tt-metal
+# 2f0c96ea on v0.83.0-dev20261123, m5 Nov 24-26). The bring-up's production server: 16 slots,
+# 131072 context, 589,824-token BFP8 KV pool, 896-token prefill chunks, prefix caching, async
+# scheduling, thinking on by default, card sampling (T 0.6, top_p 0.95, top_k unset). The adapter
+# switches on its tt-metal patches (64-candidate sampler; FP32 precision paths, TTNN_NANBEIGE_PRECISION).
+- weights:
+    - Nanbeige/Nanbeige4.3-33B
+  impl: nanbeige43_33b_qb2
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 131072
+      max_tokens_all_users_override: 589824
+      default_impl: true
+      tensor_cache_timeout: 5400
+      env_vars:
+        MESH_DEVICE: P300x2
+        TT_MODEL_CLASS_OVERRIDES: "TTLlamaForCausalLM=agentic_models.models.nanbeige_4_3_33b.vllm.tt.generator_vllm:NanbeigeVLLM"
+        TTNN_NANBEIGE_PRECISION: "1"
+        VLLM_RPC_TIMEOUT: "7200000"
+        TT_METAL_TRACE_ALLOC_TRACKING: "0"
+      known_issues:
+        - workflow_type: SPEC_TESTS
+          task_name: test_non_uniform_seeding
+          reason: "Same-seed requests under 32-way concurrent load can return different (coherent) text: decode samples on device per batch slot, so a seed reproduces only within the same batch layout (as qwen36_27b_qb2 and ornith15_35b_a3b_qb2). Lone-request seed reproducibility passes (test_seed_reproducibility, test_determinism_parameters); spec_tests run 49573985127 passed the other 21 cases."
+      override_tt_config:
+        trace_mode: decode_only
+        enable_model_warmup: true
+        sample_on_device_mode: all
+        seeded_sampling_policy: auto
+        trace_region_size: 536870912
+        fabric_config: FABRIC_1D
+      vllm_args:
+        revision: df919e1e2cf077a22204c78b6c826bf3db18bc08
+        tokenizer_revision: df919e1e2cf077a22204c78b6c826bf3db18bc08
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "131072"
+        max_num_batched_tokens: "896"
+        dtype: bfloat16
+        async_scheduling: true
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        reasoning_parser: qwen3
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+        chat_template_content_format: string
+        default_chat_template_kwargs: '{"enable_thinking": true, "preserve_thinking": true, "tool_call_format": "xml"}'
+        override_generation_config: '{"temperature": 0.6, "top_p": 0.95, "top_k": -1}'
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    Nanbeige/Nanbeige4.3-33B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
 # 4x p300c QB2). EXTRA_MODELS_DIR assumes the same image layout as gemma-4-12B-it above. The TT plugin registers
@@ -2369,6 +2509,35 @@ templates:
     Qwen/Qwen3.8-27B:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
+
+# Qwen3.8-27B GPU reference, handwritten (the gpu-ref sweep leaves alone any
+# model with a GPU spec outside its generated block). It differs from the
+# derived row in one way: it serves images, so the lmms-eval vision eval
+# (chartqapro) gets a GPU reference. The TT rows above serve the text
+# decoder only, so they skip that task (llm_module/eval_configs.py). Text
+# prompts are served exactly as before.
+- weights:
+    - Qwen/Qwen3.8-27B
+  impl: quetzal
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 262144  # quetzal P300X2 row max_context 262144, native 262144
+      default_impl: true
+      vllm_args:
+        revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
+        tokenizer_revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
+        # ChartQA Pro sends one chart per question; no video evals.
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+        reasoning_parser: qwen3
+  status: EXPERIMENTAL
 
 - weights:
     - Qwen/Qwen3-32B
@@ -3486,8 +3655,8 @@ templates:
         GEMMA4_SPEC_SAMPLED_VERIFY: "1"  # the records draw the sampled rows' verify ids on the device sampler (tt-metal#64301 + vllm-tt-plugin#278): a request with a temperature above zero is speculated like a greedy one. Measured 2026-11-05 on the QB2 block, knob off -> on, fixed seeds (the entry before this file's K=3 fixed records): random 128/1K sampled c1 49.2 -> 63.4 tok/s/u, prose sampled c1 49.1 -> 59.3, prose sampled c8 238.0 -> 262.0 aggregate, greedy unchanged (55.5/58.9 -> 52.0/58.3); GPQA diamond ci-nightly subset 36/40 -> 35/40 (37/40 same per question), 0 engine errors
         GEMMA4_SDPA_DECODE_SPLITFREE: "2"  # batch-invariant decode SDPA (custom_ops/sdpa_decode_splitfree) on every layer the pair / group split does not serve: a row's bits do not depend on the padded batch (tt-metal#59300)
         GEMMA4_SPEC_DRAFT_LEN: "3"  # the records are captured at 3 drafts (the table above never asks for more)
-        GEMMA4_SPEC_MAX_ISL: "16384"  # the verify-width ladder ends at the 16K rung: a decode position above it has no captured width and runs the plain step. Measured 2026-11-03 on the QB2 block (greedy c1, 128 out, fixed records vs plain steps): the record step is ~2x the plain step at 4K but 3.1-3.9x at 32K and 4.1-5.6x at 128K while acceptance stays 2.3-3.5 tokens per step, so records win through 16K and lose from 32K up on every QB2 entry (32K / 128K: 12B -36 / -52 %, 26B -12 / -36 %, 31B -42 / -47 %). The release proofs that kept records there (41376385063, 41350202054) landed below the plain baseline (the v0.25 comparison: 12B 32K / 64K / 128K -27 / -28 / -44 %); with the cap the 12B rows measure +4.6 / +3.8 / +6.5 % over v0.25 on the box tree. The release benchmark child passes acceptance with the cap on all three entries.
-        GEMMA4_SPEC_ADAPTIVE: "0"  # fixed records through the 16K rung on this entry: the adaptive policy parks the single-user rows plain in some runs (box release benchmark 2026-11-04: 128/128 48.9 tok/s vs the v0.26 single-user profile's 53.5, 1K-16K 45-46 vs 51-52) while the fixed K=3 records above measure +5..+32 % on those rows. The fixed first step after prefill costs 10-18 ms TTFT, inside this entry's 40-74 % TTFT headroom over v0.26; not applied to the 12B / 31B entries, where it would cost +24 % TTFT at 128/128 vs v0.25.
+        GEMMA4_SPEC_VERIFY_PREFIX_LSE: "1"  # speculation at every context length (no GEMMA4_SPEC_MAX_ISL ladder cap): the global layers verify each row's committed prefix once (causal decode) plus the candidates' own keys, merged by their LSE, instead of the rung-wide masked attention that made the 32K+ rungs lose (3-5x the plain step). Measured 2026-12-07/08 on the QB2 block with this entry's fixed K=3 records vs the 16K cap, 512 out: needle and echo checks pass at 32K / 128K / 240K and prefill TTFT is unchanged; decode tok/s/user at 32K / 128K / 240K: greedy code 46 / 44 / 41 -> 80-85 / 70-81 / 66-67, greedy prose 46 / 43 / 41 -> 60 / 54 / 47, sampled prose 49 / 46 / 42 -> 57 / 54 / 45; 4K 83.0 -> 80.5; 32K x 4 users aggregate 160 -> 237.
+        GEMMA4_SPEC_ADAPTIVE: "0"  # fixed records at every rung on this entry: the adaptive policy parks the single-user rows plain in some runs (box release benchmark 2026-11-04: 128/128 48.9 tok/s vs the v0.26 single-user profile's 53.5, 1K-16K 45-46 vs 51-52) while the fixed K=3 records above measure +5..+32 % on those rows. The fixed first step after prefill costs 10-18 ms TTFT, inside this entry's 40-74 % TTFT headroom over v0.26; not applied to the 12B / 31B entries, where it would cost +24 % TTFT at 128/128 vs v0.25.
         GEMMA4_SPEC_SHARDED_VERIFY_ARGMAX: "1"  # verify ids from the lm_head TP shards: no 16 MiB vocab all-gather per speculative round
         GEMMA4_SPEC_LEAN_SEED: "1"  # the reseed forward returns the hidden only (no lm_head / softcap / gather)
         GEMMA4_SPEC_ONE_UPLOAD: "1"  # two staged uploads per round; measured 2026-11-01 on a 4-chip block vs the entry without the three: c1 55.1 vs 50.1 tok/s/u (+10 %), prose c1 +2 %, open-loop +1 %, 256K/128K/c8/prose c8 parity; coherence 256K/128K pass
@@ -3523,7 +3692,7 @@ templates:
         decode_interleave_prefill_steps: 1  # one decode-only step after every prefill step (see the Galaxy entry)
       vllm_args:
         max_num_seqs: 32  # scheduler cap above max users (8): AgentX sessions fan out to 10-13 requests in flight, and the plugin sizes the KV pool as GEMMA4_MAX_TOKENS_ALL_USERS + max_num_seqs x (block + 8 x sliding window), the pool the max-users runs measured
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks; at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks; at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact. 16384 made no measurable difference at this entry's 8 users (AgentX c8, same tree, 4096 2026-11-30 -> 16384 2026-12-03: total 17,213 -> 17,125 tok/s, prefix hit 95.30 -> 95.17 %, one run each), so it keeps 4096
         # 128-token blocks: prefix-cache hits land on the SDPA chunk alignment, so a continuation never
         # re-prefills a shared cached block or reaches past the sliding window the allocator keeps.
         block_size: 128
@@ -3553,6 +3722,8 @@ templates:
       env_vars:
         GEMMA4_PREFILL_SDPA_SPLITK: "1"  # split-K global prefill SDPA (tt-metal #64930), taken from a 16K prefix where it pays on the chip; 16K continuation after a 64K prefix: 7762 -> 7333 ms on a 1x4 block
         GEMMA4_SDPA_GROUP_SPLIT: "1"  # decode SDPA of the global layers split over the chips holding the KV head (12B: 4, 26B: 2; tt-metal #64930), merged by log-sum-exp: traced plain step at 86K context, 12B 8 / 16 rows 36.2 -> 26.5 / 52.4 -> 31.4 ms, 26B 35.3 -> 30.8 / 46.6 -> 38.1 ms; 64-position HF gate top-1 12B 52 -> 54 / 64, 26B 48 -> 48 / 64
+        GEMMA4_SDPA_K_FROM_V: "1"  # the group-split decode attention of the K=V-tied global layers reads only the K tiles RoPE rotates and takes the rest from V (tt-metal #68425; no effect on a tree without it): traced plain step off -> on at 131K, 26B 16 / 8 rows -3.3 / -1.9 % (1 row flat); per-engine needles at 32K and 131K 16/16 (2026-12-04)
+        GEMMA4_QKV_HEADS_FUSED: "1"  # the decode head split, per-head norms and q/k RoPE as one program per (user, tensor) (custom_ops/qkv_heads_norm_rope, the dense builds' default) instead of one core per user: traced plain step off -> on -0.82 to -0.86 ms at 1 / 8 / 16 rows and 32K / 86K / 131K (-2.1 to -4.1 %); greedy text identical off vs on on 7 prompts (needles 32K / 131K / 254K, a 131K summary, 3 short), per-engine needles at 32K and 131K 16/16 (2026-12-04)
         GEMMA4_CCL_ONESHOT: "0"  # off (tt-metal #64930 default on every mesh; the 26B (4,1) build never takes it): no receiver-ready handshake on the per-call scratch
         GEMMA4_PACKED_KV_WRITE_OP: "1"  # the speculative records write their K/V rows through the model-local paged_update_rows op (one program per layer instead of the per-position loop); measured 2026-10-31 on this block vs the loop: prose c1 63.9 vs 56.4 tok/s (+13 %), every other point at parity, coherent at 256K/128K/short, record unit tests greedy-identical
         # Text + image + video: the multimodal serving class for the checkpoint's architecture (same text
@@ -3567,8 +3738,8 @@ templates:
         GEMMA4_SPEC_SAMPLED_VERIFY: "1"  # the records draw the sampled rows' verify ids on the device sampler (tt-metal#64301 + vllm-tt-plugin#278): a request with a temperature above zero is speculated like a greedy one. Measured 2026-11-05 on the QB2 block, knob off -> on, fixed seeds (the entry before this file's K=3 fixed records): random 128/1K sampled c1 49.2 -> 63.4 tok/s/u, prose sampled c1 49.1 -> 59.3, prose sampled c8 238.0 -> 262.0 aggregate, greedy unchanged (55.5/58.9 -> 52.0/58.3); GPQA diamond ci-nightly subset 36/40 -> 35/40 (37/40 same per question), 0 engine errors
         GEMMA4_SDPA_DECODE_SPLITFREE: "2"  # batch-invariant decode SDPA (custom_ops/sdpa_decode_splitfree) on every layer the pair / group split does not serve: a row's bits do not depend on the padded batch (tt-metal#59300)
         GEMMA4_SPEC_DRAFT_LEN: "3"  # the records are captured at 3 drafts (the table above never asks for more)
-        GEMMA4_SPEC_MAX_ISL: "16384"  # the verify-width ladder ends at the 16K rung: a decode position above it has no captured width and runs the plain step. Measured 2026-11-03 on the QB2 block (greedy c1, 128 out, fixed records vs plain steps): the record step is ~2x the plain step at 4K but 3.1-3.9x at 32K and 4.1-5.6x at 128K while acceptance stays 2.3-3.5 tokens per step, so records win through 16K and lose from 32K up on every QB2 entry (32K / 128K: 12B -36 / -52 %, 26B -12 / -36 %, 31B -42 / -47 %). The release proofs that kept records there (41376385063, 41350202054) landed below the plain baseline (the v0.25 comparison: 12B 32K / 64K / 128K -27 / -28 / -44 %); with the cap the 12B rows measure +4.6 / +3.8 / +6.5 % over v0.25 on the box tree. The release benchmark child passes acceptance with the cap on all three entries.
-        GEMMA4_SPEC_ADAPTIVE: "0"  # fixed records through the 16K rung on this entry: the adaptive policy parks the single-user rows plain in some runs (box release benchmark 2026-11-04: 128/128 48.9 tok/s vs the v0.26 single-user profile's 53.5, 1K-16K 45-46 vs 51-52) while the fixed K=3 records above measure +5..+32 % on those rows. The fixed first step after prefill costs 10-18 ms TTFT, inside this entry's 40-74 % TTFT headroom over v0.26; not applied to the 12B / 31B entries, where it would cost +24 % TTFT at 128/128 vs v0.25.
+        GEMMA4_SPEC_VERIFY_PREFIX_LSE: "1"  # as the 26B P300X2 entry (no ladder cap). Measured 2026-12-07/08 on this entry (8 engines x 4 chips) vs the 16K cap: needle and echo checks pass at 32K / 128K / 240K and prefill TTFT is unchanged; decode tok/s/user at 32K / 128K / 240K: greedy code 46 / 44 / 41 -> 76-78 / 69-74 / 63-65, greedy prose 46 / 44 / 41 -> 59 / 52 / 49, sampled prose 48 / 46 / 43 -> 55 / 54 / 49; 4K 81.4 -> 84.4; 32K x 4 users aggregate 165 -> 248.
+        GEMMA4_SPEC_ADAPTIVE: "0"  # fixed records at every rung on this entry: the adaptive policy parks the single-user rows plain in some runs (box release benchmark 2026-11-04: 128/128 48.9 tok/s vs the v0.26 single-user profile's 53.5, 1K-16K 45-46 vs 51-52) while the fixed K=3 records above measure +5..+32 % on those rows. The fixed first step after prefill costs 10-18 ms TTFT, inside this entry's 40-74 % TTFT headroom over v0.26; not applied to the 12B / 31B entries, where it would cost +24 % TTFT at 128/128 vs v0.25.
         GEMMA4_SPEC_SHARDED_VERIFY_ARGMAX: "1"  # verify ids from the lm_head TP shards: no 16 MiB vocab all-gather per speculative round
         GEMMA4_SPEC_LEAN_SEED: "1"  # the reseed forward returns the hidden only (no lm_head / softcap / gather)
         GEMMA4_SPEC_ONE_UPLOAD: "1"  # two staged uploads per round; measured 2026-11-01 on a 4-chip block vs the entry without the three: c1 55.1 vs 50.1 tok/s/u (+10 %), prose c1 +2 %, open-loop +1 %, 256K/128K/c8/prose c8 parity; coherence 256K/128K pass
@@ -3604,8 +3775,9 @@ templates:
       vllm_args:
         data_parallel_size: 8  # the eight engines
         data_parallel_external_lb: true  # eight vLLM engines, one per (1, 4) half row (standard DP discovery at data_parallel_size 8), behind vllm-router (cache_aware policy), each with the 26B P300X2 entry's 4-chip settings: every engine prefills and decodes on its own (the fracture entry ran one 32-chip instance, one prefill at a time)
+        enable_scale_out: true  # vllm-router prefix routing on vLLM 0.34, see the 31B Galaxy entry
         max_num_seqs: 32  # per engine; max_concurrency above is whole-box
-        prefix_cache_retention_interval: 4096  # a sliding-window prefix checkpoint every 4096 tokens: at 1024 (<= the 1024 window) every cached prefix keeps all its sliding-window blocks (25 of 30 layers); at 4096 a quarter of them (MiMo-V2.6-Flash: 1.26M -> 2.7M prefix tokens per engine); prompt ends and shared-prefix junctions stay exact
+        prefix_cache_retention_interval: 16384  # a sliding-window prefix checkpoint every 16384 tokens (as the 12B Galaxy entry): a cached prefix keeps 1/16 of its sliding-window blocks instead of 1/4 at 4096, so an engine holds more idle agent sessions; prompt ends and shared-prefix junctions stay exact. AgentX full c64, same tree, 4096 (2026-12-02) -> 16384 (2026-12-03): total 104,313 -> 106,928 tok/s, prefix hit 91.1 -> 92.2 % (theoretical 94.9), TTFT p99 64.6 -> 49.8 s
         # 128-token blocks: prefix-cache hits land on the SDPA chunk alignment, so a continuation never
         # re-prefills a shared cached block or reaches past the sliding window the allocator keeps.
         block_size: 128
@@ -3905,6 +4077,91 @@ templates:
       remote_api_model: mistralai/Mistral-Small-4-119B-2603
       reasoning_parser_name: mistral
       tool_call_parser_name: mistral
+
+# MiMo-V2.6-Flash-RL on the Blaze d-gen P/D deployment on exabox (decode:
+# agentic-models' Reload ring on tt-blaze, one galaxy; prefill: agentic-models'
+# tt-metal runner, one galaxy; chart values in tt-orchestration
+# charts/ttop-pmix-disaggregated-dgen/values/values.mimo-v2.6-flash-rl.yaml, at
+# agentic-models main 7e407152). Remote-served like the entries above: evaluated
+# against the dynamo frontend via `--server-url`; the device entry only lets the
+# model resolve through MODEL_SPECS / EVAL_CONFIGS (r1_gpqa_diamond) and the
+# benchmark sweep. max_concurrency follows the chart's global.pd.maxSlots (1),
+# so the sweep runs every point at one user; max_context is the chart's
+# global.model.maxSeqLen (1,044,480). The parsers are the dgen-workers'
+# (--reasoning-parser qwen3, --tool-call-parser qwen3_coder).
+- weights:
+    - XiaomiMiMo/MiMo-V2.6-Flash-RL
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 1
+      max_context: 1044480  # 1020 * 1024
+      default_impl: true
+      # Spec-test checks the tt-d-gen worker (dgen-worker 03dc0940) refuses by design: it answers each with 400
+      # "request asks for behaviour this worker does not implement: <option>" (tt-shield run 46395184335,
+      # 2026-11-30). Waived one by one, so the other six parameter checks still block.
+      known_issues:
+      - workflow_type: SPEC_TESTS
+        task_name: test_logprobs
+        reason: 'The tt-d-gen worker does not implement per-token logprobs: 400 "request asks for behaviour this
+          worker does not implement: logprobs (per-token logprobs)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_n
+        reason: 'The tt-d-gen worker does not implement more than one answer per request: 400 "request asks for
+          behaviour this worker does not implement: n (more than one sequence per request)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_penalties
+        reason: 'The tt-d-gen worker does not implement frequency_penalty, presence_penalty or repetition_penalty:
+          each of the 9 cases gets 400 "request asks for behaviour this worker does not implement: <penalty>".'
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    XiaomiMiMo/MiMo-V2.6-Flash-RL:
+      remote_api_model: XiaomiMiMo/MiMo-V2.6-Flash-RL
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+
+# MiMo-V2.6-Flash-MOPD on the Blaze d-gen P/D deployment on exabox: the -RL setup above with the MOPD checkpoint, the
+# same model implementation (tt-orchestration values.mimo-v2.6-flash-mopd.yaml, at agentic-models main 166a553a:
+# Mooncake store, tt-d-gen 50af33e3). Remote-served like the -RL entry; its GPU eval config above grades the runs
+# against the GPU references. Same context, parsers and spec-test waivers as -RL; on this branch nine users (the
+# 1P3D, three per decode) where -RL has one.
+- weights:
+    - XiaomiMiMo/MiMo-V2.6-Flash-MOPD
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      # Nine users: the 1P3D (tt-shield pmopsd / pmopse) with three slots on each of three decodes, each user with the
+      # whole window (tt-orchestration vcankovic/mimo-1p3d-9users, agentic-models' 9users preset). On this branch
+      # only; vcankovic/mimo-1p3d keeps three (one per decode). The sweep, the evals and AgentX read this limit.
+      max_concurrency: 9
+      max_context: 1044480  # 1020 * 1024
+      default_impl: true
+      # The checks the tt-d-gen worker refuses by design (measured on -RL, tt-shield run 46395184335).
+      known_issues:
+      - workflow_type: SPEC_TESTS
+        task_name: test_logprobs
+        reason: 'The tt-d-gen worker does not implement per-token logprobs: 400 "request asks for behaviour this
+          worker does not implement: logprobs (per-token logprobs)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_n
+        reason: 'The tt-d-gen worker does not implement more than one answer per request: 400 "request asks for
+          behaviour this worker does not implement: n (more than one sequence per request)".'
+      - workflow_type: SPEC_TESTS
+        task_name: test_penalties
+        reason: 'The tt-d-gen worker does not implement frequency_penalty, presence_penalty or repetition_penalty:
+          each of the 9 cases gets 400 "request asks for behaviour this worker does not implement: <penalty>".'
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    XiaomiMiMo/MiMo-V2.6-Flash-MOPD:
+      remote_api_model: XiaomiMiMo/MiMo-V2.6-Flash-MOPD
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
 
 - weights:
     - moonshotai/Kimi-K2.7-Code
@@ -6909,24 +7166,6 @@ templates:
       reasoning_parser: qwen3
   status: EXPERIMENTAL
 - weights:
-  - Qwen/Qwen3.8-27B
-  impl: quetzal
-  inference_engine: VLLM
-  device_model_specs:
-  - device: GPU
-    max_concurrency: 32
-    max_context: 262144  # quetzal P300X2 row max_context 262144, native 262144
-    default_impl: true
-    vllm_args:
-      revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
-      tokenizer_revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
-      # text only, as the TT row serves the text decoder
-      limit_mm_per_prompt: {"image": 0, "video": 0}
-      enable_auto_tool_choice: true
-      tool_call_parser: qwen3_coder
-      reasoning_parser: qwen3
-  status: EXPERIMENTAL
-- weights:
   - TinyLlama/TinyLlama-1.1B-Chat-v1.0
   impl: quetzal
   inference_engine: VLLM
@@ -8278,6 +8517,8 @@ templates:
   model_type: LLM
   supported_modalities:
     - text
+    - image
+    - video
   device_model_specs:
     - device: BLACKHOLE_GALAXY
       max_concurrency: 8
@@ -8286,8 +8527,11 @@ templates:
       default_impl: true
       tensor_cache_timeout: 14400.0
       env_vars:
-        TT_MODEL_CLASS_OVERRIDES: "Glm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,Glm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM"
+        TT_MODEL_CLASS_OVERRIDES: "Glm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForConditionalGeneration,TTGlm5NextForConditionalGeneration=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForConditionalGeneration,Glm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM,TTGlm5NextForCausalLM=models.demos.glm53_flash.tt.generator_vllm_stack:GLM53StackForCausalLM"
         GLM53_MESH_SHAPE: "8,4"
+        GLM53_STACK_MM: "1"  # image input: the embedding table's extra rows (one 8192-token bucket)
+        GLM53_STACK_MM_ENCODER: device  # vision tower on the same mesh
+        GLM53_STACK_MM_TOWER_PATCHES: "4096"  # patch buckets warmed at boot (4 patches per image token)
         GLM53_STACK_PREFIX: "1"
         GLM53_STACK_PREFIX_EXACT: "1"
         GLM53_PREFIX_HOST_BYTES: "68719476736"
@@ -8352,6 +8596,9 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
+        limit-mm-per-prompt: '{"image": 8, "video": 1}'  # MMMU items carry up to 7 images
+        mm-processor-kwargs: '{"images_kwargs": {"max_image_tokens": 1024}}'  # images only: a video keeps vLLM's 30,000-token video limit, cut across prefill steps
+        mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
   has_builtin_warmup: true
   env_vars:
@@ -8359,6 +8606,8 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
 
 - weights:
@@ -8441,6 +8690,8 @@ templates:
         GLM53_STACK_MM_TOWER_PATCHES: "4096"  # patch buckets warmed at boot (4 patches per image token)
         GLM53_MESH_SHAPE: "8,4"
         GLM53_STACK_PREFIX: "1"
+        GLM53_PF_PACKED: "2048:8"  # prompts <= 2048 tokens prefill packed, up to 8 per replay (image prompts too)
+        GLM53_PF_PACKED_DEVMASK: "1"
         TT_METAL_OPERATION_TIMEOUT_SECONDS: "300.0"  # long-context prefill chunks exceed the 5 s default
       override_tt_config:
         fabric_config: FABRIC_1D
@@ -8466,7 +8717,7 @@ templates:
         tool-strict-level: auto
         reasoning-parser: glm45
         override_generation_config: '{"top_k": 10}'  # keeps sampling on the device sampler (top-k <= 10)
-        limit-mm-per-prompt: '{"image": 4, "video": 0}'
+        limit-mm-per-prompt: '{"image": 8, "video": 0}'  # MMMU items carry up to 7 images
         mm-processor-kwargs: '{"max_image_tokens": 1024}'
         mm-processor-cache-gb: 0  # the adapter caches image features itself
   status: EXPERIMENTAL
@@ -8476,4 +8727,104 @@ templates:
   metadata:
     zai-org/GLM-5.3-Flash:
       reasoning_parser_name: glm45
+      # MMMU on top of the shared GLM tasks (EVAL_CONFIG_VARIANTS["glm53-flash-mm"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-mm
       tool_call_parser_name: glm47
+
+# Remote-served model: blaze deployment reached via `--server-url`.
+- weights:
+    - tencent/Hy4-flash
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 9
+      max_context: 1048576
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    tencent/Hy4-flash:
+      remote_api_model: tencent/Hy4-flash
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md).
+# 8xH200 TP8 serving tencent/Hy4-flash-FP8 with DFly2 (5 drafts), per
+# recipes.vllm.ai/tencent/Hy4-flash?hardware=h200, but at the checkpoint's full
+# 1M context instead of the recipe's 8K. Served as tencent/Hy4-flash.
+- weights:
+    - tencent/Hy4-flash
+  impl: tt_transformers
+  inference_engine: VLLM
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 16
+      max_context: 1048576  # 1024 * 1024, native max_position_embeddings
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    tencent/Hy4-flash:
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md):
+# 8xH200 TP8 serving amd/Mistral-Large-4-1T-A52B-Quark-MXFP4 (MXFP4 routed
+# experts; the recipe's FP8 checkpoint needs two H200 nodes) with DSpark spec
+# decode, under the served name mistralai/Mistral-Large-4-1T-A52B. It serves
+# images so ChartQA Pro runs.
+- weights:
+    - mistralai/Mistral-Large-4-1T-A52B
+  impl: tt_transformers
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 1048576  # checkpoint's full 1M; the recipe validates only 256K, where TB 4.1 trials overflow
+      default_impl: true
+      vllm_args:
+        tokenizer_mode: mistral
+        config_format: mistral
+        load_format: mistral
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: mistral
+        reasoning_parser: mistral
+  status: EXPERIMENTAL
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md)
+# for Kimi-K3.1-Pro, served under its HF repo name. The checkpoint ships
+# MXFP4 weights (quantization-aware trained). It serves images so ChartQA Pro
+# runs.
+- weights:
+    - moonshotai/Kimi-K3.1-Pro
+  impl: tt_transformers
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 1048576  # 1024 * 1024
+      default_impl: true
+      vllm_args:
+        trust_remote_code: true
+        limit_mm_per_prompt: {"image": 1, "video": 0}
+        enable_auto_tool_choice: true
+        tool_call_parser: kimi_k3
+        reasoning_parser: kimi_k3
+  status: EXPERIMENTAL
+  metadata:
+    moonshotai/Kimi-K3.1-Pro:
+      # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
+      # spec-decode, agentic-traces) must trust remote code to load it.
+      tokenizer_trust_remote_code: true

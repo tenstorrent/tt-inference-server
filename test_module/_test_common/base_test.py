@@ -493,6 +493,12 @@ class BaseTest(ABC):
                             data.get("error") or data,
                         )
                         return False
+                    if data.get("startup_failed") is True:
+                        logger.error(
+                            "Server reported a failed startup: %s",
+                            data.get("startup_error") or data,
+                        )
+                        return False
                     worker_info = data.get("worker_info")
                     if isinstance(worker_info, dict):
                         dead_workers = [

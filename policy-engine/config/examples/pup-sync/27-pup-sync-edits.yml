@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Opt-in: PUP on the OpenAI-style sync edit routes, for a deployment whose media
+# server serves FLUX.3 klein. Copy into config/policies/ to turn it on.
+#
+# Unlike the generic enhancer (see 20-image-enhance.yml), PUP is given the
+# reference image: the single `image` string is passed along with the prompt,
+# so the edit instruction is expanded against what the image shows.
+# Same switches and response annotation as 25-pup.yml.
+name: flux3-pup-sync-edits
+description: Upsample FLUX.3 klein sync edit prompts with PUP, using the reference image.
+priority: 112
+match:
+  method: POST
+  path:
+    - /v1/images/image-to-image
+    - /v1/images/edits
+    - /image/image-to-image     # deprecated aliases served by the same media-server handlers
+    - /image/edits
+  content_type: json
+request:
+  - stage: pup
+    with: &pup
+      url: ${PUP_URL:-http://pup:8100/v1/flux3/upsample}
+      timeout: 30s
+      skip_above_words: 200
+      images_field: /image
+response:
+  - stage: pup
+    with: *pup

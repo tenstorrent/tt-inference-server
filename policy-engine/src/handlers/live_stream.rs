@@ -84,6 +84,8 @@ const IMAGE_COOLDOWN: Duration = Duration::from_secs(30);
 const SAMPLES_KEPT: usize = 200;
 const BUFFER_HISTORY: usize = 240;
 const SCENE_CONTINUES: &str = "the scene continues";
+/// Bounds the clip download and the ffmpeg run of one last-frame extraction.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(120);
 
 const DEFAULT_PLANNER_PROMPT: &str = "You direct a continuous live stream made of short video clips. \
 Given the character, what happened in the previous clips and the latest chat messages, write the \
@@ -737,7 +739,7 @@ impl Session {
         if r.is_none() {
             *r = Some(reason.to_string());
         }
-        let _ = self.stop.send(true);
+        self.stop.send_replace(true);
         self.wake.notify_waiters();
     }
 
@@ -1391,10 +1393,11 @@ async fn renderer_loop(cfg: Arc<Config>, s: Arc<Session>, idx: usize) {
 
         let first_frame = chain.as_deref().and_then(|f| f.as_deref());
         let span = s.span_begin(idx, "clip", seq);
-        let outcome = tokio::select! {
-            r = render(&cfg, idx, &prompt, Keyframes { first: first_frame, last: None }, None) => r,
-            _ = stop.changed() => Err("stream ended".to_string()),
+        let keys = Keyframes {
+            first: first_frame,
+            last: None,
         };
+        let outcome = render(&cfg, idx, &prompt, keys, None, &mut stop).await;
         s.span_end(span, outcome.is_ok());
         let finished = outcome.as_ref().ok().cloned();
         let backoff = finish(&s, seq, idx, prompt, outcome, &mut failures);
@@ -1526,10 +1529,11 @@ async fn scout_turn(
     };
     let first = anchor.clone();
     let span = s.span_begin(idx, "scout", seq);
-    let outcome = tokio::select! {
-        r = render(cfg, idx, &prompt, Keyframes { first: first.as_deref(), last: None }, Some(secs)) => r,
-        _ = stop.changed() => Err("stream ended".to_string()),
+    let keys = Keyframes {
+        first: first.as_deref(),
+        last: None,
     };
+    let outcome = render(cfg, idx, &prompt, keys, Some(secs), stop).await;
     let frame = match outcome {
         Ok(job) => last_frame(cfg, idx, &job).await,
         Err(e) => Err(e),
@@ -1581,10 +1585,7 @@ async fn final_turn(
         last: clip.last.as_deref(),
     };
     let span = s.span_begin(idx, "final", clip.seq);
-    let outcome = tokio::select! {
-        r = render(cfg, idx, &clip.prompt, keys, None) => r,
-        _ = stop.changed() => Err("stream ended".to_string()),
-    };
+    let outcome = render(cfg, idx, &clip.prompt, keys, None, stop).await;
     s.span_end(span, outcome.is_ok());
 
     // Keyframes are reusable, so a failed render goes back in the queue for
@@ -2226,11 +2227,18 @@ async fn render(
     prompt: &str,
     keys: Keyframes<'_>,
     seconds: Option<u32>,
+    stop: &mut watch::Receiver<bool>,
 ) -> Result<String, String> {
+    if *stop.borrow() {
+        return Err("stream ended".to_string());
+    }
     let up = &cfg.renderers[idx];
     let bearer = cfg.bearer.as_ref();
     let mut body = cfg.s.video_params.clone();
     body.insert("prompt".into(), Value::String(prompt.to_string()));
+    // The stream reports `clip_seconds` per clip, so the renderer must use it.
+    body.entry("duration")
+        .or_insert_with(|| json!(cfg.s.clip_seconds));
     if let Some(n) = seconds {
         body.insert("duration".into(), json!(n));
     }
@@ -2264,23 +2272,21 @@ async fn render(
         .ok_or("renderer answered without a job id")?
         .to_string();
 
-    let deadline = Instant::now() + cfg.s.job_timeout.0;
+    // Let submission return the job id even if the stream stops during POST.
+    // Dropping the polling future is safe once we know which job to cancel.
+    let deadline = tokio::time::Instant::now() + cfg.s.job_timeout.0;
     let job_path = job_url(&cfg.job_path, &job);
     let mut errors = 0;
-    loop {
-        tokio::time::sleep(cfg.s.poll_interval.0).await;
-        if Instant::now() > deadline {
-            let _ = send(
-                up,
-                Method::POST,
-                &format!("{job_path}/cancel"),
-                bearer,
-                None,
-            )
-            .await;
-            return Err(format!("job {job} timed out"));
-        }
-        match json_call(up, Method::GET, &job_path, bearer, None).await {
+    let reason = loop {
+        let result = tokio::select! {
+            _ = stop.changed() => break "stream ended".to_string(),
+            _ = tokio::time::sleep_until(deadline) => break format!("job {job} timed out"),
+            result = async {
+                tokio::time::sleep(cfg.s.poll_interval.0).await;
+                json_call(up, Method::GET, &job_path, bearer, None).await
+            } => result,
+        };
+        match result {
             Ok(v) => {
                 errors = 0;
                 match v.get("status").and_then(Value::as_str).unwrap_or("") {
@@ -2302,7 +2308,16 @@ async fn render(
                 }
             }
         }
-    }
+    };
+    let _ = send(
+        up,
+        Method::POST,
+        &format!("{job_path}/cancel"),
+        bearer,
+        None,
+    )
+    .await;
+    Err(reason)
 }
 
 /// The last frame of a finished clip, as a JPEG data URI for the next clip's
@@ -2319,31 +2334,39 @@ async fn last_frame_jpeg(cfg: &Config, idx: usize, job: &str) -> Result<Vec<u8>,
     if !resp.status().is_success() {
         return Err(format!("{}: {} on {path}", up.name, resp.status()));
     }
-    let video = Limited::new(resp.into_body(), MAX_CLIP_BYTES)
-        .collect()
+    let read = Limited::new(resp.into_body(), MAX_CLIP_BYTES).collect();
+    let video = tokio::time::timeout(FRAME_TIMEOUT, read)
         .await
+        .map_err(|_| format!("{}: clip not read within {FRAME_TIMEOUT:?}", up.name))?
         .map_err(|e| format!("{}: reading the clip: {e}", up.name))?
         .to_bytes();
-    let ffmpeg = cfg.s.ffmpeg.clone();
-    tokio::task::spawn_blocking(move || extract_last_frame(&ffmpeg, &video))
-        .await
-        .map_err(|e| e.to_string())?
+    extract_last_frame(&cfg.s.ffmpeg, &video).await
 }
 
-fn extract_last_frame(ffmpeg: &str, video: &[u8]) -> Result<Vec<u8>, String> {
+async fn extract_last_frame(ffmpeg: &str, video: &[u8]) -> Result<Vec<u8>, String> {
     let dir = std::env::temp_dir().join(format!("live-stream-{:016x}", fastrand::u64(..)));
-    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    tokio::fs::create_dir(&dir)
+        .await
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     let (input, output) = (dir.join("clip.mp4"), dir.join("last.jpg"));
-    let result = (|| {
-        std::fs::write(&input, video).map_err(|e| e.to_string())?;
+    let result = async {
+        tokio::fs::write(&input, video)
+            .await
+            .map_err(|e| e.to_string())?;
         // Decode only the last second; `-update 1` rewrites one image per
         // frame, so the file ends up holding the last one.
-        let out = std::process::Command::new(ffmpeg)
+        let run = tokio::process::Command::new(ffmpeg)
             .args(["-v", "error", "-sseof", "-1", "-i"])
             .arg(&input)
             .args(["-update", "1", "-q:v", "2", "-y"])
             .arg(&output)
-            .output()
+            .stdin(std::process::Stdio::null())
+            // A timeout drops the future; this kills the process with it.
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(FRAME_TIMEOUT, run)
+            .await
+            .map_err(|_| format!("{ffmpeg}: not done within {FRAME_TIMEOUT:?}"))?
             .map_err(|e| format!("{ffmpeg}: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -2351,9 +2374,12 @@ fn extract_last_frame(ffmpeg: &str, video: &[u8]) -> Result<Vec<u8>, String> {
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        std::fs::read(&output).map_err(|e| format!("{ffmpeg} wrote no frame: {e}"))
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
+        tokio::fs::read(&output)
+            .await
+            .map_err(|e| format!("{ffmpeg} wrote no frame: {e}"))
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
     result
 }
 
@@ -2399,9 +2425,10 @@ async fn json_call(
 ) -> Result<Value, String> {
     let resp = send(up, method, path, bearer, body).await?;
     let status = resp.status();
-    let bytes = Limited::new(resp.into_body(), MAX_UPSTREAM_JSON)
-        .collect()
+    let read = Limited::new(resp.into_body(), MAX_UPSTREAM_JSON).collect();
+    let bytes = tokio::time::timeout(CALL_TIMEOUT, read)
         .await
+        .map_err(|_| format!("{}: answer not read within {CALL_TIMEOUT:?}", up.name))?
         .map_err(|e| format!("{}: reading the answer: {e}", up.name))?
         .to_bytes();
     if !status.is_success() {

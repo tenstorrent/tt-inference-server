@@ -95,10 +95,35 @@ def slim(data):
             f.write(data)
         m = SLIM["mbps"]
         r = subprocess.run(
-            [SLIM["ffmpeg"], "-y", "-loglevel", "error", "-i", src, "-c:v", "libx264",
-             "-preset", "veryfast", "-b:v", f"{m}M", "-maxrate", f"{m}M", "-bufsize", f"{2 * m}M",
-             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", dst],
-            capture_output=True, timeout=60,
+            [
+                SLIM["ffmpeg"],
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                src,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-b:v",
+                f"{m}M",
+                "-maxrate",
+                f"{m}M",
+                "-bufsize",
+                f"{2 * m}M",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                "-movflags",
+                "+faststart",
+                dst,
+            ],
+            capture_output=True,
+            timeout=60,
         )
         if r.returncode != 0:
             return data
@@ -108,13 +133,14 @@ def slim(data):
         return data
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
 RENDER_PORTS = [18200, 18201]
 KLEIN_PORT = 18202
 KLEIN_PATH = "/v1/generations/black-forest-labs/flux-3-image-klein"
 CLIP_SECONDS = 10
-RENDER_SECONDS = float(
-    os.environ.get("RENDER_SECONDS", "17")
-)  # mock render time; the real model takes 16-19
+# Mock render time in seconds.
+RENDER_SECONDS = float(os.environ.get("RENDER_SECONDS", "17"))
 
 # Switches the page flips at run time.
 MOCK = {
@@ -129,9 +155,8 @@ MOCK = {
 MODES = {"current": "independent", "available": []}
 ENGINE = {"proc": None, "args": None, "urls": None, "image_url": None, "lock": None}
 WORK = tempfile.mkdtemp(prefix="live-stream-demo-")
-RNG = (
-    random.SystemRandom()
-)  # jitter only; an OS-backed source keeps static analysis quiet
+# Use OS-backed randomness for jitter.
+RNG = random.SystemRandom()
 
 
 def wrap(text, width=44, lines=6):
@@ -147,27 +172,32 @@ def wrap(text, width=44, lines=6):
 
 
 # ---------------------------------------------------------------- mock renderer
-def one_line(text):
-    """The text without CR or LF, so it cannot split an HTTP message."""
-    return text.replace("\r", "").replace("\n", "")
-
-
 def json_line(obj):
     """JSON bytes on one line (json.dumps escapes CR and LF in strings)."""
-    return one_line(json.dumps(obj)).encode()
+    # Keep JSON round trips lossless without emitting HTML delimiters.
+    return (
+        json.dumps(obj)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .encode()
+    )
 
 
 class Renderer(BaseHTTPRequestHandler):
+    media_type = "video/mp4"
     jobs = None  # per server class, set below
     port = 0
 
     def log_message(self, *a):
         pass
 
-    def reply(self, code, body, ctype="application/json"):
-        data = body if isinstance(body, bytes) else json_line(body)
+    def reply(self, code, body):
+        is_media = isinstance(body, bytes)
+        data = body if is_media else json_line(body)
         self.send_response(code)
-        self.send_header("content-type", one_line(ctype))
+        ctype = self.media_type if is_media else "application/json"
+        self.send_header("content-type", ctype)
         self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -179,8 +209,9 @@ class Renderer(BaseHTTPRequestHandler):
         if self.path.endswith("/cancel"):
             jid = self.path.split("/")[-2]
             if jid in self.jobs:
-                self.jobs[jid]["status"] = "cancelled"
-                return self.reply(200, {"id": jid, "status": "cancelled"})
+                job = self.jobs[jid]
+                job["status"] = "cancelled"
+                return self.reply(200, {"id": job["id"], "status": "cancelled"})
             return self.reply(404, {"detail": "not found"})
         jid = "job-" + uuid.uuid4().hex[:8]
         job = {
@@ -204,7 +235,9 @@ class Renderer(BaseHTTPRequestHandler):
         txt = os.path.join(WORK, job["id"] + ".txt")
         out = os.path.join(WORK, job["id"] + ".mp4")
         with open(txt, "w") as f:
-            f.write(f"MOCK renderer :{self.port}  {job['id']}\n\n" + wrap(job["prompt"]))
+            f.write(
+                f"MOCK renderer :{self.port}  {job['id']}\n\n" + wrap(job["prompt"])
+            )
         hue = RNG.randint(0, 359)
         cmd = [
             "ffmpeg",
@@ -247,7 +280,10 @@ class Renderer(BaseHTTPRequestHandler):
     def do_GET(self):
         parts = self.path.split("?")[0].rstrip("/").split("/")
         if parts[-2:] == ["videos", "jobs"]:
-            return self.reply(200, [{"id": j["id"], "status": j["status"]} for j in self.jobs.values()])
+            return self.reply(
+                200,
+                [{"id": j["id"], "status": j["status"]} for j in self.jobs.values()],
+            )
         jid = parts[-2] if parts[-1] == "download" else parts[-1]
         job = self.jobs.get(jid)
         if not job:
@@ -256,8 +292,8 @@ class Renderer(BaseHTTPRequestHandler):
             if job["status"] != "completed":
                 return self.reply(409, {"detail": "not completed"})
             with open(job["file"], "rb") as f:
-                return self.reply(200, f.read(), "video/mp4")
-        self.reply(200, {"id": jid, "status": job["status"]})
+                return self.reply(200, f.read())
+        self.reply(200, {"id": job["id"], "status": job["status"]})
 
 
 def make_renderer(port):
@@ -275,10 +311,14 @@ class Klein(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, code, body, ctype="application/json"):
-        data = body if isinstance(body, bytes) else json_line(body)
+    media_type = "image/jpeg"
+
+    def reply(self, code, body):
+        is_media = isinstance(body, bytes)
+        data = body if is_media else json_line(body)
         self.send_response(code)
-        self.send_header("content-type", one_line(ctype))
+        ctype = self.media_type if is_media else "application/json"
+        self.send_header("content-type", ctype)
         self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -342,8 +382,8 @@ class Klein(BaseHTTPRequestHandler):
             if job["status"] != "completed":
                 return self.reply(409, {"detail": "not completed"})
             with open(job["file"], "rb") as f:
-                return self.reply(200, f.read(), "image/jpeg")
-        self.reply(200, {"id": jid, "status": job["status"]})
+                return self.reply(200, f.read())
+        self.reply(200, {"id": job["id"], "status": job["status"]})
 
 
 def make_klein(port):
@@ -479,7 +519,9 @@ class UI(BaseHTTPRequestHandler):
                 n = int(self.headers.get("content-length") or 0)
                 want = json.loads(self.rfile.read(n) or b"{}").get("mode")
                 if want not in MODES["available"]:
-                    return self.send_json({"detail": f"mode must be one of {MODES['available']}"}, 400)
+                    return self.send_json(
+                        {"detail": f"mode must be one of {MODES['available']}"}, 400
+                    )
                 try:
                     set_mode(want)
                 except RuntimeError as e:
@@ -523,17 +565,23 @@ class UI(BaseHTTPRequestHandler):
             elif CLIPS_URL.fullmatch(target.path):
                 try:
                     for c in json.loads(data).get("data", []):
-                        if CLIP_URL.fullmatch(c.get("url", "")) and c["url"] not in SLIM_CACHE:
-                            threading.Thread(target=slim_clip, args=(c["url"],), daemon=True).start()
+                        if (
+                            CLIP_URL.fullmatch(c.get("url", ""))
+                            and c["url"] not in SLIM_CACHE
+                        ):
+                            threading.Thread(
+                                target=slim_clip, args=(c["url"],), daemon=True
+                            ).start()
                 except ValueError:
                     pass
         self.send_response(r.status)
-        ctype = (
-            r.getheader("content-type", "application/json")
-            .replace("\r", "")
-            .replace("\n", "")
+        media = r.getheader("content-type", "application/json")
+        ctype = media.split(";", 1)[0].strip().lower()
+        allowed = ("application/json", "video/mp4", "image/jpeg", "image/png")
+        content_type = next(
+            (t for t in allowed if t == ctype), "application/octet-stream"
         )
-        self.send_header("content-type", ctype)
+        self.send_header("content-type", content_type)
         self.send_header("x-content-type-options", "nosniff")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -686,14 +734,23 @@ def parse_args(argv=None):
         metavar="URL",
         help="real image model server (FLUX.3 klein) for keyframe mode",
     )
-    p.add_argument("--image-path", default=KLEIN_PATH, help="image-creating path on the image model server")
+    p.add_argument(
+        "--image-path",
+        default=KLEIN_PATH,
+        help="image-creating path on the image model server",
+    )
     p.add_argument(
         "--image-max-refs",
         type=int,
         default=2,
         help="reference pictures per image request; the klein server takes 1",
     )
-    p.add_argument("--buffer-clips", type=int, default=1, help="finished clips kept ahead of playback")
+    p.add_argument(
+        "--buffer-clips",
+        type=int,
+        default=1,
+        help="finished clips kept ahead of playback",
+    )
     p.add_argument(
         "--ui-mbps",
         type=float,
@@ -722,7 +779,7 @@ def parse_args(argv=None):
         "--image-params",
         default="{}",
         metavar="JSON",
-        help="extra fields for every image request, e.g. '{\"size\": \"1K\"}'",
+        help='extra fields for every image request, e.g. \'{"size": "1K"}\'',
     )
     p.add_argument(
         "--first-frame-path",
@@ -734,7 +791,9 @@ def parse_args(argv=None):
         help="send the frame as image_prompts (C++ media server) instead of first_frame",
     )
     p.add_argument(
-        "--ffmpeg", default="ffmpeg", help="ffmpeg binary for --chain-frames and --anchor-clip-seconds"
+        "--ffmpeg",
+        default="ffmpeg",
+        help="ffmpeg binary for --chain-frames and --anchor-clip-seconds",
     )
     p.add_argument(
         "--queue-depth",
