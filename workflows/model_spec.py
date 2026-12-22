@@ -607,7 +607,7 @@ nanbeige43_33b_qb2_impl = ImplSpec(
 # Architecture TTInkling2ForCausalLM on the package's served directory (serve/prestart.py, run through
 # metadata.served_model_dir_builder). Its own revision: until agentic-models #592 merges, the PR head;
 # after the merge, the merge commit.
-AGENTIC_MODELS_INKLING_REVISION = "74f317afac83c9802f2cfd759ffb5d7f95b04742"
+AGENTIC_MODELS_INKLING_REVISION = "c85e12e5fa57ccb9ec87c0f595696847b2ea4ef2"
 inkling2_mini_qb2_impl = ImplSpec(
     impl_id="inkling2_mini_qb2",
     impl_name="inkling2-mini-qb2",
