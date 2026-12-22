@@ -54,7 +54,7 @@ use crate::observability::logging::Throttle;
 use crate::observability::metrics::{
     GaugeGuard, Metrics, ProcessorMetrics, TaskResult, TopicHandles,
 };
-use upstream::Upstream;
+use upstream::Pool;
 
 use publish::publish;
 struct Shared {
@@ -69,7 +69,7 @@ struct TopicRuntime {
     concurrency: usize,
     request_timeout: Duration,
     retry: RetryConfig,
-    upstream: Arc<Upstream>,
+    upstream: Arc<Pool>,
     handles: Arc<TopicHandles>,
 }
 
@@ -113,7 +113,7 @@ impl Processor {
             bail!("no topics to serve");
         }
 
-        let mut upstreams: HashMap<&str, Arc<Upstream>> = HashMap::new();
+        let mut upstreams: HashMap<&str, Arc<Pool>> = HashMap::new();
         let mut names: Vec<&str> = served.iter().map(|s| s.as_str()).collect();
         if let Some(j) = &config.jobs {
             names.push(&j.topic);
@@ -153,8 +153,7 @@ impl Processor {
                         .max_idle_per_host
                         .max(peak_calls.get(upstream_name).copied().unwrap_or(0));
                     let u = Arc::new(
-                        Upstream::new(&cfg)
-                            .with_context(|| format!("upstreams.{upstream_name}"))?,
+                        Pool::new(&cfg).with_context(|| format!("upstreams.{upstream_name}"))?,
                     );
                     upstreams.insert(upstream_name, u.clone());
                     u
@@ -184,11 +183,12 @@ impl Processor {
                             .with_context(|| format!("upstreams.{name} is not defined"))?
                             .clone();
                         cfg.max_idle_per_host = cfg.max_idle_per_host.max(j.concurrency);
-                        Arc::new(Upstream::new(&cfg).with_context(|| format!("upstreams.{name}"))?)
+                        Arc::new(Pool::new(&cfg).with_context(|| format!("upstreams.{name}"))?)
                     }
                 };
                 Some(Arc::new(jobs::JobsRuntime {
                     topic: j.topic.as_str().into(),
+                    hints: jobs::LocalOwners::new(j.owner_cache_capacity),
                     upstream,
                     concurrency: j.concurrency,
                     heartbeat: j.heartbeat.0,
@@ -443,6 +443,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
     let started = Instant::now();
     let result = topic
         .upstream
+        .next()
         .execute(
             &env,
             &topic.retry,

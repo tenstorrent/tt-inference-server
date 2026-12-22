@@ -4,8 +4,7 @@
 //! Calls about a job that exists, on the processor.
 //!
 //! The jobs topic is read whole by every processor: a call about a job
-//! reaches all of them, and each asks the one inference server it stands in
-//! front of. A call for one job is preceded by the route's probe, a read-only
+//! reaches all of them, and each checks its local media servers. A call for one job is preceded by the route's probe, a read-only
 //! request that tells whether this server holds the job; only the server that
 //! does is sent the call itself, so a cancel or a delete never reaches a
 //! server it is not for. Every processor reports a [`Verdict`], and the sender
@@ -17,8 +16,10 @@
 //! The processor also says on the same topic, every `jobs.heartbeat`, that it
 //! is there. That is how a sender knows whose answers to wait for.
 
-use std::sync::Arc;
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -26,7 +27,7 @@ use http::Method;
 use tokio::sync::{Semaphore, watch};
 
 use super::publish::publish;
-use super::upstream::{CallResult, Upstream};
+use super::upstream::{CallResult, Pool};
 use super::{Shared, TopicHandles};
 use crate::bus::{Consumer, Delivery, RecvError};
 use crate::config::model::RetryConfig;
@@ -40,7 +41,8 @@ const KEEP_MAX: usize = 64 * 1024;
 
 pub(super) struct JobsRuntime {
     pub topic: Arc<str>,
-    pub upstream: Arc<Upstream>,
+    pub upstream: Arc<Pool>,
+    pub hints: LocalOwners,
     pub concurrency: usize,
     pub heartbeat: Duration,
     pub handles: Arc<TopicHandles>,
@@ -175,6 +177,190 @@ fn probe_of(env: &RequestEnvelope, path: String) -> RequestEnvelope {
     }
 }
 
+type Key = (String, String);
+
+pub(super) struct LocalOwners {
+    entries: Mutex<HashMap<Key, (usize, Instant)>>,
+    capacity: usize,
+}
+
+impl LocalOwners {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            entries: Mutex::default(),
+            capacity,
+        }
+    }
+
+    fn get(&self, key: &Key) -> Option<usize> {
+        self.entries
+            .lock()
+            .unwrap()
+            .get(key)
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(60))
+            .map(|(index, _)| *index)
+    }
+
+    fn put(&self, key: Key, index: usize) {
+        if self.capacity == 0 {
+            return;
+        }
+        let mut map = self.entries.lock().unwrap();
+        if map.len() >= self.capacity && !map.contains_key(&key) {
+            // Evict a single hint. A miss always permits rediscovery.
+            if let Some(old) = map.keys().next().cloned() {
+                map.remove(&old);
+            }
+        }
+        map.insert(key, (index, Instant::now()));
+    }
+}
+
+impl JobsRuntime {
+    async fn ask(&self, index: usize, env: &RequestEnvelope, shared: &Shared) -> CallResult {
+        let left = Duration::from_millis((env.deadline_ms - now_ms()).max(0) as u64);
+        self.upstream.servers[index]
+            .execute(
+                env,
+                &self.once,
+                left,
+                shared.max_response_bytes,
+                &self.handles,
+            )
+            .await
+    }
+
+    async fn resolve(
+        &self,
+        env: &RequestEnvelope,
+        call: JobCall,
+        shared: &Shared,
+        targeted: bool,
+    ) -> (CallResult, Verdict) {
+        let count = self.upstream.servers.len();
+        let path = match call {
+            JobCall::List => {
+                let results =
+                    futures_util::future::join_all((0..count).map(|i| self.ask(i, env, shared)))
+                        .await;
+                return merge_lists(results, shared.max_response_bytes);
+            }
+            JobCall::One { probe } => probe,
+        };
+        let probe = path.map(|p| probe_of(env, p));
+        let request = probe.as_ref().unwrap_or(env);
+        let cacheable =
+            count > 1 && probe.is_none() && env.method == Method::GET && self.hints.capacity > 0;
+        let key = cacheable.then(|| {
+            (
+                env.route.clone().unwrap_or_default(),
+                env.path.trim_end_matches('/').to_owned(),
+            )
+        });
+        // A targeted miss is never used as a final 404. The sender retries
+        // without POLL_OWNER, bypassing both levels of cache.
+        if targeted
+            && let Some(key) = &key
+            && let Some(i) = self.hints.get(key)
+        {
+            let r = self.ask(i, env, shared).await;
+            let v = verdict_of(&r);
+            if !matches!(v, Verdict::Owner | Verdict::Denied) {
+                self.hints.entries.lock().unwrap().remove(key);
+            }
+            return (r, v);
+        }
+        if count == 1 {
+            let r = self.ask(0, request, shared).await;
+            let v = verdict_of(&r);
+            return if v == Verdict::Owner && probe.is_some() {
+                (self.ask(0, env, shared).await, v)
+            } else {
+                (r, v)
+            };
+        }
+        let mut pending: FuturesUnordered<_> = (0..count)
+            .map(|i| async move { (i, self.ask(i, request, shared).await) })
+            .collect();
+        let mut fallback = None;
+        while let Some((i, r)) = pending.next().await {
+            let v = verdict_of(&r);
+            match v {
+                Verdict::Owner => {
+                    if let Some(key) = key {
+                        self.hints.put(key, i);
+                    }
+                    if probe.is_some() {
+                        drop(pending);
+                        return (self.ask(i, env, shared).await, v);
+                    }
+                    return (r, v);
+                }
+                Verdict::Denied => return (r, v),
+                Verdict::Unknown => fallback = Some((r, v)),
+                _ if fallback.is_none() => fallback = Some((r, v)),
+                _ => {}
+            }
+        }
+        fallback.expect("pool always contains at least the primary URL")
+    }
+}
+
+fn merge_lists(mut results: Vec<CallResult>, limit: usize) -> (CallResult, Verdict) {
+    if results.len() == 1 {
+        let r = results.pop().unwrap();
+        let v = match verdict_of(&r) {
+            Verdict::Owner if r.status == 200 => Verdict::List,
+            Verdict::Owner => Verdict::Unknown,
+            other => other,
+        };
+        return (r, v);
+    }
+    // Preserve authorization and uncertainty across the data center.
+    let mut items = Vec::new();
+    let mut missing = 0usize;
+    let mut ok = None;
+    for (i, r) in results.iter().enumerate() {
+        match verdict_of(r) {
+            Verdict::Denied => return (results.swap_remove(i), Verdict::Denied),
+            Verdict::Owner if r.status == 200 => {
+                let Ok(mut list) =
+                    serde_json::from_slice::<Vec<Box<serde_json::value::RawValue>>>(&r.body)
+                else {
+                    return (results.swap_remove(i), Verdict::Unknown);
+                };
+                items.append(&mut list);
+                ok = Some(i);
+            }
+            Verdict::NotMine => {}
+            _ => missing += 1,
+        }
+    }
+    let Some(i) = ok else {
+        return (
+            results.pop().unwrap(),
+            if missing == 0 {
+                Verdict::NotMine
+            } else {
+                Verdict::Unknown
+            },
+        );
+    };
+    let mut r = results.swap_remove(i);
+    r.headers.clear();
+    if missing > 0 {
+        r.headers.push((
+            http::HeaderName::from_static("x-portal-list-incomplete"),
+            http::HeaderValue::from(missing),
+        ));
+    }
+    if items.iter().map(|v| v.get().len() + 1).sum::<usize>() + 1 > limit {
+        return (r, Verdict::Unknown);
+    }
+    r.body = serde_json::to_vec(&items).expect("valid raw JSON").into();
+    (r, Verdict::List)
+}
+
 async fn handle(jobs: &JobsRuntime, shared: &Shared, d: Delivery) {
     let picked_ms = now_ms();
     let env = match RequestEnvelope::from_delivery(&d) {
@@ -195,46 +381,12 @@ async fn handle(jobs: &JobsRuntime, shared: &Shared, d: Delivery) {
         jobs.handles.result(TaskResult::Expired).inc();
         return;
     }
-    let budget = Duration::from_millis(remaining_ms as u64);
     let started = Instant::now();
-    let ask = |env: RequestEnvelope, left: Duration| async move {
-        jobs.upstream
-            .execute(
-                &env,
-                &jobs.once,
-                left,
-                shared.max_response_bytes,
-                &jobs.handles,
-            )
-            .await
-    };
-
-    let (mut result, verdict) = match call {
-        JobCall::List => {
-            let result = ask(env.clone(), budget).await;
-            let verdict = match verdict_of(&result) {
-                Verdict::Owner if result.status == 200 => Verdict::List,
-                Verdict::Owner => Verdict::Unknown,
-                other => other,
-            };
-            (result, verdict)
-        }
-        JobCall::One { probe: None } => {
-            let result = ask(env.clone(), budget).await;
-            let verdict = verdict_of(&result);
-            (result, verdict)
-        }
-        JobCall::One { probe: Some(path) } => {
-            let probed = ask(probe_of(&env, path), budget).await;
-            match verdict_of(&probed) {
-                Verdict::Owner => {
-                    let left = budget.saturating_sub(started.elapsed());
-                    (ask(env.clone(), left).await, Verdict::Owner)
-                }
-                other => (probed, other),
-            }
-        }
-    };
+    let targeted = d
+        .headers
+        .get_str(crate::envelope::key::POLL_OWNER)
+        .is_some();
+    let (mut result, verdict) = jobs.resolve(&env, call, shared, targeted).await;
     let exec = started.elapsed();
     jobs.handles.exec.observe(exec.as_secs_f64());
 

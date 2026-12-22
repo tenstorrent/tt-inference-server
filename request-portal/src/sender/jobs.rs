@@ -558,6 +558,10 @@ impl Sender {
                         }
                         Some(Verdict::List) => {
                             tally.answered.insert(c.processor.clone());
+                            if let Some((_,value))=c.headers.iter().find(|(k,_)|k==LIST_INCOMPLETE){
+                                let missing=value.to_str().ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(1);
+                                tally.unknown=tally.unknown.saturating_add(missing as usize);
+                            }
                             tally.lists.push(c.body);
                         }
                         Some(Verdict::Unknown) | None => {

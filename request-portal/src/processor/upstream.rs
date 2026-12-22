@@ -39,6 +39,34 @@ type Connector = HttpConnector;
 
 type HyperClient = Client<Connector, Full<Bytes>>;
 
+/// Pick one server per queued task. Retries stay on that server.
+pub(super) struct Pool {
+    pub servers: Vec<Upstream>,
+    cursor: std::sync::atomic::AtomicUsize,
+}
+
+impl Pool {
+    pub fn new(cfg: &UpstreamConfig) -> anyhow::Result<Self> {
+        let mut servers = vec![Upstream::new(cfg)?];
+        for url in &cfg.additional_urls {
+            let mut member = cfg.clone();
+            member.url.clone_from(url);
+            servers.push(Upstream::new(&member)?);
+        }
+        Ok(Self {
+            servers,
+            cursor: Default::default(),
+        })
+    }
+
+    pub fn next(&self) -> &Upstream {
+        let idx = self
+            .cursor
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &self.servers[idx % self.servers.len()]
+    }
+}
+
 pub struct Upstream {
     client: HyperClient,
     scheme: Scheme,
@@ -411,6 +439,7 @@ mod tests {
             url: url.into(),
             connect_timeout: Dur::secs(1),
             http2: false,
+            additional_urls: vec![],
             max_idle_per_host: 4,
             idle_timeout: Dur::secs(5),
             headers: headers
@@ -513,6 +542,7 @@ mod tests {
             url: url.into(),
             connect_timeout: Dur::secs(1),
             http2: false,
+            additional_urls: vec![],
             max_idle_per_host: 1,
             idle_timeout: Dur::secs(1),
             headers: Default::default(),

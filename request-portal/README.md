@@ -292,6 +292,17 @@ What it costs, and what it does not do:
   completions topic's message limit. A caller fetches a larger file in pieces with `Range`, which
   is passed to the owner. The bytes also sit on the brokers for the completions topic's
   retention.
+- **One processor can serve a data center.** Set `upstreams.media.url` to the first local
+  server and `upstreams.media.additional_urls` to a YAML list of the others. Use a separate
+  config and unique processor ID per center. Servers share the upstream credentials and
+  must have disjoint job IDs. Keep the same consumer group across centers. With no additional
+  URLs the processor serves one server as before.
+  The processor distributes queued submissions round-robin and pins retries to the selected
+  server. It probes local servers concurrently, merges job lists and sends mutations only
+  to a confirmed owner. A targeted poll can reuse a local server hint for 60 seconds.
+  A broadcast always searches afresh. Set `jobs.owner_cache_capacity: 0` on all processes
+  to disable both caches. Concurrency limits are per processor, so consider the number of
+  local servers when sizing them. A processor outage affects all its local servers.
 - **Status polls cache the owner, never the response.** After a successful poll, the sender
   remembers the processor for that route and job ID for 60 seconds. All processors still read
   the jobs topic, but only the named processor queries its server on a hit. A missing job,

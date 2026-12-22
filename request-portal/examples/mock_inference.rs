@@ -54,6 +54,7 @@ struct Args {
 }
 
 struct State {
+    polls: std::sync::atomic::AtomicU64,
     delay: Duration,
     body: Bytes,
     /// `Some` with `--jobs`.
@@ -229,6 +230,21 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Response<Full<Byte
     if req.method() == Method::GET && path == "/health" {
         return Response::new(Full::new(Bytes::from_static(b"ok")));
     }
+    if req.method() == Method::GET && state.jobs.is_some() {
+        if path == "/mock/status-polls" {
+            return Response::new(Full::new(Bytes::from(
+                state
+                    .polls
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .to_string(),
+            )));
+        }
+        if path.starts_with("/v1/jobs/") {
+            state
+                .polls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     if let Some(mut resp) = job_api(&state, &req) {
         // Which of several mocks answered: the job is on that one only.
         if let Some(v) = std::env::var("HOSTNAME")
@@ -283,6 +299,7 @@ fn main() -> anyhow::Result<()> {
             "A".repeat(pad)
         ));
         let state = Arc::new(State {
+            polls: Default::default(),
             delay: Duration::from_millis(args.delay_ms),
             body,
             jobs: args.jobs.then(Mutex::default),

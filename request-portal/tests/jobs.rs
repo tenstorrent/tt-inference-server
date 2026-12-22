@@ -132,6 +132,10 @@ impl Fleet {
     }
 
     async fn start_with(servers: Vec<MockInference>, jobs: &str) -> Self {
+        Self::grouped(servers.into_iter().map(|s| vec![s]).collect(), jobs).await
+    }
+
+    async fn grouped(groups: Vec<Vec<MockInference>>, jobs: &str) -> Self {
         let sender_config = config("http://127.0.0.1:9", jobs);
         let bus = MemoryBus::new(&sender_config.completions.topic, 4);
         let metrics = Metrics::new("test");
@@ -176,8 +180,8 @@ impl Fleet {
             stop,
             tasks,
         };
-        for server in servers {
-            fleet.add(server).await;
+        for group in groups {
+            fleet.add_group(group).await;
         }
         let n = fleet.processors.len() as f64;
         fleet
@@ -192,21 +196,22 @@ impl Fleet {
 
     /// One more inference server, with its processor.
     async fn add(&mut self, server: MockInference) {
+        self.add_group(vec![server]).await;
+    }
+
+    async fn add_group(&mut self, group: Vec<MockInference>) {
+        let mut cfg = config(&group[0].url(), &self.jobs);
+        cfg.upstreams.get_mut("media").unwrap().additional_urls =
+            group.iter().skip(1).map(|s| s.url()).collect();
         let name = format!("processor-{}", self.processors.len());
         let bus: Arc<dyn Bus> = Arc::new(self.bus.clone());
-        let processor = Processor::start(
-            &config(&server.url(), &self.jobs),
-            bus,
-            &self.metrics,
-            &name,
-            None,
-        )
-        .await
-        .unwrap();
+        let processor = Processor::start(&cfg, bus, &self.metrics, &name, None)
+            .await
+            .unwrap();
         let (stop, rx) = watch::channel(false);
         self.processors
             .push((stop, tokio::spawn(async move { processor.run(rx).await })));
-        self.servers.push(server);
+        self.servers.extend(group);
     }
 
     /// The processor in front of server `i` goes away.
@@ -268,6 +273,98 @@ fn calls(server: &MockInference) -> Vec<String> {
         .iter()
         .map(|s| format!("{} {}", s.method, s.target))
         .collect()
+}
+
+async fn two_centers() -> Fleet {
+    Fleet::grouped(
+        vec![
+            vec![job_api("a", &["a"]).await, job_api("b", &["b"]).await],
+            vec![job_api("c", &["c"]).await, job_api("d", &["d"]).await],
+        ],
+        JOBS,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn dc_two_processors_find_four_owners_and_target_repeat_polls() {
+    let f = two_centers().await;
+    assert_eq!(f.metric("portal_sender_processors"), 2.0);
+    for id in ["a", "b", "c", "d"] {
+        assert_eq!(f.get(&format!("/v1/jobs/{id}")).await.json()["server"], id);
+    }
+    assert_eq!(f.get("/v1/jobs/absent").await.status, StatusCode::NOT_FOUND);
+    let before: Vec<_> = f.servers.iter().map(|s| s.calls()).collect();
+    for _ in 0..3 {
+        assert_eq!(f.get("/v1/jobs/d").await.json()["server"], "d");
+    }
+    for (i, s) in f.servers.iter().enumerate() {
+        assert_eq!(s.calls() - before[i], if i == 3 { 3 } else { 0 });
+    }
+}
+
+#[tokio::test]
+async fn dc_lists_downloads_and_mutations_reach_the_right_members() {
+    let f = two_centers().await;
+    let list = f.get("/v1/jobs").await.json();
+    assert_eq!(list.as_array().unwrap().len(), 4);
+    assert_eq!(
+        f.get("/v1/jobs/b/content/0").await.text(),
+        "video of b from b"
+    );
+    assert_eq!(
+        f.call("POST", "/v1/jobs/b/cancel", &[]).await.json()["server"],
+        "b"
+    );
+    assert_eq!(
+        f.call("DELETE", "/v1/jobs/b", &[]).await.json()["deleted"],
+        "b"
+    );
+    assert_eq!(f.get("/v1/jobs/b").await.status, StatusCode::NOT_FOUND);
+    for i in [0, 2, 3] {
+        assert!(
+            f.servers[i]
+                .seen()
+                .iter()
+                .all(|r| r.method == "GET" && !r.target.contains("content"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn dc_failed_member_does_not_create_a_false_404() {
+    let down = MockInference::start(|_: &Seen| Answer::status(503, "down")).await;
+    let f = Fleet::grouped(vec![vec![job_api("a", &["a"]).await, down]], JOBS).await;
+    assert_eq!(
+        f.get("/v1/jobs/absent").await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(f.get("/v1/jobs/a").await.status, StatusCode::OK);
+    let list = f.get("/v1/jobs").await;
+    assert_eq!(list.header("x-portal-list-incomplete"), "1");
+    assert_eq!(list.json().as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn dc_submissions_rotate_between_local_servers() {
+    let f = Fleet::grouped(
+        vec![vec![
+            MockInference::start(|_: &Seen| Answer::status(202, "a")).await,
+            MockInference::start(|_: &Seen| Answer::status(202, "b")).await,
+        ]],
+        JOBS,
+    )
+    .await;
+    for _ in 0..4 {
+        assert_eq!(
+            f.call("POST", "/v1/generations/demo/video", &[])
+                .await
+                .status,
+            StatusCode::ACCEPTED
+        );
+    }
+    assert_eq!(f.servers[0].calls(), 2);
+    assert_eq!(f.servers[1].calls(), 2);
 }
 
 async fn three() -> Fleet {

@@ -478,23 +478,38 @@ fn validate_processor(c: &Config, p: &mut Vec<String>) {
     }
     for (name, u) in &c.upstreams {
         let label = format!("upstreams.{name}");
-        match u.url.parse::<Uri>() {
-            Ok(uri) => {
-                if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.authority().is_none()
-                {
-                    p.push(format!(
-                        "{label}.url: {:?} must be http(s)://host[:port][/base]",
-                        u.url
-                    ));
-                } else if uri.query().is_some() {
-                    p.push(format!("{label}.url: must not carry a query string"));
-                } else if uri.scheme_str() == Some("https") && !cfg!(feature = "tls") {
-                    p.push(format!(
-                        "{label}.url: https upstreams need a build with the `tls` feature"
-                    ));
-                }
+        let mut seen = std::collections::HashSet::new();
+        for (i, url) in std::iter::once(&u.url)
+            .chain(&u.additional_urls)
+            .enumerate()
+        {
+            let field = if i == 0 {
+                format!("{label}.url")
+            } else {
+                format!("{label}.additional_urls[{}]", i - 1)
+            };
+            if !seen.insert(url.trim_end_matches('/')) {
+                p.push(format!("{field}: duplicate upstream URL"));
             }
-            Err(e) => p.push(format!("{label}.url: {e}")),
+            match url.parse::<Uri>() {
+                Ok(uri) => {
+                    if !matches!(uri.scheme_str(), Some("http" | "https"))
+                        || uri.authority().is_none()
+                    {
+                        p.push(format!(
+                            "{field}: {:?} must be http(s)://host[:port][/base]",
+                            url
+                        ));
+                    } else if uri.query().is_some() {
+                        p.push(format!("{field}: must not carry a query string"));
+                    } else if uri.scheme_str() == Some("https") && !cfg!(feature = "tls") {
+                        p.push(format!(
+                            "{field}: https upstreams need a build with the `tls` feature"
+                        ));
+                    }
+                }
+                Err(e) => p.push(format!("{field}: {e}")),
+            }
         }
         if u.connect_timeout.0.is_zero() {
             p.push(format!("{label}.connect_timeout must be greater than zero"));

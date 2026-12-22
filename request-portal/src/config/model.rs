@@ -511,6 +511,9 @@ pub struct HeaderMatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamConfig {
+    /// Other media servers in this processor's data center, sharing the same settings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_urls: Vec<String>,
     /// Base URL of the inference server; a base path is allowed.
     pub url: String,
     #[serde(default = "default_connect_timeout")]
