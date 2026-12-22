@@ -181,6 +181,7 @@ jobs:
   timeout: 30s                 # sender: how long a job call waits for the answers
   processor_timeout: 5s        # sender: a processor silent for this long is away
   departure_grace: 2m          # sender: how long after that a job nobody has is 503, not 404
+  owner_cache_capacity: 16384  # sender: status poll hints for 60s, 0 disables
   routes:
     # The generation API.
     - name: jobs

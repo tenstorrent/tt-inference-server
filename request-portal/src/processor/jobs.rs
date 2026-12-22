@@ -106,6 +106,13 @@ pub(super) async fn run(
                 if !RequestEnvelope::is_request(&d) {
                     continue;
                 }
+                // Filter before taking a concurrency slot or calling the upstream.
+                if d.headers
+                    .get_str(crate::envelope::key::POLL_OWNER)
+                    .is_some_and(|owner| owner != shared.instance.as_str())
+                {
+                    continue;
+                }
                 let permit = tokio::select! {
                     p = slots.clone().acquire_owned() => p.expect("the semaphore is never closed"),
                     _ = &mut stopped => break,

@@ -413,6 +413,8 @@ pub struct JobsConfig {
     /// Sender: how long after a processor went away a job nobody has is
     /// answered `503` rather than `404`: it may have been on that server.
     pub departure_grace: Dur,
+    /// Maximum live status-poll hints per sender. Zero disables caching.
+    pub owner_cache_capacity: usize,
     pub routes: Vec<JobRouteConfig>,
 }
 
@@ -432,6 +434,7 @@ impl Default for JobsConfig {
             max_body_bytes: Size::mib(1),
             processor_timeout: Dur::secs(5),
             departure_grace: Dur::mins(2),
+            owner_cache_capacity: 16_384,
             routes: Vec::new(),
         }
     }

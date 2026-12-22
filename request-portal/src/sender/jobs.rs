@@ -11,8 +11,8 @@
 //! ```
 //!
 //! An inference server keeps a job in its own memory, so only the server that
-//! accepted a job can answer for it, and nothing here knows which one that is.
-//! The call goes to all of them: each processor asks the server it stands in
+//! accepted a job can answer for it. Repeated status polls try that processor
+//! first. During discovery each processor asks the server it stands in
 //! front of and reports a [`Verdict`]. The first `owner` is the answer.
 //!
 //! **"Not found" needs every processor.** A `404` is passed on only when every
@@ -57,8 +57,56 @@ const RETRY_AFTER_SECS: u32 = 2;
 /// left to say it.
 const LIST_INCOMPLETE: &str = "x-portal-list-incomplete";
 
+type PollKey = (Arc<str>, String);
+const OWNER_TTL: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    #[test]
+    fn hints_are_bounded_scoped_and_expire() {
+        let jobs = Jobs::new(&JobsConfig {
+            owner_cache_capacity: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let key: PollKey = ("jobs".into(), "42".into());
+        let other: PollKey = ("videos".into(), "42".into());
+        jobs.on_record(Some(Presence {
+            processor: "a".into(),
+        }));
+        jobs.remember(key.clone(), "a");
+        jobs.remember(other.clone(), "a");
+        assert_eq!(jobs.owner(&key).as_deref(), Some("a"));
+        assert!(jobs.owner(&other).is_none());
+        jobs.roster.lock().unwrap().owners.get_mut(&key).unwrap().1 -= OWNER_TTL;
+        assert!(jobs.owner(&key).is_none());
+        jobs.sweep();
+        jobs.remember(other.clone(), "a");
+        assert_eq!(jobs.owner(&other).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn departed_processor_does_not_recover_old_hints_on_rejoin() {
+        let jobs = Jobs::new(&JobsConfig::default()).unwrap();
+        let key: PollKey = ("jobs".into(), "42".into());
+        let presence = Presence {
+            processor: "a".into(),
+        };
+        jobs.on_record(Some(presence.clone()));
+        jobs.remember(key.clone(), "a");
+        *jobs.roster.lock().unwrap().live.get_mut("a").unwrap() -=
+            jobs.processor_timeout + Duration::from_secs(1);
+        jobs.sweep();
+        jobs.on_record(Some(presence));
+        assert!(jobs.owner(&key).is_none());
+    }
+}
+
 #[derive(Default)]
 struct Roster {
+    owners: HashMap<PollKey, (Arc<str>, Instant)>,
     /// When each processor was last heard from.
     live: HashMap<Arc<str>, Instant>,
     /// When each processor that fell silent was noticed.
@@ -76,6 +124,7 @@ pub struct Jobs {
     /// every processor, so it cannot say that nobody has a job.
     settled_at: Instant,
     roster: Mutex<Roster>,
+    owner_cache_capacity: usize,
     /// Bumped whenever a processor appears or falls silent.
     roster_version: watch::Sender<u64>,
     waiting: DashMap<Uuid, mpsc::UnboundedSender<Completion>>,
@@ -105,6 +154,7 @@ impl Jobs {
             departure_grace: config.departure_grace.0,
             settled_at: Instant::now() + config.heartbeat.0 * 2,
             roster: Mutex::default(),
+            owner_cache_capacity: config.owner_cache_capacity,
             roster_version: watch::Sender::new(0),
             waiting: DashMap::new(),
         })
@@ -148,10 +198,27 @@ impl Jobs {
         roster
             .departed
             .retain(|_, at| now.duration_since(*at) <= self.departure_grace);
+        let Roster { live, owners, .. } = &mut *roster;
+        owners.retain(|_, (who, at)| live.contains_key(who) && at.elapsed() < OWNER_TTL);
         if !silent.is_empty() {
             self.roster_version.send_modify(|v| *v += 1);
         }
         roster.live.len()
+    }
+
+    fn owner(&self, key: &PollKey) -> Option<Arc<str>> {
+        let roster = self.roster.lock().unwrap();
+        let (who, at) = roster.owners.get(key)?;
+        (at.elapsed() < OWNER_TTL && roster.live.contains_key(who)).then(|| who.clone())
+    }
+
+    fn remember(&self, key: PollKey, who: &str) {
+        let mut roster = self.roster.lock().unwrap();
+        if roster.live.contains_key(who)
+            && (roster.owners.len() < self.owner_cache_capacity || roster.owners.contains_key(&key))
+        {
+            roster.owners.insert(key, (who.into(), Instant::now()));
+        }
     }
 
     fn live(&self) -> Vec<Arc<str>> {
@@ -225,8 +292,39 @@ fn owner_unknown() -> Rejected {
 }
 
 impl Sender {
-    /// One call about a job: send it to every processor and answer with what
-    /// the owner said.
+    /// Try a known owner for a status poll. A separate correlation ID keeps
+    /// late replies from counting toward a subsequent broadcast's 404 quorum.
+    async fn poll_owner(
+        &self,
+        jobs: &Jobs,
+        envelope: &RequestEnvelope,
+        owner: &str,
+        remaining: Duration,
+    ) -> Result<Option<Completion>, Rejected> {
+        let mut poll = envelope.clone();
+        poll.id = Uuid::now_v7();
+        let mut waiting = jobs.register(poll.id);
+        let mut record = poll.into_record(jobs.topic.clone(), now_ms());
+        record.headers.push(
+            crate::envelope::key::POLL_OWNER,
+            Bytes::copy_from_slice(owner.as_bytes()),
+        );
+        let started = Instant::now();
+        self.produce(record, waiting.id, &jobs.topic, remaining)
+            .await?;
+        let wait = (remaining / 2)
+            .min(Duration::from_millis(100))
+            .saturating_sub(started.elapsed());
+        Ok(tokio::time::timeout(wait, waiting.rx.recv())
+            .await
+            .ok()
+            .flatten()
+            .filter(|c| {
+                c.processor == owner && matches!(c.verdict, Some(Verdict::Owner | Verdict::Denied))
+            }))
+    }
+
+    /// Discover ownership on a miss, or recheck a cached status poll.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn job_call(
         &self,
@@ -240,6 +338,7 @@ impl Sender {
         received_ms: i64,
     ) -> Result<Response<Body>, Rejected> {
         let route = hit.route();
+        let mut poll_key = None;
         let call = match hit {
             Hit::List(_) if parts.method != Method::GET => {
                 let mut response = ApiError::new(
@@ -264,6 +363,9 @@ impl Sender {
                 let probe = route.probe_path(job);
                 let is_the_probe =
                     parts.method == Method::GET && trim_trailing_slash(path) == probe;
+                if is_the_probe && jobs.owner_cache_capacity > 0 {
+                    poll_key = Some((route.name.clone(), job.to_string()));
+                }
                 JobCall::One {
                     probe: (!is_the_probe).then_some(probe),
                 }
@@ -282,7 +384,7 @@ impl Sender {
             )
             .await?;
 
-        let expected = jobs.live();
+        let mut expected = jobs.live();
         if expected.is_empty() {
             return Err(reject(
                 Rejection::NoProcessors,
@@ -306,6 +408,31 @@ impl Sender {
             body,
             job: Some(call),
         };
+        if let Some(key) = &poll_key
+            && let Some(owner) = jobs.owner(key)
+        {
+            if let Some(c) = self
+                .poll_owner(jobs, &envelope, &owner, remaining())
+                .await?
+            {
+                if c.verdict == Some(Verdict::Denied) {
+                    self.metrics.job_call(&route.name, JobResult::Denied);
+                    return Ok(self.replay(c, id));
+                }
+                self.metrics.job_call(&route.name, JobResult::Owner);
+                return self.owners_answer(c, id);
+            }
+            {
+                let mut roster = jobs.roster.lock().unwrap();
+                if roster.owners.get(key).is_some_and(|(who, _)| who == &owner) {
+                    roster.owners.remove(key);
+                }
+            }
+            expected = jobs.live();
+            if expected.is_empty() || remaining().is_zero() {
+                return Err(owner_unknown());
+            }
+        }
         let record = envelope.into_record(jobs.topic.clone(), now_ms());
 
         // Registered before it is produced: no answer can beat us here.
@@ -333,6 +460,9 @@ impl Sender {
                     };
                     match c.verdict {
                         Some(Verdict::Owner) => {
+                            if let Some(key) = poll_key {
+                                jobs.remember(key, &c.processor);
+                            }
                             self.metrics.job_call(&route.name, JobResult::Owner);
                             return self.owners_answer(c, id);
                         }

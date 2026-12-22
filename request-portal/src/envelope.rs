@@ -71,6 +71,7 @@ pub mod key {
     pub const DETAIL: &str = "tt-detail";
     pub const JOB: &str = "tt-job";
     pub const PROBE: &str = "tt-probe";
+    pub const POLL_OWNER: &str = "tt-poll-owner";
     pub const VERDICT: &str = "tt-verdict";
     /// Prefix of record headers that are HTTP headers.
     pub const HTTP_PREFIX: &str = "h-";

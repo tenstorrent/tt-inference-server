@@ -258,7 +258,7 @@ of them). Then:
 - Each processor asks its server the route's `probe` (a read-only `GET`, e.g.
   `/v1/jobs/{job}`). `2xx` means the job is here: only then does the processor send the call
   itself, so **a cancel or a delete never reaches a server it is not for**. A status poll is its
-  own probe and costs one call per server.
+  own probe and costs one call per server during discovery, one total on a cache hit.
 - Each processor reports a verdict on the completions topic: `owner` (with the server's answer),
   `not_mine`, `denied` (the server answered `401`/`403`) or `unknown` (it could not say). The
   sender answers with the first `owner` or `denied`.
@@ -292,8 +292,15 @@ What it costs, and what it does not do:
   completions topic's message limit. A caller fetches a larger file in pieces with `Range`, which
   is passed to the owner. The bytes also sit on the brokers for the completions topic's
   retention.
-- **Every call asks every server.** Nothing is remembered between calls: a poll costs one probe
-  per server, and so does a call for an id nobody has. Rate-limit callers in front of the sender.
+- **Status polls cache the owner, never the response.** After a successful poll, the sender
+  remembers the processor for that route and job ID for 60 seconds. All processors still read
+  the jobs topic, but only the named processor queries its server on a hit. A missing job,
+  an uncertain result or a slow reply (up to 100 ms, capped at half the remaining budget)
+  triggers fresh discovery within the original deadline. An authorization denial is final.
+  A departed processor loses its entries. Lists, downloads and mutations keep their original
+  broadcast behavior. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
+  entries per sender). At capacity new jobs use discovery until space becomes available.
+  Use unique processor IDs and globally unique job IDs within each route.
 - **A call takes a round trip through the brokers**, like a queued request, not a direct hop.
 - The caller's `authorization` is dropped by default (`sender.drop_request_headers`), so the
   server sees the processor's key on job calls too: nothing here checks that a job belongs to the

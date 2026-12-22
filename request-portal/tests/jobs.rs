@@ -280,6 +280,52 @@ async fn three() -> Fleet {
 }
 
 #[tokio::test]
+async fn repeated_polls_only_query_the_owner_and_read_fresh_status() {
+    let f = three().await;
+    for _ in 0..4 {
+        assert_eq!(f.get("/v1/jobs/job-b").await.json()["server"], "b");
+    }
+    f.until("initial broadcast", |f| {
+        f.servers[0].calls() >= 1 && f.servers[2].calls() >= 1
+    })
+    .await;
+    assert_eq!(f.servers[0].calls(), 1);
+    assert_eq!(f.servers[1].calls(), 4);
+    assert_eq!(f.servers[2].calls(), 1);
+}
+
+#[tokio::test]
+async fn stale_owner_triggers_rediscovery_and_replacement() {
+    let f = three().await;
+    let path = "/v1/jobs/job-a";
+    assert_eq!(f.get(path).await.json()["server"], "a");
+    assert_eq!(f.call("DELETE", path, &[]).await.status, StatusCode::OK);
+    let mut f = f;
+    f.add(job_api("new", &["job-a"]).await).await;
+    f.until("new processor", |f| {
+        f.metric("portal_sender_processors") == 4.0
+    })
+    .await;
+    assert_eq!(f.get(path).await.json()["server"], "new");
+    let calls = f.servers[0].calls();
+    assert_eq!(f.get(path).await.json()["server"], "new");
+    assert_eq!(f.servers[0].calls(), calls);
+}
+
+#[tokio::test]
+async fn zero_capacity_broadcasts_every_poll() {
+    let f = Fleet::start_with(
+        vec![job_api("a", &["a"]).await, job_api("b", &[]).await],
+        &format!("{JOBS}  owner_cache_capacity: 0\n"),
+    )
+    .await;
+    for _ in 0..3 {
+        assert_eq!(f.get("/v1/jobs/a").await.status, StatusCode::OK);
+    }
+    f.until("three probes", |f| f.servers[1].calls() == 3).await;
+}
+
+#[tokio::test]
 async fn a_job_call_is_answered_by_the_server_that_holds_the_job() {
     let f = three().await;
     for (job, server) in [
