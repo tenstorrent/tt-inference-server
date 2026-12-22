@@ -16985,34 +16985,16 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
         ],
     ),
     # gemma4_12b_p300 (agentic-models gemma_4_12b_it_p300, one p300 card, TP2): the shared GPQA
-    # Diamond task unchanged (the protocol of the A100 bf16 reference 74.24: thinking on, T=1.0 /
-    # top-k 20 / top-p 0.95, 124K cap, all 198 without a limit mode) with this profile's own
-    # ci-nightly bar on the first 80 questions in dataset order, plus the QB2 five-task
+    # Diamond task unchanged, so every mode (ci-nightly included) scores all 198 questions with
+    # the protocol of the A100 bf16 reference 74.24 (thinking on, T=1.0 / top-k 20 / top-p 0.95,
+    # 124K cap) and grades against that reference (ratio rule with the task's tolerance, or the
+    # shortfall within 1.96 binomial SE: pass from 135/198), plus the QB2 five-task
     # Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each) as for gemma4-12b-qb2.
     # The other gemma-4-12B-it profiles keep their configs.
     "gemma4-12b-p300": EvalConfig(
         hf_model_repo="google/gemma-4-12B-it",
         tasks=[
-            replace(
-                task,
-                score=replace(
-                    task.score,
-                    # tolerance 0.10 keeps P(fail) under 5% for a binomial at the reference rate
-                    # (2.4% at 63/80; TTI rule: round(score/100*n) >= floor(n*ref/100*0.9), or the
-                    # shortfall within 1.96 binomial SE).
-                    mode_reference_scores={
-                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                            score=78.75,
-                            ref="p300 CI GPQA Diamond on the first 80 questions: 63/80 (agentic-models run 50884016036, full set 146/198 = 73.74, 2026-12-21, this task's protocol); needs 56/80",
-                            tolerance=0.10,
-                        ),
-                    },
-                ),
-                limit_samples_map={
-                    EvalLimitMode.CI_NIGHTLY: 80,
-                    EvalLimitMode.SMOKE_TEST: 0.01,
-                },
-            )
+            task
             for task in _eval_config_map["google/gemma-4-12B-it"].tasks
             if task.task_name == "r1_gpqa_diamond"
         ]

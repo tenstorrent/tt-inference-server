@@ -20,6 +20,7 @@ from reference_config.evals.eval_config import (
     EvalLimitMode,
     EvalTask,
     resolve_eval_config,
+    resolve_eval_reference,
 )
 from report_module import merge_eval_shards
 from test_module.llm_tests.agentic_eval_tests import _select_agentic_tasks
@@ -167,7 +168,7 @@ def test_qb2_variants_replace_the_shared_qwen36_configs():
     assert limits == {"qwen36-27b-qb2": 80, "qwen36-35b-a3b-qb2": 40}
 
 
-def test_gemma_p300_variant_keeps_the_shared_gpqa_task_with_its_own_ci_bar():
+def test_gemma_p300_variant_grades_the_full_gpqa_set_against_the_a100_reference():
     shared = next(
         t for t in ALL_EVAL_CONFIGS[GEMMA].tasks if t.task_name == "r1_gpqa_diamond"
     )
@@ -178,21 +179,13 @@ def test_gemma_p300_variant_keeps_the_shared_gpqa_task_with_its_own_ci_bar():
         "swe_bench_verified",
     ]
     gpqa = variant.tasks[0]
-    # Same request protocol as the shared task (the A100 reference's); only the ci-nightly
-    # subset and its bar are this profile's.
-    assert (
-        dataclasses.replace(
-            gpqa,
-            score=dataclasses.replace(
-                gpqa.score, mode_reference_scores=shared.score.mode_reference_scores
-            ),
-            limit_samples_map=shared.limit_samples_map,
-        )
-        == shared
-    )
-    assert gpqa.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 80
-    assert gpqa.score.mode_reference_scores[EvalLimitMode.CI_NIGHTLY].tolerance == 0.10
-    assert gpqa.score.gpu_reference_score == shared.score.gpu_reference_score == 74.24
+    # The shared task itself: same protocol, no ci-nightly subset or subset bar, so a
+    # ci-nightly run scores all 198 questions against the A100 reference.
+    assert gpqa is shared
+    assert EvalLimitMode.CI_NIGHTLY not in gpqa.limit_samples_map
+    assert EvalLimitMode.CI_NIGHTLY not in (gpqa.score.mode_reference_scores or {})
+    ref = resolve_eval_reference(gpqa.score, EvalLimitMode.CI_NIGHTLY)
+    assert ref["reference_score"] == 74.24 and not ref["is_subset_reference"]
 
 
 def test_resolve_eval_config_uses_variant_only_when_named():
