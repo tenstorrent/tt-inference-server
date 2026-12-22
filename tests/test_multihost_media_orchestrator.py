@@ -184,13 +184,19 @@ def test_cpp_server_stops_through_rank_0_only(tmp_path, cpp_single_host_command)
     orchestrator.setup.worker_container_ids = {h: f"worker-{h}" for h in HOSTS}
 
     with patch.object(multihost_orchestrator.subprocess, "run") as run:
-        orchestrator.stop_cpp_media_server("tt-controller-x")
+        orchestrator.controller_name = "tt-controller-x"
+        orchestrator.stop_all_workers()
 
-    pkill, wait = (c.args[0] for c in run.call_args_list)
+    pkill, wait, controller, *workers = (c.args[0] for c in run.call_args_list)
     assert pkill[:6] == ["ssh", "-p", "22", "host-0", "docker", "exec"]
     assert pkill[6] == "worker-host-0"
     assert pkill[7:10] == ["pkill", "-TERM", "-f"]
     assert wait == ["docker", "wait", "tt-controller-x"]
+    assert controller == ["docker", "stop", "tt-controller-x"]
+    assert [cmd[-3:] for cmd in workers] == [
+        ["docker", "stop", f"worker-{host}"] for host in HOSTS
+    ]
+    assert orchestrator.controller_name is None
 
 
 def test_python_media_server_is_not_stopped_through_rank_0(
