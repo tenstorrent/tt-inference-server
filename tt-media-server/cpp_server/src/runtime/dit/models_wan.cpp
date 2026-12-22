@@ -85,8 +85,19 @@ DeviceParams WanModel::deviceParams(const HostEnv& host) const {
 Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
   Json::Value call = WanModel::buildCall(r);
   call["image_prompts"] = imagePromptsJson(r.imagePrompts);
-  // Neither: the pipeline's default, the first size it serves.
+  if (r.width.has_value() != r.height.has_value()) {
+    throw RequestError("Wan2.2 I2V requires both width and height");
+  }
+  // With neither dimension set, the pipeline uses its default size.
   if (r.width && r.height) {
+    const auto sizes =
+        wan22I2VServedSizes(mesh(), isBlackholeDevice(config().device));
+    const auto size = std::make_pair(*r.width, *r.height);
+    if (std::find(sizes.begin(), sizes.end(), size) == sizes.end()) {
+      throw RequestError("unsupported Wan2.2 I2V size " +
+                         std::to_string(*r.width) + "x" +
+                         std::to_string(*r.height) + " for " + config().device);
+    }
     call["width"] = *r.width;
     call["height"] = *r.height;
   }
