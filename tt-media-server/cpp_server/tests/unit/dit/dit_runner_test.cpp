@@ -387,6 +387,7 @@ TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterSource) {
   EnvGuard high("LORA_HIGH_PATH");
   EnvGuard low("LORA_LOW_PATH");
   EnvGuard noRepo("LORA_DOWNLOAD_REPO");
+  EnvGuard noLowFile("LORA_DOWNLOAD_LOW");
   EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
                std::runtime_error);
   {
@@ -402,12 +403,14 @@ TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterSource) {
     EXPECT_EQ(d["download_high"].asString(), "high.safetensors");
     EXPECT_EQ(d["download_low"].asString(), "low.safetensors");
     EXPECT_FALSE(d.isMember("lora_high") || d.isMember("lora_low"));
+
+    EnvGuard onlyLow("LORA_LOW_PATH", "/l/low.safetensors");
+    const Json::Value o =
+        make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
+    EXPECT_FALSE(o.isMember("lora_high"));
+    EXPECT_FALSE(o.isMember("download_repo"));
   }
-  EnvGuard onlyLow("LORA_LOW_PATH", "/l/low.safetensors");
-  const Json::Value o =
-      make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
-  EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
-  EXPECT_FALSE(o.isMember("lora_high"));
 }
 
 // -- Mochi-1 ----------------------------------------------------------------
