@@ -809,10 +809,7 @@ void VideoController::deleteJob(const drogon::HttpRequestPtr& /*req*/,
 bool VideoController::servesGenerations(
     const Callback& callback,
     std::optional<domain::video::VideoDeployment> required) const {
-  const bool serves =
-      deployment_ == domain::video::VideoDeployment::ImageOnly ||
-      deployment_ == domain::video::VideoDeployment::Ref2va ||
-      deployment_ == domain::video::VideoDeployment::Fl2va;
+  const bool serves = domain::video::servesGenerationsApi(deployment_);
   if (serves && (!required || *required == deployment_) && service) {
     return true;
   }
@@ -823,10 +820,16 @@ bool VideoController::servesGenerations(
 }
 
 Json::Value VideoController::shapeGenerationsJob(const Json::Value& job) const {
+  std::string url;
+  if (job["status"].asString() == "completed") {
+    if (const auto id = service->resolveJobId(job["id"].asString())) {
+      url = service->jobOutputUrl(*id).value_or("");
+    }
+  }
   return deployment_ == domain::video::VideoDeployment::Ref2va ||
                  deployment_ == domain::video::VideoDeployment::Fl2va
-             ? domain::video::miniMaxGenerationsJob(job)
-             : domain::video::wanGenerationsJob(job);
+             ? domain::video::miniMaxGenerationsJob(job, url)
+             : domain::video::wanGenerationsJob(job, url);
 }
 
 void VideoController::generateMiniMaxRef2va(const drogon::HttpRequestPtr& req,

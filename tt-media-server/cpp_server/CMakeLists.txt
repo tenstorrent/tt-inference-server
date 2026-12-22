@@ -624,6 +624,16 @@ if(SANITIZE_ADDRESS)
     target_link_options(llm_runner_lib PUBLIC -fsanitize=address)
 endif()
 
+# Output store (S3 publish of generation outputs): SigV4 with OpenSSL, uploads
+# through Drogon's HTTP client.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+add_library(output_store_lib STATIC
+    src/utils/s3_signer.cpp
+    src/utils/output_store.cpp
+)
+target_link_libraries(output_store_lib PUBLIC
+    llm_runner_lib Drogon::Drogon OpenSSL::Crypto)
+
 # Transport layer (#3890). Models the Transfer Engine's two mechanisms at the
 # cpp_server level:
 #   - storage  : IStorageBackend + a host-DRAM backend;
@@ -1252,6 +1262,14 @@ target_include_directories(video_generate_request_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+add_executable(output_store_test
+    tests/unit/utils/s3_signer_test.cpp
+    tests/unit/utils/output_store_test.cpp)
+target_link_libraries(output_store_test PRIVATE
+    output_store_lib
+    GTest::gtest_main
+)
+
 add_executable(dit_runner_test
     tests/unit/dit/dit_runner_test.cpp
     src/runtime/dit/dit_types.cpp
@@ -1485,6 +1503,7 @@ add_executable(llm_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(llm_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1505,6 +1524,7 @@ add_executable(tts_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(tts_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1538,6 +1558,7 @@ add_executable(embedding_service_test
     ${SERVICE_TEST_COMMON_SOURCES}
 )
 target_link_libraries(embedding_service_test PRIVATE
+    output_store_lib
     llm_runner_lib
     prometheus-cpp::core
     pybind11::embed
@@ -1639,6 +1660,7 @@ add_executable(main_integration_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(main_integration_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1667,6 +1689,7 @@ add_executable(prefill_integration_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(prefill_integration_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1695,6 +1718,7 @@ add_executable(disaggregated_e2e_test
     ${INTEGRATION_TEST_COMMON_SOURCES}
 )
 target_link_libraries(disaggregated_e2e_test PRIVATE
+    output_store_lib
     llm_runner_lib
     Drogon::Drogon
     cereal::cereal
@@ -1739,6 +1763,7 @@ set_tests_properties(MainIntegrationTest PrefillIntegrationTest DisaggregatedE2E
     RESOURCE_LOCK integration_server
 )
 gtest_discover_tests(transport_test)
+gtest_discover_tests(output_store_test)
 gtest_discover_tests(dynamo_protocol_test)
 gtest_discover_tests(kube_discovery_test)
 gtest_discover_tests(worker_health_server_test)
@@ -2224,6 +2249,7 @@ else()
 endif()
 # Sentry distributed tracing
 target_link_libraries(${PROJECT_NAME} PRIVATE sentry)
+target_link_libraries(${PROJECT_NAME} PRIVATE output_store_lib)
 
 # Link ZeroMQ
 if(ZMQ_FOUND AND TARGET PkgConfig::ZMQ)
