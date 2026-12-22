@@ -168,21 +168,19 @@ _CPP_VIDEO_RUNNERS = {
 
 # Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
 # environment (the shell or .env) reach the container; nothing else does.
+_LORA_DOWNLOAD_SWITCHES = (
+    "LORA_DOWNLOAD_REPO",
+    "LORA_DOWNLOAD_HIGH",
+    "LORA_DOWNLOAD_LOW",
+)
 _CPP_VIDEO_WEIGHT_SWITCHES = (
     "LORA_HIGH_PATH",
     "LORA_LOW_PATH",
     "ANISORA_LOCAL_DIR",
     "LIGHTX2V_LOCAL_DIR",
     "TT_DIT_ALLOW_HF_DOWNLOAD",
-    "LORA_DOWNLOAD_REPO",
-    "LORA_DOWNLOAD_HIGH",
-    "LORA_DOWNLOAD_LOW",
+    *_LORA_DOWNLOAD_SWITCHES,
 )
-
-# Runners with no weight source of their own: at least one of these must be set.
-_CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES = {
-    "tt-wan2.2-i2v-lora": ("LORA_HIGH_PATH", "LORA_LOW_PATH", "LORA_DOWNLOAD_REPO"),
-}
 
 # Runners that start without a tt_dit weight cache. Mochi-1 on a Blackhole Galaxy
 # makes noise when its weights come from the cache, and the same pipeline gives a
@@ -374,11 +372,16 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         value = model_spec.env_vars.get(name) or os.environ.get(name)
         if value:
             env_vars[name] = str(value)
-    required = _CPP_VIDEO_REQUIRED_WEIGHT_SWITCHES.get(runner)
-    if required and not any(name in env_vars for name in required):
+    if (
+        runner == "tt-wan2.2-i2v-lora"
+        and "LORA_HIGH_PATH" not in env_vars
+        and "LORA_LOW_PATH" not in env_vars
+        and not all(name in env_vars for name in _LORA_DOWNLOAD_SWITCHES)
+    ):
         raise ValueError(
-            f"{runner} needs {' or '.join(required)}; set it in the model "
-            f"spec's env_vars, in .env or in the shell that runs run.py."
+            f"{runner} needs LORA_HIGH_PATH or LORA_LOW_PATH or LORA_DOWNLOAD_REPO "
+            "with both LORA_DOWNLOAD_HIGH and LORA_DOWNLOAD_LOW. Set them in the "
+            "model spec's env_vars, in .env or in the shell that runs run.py."
         )
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "
