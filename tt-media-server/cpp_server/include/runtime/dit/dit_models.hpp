@@ -115,26 +115,6 @@ class WanI2VA14BModel : public WanI2VModel {
   }
 };
 
-/** Wan2.2 I2V A14B behind the generations API: one pipeline for every size
- *  the mesh serves, the size picked per request, and the guidance and shift
- *  of the Python generations runner. The fine-tunes keep one size. */
-class WanI2VA14BModel : public WanI2VModel {
- public:
-  using WanI2VModel::WanI2VModel;
-  Json::Value adapterOptions(const HostEnv& host) const override;
-  Json::Value buildCall(const DiTRequest& request) const override;
-  DeviceParams deviceParams(const HostEnv& host) const override;
-  std::vector<DiTRequest> warmupRequests(const HostEnv& host) const override;
-
- protected:
-  double guidanceScale() const override {
-    return WAN22_I2V_A14B_GUIDANCE_SCALE;
-  }
-  double guidanceScale2() const override {
-    return WAN22_I2V_A14B_GUIDANCE_SCALE;
-  }
-};
-
 // -- MiniMax-H3 -------------------------------------------------------------
 
 constexpr int kMiniMaxSteps = 50;
