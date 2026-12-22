@@ -206,21 +206,22 @@ namespace mu = tt::utils::media_url;
 /** The (width, height) sizes the served Wan2.2 I2V runner builds on the mesh
  *  MODEL_RUNNER and DEVICE give it, read once. */
 const std::vector<std::pair<int, int>>& servedWanI2VSizes() {
-  static const std::vector<std::pair<int, int>> sizes = [] {
-    try {
+  // A throwing static initializer is retried on the next request.
+  try {
+    static const std::vector<std::pair<int, int>> sizes = [] {
       const auto config = tt::dit::RunnerConfig::fromEnv();
       return tt::dit::wan22I2VServedSizes(
           tt::dit::createModel(config)->mesh(),
           tt::dit::isBlackholeDevice(config.device));
-    } catch (const std::exception& e) {
-      TT_LOG_WARN(
-          "[VideoController] Wan2.2 I2V sizes unknown ({}); serving {}x{}",
-          e.what(), domain::video::kWanDefaultSizes.front().first,
-          domain::video::kWanDefaultSizes.front().second);
-      return domain::video::kWanDefaultSizes;
-    }
-  }();
-  return sizes;
+    }();
+    return sizes;
+  } catch (const std::exception& e) {
+    TT_LOG_WARN(
+        "[VideoController] Wan2.2 I2V sizes unknown ({}); serving {}x{}",
+        e.what(), domain::video::kWanDefaultSizes.front().first,
+        domain::video::kWanDefaultSizes.front().second);
+    return domain::video::kWanDefaultSizes;
+  }
 }
 
 /** The URL policy of this deployment, read once from the environment (see

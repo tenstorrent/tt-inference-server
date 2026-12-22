@@ -248,6 +248,11 @@ TEST(DiTWan, I2VA14BServesEverySizeOfItsMesh) {
   EXPECT_FALSE(isBlackholeDevice("galaxy"));
   EXPECT_FALSE(isBlackholeDevice("t3k"));
 
+  EXPECT_THROW(make("tt-wan2.2-i2v", "galaxy")->deviceParams({true}),
+               std::runtime_error);
+  EXPECT_THROW(make("tt-wan2.2-i2v", "bh-galaxy")->deviceParams({false}),
+               std::runtime_error);
+
   // The pipeline builds the policy's sizes itself; only the quad names them.
   const auto bh = make("tt-wan2.2-i2v", "bh-galaxy");
   const Json::Value options = bh->adapterOptions({true});
