@@ -92,3 +92,47 @@ def test_ci_long_stays_the_subset_at_three_attempts():
     assert resolve_task_names(task, runtime) == list(ERGO_TERMINAL_BENCH_SUBSET)
     assert resolve_n_attempts(task, runtime) == 3
     assert resolve_n_tasks(task, runtime) == len(ERGO_TERMINAL_BENCH_SUBSET)
+
+
+# AGENTIC_TASK_SHARD=i/N: one dispatch per shard, so a long agentic run can be spread over N deployments.
+SHARD_ENV = "AGENTIC_TASK_SHARD"
+
+
+def test_two_task_shards_run_every_task_exactly_once(monkeypatch):
+    task = _task()
+    shards = []
+    for index in range(2):
+        monkeypatch.setenv(SHARD_ENV, f"{index}/2")
+        names = resolve_task_names(task, _runtime())
+        assert resolve_n_tasks(task, _runtime()) == len(names)
+        shards.append(names)
+    assert [len(names) for names in shards] == [32, 31]
+    assert not set(shards[0]) & set(shards[1])
+    assert sorted(shards[0] + shards[1]) == sorted(ERGO_TERMINAL_BENCH_TASKS)
+
+
+def test_a_task_shard_also_splits_a_limit_mode_subset(monkeypatch):
+    monkeypatch.setenv(SHARD_ENV, "1/2")
+    task, runtime = _task(), _runtime("ci-long")
+    names = resolve_task_names(task, runtime)
+    assert names == sorted(ERGO_TERMINAL_BENCH_SUBSET)[1::2]
+    assert resolve_n_tasks(task, runtime) == len(names)
+
+
+def test_without_a_task_shard_the_full_run_is_unchanged(monkeypatch):
+    monkeypatch.delenv(SHARD_ENV, raising=False)
+    test_full_run_is_every_non_gpu_task_once()
+
+
+@pytest.mark.parametrize("value", ["2/2", "0/1", "1", "a/b"])
+def test_a_malformed_task_shard_is_refused(monkeypatch, value):
+    monkeypatch.setenv(SHARD_ENV, value)
+    with pytest.raises(ValueError, match=SHARD_ENV):
+        resolve_task_names(_task(), _runtime())
+
+
+def test_a_task_shard_refuses_a_glob_task_list(monkeypatch):
+    # tau3's list is one glob; a shard of it could not be told apart from the other shards.
+    monkeypatch.setenv(SHARD_ENV, "0/2")
+    with pytest.raises(ValueError, match="explicit"):
+        resolve_task_names(_task("tau3_bench_banking"), _runtime())

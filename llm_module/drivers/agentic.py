@@ -16,6 +16,7 @@ from typing import Any, List, Optional
 
 from utils.model_naming import slugify_model_id
 from workflow_module.engine_types import EvalLimitMode
+from workflows.eval_shard import ShardError, parse_eval_shard, shard_indices
 
 from llm_module.request_overrides import (
     agent_kwargs_with_request_body,
@@ -286,14 +287,54 @@ def build_harbor_config(
     )
 
 
+# AGENTIC_TASK_SHARD=i/N runs shard i of N of an agentic task's explicit task list: the names at positions
+# p % N == i of the sorted list (the --eval-shard rule), so N dispatches, e.g. one per deployment, together run
+# every task exactly once. Each shard's report grades only its own trials; the full-run score is the pass count
+# summed over the shards over the task count. A glob list (tau3's) cannot be split this way and is refused.
+AGENTIC_TASK_SHARD_ENV = "AGENTIC_TASK_SHARD"
+
+
+def _task_shard() -> tuple[int, int] | None:
+    value = os.environ.get(AGENTIC_TASK_SHARD_ENV, "").strip()
+    if not value:
+        return None
+    try:
+        return parse_eval_shard(value)
+    except ShardError as error:
+        raise ValueError(f"{AGENTIC_TASK_SHARD_ENV}={value!r}: {error}") from error
+
+
+def _shard_task_names(task_names: list[str]) -> list[str]:
+    shard = _task_shard()
+    if shard is None:
+        return task_names
+    index, count = shard
+    if len(task_names) < count or any(set(name) & set("*?[") for name in task_names):
+        raise ValueError(
+            f"{AGENTIC_TASK_SHARD_ENV}={index}/{count} needs an explicit list of at least "
+            f"{count} task names; got {list(task_names)!r}"
+        )
+    ordered = sorted(task_names)
+    names = [ordered[p] for p in shard_indices(len(ordered), index, count)]
+    logger.info(
+        "[agentic] %s=%d/%d: %d of %d task names",
+        AGENTIC_TASK_SHARD_ENV,
+        index,
+        count,
+        len(names),
+        len(ordered),
+    )
+    return names
+
+
 def resolve_task_names(task: Any, runtime_config: Any = None) -> List[str]:
     agentic_config = task.agentic_eval_config
     if agentic_config is None:
         return []
     limit_mode = _get_limit_mode(runtime_config)
     if limit_mode is not None and limit_mode in agentic_config.task_names_map:
-        return agentic_config.task_names_map[limit_mode]
-    return agentic_config.task_names
+        return _shard_task_names(agentic_config.task_names_map[limit_mode])
+    return _shard_task_names(agentic_config.task_names)
 
 
 def resolve_n_attempts(task: Any, runtime_config: Any = None) -> int:
@@ -303,6 +344,13 @@ def resolve_n_attempts(task: Any, runtime_config: Any = None) -> int:
 
 
 def resolve_n_tasks(task: Any, runtime_config: Any = None) -> Optional[int]:
+    n_tasks = _unsharded_n_tasks(task, runtime_config)
+    if n_tasks is None or _task_shard() is None:
+        return n_tasks
+    return min(n_tasks, len(resolve_task_names(task, runtime_config)))
+
+
+def _unsharded_n_tasks(task: Any, runtime_config: Any = None) -> int | None:
     agentic_config = task.agentic_eval_config
     limit_mode = _get_limit_mode(runtime_config)
     if limit_mode is None:
