@@ -15007,12 +15007,12 @@ _eval_config_list = [
                     gpu_reference_score_ref=None,
                     # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
                     # against the local QB2 accuracy on exactly those questions; tolerance
-                    # 0.10 needs 29/40, P(fail) 3.7% for a binomial at 33/40.
-                    # PROVISIONAL until the full 198 run on the bring-up commit completes.
+                    # 0.10 needs 29/40, P(fail) 3.7% for a binomial at 33/40. The full 198 run scored
+                    # 170/198 (85.86%; 9 replies at the 65536-token cap counted as answered).
                     mode_reference_scores={
                         EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
                             score=82.5,
-                            ref="PROVISIONAL: local QB2 GPQA on the first 40 questions: 33/40 (full 198 run in progress, qb2-120-p02t05, bring-up ad94251bfd6, 2026-12-22); needs 29/40",
+                            ref="local QB2 GPQA on the first 40 questions: 33/40 (full 198 run 170/198, qb2-120-p02t05, bring-up ad94251bfd6, 2026-12-22); needs 29/40",
                             tolerance=0.10,
                         ),
                     },
