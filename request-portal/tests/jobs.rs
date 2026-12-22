@@ -450,13 +450,18 @@ async fn a_fast_denial_cannot_mask_the_owner() {
 }
 
 #[tokio::test]
-async fn a_conditional_poll_replays_the_owners_not_modified() {
-    let owner = MockInference::start(|_| Answer::status(304, "")).await;
-    let f = Fleet::start(vec![job_api("a", &[]).await, owner]).await;
-    let r = f
-        .call("GET", "/v1/jobs/job-b", &[("if-none-match", "\"one\"")])
-        .await;
-    assert_eq!(r.status, StatusCode::NOT_MODIFIED);
+async fn a_direct_poll_replays_the_owners_redirect_or_conditional_response() {
+    for (status, name, value) in [
+        (304, "if-none-match", "\"one\""),
+        (307, "accept", "application/json"),
+        (412, "if-match", "\"stale\""),
+        (416, "range", "bytes=999-"),
+    ] {
+        let owner = MockInference::start(move |_| Answer::status(status, "")).await;
+        let f = Fleet::start(vec![job_api("a", &[]).await, owner]).await;
+        let r = f.call("GET", "/v1/jobs/job-b", &[(name, value)]).await;
+        assert_eq!(r.status.as_u16(), status);
+    }
 }
 
 #[tokio::test]
