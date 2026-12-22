@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Live stream in keyframe mode: an image model (FLUX.3 klein) makes the frames
+# clips start and end on, so the renderers only render clips and never wait for
+# each other. Same API as 40-live-stream.yml; use one of the two.
+#
+#   K_0     = klein(opening prompt, character reference)
+#   K_(n+1) = klein(beat n,         [K_n, character reference])
+#   clip n  = video(beat n, first frame K_n, last frame K_(n+1))
+#
+# A stream may carry a character reference: add `"reference_image":
+# "data:image/jpeg;base64,..."` to the POST /v1/streams body. Without one,
+# K_0 serves as the reference.
+#
+# Real time needs N * L / T >= 1 (N renderers, L clip seconds, T render time of
+# one clip). The stream status reports it as `metrics.capacity`, with the p99 of
+# T, the keyframe time, the buffer, stalls and the chat-to-clip latency.
+#
+# Define `media_b` (a second video server) and `klein` (a FLUX.3 klein server)
+# under `upstreams:`, then set `enabled: true`.
+name: live-stream-keyframes
+description: LLM-directed continuous video stream; keyframes from an image model, clips in parallel.
+enabled: false
+priority: 100
+match:
+  path:
+    - /v1/streams
+    - /v1/streams/**
+route:
+  handler: live_stream
+  with:
+    llm: enhancer
+    upstreams: [media, media_b]         # renderers: video servers
+    keyframe_source: image
+    image_upstream: klein               # the image model server
+    # image_path: /v1/generations/black-forest-labs/flux-3-image-klein   # default
+    image_params: { size: 1K }          # merged into every image request; this klein server takes 1K, 2K or 4K
+    image_max_refs: 1                   # reference pictures per image request; this klein server takes 1
+    first_frame_as_image_prompt: true   # the C++ media server takes keyframes as image_prompts
+    first_frame_path: /v1/videos/generations/i2v
+    clip_seconds: 10
+    video_params: { duration: 10 }
+    buffer_clips: 1                     # finished clips kept ahead of the player (1 or 2)
+    max_keyframe_lead: 1                # keyframe pairs made ahead of the renderers
+    clip_ttl: 2m
+    idle_timeout: 5m
+    max_sessions: 4
+    # upstream_bearer_env: MEDIA_SERVER_API_KEY   # NAME of the env var, not the token
