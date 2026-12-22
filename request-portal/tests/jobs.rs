@@ -532,13 +532,31 @@ async fn a_list_with_a_server_missing_is_the_rest_and_says_how_many_are_missing(
 }
 
 #[tokio::test]
-async fn a_list_lacks_a_processor_that_went_away_and_says_so_until_it_is_noticed() {
+async fn a_list_stays_incomplete_until_the_departure_grace_time_is_over() {
     let mut f = three().await;
     f.stop_processor(1).await;
     let r = f.get("/v1/jobs").await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json().as_array().unwrap().len(), 2);
     assert_eq!(r.header("x-portal-list-incomplete"), "1");
+
+    f.until("the sender notices the processor is gone", |f| {
+        f.metric("portal_sender_processors") == 2.0
+    })
+    .await;
+    assert_eq!(
+        f.get("/v1/jobs").await.header("x-portal-list-incomplete"),
+        "1"
+    );
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(
+        f.get("/v1/jobs")
+            .await
+            .headers
+            .get("x-portal-list-incomplete")
+            .is_none()
+    );
 }
 
 #[tokio::test]
