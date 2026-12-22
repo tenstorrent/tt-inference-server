@@ -21,6 +21,10 @@ tests/video/mock/run_server_tests.sh starts the server once per --phase:
               server log: "(after claim)" and no MockVideoRunner run). It has two
               device groups, so it is the worker process phase; the stage metrics
               are checked there too.
+  s3          OUTPUT_STORE=s3 against a local S3 mock (moto): a generations job
+              is published and its output URL is a presigned store URL.
+  s3-fail     OUTPUT_STORE=s3 with a bucket that does not exist: the upload
+              fails, so the job completes with the content route as its URL.
 """
 
 import argparse
@@ -1343,7 +1347,7 @@ def check_media_url(base, token):
 # ---- the generations API (phases i2v and ref2va) ----------------------------------
 
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
-H3_LIGHTX2V_GENERATIONS = "/v1/generations/tenstorrent/minimax-h3-ref2va-lightx2v"
+H3_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
 H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
 
 
@@ -1515,6 +1519,115 @@ def check_wan_generations(base, token):
     )
 
 
+def fetch_presigned(url):
+    """(status, body bytes) of a GET of a presigned URL on the local S3 mock."""
+    target = urllib.parse.urlsplit(url)
+    # The S3 mock is always on loopback; the host is a constant, not input.
+    if target.scheme != "http" or target.hostname != "127.0.0.1":
+        raise ValueError(f"not the local S3 mock: {url}")
+    conn = http.client.HTTPConnection("127.0.0.1", target.port, timeout=60)
+    try:
+        conn.request("GET", f"{target.path}?{target.query}")
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+def wan_generations_body():
+    return {
+        "prompt": "a stream",
+        "first_frame": "data:image/png;base64," + png_b64(64, 48),
+        "size": "480p",
+        "aspect_ratio": "16:9",
+        "seed": 42,
+    }
+
+
+def check_s3_publish(base, token, store_url):
+    """OUTPUT_STORE=s3: the output URL is a presigned GET of the stored mp4."""
+    status, job = expect(
+        base,
+        token,
+        "s3: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = (done.get("outputs") or [{}])[0].get("url", "")
+    note(
+        url.startswith(f"{store_url}/") and "X-Amz-Signature=" in url,
+        "s3: the output URL is a presigned store URL",
+        f"url={url[:120]}",
+    )
+    note(
+        f"/outputs/{jid}/" in url,
+        "s3: the object key is outputs/{job_id}/{file}",
+        f"url={url[:120]}",
+    )
+    if not url.startswith(f"{store_url}/"):
+        return
+    code, stored = fetch_presigned(url)
+    _, local = fetch_bytes(base, f"/v1/jobs/{jid}/content/0", token)
+    note(
+        code == 200 and len(stored) > 0 and stored == local,
+        "s3: the presigned URL serves the same bytes as /content/0",
+        f"status={code} stored={len(stored)} local={len(local)}",
+    )
+    code, _, listed = raw(base, "GET", "/v1/jobs", token=token)
+    mine = [j for j in listed if j.get("id") == jid] if isinstance(listed, list) else []
+    note(
+        code == 200
+        and len(mine) == 1
+        and (mine[0].get("outputs") or [{}])[0].get("url", "").startswith(store_url),
+        "s3: GET /v1/jobs lists the presigned URL too",
+        f"status={code} listed={len(mine)}",
+    )
+
+
+def check_s3_upload_fails(base, token):
+    """OUTPUT_STORE=s3 with a missing bucket: the job completes and serves the
+    local copy."""
+    status, job = expect(
+        base,
+        token,
+        "s3-fail: the generations submit is accepted",
+        WAN_GENERATIONS,
+        wan_generations_body(),
+        202,
+    )
+    if status != 202:
+        return
+    jid = job.get("id", "")
+    done = poll_generations_job(base, token, jid)
+    note(
+        done.get("status") == "completed",
+        "s3-fail: the job completes",
+        f"status={done.get('status')} error={done.get('error')}",
+    )
+    url = ((done.get("outputs") or [{}])[0]).get("url")
+    note(
+        url == f"v1/jobs/{jid}/content/0",
+        "s3-fail: the output URL is the content route",
+        f"url={url}",
+    )
+    status, _, data = fetch_raw(base, f"/{url}", token)
+    note(
+        status == 200 and len(data) > 0,
+        "s3-fail: the content route serves the local copy",
+        f"status={status} bytes={len(data)}",
+    )
+
+
 def check_h3_generations(base, token):
     """MiniMax-H3 Ref2VA deployment: the generations API the benchmark uses."""
     frame = "data:image/png;base64," + png_b64(64, 64)
@@ -1576,6 +1689,233 @@ def check_h3_generations(base, token):
     )
 
 
+def check_fl2va(base, token):
+    """MiniMax-H3 first/last frame deployment (MODEL_RUNNER=tt-minimax-h3-fl2va)."""
+    keyframe = png_b64(320, 256)
+    status, job = expect(
+        base,
+        token,
+        "fl2va: text only is accepted (runs as t2va)",
+        GEN,
+        {"prompt": "a stream"},
+        202,
+    )
+    if status == 202:
+        finish(base, token, job["id"])
+    expect(
+        base,
+        token,
+        "fl2va: the public i2v route requires image_prompts",
+        I2V,
+        {"prompt": "a stream"},
+        422,
+        "image_prompts",
+    )
+    expect(
+        base,
+        token,
+        "fl2va: an empty image_prompts list is refused",
+        I2V,
+        {"prompt": "a stream", "image_prompts": []},
+        422,
+        "1 to 81 entries",
+    )
+    status, job = expect(
+        base,
+        token,
+        "fl2va: first and last keyframe are accepted",
+        I2V,
+        {
+            "prompt": "p",
+            "image_prompts": [
+                {"image": keyframe, "frame_pos": 0},
+                {"image": keyframe, "frame_pos": -1},
+            ],
+        },
+        202,
+    )
+    if status == 202:
+        finish(base, token, job["id"])
+    expect(
+        base,
+        token,
+        "fl2va: three keyframes",
+        I2V,
+        {
+            "prompt": "p",
+            "image_prompts": [
+                {"image": keyframe, "frame_pos": 0},
+                {"image": keyframe, "frame_pos": -1},
+                {"image": keyframe, "frame_pos": 5},
+            ],
+        },
+        422,
+        "at most two image_prompts",
+    )
+    expect(
+        base,
+        token,
+        "fl2va: frame_pos must be 0 or -1",
+        I2V,
+        {"prompt": "p", "image_prompts": [{"image": keyframe, "frame_pos": 7}]},
+        422,
+        "must be 0 (first) or -1 (last)",
+    )
+    expect(
+        base,
+        token,
+        "fl2va: a keyframe under 256 pixels",
+        I2V,
+        {
+            "prompt": "p",
+            "image_prompts": [{"image": png_b64(100, 100), "frame_pos": 0}],
+        },
+        422,
+        "each side must be from 256 to 5760",
+    )
+    expect(
+        base,
+        token,
+        "fl2va: /ref2va is refused",
+        REF2VA,
+        {"prompt": "p", "references": {"images": [{"b64": keyframe}]}},
+        422,
+        "does not serve Ref2VA",
+    )
+
+
+FL2VA_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-fl2va-lightx2v"
+FL2VA_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-fl2va"
+
+
+def check_fl2va_generations(base, token):
+    """MiniMax-H3 FL2VA deployment: the generations API (first_frame/last_frame)."""
+    frame = "data:image/png;base64," + png_b64(320, 256)
+    models = ("minimaxai/minimax-h3-fl2va",)
+    check_generations_job(
+        base,
+        token,
+        "generations fl2va (first and last frame)",
+        FL2VA_GENERATIONS,
+        {
+            "prompt": "a stream",
+            "duration": 5,
+            "first_frame": frame,
+            "last_frame": frame,
+        },
+        models,
+        download=False,
+    )
+    check_generations_job(
+        base,
+        token,
+        "generations fl2va (base route, text only)",
+        FL2VA_GENERATIONS,
+        {"prompt": "a stream", "duration": 5, "aspect_ratio": "16:9"},
+        models,
+        download=False,
+    )
+    check_generations_job(
+        base,
+        token,
+        "generations fl2va (last frame only)",
+        FL2VA_GENERATIONS,
+        {"prompt": "a stream", "last_frame": frame},
+        models,
+        download=False,
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: the LightX2V route is not served by the base runner",
+        FL2VA_LIGHTX2V_GENERATIONS,
+        {"prompt": "p", "first_frame": frame},
+        404,
+        "does not serve that model",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: an unknown field",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "images": [frame]},
+        422,
+        "Extra inputs are not permitted",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a ratio other than adaptive with a frame",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": frame, "aspect_ratio": "16:9"},
+        422,
+        "'adaptive'",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: adaptive without a frame",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "aspect_ratio": "adaptive"},
+        422,
+        "needs first_frame or last_frame",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a size tier that is not served",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "size": "480p"},
+        422,
+        "size must be '768p'",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: first_frame must be a URL or a data URI",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": "not a data uri"},
+        422,
+        "first_frame",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a keyframe under 256 pixels",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": "data:image/png;base64," + png_b64(100, 100)},
+        422,
+        "each side must be from 256 to 5760",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: a URL is refused (no allowed domains)",
+        FL2VA_GENERATIONS,
+        {"prompt": "p", "first_frame": "https://example.com/a.png"},
+        400,
+        "MEDIA_URL_ALLOWED_DOMAINS",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: the Ref2VA route is not served here",
+        H3_GENERATIONS,
+        {"prompt": "p", "images": [frame]},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: the Wan route is not served here",
+        WAN_GENERATIONS,
+        {"prompt": "p", "first_frame": frame},
+        404,
+        "does not serve",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     # These phases only run against the server that run_server_tests.sh starts on
@@ -1593,7 +1933,15 @@ def main():
             "i2v",
             "media-url",
             "ref2va",
+            "fl2va",
+            "s3",
+            "s3-fail",
         ],
+    )
+    parser.add_argument(
+        "--store-url",
+        default="",
+        help="S3_ENDPOINT_URL/S3_BUCKET of the server (phase s3)",
     )
     parser.add_argument(
         "--max-queue",
@@ -1638,6 +1986,13 @@ def main():
         elif args.phase == "ref2va":
             check_ref2va(base, token)
             check_h3_generations(base, token)
+        elif args.phase == "fl2va":
+            check_fl2va(base, token)
+            check_fl2va_generations(base, token)
+        elif args.phase == "s3":
+            check_s3_publish(base, token, args.store_url)
+        elif args.phase == "s3-fail":
+            check_s3_upload_fails(base, token)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 

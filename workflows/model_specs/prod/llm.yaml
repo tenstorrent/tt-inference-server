@@ -3902,6 +3902,85 @@ templates:
 
   # Dedicated Gemma 4 26B A4B implementation (single user): selectable with --impl gemma4-26b-a4b-qb2; the QB2 default
   # is the tt_transformers entry below (32 users, the MTP speculative contract).
+- weights:
+    - Nanbeige/Nanbeige4.3-33B
+  impl: nanbeige43_33b_qb2
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  version: "0.28.0"
+  tt_metal_commit: "37178622051a06321789c9962d1c4b9b753a8131"
+  vllm_commit: "f6fe76b"
+  code_revision: "4c5ea8385dd89ba6328ceaee21acb77402b3514b"
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 131072
+      max_tokens_all_users_override: 589824
+      default_impl: true
+      tensor_cache_timeout: 5400
+      env_vars:
+        MESH_DEVICE: P300x2
+        TT_MODEL_CLASS_OVERRIDES: "TTLlamaForCausalLM=agentic_models.models.nanbeige_4_3_33b.vllm.tt.generator_vllm:NanbeigeVLLM"
+        TTNN_NANBEIGE_PRECISION: "1"
+        VLLM_RPC_TIMEOUT: "7200000"
+        TT_METAL_TRACE_ALLOC_TRACKING: "0"
+      known_issues:
+        - workflow_type: SPEC_TESTS
+          task_name: test_non_uniform_seeding
+          reason: "Same-seed requests under 32-way concurrent load can return different
+            (coherent) text: decode samples on device per batch slot, so a seed reproduces
+            only within the same batch layout (as qwen36_27b_qb2 and ornith15_35b_a3b_qb2).
+            Lone-request seed reproducibility passes (test_seed_reproducibility, test_determinism_parameters);
+            spec_tests run 49573985127 passed the other 21 cases."
+      override_tt_config:
+        trace_mode: decode_only
+        enable_model_warmup: true
+        sample_on_device_mode: all
+        seeded_sampling_policy: auto
+        trace_region_size: 536870912
+        fabric_config: FABRIC_1D
+      vllm_args:
+        revision: df919e1e2cf077a22204c78b6c826bf3db18bc08
+        tokenizer_revision: df919e1e2cf077a22204c78b6c826bf3db18bc08
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "131072"
+        max_num_batched_tokens: "896"
+        dtype: bfloat16
+        async_scheduling: true
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        reasoning_parser: qwen3
+        enable_auto_tool_choice: true
+        tool_call_parser: qwen3_coder
+        chat_template_content_format: string
+        default_chat_template_kwargs: '{"enable_thinking": true, "preserve_thinking":
+          true, "tool_call_format": "xml"}'
+        override_generation_config: '{"temperature": 0.6, "top_p": 0.95, "top_k": -1}'
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    Nanbeige/Nanbeige4.3-33B:
+      reasoning_parser_name: qwen3
+      tool_call_parser_name: qwen3_coder
+
+  # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
+  # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
+  # 4x p300c QB2). EXTRA_MODELS_DIR assumes the same image layout as gemma-4-12B-it above. The TT plugin registers
+  # TTK2HorizonMoVAQB2ForCausalLM from the model's vllm_metadata.json via EXTRA_MODELS_DIR;
+  # hf-overrides selects it (the plugin's TTK2HorizonForCausalLM, the TT-prefixed name of the
+  # checkpoint's own K2HorizonForCausalLM, belongs to K2-Horizon-7B).
+  # Precision dense8_hifi2_bfp4experts (BFP8 attention/dense/value, HiFi2; experts BFP4):
+  # 96.5% HF top-1 over a 3000-token reasoning trace vs 85.2% for the bring-up's
+  # head4_ccl4_norm4_lofi, which scored 38.4 on GPQA-diamond. Prefix caching needs
+  # 128-token blocks (64-token resumes perturb logits); 4096-token scheduler budget
+  # matches the model's prefill chunk.
+  # The model's device sampler serves top_k 1..64. K2_VLLM_HOST_COMPAT=1 admits the plugin's
+  # host-sampling route for requests outside that range (top_k unset or > 64) and for prefill
+  # steps with an intermediate chunk. GPQA keeps the lm-eval task's top_k 40, so it samples on
+  # device; Terminal-Bench sends no top_k, so it samples on the host.
 
 
 
