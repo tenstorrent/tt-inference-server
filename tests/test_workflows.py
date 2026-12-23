@@ -766,6 +766,25 @@ class TestCheckHfAccessAnonymous:
         mock_getpass.assert_not_called()
         mock_check.assert_called_once_with("")
 
+    @pytest.mark.parametrize("typed", ["hf_typed", ""])
+    def test_get_hf_env_vars_saves_prompted_token_to_dotenv(self, typed):
+        """A token typed at the prompt must reach the container, which gets
+        secrets only from .env; an empty answer (public model) writes nothing."""
+        model_id = "id_tt-transformers_Llama-3.1-8B-Instruct_n150"
+        manager = HostSetupManager(model_spec=MODEL_SPECS[model_id], automatic=False)
+        manager.setup_config.host_hf_cache = None
+        with patch.dict(os.environ, {"HF_TOKEN": ""}), patch(
+            "workflows.setup_host.can_prompt_interactively", return_value=True
+        ), patch("getpass.getpass", return_value=typed), patch.object(
+            manager, "check_hf_access", return_value=True
+        ), patch("workflows.setup_host.write_dotenv") as mock_write_dotenv:
+            manager.get_hf_env_vars()
+            assert os.environ["HF_TOKEN"] == typed
+        if typed:
+            mock_write_dotenv.assert_called_once_with({"HF_TOKEN": typed})
+        else:
+            mock_write_dotenv.assert_not_called()
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

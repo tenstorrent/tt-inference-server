@@ -1727,6 +1727,31 @@ class TestSecretsHandling:
         mock_getpass.assert_not_called()
         mock_write_dotenv.assert_called_once_with({"JWT_SECRET": "test-jwt"})
 
+    @patch("getpass.getpass")
+    def test_available_hf_token_written_to_new_dotenv(
+        self, mock_getpass, mock_runtime_config, tmp_path
+    ):
+        """HF_TOKEN is optional, but an exported token must land in a newly
+        created .env: the container reads secrets only via --env-file .env."""
+        from workflows.utils import load_dotenv, write_dotenv
+
+        mock_runtime_config.workflow = "server"
+        mock_runtime_config.docker_server = True
+        mock_runtime_config.interactive = False
+        dotenv = tmp_path / ".env"
+
+        env = {"JWT_SECRET": "test-jwt", "HF_TOKEN": "hf_exported"}
+        with patch("run.load_dotenv", lambda: load_dotenv(dotenv)), patch(
+            "run.write_dotenv", lambda env_vars: write_dotenv(env_vars, dotenv)
+        ), patch.dict(os.environ, env, clear=True):
+            handle_secrets(mock_runtime_config)
+
+        mock_getpass.assert_not_called()
+        assert dotenv.read_text().splitlines() == [
+            "JWT_SECRET=test-jwt",
+            "HF_TOKEN=hf_exported",
+        ]
+
     @patch("run.load_dotenv")
     @patch("run.write_dotenv")
     @patch("getpass.getpass")

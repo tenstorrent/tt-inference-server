@@ -30,6 +30,7 @@ from workflows.utils import (
     can_prompt_interactively,
     get_default_persistent_volume_root,
     resolve_hf_snapshot_dir,
+    write_dotenv,
 )
 from workflows.validate_setup import _try_fix_path_permissions_for_uid
 from workflows.workflow_types import ModelSource, ModelType, WorkflowVenvType
@@ -490,6 +491,18 @@ class HostSetupManager:
         else:
             raise ValueError("⛔ Invalid model source.")
 
+    def _container_downloads_hf_weights(self) -> bool:
+        """True when the container, not the host, downloads the weights from
+        Hugging Face, so check_setup() passes with no weights on the host."""
+        config = self.setup_config
+        if config.model_source != ModelSource.HUGGINGFACE.value:
+            return False
+        if config.host_hf_cache or config.host_weights_dir:
+            return False
+        if config.host_model_volume_root:
+            return self.model_spec.model_type == ModelType.TRAINING
+        return True
+
     def check_disk_space(self) -> bool:
         if self.setup_config.model_source != ModelSource.HUGGINGFACE.value:
             return True
@@ -543,15 +556,21 @@ class HostSetupManager:
         # systemd, TT-Studio's uvicorn worker) proceed without a token and
         # check_hf_access decides — public repos pass anonymously, gated
         # repos fail fast with an actionable error.
+        prompted = False
         if not self.hf_token and not self.automatic and can_prompt_interactively():
             self.hf_token = getpass.getpass(
                 "Enter your HF_TOKEN (leave empty for public models): "
             ).strip()
+            prompted = bool(self.hf_token)
         assert self.check_hf_access(self.hf_token), "⛔ HF_TOKEN validation failed."
         if self.hf_token:
             # Later stages (weights download venv, docker env construction)
             # read HF_TOKEN from the process env — export a prompted token.
             os.environ["HF_TOKEN"] = self.hf_token
+        if prompted:
+            # The container gets secrets only through --env-file .env, so save
+            # the typed token there too (it is also not asked for again).
+            write_dotenv({"HF_TOKEN": self.hf_token})
 
         if self.setup_config.host_hf_cache:
             hf_home = Path(self.setup_config.host_hf_cache)
@@ -945,6 +964,12 @@ class HostSetupManager:
             return
         setup_completed = self.check_setup()
         if setup_completed:
+            if self._container_downloads_hf_weights():
+                # Nothing to prepare on the host, but the container fetches the
+                # weights from Hugging Face on startup: check access now, so a
+                # gated repo without a usable token fails here and not at
+                # container startup.
+                self.get_hf_env_vars()
             return
         self.setup_model_environment()
         self.setup_weights()

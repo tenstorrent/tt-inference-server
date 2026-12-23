@@ -1060,6 +1060,11 @@ def handle_secrets(runtime_config):
             env_vars[key] = _val
         missing = [k for k, v in env_vars.items() if not v]
         assert not missing, f"Empty value for required secret(s): {', '.join(missing)}"
+        # HF_TOKEN is optional, but an available one must still be saved: the
+        # container gets secrets only through --env-file .env and does not
+        # inherit HF_TOKEN from this process's environment.
+        if os.getenv("HF_TOKEN"):
+            env_vars["HF_TOKEN"] = os.getenv("HF_TOKEN")
         write_dotenv(env_vars)
         # read back secrets to current process env vars
         check = load_dotenv()

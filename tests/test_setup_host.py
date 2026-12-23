@@ -435,6 +435,90 @@ class TestSetupHostRunSetup:
         assert setup_config.host_model_volume_root is None
         assert setup_config.host_model_weights_mount_dir is None
 
+    @staticmethod
+    def _hf_models_api(gated):
+        body = {"gated": gated, "siblings": [{"rfilename": "config.json"}]}
+        return lambda url, **kwargs: (json.dumps(body).encode(), 200, {})
+
+    def test_default_mode_gated_repo_without_token_fails_early(
+        self, tiny_model_spec, mock_system_calls
+    ):
+        """Default mode: the container downloads the weights, so a gated repo
+        with no token must fail in setup_host, not at container startup."""
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+        assert [c.args[0] for c in mock_http.call_args_list] == [
+            f"https://huggingface.co/api/models/{tiny_model_spec.hf_weights_repo}"
+        ]
+
+    def test_default_mode_public_repo_without_token_passes(
+        self, tiny_model_spec, mock_system_calls
+    ):
+        """Default mode: a public repo still deploys with no token."""
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated=False)
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            setup_config = setup_host(
+                model_spec=tiny_model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="",
+                automatic_setup=True,
+            )
+
+        assert setup_config.host_model_volume_root is None
+        assert mock_http.call_count == 1
+
+    def test_weights_on_host_do_not_contact_hf(
+        self, tiny_model_spec, temp_dir, mock_system_calls
+    ):
+        """Complete weights on the host need no download, so run_setup makes
+        no HF call (restarts keep working offline)."""
+        weights_dir = temp_dir / "pre_downloaded"
+        weights_dir.mkdir()
+        (weights_dir / "config.json").write_text("{}")
+        (weights_dir / "tokenizer.json").write_text("{}")
+        (weights_dir / "model.safetensors").write_bytes(b"\x00" * 16)
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            setup_host(
+                model_spec=tiny_model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="",
+                automatic_setup=True,
+                host_weights_dir=str(weights_dir),
+            )
+
+        mock_system_calls["http_request"].assert_not_called()
+
+    def test_container_downloads_hf_weights_by_mode(
+        self, tiny_model_spec, training_model_spec, temp_dir
+    ):
+        """The HF access check runs exactly when the container, not the
+        host, fetches the weights."""
+
+        def downloads(spec, **kwargs):
+            manager = HostSetupManager(model_spec=spec, automatic=True, **kwargs)
+            return manager._container_downloads_hf_weights()
+
+        volume = str(temp_dir / "persistent_volume")
+        assert downloads(tiny_model_spec)
+        assert downloads(training_model_spec, host_volume=volume)
+        assert not downloads(tiny_model_spec, host_volume=volume)
+        assert not downloads(tiny_model_spec, host_hf_cache=str(temp_dir / "hf"))
+        assert not downloads(tiny_model_spec, host_weights_dir=str(temp_dir / "w"))
+        assert not downloads(tiny_model_spec, package_provides_weights=True)
+
     def test_admitted_package_skips_hf_weight_setup_and_ram_heuristic(
         self, tiny_model_spec, temp_dir
     ):
