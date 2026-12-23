@@ -467,6 +467,20 @@ FLUX3_WARMUP_REFERENCE_SHAPES = "FLUX3_WARMUP_REFERENCE_SHAPES"
 FLUX3_WH_WARMUP_PROMPT_WORDS = (700, 1400, 3000)
 # Squares that fill the pipeline's two reference token buckets; None: no reference.
 FLUX3_WARMUP_REFERENCE_SIDES = (None, 1024, 2048)
+# DBCache step skipping at 4096x4096 only: 4K at ~31 dB of uncached and 20% faster;
+# 1K and 2K lose 2-3 dB for little time.
+FLUX3_4K_STEP_CACHE = "FLUX3_4K_STEP_CACHE"
+FLUX3_STEP_CACHE_SIZE = (4096, 4096)
+
+
+def flux3_4k_step_cache() -> bool:
+    raw = os.environ.get(FLUX3_4K_STEP_CACHE, "1")
+    key = raw.strip().lower()
+    if key in ("1", "true"):
+        return True
+    if key in ("0", "false"):
+        return False
+    raise ValueError(f"{FLUX3_4K_STEP_CACHE}={raw!r} must be 1/true or 0/false")
 
 
 def _flux3_warmup_reference_shapes() -> list[tuple[int, int]]:
@@ -547,7 +561,34 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                 {"images": [_png(width, height)]},
             )
             for width, height in _flux3_warmup_reference_shapes()
-        ] + self._long_prompt_warmup_requests()
+        ] + self._long_prompt_warmup_requests() + self._step_cache_warmup_requests()
+
+    def _step_cache_warmup_requests(self) -> list[GenerationRequest]:
+        """4K with and without each reference bucket at full steps: a cached
+        step comes only after DBCache's warmup steps, more than a warmup's."""
+        if not (upsampler_frozen() and flux3_4k_step_cache()):
+            return []
+        requests = []
+        for side in FLUX3_WARMUP_REFERENCE_SIDES:
+            request = _warmup_request(
+                Flux3ImageKleinRequest.model_construct(prompt=_WARMUP_PROMPT),
+                *FLUX3_STEP_CACHE_SIZE,
+                {} if side is None else {"images": [_png(side, side)]},
+            )
+            request._full_steps = True
+            requests.append(request)
+        return requests
+
+    def _step_cache(self, request: GenerationRequest, num_references: int):
+        if (request._width, request._height) != FLUX3_STEP_CACHE_SIZE:
+            return None
+        if not flux3_4k_step_cache():
+            return None
+        from models.tt_dit.pipelines.flux3_klein.dbcache_flux3_klein import (
+            flux3_klein_dbcache_config,
+        )
+
+        return flux3_klein_dbcache_config(num_references)
 
     def _long_prompt_warmup_requests(self) -> list[GenerationRequest]:
         """Every served size and reference bucket at each longer text bucket.
@@ -601,8 +642,13 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
                     width=request._width,
                     height=request._height,
                     seed=request._seed,
-                    steps=self._steps(FLUX3_KLEIN_STEPS, request),
+                    steps=(
+                        FLUX3_KLEIN_STEPS
+                        if getattr(request, "_full_steps", False)
+                        else self._steps(FLUX3_KLEIN_STEPS, request)
+                    ),
                     images=images,
+                    cache=self._step_cache(request, len(images)),
                 )
             )
             result.image.info["prompt"] = result.prompt

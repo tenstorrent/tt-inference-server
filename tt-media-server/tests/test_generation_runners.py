@@ -377,9 +377,20 @@ def flux3_runner(monkeypatch):
         "models.tt_dit.pipelines.flux3_klein.pipeline_flux3_klein",
         pipeline_module,
     )
+    dbcache_module = ModuleType("dbcache_flux3_klein")
+    dbcache_module.flux3_klein_dbcache_config = lambda num_references=0: (
+        "dbcache",
+        num_references,
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "models.tt_dit.pipelines.flux3_klein.dbcache_flux3_klein",
+        dbcache_module,
+    )
     # the deployment's own settings do not reach the tests
     monkeypatch.delenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", raising=False)
     monkeypatch.delenv("FLUX3_WARMUP_REFERENCE_SHAPES", raising=False)
+    monkeypatch.delenv("FLUX3_4K_STEP_CACHE", raising=False)
     runner = _runner("TTFlux3ImageKleinRunner")
     runner.settings.device = "bh-galaxy"
     runner.pipeline = _Flux3Pipeline()
@@ -548,6 +559,7 @@ def test_flux3_warms_the_longer_text_buckets_on_wormhole_galaxy(
     # resident, the upsampler decides the prompt's length
     assert flux3_runner.warmup_requests() == []
     monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    monkeypatch.setenv("FLUX3_4K_STEP_CACHE", "0")
     flux3_runner._warming_up = True
     for request in flux3_runner.warmup_requests():
         flux3_runner.run([request])
@@ -569,6 +581,50 @@ def test_flux3_warms_the_longer_text_buckets_on_wormhole_galaxy(
     assert {call.steps for call in flux3_runner.pipeline.calls} == {2}
     # Blackhole pads every prompt to one length
     flux3_runner.settings.device = "bh-galaxy"
+    assert flux3_runner.warmup_requests() == []
+
+
+@pytest.mark.parametrize("with_image", [False, True])
+def test_flux3_caches_steps_at_4k_only(flux3_runner, monkeypatch, with_image):
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    for side in (1024, 2048, 4096):
+        request = _resolved(Flux3ImageKleinRequest(prompt="a cat"), side, side)
+        request._files = {"images": [_png(64, 64)]} if with_image else {}
+        flux3_runner.run([request])
+    assert [call.cache for call in flux3_runner.pipeline.calls] == [
+        None,
+        None,
+        ("dbcache", int(with_image)),
+    ]
+    monkeypatch.setenv("FLUX3_4K_STEP_CACHE", "0")
+    flux3_runner.run([_resolved(Flux3ImageKleinRequest(prompt="a cat"), 4096, 4096)])
+    assert flux3_runner.pipeline.calls[-1].cache is None
+    monkeypatch.setenv("FLUX3_4K_STEP_CACHE", "maybe")
+    with pytest.raises(ValueError, match="FLUX3_4K_STEP_CACHE"):
+        flux3_runner.run(
+            [_resolved(Flux3ImageKleinRequest(prompt="a cat"), 4096, 4096)]
+        )
+
+
+def test_flux3_warms_4k_step_caching_at_full_steps(flux3_runner, monkeypatch):
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "1")
+    flux3_runner.settings.device = "bh-galaxy"
+    flux3_runner._warming_up = True
+    for request in flux3_runner.warmup_requests():
+        flux3_runner.run([request])
+    assert [
+        (call.width, call.steps, [image.size for image in call.images], call.cache)
+        for call in flux3_runner.pipeline.calls
+    ] == [
+        (4096, 16, [], ("dbcache", 0)),
+        (4096, 16, [(1024, 1024)], ("dbcache", 1)),
+        (4096, 16, [(2048, 2048)], ("dbcache", 1)),
+    ]
+    monkeypatch.setenv("FLUX3_4K_STEP_CACHE", "0")
+    assert flux3_runner.warmup_requests() == []
+    # resident, 4K is not served
+    monkeypatch.setenv("FLUX3_PROMPT_UPSAMPLER_FROZEN", "0")
+    monkeypatch.delenv("FLUX3_4K_STEP_CACHE")
     assert flux3_runner.warmup_requests() == []
 
 
