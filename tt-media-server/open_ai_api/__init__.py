@@ -19,6 +19,7 @@ from open_ai_api import (
     image,
     llm,
     models,
+    openai_images,
     text_to_speech,
     tokenizer,
     tt_maintenance_api,
@@ -72,6 +73,7 @@ SERVICE_ROUTER_MAP: dict[str, list[ServiceRoute]] = {
     ],
     ModelServices.GENERATION.value: [
         ServiceRoute(generations.router, "", None, ["Generations"]),
+        ServiceRoute(openai_images.router, "/v1/images", None, ["Images (OpenAI)"]),
     ],
 }
 
