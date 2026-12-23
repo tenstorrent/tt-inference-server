@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "domain/video/video_deployment.hpp"
 #include "domain/video/video_job.hpp"
 #include "domain/video_generate_request.hpp"
 
@@ -503,6 +504,15 @@ TEST(MiniMaxFl2va, BadFieldsAreRefusedLikeInPython) {
   b["size"] = "4K";
   EXPECT_EQ(fl2vaErrors(b), (Errors{{"aspect_ratio", "value_error"},
                                     {"size", "literal_error"}}));
+}
+
+TEST(MiniMaxT2va, FastH3EnablesGenerationsOutputStore) {
+  using tt::domain::video::classifyVideoRunner;
+  using tt::domain::video::servesGenerationsApi;
+  const auto deployment = classifyVideoRunner("tt-minimax-h3-t2va-fasth3");
+  ASSERT_EQ(deployment, tt::domain::video::VideoDeployment::H3Text);
+  EXPECT_TRUE(servesGenerationsApi(deployment));
+  EXPECT_FALSE(servesGenerationsApi(tt::domain::video::VideoDeployment::Text));
 }
 
 TEST(MiniMaxT2va, TakesTheSharedFieldsAndNoKeyframes) {
