@@ -6,6 +6,7 @@
 serves, and the jobs it creates under /v1/jobs. Spec:
 docs/api/openapi/."""
 
+import asyncio
 import time
 from typing import Annotated, Any, Optional, Union
 
@@ -14,8 +15,8 @@ from config.settings import settings
 from domain.generation_job import Deleted, Job
 from domain.generation_models import GENERATION_MODELS
 from domain.generation_request import GenerationModel
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Security
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Security
+from fastapi.responses import FileResponse, JSONResponse, Response
 from model_services.generation_service import (
     IMAGE_FORMATS,
     GenerationService,
@@ -158,6 +159,60 @@ class CaseInsensitiveModelPath:
         await self.app(scope, receive, send)
 
 
+WAIT_SECONDS = 300
+_WAIT_POLL_SECONDS = 0.1
+_FINAL = ("completed", "failed", "cancelled")
+_WAIT_RESPONSES: Responses = {
+    200: {
+        "description": (
+            "With `wait=true`: the job completed with one output, and this is its "
+            "file. `X-Job-Id` names the job; `X-Seed` is its seed."
+        ),
+        "content": {
+            content_type: {"schema": {"type": "string", "contentMediaType": content_type}}
+            for content_type in _FILE_TYPES
+        },
+    },
+    500: {
+        "model": Job,
+        "description": "With `wait=true`: the job failed; its `error` says why.",
+    },
+}
+
+
+async def _wait_for(service: GenerationService, job_id: str) -> dict:
+    """The job's metadata once its status is final, or as it is after
+    WAIT_SECONDS."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        metadata = service.get_job_metadata(job_id)
+        if metadata["status"] in _FINAL or time.monotonic() > deadline:
+            return metadata
+        await asyncio.sleep(_WAIT_POLL_SECONDS)
+
+
+def _waited(service: GenerationService, metadata: dict) -> Response:
+    """The response to a `wait=true` submit: the output file of a job that
+    completed with one, else the job as JSON."""
+    job = _job(service, metadata)
+    if job is None:
+        raise HTTPException(status_code=404, detail=_OUTPUTS_GONE)
+    body = job.model_dump(mode="json")
+    if job.status == "failed":
+        return JSONResponse(body, status_code=500)
+    if job.status != "completed":
+        # still running after WAIT_SECONDS, or cancelled: poll or resubmit
+        return JSONResponse(body, status_code=202 if job.status != "cancelled" else 200)
+    if len(job.outputs) != 1:
+        return JSONResponse(body, status_code=200)
+    (output,) = read_manifest(service.get_job_result_path(job.id))
+    return FileResponse(
+        f"{service.get_job_result_path(job.id)}/{output['file']}",
+        media_type=output["content_type"],
+        headers={"X-Job-Id": job.id, "X-Seed": str(output["seed"])},
+    )
+
+
 def _add_submit_route(model: GenerationModel) -> None:
     @router.post(
         f"/v1/generations/{model.id}",
@@ -166,18 +221,31 @@ def _add_submit_route(model: GenerationModel) -> None:
         tags=[model.title],
         summary=model.summary,
         description=model.description,
-        responses=_SUBMIT_RESPONSES,
+        responses={**_SUBMIT_RESPONSES, **_WAIT_RESPONSES},
     )
     async def submit(
         request: Annotated[
             model.request,
             Body(openapi_examples={"example": {"value": model.example}}),
         ],
+        wait: Annotated[
+            bool,
+            Query(
+                description=(
+                    "Wait for the job and return its file (200) instead of the "
+                    "job (202): one call instead of submit, poll and download. "
+                    f"Still running after {WAIT_SECONDS} s, it returns the job "
+                    "(202) to poll as usual; failed, the job with its `error` "
+                    "(500); cancelled or with several outputs, the job (200)."
+                )
+            ),
+        ] = False,
         service: GenerationService = Depends(service_resolver),
-    ) -> Job:
-        return Job.from_metadata(
-            await service.submit(request, model.id), settings.job_retention_seconds
-        )
+    ) -> Union[Job, Response]:
+        metadata = await service.submit(request, model.id)
+        if wait:
+            return _waited(service, await _wait_for(service, metadata["id"]))
+        return Job.from_metadata(metadata, settings.job_retention_seconds)
 
 
 if settings.model_runner in GENERATION_MODELS:

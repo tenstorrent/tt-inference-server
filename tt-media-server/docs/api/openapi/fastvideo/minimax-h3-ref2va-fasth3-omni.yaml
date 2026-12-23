@@ -10,7 +10,26 @@ paths:
         request as `minimaxai/minimax-h3-ref2va`, generated in 8 fused forwards under video
         sparse attention, so faster, with somewhat different output.'
       operationId: submit_v1_generations_fastvideo_minimax_h3_ref2va_fasth3_omni_post
+      security:
+      - APIKeyHeader: []
+      parameters:
+      - name: wait
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: 'Wait for the job and return its file (200) instead of the job (202):
+            one call instead of submit, poll and download. Still running after 300 s, it returns
+            the job (202) to poll as usual; failed, the job with its `error` (500); cancelled
+            or with several outputs, the job (200).'
+          default: false
+          title: Wait
+        description: 'Wait for the job and return its file (200) instead of the job (202):
+          one call instead of submit, poll and download. Still running after 300 s, it returns
+          the job (202) to poll as usual; failed, the job with its `error` (500); cancelled
+          or with several outputs, the job (200).'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -27,7 +46,6 @@ paths:
                   audios:
                   - https://upload.wikimedia.org/wikipedia/commons/c/ce/Carolina_Wren_%28Thryothorus_ludovicianus%29_-_New_Jersey_2023-02-23.mp3
                   duration: 5
-        required: true
       responses:
         '202':
           description: Accepted and queued. Poll `GET /v1/jobs/{job_id}`.
@@ -74,9 +92,9 @@ paths:
           description: As many jobs are active as the queue holds (`max_queue_size`).
           headers:
             Retry-After:
-              description: Seconds; 60 today.
               schema:
                 type: integer
+              description: Seconds; 60 today.
           content:
             application/json:
               schema:
@@ -92,8 +110,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - APIKeyHeader: []
+        '200':
+          description: 'With `wait=true`: the job completed with one output, and this is its
+            file. `X-Job-Id` names the job; `X-Seed` is its seed.'
+          content:
+            image/png:
+              schema:
+                type: string
+                contentMediaType: image/png
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+            image/webp:
+              schema:
+                type: string
+                contentMediaType: image/webp
+            video/mp4:
+              schema:
+                type: string
+                contentMediaType: video/mp4
+        '500':
+          description: 'With `wait=true`: the job failed; its `error` says why.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
   /v1/jobs:
     get:
       tags:

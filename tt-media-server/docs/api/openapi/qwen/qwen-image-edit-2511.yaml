@@ -7,7 +7,26 @@ paths:
       - Qwen-Image-Edit-2511
       summary: Submit a Qwen-Image-Edit-2511 job
       operationId: submit_v1_generations_qwen_qwen_image_edit_2511_post
+      security:
+      - APIKeyHeader: []
+      parameters:
+      - name: wait
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: 'Wait for the job and return its file (200) instead of the job (202):
+            one call instead of submit, poll and download. Still running after 300 s, it returns
+            the job (202) to poll as usual; failed, the job with its `error` (500); cancelled
+            or with several outputs, the job (200).'
+          default: false
+          title: Wait
+        description: 'Wait for the job and return its file (200) instead of the job (202):
+          one call instead of submit, poll and download. Still running after 300 s, it returns
+          the job (202) to poll as usual; failed, the job with its `error` (500); cancelled
+          or with several outputs, the job (200).'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -21,7 +40,6 @@ paths:
                   - https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg
                   - data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEABAMAAACuXLVVAAAAFVBMVEX0smbwjFr61oz/7KooTm4cOFQeHiinjRUIAAAB7klEQVR42u2d222DQBBF90EBSyqIqGDTQ8pOC2khogOoAPIRRVEk46xmZ3dMOPfLNmZ9dOeFANt+dLYKDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIQQQgghhBBCCCGEEEIIIYQQQsbyVXvH7Jxz71YAXx9fieAn0W6v7s359PN8EQMM4j1/fWN63FfhMkEpduJQigHSPUN6AOS/iFoDRKV6UryFI3UE8Ldi4DsCpFsxkFkQ5CWoY0HQjHbqBOAP6kBkQU0VZI3aCar1lroA+MNeJIlBVSPKRiE4bsd9AJJqO66bBdnCAa87Es9+R2W2BogGAOmuBelqOVAfg2oHsjWAuQPR3IFsDRCvngO1MVAAiJ0B1oqtjXIgWydhNK+C3BVgF29s50BNDIZJg+Bl/n70dMVOWLeKkgPP1gDBGsB+HItjID5b/vFgDpwXoCQEU+GL29zIgdJ1Z5EDBRcaSs86jK1yoHDG7u2SsOxAbz1pFRRd8Ss57bAt53QgqBXY3BJgU3nLqWfB3CoCpQBbqwicZxzPjSLwAJ1Q55fbd/EyxceEi3EO/ONjwuXqDgAAAAAADPyPCTnANAQAAADohExDcoBpCAAAANAJmYbkANMQAAAAoBMyDckBpiEAAABweYBPtZUsv0RpNtoAAAAASUVORK5CYII=
                   format: png
-        required: true
       responses:
         '202':
           description: Accepted and queued. Poll `GET /v1/jobs/{job_id}`.
@@ -68,9 +86,9 @@ paths:
           description: As many jobs are active as the queue holds (`max_queue_size`).
           headers:
             Retry-After:
-              description: Seconds; 60 today.
               schema:
                 type: integer
+              description: Seconds; 60 today.
           content:
             application/json:
               schema:
@@ -86,8 +104,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - APIKeyHeader: []
+        '200':
+          description: 'With `wait=true`: the job completed with one output, and this is its
+            file. `X-Job-Id` names the job; `X-Seed` is its seed.'
+          content:
+            image/png:
+              schema:
+                type: string
+                contentMediaType: image/png
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+            image/webp:
+              schema:
+                type: string
+                contentMediaType: image/webp
+            video/mp4:
+              schema:
+                type: string
+                contentMediaType: video/mp4
+        '500':
+          description: 'With `wait=true`: the job failed; its `error` says why.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
   /v1/jobs:
     get:
       tags:

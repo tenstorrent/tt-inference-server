@@ -1000,6 +1000,70 @@ async def test_every_route_needs_the_api_key(generations_app):
     assert (await client.get("/v1/jobs", headers=key)).status_code == 200
 
 
+_FLUX3 = ("tt-flux-3-image-klein", "/v1/generations/black-forest-labs/flux-3-image-klein")
+
+
+def _router_globals(client) -> dict:
+    """The generations module the client's app was built from."""
+    routes = [
+        getattr(route, "original_router", route) for route in client._transport.app.routes
+    ]
+    routes = [r for route in routes for r in getattr(route, "routes", [route])]
+    return next(
+        route.endpoint.__globals__
+        for route in routes
+        if getattr(route, "path", "").startswith("/v1/generations/")
+    )
+
+
+async def test_wait_returns_the_file(generations_app):
+    client, _ = generations_app(_FLUX3[0], delay=0.2)
+    response = await client.post(
+        f"{_FLUX3[1]}?wait=true", json={"prompt": "a fox", "size": "1K", "seed": 9}
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.headers["x-seed"] == "9"
+    assert Image.open(BytesIO(response.content)).size == (1024, 1024)
+    job = (await client.get(f"/v1/jobs/{response.headers['x-job-id']}")).json()
+    assert job["status"] == "completed"
+    # without it, the job as before
+    response = await client.post(_FLUX3[1], json={"prompt": "a fox", "size": "1K"})
+    assert response.status_code == 202 and response.json()["status"] == "queued"
+
+
+async def test_wait_returns_a_failed_job_with_its_error(generations_app):
+    client, device = generations_app(_FLUX3[0])
+    device.error = RuntimeError("device fell over")
+    response = await client.post(
+        f"{_FLUX3[1]}?wait=true", json={"prompt": "a fox", "size": "1K"}
+    )
+    assert response.status_code == 500
+    assert response.json()["error"] == {
+        "code": "processing_error",
+        "message": "device fell over",
+    }
+
+
+async def test_wait_returns_the_job_when_it_runs_too_long(generations_app, monkeypatch):
+    client, _ = generations_app(_FLUX3[0], delay=1.0)
+    monkeypatch.setitem(_router_globals(client), "WAIT_SECONDS", 0.1)
+    response = await client.post(
+        f"{_FLUX3[1]}?wait=true", json={"prompt": "a fox", "size": "1K"}
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] in ("queued", "in_progress")
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed"
+
+
+async def test_wait_returns_a_video_too(generations_app):
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(f"{_LTX[1]}?wait=1", json={"prompt": "a violinist"})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "video/mp4" and response.content
+
+
 async def test_failed_job_reports_error(generations_app, tmp_path):
     client, device = _ltx_app(generations_app)
     device.error = RuntimeError("device fell over")
