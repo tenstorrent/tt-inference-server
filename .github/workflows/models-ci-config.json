@@ -643,7 +643,12 @@
                         "release": {
                             "devices": [
                                 "P150"
-                            ]
+                            ],
+                            "device-args": {
+                                "P150": {
+                                    "additional-args": "--device-id 0"
+                                }
+                            }
                         }
                     }
                 }
