@@ -61,7 +61,7 @@ def dotenv(tmp_path):
 
 
 @pytest.mark.parametrize("mount_spec", [True, False])
-def test_multihost_launch_forwards_runtime_spec(tmp_path, mount_spec, dotenv):
+def test_launch_forwards_runtime_spec(tmp_path, mount_spec, dotenv, monkeypatch):
     from workflows import run_docker_server as launcher
 
     spec = tmp_path / "run.json" if mount_spec else None
@@ -76,16 +76,15 @@ def test_multihost_launch_forwards_runtime_spec(tmp_path, mount_spec, dotenv):
         config_pkl_dir="/mnt/shared/pkl",
         tt_smi_path=None,
     )
+    monkeypatch.setattr(launcher, "get_expected_num_hosts", lambda _: len(HOSTS))
+    monkeypatch.setattr(launcher, "setup_multihost_config", lambda *_: config)
+    monkeypatch.setattr(
+        launcher, "run_multihost_validation_subprocess", lambda *a, **kw: HOSTS
+    )
+    monkeypatch.setattr(launcher, "ensure_docker_image", lambda _: True)
+
     # Capture the real orchestrator before it sets up SSH or starts containers.
-    with (
-        patch.object(launcher, "get_expected_num_hosts", return_value=len(HOSTS)),
-        patch.object(launcher, "setup_multihost_config", return_value=config),
-        patch.object(
-            launcher, "run_multihost_validation_subprocess", return_value=HOSTS
-        ),
-        patch.object(launcher, "ensure_docker_image", return_value=True),
-        patch.object(MultiHostOrchestrator, "prepare", autospec=True) as prepare,
-    ):
+    with patch.object(MultiHostOrchestrator, "prepare", autospec=True) as prepare:
         prepare.side_effect = RuntimeError("stop before SSH")
         with pytest.raises(RuntimeError, match="stop before SSH"):
             launcher.run_multihost_server(model, runtime, None, spec)
