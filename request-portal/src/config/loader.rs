@@ -308,6 +308,14 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
         }
     }
 
+    if let Some(dlq) = &c.processor.dead_letter_topic {
+        if !valid_topic_name(dlq) {
+            p.push("processor.dead_letter_topic: invalid Kafka topic name".into());
+        } else if c.topics.contains_key(dlq) || *dlq == c.completions.topic {
+            p.push("processor.dead_letter_topic must be distinct from tasks and completions".into());
+        }
+    }
+
     let comp = &c.completions;
     if !valid_topic_name(&comp.topic) {
         p.push(format!(
@@ -669,6 +677,14 @@ upstreams:
                 .replace("topic: image", "topic: 'bad topic'"),
         );
         assert!(msg.contains("not a valid Kafka topic name"), "{msg}");
+    }
+
+    #[test]
+    fn dead_letter_topic_must_be_valid_and_separate() {
+        for name in ["image", "request-portal.completions", "bad name", ""] {
+            let yaml = format!("{MINIMAL}processor: {{ dead_letter_topic: '{name}' }}");
+            assert!(problems(&yaml).contains("processor.dead_letter_topic"));
+        }
     }
 
     #[test]
