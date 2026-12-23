@@ -753,6 +753,13 @@ TERMINAL_BENCH_2_DATASET_REF = (
     "sha256:c6fc2e2382c1dbae99b2d5ecd2f4f4a60c3c01e0d84642d69b4afd92e99d078b"
 )
 
+# Reasoning effort of the Mistral 5 Flash GPU reference run: "low", "high" (the
+# default) or "max" (what Artificial Analysis and Vals AI publish at). A run at
+# another effort sets the environment variable and keeps its own output folder.
+MISTRAL_5_FLASH_REASONING_EFFORT = os.environ.get(
+    "MISTRAL_5_FLASH_REASONING_EFFORT", "high"
+)
+
 # Terminal-Bench 4.1 (Hub dataset terminal-bench/terminal-bench), copied from
 # yalrawwash/ergo-release-evals, where Ergo also runs it; keep one copy when
 # both branches land.
@@ -16916,6 +16923,296 @@ _eval_config_list = [
                     "temperature": 1.0,
                     "top_p": 0.95,
                     "reasoning_effort": "high",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+        ],
+    ),
+    # Mistral 5 Flash GPU references: 4 of 8 H200, TP4, upstream vLLM nightly
+    # 0.36.0rc1.dev708 (the vLLM recipe for the model), MTP with 3 drafts, the
+    # checkpoint's 1M context, weights at Hub revision 5941d164. Model-card
+    # sampling for every task: temperature 1.0, top_p 1.0, min_p 0.005.
+    # reasoning_effort is sent with every request, because its default differs
+    # by build (high in the vLLM recipe and on OpenRouter, low in the README of
+    # Mistral's vLLM fork). MISTRAL_5_FLASH_REASONING_EFFORT picks it: "high"
+    # is the default; Artificial Analysis and Vals AI publish at "max".
+    EvalConfig(
+        hf_model_repo="mistralai/NemoChonk-Flash-422B-A24B-Preview",
+        tasks=[
+            EvalTask(
+                # R1-style zero-shot GPQA Diamond, set up as for Mistral Large 4.
+                task_name="r1_gpqa_diamond",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                use_chat_api=True,
+                max_concurrent=32,
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": MISTRAL_5_FLASH_REASONING_EFFORT,
+                    # The first run on Tenstorrent hardware lost all 23 of its
+                    # wrong answers to a 32K limit.
+                    "max_gen_toks": 256 * 1024,
+                    "until": ["</s>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                    "min_p": 0.005,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
+                # Same harness as Mistral Large 4's TB 4.1 (mini-swe-agent, 500
+                # steps). Artificial Analysis runs the 66 tasks with
+                # mini-swe-agent too: 44.4 for Mistral 5 Flash at effort max,
+                # 88 of 198 trials (three attempts per task).
+                task_name="terminal_bench_4_1",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=44.4,
+                    published_score_ref="https://artificialanalysis.ai/models/mistral-5-0-flash",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench",
+                    dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
+                    agent="mini-swe-agent",
+                    # The KV pool holds 4.03M tokens: 8 histories of up to 500K.
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
+                    task_names=list(TERMINAL_BENCH_4_1_TASKS),
+                    agent_kwargs={
+                        "version": MINI_SWE_AGENT_VERSION,
+                        "max_tokens": 64 * 1024,
+                        "config": {
+                            "agent": {"step_limit": 500},
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 1.0,
+                                    "reasoning_effort": MISTRAL_5_FLASH_REASONING_EFFORT,
+                                    "extra_body": {"min_p": 0.005},
+                                }
+                            },
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+            ),
+            EvalTask(
+                task_name="deepswe",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    # Checked out from datacurve-ai/deep-swe (see
+                    # llm_module/agentic/deepswe.py); not a registry dataset.
+                    dataset="datacurve/deep-swe",
+                    # The DeepSWE leaderboard runs every model with mini-swe-agent.
+                    agent="mini-swe-agent",
+                    allow_agent_endpoint=True,
+                    environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=None,
+                    # None keeps each task's own 3h agent timeout.
+                    agent_timeout_sec=None,
+                    agent_kwargs={
+                        "version": "2.3.0",
+                        "max_tokens": 64 * 1024,
+                        "config": {
+                            "model": {
+                                "model_kwargs": {
+                                    "temperature": 1.0,
+                                    "top_p": 1.0,
+                                    "reasoning_effort": MISTRAL_5_FLASH_REASONING_EFFORT,
+                                    "extra_body": {"min_p": 0.005},
+                                }
+                            }
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
+            ),
+            EvalTask(
+                # AutomationBench v1.0.6, the 600 public tasks, as for Hy4-flash.
+                # Artificial Analysis publishes a partial score of its own cut
+                # of v1.5 (79.3), which is not this accuracy.
+                task_name="automation_bench",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=AutomationBenchEvalConfig(
+                    domains=list(AUTOMATION_BENCH_DOMAINS),
+                    toolset="api",
+                    max_steps=50,
+                    n_concurrent_trials=16,
+                    agent_kwargs={
+                        "extra_body": {
+                            "temperature": 1.0,
+                            "top_p": 1.0,
+                            "min_p": 0.005,
+                            "reasoning_effort": MISTRAL_5_FLASH_REASONING_EFFORT,
+                            # Ripple ran one step for 30 minutes without a cap.
+                            "max_tokens": 64 * 1024,
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+            ),
+            EvalTask(
+                # CWE-bench v2 public set (100 tasks), as for Mistral Large 4.
+                # The model card's 67.5 is CWE-Bench-AA, Artificial Analysis's
+                # own run, so not the same tasks or agent.
+                task_name="cwe_bench",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=HarborEvalConfig(
+                    dataset="collinear-ai/cwe-bench",
+                    agent="opencode",
+                    model_provider="vllm",
+                    allow_agent_endpoint=True,
+                    n_concurrent_trials=8,
+                    n_attempts=1,
+                    n_tasks=None,
+                    # The leaderboard's per-rollout limit.
+                    agent_timeout_sec=60 * 60,
+                    agent_kwargs={
+                        "version": "1.19.6",
+                        "opencode_config": {
+                            "provider": {
+                                "vllm": {
+                                    "npm": "@ai-sdk/openai-compatible",
+                                    "models": {
+                                        "mistralai/NemoChonk-Flash-422B-A24B-Preview": {
+                                            "name": "Mistral-5-Flash",
+                                            "reasoning": True,
+                                            "tool_call": True,
+                                            "temperature": True,
+                                            "limit": {
+                                                "context": 1024 * 1024,
+                                                "output": 64 * 1024,
+                                            },
+                                            # Sent as extra body fields.
+                                            "options": {
+                                                "reasoning_effort": MISTRAL_5_FLASH_REASONING_EFFORT,
+                                                "min_p": 0.005,
+                                            },
+                                        }
+                                    },
+                                }
+                            },
+                            "agent": {"build": {"temperature": 1.0, "top_p": 1.0}},
+                        },
+                    },
+                    score_all_trials=True,
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 1,
+                },
+            ),
+            EvalTask(
+                # ChartQA Pro (1,948 questions), the vendored lmms-eval task as
+                # for Mistral Large 4.
+                eval_class="openai_compatible",
+                task_name="chartqapro",
+                include_path=_CHARTQAPRO_LMMS_EVAL_TASKS,
+                workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+                apply_chat_template=False,
+                use_chat_api=True,
+                batch_size=2048,
+                max_concurrent=32,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["relaxed_overall,none"],
+                        "unit": "percent",
+                    },
+                ),
+                # One attempt per question; the real HTTP timeout is
+                # request_timeout (see the Mistral Large 4 entry).
+                model_kwargs={
+                    "max_retries": 1,
+                },
+                request_timeout=3600,
+                gen_kwargs={
+                    "stream": "False",
+                    "max_new_tokens": "4096",
+                    "temperature": "1.0",
+                },
+                request_body={
+                    "max_tokens": 256 * 1024,
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                    "min_p": 0.005,
+                    "reasoning_effort": MISTRAL_5_FLASH_REASONING_EFFORT,
                 },
                 limit_samples_map={
                     EvalLimitMode.CI_NIGHTLY: 0.2,

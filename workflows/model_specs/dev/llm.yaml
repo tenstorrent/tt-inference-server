@@ -8799,6 +8799,32 @@ templates:
         reasoning_parser: mistral
   status: EXPERIMENTAL
 
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md):
+# Mistral 5 Flash on 4 of 8 H200, TP4, upstream vLLM nightly as in
+# recipes.vllm.ai/mistralai/NemoChonk-Flash-422B-A24B-Preview?hardware=h200
+# (MTP speculative decoding with the checkpoint's 3-token head), 1M context,
+# served under its HF repo name. It serves images so ChartQA Pro runs.
+- weights:
+    - mistralai/NemoChonk-Flash-422B-A24B-Preview
+  impl: tt_transformers
+  inference_engine: VLLM
+  model_type: VLM
+  supported_modalities:
+    - text
+    - image
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 1048576  # checkpoint max_position_embeddings; the KV pool on 4xH200 is 4.03M tokens
+      default_impl: true
+      vllm_args:
+        tokenizer_mode: mistral
+        config_format: mistral
+        enable_auto_tool_choice: true
+        tool_call_parser: mistral
+        reasoning_parser: mistral
+  status: EXPERIMENTAL
+
 # GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md)
 # for Kimi-K3.1-Pro, served under its HF repo name. The checkpoint ships
 # MXFP4 weights (quantization-aware trained). It serves images so ChartQA Pro
