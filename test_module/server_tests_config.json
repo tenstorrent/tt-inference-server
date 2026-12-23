@@ -91,6 +91,7 @@
       "zai-org/GLM-5.3",
       "XiaomiMiMo/MiMo-V2.6-Flash-RL",
       "XiaomiMiMo/MiMo-V2.6-Flash-MOPD",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
       "deepcogito/cogito-v1-preview-llama-3B",
       "arcee-ai/Arcee-Spark",
       "Qwen/Qwen2.5-7B-Instruct",
@@ -779,6 +780,16 @@
       "id_name": "mimo-v2.6-flash-mopd",
       "weights": [
         "XiaomiMiMo/MiMo-V2.6-Flash-MOPD"
+      ],
+      "category": "LLM",
+      "compatible_devices": [
+        "super_cluster"
+      ]
+    },
+    "deepseek_v4_1_flash_1214": {
+      "id_name": "deepseek-v4.1-flash-1214",
+      "weights": [
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214"
       ],
       "category": "LLM",
       "compatible_devices": [

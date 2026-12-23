@@ -4163,6 +4163,30 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# DeepSeek-V4.1-Flash-1214 on the d-gen P/D deployment on exabox, one Blackhole
+# Galaxy for prefill and one for decode (tt-orchestration
+# charts/ttop-pmix-disaggregated-dgen/values/values.dsv41.regen.yaml).
+# Remote-served like the entries above, through `--server-url`. The limits are
+# those of tt-shield's catalog leaf: decode has 64 slots, and prompts are tested
+# to 118K tokens.
+- weights:
+    - deepseek-ai/DeepSeek-V4.1-Flash-1214
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 64
+      max_context: 131072  # 128 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    deepseek-ai/DeepSeek-V4.1-Flash-1214:
+      remote_api_model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+      reasoning_parser_name: deepseek_v41
+      tool_call_parser_name: deepseek_v41
+
 - weights:
     - moonshotai/Kimi-K2.7-Code
   impl: blaze
