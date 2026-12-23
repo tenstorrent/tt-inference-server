@@ -39,7 +39,7 @@ use uuid::Uuid;
 use super::Sender;
 use super::handler::{Rejected, reject};
 use crate::config::model::JobsConfig;
-use crate::envelope::{Completion, JobCall, Presence, RequestEnvelope, Verdict};
+use crate::envelope::{Completion, JobCall, Outcome, Presence, RequestEnvelope, Verdict};
 use crate::error::{ApiError, Body};
 use crate::http::headers::request_for_envelope;
 use crate::jobs::{Hit, JobRoute, JobRouteTable};
@@ -572,7 +572,7 @@ impl Sender {
                             tally.answered.insert(c.processor.clone());
                             tally.not_mine.get_or_insert(c);
                         }
-                        Some(Verdict::List) => {
+                        Some(Verdict::List) if c.outcome == Outcome::Ok => {
                             tally.answered.insert(c.processor.clone());
                             if let Some((_,value))=c.headers.iter().find(|(k,_)|k==LIST_INCOMPLETE){
                                 let missing=value.to_str().ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(1);
@@ -580,7 +580,8 @@ impl Sender {
                             }
                             tally.lists.push(c.body);
                         }
-                        Some(Verdict::Unknown) | None => {
+                        // A ResponseTooLarge fallback keeps the list verdict but has no JSON body.
+                        Some(Verdict::List | Verdict::Unknown) | None => {
                             tally.answered.insert(c.processor.clone());
                             tally.unknown += 1;
                         }
