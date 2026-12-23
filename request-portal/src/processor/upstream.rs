@@ -58,6 +58,8 @@ pub struct CallResult {
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Bytes,
     pub attempts: u32,
+    /// Set only when the final allowed attempt hit an enabled retry condition.
+    pub exhausted: Option<&'static str>,
     pub detail: Option<String>,
 }
 
@@ -69,6 +71,7 @@ impl CallResult {
             headers: Vec::new(),
             body: Bytes::new(),
             attempts,
+            exhausted: None,
             detail: Some(detail.into()),
         }
     }
@@ -219,18 +222,23 @@ impl Upstream {
                     } else {
                         "the connection to the inference server failed"
                     };
-                    return CallResult::failure(
+                    let mut result = CallResult::failure(
                         Outcome::UpstreamUnreachable,
                         502,
                         attempt,
                         format!("{why}: {}", root_cause(&e)),
                     );
+                    if connect && retry.on_connect_error && attempt == retry.max_attempts {
+                        result.exhausted = Some("connect_error");
+                    }
+                    return result;
                 }
                 Ok(Ok(resp)) => resp,
             };
 
             let status = response.status();
-            if retry.on_status.contains(&status.as_u16()) && attempt < retry.max_attempts {
+            let retryable = retry.on_status.contains(&status.as_u16());
+            if retryable && attempt < retry.max_attempts {
                 let delay = backoff(retry, attempt, retry_after(response.headers()));
                 if delay < left() {
                     // The server said "not now" before doing any work.
@@ -279,6 +287,8 @@ impl Upstream {
                             .collect(),
                         body: collected.to_bytes(),
                         attempts: attempt,
+                        exhausted: (retryable && attempt == retry.max_attempts)
+                            .then_some("http_status"),
                         detail: None,
                     }
                 }
