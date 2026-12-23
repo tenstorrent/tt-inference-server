@@ -178,6 +178,14 @@ sender:
   drop_request_headers: [authorization]
 
 processor:
+  # Optional. Run "topics create" before starting processors. The DLQ has one
+  # partition, 24h retention and the completions topic's replication factor.
+  # After the final configured HTTP retry, publish the request ID, source
+  # topic/partition/offset, reason, status and attempt count. No request bodies,
+  # response bodies or headers are copied. Source offsets expire with the input.
+  # Delivery is at least once. A DLQ outage holds the task slot and its offset
+  # until publication succeeds or the processor shuts down.
+  dead_letter_topic: request-portal.dead-letter
   admin_listen: ${REQUEST_PORTAL_PROCESSOR_ADMIN_LISTEN:-0.0.0.0:9903}
   instance_id: ${HOSTNAME:-}
   consumer_group: request-portal          # consumer groups are "<this>.<topic>"
