@@ -4,9 +4,12 @@
 # differences from lmms-eval's own task. Our pinned lmms-eval (v0.4.1,
 # requirements/evals-vision.txt) predates the task; this copy is loaded with
 # --include_path (see reference_config/evals/eval_config.py).
+# The dataset is public: no `token: True`, with which a machine that has no
+# Hugging Face token cannot load it. `revision` pins the Hub commit (last
+# changed 2025-04-19), as tt-armory's copy of this task does.
 dataset_path: ahmed-masry/ChartQAPro
 dataset_kwargs:
-  token: True
+  revision: e27c2874825874d6767d2bbc538ed4f0dc2c64c2
 task: "chartqapro"
 test_split: test
 output_type: generate_until
