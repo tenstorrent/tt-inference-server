@@ -187,13 +187,12 @@ inline void h3Out(const Json::Value& body, std::optional<int64_t> seed,
  *  `/v1/videos/generations/ref2va`. Throws ValidationErrors with every
  *  missing, unknown or invalid field, as Python's MiniMaxH3Ref2VARequest
  *  (and then its reference counts), or MediaRequestError (413) for an inline
- *  file over its cap. `use_audio` is not taken: the runner conditions on
- *  every soundtrack. */
+ *  file over its cap. Each video keeps its own soundtrack flag. */
 inline Json::Value miniMaxRef2vaBody(const Json::Value& body) {
   Json::Value errors(Json::arrayValue);
   if (!detail::checkFields(body,
                            {"prompt", "aspect_ratio", "size", "duration",
-                            "seed", "images", "videos", "audios"},
+                            "seed", "images", "videos", "audios", "use_audio"},
                            errors)) {
     throw ValidationErrors(errors);
   }
@@ -239,6 +238,26 @@ inline Json::Value miniMaxRef2vaBody(const Json::Value& body) {
   if (!errors.empty()) throw ValidationErrors(errors);
   // Read through a const reference: a missing group must not become null.
   const Json::Value& groups = references;
+  if (body.isMember("use_audio")) {
+    const auto& flags = body["use_audio"];
+    if (!flags.isArray()) {
+      detail::addError(errors, "use_audio", "Input should be a valid list",
+                       "list_type");
+    } else if (flags.size() != groups["videos"].size()) {
+      detail::addError(errors, "", "use_audio needs one entry per video",
+                       "value_error");
+    } else {
+      for (Json::ArrayIndex i = 0; i < flags.size(); ++i) {
+        if (!flags[i].isBool()) {
+          detail::addError(errors, "use_audio", "Expected a boolean",
+                           "bool_type", static_cast<int>(i));
+        } else {
+          references["videos"][i]["use_audio"] = flags[i];
+        }
+      }
+    }
+    if (!errors.empty()) throw ValidationErrors(errors);
+  }
   try {
     checkReferenceCounts(groups["images"].size(), groups["videos"].size(),
                          groups["audios"].size());

@@ -35,10 +35,12 @@ def _references(refs: dict) -> list:
     )
 
     out = [MiniMaxH3Reference(image=decode_image(b)) for b in refs.get("images", [])]
-    for b64 in refs.get("videos", []):
+    videos = refs.get("videos", [])
+    use_audio = refs.get("use_audio", [True] * len(videos))
+    for b64, enabled in zip(videos, use_audio, strict=True):
         path = _write_temp(b64, ".mp4")
         try:
-            out.append(reference_from_video_file(path))
+            out.append(reference_from_video_file(path, with_audio=enabled))
         finally:
             os.unlink(path)
     for b64 in refs.get("audios", []):
