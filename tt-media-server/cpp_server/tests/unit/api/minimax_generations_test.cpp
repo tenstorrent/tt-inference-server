@@ -107,6 +107,69 @@ TEST(MiniMaxGenerations, VideosAndAudiosAreCarried) {
   EXPECT_EQ(out["references"]["audios"][0]["b64"].asString(), "QVVE");
 }
 
+TEST(MiniMaxGenerations, SoundtrackFlagsFollowTheVideos) {
+  Json::Value b = clientBody();
+  b["use_audio"] = Json::Value(Json::arrayValue);
+  EXPECT_NO_THROW(miniMaxRef2vaBody(b));
+  b["videos"].append("data:video/mp4;base64,VklE");
+  b["videos"].append("https://example.com/b.mp4");
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
+  b["use_audio"].append(false);
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
+  b["use_audio"].append("bad");
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"use_audio", "bool_type"}}));
+  b["use_audio"][1] = true;
+  const auto req = VideoGenerateRequest::fromJson(miniMaxRef2vaBody(b), 1);
+  const auto json = req.toJson();
+  const auto& videos = json["references"]["videos"];
+  ASSERT_TRUE(videos[0]["use_audio"].isBool());
+  EXPECT_FALSE(videos[0]["use_audio"].asBool());
+  EXPECT_TRUE(videos[1]["use_audio"].asBool());
+  b["use_audio"].append(true);
+  EXPECT_EQ(ref2vaErrors(b), (Errors{{"", "value_error"}}));
+}
+
+TEST(MiniMaxGenerations, OnlyEnabledSoundtracksCountAgainstAudioLimits) {
+  using tt::domain::video::checkReferenceClipDurations;
+  using tt::domain::video::ClipProbe;
+  using tt::domain::video::detail::ReferenceDurations;
+  ReferenceDurations clips;
+  ClipProbe video;
+  video.durationSeconds = 5;
+  video.audioChannels = 2;
+  clips.add(video, true, true);
+  ClipProbe audio;
+  audio.durationSeconds = 10;
+  audio.audioChannels = 1;
+  clips.add(audio, false, true);
+  ASSERT_EQ(clips.audios.size(), 2u);
+  EXPECT_NO_THROW(checkReferenceClipDurations(clips.videos, clips.audios));
+  clips.audios.back() = 11;
+  EXPECT_THROW(checkReferenceClipDurations(clips.videos, clips.audios),
+               std::invalid_argument);
+
+  ReferenceDurations mixed;
+  video.durationSeconds = 3;
+  for (int i = 0; i < 3; ++i) mixed.add(video, true, true);
+  EXPECT_NO_THROW(checkReferenceClipDurations(mixed.videos, mixed.audios));
+  audio.durationSeconds = 3;
+  mixed.add(audio, false, true);
+  EXPECT_THROW(checkReferenceClipDurations(mixed.videos, mixed.audios),
+               std::invalid_argument);
+
+  ReferenceDurations muted;
+  video.audioChannels = 6;
+  muted.add(video, true, false);
+  EXPECT_FALSE(video.audioChannels.has_value());
+  ClipProbe silent;
+  silent.durationSeconds = 3;
+  muted.add(silent, true, true);
+  muted.add(audio, false, true);
+  EXPECT_EQ(muted.videos.size(), 2u);
+  EXPECT_EQ(muted.audios.size(), 1u);
+  EXPECT_NO_THROW(checkReferenceClipDurations(muted.videos, muted.audios));
+}
+
 TEST(MiniMaxGenerations, RefusesWhatPythonRefuses) {
   // The create-contract cases of a references model (test_module/
   // load_param_tests/video_generation_api_contract_test.py).
@@ -139,7 +202,7 @@ TEST(MiniMaxGenerations, RefusesWhatPythonRefuses) {
       {"negative_prompt", "blurry", "extra_forbidden"},
       {"fps", 24, "extra_forbidden"},
       {"first_frame", IMAGE, "extra_forbidden"},
-      {"use_audio", Json::Value(Json::arrayValue), "extra_forbidden"},
+      {"use_audio", true, "list_type"},
       {"images", tooMany, "too_long"},
       {"videos", fourVideos, "too_long"},
       {"audios", fourAudios, "too_long"},
@@ -416,6 +479,7 @@ TEST(MiniMaxFl2va, BadFieldsAreRefusedLikeInPython) {
       {"first_frame", "QUJD", "value_error"},
       {"last_frame", "QUJD", "value_error"},
       {"images", images, "extra_forbidden"},
+      {"use_audio", Json::Value(Json::arrayValue), "extra_forbidden"},
       {"fps", 24, "extra_forbidden"},
   };
   for (const Case& c : cases) {
