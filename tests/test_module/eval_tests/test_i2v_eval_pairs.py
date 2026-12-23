@@ -194,6 +194,18 @@ def test_payload_sends_the_videos_shape_seed_and_negative_prompt():
     assert (payload["aspect_ratio"], payload["size"]) == ("9:16", "480p")
 
 
+def test_a_video_api_payload_names_the_shape_in_pixels():
+    payload = build_video_generation_payload(
+        prompt="p",
+        num_inference_steps=4,
+        model_name="Wan-AI/Wan2.2-I2V-Lightning",
+        image_b64="ZmFrZQ==",
+        shape=(480, 832),
+    )
+    assert (payload["width"], payload["height"]) == (480, 832)
+    assert "size" not in payload and "aspect_ratio" not in payload
+
+
 def test_the_eval_sends_each_video_its_request_and_rejects_wrong_shapes(
     monkeypatch, tmp_path, eval_data
 ):

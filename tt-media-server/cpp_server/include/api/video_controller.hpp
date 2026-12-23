@@ -12,6 +12,7 @@
 
 #include "domain/video/ltx_generations.hpp"
 #include "domain/video/video_deployment.hpp"
+#include "domain/video/wan_generations.hpp"
 #include "services/video_service.hpp"
 
 namespace tt::api {
@@ -192,6 +193,8 @@ class VideoController : public drogon::HttpController<VideoController> {
   // LTX is a text deployment like Wan2.2 T2V, but only it has a generations
   // route.
   bool ltxDeployment = domain::video::servesLtx();
+  // Of the I2V runners only Wan2.2 I2V A14B has a generations route.
+  bool wanGenerationsDeployment = domain::video::servesWanGenerations();
   std::atomic<uint64_t> requestCounter{0};
 };
 

@@ -228,10 +228,119 @@ TEST(DiTWan, ImageConditionedModelsCheckAndForwardImagePrompts) {
   model->validate(two(0, -1));
   const Json::Value call = model->buildCall(two(0, -1));
   EXPECT_EQ(call["image_prompts"][1]["frame_pos"].asInt(), -1);
-  EXPECT_EQ(call["guidance_scale"].asDouble(), 4.0);
+  EXPECT_EQ(call["guidance_scale"].asDouble(), 3.5);
   // The warmup request carries an image.
   EXPECT_EQ(model->warmupRequest().imagePrompts.size(), 1u);
   EXPECT_TRUE(make("tt-wan2.2")->warmupRequest().imagePrompts.empty());
+}
+
+TEST(DiTWan, I2VA14BServesEverySizeOfItsMesh) {
+  using Sizes = std::vector<std::pair<int, int>>;
+  EXPECT_EQ(wan22I2VServedSizes({4, 8}, true),
+            (Sizes{{1280, 720}, {720, 1280}, {832, 480}, {480, 832}}));
+  EXPECT_EQ(wan22I2VServedSizes({4, 32}, true),
+            (Sizes{{1280, 720}, {720, 1280}}));
+  EXPECT_EQ(wan22I2VServedSizes({2, 2}, true), (Sizes{{832, 480}, {480, 832}}));
+  EXPECT_EQ(wan22I2VServedSizes({4, 8}, false), (Sizes{{832, 480}}));
+  EXPECT_TRUE(isBlackholeDevice("bh-galaxy"));
+  EXPECT_TRUE(isBlackholeDevice("galaxy_quad"));
+  EXPECT_TRUE(isBlackholeDevice("p150x4"));
+  EXPECT_FALSE(isBlackholeDevice("galaxy"));
+  EXPECT_FALSE(isBlackholeDevice("t3k"));
+
+  EXPECT_THROW(make("tt-wan2.2-i2v", "galaxy")->deviceParams({true}),
+               std::runtime_error);
+  EXPECT_THROW(make("tt-wan2.2-i2v", "bh-galaxy")->deviceParams({false}),
+               std::runtime_error);
+
+  // The pipeline builds the policy's sizes itself; only the quad names them.
+  const auto bh = make("tt-wan2.2-i2v", "bh-galaxy");
+  const Json::Value options = bh->adapterOptions({true});
+  EXPECT_FALSE(options.isMember("height") || options.isMember("width") ||
+               options.isMember("resolutions"));
+  const Json::Value quad =
+      make("tt-wan2.2-i2v", "galaxy_quad")->adapterOptions({true});
+  ASSERT_EQ(quad["resolutions"].size(), 2u);
+  EXPECT_EQ(quad["resolutions"][1][0].asInt(), 720);
+  EXPECT_EQ(quad["resolutions"][1][1].asInt(), 1280);
+
+  const std::string image =
+      std::string(R"([{"image":")") + testImg + R"(","frame_pos":0}])";
+  const Json::Value call = bh->buildCall(
+      request(R"({"prompt":"x","width":480,"height":832,"image_prompts":)" +
+              image + "}"));
+  EXPECT_EQ(call["width"].asInt(), 480);
+  EXPECT_EQ(call["height"].asInt(), 832);
+  EXPECT_EQ(call["flow_shift"].asDouble(), 5.0);
+  EXPECT_FALSE(
+      bh->buildCall(request(R"({"prompt":"x","image_prompts":)" + image + "}"))
+          .isMember("width"));
+
+  // One trace bucket per area: 720p and 480p.
+  EXPECT_EQ(bh->deviceParams({true}).traceRegionBytes,
+            2 * WAN22_TRACE_REGION_BYTES_PER_BUCKET);
+  EXPECT_EQ(
+      make("tt-wan2.2-i2v", "t3k")->deviceParams({false}).traceRegionBytes,
+      std::nullopt);
+
+  // Each size with and without a last frame.
+  const auto runs = bh->warmupRequests({true});
+  ASSERT_EQ(runs.size(), 8u);
+  EXPECT_EQ(*runs[0].width, 1280);
+  EXPECT_EQ(runs[0].imagePrompts.size(), 1u);
+  ASSERT_EQ(runs[1].imagePrompts.size(), 2u);
+  EXPECT_EQ(runs[1].imagePrompts[1].framePos, 80);
+  EXPECT_EQ(*runs[7].height, 832);
+  EXPECT_EQ(make("tt-wan2.2-i2v", "t3k")->warmupRequests({false}).size(), 2u);
+}
+
+TEST(DiTWanVariants, ServeEverySizeOfTheirMesh) {
+  EnvGuard lora("LORA_HIGH_PATH", "/l/high.safetensors");
+  const std::string image =
+      std::string(R"([{"image":")") + testImg + R"(","frame_pos":0}])";
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
+                           "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    const auto bh = make(name, "bh-galaxy");
+    const Json::Value options = bh->adapterOptions({true});
+    EXPECT_FALSE(options.isMember("height") || options.isMember("width") ||
+                 options.isMember("resolutions"))
+        << name;
+    EXPECT_EQ(
+        make(name, "galaxy_quad")->adapterOptions({true})["resolutions"].size(),
+        2u)
+        << name;
+    const Json::Value call = bh->buildCall(
+        request(R"({"prompt":"x","width":832,"height":480,"image_prompts":)" +
+                image + "}"));
+    EXPECT_EQ(call["width"].asInt(), 832) << name;
+    EXPECT_EQ(call["height"].asInt(), 480) << name;
+    EXPECT_FALSE(call.isMember("flow_shift")) << name;
+    EXPECT_EQ(bh->warmupRequests({true}).size(), 8u) << name;
+    EXPECT_EQ(make(name, "galaxy_quad")->warmupRequests({true}).size(), 4u)
+        << name;
+  }
+}
+
+TEST(DiTWanVariants, RejectSizesNotServedByTheMesh) {
+  const auto bh = make("tt-wan2.2-i2v-lightning", "bh-galaxy");
+  const auto quad = make("tt-wan2.2-i2v-lightning", "galaxy_quad");
+  DiTRequest r = bh->warmupRequest();
+  r.width = 832;
+  r.height = 480;
+  EXPECT_NO_THROW(bh->buildCall(r));
+  expectRefused<RequestError>([&] { quad->buildCall(r); }, "832x480");
+
+  // Both dimensions occur on this mesh, but not in this combination.
+  r.height = 720;
+  expectRefused<RequestError>([&] { bh->buildCall(r); }, "832x720");
+  r.width = 1280;
+  EXPECT_NO_THROW(quad->buildCall(r));
+
+  r.width.reset();
+  expectRefused<RequestError>([&] { bh->buildCall(r); },
+                              "both width and height");
+  r.height.reset();
+  EXPECT_FALSE(bh->buildCall(r).isMember("width"));
 }
 
 TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
@@ -311,19 +420,17 @@ TEST(DiTWanVariants, RunOnBlackholeGalaxyMeshesOnly) {
     expectRefused<std::invalid_argument>([&] { make(name, "t3k"); }, "DEVICE");
     expectRefused<std::invalid_argument>([&] { make(name, "galaxy"); },
                                          "DEVICE");
-    EXPECT_EQ(make(name, "bh-galaxy")->adapterOptions({})["height"].asInt(),
-              720)
-        << name;
   }
 }
 
 TEST(DiTWanVariants, TraceRegionOfTheOptimizedTraces) {
-  // AniSora and Distill need ~200 MB for their fully optimized trace; the
-  // shared Wan2.2 default (125 MB) is kept for LoRA and Lightning.
+  // AniSora and Distill need ~200 MB per size bucket for their fully
+  // optimized trace; LoRA and Lightning keep the shared Wan2.2 default
+  // (125 MB). The bh-galaxy serves two buckets (720p, 480p), the quad one.
   for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill"}) {
     const DeviceParams bh = make(name, "bh-galaxy")->deviceParams({true});
     EXPECT_TRUE(bh.ring && bh.relaxedInit) << name;
-    EXPECT_EQ(bh.traceRegionBytes, 200'000'000) << name;
+    EXPECT_EQ(bh.traceRegionBytes, 2 * 200'000'000L) << name;
     EXPECT_EQ(bh.routerPayloadBytes, 8192) << name;
     EXPECT_EQ(make(name, "galaxy_quad")->deviceParams({true}).traceRegionBytes,
               200'000'000)
@@ -331,7 +438,7 @@ TEST(DiTWanVariants, TraceRegionOfTheOptimizedTraces) {
   }
   for (const char* name : {"tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
     EXPECT_EQ(make(name, "bh-galaxy")->deviceParams({true}).traceRegionBytes,
-              125'000'000)
+              2 * 125'000'000L)
         << name;
   }
 }

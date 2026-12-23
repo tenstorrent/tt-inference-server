@@ -1493,32 +1493,69 @@ def check_wan_generations(base, token):
         body,
         202,
     )
-    expect(
+    # The output reports the seed chosen for a request without one, and has no
+    # sound; a final job says when it expires.
+    status, job = expect(
         base,
         token,
-        "generations i2v: a size the pipeline is not built for",
+        "generations i2v: a request without a seed",
         WAN_GENERATIONS,
-        {**body, "size": "720p"},
-        422,
-        "serves only size=480p",
+        {k: v for k, v in body.items() if k != "seed"},
+        202,
     )
-    expect(
-        base,
-        token,
-        "generations i2v: an unknown field",
-        WAN_GENERATIONS,
-        {**body, "num_inference_steps": 4},
-        422,
-        "Extra inputs are not permitted",
-    )
-    expect(
+    if status == 202:
+        done = poll_generations_job(base, token, job.get("id", ""))
+        output = (done.get("outputs") or [{}])[0]
+        seed = output.get("seed")
+        note(
+            isinstance(seed, int) and 0 <= seed <= 2**31 - 1,
+            "generations i2v: the output reports the seed chosen",
+            f"seed={seed!r}",
+        )
+        note(
+            "audio" in output and output["audio"] is None,
+            "generations i2v: the output has no audio",
+            f"output={output}",
+        )
+        completed_at = done.get("completed_at")
+        note(
+            isinstance(completed_at, int)
+            and done.get("expires_at") == completed_at + 86400,
+            "generations i2v: expires_at is completed_at + 24 h",
+            f"completed_at={completed_at} expires_at={done.get('expires_at')}",
+        )
+        raw(base, "DELETE", f"/v1/jobs/{job.get('id', '')}", token=token)
+    for name, changed, fields in (
+        ("a size the pipeline is not built for", {"size": "720p"}, ["size"]),
+        ("an unknown field", {"num_inference_steps": 4}, ["num_inference_steps"]),
+        (
+            "every problem is reported",
+            {"aspect_ratio": "4:3", "size": "1080p"},
+            ["aspect_ratio", "size"],
+        ),
+        ("bare base64 is not a frame", {"last_frame": "QUJD"}, ["last_frame"]),
+        ("a seed above int32", {"seed": 2**31}, ["seed"]),
+        (
+            "a first_frame that is not an image",
+            {"first_frame": "data:image/png;base64,bm90IGFuIGltYWdl"},
+            ["first_frame"],
+        ),
+    ):
+        expect_fields(
+            base,
+            token,
+            f"generations i2v: {name}",
+            {**body, **changed},
+            fields,
+            WAN_GENERATIONS,
+        )
+    expect_fields(
         base,
         token,
         "generations i2v: first_frame is required",
-        WAN_GENERATIONS,
         {k: v for k, v in body.items() if k != "first_frame"},
-        422,
-        "first_frame",
+        ["first_frame"],
+        WAN_GENERATIONS,
     )
     expect(
         base,
@@ -1566,8 +1603,8 @@ def error_fields(payload):
     return sorted(e["loc"][-1] for e in found)
 
 
-def expect_fields(base, token, name, body, fields):
-    status, _, payload = raw(base, "POST", LTX_GENERATIONS, body, token)
+def expect_fields(base, token, name, body, fields, path=LTX_GENERATIONS):
+    status, _, payload = raw(base, "POST", path, body, token)
     got = error_fields(payload)
     note(
         status == 422 and got == sorted(fields),
