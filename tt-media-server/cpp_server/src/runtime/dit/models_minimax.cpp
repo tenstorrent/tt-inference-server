@@ -254,6 +254,9 @@ void MiniMaxRef2VAModel::addCallInputs(Json::Value& call,
     if (r.references.isObject() && r.references[kind].isArray()) {
       for (const auto& source : r.references[kind]) {
         list.append(source["b64"]);
+        if (std::string(kind) == "videos") {
+          call["references"]["use_audio"].append(source.get("use_audio", true));
+        }
       }
     }
     call["references"][kind] = list;

@@ -1600,7 +1600,8 @@ def error_fields(payload):
         for e in found
     ):
         return None
-    return sorted(e["loc"][-1] for e in found)
+    # The field: ("body", field) or ("body", field, index); ("body",) for the body.
+    return sorted(str(e["loc"][1] if len(e["loc"]) > 1 else e["loc"][0]) for e in found)
 
 
 def expect_fields(base, token, name, body, fields, path=LTX_GENERATIONS):
@@ -1852,24 +1853,45 @@ def check_h3_generations(base, token):
         404,
         "does not serve that model",
     )
-    expect(
+    check_h3_output(
         base,
         token,
-        "generations ref2va: an unknown field",
+        "generations ref2va",
         H3_GENERATIONS,
-        {**body, "first_frame": frame},
-        422,
-        "Extra inputs are not permitted",
+        {"prompt": "a stream", "images": [frame], "aspect_ratio": "3:4"},
+        (768, 1024),
     )
-    expect(
-        base,
-        token,
-        "generations ref2va: images must be a list",
-        H3_GENERATIONS,
-        {**body, "images": frame},
-        422,
-        "images must be a list",
-    )
+    for name, changed, fields in (
+        ("an unknown field", {"first_frame": frame}, ["first_frame"]),
+        ("images must be a list", {"images": frame}, ["images"]),
+        ("too many images", {"images": [frame] * 10}, ["images"]),
+        ("bare base64 is not an image", {"images": ["QUJD"]}, ["images"]),
+        ("a blank prompt", {"prompt": "   "}, ["prompt"]),
+        (
+            "adaptive has no frame to follow",
+            {"aspect_ratio": "adaptive"},
+            ["aspect_ratio"],
+        ),
+        (
+            "every problem is reported",
+            {"aspect_ratio": "2:1", "size": "4K"},
+            ["aspect_ratio", "size"],
+        ),
+        ("a duration below 4 s", {"duration": 3}, ["duration"]),
+        (
+            "an image that is not one",
+            {"images": [frame, "data:image/png;base64,bm90IGFuIGltYWdl"]},
+            ["images"],
+        ),
+    ):
+        expect_fields(
+            base,
+            token,
+            f"generations ref2va: {name}",
+            {**body, **changed},
+            fields,
+            H3_GENERATIONS,
+        )
     expect(
         base,
         token,
@@ -1888,6 +1910,43 @@ def check_h3_generations(base, token):
         404,
         "does not serve",
     )
+
+
+def check_h3_output(base, token, label, path, body, shape):
+    """A MiniMax-H3 output: its canvas, 5 s at 24 fps, AAC, the seed chosen."""
+    status, job = expect(
+        base, token, f"{label}: a request without a seed", path, body, 202
+    )
+    if status != 202:
+        return
+    done = poll_generations_job(base, token, job.get("id", ""))
+    output = (done.get("outputs") or [{}])[0]
+    want = {"width": shape[0], "height": shape[1], "fps": 24, "num_frames": 124}
+    note(
+        all(output.get(k) == v for k, v in want.items())
+        and abs(output.get("duration", 0) - 124 / 24) < 1e-6,
+        f"{label}: the output is {shape[0]}x{shape[1]}, 124 frames at 24 fps",
+        f"output={output}",
+    )
+    note(
+        output.get("audio") == {"codec": "aac", "sample_rate": 32000, "channels": 2},
+        f"{label}: the output has its AAC track",
+        f"audio={output.get('audio')}",
+    )
+    seed = output.get("seed")
+    note(
+        isinstance(seed, int) and 0 <= seed <= 2**31 - 1,
+        f"{label}: the output reports the seed chosen",
+        f"seed={seed!r}",
+    )
+    completed_at = done.get("completed_at")
+    note(
+        isinstance(completed_at, int)
+        and done.get("expires_at") == completed_at + 86400,
+        f"{label}: expires_at is completed_at + 24 h",
+        f"completed_at={completed_at} expires_at={done.get('expires_at')}",
+    )
+    raw(base, "DELETE", f"/v1/jobs/{job.get('id', '')}", token=token)
 
 
 def check_fl2va(base, token):
@@ -2034,60 +2093,65 @@ def check_fl2va_generations(base, token):
         404,
         "does not serve that model",
     )
-    expect(
+    # An adaptive output follows its keyframe (320x256 -> 960x768); a ratio
+    # sets the canvas of a text-only one.
+    check_h3_output(
         base,
         token,
-        "generations fl2va: an unknown field",
+        "generations fl2va (adaptive)",
         FL2VA_GENERATIONS,
-        {"prompt": "p", "images": [frame]},
-        422,
-        "Extra inputs are not permitted",
+        {"prompt": "a stream", "last_frame": frame},
+        (960, 768),
     )
-    expect(
+    check_h3_output(
         base,
         token,
-        "generations fl2va: a ratio other than adaptive with a frame",
+        "generations fl2va (text only)",
         FL2VA_GENERATIONS,
-        {"prompt": "p", "first_frame": frame, "aspect_ratio": "16:9"},
-        422,
-        "'adaptive'",
+        {"prompt": "a stream", "aspect_ratio": "21:9"},
+        (1536, 672),
     )
-    expect(
-        base,
-        token,
-        "generations fl2va: adaptive without a frame",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "aspect_ratio": "adaptive"},
-        422,
-        "needs first_frame or last_frame",
-    )
-    expect(
-        base,
-        token,
-        "generations fl2va: a size tier that is not served",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "size": "480p"},
-        422,
-        "size must be '768p'",
-    )
-    expect(
-        base,
-        token,
-        "generations fl2va: first_frame must be a URL or a data URI",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "first_frame": "not a data uri"},
-        422,
-        "first_frame",
-    )
-    expect(
-        base,
-        token,
-        "generations fl2va: a keyframe under 256 pixels",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "first_frame": "data:image/png;base64," + png_b64(100, 100)},
-        422,
-        "each side must be from 256 to 5760",
-    )
+    small = "data:image/png;base64," + png_b64(100, 100)
+    for name, body, fields in (
+        ("an unknown field", {"prompt": "p", "images": [frame]}, ["images"]),
+        (
+            "a ratio other than adaptive with a frame",
+            {"prompt": "p", "first_frame": frame, "aspect_ratio": "16:9"},
+            ["body"],
+        ),
+        (
+            "adaptive without a frame",
+            {"prompt": "p", "aspect_ratio": "adaptive"},
+            ["body"],
+        ),
+        ("a size tier that is not served", {"prompt": "p", "size": "480p"}, ["size"]),
+        (
+            "first_frame must be a URL or a data URI",
+            {"prompt": "p", "first_frame": "not a data uri"},
+            ["first_frame"],
+        ),
+        (
+            "a first_frame under 256 pixels",
+            {"prompt": "p", "first_frame": small, "last_frame": frame},
+            ["first_frame"],
+        ),
+        (
+            "a last_frame under 256 pixels",
+            {"prompt": "p", "last_frame": small},
+            ["last_frame"],
+        ),
+        (
+            "a first_frame wider than 4:1",
+            {
+                "prompt": "p",
+                "first_frame": "data:image/png;base64," + png_b64(1280, 256),
+            },
+            ["first_frame"],
+        ),
+    ):
+        expect_fields(
+            base, token, f"generations fl2va: {name}", body, fields, FL2VA_GENERATIONS
+        )
     expect(
         base,
         token,
