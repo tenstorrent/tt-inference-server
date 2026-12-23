@@ -312,7 +312,9 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
         if !valid_topic_name(dlq) {
             p.push("processor.dead_letter_topic: invalid Kafka topic name".into());
         } else if c.topics.contains_key(dlq) || *dlq == c.completions.topic {
-            p.push("processor.dead_letter_topic must be distinct from tasks and completions".into());
+            p.push(
+                "processor.dead_letter_topic must be distinct from tasks and completions".into(),
+            );
         }
     }
 
