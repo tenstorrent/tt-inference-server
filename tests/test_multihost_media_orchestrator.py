@@ -60,6 +60,47 @@ def dotenv(tmp_path):
         yield path
 
 
+@pytest.mark.parametrize("mount_spec", [True, False])
+def test_multihost_launch_forwards_runtime_spec(tmp_path, mount_spec, dotenv):
+    from workflows import run_docker_server as launcher
+
+    spec = tmp_path / "run.json" if mount_spec else None
+    model = SimpleNamespace(
+        docker_image=IMAGE, inference_engine=InferenceEngine.MEDIA.value
+    )
+    runtime = SimpleNamespace(device="quad_galaxy", service_port="8000")
+    config = SimpleNamespace(
+        deepseek_cache=None,
+        mpi_interface="cnx1",
+        shared_storage_root="/mnt/shared",
+        config_pkl_dir="/mnt/shared/pkl",
+        tt_smi_path=None,
+    )
+    # Capture the real orchestrator before it sets up SSH or starts containers.
+    with (
+        patch.object(launcher, "get_expected_num_hosts", return_value=len(HOSTS)),
+        patch.object(launcher, "setup_multihost_config", return_value=config),
+        patch.object(
+            launcher, "run_multihost_validation_subprocess", return_value=HOSTS
+        ),
+        patch.object(launcher, "ensure_docker_image", return_value=True),
+        patch.object(MultiHostOrchestrator, "prepare", autospec=True) as prepare,
+    ):
+        prepare.side_effect = RuntimeError("stop before SSH")
+        with pytest.raises(RuntimeError, match="stop before SSH"):
+            launcher.run_multihost_server(model, runtime, None, spec)
+
+    orchestrator = prepare.call_args.args[0]
+    orchestrator.setup = SimpleNamespace(config_dir=tmp_path)
+    with patch.object(launcher, "generate_docker_run_command") as generate:
+        generate.return_value = (SINGLE_HOST_COMMAND, "tt-inference-server-abc")
+        orchestrator.generate_worker_docker_command(HOSTS[0], rank=0)
+        generate.assert_called_once_with(model, runtime, None, spec)
+        generate.reset_mock()
+        orchestrator.generate_controller_docker_command()
+        generate.assert_called_once_with(model, runtime, None, spec)
+
+
 def test_worker_runs_sshd_with_the_media_container_options(
     tmp_path, single_host_command, dotenv
 ):
