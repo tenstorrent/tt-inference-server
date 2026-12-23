@@ -53,7 +53,10 @@ fn check_never_prints_a_credential_with_or_without_print() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         let text = String::from_utf8_lossy(&out.stdout);
         for (_, secret) in SECRETS {
-            assert!(!text.contains(secret), "{args:?} leaked {secret}:\n{text}");
+            assert!(
+                !text.contains(secret),
+                "{args:?} leaked a configured secret to stdout"
+            );
         }
         if args.contains(&"--print") {
             assert!(text.contains("media:8000/base"), "the host is still shown");

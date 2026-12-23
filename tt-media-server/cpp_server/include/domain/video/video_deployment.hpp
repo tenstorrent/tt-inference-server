@@ -57,6 +57,13 @@ inline VideoDeployment servedVideoDeployment() {
   return classifyVideoRunner(runner != nullptr ? runner : "");
 }
 
+/** Whether the deployment serves the generations API (`/v1/generations/...`
+ *  and `/v1/jobs`), the only API whose jobs carry an output URL. */
+inline bool servesGenerationsApi(VideoDeployment d) {
+  return d == VideoDeployment::ImageOnly || d == VideoDeployment::Ref2va ||
+         d == VideoDeployment::Fl2va;
+}
+
 inline bool isMiniMaxH3(VideoDeployment d) {
   return d == VideoDeployment::Fl2va || d == VideoDeployment::Ref2va ||
          d == VideoDeployment::H3Text;

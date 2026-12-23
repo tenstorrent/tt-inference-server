@@ -583,6 +583,51 @@ async fn a_server_that_cannot_say_makes_the_owner_unknown() {
 }
 
 #[tokio::test]
+async fn dc_replays_owner_responses_before_and_after_cache_population() {
+    for status in [200, 304, 307, 412, 416] {
+        let denied = MockInference::start(|_| Answer::status(403, "denied")).await;
+        let owner = MockInference::start(move |_| {
+            Answer::status(status, "").delay(Duration::from_millis(10))
+        })
+        .await;
+        let f = Fleet::grouped(vec![vec![denied, owner]], JOBS).await;
+        for _ in 0..2 {
+            let r = f
+                .call("GET", "/v1/jobs/job-b", &[("if-none-match", "\"one\"")])
+                .await;
+            assert_eq!(r.status.as_u16(), status);
+        }
+        assert_eq!(f.servers[0].calls(), 1);
+        assert_eq!(f.servers[1].calls(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_fast_denial_cannot_mask_the_owner() {
+    let denied = MockInference::start(|_| Answer::status(403, "denied")).await;
+    let owner =
+        MockInference::start(|_| Answer::status(200, "mine").delay(Duration::from_millis(50)))
+            .await;
+    let f = Fleet::start(vec![denied, owner]).await;
+    assert_eq!(f.get("/v1/jobs/job-a").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_direct_poll_replays_the_owners_redirect_or_conditional_response() {
+    for (status, name, value) in [
+        (304, "if-none-match", "\"one\""),
+        (307, "accept", "application/json"),
+        (412, "if-match", "\"stale\""),
+        (416, "range", "bytes=999-"),
+    ] {
+        let owner = MockInference::start(move |_| Answer::status(status, "")).await;
+        let f = Fleet::start(vec![job_api("a", &[]).await, owner]).await;
+        let r = f.call("GET", "/v1/jobs/job-b", &[(name, value)]).await;
+        assert_eq!(r.status.as_u16(), status);
+    }
+}
+
+#[tokio::test]
 async fn a_wrong_key_gets_the_servers_401() {
     let locked =
         || MockInference::start(|_| Answer::status(401, r#"{"detail":"Invalid API key"}"#));
@@ -655,13 +700,31 @@ async fn a_list_with_a_server_missing_is_the_rest_and_says_how_many_are_missing(
 }
 
 #[tokio::test]
-async fn a_list_lacks_a_processor_that_went_away_and_says_so_until_it_is_noticed() {
+async fn a_list_stays_incomplete_until_the_departure_grace_time_is_over() {
     let mut f = three().await;
     f.stop_processor(1).await;
     let r = f.get("/v1/jobs").await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json().as_array().unwrap().len(), 2);
     assert_eq!(r.header("x-portal-list-incomplete"), "1");
+
+    f.until("the sender notices the processor is gone", |f| {
+        f.metric("portal_sender_processors") == 2.0
+    })
+    .await;
+    assert_eq!(
+        f.get("/v1/jobs").await.header("x-portal-list-incomplete"),
+        "1"
+    );
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(
+        f.get("/v1/jobs")
+            .await
+            .headers
+            .get("x-portal-list-incomplete")
+            .is_none()
+    );
 }
 
 #[tokio::test]

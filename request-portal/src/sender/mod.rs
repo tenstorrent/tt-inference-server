@@ -317,6 +317,7 @@ pub async fn pump_presence(
     let Some(jobs) = &sender.jobs else { return };
     let stopped = wait_stop(shutdown);
     tokio::pin!(stopped);
+    jobs.start_listening();
     let mut sweep = tokio::time::interval(jobs.sweep_interval());
     let mut pacer = ErrorPacer::default();
     loop {

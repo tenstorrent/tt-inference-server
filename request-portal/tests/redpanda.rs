@@ -190,7 +190,7 @@ impl Builder {
             sub(&self.processor),
         );
         let config = parse_with_env(&yaml, std::path::Path::new("rp.yml"), Mode::Both, &|_| None)
-            .unwrap_or_else(|e| panic!("bad test config: {e}\n{yaml}"));
+            .unwrap_or_else(|e| panic!("bad test config: {e}"));
 
         let created = admin::create_missing(&config, &admin::topic_specs(&config))
             .await
@@ -936,7 +936,7 @@ jobs:
             security_yaml()
         );
         parse_with_env(&yaml, std::path::Path::new("rp.yml"), Mode::Both, &|_| None)
-            .unwrap_or_else(|e| panic!("bad test config: {e}\n{yaml}"))
+            .unwrap_or_else(|e| panic!("bad test config: {e}"))
     };
     let sender_config = config("http://127.0.0.1:9");
     let created = admin::create_missing(&sender_config, &admin::topic_specs(&sender_config))

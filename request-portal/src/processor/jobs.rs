@@ -87,6 +87,7 @@ pub(super) async fn run(
     jobs: Arc<JobsRuntime>,
     shared: Arc<Shared>,
     consumer: Arc<dyn Consumer>,
+    graceful: Duration,
     consuming: Arc<AtomicUsize>,
     shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
@@ -135,6 +136,14 @@ pub(super) async fn run(
             }
             Err(RecvError::Closed) => break,
         }
+    }
+    // Each handler holds its slot until it publishes the completion.
+    if tokio::time::timeout(graceful, slots.acquire_many(jobs.concurrency as u32))
+        .await
+        .is_err()
+    {
+        let running = jobs.concurrency - slots.available_permits();
+        tracing::warn!(topic = %jobs.topic, running, "job calls still running at the end of the grace period");
     }
     consumer.close().await;
     consuming.fetch_sub(1, Ordering::Relaxed);
@@ -249,6 +258,18 @@ impl JobsRuntime {
         };
         let probe = path.map(|p| probe_of(env, p));
         let request = probe.as_ref().unwrap_or(env);
+        // Replay redirects and conditional/range replies only for a direct
+        // status poll. A separate probe must confirm ownership before a mutation.
+        let classify = |r: &CallResult| {
+            if probe.is_none()
+                && r.outcome == Outcome::Ok
+                && matches!(r.status, 300..=399 | 412 | 416)
+            {
+                Verdict::Owner
+            } else {
+                verdict_of(r)
+            }
+        };
         let cacheable =
             count > 1 && probe.is_none() && env.method == Method::GET && self.hints.capacity > 0;
         let key = cacheable.then(|| {
@@ -264,7 +285,7 @@ impl JobsRuntime {
             && let Some(i) = self.hints.get(key)
         {
             let r = self.ask(i, env, shared).await;
-            let v = verdict_of(&r);
+            let v = classify(&r);
             if !matches!(v, Verdict::Owner | Verdict::Denied) {
                 self.hints.entries.lock().unwrap().remove(key);
             }
@@ -272,7 +293,7 @@ impl JobsRuntime {
         }
         if count == 1 {
             let r = self.ask(0, request, shared).await;
-            let v = verdict_of(&r);
+            let v = classify(&r);
             return if v == Verdict::Owner && probe.is_some() {
                 (self.ask(0, env, shared).await, v)
             } else {
@@ -282,9 +303,10 @@ impl JobsRuntime {
         let mut pending: FuturesUnordered<_> = (0..count)
             .map(|i| async move { (i, self.ask(i, request, shared).await) })
             .collect();
+        let mut denied = None;
         let mut fallback = None;
         while let Some((i, r)) = pending.next().await {
-            let v = verdict_of(&r);
+            let v = classify(&r);
             match v {
                 Verdict::Owner => {
                     if let Some(key) = key {
@@ -296,13 +318,16 @@ impl JobsRuntime {
                     }
                     return (r, v);
                 }
-                Verdict::Denied => return (r, v),
+                // A different local server may still own the job.
+                Verdict::Denied => denied = Some((r, v)),
                 Verdict::Unknown => fallback = Some((r, v)),
                 _ if fallback.is_none() => fallback = Some((r, v)),
                 _ => {}
             }
         }
-        fallback.expect("pool always contains at least the primary URL")
+        denied
+            .or(fallback)
+            .expect("pool always contains at least the primary URL")
     }
 }
 
