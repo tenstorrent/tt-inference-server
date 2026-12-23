@@ -95,7 +95,7 @@ fn properties(
     c
 }
 
-/// The task topics, then the completions topic.
+/// Task topics, completions and the optional dead-letter topic.
 pub fn topic_specs(config: &Config) -> Vec<TopicSpec> {
     let mut specs: Vec<TopicSpec> = config
         .topics
@@ -114,6 +114,14 @@ pub fn topic_specs(config: &Config) -> Vec<TopicSpec> {
         replication_factor: c.replication_factor,
         config: properties(c.retention, c.max_message_bytes, &c.config),
     });
+    if let Some(name) = &config.processor.dead_letter_topic {
+        specs.push(TopicSpec {
+            name: name.clone(),
+            partitions: 1,
+            replication_factor: c.replication_factor,
+            config: properties(Dur::mins(24 * 60), Size::mib(1), &BTreeMap::new()),
+        });
+    }
     specs
 }
 
@@ -287,6 +295,17 @@ mod tests {
             (30 * 60 * 1000).to_string(),
             "segments roll with short retention"
         );
+    }
+
+    #[test]
+    fn dead_letter_topic_inherits_completion_replication() {
+        let mut cfg = config();
+        cfg.processor.dead_letter_topic = Some("failures".into());
+        cfg.completions.replication_factor = 3;
+        let dlq = topic_specs(&cfg).pop().unwrap();
+        assert_eq!(dlq.name, "failures");
+        assert_eq!(dlq.replication_factor, 3);
+        assert_eq!(dlq.config["retention.ms"], "86400000");
     }
 
     #[test]
