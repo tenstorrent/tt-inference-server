@@ -522,8 +522,8 @@ gemma4_12b_qb2_impl = ImplSpec(
 # google/gemma-4-12B-it on one Blackhole chip (P150) from the tenstorrent/agentic-models package
 # gemma_4_12b_it_p150 (architecture TTGemma4P150ForCausalLM, registered through EXTRA_MODELS_DIR),
 # a separate tt-model-bringup port: one fused decode program per layer, BFP8 weights, bf16 KV.
-# agentic-models #574 (draft) head; its own revision, after the shared one.
-AGENTIC_MODELS_GEMMA4_12B_P150_REVISION = "cda69cf299997bd836017b27f39f4d2d436329dc"
+# agentic-models #574 merge commit on main; its own revision, after the shared one.
+AGENTIC_MODELS_GEMMA4_12B_P150_REVISION = "31009bba43ef5669383f69d9f891a493d68026bd"
 gemma4_12b_p150_impl = ImplSpec(
     impl_id="gemma4_12b_p150",
     impl_name="gemma4-12b-p150",
