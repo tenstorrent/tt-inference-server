@@ -1512,6 +1512,7 @@ def run_multihost_server(model_spec, runtime_config, setup_config, json_fpath):
         model_spec=model_spec,
         setup_config=setup_config,
         tt_smi_path=multihost_config.tt_smi_path,
+        runtime_spec_json_path=json_fpath,
     )
 
     try:
