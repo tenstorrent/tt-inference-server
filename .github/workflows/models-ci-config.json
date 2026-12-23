@@ -622,7 +622,12 @@
                         "release": {
                             "devices": [
                                 "P300"
-                            ]
+                            ],
+                            "device-args": {
+                                "P300": {
+                                    "additional-args": "--device-id 0,1"
+                                }
+                            }
                         }
                     }
                 }
