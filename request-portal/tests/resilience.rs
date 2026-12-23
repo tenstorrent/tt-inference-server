@@ -778,7 +778,10 @@ async fn dead_letter_must_be_acknowledged_before_the_task_even_on_shutdown() {
     // Only the DLQ send stalls. Completion traffic is unaffected.
     h.bus.delay_task_sends(Duration::from_secs(30));
     h.start_processor(None).await;
-    assert_eq!(caller.await.unwrap().status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        caller.await.unwrap().status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     h.shutdown_processors().await;
     assert_eq!(h.mock.calls(), 2);
     assert!(h.bus.sent("failures").is_empty());
