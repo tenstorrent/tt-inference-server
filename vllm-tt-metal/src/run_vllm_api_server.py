@@ -831,6 +831,49 @@ def register_tt_models(impl_id=None):
     )
 
 
+def set_tokenizer_view(model_spec_json, view_dir, weights_dir):
+    """Point vLLM's --tokenizer at a directory holding only metadata.tokenizer_files.
+
+    vLLM also parses the model config it finds in the --tokenizer directory. For a
+    checkpoint whose native config vLLM cannot parse (the model config then comes from
+    hf_config_path), the tokenizer files are linked into a directory of their own.
+    """
+    names = model_spec_json["metadata"]["tokenizer_files"]
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(
+            isinstance(name, str) and name not in ("", ".", "..") and "/" not in name
+            for name in names
+        )
+    ):
+        raise ValueError(
+            f"metadata.tokenizer_files must be a non-empty list of file names, got {names!r}"
+        )
+    vllm_args = model_spec_json["device_model_spec"]["vllm_args"]
+    if "tokenizer" in vllm_args:
+        raise ValueError(
+            "metadata.tokenizer_files and vllm_args.tokenizer both set the tokenizer: "
+            f"tokenizer={vllm_args['tokenizer']!r}, tokenizer_files={names!r}"
+        )
+    missing = [name for name in names if not (weights_dir / name).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"metadata.tokenizer_files not found in MODEL_WEIGHTS_DIR {weights_dir}: {missing}"
+        )
+    view_dir.mkdir(parents=True, exist_ok=True)
+    for entry in view_dir.iterdir():
+        if not entry.is_symlink():
+            raise ValueError(
+                f"tokenizer view {view_dir} holds {entry.name}, which is not a link"
+            )
+        entry.unlink()
+    for name in names:
+        (view_dir / name).symlink_to(weights_dir / name)
+    vllm_args["tokenizer"] = str(view_dir)
+    logger.info(f"tokenizer view {view_dir}: {names}")
+
+
 def model_setup(model_spec_json):
     # step 1: validate env vars passed in
     cache_root = Path(os.getenv("CACHE_ROOT"))
@@ -868,6 +911,11 @@ def model_setup(model_spec_json):
         ):
             raise ValueError("model_path_env must be an environment variable name")
         dynamic_env_vars[model_path_env] = str(weights_dir)
+    tokenizer_files = model_spec_json.get("metadata", {}).get("tokenizer_files")
+    if tokenizer_files is not None:
+        set_tokenizer_view(
+            model_spec_json, symlinks_dir / f"{model_dir_name}-tokenizer", weights_dir
+        )
 
     # Set dynamic environment variables
     logger.info("setting dynamic runtime environment variables:")
@@ -1386,6 +1434,52 @@ def _additional_config_tt(default_vllm_args):
     return additional, tt_cfg
 
 
+def prepare_served_model_dir(
+    model_spec: dict, default_vllm_args: dict
+) -> Optional[Path]:
+    """Serve from a directory the implementation writes, when metadata names a builder.
+
+    metadata.served_model_dir_builder is a python module, run as
+    ``python -m <module> <out>`` with MODEL_SNAPSHOT set to MODEL_WEIGHTS_DIR (the pinned
+    snapshot). It is for implementations whose checkpoint config the image's transformers
+    cannot parse (Inkling-2-Mini: inkling2_loop needs transformers >= 5.24, vLLM 0.32 pins
+    < 5.20): the builder writes a config.json vLLM can read plus links to the snapshot's
+    tokenizer, chat template and generation config. vLLM then gets --model and --tokenizer
+    <out> (a local directory, so no hub revision), and --served-model-name stays the HF repo.
+    """
+    builder = model_spec.get("metadata", {}).get("served_model_dir_builder")
+    if not builder:
+        return None
+    if not isinstance(builder, str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*", builder
+    ):
+        raise ValueError("served_model_dir_builder must be a python module path")
+    weights_dir = os.getenv("MODEL_WEIGHTS_DIR")
+    if not weights_dir or not Path(weights_dir).is_dir():
+        raise RuntimeError(
+            "served_model_dir_builder needs MODEL_WEIGHTS_DIR (the pinned snapshot)"
+        )
+    root = Path(os.getenv("CACHE_ROOT") or Path(weights_dir).parent)
+    out = root / "served_model_dir" / model_spec["hf_model_repo"].split("/")[-1]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    logger.info(f"building served model dir {out} with {builder}")
+    subprocess.run(
+        [sys.executable, "-m", builder, str(out)],
+        check=True,
+        env={**os.environ, "MODEL_SNAPSHOT": weights_dir},
+    )
+    if not (out / "config.json").is_file():
+        raise RuntimeError(f"{builder} wrote no config.json in {out}")
+    present = {_normalize_vllm_arg_name(k): k for k in default_vllm_args}
+    for name in ("revision", "tokenizer_revision"):
+        default_vllm_args.pop(present.get(name, name), None)
+    default_vllm_args[present.get("model", "model")] = str(out)
+    default_vllm_args[present.get("tokenizer", "tokenizer")] = str(out)
+    if "served_model_name" not in present:
+        default_vllm_args["served_model_name"] = model_spec["hf_model_repo"]
+    return out
+
+
 def inject_tt_data_parallel(default_vllm_args):
     """Route ``TT_DATA_PARALLEL`` into ``additional_config['tt']['tt_data_parallel']``.
 
@@ -1899,6 +1993,7 @@ def main():
     if submesh_engines and in_submesh_engine:
         configure_submesh_engine(submesh_engines, default_vllm_args)
     absorb_plugin_config_into_additional_config(default_vllm_args)
+    prepare_served_model_dir(model_spec, default_vllm_args)
     inject_tt_data_parallel(default_vllm_args)
     inject_tt_weight_bridge_dir(default_vllm_args)
     inject_tt_colocated_fabric_config(default_vllm_args)
