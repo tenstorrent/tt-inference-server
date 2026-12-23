@@ -96,6 +96,44 @@ inline int h3NumFrames(int seconds) {
   return frames;
 }
 
+// What a MiniMax-H3 output is (tt-metal models/tt_dit/pipelines/minimax_h3):
+// 24 fps, 5 s unless asked, on a canvas with a short edge of 768 (the "768p"
+// tier); the soundtrack is the audio VAE's 32 kHz stereo, AAC in the mp4.
+inline constexpr int kH3Fps = 24;
+inline constexpr int kH3DefaultDuration = 5;
+inline constexpr const char* kH3Size = "768p";
+inline constexpr int kH3ShortEdge = 768;
+inline constexpr const char* kH3DefaultRatio = "16:9";
+inline constexpr int kH3AudioSampleRate = 32000;
+inline constexpr int kH3AudioChannels = 2;
+
+/** The output (width, height) for a shape: Python's `h3_canvas` (tt-metal's
+ *  `resolve_canvas_size`). The short edge is 768, the area at most 768x1344,
+ *  each side the nearest multiple of 32 (ties to even, as Python rounds). */
+inline std::pair<int, int> h3Canvas(double width, double height) {
+  const double ratio = width / height;
+  double w = ratio >= 1 ? kH3ShortEdge * ratio : kH3ShortEdge;
+  double h = ratio >= 1 ? kH3ShortEdge : kH3ShortEdge / ratio;
+  if (w * h > static_cast<double>(h3::kMaxPixels)) {
+    const double scale = std::sqrt(h3::kMaxPixels / (w * h));
+    w *= scale;
+    h *= scale;
+  }
+  auto snap = [](double side) {
+    const int m = h3::kCanvasMultiple;
+    return std::max(m, static_cast<int>(std::nearbyint(side / m)) * m);
+  };
+  return {snap(w), snap(h)};
+}
+
+/** The frames of `seconds` at 24 fps, up to the next 17n + 5 the video VAE
+ *  encodes. */
+inline int h3NumFrames(int seconds) {
+  int frames = seconds * kH3Fps;
+  while (frames % 17 != 5) ++frames;
+  return frames;
+}
+
 /** The model id a MiniMax-H3 deployment reports in its jobs: by the served
  *  runner (`MODEL_RUNNER`), each adapter being its own model. */
 inline std::string miniMaxModelId() {
