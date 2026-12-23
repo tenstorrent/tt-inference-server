@@ -110,7 +110,13 @@ class Flux3ImageKleinRequest(GenerationRequest):
             "ahead; others refuse it with 422."
         ),
     )
-    format: ImageFormat = "png"
+    format: ImageFormat = Field(
+        default="jpeg",
+        description=(
+            "Output file format. `jpeg` (quality 95, full-resolution color) is "
+            "the default: PNG takes about 4 s to encode at 4K, JPEG 0.1 s."
+        ),
+    )
     seed: Optional[Seed] = None
 
     @model_validator(mode="after")

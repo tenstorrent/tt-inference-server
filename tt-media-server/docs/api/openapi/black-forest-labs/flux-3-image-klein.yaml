@@ -460,7 +460,9 @@ components:
           default: 2K
         format:
           $ref: '#/components/schemas/ImageFormat'
-          default: png
+          description: 'Output file format. `jpeg` (quality 95, full-resolution color) is
+            the default: PNG takes about 4 s to encode at 4K, JPEG 0.1 s.'
+          default: jpeg
         seed:
           anyOf:
           - $ref: '#/components/schemas/Seed'

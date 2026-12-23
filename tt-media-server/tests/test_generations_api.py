@@ -2164,6 +2164,11 @@ def test_flux3_serves_one_square_shape_per_size(fields):
         Flux3ImageKleinRequest(prompt="a cat", **fields)
 
 
+def test_flux3_defaults_to_jpeg():
+    assert Flux3ImageKleinRequest(prompt="a cat").format == "jpeg"
+    assert Flux3ImageKleinRequest(prompt="a cat", format="png").format == "png"
+
+
 def test_flux3_bounds_the_prompt():
     assert Flux3ImageKleinRequest(prompt="a" * 20_000).prompt
     with pytest.raises(ValidationError):
