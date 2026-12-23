@@ -43,10 +43,14 @@ impl TestPortal {
     }
 
     fn request(&self, method: &str) -> tokio::task::JoinHandle<String> {
+        self.request_path(method, "/v1/jobs/42")
+    }
+
+    fn request_path(&self, method: &str, path: &str) -> tokio::task::JoinHandle<String> {
         let (mut client, server) = tokio::io::duplex(8192);
         let sender = self.sender.clone();
         let req = format!(
-            "{method} /v1/jobs/42 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
         );
         tokio::spawn(async move {
             let service = hyper::service::service_fn(|req| async {
@@ -95,6 +99,52 @@ impl TestPortal {
             verdict: Some(verdict),
         })
     }
+
+    fn answer_list(&self, id: Uuid, who: &str, list: Option<&'static [u8]>) -> bool {
+        let (outcome, status, body) = match list {
+            Some(data) => (Outcome::Ok, 200, Bytes::from_static(data)),
+            None => (Outcome::ResponseTooLarge, 502, Bytes::new()),
+        };
+        self.sender.jobs.as_ref().unwrap().on_answer(Completion {
+            id,
+            reply_to: "sender".into(),
+            outcome,
+            status,
+            headers: vec![],
+            body,
+            queue_ms: None,
+            exec_ms: None,
+            attempts: 1,
+            processor: who.into(),
+            detail: None,
+            verdict: Some(Verdict::List),
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn oversized_list_keeps_other_processors_jobs() {
+    let p = TestPortal::new().await;
+    let response = p.request_path("GET", "/v1/jobs");
+    let id = p.next(None).await;
+    assert!(p.answer_list(id, "a", None));
+    assert!(p.answer_list(id, "b", Some(br#"[{"id":"42"}]"#)));
+    let response = response.await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"));
+    assert!(response.contains("x-portal-list-incomplete: 1\r\n"));
+    assert!(response.ends_with(r#"[{"id":"42"}]"#));
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_oversized_lists_report_servers_unavailable() {
+    let p = TestPortal::new().await;
+    let response = p.request_path("GET", "/v1/jobs");
+    let id = p.next(None).await;
+    assert!(p.answer_list(id, "a", None));
+    assert!(p.answer_list(id, "b", None));
+    let response = response.await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 503"));
+    assert!(response.contains("servers_unavailable"));
 }
 
 #[tokio::test(start_paused = true)]
