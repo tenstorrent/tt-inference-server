@@ -627,6 +627,9 @@ impl Default for SenderConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProcessorConfig {
+    /// Maximum number of waiting jobs observed before pulling one more request.
+    /// Zero requires an empty queue. Omit for backends without /tt-liveness.
+    pub queue_size_threshold: Option<u64>,
     pub admin_listen: Option<String>,
     pub instance_id: Option<String>,
     /// Consumer groups are `<consumer_group>.<topic>`, one per topic, so
@@ -646,6 +649,7 @@ pub struct ProcessorConfig {
 impl Default for ProcessorConfig {
     fn default() -> Self {
         Self {
+            queue_size_threshold: None,
             admin_listen: Some("0.0.0.0:9903".into()),
             instance_id: None,
             consumer_group: "request-portal".into(),
