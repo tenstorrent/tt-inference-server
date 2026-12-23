@@ -292,11 +292,55 @@ TEST(DiTWan, I2VA14BServesEverySizeOfItsMesh) {
   EXPECT_EQ(runs[1].imagePrompts[1].framePos, 80);
   EXPECT_EQ(*runs[7].height, 832);
   EXPECT_EQ(make("tt-wan2.2-i2v", "t3k")->warmupRequests({false}).size(), 2u);
-  // The fine-tunes keep one size and one warmup run.
-  EXPECT_EQ(make("tt-wan2.2-i2v-lightning", "bh-galaxy")
-                ->warmupRequests({true})
-                .size(),
-            1u);
+}
+
+TEST(DiTWanVariants, ServeEverySizeOfTheirMesh) {
+  EnvGuard lora("LORA_HIGH_PATH", "/l/high.safetensors");
+  const std::string image =
+      std::string(R"([{"image":")") + testImg + R"(","frame_pos":0}])";
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
+                           "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    const auto bh = make(name, "bh-galaxy");
+    const Json::Value options = bh->adapterOptions({true});
+    EXPECT_FALSE(options.isMember("height") || options.isMember("width") ||
+                 options.isMember("resolutions"))
+        << name;
+    EXPECT_EQ(
+        make(name, "galaxy_quad")->adapterOptions({true})["resolutions"].size(),
+        2u)
+        << name;
+    const Json::Value call = bh->buildCall(
+        request(R"({"prompt":"x","width":832,"height":480,"image_prompts":)" +
+                image + "}"));
+    EXPECT_EQ(call["width"].asInt(), 832) << name;
+    EXPECT_EQ(call["height"].asInt(), 480) << name;
+    EXPECT_FALSE(call.isMember("flow_shift")) << name;
+    EXPECT_EQ(bh->warmupRequests({true}).size(), 8u) << name;
+    EXPECT_EQ(make(name, "galaxy_quad")->warmupRequests({true}).size(), 4u)
+        << name;
+  }
+}
+
+TEST(DiTWanVariants, RejectSizesNotServedByTheMesh) {
+  const auto bh = make("tt-wan2.2-i2v-lightning", "bh-galaxy");
+  const auto quad = make("tt-wan2.2-i2v-lightning", "galaxy_quad");
+  DiTRequest r = bh->warmupRequest();
+  r.width = 832;
+  r.height = 480;
+  EXPECT_NO_THROW(bh->buildCall(r));
+  expectRefused<RequestError>([&] { quad->buildCall(r); }, "832x480");
+
+  // Both dimensions occur on this mesh, but not in this combination.
+  r.height = 720;
+  expectRefused<RequestError>([&] { bh->buildCall(r); }, "832x720");
+  r.width = 1280;
+  EXPECT_NO_THROW(quad->buildCall(r));
+
+  r.width.reset();
+  expectRefused<RequestError>([&] { bh->buildCall(r); },
+                              "both width and height");
+  r.height.reset();
+  EXPECT_FALSE(bh->buildCall(r).isMember("width"));
 }
 
 TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
@@ -376,19 +420,17 @@ TEST(DiTWanVariants, RunOnBlackholeGalaxyMeshesOnly) {
     expectRefused<std::invalid_argument>([&] { make(name, "t3k"); }, "DEVICE");
     expectRefused<std::invalid_argument>([&] { make(name, "galaxy"); },
                                          "DEVICE");
-    EXPECT_EQ(make(name, "bh-galaxy")->adapterOptions({})["height"].asInt(),
-              720)
-        << name;
   }
 }
 
 TEST(DiTWanVariants, TraceRegionOfTheOptimizedTraces) {
-  // AniSora and Distill need ~200 MB for their fully optimized trace; the
-  // shared Wan2.2 default (125 MB) is kept for LoRA and Lightning.
+  // AniSora and Distill need ~200 MB per size bucket for their fully
+  // optimized trace; LoRA and Lightning keep the shared Wan2.2 default
+  // (125 MB). The bh-galaxy serves two buckets (720p, 480p), the quad one.
   for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill"}) {
     const DeviceParams bh = make(name, "bh-galaxy")->deviceParams({true});
     EXPECT_TRUE(bh.ring && bh.relaxedInit) << name;
-    EXPECT_EQ(bh.traceRegionBytes, 200'000'000) << name;
+    EXPECT_EQ(bh.traceRegionBytes, 2 * 200'000'000L) << name;
     EXPECT_EQ(bh.routerPayloadBytes, 8192) << name;
     EXPECT_EQ(make(name, "galaxy_quad")->deviceParams({true}).traceRegionBytes,
               200'000'000)
@@ -396,7 +438,7 @@ TEST(DiTWanVariants, TraceRegionOfTheOptimizedTraces) {
   }
   for (const char* name : {"tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
     EXPECT_EQ(make(name, "bh-galaxy")->deviceParams({true}).traceRegionBytes,
-              125'000'000)
+              2 * 125'000'000L)
         << name;
   }
 }
