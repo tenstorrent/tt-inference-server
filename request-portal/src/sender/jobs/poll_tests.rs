@@ -49,9 +49,8 @@ impl TestPortal {
     fn request_path(&self, method: &str, path: &str) -> tokio::task::JoinHandle<String> {
         let (mut client, server) = tokio::io::duplex(8192);
         let sender = self.sender.clone();
-        let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-        );
+        let req =
+            format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         tokio::spawn(async move {
             let service = hyper::service::service_fn(|req| async {
                 Ok::<_, std::convert::Infallible>(sender.serve(req).await)
