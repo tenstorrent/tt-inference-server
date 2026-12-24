@@ -17,7 +17,7 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ use request_portal::observability::metrics::Metrics;
 use request_portal::processor::Processor;
 use request_portal::sender::{self, Sender, Started};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 // ------------------------------------------------------ mock inference server
@@ -213,6 +213,152 @@ impl MockInference {
 }
 
 impl Drop for MockInference {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+// ------------------------------------------- mock generations job server
+
+/// One job accepted by [`MockJobServer`]. Execution continues even if the
+/// processor HTTP connection drops.
+#[derive(Debug, Clone)]
+pub struct AcceptedJob {
+    pub job_id: String,
+    pub portal_id: String,
+    completed: Arc<AtomicBool>,
+}
+
+impl AcceptedJob {
+    pub fn completed(&self) -> bool {
+        self.completed.load(Ordering::SeqCst)
+    }
+}
+
+/// A stand-in for the generations API: each POST is accepted as a new job
+/// with its own UUID, and the HTTP call returns 202 without waiting for the
+/// simulated execution to finish.
+///
+/// The first accepted job can hold its 202 until [`MockJobServer::release`],
+/// so a test can kill a processor after the job exists and before the portal
+/// sees the submit response.
+pub struct MockJobServer {
+    pub addr: SocketAddr,
+    jobs: Arc<Mutex<Vec<AcceptedJob>>>,
+    hold_first: bool,
+    released: Arc<AtomicBool>,
+    release: Arc<Notify>,
+    task: JoinHandle<()>,
+}
+
+impl MockJobServer {
+    pub async fn start(execution: Duration, hold_first: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let jobs = Arc::new(Mutex::new(Vec::new()));
+        let released = Arc::new(AtomicBool::new(!hold_first));
+        let release = Arc::new(Notify::new());
+        let task = {
+            let (jobs, released, release) = (jobs.clone(), released.clone(), release.clone());
+            tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let (jobs, released, release) =
+                        (jobs.clone(), released.clone(), release.clone());
+                    tokio::spawn(async move {
+                        let service = service_fn(move |req: Request<Incoming>| {
+                            let (jobs, released, release) =
+                                (jobs.clone(), released.clone(), release.clone());
+                            async move {
+                                let (parts, body) = req.into_parts();
+                                let _ = body.collect().await;
+                                if parts.method != Method::POST {
+                                    let mut resp =
+                                        http::Response::new(Full::new(Bytes::from_static(b"{}")));
+                                    *resp.status_mut() = StatusCode::NOT_FOUND;
+                                    return Ok::<_, std::convert::Infallible>(resp);
+                                }
+                                let portal_id = parts
+                                    .headers
+                                    .get("x-portal-id")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let completed = Arc::new(AtomicBool::new(false));
+                                let job = AcceptedJob {
+                                    job_id: uuid::Uuid::now_v7().to_string(),
+                                    portal_id,
+                                    completed: completed.clone(),
+                                };
+                                let first = {
+                                    let mut held = jobs.lock().unwrap();
+                                    held.push(job.clone());
+                                    held.len() == 1
+                                };
+                                tokio::spawn({
+                                    let completed = completed.clone();
+                                    async move {
+                                        tokio::time::sleep(execution).await;
+                                        completed.store(true, Ordering::SeqCst);
+                                    }
+                                });
+                                if hold_first && first {
+                                    while !released.load(Ordering::SeqCst) {
+                                        release.notified().await;
+                                    }
+                                }
+                                let payload = serde_json::json!({
+                                    "id": job.job_id,
+                                    "status": "queued",
+                                    "portal_id": job.portal_id,
+                                });
+                                let mut resp = http::Response::new(Full::new(Bytes::from(
+                                    serde_json::to_vec(&payload).unwrap(),
+                                )));
+                                *resp.status_mut() = StatusCode::ACCEPTED;
+                                resp.headers_mut().insert(
+                                    http::header::CONTENT_TYPE,
+                                    HeaderValue::from_static("application/json"),
+                                );
+                                Ok(resp)
+                            }
+                        });
+                        let _ = auto::Builder::new(TokioExecutor::new())
+                            .serve_connection(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            })
+        };
+        Self {
+            addr,
+            jobs,
+            hold_first,
+            released,
+            release,
+            task,
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn jobs(&self) -> Vec<AcceptedJob> {
+        self.jobs.lock().unwrap().clone()
+    }
+
+    pub fn release(&self) {
+        if self.hold_first {
+            self.released.store(true, Ordering::SeqCst);
+            self.release.notify_waiters();
+        }
+    }
+}
+
+impl Drop for MockJobServer {
     fn drop(&mut self) {
         self.task.abort();
     }

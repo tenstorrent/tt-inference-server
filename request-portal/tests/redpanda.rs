@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use common::{Answer, MockInference, send};
+use common::{Answer, MockInference, MockJobServer, send};
 use http::StatusCode;
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
 use rdkafka::client::DefaultClientContext;
@@ -108,6 +108,7 @@ struct Builder {
     kafka_extra: String,
     processors: usize,
     mock: Option<MockInference>,
+    mock_url: Option<String>,
 }
 
 /// A deployment on the broker: topics, one sender, some processors, a mock inference server.
@@ -139,6 +140,7 @@ impl Rp {
             kafka_extra: String::new(),
             processors: 1,
             mock: None,
+            mock_url: None,
         }
     }
 }
@@ -170,6 +172,12 @@ impl Builder {
         self
     }
 
+    /// Point the processor at a server other than [`MockInference`].
+    fn mock_url(mut self, url: String) -> Self {
+        self.mock_url = Some(url);
+        self
+    }
+
     async fn start(self) -> Rp {
         let prefix = format!("rp{}", &uuid::Uuid::now_v7().simple().to_string()[20..28]);
         let mock = match self.mock {
@@ -185,7 +193,7 @@ impl Builder {
             sub(&self.completions),
             sub(&self.topics),
             sub(&self.routes),
-            mock.url(),
+            self.mock_url.clone().unwrap_or_else(|| mock.url()),
             sub(&self.sender),
             sub(&self.processor),
         );
@@ -677,6 +685,129 @@ async fn a_task_running_when_its_processor_is_killed_is_run_again_by_another() {
         "recovered from a killed processor in {:?}",
         started.elapsed()
     );
+}
+
+/// Kill the processor after the mock has accepted a generation job, then let
+/// another processor redeliver the same portal request.
+async fn kill_after_job_event(
+    brokers: String,
+    wait_until_complete: bool,
+) -> (common::Reply, MockJobServer) {
+    let jobs = MockJobServer::start(Duration::from_millis(400), true).await;
+    let mut rp = Rp::builder(brokers)
+        .topics("{ {p}-image: { partitions: 1, upstream: mock, concurrency: 4 } }")
+        .mock_url(jobs.url())
+        .processors(0)
+        .start()
+        .await;
+
+    let mut doomed = ChildProcessor::spawn(&rp);
+    let base = rp.base.clone();
+    let caller = tokio::spawn(async move {
+        send(
+            &base,
+            "POST",
+            "/v1/generations/lightricks/ltx-2.3-fast",
+            &[("content-type", "application/json")],
+            r#"{"prompt":"a cat"}"#,
+        )
+        .await
+    });
+
+    let started = Instant::now();
+    loop {
+        let accepted = jobs.jobs();
+        if let Some(job) = accepted.first()
+            && (!wait_until_complete || job.completed())
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the mock never accepted the generation job"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    rp.start_processor().await;
+    doomed.kill();
+    jobs.release();
+
+    let reply = caller.await.unwrap();
+    (reply, jobs)
+}
+
+fn assert_duplicate_generation_jobs(reply: &common::Reply, jobs: &MockJobServer) {
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    let accepted = jobs.jobs();
+    assert_eq!(
+        accepted.len(),
+        2,
+        "redelivery currently accepts a second generation job: {accepted:?}"
+    );
+    assert_eq!(
+        accepted[0].portal_id, accepted[1].portal_id,
+        "Kafka redelivery preserves x-portal-id"
+    );
+    assert_ne!(
+        accepted[0].job_id, accepted[1].job_id,
+        "the media server mints a new job id for the redelivered submit"
+    );
+    assert_eq!(
+        reply.json()["id"],
+        accepted[1].job_id,
+        "the caller receives the survivor's job, not the first accepted job"
+    );
+    assert_eq!(reply.header("x-portal-id"), accepted[0].portal_id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_generation_submit_creates_one_job_when_the_processor_stays_up() {
+    let brokers = require_broker!();
+    let jobs = MockJobServer::start(Duration::from_millis(50), false).await;
+    let rp = Rp::builder(brokers)
+        .topics("{ {p}-image: { partitions: 1, upstream: mock, concurrency: 4 } }")
+        .mock_url(jobs.url())
+        .start()
+        .await;
+
+    let reply = send(
+        &rp.base,
+        "POST",
+        "/v1/generations/lightricks/ltx-2.3-fast",
+        &[("content-type", "application/json")],
+        r#"{"prompt":"a cat"}"#,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    let accepted = jobs.jobs();
+    assert_eq!(accepted.len(), 1, "a healthy submit creates one job");
+    assert_eq!(reply.json()["id"], accepted[0].job_id);
+    assert_eq!(reply.header("x-portal-id"), accepted[0].portal_id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn killing_the_processor_after_job_accept_creates_a_second_generation_job() {
+    let brokers = require_broker!();
+    let (reply, jobs) = kill_after_job_event(brokers, false).await;
+    // Current at-least-once behaviour, tracked by #5803: the first job keeps
+    // running, and redelivery submits again because the media server does not
+    // reuse x-portal-id. The desired rule is one job per portal request.
+    assert_duplicate_generation_jobs(&reply, &jobs);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn killing_the_processor_after_job_completion_still_creates_a_second_generation_job() {
+    let brokers = require_broker!();
+    let (reply, jobs) = kill_after_job_event(brokers, true).await;
+    assert!(
+        jobs.jobs()[0].completed(),
+        "the first job finished before the processor was killed"
+    );
+    // Same gap as the accept window: a completed job is not reused on
+    // redelivery. #5803 asks that this start no second generation.
+    assert_duplicate_generation_jobs(&reply, &jobs);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
