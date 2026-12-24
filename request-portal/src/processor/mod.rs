@@ -32,6 +32,8 @@
 //! When configured, an exhausted retry also requires a dead-letter receipt.
 //! Its publication is independent of how long the sender waits for a reply.
 
+mod journal;
+use journal::{Journal, State};
 pub mod publish;
 pub mod upstream;
 
@@ -64,6 +66,7 @@ struct Shared {
     producer: Arc<dyn Producer>,
     max_response_bytes: usize,
     dead_letter_topic: Option<Arc<str>>,
+    journal: Option<std::path::PathBuf>,
 }
 
 struct TopicRuntime {
@@ -165,6 +168,12 @@ impl Processor {
             }));
         }
 
+        if let Some(dir) = &config.processor.retry_journal_dir {
+            anyhow::ensure!(
+                tokio::fs::metadata(dir).await?.is_dir(),
+                "retry journal must be a directory"
+            );
+        }
         let mut wanted: Vec<String> = served.iter().map(|s| (*s).clone()).collect();
         if let Some(dlq) = &config.processor.dead_letter_topic {
             wanted.push(dlq.clone());
@@ -177,6 +186,7 @@ impl Processor {
             shared: Arc::new(Shared {
                 instance: instance.to_string(),
                 producer: bus.producer(),
+                journal: config.processor.retry_journal_dir.clone(),
                 dead_letter_topic: config.processor.dead_letter_topic.as_deref().map(Arc::from),
                 // The completions topic's message limit is the real ceiling.
                 max_response_bytes: config.processor.max_response_bytes.as_usize().min(
@@ -313,14 +323,41 @@ async fn run_topic(
 async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consumer>, d: Delivery) {
     let _inflight = GaugeGuard::new(&topic.handles.inflight);
     let (partition, offset) = (d.partition, d.offset);
-    let handled = AssertUnwindSafe(handle(topic, shared, d)).catch_unwind();
+    let journal = if let Some(dir) = &shared.journal {
+        match RequestEnvelope::from_delivery(&d) {
+            Ok(env) => Some(Journal::open(dir.clone(), env.id).await),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    if let Some(j) = &journal {
+        if let Some(record) = j.pending() {
+            publish_dead_letter(shared.producer.as_ref(), record).await;
+            j.save(State::Done).await;
+            consumer.ack(partition, offset);
+            return;
+        }
+        if j.state == State::Done {
+            consumer.ack(partition, offset);
+            return;
+        }
+    }
+    let handled = AssertUnwindSafe(handle(topic, shared, d, journal.as_ref())).catch_unwind();
     match handled.await {
         Ok(Some(record)) => publish_dead_letter(shared.producer.as_ref(), record).await,
         Ok(None) => {}
         Err(_) => {
+            if journal.is_some() {
+                tracing::error!(topic=%topic.name,partition,offset,"task panicked, withholding acknowledgement");
+                return;
+            }
             tracing::error!(topic = %topic.name, partition, offset, "a task panicked; dropping it");
             topic.handles.result(TaskResult::Internal).inc();
         }
+    }
+    if let Some(j) = journal {
+        j.save(State::Done).await;
     }
     consumer.ack(partition, offset);
 }
@@ -341,7 +378,12 @@ async fn publish_dead_letter(producer: &dyn Producer, record: OutRecord) {
     }
 }
 
-async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) -> Option<OutRecord> {
+async fn handle(
+    topic: &TopicRuntime,
+    shared: &Shared,
+    d: Delivery,
+    journal: Option<&Journal>,
+) -> Option<OutRecord> {
     let picked_ms = now_ms();
     let env = match RequestEnvelope::from_delivery(&d) {
         Ok(env) => env,
@@ -393,12 +435,13 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) -> Option<Ou
     let started = Instant::now();
     let result = topic
         .upstream
-        .execute(
+        .execute_with_journal(
             &env,
             &topic.retry,
             budget,
             shared.max_response_bytes,
             &topic.handles,
+            journal,
         )
         .await;
     let exec = started.elapsed();
@@ -429,6 +472,14 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) -> Option<Ou
         }),
         _ => None,
     };
+    if let (Some(j), Some(record)) = (journal, &dead_letter) {
+        j.save(State::Pending {
+            topic: record.topic.to_string(),
+            metadata: String::from_utf8(record.payload.to_vec()).expect("JSON metadata"),
+            timestamp_ms: record.timestamp_ms,
+        })
+        .await;
+    }
     let completion = Completion {
         id: env.id,
         reply_to: env.reply.instance.to_string(),

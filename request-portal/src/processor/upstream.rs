@@ -176,9 +176,35 @@ impl Upstream {
         max_response_bytes: usize,
         metrics: &TopicHandles,
     ) -> CallResult {
+        self.execute_with_journal(env, retry, budget, max_response_bytes, metrics, None)
+            .await
+    }
+
+    pub(super) async fn execute_with_journal(
+        &self,
+        env: &RequestEnvelope,
+        retry: &RetryConfig,
+        budget: Duration,
+        max_response_bytes: usize,
+        metrics: &TopicHandles,
+        journal: Option<&super::Journal>,
+    ) -> CallResult {
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
-        let mut attempt = 0u32;
+        let mut attempt = match journal.map(|j| &j.state) {
+            Some(super::State::Running(used)) => *used,
+            _ => 0,
+        };
+        if attempt >= retry.max_attempts {
+            let mut result = CallResult::failure(
+                Outcome::Internal,
+                502,
+                attempt,
+                "prior execution ended without a recorded response",
+            );
+            result.exhausted = Some("attempt_outcome_unknown");
+            return result;
+        }
         loop {
             attempt += 1;
             let remaining = left();
@@ -197,6 +223,20 @@ impl Upstream {
                 }
             };
 
+            // Persist the reservation before dispatch. A crash between these
+            // two operations consumes a slot but cannot exceed the budget.
+            if let Some(j) = journal {
+                j.save(super::State::Running(attempt)).await;
+            }
+            let remaining = left();
+            if remaining.is_zero() {
+                return CallResult::failure(
+                    Outcome::UpstreamTimeout,
+                    504,
+                    attempt,
+                    "deadline expired while reserving attempt",
+                );
+            }
             let response = match tokio::time::timeout(remaining, self.client.request(request)).await
             {
                 Err(_) => {
