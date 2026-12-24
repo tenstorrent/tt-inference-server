@@ -682,3 +682,8 @@ layer is compiled once; changing the code recompiles only this crate), and the r
 was replayed in the real `debian:bookworm-slim` root filesystem: `apt-get install
 ca-certificates`, the uid-10001 user, the stripped binary and the shipped config, running as that
 user against Redpanda, request and priority lane included.
+
+### Staging checks
+
+See [opt-in staging checks](scripts/staging/README.md) for isolated broker scenarios,
+loopback media fixtures, and the optional single-node Galaxy runner.
