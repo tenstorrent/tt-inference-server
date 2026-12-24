@@ -16,17 +16,21 @@
 //!   all share the time left before the caller gives up; nothing runs for a
 //!   caller who is gone.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use http::uri::{Authority, Scheme};
 use http::{HeaderName, HeaderValue, Request, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::bus::{Consumer, Delivery, RecvError};
 use crate::config::model::{RetryConfig, UpstreamConfig};
 use crate::envelope::{Outcome, RequestEnvelope};
 use crate::http::headers::{response_header_allowed, upstream_request_header_allowed};
@@ -59,15 +63,79 @@ impl Pool {
         })
     }
 
-    pub fn next(&self) -> &Upstream {
+    /// Reserve one server across every generation topic using this pool. A
+    /// quiet topic must release its reservation and re-probe rather than wait
+    /// forever in recv() with stale information.
+    pub(super) async fn receive(
+        &self,
+        consumer: &dyn Consumer,
+        queue_size_threshold: Option<u64>,
+    ) -> Result<(Delivery, Dispatch), RecvError> {
+        let Some(limit) = queue_size_threshold else {
+            let delivery = consumer.recv().await?;
+            return Ok((delivery, self.next_dispatch()));
+        };
+        const RECHECK: Duration = Duration::from_millis(50);
+        loop {
+            let mut probes = FuturesUnordered::new();
+            let start = self.next_index();
+            for offset in 0..self.servers.len() {
+                let index = (start + offset) % self.servers.len();
+                let server = &self.servers[index];
+                probes.push(async move {
+                    let guard = server.reservation.clone().try_lock_owned().ok()?;
+                    if !server.accepts_job(limit).await {
+                        return None;
+                    }
+                    Some(Dispatch {
+                        index,
+                        _reservation: Some(guard),
+                    })
+                });
+            }
+            while let Some(candidate) = probes.next().await {
+                if let Some(dispatch) = candidate {
+                    // Cancel other probes and release their locks immediately.
+                    drop(probes);
+                    if let Ok(result) = tokio::time::timeout(RECHECK, consumer.recv()).await {
+                        return Ok((result?, dispatch));
+                    }
+                    break;
+                }
+            }
+            tokio::time::sleep(RECHECK).await;
+        }
+    }
+
+    fn next_index(&self) -> usize {
         let idx = self
             .cursor
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        &self.servers[idx % self.servers.len()]
+        idx % self.servers.len()
+    }
+
+    fn next_dispatch(&self) -> Dispatch {
+        Dispatch {
+            index: self.next_index(),
+            _reservation: None,
+        }
     }
 }
 
+/// Held through submission, including retries, then released before publication.
+pub(super) struct Dispatch {
+    pub index: usize,
+    _reservation: Option<OwnedMutexGuard<()>>,
+}
+
+#[derive(serde::Deserialize)]
+struct Liveness {
+    model_ready: bool,
+    queue_size: u64,
+}
+
 pub struct Upstream {
+    reservation: Arc<Mutex<()>>,
     client: HyperClient,
     scheme: Scheme,
     authority: Authority,
@@ -154,12 +222,43 @@ impl Upstream {
             builder.http2_only(true);
         }
         Ok(Self {
+            reservation: Arc::default(),
             client: builder.build(connector),
             scheme,
             authority,
             base_path: uri.path().trim_end_matches('/').to_string(),
             overrides,
         })
+    }
+
+    /// An unavailable, malformed or slow probe cannot grant admission.
+    async fn accepts_job(&self, limit: u64) -> bool {
+        let probe = async {
+            let uri = Uri::builder()
+                .scheme(self.scheme.clone())
+                .authority(self.authority.clone())
+                .path_and_query(format!("{}/tt-liveness", self.base_path))
+                .build()?;
+            let mut request = Request::get(uri).body(Full::new(Bytes::new()))?;
+            for (key, value) in &self.overrides {
+                request.headers_mut().insert(key, value.clone());
+            }
+            let response = self.client.request(request).await?;
+            if response.status() != http::StatusCode::OK {
+                return Ok::<bool, anyhow::Error>(false);
+            }
+            let body = Limited::new(response.into_body(), 64 * 1024)
+                .collect()
+                .await
+                .map_err(anyhow::Error::from_boxed)?
+                .to_bytes();
+            let state: Liveness = serde_json::from_slice(&body)?;
+            Ok(state.model_ready && state.queue_size <= limit)
+        };
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), probe).await,
+            Ok(Ok(true))
+        )
     }
 
     fn request(&self, env: &RequestEnvelope) -> anyhow::Result<Request<Full<Bytes>>> {

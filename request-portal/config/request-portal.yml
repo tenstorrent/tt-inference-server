@@ -74,14 +74,8 @@ topics:
     concurrency: 4
     request_timeout: 10m
 
-  # Video, and the generation API, are job-based: tt-media-server answers 202 with a job id
-  # at once and renders in its own queue (polled at /v1/jobs/{id}, which does not come through
-  # here). A task on this lane therefore ends when the job is ACCEPTED, so the lane is a durable
-  # submit buffer and a retry buffer, not a meter of the devices: `concurrency` is how many
-  # submissions are in flight per processor, and `request_timeout` is how long one may keep
-  # retrying while the server's job queue is full (429, Retry-After: 60) or its model is loading
-  # (503). After that the caller gets the server's own 429/503. The media server's queue
-  # (max_queue_size) is the real backlog.
+  # Asynchronous video and generation calls release the reservation at job
+  # acceptance (202). The next submission needs a fresh queue size check.
   # With the server in synchronous video mode (USE_ASYNC_VIDEO=false) a call lasts as long as the
   # render instead: set `concurrency` to the number of devices, and raise `request_timeout` and
   # the video routes' `timeout` to about 30m.
@@ -229,6 +223,11 @@ sender:
   drop_request_headers: [authorization]
 
 processor:
+  # Before each generation request, require model_ready and queue_size <= this
+  # threshold on GET /tt-liveness. Zero waits for an empty queue. With 2, the
+  # processor can submit when two jobs are already waiting. Omit to disable
+  # probing. Only group servers that can serve the same jobs in one upstream.
+  queue_size_threshold: 0
   admin_listen: ${REQUEST_PORTAL_PROCESSOR_ADMIN_LISTEN:-0.0.0.0:9903}
   instance_id: ${HOSTNAME:-}
   consumer_group: request-portal          # consumer groups are "<this>.<topic>"

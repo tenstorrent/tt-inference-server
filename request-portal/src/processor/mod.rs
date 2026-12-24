@@ -13,9 +13,9 @@
 //! ```
 //!
 //! **Backpressure is the point of the queue.** A task is read only when one of
-//! the topic's `concurrency` slots is free, so an overloaded inference server
-//! slows the consumption of its topic and the backlog sits in the broker,
-//! durable and visible, rather than in the server's own memory.
+//! the topic's `concurrency` slots is free. With `queue_size_threshold`, the
+//! processor reserves a ready server at or below the threshold before
+//! reading one task. All topics sharing the upstream share its reservations.
 //!
 //! **At-least-once.** An offset is committed only after the task's completion
 //! has been acknowledged by the broker, and only up to the oldest unfinished
@@ -54,7 +54,7 @@ use crate::observability::logging::Throttle;
 use crate::observability::metrics::{
     GaugeGuard, Metrics, ProcessorMetrics, TaskResult, TopicHandles,
 };
-use upstream::Pool;
+use upstream::{Dispatch, Pool};
 
 use publish::publish;
 struct Shared {
@@ -69,6 +69,7 @@ struct TopicRuntime {
     concurrency: usize,
     request_timeout: Duration,
     retry: RetryConfig,
+    queue_size_threshold: Option<u64>,
     upstream: Arc<Pool>,
     handles: Arc<TopicHandles>,
 }
@@ -165,6 +166,7 @@ impl Processor {
                 concurrency: t.concurrency,
                 request_timeout: t.request_timeout.0,
                 retry: t.retry.clone(),
+                queue_size_threshold: config.processor.queue_size_threshold,
                 upstream,
                 handles: processor_metrics.topics[name.as_str()].clone(),
             }));
@@ -329,15 +331,15 @@ async fn run_topic(
             _ = &mut stopped => break,
         };
         let delivery = tokio::select! {
-            r = consumer.recv() => r,
+            r = topic.upstream.receive(consumer.as_ref(), topic.queue_size_threshold) => r,
             _ = &mut stopped => break,
         };
         match delivery {
-            Ok(d) => {
+            Ok((d, dispatch)) => {
                 pacer.reset();
                 let (topic, shared, consumer) = (topic.clone(), shared.clone(), consumer.clone());
                 tokio::spawn(async move {
-                    run_task(&topic, &shared, consumer, d).await;
+                    run_task(&topic, &shared, consumer, d, dispatch).await;
                     drop(permit);
                 });
             }
@@ -377,10 +379,16 @@ async fn run_topic(
 /// because running it again would not turn out differently. The only tasks
 /// that are *not* acknowledged are those cut off by a shutdown or a crash,
 /// which is exactly when running them again is right.
-async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consumer>, d: Delivery) {
+async fn run_task(
+    topic: &TopicRuntime,
+    shared: &Shared,
+    consumer: Arc<dyn Consumer>,
+    d: Delivery,
+    dispatch: Dispatch,
+) {
     let _inflight = GaugeGuard::new(&topic.handles.inflight);
     let (partition, offset) = (d.partition, d.offset);
-    if AssertUnwindSafe(handle(topic, shared, d))
+    if AssertUnwindSafe(handle(topic, shared, d, dispatch))
         .catch_unwind()
         .await
         .is_err()
@@ -391,7 +399,7 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
     consumer.ack(partition, offset);
 }
 
-async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
+async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Dispatch) {
     let picked_ms = now_ms();
     let env = match RequestEnvelope::from_delivery(&d) {
         Ok(env) => env,
@@ -442,9 +450,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
         .min(Duration::from_millis(remaining_ms as u64));
 
     let started = Instant::now();
-    let result = topic
-        .upstream
-        .next()
+    let result = topic.upstream.servers[dispatch.index]
         .execute(
             &env,
             &topic.retry,
@@ -453,6 +459,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
             &topic.handles,
         )
         .await;
+    drop(dispatch);
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 
