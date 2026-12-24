@@ -4,6 +4,15 @@
 # models/tt_dit/pipelines/flux3_klein.
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
+COPY tt_model_runners/generation_runners.py /home/container_app_user/tt-metal/server/tt_model_runners/generation_runners.py
+# The fused all-gather matmul gets 48 buffers per channel on Blackhole too
+# (tt-metal passes 24 there). With the runner's 4096-byte fabric packets this
+# takes the L1 of 24 at 8192, and it stops the intermittent 4K hang.
+RUN f=/home/container_app_user/tt-metal/models/tt_dit; \
+    sed -i "s/num_buffers_per_channel=48 if not is_blackhole() else 24,/num_buffers_per_channel=48,/" \
+      $f/layers/linear.py $f/blocks/attention_opt.py \
+    && grep -q "num_buffers_per_channel=48," $f/layers/linear.py \
+    && grep -q "num_buffers_per_channel=48," $f/blocks/attention_opt.py
 ENV MODEL=flux-3-image-klein \
     DEVICE=bh-galaxy \
     FLUX3_PROMPT_UPSAMPLER_FROZEN=1

@@ -516,9 +516,11 @@ class TTFlux3ImageKleinRunner(_GenerationRunner):
         )
 
         # as tt-metal's test_serving_flux3_klein; SHARED_MESH_PARAMS for the
-        # resident upsampler
+        # resident upsampler. 4096-byte packets: with 8192 the fused all-gather
+        # matmul intermittently loses an all-gather chunk at 4K on BH Galaxy and
+        # the mesh hangs; 4096 with 48 buffers per channel (as on WH) runs clean.
         router = ttnn.FabricRouterConfig()
-        router.max_packet_payload_size_bytes = 8192
+        router.max_packet_payload_size_bytes = 4096
         return {
             "fabric_config": ttnn.FabricConfig.FABRIC_1D_RING,
             "fabric_router_config": router,
