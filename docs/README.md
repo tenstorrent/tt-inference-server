@@ -26,6 +26,7 @@ Directory of development docs for working on tt-inference-server.
 ## Model Configuration
 
 - [Run Model on Specific Commit](run_model_on_commit.md) - How to run a model on a specific tt-metal or other dependency commit
+- [Qwen4-35B-A3B on QB2 (B=8)](models/qwen4_35b_a3b_qb2.md) - Getting started on the four-chip QuietBox 2: catalogue server boot, the measured B=8/K=3 spec, and how to run and read an AgentX arm
 - [Experimental Models](experimental_models.md) - List of models with experimental status under active development
 
 ## Deployment
