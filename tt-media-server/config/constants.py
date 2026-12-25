@@ -618,7 +618,13 @@ class JobTypes(Enum):
     VIDEO = "video"
     GENERATION = "generation"
     TRAINING = "training"
+    # Earlier servers' job merging a LoRA checkpoint, now a model_export job;
+    # their stored records still load and delete.
     ADAPTER_MERGE = "adapter_merge"
+    # A training checkpoint prepared for inference as a HuggingFace model
+    # directory: a LoRA adapter merged into its base model, or a full
+    # fine-tune's state exported.
+    MODEL_EXPORT = "model_export"
 
 
 class DatasetLoaders(Enum):
@@ -647,6 +653,8 @@ class TrainingOptimizers(Enum):
 
 
 TRAINING_STORE_ADAPTERS_DIR = "adapters/"
+# A full fine-tune's checkpoints: the dcp state of every weight (ttml's "tt" format).
+TRAINING_STORE_CHECKPOINTS_DIR = "checkpoints/"
 TRAINING_STORE_MERGED_MODELS_DIR = "merged_models/"
 TRAINING_STORE_JOB_DATABASE_FILENAME = "jobs.db"
 
@@ -665,8 +673,22 @@ def adapters_root() -> str:
     return os.path.join(_training_store_root(), TRAINING_STORE_ADAPTERS_DIR)
 
 
+def checkpoints_root() -> str:
+    return os.path.join(_training_store_root(), TRAINING_STORE_CHECKPOINTS_DIR)
+
+
 def merged_models_root() -> str:
     return os.path.join(_training_store_root(), TRAINING_STORE_MERGED_MODELS_DIR)
+
+
+def training_model_id(name: str) -> str:
+    """The HuggingFace id of the training model TRAINING_MODEL names: a ModelNames value
+    (Llama-3.1-8B-Instruct) is its SupportedModels id, and any other name is a
+    HuggingFace id or local path that a training preset covers (ttml.jobs.presets)."""
+    try:
+        return SupportedModels[ModelNames(name).name].value
+    except (ValueError, KeyError):
+        return name
 
 
 def job_database_path() -> str:

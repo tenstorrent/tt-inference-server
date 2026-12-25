@@ -145,7 +145,7 @@ async def test_adapter_merge_workflow_end_to_end(tmp_path, monkeypatch):
         service = TrainingService()
         request = AdapterMergeRequest(source_job_id="train-1", checkpoint_id="ckpt-100")
 
-        await service.create_adapter_merge_job(request)
+        await service.create_checkpoint_export_job(request)
         output_dir = await service.run_adapter_merge(request)
 
     # Adapter checkpoint resolved and merge ran in the subprocess for this model.

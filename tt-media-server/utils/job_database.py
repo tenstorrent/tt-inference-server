@@ -62,7 +62,7 @@ class JobDatabase:
                     global_step INTEGER NOT NULL,
                     epoch INTEGER NOT NULL,
                     metric_name TEXT NOT NULL,
-                    value FLOAT NOT NULL,
+                    value FLOAT,
                     learning_rate FLOAT,
                     timestamp REAL NOT NULL,
 
@@ -70,6 +70,33 @@ class JobDatabase:
                     FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
                 );
             """)
+            # Migrate existing DBs where metrics.value was NOT NULL so diverged
+            # NaN/Inf metrics normalized to NULL persist instead of failing.
+            metric_cols = cursor.execute("PRAGMA table_info(metrics)").fetchall()
+            if any(col["name"] == "value" and col["notnull"] for col in metric_cols):
+                cursor.execute("""
+                    CREATE TABLE metrics_new (
+                        job_id TEXT NOT NULL,
+                        global_step INTEGER NOT NULL,
+                        epoch INTEGER NOT NULL,
+                        metric_name TEXT NOT NULL,
+                        value FLOAT,
+                        learning_rate FLOAT,
+                        timestamp REAL NOT NULL,
+
+                        PRIMARY KEY (job_id, global_step, metric_name),
+                        FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
+                    );
+                """)
+                cursor.execute("""
+                    INSERT INTO metrics_new (
+                        job_id, global_step, epoch, metric_name, value, learning_rate, timestamp
+                    )
+                    SELECT job_id, global_step, epoch, metric_name, value, learning_rate, timestamp
+                    FROM metrics;
+                """)
+                cursor.execute("DROP TABLE metrics;")
+                cursor.execute("ALTER TABLE metrics_new RENAME TO metrics;")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS checkpoints (
                     job_id TEXT NOT NULL,
@@ -215,7 +242,7 @@ class JobDatabase:
         global_step: int,
         epoch: int,
         metric_name: str,
-        value: float,
+        value: Optional[float],
         timestamp: float,
         learning_rate: Optional[float] = None,
     ) -> None:
