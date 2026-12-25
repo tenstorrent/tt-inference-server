@@ -241,36 +241,40 @@ impl AcceptedJob {
 ///
 /// The first accepted job can hold its 202 until [`MockJobServer::release`],
 /// so a test can kill a processor after the job exists and before the portal
-/// sees the submit response.
+/// sees the submit response. Execution of that first job can be held
+/// separately until [`MockJobServer::release_execution`], so the accept
+/// window stays open even if processor startup is slow.
 pub struct MockJobServer {
     pub addr: SocketAddr,
     jobs: Arc<Mutex<Vec<AcceptedJob>>>,
     hold_first: bool,
-    released: Arc<AtomicBool>,
+    hold_first_execution: bool,
     release: Arc<Notify>,
+    execution_release: Arc<Notify>,
     task: JoinHandle<()>,
 }
 
 impl MockJobServer {
-    pub async fn start(execution: Duration, hold_first: bool) -> Self {
+    pub async fn start(execution: Duration, hold_first: bool, hold_first_execution: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let jobs = Arc::new(Mutex::new(Vec::new()));
-        let released = Arc::new(AtomicBool::new(!hold_first));
         let release = Arc::new(Notify::new());
+        let execution_release = Arc::new(Notify::new());
         let task = {
-            let (jobs, released, release) = (jobs.clone(), released.clone(), release.clone());
+            let (jobs, release, execution_release) =
+                (jobs.clone(), release.clone(), execution_release.clone());
             tokio::spawn(async move {
                 loop {
                     let Ok((stream, _)) = listener.accept().await else {
                         return;
                     };
-                    let (jobs, released, release) =
-                        (jobs.clone(), released.clone(), release.clone());
+                    let (jobs, release, execution_release) =
+                        (jobs.clone(), release.clone(), execution_release.clone());
                     tokio::spawn(async move {
                         let service = service_fn(move |req: Request<Incoming>| {
-                            let (jobs, released, release) =
-                                (jobs.clone(), released.clone(), release.clone());
+                            let (jobs, release, execution_release) =
+                                (jobs.clone(), release.clone(), execution_release.clone());
                             async move {
                                 let (parts, body) = req.into_parts();
                                 let _ = body.collect().await;
@@ -299,15 +303,19 @@ impl MockJobServer {
                                 };
                                 tokio::spawn({
                                     let completed = completed.clone();
+                                    let execution_release = execution_release.clone();
                                     async move {
+                                        if hold_first_execution && first {
+                                            execution_release.notified().await;
+                                        }
                                         tokio::time::sleep(execution).await;
                                         completed.store(true, Ordering::SeqCst);
                                     }
                                 });
                                 if hold_first && first {
-                                    while !released.load(Ordering::SeqCst) {
-                                        release.notified().await;
-                                    }
+                                    // notify_one stores a permit, so release()
+                                    // before this wait still unblocks the handler.
+                                    release.notified().await;
                                 }
                                 let payload = serde_json::json!({
                                     "id": job.job_id,
@@ -336,8 +344,9 @@ impl MockJobServer {
             addr,
             jobs,
             hold_first,
-            released,
+            hold_first_execution,
             release,
+            execution_release,
             task,
         }
     }
@@ -352,8 +361,13 @@ impl MockJobServer {
 
     pub fn release(&self) {
         if self.hold_first {
-            self.released.store(true, Ordering::SeqCst);
-            self.release.notify_waiters();
+            self.release.notify_one();
+        }
+    }
+
+    pub fn release_execution(&self) {
+        if self.hold_first_execution {
+            self.execution_release.notify_one();
         }
     }
 }

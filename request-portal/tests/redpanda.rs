@@ -689,11 +689,16 @@ async fn a_task_running_when_its_processor_is_killed_is_run_again_by_another() {
 
 /// Kill the processor after the mock has accepted a generation job, then let
 /// another processor redeliver the same portal request.
+///
+/// When `wait_until_complete` is false, J1's execution stays held until after
+/// SIGKILL so a slow runner cannot turn the accept window into the completed
+/// window. When it is true, J1 is allowed to finish before the kill.
 async fn kill_after_job_event(
     brokers: String,
     wait_until_complete: bool,
 ) -> (common::Reply, MockJobServer) {
-    let jobs = MockJobServer::start(Duration::from_millis(400), true).await;
+    let hold_execution = !wait_until_complete;
+    let jobs = MockJobServer::start(Duration::from_millis(400), true, hold_execution).await;
     let mut rp = Rp::builder(brokers)
         .topics("{ {p}-image: { partitions: 1, upstream: mock, concurrency: 4 } }")
         .mock_url(jobs.url())
@@ -731,6 +736,18 @@ async fn kill_after_job_event(
 
     rp.start_processor().await;
     doomed.kill();
+    if wait_until_complete {
+        assert!(
+            jobs.jobs()[0].completed(),
+            "the first job finished before the processor was killed"
+        );
+    } else {
+        assert!(
+            !jobs.jobs()[0].completed(),
+            "the first job was still unfinished when the processor was killed"
+        );
+        jobs.release_execution();
+    }
     jobs.release();
 
     let reply = caller.await.unwrap();
@@ -764,7 +781,7 @@ fn assert_duplicate_generation_jobs(reply: &common::Reply, jobs: &MockJobServer)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_generation_submit_creates_one_job_when_the_processor_stays_up() {
     let brokers = require_broker!();
-    let jobs = MockJobServer::start(Duration::from_millis(50), false).await;
+    let jobs = MockJobServer::start(Duration::from_millis(50), false, false).await;
     let rp = Rp::builder(brokers)
         .topics("{ {p}-image: { partitions: 1, upstream: mock, concurrency: 4 } }")
         .mock_url(jobs.url())
