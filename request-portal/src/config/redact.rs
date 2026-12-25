@@ -51,6 +51,9 @@ pub fn redacted(config: &Config) -> Config {
     let mut config = config.clone();
     for upstream in config.upstreams.values_mut() {
         upstream.url = redact_url(&upstream.url);
+        for url in &mut upstream.additional_urls {
+            *url = redact_url(url);
+        }
         for value in upstream.headers.values_mut() {
             *value = REDACTED.into();
         }

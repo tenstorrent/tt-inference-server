@@ -79,6 +79,7 @@ pub fn max_record_bytes(config: &Config) -> u64 {
         .values()
         .map(|t| t.max_message_bytes.0)
         .chain([config.completions.max_message_bytes.0])
+        .chain(config.jobs.iter().map(|j| j.max_message_bytes.0))
         .max()
         .unwrap_or(1 << 20)
         + ENVELOPE_HEADROOM
@@ -668,50 +669,12 @@ impl Bus for KafkaBus {
         topic: &str,
         partition: i32,
     ) -> Result<Arc<dyn Consumer>, BusError> {
-        let cc = completions_consumer_config(
-            &self.kafka,
-            &self.instance,
-            self.max_record_bytes,
-            &Self::env(),
-        )?;
-        let ctx = PortalContext::new(
-            Role::Completions,
-            self.healthy.clone(),
-            self.fatal.clone(),
-            None,
-        );
-        let consumer: Stream = cc
-            .create_with_context(ctx)
-            .map_err(|e| BusError::new(format!("creating the completions consumer: {e}")))?;
+        self.tail(topic, vec![partition]).await
+    }
 
-        // Resolve the end offset now: "latest" is resolved lazily by librdkafka,
-        // and a completion produced in between would be skipped.
-        let timeout = self.metadata_timeout();
-        let topic_owned = topic.to_string();
-        let consumer = Arc::new(consumer);
-        let c = consumer.clone();
-        let high = tokio::task::spawn_blocking(move || {
-            c.fetch_watermarks(&topic_owned, partition, timeout)
-                .map(|(_, high)| high)
-        })
-        .await
-        .map_err(BusError::new)?
-        .map_err(|e| {
-            BusError::new(format!(
-                "reading the end of {topic}[{partition}] (does the topic exist, with that partition?): {e}"
-            ))
-        })?;
-        let mut tpl = TopicPartitionList::new();
-        tpl.add_partition_offset(topic, partition, Offset::Offset(high))
-            .map_err(BusError::new)?;
-        consumer
-            .assign(&tpl)
-            .map_err(|e| BusError::new(format!("assigning {topic}[{partition}]: {e}")))?;
-        Ok(Arc::new(KafkaConsumer {
-            inner: consumer,
-            topic: topic.to_string(),
-            tracker: None,
-        }))
+    async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {
+        let partitions = self.partition_count(topic).await?;
+        self.tail(topic, (0..partitions as i32).collect()).await
     }
 
     async fn partition_count(&self, topic: &str) -> Result<usize, BusError> {
@@ -745,6 +708,59 @@ impl Bus for KafkaBus {
             }
         }
         Ok(missing)
+    }
+}
+
+impl KafkaBus {
+    /// A reader of `partitions` of `topic` that starts at their current ends
+    /// and belongs to no group.
+    async fn tail(&self, topic: &str, partitions: Vec<i32>) -> Result<Arc<dyn Consumer>, BusError> {
+        let cc = completions_consumer_config(
+            &self.kafka,
+            &self.instance,
+            self.max_record_bytes,
+            &Self::env(),
+        )?;
+        let ctx = PortalContext::new(
+            Role::Completions,
+            self.healthy.clone(),
+            self.fatal.clone(),
+            None,
+        );
+        let consumer: Stream = cc
+            .create_with_context(ctx)
+            .map_err(|e| BusError::new(format!("creating the completions consumer: {e}")))?;
+
+        // Resolve the end offsets now: "latest" is resolved lazily by librdkafka,
+        // and a record produced in between would be skipped.
+        let timeout = self.metadata_timeout();
+        let consumer = Arc::new(consumer);
+        let mut tpl = TopicPartitionList::new();
+        for partition in partitions {
+            let topic_owned = topic.to_string();
+            let c = consumer.clone();
+            let high = tokio::task::spawn_blocking(move || {
+                c.fetch_watermarks(&topic_owned, partition, timeout)
+                    .map(|(_, high)| high)
+            })
+            .await
+            .map_err(BusError::new)?
+            .map_err(|e| {
+                BusError::new(format!(
+                    "reading the end of {topic}[{partition}] (does the topic exist, with that partition?): {e}"
+                ))
+            })?;
+            tpl.add_partition_offset(topic, partition, Offset::Offset(high))
+                .map_err(BusError::new)?;
+        }
+        consumer
+            .assign(&tpl)
+            .map_err(|e| BusError::new(format!("assigning {topic}: {e}")))?;
+        Ok(Arc::new(KafkaConsumer {
+            inner: consumer,
+            topic: topic.to_string(),
+            tracker: None,
+        }))
     }
 }
 

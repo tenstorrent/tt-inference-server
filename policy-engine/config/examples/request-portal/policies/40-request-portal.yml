@@ -9,9 +9,10 @@
 #
 # Only calls that start work are listed, and each path is listed explicitly
 # rather than as `/v1/videos/**`: polling a video job (GET .../generations/{id}),
-# downloading it, listing jobs, and CANCELLING one (POST .../{id}/cancel) must
-# reach the media server directly. Queued behind the backlog, a cancel would
-# arrive after the job it was meant to stop.
+# downloading it, listing jobs, and CANCELLING one (POST .../{id}/cancel) are
+# not queued. Queued behind the backlog, a cancel would arrive after the job it
+# was meant to stop. Those calls go to the portal as well (the last policy in
+# this file), which answers them without queueing them.
 #
 # The portal has its own route table (config/request-portal.yml there) that
 # picks the topic: this policy decides *whether* a call is queued, that file
@@ -42,8 +43,8 @@ route:
 ---
 # The generation API: one submit endpoint per model, POST /v1/generations/{org}/{model}
 # (flux, ideogram, qwen-image-edit, ltx, wan, minimax-h3, ...). It answers 202 with a
-# job that is polled at GET /v1/jobs/{id}, so only the submit goes through the portal.
-# Polling, downloading and cancelling a job are other paths and stay direct.
+# job that is polled at GET /v1/jobs/{id}, so only the submit goes through the queue.
+# Polling, downloading and cancelling a job are other paths: see the next policy.
 name: request-portal-generations
 description: Generation API submits are queued by the request portal instead of going straight to the media server.
 priority: 60
@@ -51,5 +52,31 @@ match:
   method: POST
   # Any case: the media server lowercases /v1/generations/ paths before routing.
   path_regex: '(?i)^/v1/generations/[^/]+/[^/]+/?$'
+route:
+  proxy: portal
+---
+# Calls about a job that exists. A media server keeps its jobs in its own
+# memory, so with more than one of them the call has to be answered by the one
+# that accepted the job: the portal's sender asks the processor next to each
+# media server. Its job routes (`jobs.routes` in
+# request-portal/config/request-portal.yml) hold the other half of this list,
+# so a path added here needs one there.
+#
+# The priority puts this after the two policies above. `POST
+# /v1/videos/generations/i2v` and `.../ref2va` submit work and also have the
+# shape of `/v1/videos/generations/{id}`: the submit policy has to win.
+name: request-portal-jobs
+description: Polling, downloading, listing, cancelling and deleting a job goes to the request portal, which gets the answer from the media server that holds the job.
+priority: 61
+match:
+  path:
+    - /v1/jobs
+    - /v1/jobs/*
+    - /v1/jobs/*/content/*
+    - /v1/jobs/*/cancel
+    - /v1/videos/jobs
+    - /v1/videos/generations/*
+    - /v1/videos/generations/*/download
+    - /v1/videos/generations/*/cancel
 route:
   proxy: portal
