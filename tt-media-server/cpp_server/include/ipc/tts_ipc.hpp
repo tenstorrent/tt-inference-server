@@ -176,14 +176,16 @@ struct TtsAudioChunkMessage {
     return domain::tts::TtsFinishReason::Completed;
   }
 
-  domain::tts::TtsAudioChunk toDomainChunk() const {
-    domain::tts::TtsAudioChunk chunk;
-    chunk.task_id = task_id;
-    chunk.chunkIndex = chunkIndex;
+  domain::tts::TtsAudioChunk toDomainChunk() const& {
+    domain::tts::TtsAudioChunk chunk = withoutSamples();
     chunk.samplesBf16 = samplesBf16;
-    chunk.sampleRateHz = sampleRateHz;
-    chunk.channels = channels;
-    chunk.emitUs = emitUs;
+    return chunk;
+  }
+
+  // Takes the samples instead of copying them.
+  domain::tts::TtsAudioChunk toDomainChunk() && {
+    domain::tts::TtsAudioChunk chunk = withoutSamples();
+    chunk.samplesBf16 = std::move(samplesBf16);
     return chunk;
   }
 
@@ -213,6 +215,17 @@ struct TtsAudioChunkMessage {
     message.samplesBf16 = ser::readVector<uint16_t>(is);
     message.error = ser::readString(is);
     return message;
+  }
+
+ private:
+  domain::tts::TtsAudioChunk withoutSamples() const {
+    domain::tts::TtsAudioChunk chunk;
+    chunk.task_id = task_id;
+    chunk.chunkIndex = chunkIndex;
+    chunk.sampleRateHz = sampleRateHz;
+    chunk.channels = channels;
+    chunk.emitUs = emitUs;
+    return chunk;
   }
 };
 

@@ -29,7 +29,8 @@ namespace tt::services {
 /** API-facing lifecycle owner for TTS generation requests. */
 class TtsService : public IService {
  public:
-  using StreamCallback = std::function<void(const domain::tts::TtsEvent&)>;
+  // Called on the audio drain thread; it may take the event's samples.
+  using StreamCallback = std::function<void(domain::tts::TtsEvent&&)>;
 
   TtsService(config::TtsConfig config,
              std::unique_ptr<tt::worker::WorkerManager> workerManager,

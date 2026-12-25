@@ -1144,6 +1144,20 @@ target_link_libraries(tts_voice_prefix_test PRIVATE llm_runner_lib GTest::gtest_
 add_executable(tts_response_gate_test tests/unit/api/tts_response_gate_test.cpp)
 target_link_libraries(tts_response_gate_test PRIVATE llm_runner_lib GTest::gtest_main)
 
+add_executable(audio_codec_test
+    tests/unit/utils/audio_codec_test.cpp
+    src/utils/audio_codec.cpp
+)
+target_link_libraries(audio_codec_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+add_executable(streaming_wav_response_writer_test
+    tests/unit/api/streaming_wav_response_writer_test.cpp
+    src/api/response_writer/streaming_wav_response_writer.cpp
+    src/utils/audio_codec.cpp
+)
+target_link_libraries(streaming_wav_response_writer_test PRIVATE
+    llm_runner_lib Drogon::Drogon GTest::gtest_main)
+
 add_executable(tts_traffic_log_test
     tests/unit/utils/tts_traffic_log_test.cpp
     src/utils/tts_traffic_log.cpp
@@ -1531,6 +1545,8 @@ gtest_discover_tests(tts_prompt_compiler_test)
 gtest_discover_tests(tts_traffic_log_test)
 gtest_discover_tests(tts_voice_prefix_test)
 gtest_discover_tests(tts_response_gate_test)
+gtest_discover_tests(audio_codec_test)
+gtest_discover_tests(streaming_wav_response_writer_test)
 gtest_discover_tests(conversation_hasher_test)
 gtest_discover_tests(tts_cancel_forwarder_test)
 gtest_discover_tests(tts_text_split_test)

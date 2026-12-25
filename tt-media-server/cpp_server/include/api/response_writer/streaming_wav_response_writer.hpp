@@ -48,14 +48,18 @@ class StreamingWavResponseWriter
    * before this returns.
    */
   void start(std::function<void(const drogon::HttpResponsePtr&)> respond);
-  void handleEvent(const tt::domain::tts::TtsEvent& event);
+  /**
+   * Called from the service's audio drain thread. Takes the chunk's samples
+   * and queues them; the PCM16 conversion runs on the writer's event loop.
+   */
+  void handleEvent(tt::domain::tts::TtsEvent&& event);
 
  private:
   StreamingWavResponseWriter(trantor::EventLoop* loop,
                              StreamingWavResponseWriterParams params);
 
   drogon::HttpResponsePtr buildResponse();
-  void onAudioInLoop(std::string bytes, std::size_t samples, uint64_t emitUs);
+  void onAudioInLoop(const std::vector<uint16_t>& samplesBf16, uint64_t emitUs);
   // Counts one chunk handed to the connection for the delivery-lag meter.
   void noteHanded(uint64_t emitUs, std::size_t samples);
   void onFinishInLoop(tt::domain::tts::TtsFinishReason reason);

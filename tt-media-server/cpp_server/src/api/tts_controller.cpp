@@ -145,8 +145,8 @@ void handleTtsStreaming(
        },
        .connection = req->getConnectionPtr()});
 
-  auto onEvent = [writer](const TtsEvent& event) {
-    writer->handleEvent(event);
+  auto onEvent = [writer](TtsEvent&& event) {
+    writer->handleEvent(std::move(event));
   };
 
   bool accepted = false;

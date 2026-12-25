@@ -67,18 +67,15 @@ void StreamingWavResponseWriter::start(
 }
 
 void StreamingWavResponseWriter::handleEvent(
-    const tt::domain::tts::TtsEvent& event) {
+    tt::domain::tts::TtsEvent&& event) {
   auto self = shared_from_this();
   if (auto chunk = std::get_if<TtsAudioChunk>(&event)) {
     if (done.load()) {
       return;
     }
     loop->queueInLoop(
-        [self, bytes = tt::utils::audio_codec::audioChunkToPcm16Bytes(*chunk),
-         samples = chunk->samplesBf16.size(),
-         emitUs = chunk->emitUs]() mutable {
-          self->onAudioInLoop(std::move(bytes), samples, emitUs);
-        });
+        [self, samples = std::move(chunk->samplesBf16),
+         emitUs = chunk->emitUs]() { self->onAudioInLoop(samples, emitUs); });
     return;
   }
   if (auto reason = std::get_if<TtsFinishReason>(&event)) {
@@ -87,16 +84,18 @@ void StreamingWavResponseWriter::handleEvent(
   }
 }
 
-void StreamingWavResponseWriter::onAudioInLoop(std::string bytes,
-                                               std::size_t samples,
-                                               uint64_t emitUs) {
+void StreamingWavResponseWriter::onAudioInLoop(
+    const std::vector<uint16_t>& samplesBf16, uint64_t emitUs) {
   if (done.load()) {
     return;
   }
+  const std::size_t samples = samplesBf16.size();
   const bool first = gate.onAudio(samples);
   if (samples == 0) {
     return;
   }
+  std::string bytes =
+      tt::utils::audio_codec::bf16SamplesToPcm16Bytes(samplesBf16);
   if (*streamPtr) {
     if (!(*streamPtr)->send(bytes)) {
       abort();

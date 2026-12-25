@@ -409,7 +409,8 @@ void TtsService::audioLoop(size_t workerIndex) {
       finishRequest(message.task_id, message.finishReason());
       continue;
     }
-    deliverEvent(message.task_id, message.toDomainChunk());
+    const uint32_t taskId = message.task_id;
+    deliverEvent(taskId, std::move(message).toDomainChunk());
   }
   drainMeter.unregister(drainSlot);
   TT_LOG_INFO("[TtsService] Audio drain thread stopped for worker {}",
@@ -439,7 +440,7 @@ bool TtsService::deliverEvent(uint32_t taskId, domain::tts::TtsEvent event) {
     utils::tts_traffic::onChunk(taskId, chunk->chunkIndex,
                                 chunk->samplesBf16.size(), chunk->sampleRateHz);
   }
-  callback(event);
+  callback(std::move(event));
   return true;
 }
 

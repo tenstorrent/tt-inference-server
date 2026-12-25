@@ -4,6 +4,7 @@
 #include "utils/audio_codec.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -81,25 +82,26 @@ std::string makeStreamingPcm16WavHeader(uint32_t sampleRateHz,
 }
 
 std::string bf16SamplesToPcm16Bytes(const std::vector<uint16_t>& samplesBf16) {
-  auto bf16ToFloat = [](uint16_t raw) {
+  // Clamp to [-1, 1], scale by 32767, truncate toward zero. NaN gives 0, as
+  // the earlier per-sample cast did on x86, without casting NaN to an int.
+  auto toPcm16 = [](uint16_t raw) {
     const uint32_t bits = static_cast<uint32_t>(raw) << 16;
     float value = 0.0F;
     std::memcpy(&value, &bits, sizeof(value));
-    return value;
-  };
-  auto appendPcm16 = [](std::string& out, float sample) {
-    const float clamped = std::clamp(sample, -1.0F, 1.0F);
-    const auto pcm =
-        static_cast<int16_t>(clamped * std::numeric_limits<int16_t>::max());
-    const auto raw = static_cast<uint16_t>(pcm);
-    out.push_back(static_cast<char>(raw & 0xFFu));
-    out.push_back(static_cast<char>((raw >> 8) & 0xFFu));
+    if (std::isnan(value)) {
+      return uint16_t{0};
+    }
+    const float clamped = std::clamp(value, -1.0F, 1.0F);
+    return static_cast<uint16_t>(
+        static_cast<int16_t>(clamped * std::numeric_limits<int16_t>::max()));
   };
 
-  std::string out;
-  out.reserve(samplesBf16.size() * sizeof(int16_t));
+  std::string out(samplesBf16.size() * sizeof(int16_t), '\0');
+  char* dst = out.data();
   for (uint16_t sample : samplesBf16) {
-    appendPcm16(out, bf16ToFloat(sample));
+    const uint16_t pcm = toPcm16(sample);
+    *dst++ = static_cast<char>(pcm & 0xFFu);
+    *dst++ = static_cast<char>(pcm >> 8);
   }
   return out;
 }
