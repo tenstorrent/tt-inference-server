@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 """MiniMax-H3 adapter (TTMiniMaxH3*Runner): t2va, fl2va (first_image /
-last_image), ref2va (references) and the LightX2V variants, which
-differ only in the create() options the C++ model sends."""
+last_image), ref2va (references) and the LightX2V and HyperFlow variants,
+which differ only in the create() options the C++ model sends."""
 
 from __future__ import annotations
 
@@ -76,6 +76,10 @@ def minimax(mesh, o: dict) -> Adapter:
     if o["pipeline"] == "turbo":
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
             MiniMaxH3TurboPipeline as Pipeline,
+        )
+    elif o["pipeline"] == "hyperflow":
+        from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
+            MiniMaxH3HyperFlowPipeline as Pipeline,
         )
     else:
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3 import (

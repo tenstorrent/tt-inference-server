@@ -78,8 +78,10 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 TEST(DiTRegistry, ServesTheRunnersOfThisServer) {
   const std::vector<std::string> expected = {"tt-ltx-2.3-distilled",
                                              "tt-minimax-h3-fl2va",
+                                             "tt-minimax-h3-fl2va-hyperflow",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
+                                             "tt-minimax-h3-ref2va-hyperflow",
                                              "tt-minimax-h3-ref2va-lightx2v",
                                              "tt-mochi-1",
                                              "tt-wan2.2",
@@ -1403,5 +1405,32 @@ TEST(DiTMiniMax, LightX2VNeedsItsAdapterFile) {
       model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
           .asInt(),
       5);
+  fs::remove(file);
+}
+
+TEST(DiTMiniMax, HyperFlowNeedsItsAdapterFileAndSendsNoShift) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-fl2va-hyperflow", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-hyperflow.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  for (const char* runner :
+       {"tt-minimax-h3-fl2va-hyperflow", "tt-minimax-h3-ref2va-hyperflow"}) {
+    const Json::Value o = make(runner, "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(o["pipeline"].asString(), "hyperflow") << runner;
+    EXPECT_EQ(o["lora_path"].asString(), file.string()) << runner;
+    EXPECT_FALSE(o.isMember("video_shift")) << runner;
+    EXPECT_FALSE(o.isMember("audio_shift")) << runner;
+  }
+  EXPECT_EQ(make("tt-minimax-h3-ref2va-hyperflow", "bh-galaxy")
+                ->adapterOptions({})["task"]
+                .asString(),
+            "ref2va");
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      9);
   fs::remove(file);
 }

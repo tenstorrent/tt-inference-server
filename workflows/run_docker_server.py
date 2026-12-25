@@ -143,6 +143,14 @@ _CPP_VIDEO_RUNNERS = {
         "tt-ltx-2.3-distilled",
         frozenset({"galaxy", "blackhole_galaxy"}),
     ),
+    "MiniMax-H3-FL2VA-HyperFlow": (
+        "tt-minimax-h3-fl2va-hyperflow",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-HyperFlow": (
+        "tt-minimax-h3-ref2va-hyperflow",
+        frozenset({"blackhole_galaxy"}),
+    ),
     "mochi-1-preview": ("tt-mochi-1", frozenset({"blackhole_galaxy"})),
     "Wan2.2-I2V-AniSora-V3.2": (
         "tt-wan2.2-i2v-anisora",

@@ -30,6 +30,8 @@
  *   POST /v1/generations/minimaxai/minimax-h3-ref2va             (base)
  *   POST /v1/generations/lightx2v/minimax-h3-fl2va-lightx2v      (FL2VA)
  *   POST /v1/generations/minimaxai/minimax-h3-fl2va
+ *   POST /v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow
+ *   POST /v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow
  *   GET  /v1/jobs/{id}                  the job; `outputs` once done
  *   GET  /v1/jobs/{id}/content/0        the mp4 with its soundtrack
  *
@@ -51,6 +53,10 @@ inline constexpr const char* kMiniMaxFl2vaLightx2vModelId =
     "lightx2v/minimax-h3-fl2va-lightx2v";
 inline constexpr const char* kMiniMaxFl2vaModelId =
     "minimaxai/minimax-h3-fl2va";
+inline constexpr const char* kMiniMaxRef2vaHyperflowModelId =
+    "videorebirthai/minimax-h3-ref2va-hyperflow";
+inline constexpr const char* kMiniMaxFl2vaHyperflowModelId =
+    "videorebirthai/minimax-h3-fl2va-hyperflow";
 
 // What a MiniMax-H3 output is (tt-metal models/tt_dit/pipelines/minimax_h3):
 // 24 fps, 5 s unless asked, on a canvas with a short edge of 768 (the "768p"
@@ -91,10 +97,16 @@ inline int h3NumFrames(int seconds) {
 }
 
 /** The model id a MiniMax-H3 deployment reports in its jobs: by the served
- *  runner (`MODEL_RUNNER`), the LightX2V adapter being its own model. */
+ *  runner (`MODEL_RUNNER`), each adapter being its own model. */
 inline std::string miniMaxModelId() {
   const char* runner = std::getenv("MODEL_RUNNER");
   const std::string name = lowerCase(runner != nullptr ? runner : "");
+  if (name == "tt-minimax-h3-fl2va-hyperflow") {
+    return kMiniMaxFl2vaHyperflowModelId;
+  }
+  if (name == "tt-minimax-h3-ref2va-hyperflow") {
+    return kMiniMaxRef2vaHyperflowModelId;
+  }
   const std::string suffix = "-lightx2v";
   const bool light =
       name.size() >= suffix.size() &&

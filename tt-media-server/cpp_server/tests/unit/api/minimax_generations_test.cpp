@@ -279,6 +279,8 @@ TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
   EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-ref2va-lightx2v");
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va", 1);
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-ref2va");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-hyperflow", 1);
+  EXPECT_EQ(miniMaxModelId(), "videorebirthai/minimax-h3-ref2va-hyperflow");
   unsetenv("MODEL_RUNNER");
 }
 
@@ -503,6 +505,8 @@ TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-fl2va");
   setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va-lightx2v", 1);
   EXPECT_EQ(miniMaxModelId(), "lightx2v/minimax-h3-fl2va-lightx2v");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-fl2va-hyperflow", 1);
+  EXPECT_EQ(miniMaxModelId(), "videorebirthai/minimax-h3-fl2va-hyperflow");
   unsetenv("MODEL_RUNNER");
 }
 

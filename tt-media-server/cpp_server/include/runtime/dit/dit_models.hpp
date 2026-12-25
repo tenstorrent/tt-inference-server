@@ -119,6 +119,8 @@ class WanI2VA14BModel : public WanI2VModel {
 
 constexpr int kMiniMaxSteps = 50;
 constexpr int kMiniMaxLightX2VSteps = 5;
+// The 9-point sigma grid (8 forwards) a HyperFlow adapter's header fixes.
+constexpr int kMiniMaxHyperFlowSteps = 9;
 
 /** MiniMax-H3 text to video with sound (task t2va). Subclasses change the
  *  task, the step count, the pipeline class and the extra inputs. */
@@ -275,6 +277,29 @@ class MochiModel : public DiTModel {
   Json::Value adapterOptions(const HostEnv& host) const override;
   Json::Value buildCall(const DiTRequest& request) const override;
 };
+
+/** Binds a HyperFlow 8-step adapter (MINIMAX_H3_LORA_PATH). The adapter's
+ *  header fixes the sigma grid and the pipeline runs it at the checkpoint's
+ *  shifts, so no shift is sent. */
+template <class Base>
+class HyperFlowModel : public Base {
+ public:
+  HyperFlowModel(RunnerConfig config, ModelSpec spec)
+      : Base(std::move(config), std::move(spec)) {}
+
+ protected:
+  int numInferenceSteps() const override { return kMiniMaxHyperFlowSteps; }
+  void addPipelineOptions(Json::Value& options) const override;
+};
+
+/** The shared part of HyperFlowModel::addPipelineOptions. */
+void addHyperFlowOptions(Json::Value& options, const std::string& modelName);
+
+template <class Base>
+void HyperFlowModel<Base>::addPipelineOptions(Json::Value& options) const {
+  options["pipeline"] = "hyperflow";
+  addHyperFlowOptions(options, this->spec().logName);
+}
 
 // -- LTX-2.3 ----------------------------------------------------------------
 

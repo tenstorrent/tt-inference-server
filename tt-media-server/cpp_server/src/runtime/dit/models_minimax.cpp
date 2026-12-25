@@ -263,24 +263,37 @@ void MiniMaxRef2VAModel::addCallInputs(Json::Value& call,
   }
 }
 
-void addLightX2VOptions(Json::Value& options, const std::string& modelName,
-                        double videoShift, double audioShift) {
+namespace {
+
+/** MINIMAX_H3_LORA_PATH, which must name a file: the pipeline would only fail
+ *  on it after the base weights are loaded. */
+std::string requireAdapterFile(const std::string& modelName,
+                               const std::string& adapter) {
   const auto lora = envString("MINIMAX_H3_LORA_PATH");
   std::error_code ec;
   if (!lora || !std::filesystem::is_regular_file(*lora, ec)) {
     throw std::invalid_argument(
-        modelName +
-        " needs MINIMAX_H3_LORA_PATH set to the lightx2v Turbo adapter's "
-        ".safetensors file; got '" +
-        lora.value_or("") + "'");
+        modelName + " needs MINIMAX_H3_LORA_PATH set to the " + adapter +
+        " adapter's .safetensors file; got '" + lora.value_or("") + "'");
   }
-  options["lora_path"] = *lora;
+  return *lora;
+}
+
+}  // namespace
+
+void addLightX2VOptions(Json::Value& options, const std::string& modelName,
+                        double videoShift, double audioShift) {
+  options["lora_path"] = requireAdapterFile(modelName, "lightx2v Turbo");
   options["video_shift"] = envString("MINIMAX_H3_VIDEO_SHIFT")
                                ? std::stod(*envString("MINIMAX_H3_VIDEO_SHIFT"))
                                : videoShift;
   options["audio_shift"] = envString("MINIMAX_H3_AUDIO_SHIFT")
                                ? std::stod(*envString("MINIMAX_H3_AUDIO_SHIFT"))
                                : audioShift;
+}
+
+void addHyperFlowOptions(Json::Value& options, const std::string& modelName) {
+  options["lora_path"] = requireAdapterFile(modelName, "HyperFlow");
 }
 
 }  // namespace tt::dit

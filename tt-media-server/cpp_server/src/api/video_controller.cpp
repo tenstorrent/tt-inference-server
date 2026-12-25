@@ -904,13 +904,20 @@ void VideoController::generateMiniMaxRef2vaLightx2v(
       std::string(domain::video::kMiniMaxRef2vaLightx2vModelId));
 }
 
+void VideoController::generateMiniMaxRef2vaHyperflow(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  submitMiniMaxRef2va(
+      req, std::move(callback),
+      std::string(domain::video::kMiniMaxRef2vaHyperflowModelId));
+}
+
 void VideoController::submitMiniMaxRef2va(const drogon::HttpRequestPtr& req,
                                           Callback&& callback,
                                           const std::string& urlModelId) {
   if (!servesGenerations(callback, domain::video::VideoDeployment::Ref2va)) {
     return;
   }
-  // Both URLs share a deployment class; only the loaded runner's own is served.
+  // The URLs share a deployment class; only the loaded runner's own is served.
   if (urlModelId != domain::video::miniMaxModelId()) {
     callback(videoError(drogon::k404NotFound,
                         "This deployment does not serve that model.",
@@ -951,13 +958,19 @@ void VideoController::generateMiniMaxFl2vaLightx2v(
                      std::string(domain::video::kMiniMaxFl2vaLightx2vModelId));
 }
 
+void VideoController::generateMiniMaxFl2vaHyperflow(
+    const drogon::HttpRequestPtr& req, Callback&& callback) {
+  submitMiniMaxFl2va(req, std::move(callback),
+                     std::string(domain::video::kMiniMaxFl2vaHyperflowModelId));
+}
+
 void VideoController::submitMiniMaxFl2va(const drogon::HttpRequestPtr& req,
                                          Callback&& callback,
                                          const std::string& urlModelId) {
   if (!servesGenerations(callback, domain::video::VideoDeployment::Fl2va)) {
     return;
   }
-  // Both URLs share a deployment class; only the loaded runner's own is served.
+  // The URLs share a deployment class; only the loaded runner's own is served.
   if (urlModelId != domain::video::miniMaxModelId()) {
     callback(videoError(drogon::k404NotFound,
                         "This deployment does not serve that model.",

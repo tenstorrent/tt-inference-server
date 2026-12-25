@@ -1719,6 +1719,143 @@
         }
       }
     },
+    "/v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow": {
+      "post": {
+        "tags": ["Generations", "MiniMax-H3 Ref2VA HyperFlow"],
+        "summary": "Submit a MiniMax-H3 Ref2VA HyperFlow job",
+        "description": "MiniMax-H3 Ref2VA with the HyperFlow 8-step adapter: the same request as `minimaxai/minimax-h3-ref2va`, generated in far fewer denoising steps, so faster, with somewhat different output.",
+        "operationId": "submit_v1_generations_videorebirthai_minimax_h3_ref2va_hyperflow_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsMiniMaxRef2vaRequest"
+              },
+              "examples": {
+                "example": {
+                  "value": {
+                    "prompt": "The plumeria from Picture 1 sways in the garden from Video 1 while the wren from Audio 2 sings nearby.",
+                    "images": [
+                      "https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg"
+                    ],
+                    "videos": [
+                      "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4"
+                    ],
+                    "audios": [
+                      "https://upload.wikimedia.org/wikipedia/commons/c/ce/Carolina_Wren_%28Thryothorus_ludovicianus%29_-_New_Jersey_2023-02-23.mp3"
+                    ],
+                    "duration": 5
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds; 60 today.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/generations/minimaxai/minimax-h3-fl2va": {
       "post": {
         "tags": [
@@ -1967,6 +2104,135 @@
             }
           }
         }
+      }
+    },
+    "/v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow": {
+      "post": {
+        "tags": ["Generations", "MiniMax-H3 FL2VA HyperFlow"],
+        "summary": "Submit a MiniMax-H3 FL2VA HyperFlow job",
+        "description": "MiniMax-H3 FL2VA with the HyperFlow 8-step adapter: the same request as `minimaxai/minimax-h3-fl2va`, generated in far fewer denoising steps, so faster, with somewhat different output.",
+        "operationId": "submit_v1_generations_videorebirthai_minimax_h3_fl2va_hyperflow_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationsMiniMaxFl2vaRequest"
+              },
+              "examples": {
+                "example": {
+                  "value": {
+                    "prompt": "The plumeria flower sways in a warm breeze as soft morning light moves across its petals.",
+                    "first_frame": "https://interactive-examples.mdn.mozilla.net/media/examples/plumeria.jpg",
+                    "duration": 5
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted and queued. Poll `GET /v1/jobs/{job_id}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A media URL violates this deployment's fetch policy: not `https`, a host outside the allowlist, or an address that isn't public.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This deployment does not serve that model.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "An input, inline or fetched, is over its limit: 30 MB per image, 50 MB per video, 15 MB per audio clip; or the request's inline (data URI) media total more than 64,000,000 characters (about 48 MB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is invalid for this model: an unknown field, a value out of range, or a conflicting combination; or an image URL couldn't be fetched or doesn't hold a supported image. Checked before queueing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "As many jobs are active as the queue holds (`max_queue_size`).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds; 60 today.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model is not serving yet, or the deployment holds as many job records as it can (`max_jobs`); delete finished jobs to free space.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/v1/generations/lightricks/ltx-2.3-fast": {
