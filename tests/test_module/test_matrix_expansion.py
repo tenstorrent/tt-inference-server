@@ -199,6 +199,12 @@ class TestVideoMatrixExpansion:
         "wan-i2v-lora-blackhole_galaxy",
         "wan-i2v-distill-blackhole_galaxy",
         "wan-i2v-anisora-blackhole_galaxy",
+        "wan-quad_galaxy",
+        "wan-i2v-quad_galaxy",
+        "wan-i2v-lightning-quad_galaxy",
+        "wan-i2v-lora-quad_galaxy",
+        "wan-i2v-distill-quad_galaxy",
+        "wan-i2v-anisora-quad_galaxy",
         "mochi-t3k",
         "mochi-galaxy",
         "mochi-p150x4",
@@ -214,6 +220,10 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
         "minimax-h3-t2va-fasth3-blackhole_galaxy",
         "minimax-h3-ref2va-fasth3-omni-blackhole_galaxy",
+        "minimax-h3-fl2va-quad_galaxy",
+        "minimax-h3-ref2va-quad_galaxy",
+        "minimax-h3-fl2va-lightx2v-quad_galaxy",
+        "minimax-h3-ref2va-lightx2v-quad_galaxy",
     }
     # The video models with sound run the generation API's video spec tests.
     SOUND_VIDEO_SUITE_IDS = (
@@ -226,6 +236,10 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
         "minimax-h3-t2va-fasth3-blackhole_galaxy",
         "minimax-h3-ref2va-fasth3-omni-blackhole_galaxy",
+        "minimax-h3-fl2va-quad_galaxy",
+        "minimax-h3-ref2va-quad_galaxy",
+        "minimax-h3-fl2va-lightx2v-quad_galaxy",
+        "minimax-h3-ref2va-lightx2v-quad_galaxy",
     )
 
     # Expected VideoGenerationLoadTest targets per expanded suite: the base

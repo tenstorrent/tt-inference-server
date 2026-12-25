@@ -57,7 +57,7 @@ def _run_video_generation_eval(ctx: MediaContext) -> dict:
     i2v_subset = (
         i2v_eval_subset(limit_samples_mode) if generation_mode == "I2V" else None
     )
-    num_prompts = i2v_eval_num_pairs(i2v_subset) if i2v_subset else 5
+    num_prompts = i2v_eval_num_pairs(i2v_subset, ctx.device) if i2v_subset else 5
     num_inference_steps = 40
     start_from = 0
     frame_sample_rate = 8

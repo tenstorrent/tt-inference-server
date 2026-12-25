@@ -45,6 +45,18 @@ templates:
       default_impl: true
       override_tt_config:
         trace_region_size: 30000000
+  metadata:
+    genmo/mochi-1-preview:
+      # The pipeline loads each component from its subfolder; model_index.json is not read.
+      hf_required_globs:
+        - "transformer/config.json"
+        - "transformer/*.safetensors"
+        - "text_encoder/config.json"
+        - "text_encoder/*.safetensors"
+        - "tokenizer/*"
+        - "vae/config.json"
+        - "vae/*.safetensors"
+        - "scheduler/scheduler_config.json"
   status: COMPLETE
 
 - weights:
@@ -123,6 +135,12 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   status: COMPLETE
 
 # Wan2.2 T2V as 4 MPI ranks on one Blackhole Galaxy: the multihost code path of the C++
@@ -177,6 +195,14 @@ templates:
       # is DBCache on; the server does not read this variable.
       env_vars:
         WAN22_DBCACHE: "on"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      # tt-metal turns DBCache on only for single-host I2V.
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
+        WAN22_DBCACHE: "off"
     - device: P150X4
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
@@ -235,6 +261,12 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   status: FUNCTIONAL
 
 - weights:
@@ -255,6 +287,12 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   status: FUNCTIONAL
 
 - weights:
@@ -277,6 +315,12 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   status: FUNCTIONAL
 
 - weights:
@@ -294,6 +338,12 @@ templates:
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536  # 64 * 1024
+      default_impl: true
+      env_vars:
+        TT_METAL_FABRIC_ROUTER_SYNC_TIMEOUT_MS: "120000"
   status: FUNCTIONAL
 
 # MiniMax-H3 first/last-keyframe-to-video-and-audio with the lightx2v 4-step Turbo adapter, on one
@@ -384,6 +434,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # MiniMax-H3 omni-reference-to-video-and-audio with the lightx2v Ref2VA Turbo 4-step adapter, on
@@ -467,6 +524,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # MiniMax-H3 text-to-video-and-audio with FastVideo's FastH3 4-step student, served as
@@ -709,6 +773,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # MiniMax-H3 omni-reference-to-video-and-audio at the base model's own 50 steps, served as
@@ -757,6 +828,13 @@ templates:
       env_vars:
         ARCH_NAME: blackhole
         MESH_DEVICE: "(4, 8)"
+    - device: QUAD_GALAXY
+      max_concurrency: 1
+      max_context: 65536
+      default_impl: true
+      env_vars:
+        ARCH_NAME: blackhole
+        MESH_DEVICE: "(4, 32)"
   status: EXPERIMENTAL
 
 # MiniMax-H3 first/last-keyframe-to-video-and-audio with the HyperFlow 8-step adapter, served as

@@ -560,12 +560,15 @@ def test_minimax_h3_adapter_dev_spec_serves_its_runner(
 ):
     templates = load_templates_from_yaml(MODEL_SPECS_DIR / "dev" / "video.yaml")
     template = next(t for t in templates if t.weights == [weights])
-    (spec,) = template.expand_to_specs()
+    (spec,) = (
+        s
+        for s in template.expand_to_specs()
+        if s.device_type == DeviceTypes.BLACKHOLE_GALAXY
+    )
 
     # MODEL in the container is the weights basename; each runner accepts only its own name.
     assert spec.model_name == weights.split("/")[1]
     assert spec.hf_weights_repo == "MiniMaxAI/MiniMax-H3"
-    assert spec.device_type == DeviceTypes.BLACKHOLE_GALAXY
     assert spec.device_model_spec.max_concurrency == 1
 
     env = spec.env_vars
