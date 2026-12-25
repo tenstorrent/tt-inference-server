@@ -161,12 +161,9 @@ routes:
 # Calls about a job that exists: status, download, cancel, delete, list.
 #
 # A media server keeps its jobs in its own memory, so only the server that
-# accepted a job can answer for it. Run ONE PROCESSOR NEXT TO EACH MEDIA SERVER
-# (`upstreams.media.url` pointing at that server, not at a Service in front of
-# all of them). A request that no route above takes and that matches a path
-# here is sent to every processor; each asks its own server, and the one that
-# holds the job answers. Nothing is queued behind a generation: a poll is
-# answered while the job it asks about is running.
+# accepted a job can answer for it. Assign each server to exactly one processor.
+# Use direct URLs in upstreams.media.url and additional_urls so the processor
+# can probe each local server and send the operation to the owner.
 #
 # The answer travels back like any other, so a download is held whole in
 # memory and is limited by `processor.max_response_bytes`; a caller can fetch a
@@ -181,6 +178,11 @@ jobs:
   timeout: 30s                 # sender: how long a job call waits for the answers
   processor_timeout: 5s        # sender: a processor silent for this long is away
   departure_grace: 2m          # sender: how long after that a job nobody has is 503, not 404
+  # Set stable processor.instance_id values and list them here to protect
+  # negative lookups when a sender starts while a data center is offline.
+  # expected_processors: [dc-east, dc-west]
+  owner_poll_timeout: 250ms    # at most half the remaining time before broadcasting
+  max_list_bytes: 64MiB        # aggregate array budget, excess replies count as missing
   owner_cache_capacity: 16384  # sender: status poll hints for 60s, 0 disables
   routes:
     # The generation API.

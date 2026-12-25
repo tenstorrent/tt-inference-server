@@ -442,17 +442,15 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery) {
         .min(Duration::from_millis(remaining_ms as u64));
 
     let started = Instant::now();
-    let result = topic
-        .upstream
-        .next()
-        .execute(
-            &env,
-            &topic.retry,
-            budget,
-            shared.max_response_bytes,
-            &topic.handles,
-        )
-        .await;
+    let result = upstream::Upstream::execute(
+        topic.upstream.candidates(),
+        &env,
+        &topic.retry,
+        budget,
+        shared.max_response_bytes,
+        &topic.handles,
+    )
+    .await;
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 

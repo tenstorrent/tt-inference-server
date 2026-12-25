@@ -145,9 +145,17 @@ pub struct Jobs {
     settle_window: Duration,
     roster: Mutex<Roster>,
     owner_cache_capacity: usize,
+    expected_processors: Vec<String>,
+    owner_poll_timeout: Duration,
+    max_list_bytes: usize,
     /// Bumped whenever a processor appears or falls silent.
     roster_version: watch::Sender<u64>,
-    waiting: DashMap<Uuid, mpsc::UnboundedSender<Completion>>,
+    waiting: DashMap<Uuid, Inbox>,
+}
+
+struct Inbox {
+    tx: mpsc::UnboundedSender<Completion>,
+    list_bytes_left: usize,
 }
 
 /// Removes a call from the waiting set however it ends.
@@ -178,6 +186,9 @@ impl Jobs {
             settle_window: config.heartbeat.0 * 2,
             roster: Mutex::default(),
             owner_cache_capacity: config.owner_cache_capacity,
+            expected_processors: config.expected_processors.clone(),
+            owner_poll_timeout: config.owner_poll_timeout.0,
+            max_list_bytes: config.max_list_bytes.as_usize(),
             roster_version: watch::Sender::new(0),
             waiting: DashMap::new(),
         })
@@ -284,8 +295,13 @@ impl Jobs {
         self.roster.lock().unwrap().live.keys().cloned().collect()
     }
 
-    fn is_live(&self, who: &str) -> bool {
-        self.roster.lock().unwrap().live.contains_key(who)
+    fn awaiting_answers(&self, answered: &HashSet<String>) -> bool {
+        self.roster
+            .lock()
+            .unwrap()
+            .live
+            .keys()
+            .any(|id| !answered.contains(id.as_ref()))
     }
 
     /// Time spent connecting to the broker does not count as listening.
@@ -301,23 +317,47 @@ impl Jobs {
     }
 
     /// Whether every server that could hold a job can be asked right now.
-    fn everyone_is_known(&self) -> bool {
-        self.everyone_is_settled() && self.roster.lock().unwrap().departed.is_empty()
+    fn everyone_is_known(&self, answered: &HashSet<String>) -> bool {
+        // Check membership and coverage together, including joins since publication.
+        let roster = self.roster.lock().unwrap();
+        self.everyone_is_settled()
+            && roster.departed.is_empty()
+            && self
+                .expected_processors
+                .iter()
+                .all(|id| roster.live.contains_key(id.as_str()))
+            && roster.live.keys().all(|id| answered.contains(id.as_ref()))
     }
 
     fn register(&self, id: Uuid) -> Waiting<'_> {
         let (tx, rx) = mpsc::unbounded_channel();
-        self.waiting.insert(id, tx);
+        self.waiting.insert(
+            id,
+            Inbox {
+                tx,
+                list_bytes_left: self.max_list_bytes,
+            },
+        );
         Waiting { jobs: self, id, rx }
     }
 
     /// Hand a processor's answer to the call waiting for it. `false` if nobody
     /// is: the call was already answered, or the caller gave up.
-    pub fn on_answer(&self, completion: Completion) -> bool {
-        match self.waiting.get(&completion.id) {
-            Some(tx) => tx.send(completion).is_ok(),
-            None => false,
+    pub fn on_answer(&self, mut completion: Completion) -> bool {
+        let Some(mut inbox) = self.waiting.get_mut(&completion.id) else {
+            return false;
+        };
+        // Charge before enqueueing. A burst of replies can arrive while the
+        // caller is still waiting for the broker to acknowledge publication.
+        if completion.verdict == Some(Verdict::List) && completion.outcome == Outcome::Ok {
+            if let Some(left) = inbox.list_bytes_left.checked_sub(completion.body.len()) {
+                inbox.list_bytes_left = left;
+            } else {
+                completion.body = Bytes::new();
+                completion.outcome = Outcome::ResponseTooLarge;
+            }
         }
+        inbox.tx.send(completion).is_ok()
     }
 
     pub fn waiting(&self) -> usize {
@@ -339,6 +379,28 @@ struct Tally {
     denied: Option<Completion>,
     unknown: usize,
     lists: Vec<Bytes>,
+}
+
+/// Append borrowed JSON elements one at a time, keeping each job byte-for-byte
+/// without building a second collection of parsed items.
+struct AppendJobs<'a>(&'a mut BytesMut);
+
+impl<'de> serde::de::Visitor<'de> for AppendJobs<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON array of jobs")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while let Some(item) = seq.next_element::<&RawValue>()? {
+            if self.0.len() > 1 {
+                self.0.put_u8(b',');
+            }
+            self.0.put_slice(item.get().as_bytes());
+        }
+        Ok(())
+    }
 }
 
 fn trim_trailing_slash(path: &str) -> &str {
@@ -374,6 +436,7 @@ impl Sender {
         &self,
         jobs: &Jobs,
         envelope: &RequestEnvelope,
+        key: &PollKey,
         owner: &str,
         remaining: Duration,
     ) -> Result<Option<Completion>, Rejected> {
@@ -391,8 +454,7 @@ impl Sender {
         let started = Instant::now();
         self.produce(record, waiting.id, &jobs.topic, remaining)
             .await?;
-        let wait =
-            (remaining.saturating_sub(started.elapsed()) / 2).min(Duration::from_millis(100));
+        let wait = (remaining.saturating_sub(started.elapsed()) / 2).min(jobs.owner_poll_timeout);
         match tokio::time::timeout(wait, waiting.rx.recv()).await {
             Ok(None) => Err(shutting_down()),
             Ok(Some(c))
@@ -401,6 +463,24 @@ impl Sender {
             {
                 Ok(Some(c))
             }
+            Ok(Some(c))
+                if c.processor == owner
+                    && matches!(c.verdict, Some(Verdict::NotMine | Verdict::Unknown)) =>
+            {
+                let mut roster = jobs.roster.lock().unwrap();
+                if roster
+                    .owners
+                    .get(key)
+                    .is_some_and(|(who, _)| who.as_ref() == owner)
+                {
+                    roster.owners.remove(key);
+                    jobs.cache.eviction.inc();
+                    jobs.cache.size.set(roster.owners.len() as i64);
+                }
+                Ok(None)
+            }
+            // A timeout says nothing about ownership. Keep the hint until
+            // discovery replaces it, the processor leaves or the TTL expires.
             _ => Ok(None),
         }
     }
@@ -501,7 +581,7 @@ impl Sender {
             }
             if let Some(owner) = hint {
                 if let Some(c) = self
-                    .poll_owner(jobs, &envelope, &owner, remaining())
+                    .poll_owner(jobs, &envelope, key, &owner, remaining())
                     .await?
                 {
                     if c.verdict == Some(Verdict::Denied) {
@@ -510,14 +590,6 @@ impl Sender {
                     }
                     self.metrics.job_call(&route.name, JobResult::Owner);
                     return self.owners_answer(c, id);
-                }
-                {
-                    let mut roster = jobs.roster.lock().unwrap();
-                    if roster.owners.get(key).is_some_and(|(who, _)| who == &owner) {
-                        roster.owners.remove(key);
-                        jobs.cache.eviction.inc();
-                        jobs.cache.size.set(roster.owners.len() as i64);
-                    }
                 }
                 jobs.cache.fallback.inc();
             }
@@ -540,10 +612,7 @@ impl Sender {
 
         let mut tally = Tally::default();
         loop {
-            let outstanding = expected
-                .iter()
-                .any(|who| !tally.answered.contains(&**who) && jobs.is_live(who));
-            if !outstanding {
+            if !jobs.awaiting_answers(&tally.answered) {
                 break;
             }
             tokio::select! {
@@ -551,6 +620,9 @@ impl Sender {
                     let Some(c) = answer else {
                         return Err(shutting_down());
                     };
+                    if tally.answered.contains(&c.processor) {
+                        continue;
+                    }
                     match c.verdict {
                         Some(Verdict::Owner) => {
                             if let Some(key) = poll_key {
@@ -604,7 +676,9 @@ impl Sender {
             return Ok(self.replay(c, id));
         }
         match tally.not_mine {
-            Some(not_found) if silent == 0 && tally.unknown == 0 && jobs.everyone_is_known() => {
+            Some(not_found)
+                if silent == 0 && tally.unknown == 0 && jobs.everyone_is_known(&tally.answered) =>
+            {
                 self.metrics.job_call(&route.name, JobResult::NotFound);
                 Ok(self.replay(not_found, id))
             }
@@ -634,6 +708,11 @@ impl Sender {
         id: Uuid,
     ) -> Result<Response<Body>, Rejected> {
         let missing = silent + tally.unknown;
+        let missing = if missing == 0 && !jobs.everyone_is_known(&tally.answered) {
+            1
+        } else {
+            missing
+        };
         if tally.lists.is_empty() {
             return match tally.not_mine {
                 // No server serves this list.
@@ -651,41 +730,27 @@ impl Sender {
                 }
             };
         }
-        let mut parsed: Vec<Vec<Box<RawValue>>> = Vec::with_capacity(tally.lists.len());
-        for list in &tally.lists {
-            match serde_json::from_slice(list) {
-                Ok(items) => parsed.push(items),
-                Err(_) => {
-                    return Err(reject(
+        // Removing the array brackets saves more than each extra separator.
+        let size = tally.lists.iter().map(Bytes::len).sum();
+        let mut joined = BytesMut::with_capacity(size);
+        joined.put_u8(b'[');
+        for list in tally.lists {
+            let mut json = serde_json::Deserializer::from_slice(&list);
+            serde::Deserializer::deserialize_seq(&mut json, AppendJobs(&mut joined))
+                .and_then(|()| json.end())
+                .map_err(|_| {
+                    reject(
                         Rejection::Internal,
                         ApiError::new(
                             StatusCode::BAD_GATEWAY,
                             "bad_list",
                             "a server's job list is not a JSON array",
                         ),
-                    ));
-                }
-            }
-        }
-        let items: Vec<&RawValue> = parsed.iter().flatten().map(|item| &**item).collect();
-        let size = items.iter().map(|i| i.get().len() + 1).sum::<usize>() + 2;
-        let mut joined = BytesMut::with_capacity(size);
-        joined.put_u8(b'[');
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                joined.put_u8(b',');
-            }
-            joined.put_slice(item.get().as_bytes());
+                    )
+                })?;
         }
         joined.put_u8(b']');
 
-        // During startup or a departure grace period, even a complete
-        // set of live replies may omit jobs. Report at least one missing.
-        let missing = if missing == 0 && !jobs.everyone_is_known() {
-            1
-        } else {
-            missing
-        };
         let mut response = Response::new(Body::new(joined.freeze()));
         response.headers_mut().insert(
             header::CONTENT_TYPE,

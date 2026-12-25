@@ -266,15 +266,22 @@ of them). Then:
 - **"Not found" only when every server said so.** The sender answers `404` (a server's own) once
   every processor has said `not_mine`. If one is silent, said `unknown`, or went away within
   `jobs.departure_grace`, the job may be on that server: the answer is `503 owner_unknown` with
-  `Retry-After: 2`. A job dies with its server, so after the grace time the answer is `404`.
-- The sender knows who "every processor" is because each one says "I am here" on the jobs topic
-  every `jobs.heartbeat`; one that is silent for `jobs.processor_timeout` is away. A processor
-  announces itself before it takes its first task, so no job can exist on a server the senders
-  have not heard of.
+  `Retry-After: 2`.
+- The sender learns processor IDs from heartbeats every `jobs.heartbeat`. A processor
+  silent for `jobs.processor_timeout` is away. Discovery tracks new arrivals while waiting
+  and checks membership again before accepting a negative answer.
+- **For a fixed fleet**, set stable `processor.instance_id` values and list them on every
+  sender under `jobs.expected_processors` (for example `[dc-east, dc-west]`). A missing
+  ID keeps negative lookups at 503 and lists marked incomplete, even after a sender restart
+  or expiry of the departure grace period. Update this list when retiring a processor.
+  The default empty list uses heartbeat discovery alone. A restarted sender cannot detect
+  a processor that has been offline since before startup in that mode.
 - **Lists** (`GET /v1/jobs`) are answered by every server and the JSON arrays are joined, each
   item byte for byte. If a server cannot be asked, the list holds the jobs of the others and the
   response carries `x-portal-list-incomplete: <n>`, the number of servers missing from it. If
-  none can be asked, the list fails (`503 servers_unavailable`).
+  none can be asked, the list fails (`503 servers_unavailable`). The sender charges the raw
+  arrays in arrival order against `jobs.max_list_bytes` (64 MiB per call) before queuing
+  replies. Arrays that do not fit count as missing. The merged body also fits this limit.
 - Job calls do not take a topic's `concurrency` slots (they have `jobs.concurrency` of their
   own), so a poll is answered while the generation it asks about is running.
 
@@ -298,17 +305,21 @@ What it costs, and what it does not do:
   config and unique processor ID per center. Servers share the upstream credentials and
   must have disjoint job IDs. Keep the same consumer group across centers. With no additional
   URLs the processor serves one server as before.
-  The processor distributes queued submissions round-robin and pins retries to the selected
-  server. It probes local servers concurrently, merges job lists and sends mutations only
-  to a confirmed owner. A targeted poll can reuse a local server hint for 60 seconds.
+  The processor distributes queued submissions round-robin and tries the next local server
+  on a retryable connection failure before sending. HTTP status retries stay on the same
+  server. A timeout or connection loss after dispatch never triggers failover. The processor
+  probes local servers concurrently, merges job lists and sends mutations only to a confirmed
+  owner. A targeted poll can reuse a local server hint for 60 seconds.
   A broadcast always searches afresh. Set `jobs.owner_cache_capacity: 0` on all processes
   to disable both caches. Concurrency limits are per processor, so consider the number of
   local servers when sizing them. A processor outage affects all its local servers.
 - **Status polls cache the owner, never the response.** After a successful poll, the sender
   remembers the processor for that route and job ID for 60 seconds. All processors still read
   the jobs topic, but only the named processor queries its server on a hit. A missing job,
-  an uncertain result or a slow reply (up to 100 ms after publish, capped at half the remaining budget)
+  an uncertain result or a slow reply (up to `jobs.owner_poll_timeout`, default 250 ms after publish,
+  capped at half the remaining budget)
   triggers fresh discovery within the original deadline. An authorization denial is final.
+  A timeout alone preserves the hint. A `not_mine` or `unknown` answer evicts it.
   A departed processor loses its entries. Lists, downloads and mutations keep their original
   broadcast behavior. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
   entries per sender). At capacity new jobs use discovery until space becomes available.

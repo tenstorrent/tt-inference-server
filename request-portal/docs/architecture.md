@@ -327,26 +327,29 @@ there:
   reaches one server, the owner, although every processor saw it. A status poll is the probe.
 - **Verdicts ride on completions.** A processor answers on the sender's completions partition
   with `tt-verdict`: `owner`, `not_mine`, `denied`, `unknown`, or `list`. The sender takes the
-  first `owner` or `denied` and does not wait for the rest.
+  first `owner`. During single-job discovery a denial waits for a possible owner elsewhere.
 - **"Not found" needs every processor.** A `404` is passed on only when every processor that was
-  there when the call went out said `not_mine`, none of them went away since, none said
+  there at publication or joined during discovery said `not_mine`, none of them went away since, none said
   `unknown`, and no processor left within `jobs.departure_grace`. Otherwise the answer is
   `503 owner_unknown`: the job may be on the server that did not answer. A wrong `404` makes a
   client drop a job that exists; a `503` makes it ask again.
 - **Presence tells the sender who "every processor" is.** Each processor produces a small record
   to the jobs topic every `jobs.heartbeat`, and the senders read the topic for those. A
   processor produces its first one, and is already reading the topic, before it takes its first
-  task: a job cannot exist on a server the senders do not know. A sender that has listened for
-  less than two heartbeats does not say "not found" yet.
+  task. The sender waits two heartbeat intervals before allowing a 404. For fixed fleets,
+  configure `jobs.expected_processors` with stable IDs so a processor that was already down
+  when the sender started cannot be missed. Otherwise the sender only knows observed IDs.
 - **Job calls have their own slots.** They do not draw on a topic's `concurrency`, or a poll
   would wait behind the generation it asks about.
 - **Lists are joined, and say when they are incomplete.** Each server lists its own jobs; the
-  sender concatenates the arrays without re-encoding an item. If a server cannot be asked, the
+  sender caps incoming arrays at `jobs.max_list_bytes` per call and appends each item without
+  re-encoding it. When a reply exceeds the remaining budget or a server cannot be asked, the
   caller still gets the jobs of the others, with `x-portal-list-incomplete` set to the number of
   servers left out. The body stays the API's plain array, so the header is the only mark.
 
-**What it costs.** Every call about a job costs a round trip through the brokers and one probe
-per server; nothing is remembered. A download is one completion: whole in memory at both ends,
+**What it costs.** Discovery costs a broker round trip and one probe per server. A targeted
+status poll uses a cached owner hint for up to `jobs.owner_poll_timeout` after publication,
+bounded by half the remaining time. A timeout preserves the hint and triggers discovery. A download is one completion: whole in memory at both ends,
 at most `processor.max_response_bytes`, and stored on the brokers for the retention of the
 completions topic. `Range` is passed to the owner, so a larger file can be fetched in pieces.
 

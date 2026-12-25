@@ -822,3 +822,44 @@ async fn a_job_path_without_a_jobs_section_has_no_route() {
     let r = h.request("GET", "/v1/jobs/job-a", &[], Bytes::new()).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn cold_sender_requires_configured_processors_even_if_never_seen() {
+    let jobs = format!("\n  expected_processors: [processor-0, processor-1]\n{JOBS}");
+    let mut f = Fleet::start_with(vec![job_api("a", &["a"]).await], &jobs).await;
+    assert_eq!(f.get("/v1/jobs/a").await.status, StatusCode::OK);
+    assert_eq!(code(&f.get("/v1/jobs/b").await), "owner_unknown");
+    assert_eq!(
+        f.get("/v1/jobs").await.header("x-portal-list-incomplete"),
+        "1"
+    );
+    f.add(job_api("b", &["b"]).await).await;
+    f.until("second processor joins", |f| {
+        f.metric("portal_sender_processors") == 2.0
+    })
+    .await;
+    assert_eq!(f.get("/v1/jobs/absent").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sender_caps_aggregate_list_and_marks_omitted_reply() {
+    let jobs = format!("\n  max_list_bytes: 5\n{JOBS}");
+    let server = || MockInference::start(|_| Answer::ok("[123]"));
+    let f = Fleet::start_with(vec![server().await, server().await], &jobs).await;
+    let list = f.get("/v1/jobs").await;
+    assert_eq!(list.header("x-portal-list-incomplete"), "1");
+    assert_eq!(list.text(), "[123]");
+}
+
+#[tokio::test]
+async fn a_refused_connection_uses_the_next_member() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let mut down = MockInference::start(|_| Answer::status(500, "unreachable")).await;
+    down.addr = socket.local_addr().unwrap();
+    let up = MockInference::start(|_| Answer::status(202, "accepted")).await;
+    let f = Fleet::grouped(vec![vec![down, up]], JOBS).await;
+    let response = f.call("POST", "/v1/generations/demo/video", &[]).await;
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(f.servers[1].calls(), 1);
+}

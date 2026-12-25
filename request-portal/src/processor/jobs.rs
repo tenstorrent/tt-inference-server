@@ -228,15 +228,15 @@ impl LocalOwners {
 impl JobsRuntime {
     async fn ask(&self, index: usize, env: &RequestEnvelope, shared: &Shared) -> CallResult {
         let left = Duration::from_millis((env.deadline_ms - now_ms()).max(0) as u64);
-        self.upstream.servers[index]
-            .execute(
-                env,
-                &self.once,
-                left,
-                shared.max_response_bytes,
-                &self.handles,
-            )
-            .await
+        super::upstream::Upstream::execute(
+            std::iter::once(&self.upstream.servers[index]),
+            env,
+            &self.once,
+            left,
+            shared.max_response_bytes,
+            &self.handles,
+        )
+        .await
     }
 
     async fn resolve(
