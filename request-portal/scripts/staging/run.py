@@ -80,9 +80,10 @@ class Live(Run):
                 "prefix": self.prefix,
             },
         )
+        # Even a failed create can leave a subset of our fresh names behind.
+        self.owned = names
         for cmd in ["create", "create", "list"]:
             sp.run([self.bin, "topics", cmd, "-c", self.ca], timeout=80, check=True)
-            self.owned = names
         meta = self.admincli.list_topics(timeout=15).topics
         for t in names:
             parts = meta[t].partitions
@@ -205,20 +206,38 @@ class Live(Run):
             c.close()
 
     def finish(self):
-        self.close()
-        if hasattr(self, "owned") and not self.a.keep_topics:
-            failed = []
-            for t, f in self.admincli.delete_topics(
-                self.owned, request_timeout=15
-            ).items():
-                try:
-                    f.result(20)
-                    self.dump("cleanup", {"topic": t, "deleted": True})
-                except (KafkaException, cf.TimeoutError):
-                    failed.append(t)
-                    self.dump("cleanup", {"topic": t, "deleted": False})
+        try:
+            self.close()
+        finally:
+            if not self.a.keep_topics:
+                self.cleanup_topics()
 
-            check(not failed, "cleanup failed for " + repr(failed))
+    def cleanup_topics(self):
+        failed = []
+        for topic in getattr(self, "owned", []):
+            row = {"topic": topic, "deleted": False}
+            try:
+                self.admincli.delete_topics([topic], request_timeout=15)[topic].result(
+                    20
+                )
+                row["deleted"] = True
+            except Exception as exc:  # noqa: BLE001 - continue with remaining topics
+                if (
+                    isinstance(exc, KafkaException)
+                    and exc.args
+                    and isinstance(exc.args[0], KafkaError)
+                    and exc.args[0].code() == KafkaError.UNKNOWN_TOPIC_OR_PART
+                ):
+                    row["absent"] = True
+                else:
+                    failed.append(topic)
+                    row["error"] = type(exc).__name__
+            try:
+                self.dump("cleanup", row)
+            except OSError:
+                print("Could not write cleanup evidence:", row, file=sys.stderr)
+                failed.append(topic)
+        check(not failed, "cleanup failed for " + repr(failed))
 
     def invalid(self):
         for t in ("bad topic!", self.topic("image"), self.topic("completions")):
@@ -494,6 +513,25 @@ class Live(Run):
             "load errors",
         )
 
+    def sample_liveness(self, mode):
+        # A transient probe failure must not abandon a running generation.
+        row = {"phase": mode, "utc": time.time()}
+        try:
+            status, _, raw = request_local(8000, "/tt-liveness", timeout=10)
+            row["status"] = status
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise TypeError("invalid liveness response")
+            ready, queue = data.get("model_ready"), data.get("queue_size")
+            row["ready"] = ready if type(ready) is bool else None
+            row["queue"] = queue if type(queue) is int else None
+            ok = status == 200 and ready is True and type(queue) is int
+        except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
+            row["error"] = type(exc).__name__
+            ok = False
+        self.dump("liveness", {**row, "ok": ok})
+        return ok
+
     def galaxy(self, direct):
         port = 8000 if direct else self.api
         mode = "direct" if direct else "portal"
@@ -527,26 +565,7 @@ class Live(Run):
             }
         )
 
-        def sample():
-            st, _, val = request_local(8000, "/tt-liveness", timeout=10)
-            d = json.loads(val)
-            self.dump(
-                "liveness",
-                {
-                    "phase": mode,
-                    "utc": time.time(),
-                    "status": st,
-                    "ready": d.get("model_ready"),
-                    "queue": d.get("queue_size"),
-                },
-            )
-            return (
-                st == 200
-                and d.get("model_ready") is True
-                and type(d.get("queue_size")) == int
-            )
-
-        check(sample(), "liveness missing readiness or queue size")
+        check(self.sample_liveness(mode), "liveness missing readiness or queue size")
         t = clock()
         r = call(path, payload, timeout=120)
         print(mode, "submit", r[0], flush=True)
@@ -558,7 +577,7 @@ class Live(Run):
         uri = "/v1/jobs/" + jid
         print("accepted", jid, rid, flush=True)
         while clock() - t < 400:
-            sample()
+            self.sample_liveness(mode)
             st, _, raw = call(uri)
             self.dump(
                 "poll",
@@ -627,7 +646,7 @@ class Live(Run):
                 "headers": {k: v for k, v in r[1].items() if k.startswith("x-portal-")},
             },
         }
-        check(sample(), "post-generation liveness")
+        check(self.sample_liveness(mode), "post-generation liveness")
         if not direct:
             check(rid, "missing portal id")
             req = self.records(lane)

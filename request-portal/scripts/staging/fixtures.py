@@ -61,7 +61,7 @@ class Media(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, status, val, **headers):
+    def send(self, status, val, *, retry_after=None):
         data = val if isinstance(val, bytes) else json.dumps(val).encode()
         self.send_response(status)
         self.send_header(
@@ -72,8 +72,11 @@ class Media(http.server.BaseHTTPRequestHandler):
         )
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Test-Node", self.server.node)
-        for k, v in headers.items():
-            self.send_header(k, v)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if status == 206:
+            self.send_header("Content-Range", "bytes 0-2/6")
+        if retry_after is not None:
+            self.send_header("Retry-After", str(int(retry_after)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -119,7 +122,7 @@ class Media(http.server.BaseHTTPRequestHandler):
                 job["status"] = "cancelled"
             elif suffix in ("/download", "/content/0"):
                 if self.headers.get("Range") == "bytes=0-2":
-                    return self.send(206, b"abc", **{"Content-Range": "bytes 0-2/6"})
+                    return self.send(206, b"abc")
                 return self.send(200, b"abcdef")
             elif self.command == "DELETE":
                 del s.jobs[jid]
@@ -135,9 +138,13 @@ class Media(http.server.BaseHTTPRequestHandler):
             seq = body.get("sequence", [202])
             code = seq[min(count - 1, len(seq) - 1)]
             if code != 202:
-                extra = {"Retry-After": str(body["after"])} if "after" in body else {}
+                after = body.get("after")
+                if "after" in body and (
+                    type(after) is not int or not 0 <= after <= 86400
+                ):
+                    return self.send(400, {"detail": "invalid retry delay"})
                 return self.send(
-                    code, {"detail": "synthetic-error", "tag": tag}, **extra
+                    code, {"detail": "synthetic-error", "tag": tag}, retry_after=after
                 )
             job = {"id": s.node + "-" + tag, "status": "in_progress", "node": s.node}
             s.jobs[job["id"]] = job

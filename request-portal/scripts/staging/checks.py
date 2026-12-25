@@ -4,6 +4,7 @@
 
 """Local checks for staging tooling. No broker or media server required."""
 
+import json
 import os
 import secrets
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from confluent_kafka import KafkaError, KafkaException
+from fixtures import IMG, request_local, start_mock
 
 from run import SCENARIOS, Live, options, watermarks
 
@@ -67,6 +69,107 @@ class Checks(unittest.TestCase):
         command.assert_called_once_with(
             [run.bin, "check", "-c", run.ca], check=True, timeout=30
         )
+
+    def test_retry_after(self):
+        server = start_mock("A")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for after in (1, 5, 3600, "1\r\nInjected: value", -1, True, None):
+            status, headers, _ = request_local(
+                server.server_port, IMG, {"sequence": [503], "after": after}
+            )
+            self.assertNotIn("injected", headers)
+            if type(after) is int and after > 0:
+                self.assertEqual(status, 503)
+                self.assertEqual(headers["retry-after"], str(after))
+            else:
+                self.assertEqual(status, 400)
+                self.assertNotIn("retry-after", headers)
+
+    @patch("run.AdminClient")
+    @patch("run.sp.run", side_effect=OSError)
+    def test_partial_create(self, command, admin):
+        run = Live(options(["smoke", "--run", *self.args]))
+        run.ca = run.work / "dc1.yml"
+        client = admin.return_value
+        client.list_topics.return_value.topics = {}
+        absent = Mock()
+        absent.result.side_effect = KafkaException(
+            KafkaError(KafkaError.UNKNOWN_TOPIC_OR_PART)
+        )
+        client.delete_topics.side_effect = lambda names, **_: {names[0]: absent}
+        with self.assertRaises(OSError):
+            run.provision()
+        run.finish()
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(
+            [c.args[0] for c in client.delete_topics.call_args_list],
+            [[run.topic(t)] for t in run.names],
+        )
+
+    @patch("run.AdminClient")
+    def test_collision(self, admin):
+        run = Live(options(["smoke", "--run", *self.args]))
+        admin.return_value.list_topics.return_value.topics = {run.topic("image"): None}
+        with self.assertRaisesRegex(RuntimeError, "collision"):
+            run.provision()
+        run.finish()
+        admin.return_value.delete_topics.assert_not_called()
+
+    def test_keep_topics(self):
+        run = Live(options(["smoke", "--keep-topics", *self.args]))
+        run.owned = [run.topic("image")]
+        run.admincli = Mock()
+        run.finish()
+        run.admincli.delete_topics.assert_not_called()
+
+    def test_cleanup_continues(self):
+        run = Live(options(["smoke", *self.args]))
+        run.owned = ["first", "second", "third"]
+        run.close = Mock(side_effect=OSError)
+        run.admincli = Mock()
+        bad = Mock()
+        bad.result.side_effect = RuntimeError
+        run.admincli.delete_topics.side_effect = [
+            OSError,
+            {"second": bad},
+            {"third": Mock()},
+        ]
+        with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+            run.finish()
+        rows = [
+            json.loads(line)
+            for line in (run.work / "cleanup.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([r["deleted"] for r in rows], [False, False, True])
+
+    @patch("run.request_local")
+    def test_probe_outage(self, request):
+        run = Live(options(["video", *self.args]))
+        healthy = (200, {}, b'{"model_ready":true,"queue_size":0}')
+        request.side_effect = [
+            healthy,
+            (202, {}, b'{"id":"v"}'),
+            TimeoutError,
+            (200, {}, b'{"status":"running"}'),
+            (503, {}, b"busy"),
+            (200, {}, b'{"status":"completed"}'),
+            (200, {}, b"0000ftyp"),
+            (200, {}, b"[]"),
+        ]
+        with patch("run.sp.run"), patch("run.time.sleep"), self.assertRaisesRegex(
+            RuntimeError, "post-generation liveness"
+        ):
+            run.galaxy(True)
+        rows = [
+            json.loads(line)
+            for line in (run.work / "liveness.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([r["ok"] for r in rows], [True, False, False, False])
+        self.assertEqual(rows[2]["status"], 503)
+        request.side_effect = [TimeoutError]
+        with self.assertRaisesRegex(RuntimeError, "liveness missing"):
+            run.galaxy(True)
 
     def test_leader_change(self):
         client = Mock()
