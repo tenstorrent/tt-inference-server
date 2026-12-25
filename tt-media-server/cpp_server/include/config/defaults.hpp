@@ -252,6 +252,13 @@ constexpr bool TTS_ENCODER_ENABLED = true;
 // <|speech_end|>; this bounds that runaway to a predictable truncation.
 constexpr uint32_t TTS_MAX_NEW_TOKENS = 0;
 
+// Texts longer than this many characters are cut at sentence ends into pieces
+// of at most this length, spoken one after another on the same stream (see
+// utils/tts_text_split.hpp). The TTS model drops words in long texts and can
+// stop before their end; pieces of a few hundred characters avoid both.
+// 0 = off: every text goes to the model whole.
+constexpr size_t TTS_SPLIT_CHARS = 0;
+
 // Speech sampling sent to blaze per request. Anything is better than leaving
 // it unset: the engine's default-constructed SamplingParams (1.0 / -1 / 1.0)
 // is untruncated sampling over the 65536-entry FSQ codebook, whose long

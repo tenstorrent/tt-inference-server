@@ -732,6 +732,8 @@ TtsConfig ttsEngineConfig() {
         envBool("TTS_ENCODER_ENABLED", defaults::TTS_ENCODER_ENABLED);
     cfg.maxNewTokens = static_cast<uint32_t>(
         envUlong("TTS_MAX_NEW_TOKENS", defaults::TTS_MAX_NEW_TOKENS));
+    cfg.splitChars = static_cast<size_t>(
+        envUlong("TTS_SPLIT_CHARS", defaults::TTS_SPLIT_CHARS));
 
     // Transport selection. Reject anything other than socket/tcp up front —
     // a typo here would otherwise silently fall back to shm and fail later

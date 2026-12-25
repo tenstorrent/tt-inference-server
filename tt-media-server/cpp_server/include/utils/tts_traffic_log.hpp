@@ -69,6 +69,10 @@ struct ArrivalInfo {
   // is the load signal: without it a replay cannot tell a burst from a trickle.
   size_t inflightOnArrival = 0;
   size_t capacity = 0;
+  // Pieces the text was split into (TTS_SPLIT_CHARS). Above 1 the record
+  // carries a "pieces" field and promptTokens counts every piece; at 1 the
+  // record is exactly as it was before splitting existed.
+  size_t pieces = 1;
 };
 
 // steady_clock now, in the units ArrivalInfo::receivedMonoUs expects.

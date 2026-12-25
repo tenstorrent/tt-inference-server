@@ -12,8 +12,10 @@
 #include <vector>
 
 #include "services/tts_admission.hpp"
+#include "utils/id_generator.hpp"
 #include "utils/logger.hpp"
 #include "utils/tts_delivery_lag.hpp"
+#include "utils/tts_text_split.hpp"
 #include "utils/tts_traffic_log.hpp"
 
 namespace tt::services {
@@ -68,6 +70,19 @@ TtsService::TtsService(config::TtsConfig config,
         "to at least {}.",
         ttsConfig.maxBatchSize, capacityLimit(), over, capacityLimit());
   }
+  if (ttsConfig.splitChars > 0) {
+    pieceRouter = std::make_unique<TtsPieceRouter>(
+        [this](const domain::tts::TtsTask& task) {
+          return this->queueManager->taskQueue->tryPush(
+              tt::ipc::tts::TtsIpcTask::fromDomainTask(task));
+        },
+        [] { return tt::utils::TaskIDGenerator::generate(); });
+    TT_LOG_INFO(
+        "[TtsService] TTS_SPLIT_CHARS={}: longer texts are spoken as pieces "
+        "of at most that many characters, cut at sentence ends, one after "
+        "another on the same stream",
+        ttsConfig.splitChars);
+  }
 }
 
 TtsService::~TtsService() { stop(); }
@@ -114,6 +129,9 @@ void TtsService::stop() {
     }
   }
   audioThreads.clear();
+  if (pieceRouter) {
+    pieceRouter->clear();
+  }
 
   std::vector<StreamCallback> callbacksToCancel;
   {
@@ -194,6 +212,18 @@ bool TtsService::generate(domain::tts::TtsRequest request,
   arrival.receivedMonoUs = receivedMonoUs;
   arrival.capacity = capacityLimit();
 
+  // A text over TTS_SPLIT_CHARS goes out as pieces on one stream. Its length
+  // in bytes is never below its length in characters, so a text that fits in
+  // bytes fits, and is not looked at.
+  if (pieceRouter && request.text.size() > ttsConfig.splitChars) {
+    std::vector<std::string> pieceTexts =
+        utils::tts_split::splitText(request.text, ttsConfig.splitChars);
+    if (pieceTexts.size() > 1) {
+      return generatePieces(request, std::move(pieceTexts), std::move(callback),
+                            arrival);
+    }
+  }
+
   // At capacity a request is turned away before its prompt is prepared, and
   // its record is written with the lock released: the audio thread takes this
   // lock for every chunk it delivers (see admitInOrder).
@@ -234,6 +264,74 @@ bool TtsService::generate(domain::tts::TtsRequest request,
   return true;
 }
 
+bool TtsService::generatePieces(const domain::tts::TtsRequest& request,
+                                std::vector<std::string> pieceTexts,
+                                StreamCallback callback,
+                                utils::tts_traffic::ArrivalInfo& arrival) {
+  using domain::tts::TtsTask;
+  const uint32_t streamId = request.task_id;
+  arrival.pieces = pieceTexts.size();
+  auto promptTokens = [](const std::vector<TtsTask>& pieces) {
+    size_t n = 0;
+    for (const auto& p : pieces) {
+      n += p.promptTokens.size();
+    }
+    return n;
+  };
+
+  // Admitted like one request: one place, however many pieces. Every piece's
+  // prompt is prepared here, on the request's thread, so the audio thread
+  // that sends the next piece only pushes it.
+  std::optional<TtsTask> first;
+  const AdmitResult admission = admitInOrder(
+      mutex, capacityLimit(), [this] { return callbacks.size(); },
+      [&] {
+        std::vector<TtsTask> pieces;
+        pieces.reserve(pieceTexts.size());
+        domain::tts::TtsRequest piece = request;
+        for (auto& text : pieceTexts) {
+          piece.text = std::move(text);
+          pieces.push_back(prepareTask(piece));
+        }
+        return pieces;
+      },
+      [&](std::vector<TtsTask>&& prepared, size_t inflight) {
+        arrival.inflightOnArrival = inflight;
+        arrival.promptTokens = promptTokens(prepared);
+        callbacks.emplace(streamId, std::move(callback));
+        first = pieceRouter->start(streamId, std::move(prepared));
+      },
+      [&](size_t inflight, const std::vector<TtsTask>* prepared) {
+        arrival.inflightOnArrival = inflight;
+        arrival.promptTokens =
+            prepared != nullptr ? promptTokens(*prepared) : 0;
+        utils::tts_traffic::onRejected(arrival, "rejected_capacity");
+      });
+  if (admission != AdmitResult::Admitted) {
+    throw QueueFullException{};
+  }
+  TT_LOG_INFO(
+      "[TtsService] Prepared TTS task task_id={} as {} pieces of at most {} "
+      "characters, promptTokens={} voiceWavPcm={}",
+      streamId, arrival.pieces, ttsConfig.splitChars, arrival.promptTokens,
+      first->voiceWavPcm.size());
+  utils::tts_traffic::onArrival(arrival);
+
+  // Only the first piece can be turned away here, before any audio: the
+  // same 429 an unsplit request gets. Later pieces wait for room instead.
+  if (!queueManager->taskQueue->tryPush(
+          tt::ipc::tts::TtsIpcTask::fromDomainTask(*first))) {
+    pieceRouter->forget(streamId);
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      callbacks.erase(streamId);
+    }
+    utils::tts_traffic::onFinish(streamId, "rejected_task_queue");
+    throw QueueFullException{};
+  }
+  return true;
+}
+
 void TtsService::cancel(uint32_t taskId) {
   StreamCallback callback;
   {
@@ -246,12 +344,20 @@ void TtsService::cancel(uint32_t taskId) {
   }
 
   TT_LOG_DEBUG("[TtsService] Cancel requested for TTS task {}", taskId);
+  // A split stream: the worker knows only the piece in flight; the pieces
+  // after it are never sent.
+  uint32_t workerTaskId = taskId;
+  if (pieceRouter) {
+    if (const auto inFlight = pieceRouter->cancel(taskId)) {
+      workerTaskId = *inFlight;
+    }
+  }
   if (cancelForwarder) {
     // A full cancel queue holds the cancel for a retry: dropping it would
     // leave the stream generating for a client that is gone.
     cancelForwarder->retry();
     const uint64_t before = cancelForwarder->deferred();
-    cancelForwarder->send(taskId);
+    cancelForwarder->send(workerTaskId);
     const uint64_t after = cancelForwarder->deferred();
     if (after != before && before % 1000 == 0) {  // first, then every 1000th
       TT_LOG_WARN(
@@ -296,6 +402,9 @@ void TtsService::audioLoop(size_t workerIndex) {
     if (cancelForwarder) {
       cancelForwarder->retry();
     }
+    if (pieceRouter) {
+      pieceRouter->retry();
+    }
     if (message.isFinal()) {
       finishRequest(message.task_id, message.finishReason());
       continue;
@@ -307,8 +416,16 @@ void TtsService::audioLoop(size_t workerIndex) {
               workerIndex);
 }
 
-bool TtsService::deliverEvent(uint32_t taskId,
-                              const domain::tts::TtsEvent& event) {
+bool TtsService::deliverEvent(uint32_t taskId, domain::tts::TtsEvent event) {
+  if (pieceRouter) {
+    if (auto* chunk = std::get_if<domain::tts::TtsAudioChunk>(&event)) {
+      if (const auto routed = pieceRouter->onChunk(taskId, chunk->chunkIndex)) {
+        taskId = routed->streamId;
+        chunk->task_id = routed->streamId;
+        chunk->chunkIndex = routed->chunkIndex;
+      }
+    }
+  }
   StreamCallback callback;
   {
     std::lock_guard<std::mutex> lock(mutex);
@@ -328,6 +445,14 @@ bool TtsService::deliverEvent(uint32_t taskId,
 
 void TtsService::finishRequest(uint32_t taskId,
                                domain::tts::TtsFinishReason reason) {
+  if (pieceRouter) {
+    if (const auto routed = pieceRouter->onFinal(taskId, reason)) {
+      if (!routed->streamEnds) {
+        return;  // the next piece has been sent; the stream goes on
+      }
+      taskId = routed->streamId;
+    }
+  }
   StreamCallback callback;
   {
     std::lock_guard<std::mutex> lock(mutex);

@@ -159,6 +159,10 @@ struct TtsConfig : RunnerConfigBase {
   // See defaults::TTS_MAX_NEW_TOKENS.
   uint32_t maxNewTokens = defaults::TTS_MAX_NEW_TOKENS;
 
+  // Longest text sent to the model as one request; longer texts are split
+  // into pieces on one stream. 0 = off. See defaults::TTS_SPLIT_CHARS.
+  size_t splitChars = defaults::TTS_SPLIT_CHARS;
+
   // Literal BOS token prepended to the compiled prompt; empty = none.
   // Resolved in ttsEngineConfig(). See defaults::TTS_BOS_TOKEN.
   std::string bosToken;

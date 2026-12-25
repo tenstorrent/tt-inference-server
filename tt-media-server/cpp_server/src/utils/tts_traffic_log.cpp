@@ -131,6 +131,7 @@ struct Record {
   uint32_t voiceSampleRateHz = 0;
   uint16_t voiceChannels = 0;
   size_t promptTokens = 0;
+  size_t pieces = 1;
   uint32_t sampleRateHz = 0;
   uint64_t ttfcUs = 0;
   std::vector<uint64_t> chunkOffsetsUs;
@@ -314,6 +315,9 @@ class TrafficLog {
       j["voice_channels"] = r.voiceChannels;
     }
     j["prompt_tokens"] = static_cast<Json::UInt64>(r.promptTokens);
+    if (r.pieces > 1) {
+      j["pieces"] = static_cast<Json::UInt64>(r.pieces);
+    }
 
     j["outcome"] = outcome;
     j["total_us"] = static_cast<Json::UInt64>(totalUs);
@@ -427,6 +431,7 @@ Record makeRecord(const ArrivalInfo& info) {
     r.voiceHashHex = voiceHash(*info.voicePcm, info.voiceSampleRateHz, info.voiceChannels);
   }
   r.promptTokens = info.promptTokens;
+  r.pieces = info.pieces;
   return r;
 }
 
