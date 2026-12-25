@@ -27,10 +27,9 @@ const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
                            {"p150x4", {1, 4}}, {"p150x8", {2, 4}},
                            {"p300x2", {2, 2}}, {"galaxy_quad", {4, 32}}};
-const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},         {"galaxy", {4, 8}},
-                             {"bh-galaxy", {4, 8}},   {"p150x4", {1, 4}},
-                             {"p150x8", {2, 4}},      {"p300x2", {2, 2}},
-                             {"galaxy_quad", {4, 32}}};
+const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},       {"galaxy", {4, 8}},
+                             {"bh-galaxy", {4, 8}}, {"p150x4", {1, 4}},
+                             {"p150x8", {2, 4}},    {"p300x2", {2, 2}}};
 Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
@@ -41,8 +40,7 @@ const Meshes LTX_MESHES = {{"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}};
 const Meshes BH_GALAXY_MESHES = {{"bh-galaxy", {4, 8}},
                                  {"galaxy_quad", {4, 32}}};
 
-const Meshes H3_MESHES = {{"galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
-const Meshes H3_LIGHT_MESHES = {
+const Meshes H3_MESHES = {
     {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}}, {"galaxy_quad", {4, 32}}};
 
 ModelSpec video(std::string log, Meshes meshes, std::string checkpoint) {
@@ -75,7 +73,7 @@ const Entry ENTRIES[] = {
      [](const RunnerConfig& c) {
        auto s = video("Wan22-I2V", withoutN150(WAN_MESHES), WAN_I2V);
        s.untracedDevices = {"t3k"};  // same pipeline, same mesh as T2V
-       return make<WanI2VModel>(c, s);
+       return make<WanI2VA14BModel>(c, s);
      }},
     // MiniMax-H3
     {"tt-minimax-h3-fl2va",
@@ -91,13 +89,12 @@ const Entry ENTRIES[] = {
     {"tt-minimax-h3-fl2va-lightx2v",
      [](const RunnerConfig& c) -> std::unique_ptr<DiTModel> {
        return std::make_unique<LightX2VModel<MiniMaxFL2VAModel>>(
-           c, video("MiniMaxH3-FL2VA-LightX2V", H3_LIGHT_MESHES, H3), 6.0, 3.0);
+           c, video("MiniMaxH3-FL2VA-LightX2V", H3_MESHES, H3), 6.0, 3.0);
      }},
     {"tt-minimax-h3-ref2va-lightx2v",
      [](const RunnerConfig& c) -> std::unique_ptr<DiTModel> {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
-           c, video("MiniMaxH3-Ref2VA-LightX2V", H3_LIGHT_MESHES, H3), 12.0,
-           3.0);
+           c, video("MiniMaxH3-Ref2VA-LightX2V", H3_MESHES, H3), 12.0, 3.0);
      }},
     {"tt-wan2.2-i2v-anisora",
      [](const RunnerConfig& c) {
@@ -125,6 +122,16 @@ const Entry ENTRIES[] = {
     {"tt-mochi-1",
      [](const RunnerConfig& c) {
        return make<MochiModel>(c, video("Mochi1", MOCHI_MESHES, MOCHI));
+     }},
+    {"tt-minimax-h3-fl2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxFL2VAModel>>(
+           c, video("MiniMaxH3-FL2VA-HyperFlow", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-ref2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxRef2VAModel>>(
+           c, video("MiniMaxH3-Ref2VA-HyperFlow", H3_MESHES, H3));
      }},
     // LTX-2.3
     {"tt-ltx-2.3-distilled",

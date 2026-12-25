@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # 1280x720 on Galaxy-class meshes (>= 32 chips), 832x480 on the rest.
 WAN22_NUM_FRAMES = 81
 WAN22_FPS = 16
-WAN22_LARGE_MESH_DEVICES = frozenset({"GALAXY", "BLACKHOLE_GALAXY"})
+WAN22_LARGE_MESH_DEVICES = frozenset({"GALAXY", "BLACKHOLE_GALAXY", "QUAD_GALAXY"})
 WAN22_LARGE_MESH_SIZE = (1280, 720)
 WAN22_SMALL_MESH_SIZE = (832, 480)
 # A deployment that sets WAN22_RESOLUTION serves that size whatever its mesh.

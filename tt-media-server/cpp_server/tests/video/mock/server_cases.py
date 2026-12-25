@@ -78,11 +78,21 @@ def wait_for(base, token, job_id, wanted, timeout=60):
 def check_auth(base, token):
     for label, tok in (("no token", None), ("wrong token", "wrong-" + token)):
         status, _, payload = raw(base, "POST", GEN, {"prompt": "x"}, tok)
-        note(status == 401, f"401 POST {label}", f"status={status}")
+        note(
+            status == 401 and isinstance(payload.get("detail"), str),
+            f"401 POST {label}, with a string detail",
+            f"status={status} detail={payload.get('detail')!r}",
+        )
         status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=tok)
         note(status == 401, f"401 GET jobs {label}", f"status={status}")
     status, _, _ = raw(base, "GET", "/v1/videos/jobs", token=token)
     note(status == 200, "200 with a valid token", f"status={status}")
+    status, _, payload = raw(base, "GET", "/v1/no-such-route", token=token)
+    note(
+        status == 404 and isinstance(payload.get("detail"), str),
+        "404 for an unknown path, with a string detail",
+        f"status={status} detail={payload.get('detail')!r}",
+    )
 
 
 def task_counts(base):
@@ -667,7 +677,11 @@ def post_form(base, path, fields, files, token):
 
 
 def detail(payload):
-    return payload.get("detail") or payload.get("error", {}).get("message", "")
+    """The error message; the messages of a ValidationError list, joined."""
+    found = payload.get("detail") or payload.get("error", {}).get("message", "")
+    if isinstance(found, list):
+        return " | ".join(str(e.get("msg", "")) for e in found if isinstance(e, dict))
+    return found
 
 
 def expect(base, token, name, path, body, status, text=None):
@@ -1161,6 +1175,20 @@ def start_media_server():
                 self.send(302, headers={"Location": "/loop.png"})
             elif path == "/missing.png":
                 self.send(404, b"gone")
+            elif path == "/chunked.png":
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                # Leave the stream unfinished. Waiting for EOF instead of
+                # enforcing the cap while reading would give a fetch error.
+                try:
+                    for _ in range(33):
+                        self.wfile.write(b"10000\r\n" + b"x" * 65536 + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             elif path == "/huge.png":
                 self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
             elif path == "/page.png":
@@ -1262,6 +1290,15 @@ def check_media_url(base, token):
         expect(
             base,
             token,
+            "media url: a chunked body over the cap is 413",
+            I2V,
+            body(f"{here}/chunked.png"),
+            413,
+            "download cap",
+        )
+        expect(
+            base,
+            token,
             "media url: an HTML page is 422 by its content type",
             I2V,
             body(f"{here}/page.png"),
@@ -1349,6 +1386,7 @@ def check_media_url(base, token):
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
 H3_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
 H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
+LTX_GENERATIONS = "/v1/generations/lightricks/ltx-2.3-fast"
 
 
 def fetch_bytes(base, path, token):
@@ -1431,6 +1469,12 @@ def check_generations_job(base, token, label, submit_path, body, models, downloa
     )
     code, _, _ = raw(base, "GET", f"/v1/jobs/{jid}/content/1", token=token)
     note(code == 404, f"{label}: there is no second output", f"status={code}")
+    code, _, payload = raw(base, "POST", f"/v1/jobs/{jid}/cancel", token=token)
+    note(
+        code == 409 and payload.get("detail") == "Job is already completed",
+        f"{label}: cancelling a completed job is a 409",
+        f"status={code} detail={payload.get('detail')!r}",
+    )
     code, _, _ = raw(
         base, "GET", "/v1/jobs/00000000-0000-0000-0000-000000000000", token=token
     )
@@ -1472,32 +1516,69 @@ def check_wan_generations(base, token):
         body,
         202,
     )
-    expect(
+    # The output reports the seed chosen for a request without one, and has no
+    # sound; a final job says when it expires.
+    status, job = expect(
         base,
         token,
-        "generations i2v: a size the pipeline is not built for",
+        "generations i2v: a request without a seed",
         WAN_GENERATIONS,
-        {**body, "size": "720p"},
-        422,
-        "serves only size=480p",
+        {k: v for k, v in body.items() if k != "seed"},
+        202,
     )
-    expect(
-        base,
-        token,
-        "generations i2v: an unknown field",
-        WAN_GENERATIONS,
-        {**body, "num_inference_steps": 4},
-        422,
-        "Extra inputs are not permitted",
-    )
-    expect(
+    if status == 202:
+        done = poll_generations_job(base, token, job.get("id", ""))
+        output = (done.get("outputs") or [{}])[0]
+        seed = output.get("seed")
+        note(
+            isinstance(seed, int) and 0 <= seed <= 2**31 - 1,
+            "generations i2v: the output reports the seed chosen",
+            f"seed={seed!r}",
+        )
+        note(
+            "audio" in output and output["audio"] is None,
+            "generations i2v: the output has no audio",
+            f"output={output}",
+        )
+        completed_at = done.get("completed_at")
+        note(
+            isinstance(completed_at, int)
+            and done.get("expires_at") == completed_at + 86400,
+            "generations i2v: expires_at is completed_at + 24 h",
+            f"completed_at={completed_at} expires_at={done.get('expires_at')}",
+        )
+        raw(base, "DELETE", f"/v1/jobs/{job.get('id', '')}", token=token)
+    for name, changed, fields in (
+        ("a size the pipeline is not built for", {"size": "720p"}, ["size"]),
+        ("an unknown field", {"num_inference_steps": 4}, ["num_inference_steps"]),
+        (
+            "every problem is reported",
+            {"aspect_ratio": "4:3", "size": "1080p"},
+            ["aspect_ratio", "size"],
+        ),
+        ("bare base64 is not a frame", {"last_frame": "QUJD"}, ["last_frame"]),
+        ("a seed above int32", {"seed": 2**31}, ["seed"]),
+        (
+            "a first_frame that is not an image",
+            {"first_frame": "data:image/png;base64,bm90IGFuIGltYWdl"},
+            ["first_frame"],
+        ),
+    ):
+        expect_fields(
+            base,
+            token,
+            f"generations i2v: {name}",
+            {**body, **changed},
+            fields,
+            WAN_GENERATIONS,
+        )
+    expect_fields(
         base,
         token,
         "generations i2v: first_frame is required",
-        WAN_GENERATIONS,
         {k: v for k, v in body.items() if k != "first_frame"},
-        422,
-        "first_frame",
+        ["first_frame"],
+        WAN_GENERATIONS,
     )
     expect(
         base,
@@ -1511,11 +1592,155 @@ def check_wan_generations(base, token):
     expect(
         base,
         token,
+        "generations i2v: the LTX route is not served here",
+        LTX_GENERATIONS,
+        {"prompt": "p"},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
         "generations i2v: the MiniMax route is not served here",
         H3_GENERATIONS,
         {"prompt": "p", "images": [frame]},
         404,
         "does not serve",
+    )
+
+
+# ---- the generations API of LTX-2.3 distilled (phase ltx) ---------------------------
+
+
+def error_fields(payload):
+    """The fields a ValidationError ``detail`` names, or None if it is not one."""
+    found = payload.get("detail")
+    if not isinstance(found, list) or not all(
+        isinstance(e, dict)
+        and isinstance(e.get("loc"), list)
+        and isinstance(e.get("msg"), str)
+        and isinstance(e.get("type"), str)
+        for e in found
+    ):
+        return None
+    # The field: ("body", field) or ("body", field, index); ("body",) for the body.
+    return sorted(str(e["loc"][1] if len(e["loc"]) > 1 else e["loc"][0]) for e in found)
+
+
+def expect_fields(base, token, name, body, fields, path=LTX_GENERATIONS):
+    status, _, payload = raw(base, "POST", path, body, token)
+    got = error_fields(payload)
+    note(
+        status == 422 and got == sorted(fields),
+        name,
+        f"status={status} fields={got} (want {sorted(fields)})",
+    )
+
+
+def check_ltx_generations(base, token):
+    """LTX-2.3 distilled deployment: the generations API the spec tests use."""
+    body = {"prompt": "a fishing boat at dawn", "seed": 42}
+    for label, tok in (("no token", None), ("wrong token", "wrong-" + token)):
+        status, _, _ = raw(base, "POST", LTX_GENERATIONS, body, tok)
+        note(status == 401, f"generations ltx: 401 with {label}", f"status={status}")
+    check_generations_job(
+        base,
+        token,
+        "generations ltx",
+        LTX_GENERATIONS,
+        body,
+        ("lightricks/ltx-2.3-fast",),
+        download=True,
+    )
+
+    # The output describes the one shape, its sound, and the seed chosen for a
+    # request without one; a final job says when it expires.
+    status, job = expect(
+        base,
+        token,
+        "generations ltx: a request without a seed",
+        LTX_GENERATIONS,
+        {"prompt": "a fishing boat at dawn", "duration": 6, "fps": 25},
+        202,
+    )
+    if status == 202:
+        done = poll_generations_job(base, token, job.get("id", ""))
+        output = (done.get("outputs") or [{}])[0]
+        want = {"width": 1920, "height": 1088, "fps": 25, "num_frames": 153}
+        note(
+            all(output.get(k) == v for k, v in want.items())
+            and abs(output.get("duration", 0) - 6.12) < 1e-6,
+            "generations ltx: the output is 1920x1088, 153 frames at 25 fps",
+            f"output={output}",
+        )
+        note(
+            output.get("audio")
+            == {"codec": "aac", "sample_rate": 48000, "channels": 2},
+            "generations ltx: the output has its AAC track",
+            f"audio={output.get('audio')}",
+        )
+        seed = output.get("seed")
+        note(
+            isinstance(seed, int) and 0 <= seed <= 2**31 - 1,
+            "generations ltx: the output reports the seed chosen",
+            f"seed={seed!r}",
+        )
+        completed_at = done.get("completed_at")
+        note(
+            isinstance(completed_at, int)
+            and done.get("expires_at") == completed_at + 86400,
+            "generations ltx: expires_at is completed_at + 24 h",
+            f"completed_at={completed_at} expires_at={done.get('expires_at')}",
+        )
+        raw(base, "DELETE", f"/v1/jobs/{job.get('id', '')}", token=token)
+
+    expect_fields(
+        base, token, "generations ltx: prompt is required", {"seed": 1}, ["prompt"]
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: an unknown field",
+        {**body, "num_inference_steps": 8},
+        ["num_inference_steps"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: every problem is reported",
+        {**body, "aspect_ratio": "9:16", "size": "4K"},
+        ["aspect_ratio", "size"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: a duration it does not serve",
+        {**body, "duration": 5},
+        ["duration"],
+    )
+    expect_fields(
+        base,
+        token,
+        "generations ltx: a seed above int32",
+        {**body, "seed": 2**31},
+        ["seed"],
+    )
+    expect(
+        base,
+        token,
+        "generations ltx: the Wan2.2 I2V route is not served here",
+        WAN_GENERATIONS,
+        {"prompt": "p", "first_frame": "data:image/png;base64,QUJD"},
+        404,
+        "does not serve",
+    )
+    expect(
+        base,
+        token,
+        "generations ltx: the text route stays open",
+        GEN,
+        {"prompt": "a stream"},
+        202,
     )
 
 
@@ -1651,24 +1876,45 @@ def check_h3_generations(base, token):
         404,
         "does not serve that model",
     )
-    expect(
+    check_h3_output(
         base,
         token,
-        "generations ref2va: an unknown field",
+        "generations ref2va",
         H3_GENERATIONS,
-        {**body, "first_frame": frame},
-        422,
-        "Extra inputs are not permitted",
+        {"prompt": "a stream", "images": [frame], "aspect_ratio": "3:4"},
+        (768, 1024),
     )
-    expect(
-        base,
-        token,
-        "generations ref2va: images must be a list",
-        H3_GENERATIONS,
-        {**body, "images": frame},
-        422,
-        "images must be a list",
-    )
+    for name, changed, fields in (
+        ("an unknown field", {"first_frame": frame}, ["first_frame"]),
+        ("images must be a list", {"images": frame}, ["images"]),
+        ("too many images", {"images": [frame] * 10}, ["images"]),
+        ("bare base64 is not an image", {"images": ["QUJD"]}, ["images"]),
+        ("a blank prompt", {"prompt": "   "}, ["prompt"]),
+        (
+            "adaptive has no frame to follow",
+            {"aspect_ratio": "adaptive"},
+            ["aspect_ratio"],
+        ),
+        (
+            "every problem is reported",
+            {"aspect_ratio": "2:1", "size": "4K"},
+            ["aspect_ratio", "size"],
+        ),
+        ("a duration below 4 s", {"duration": 3}, ["duration"]),
+        (
+            "an image that is not one",
+            {"images": [frame, "data:image/png;base64,bm90IGFuIGltYWdl"]},
+            ["images"],
+        ),
+    ):
+        expect_fields(
+            base,
+            token,
+            f"generations ref2va: {name}",
+            {**body, **changed},
+            fields,
+            H3_GENERATIONS,
+        )
     expect(
         base,
         token,
@@ -1687,6 +1933,43 @@ def check_h3_generations(base, token):
         404,
         "does not serve",
     )
+
+
+def check_h3_output(base, token, label, path, body, shape):
+    """A MiniMax-H3 output: its canvas, 5 s at 24 fps, AAC, the seed chosen."""
+    status, job = expect(
+        base, token, f"{label}: a request without a seed", path, body, 202
+    )
+    if status != 202:
+        return
+    done = poll_generations_job(base, token, job.get("id", ""))
+    output = (done.get("outputs") or [{}])[0]
+    want = {"width": shape[0], "height": shape[1], "fps": 24, "num_frames": 124}
+    note(
+        all(output.get(k) == v for k, v in want.items())
+        and abs(output.get("duration", 0) - 124 / 24) < 1e-6,
+        f"{label}: the output is {shape[0]}x{shape[1]}, 124 frames at 24 fps",
+        f"output={output}",
+    )
+    note(
+        output.get("audio") == {"codec": "aac", "sample_rate": 32000, "channels": 2},
+        f"{label}: the output has its AAC track",
+        f"audio={output.get('audio')}",
+    )
+    seed = output.get("seed")
+    note(
+        isinstance(seed, int) and 0 <= seed <= 2**31 - 1,
+        f"{label}: the output reports the seed chosen",
+        f"seed={seed!r}",
+    )
+    completed_at = done.get("completed_at")
+    note(
+        isinstance(completed_at, int)
+        and done.get("expires_at") == completed_at + 86400,
+        f"{label}: expires_at is completed_at + 24 h",
+        f"completed_at={completed_at} expires_at={done.get('expires_at')}",
+    )
+    raw(base, "DELETE", f"/v1/jobs/{job.get('id', '')}", token=token)
 
 
 def check_fl2va(base, token):
@@ -1833,60 +2116,65 @@ def check_fl2va_generations(base, token):
         404,
         "does not serve that model",
     )
-    expect(
+    # An adaptive output follows its keyframe (320x256 -> 960x768); a ratio
+    # sets the canvas of a text-only one.
+    check_h3_output(
         base,
         token,
-        "generations fl2va: an unknown field",
+        "generations fl2va (adaptive)",
         FL2VA_GENERATIONS,
-        {"prompt": "p", "images": [frame]},
-        422,
-        "Extra inputs are not permitted",
+        {"prompt": "a stream", "last_frame": frame},
+        (960, 768),
     )
-    expect(
+    check_h3_output(
         base,
         token,
-        "generations fl2va: a ratio other than adaptive with a frame",
+        "generations fl2va (text only)",
         FL2VA_GENERATIONS,
-        {"prompt": "p", "first_frame": frame, "aspect_ratio": "16:9"},
-        422,
-        "'adaptive'",
+        {"prompt": "a stream", "aspect_ratio": "21:9"},
+        (1536, 672),
     )
-    expect(
-        base,
-        token,
-        "generations fl2va: adaptive without a frame",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "aspect_ratio": "adaptive"},
-        422,
-        "needs first_frame or last_frame",
-    )
-    expect(
-        base,
-        token,
-        "generations fl2va: a size tier that is not served",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "size": "480p"},
-        422,
-        "size must be '768p'",
-    )
-    expect(
-        base,
-        token,
-        "generations fl2va: first_frame must be a URL or a data URI",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "first_frame": "not a data uri"},
-        422,
-        "first_frame",
-    )
-    expect(
-        base,
-        token,
-        "generations fl2va: a keyframe under 256 pixels",
-        FL2VA_GENERATIONS,
-        {"prompt": "p", "first_frame": "data:image/png;base64," + png_b64(100, 100)},
-        422,
-        "each side must be from 256 to 5760",
-    )
+    small = "data:image/png;base64," + png_b64(100, 100)
+    for name, body, fields in (
+        ("an unknown field", {"prompt": "p", "images": [frame]}, ["images"]),
+        (
+            "a ratio other than adaptive with a frame",
+            {"prompt": "p", "first_frame": frame, "aspect_ratio": "16:9"},
+            ["body"],
+        ),
+        (
+            "adaptive without a frame",
+            {"prompt": "p", "aspect_ratio": "adaptive"},
+            ["body"],
+        ),
+        ("a size tier that is not served", {"prompt": "p", "size": "480p"}, ["size"]),
+        (
+            "first_frame must be a URL or a data URI",
+            {"prompt": "p", "first_frame": "not a data uri"},
+            ["first_frame"],
+        ),
+        (
+            "a first_frame under 256 pixels",
+            {"prompt": "p", "first_frame": small, "last_frame": frame},
+            ["first_frame"],
+        ),
+        (
+            "a last_frame under 256 pixels",
+            {"prompt": "p", "last_frame": small},
+            ["last_frame"],
+        ),
+        (
+            "a first_frame wider than 4:1",
+            {
+                "prompt": "p",
+                "first_frame": "data:image/png;base64," + png_b64(1280, 256),
+            },
+            ["first_frame"],
+        ),
+    ):
+        expect_fields(
+            base, token, f"generations fl2va: {name}", body, fields, FL2VA_GENERATIONS
+        )
     expect(
         base,
         token,
@@ -1934,6 +2222,7 @@ def main():
             "media-url",
             "ref2va",
             "fl2va",
+            "ltx",
             "s3",
             "s3-fail",
         ],
@@ -1989,6 +2278,8 @@ def main():
         elif args.phase == "fl2va":
             check_fl2va(base, token)
             check_fl2va_generations(base, token)
+        elif args.phase == "ltx":
+            check_ltx_generations(base, token)
         elif args.phase == "s3":
             check_s3_publish(base, token, args.store_url)
         elif args.phase == "s3-fail":

@@ -30,8 +30,27 @@ constexpr long WAN22_ANISORA_BH_TRACE_REGION_BYTES = 200'000'000;
 constexpr long WAN22_DISTILL_BH_TRACE_REGION_BYTES = 200'000'000;
 constexpr double WAN22_LIGHTNING_BOUNDARY_RATIO = 0.875;
 
+// The generations runner of Wan2.2 I2V A14B (generation_runners.py
+// TTWan22I2VA14BRunner).
+constexpr double WAN22_I2V_A14B_GUIDANCE_SCALE = 3.5;
+constexpr double WAN22_I2V_A14B_FLOW_SHIFT = 5.0;
+/** Per spatial bucket traced, each expert has one trace without DBCache and
+ *  three with it. */
+constexpr long WAN22_TRACE_REGION_BYTES_PER_BUCKET = 256L * 1024 * 1024;
+
 /** (height, width): 720p on Galaxy-class meshes, 480p on smaller ones. */
 std::pair<int, int> wan22Resolution(MeshShape mesh);
+
+/** The (width, height) sizes Wan2.2 I2V and its fine-tunes serve on a mesh,
+ *  the default first: tt-metal's served_resolutions
+ *  (models/tt_dit/pipelines/wan/policy.py), with the quad held to 720p as the
+ *  Python runner holds it (its SDPA chunk table has no 480p entry). */
+std::vector<std::pair<int, int>> wan22I2VServedSizes(MeshShape mesh,
+                                                     bool blackhole);
+
+/** Whether a DEVICE value names a Blackhole system; for code that runs before
+ *  a device is opened. */
+bool isBlackholeDevice(const std::string& device);
 
 /** Wan2.2 text-to-video. The base of the family: same resolution, fabric and
  *  call arguments; the fine-tunes override what differs. */
@@ -58,20 +77,50 @@ class WanModel : public DiTModel {
   int stepsFor(const DiTRequest& request) const override;
 };
 
-/** Image-conditioned Wan2.2: image_prompts go to the pipeline. */
+/** Image-conditioned Wan2.2: image_prompts go to the pipeline. One pipeline
+ *  for every size the mesh serves (wan22I2VServedSizes), the size picked per
+ *  request; the fine-tunes subclass the same tt-metal pipeline. */
 class WanI2VModel : public WanModel {
  public:
   WanI2VModel(RunnerConfig config, ModelSpec spec)
       : WanModel(std::move(config), std::move(spec)) {}
   std::string adapterName() const override { return "wan_i2v"; }
+  Json::Value adapterOptions(const HostEnv& host) const override;
   Json::Value buildCall(const DiTRequest& request) const override;
+  DeviceParams deviceParams(const HostEnv& host) const override;
+  std::vector<DiTRequest> warmupRequests(const HostEnv& host) const override;
   bool requiresImageConditioning() const override { return true; }
+
+ protected:
+  /** Trace region per spatial bucket, given the region one size needs. */
+  virtual long traceRegionPerBucket(long oneSize) const { return oneSize; }
+};
+
+/** Wan2.2 I2V A14B behind the generations API: the guidance and shift of the
+ *  Python generations runner. */
+class WanI2VA14BModel : public WanI2VModel {
+ public:
+  using WanI2VModel::WanI2VModel;
+  Json::Value buildCall(const DiTRequest& request) const override;
+
+ protected:
+  long traceRegionPerBucket(long) const override {
+    return WAN22_TRACE_REGION_BYTES_PER_BUCKET;
+  }
+  double guidanceScale() const override {
+    return WAN22_I2V_A14B_GUIDANCE_SCALE;
+  }
+  double guidanceScale2() const override {
+    return WAN22_I2V_A14B_GUIDANCE_SCALE;
+  }
 };
 
 // -- MiniMax-H3 -------------------------------------------------------------
 
 constexpr int kMiniMaxSteps = 50;
 constexpr int kMiniMaxLightX2VSteps = 5;
+// The 9-point sigma grid (8 forwards) a HyperFlow adapter's header fixes.
+constexpr int kMiniMaxHyperFlowSteps = 9;
 
 /** MiniMax-H3 text to video with sound (task t2va). Subclasses change the
  *  task, the step count, the pipeline class and the extra inputs. */
@@ -228,6 +277,29 @@ class MochiModel : public DiTModel {
   Json::Value adapterOptions(const HostEnv& host) const override;
   Json::Value buildCall(const DiTRequest& request) const override;
 };
+
+/** Binds a HyperFlow 8-step adapter (MINIMAX_H3_LORA_PATH). The adapter's
+ *  header fixes the sigma grid and the pipeline runs it at the checkpoint's
+ *  shifts, so no shift is sent. */
+template <class Base>
+class HyperFlowModel : public Base {
+ public:
+  HyperFlowModel(RunnerConfig config, ModelSpec spec)
+      : Base(std::move(config), std::move(spec)) {}
+
+ protected:
+  int numInferenceSteps() const override { return kMiniMaxHyperFlowSteps; }
+  void addPipelineOptions(Json::Value& options) const override;
+};
+
+/** The shared part of HyperFlowModel::addPipelineOptions. */
+void addHyperFlowOptions(Json::Value& options, const std::string& modelName);
+
+template <class Base>
+void HyperFlowModel<Base>::addPipelineOptions(Json::Value& options) const {
+  options["pipeline"] = "hyperflow";
+  addHyperFlowOptions(options, this->spec().logName);
+}
 
 // -- LTX-2.3 ----------------------------------------------------------------
 
