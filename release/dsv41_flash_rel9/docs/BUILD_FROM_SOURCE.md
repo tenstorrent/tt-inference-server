@@ -1,4 +1,4 @@
-# DeepSeek-V4.1-Flash 0.29.2 (rel10.2) on a Blackhole Galaxy: build the image from source
+# DeepSeek-V4.1-Flash 0.30.0 (rel11) on a Blackhole Galaxy: build the image from source
 
 Build the server image from the three release branches, then run it with [GETTING_STARTED.md](GETTING_STARTED.md).
 
@@ -8,9 +8,9 @@ All three repositories are on GitHub under `tenstorrent`:
 
 | repo | branch |
 |---|---|
-| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel10.2` |
-| [vllm-tt-plugin](https://github.com/tenstorrent/vllm-tt-plugin) | `ssinghal/dsv4.1-rel10.2` |
-| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel10.2` |
+| [tt-metal](https://github.com/tenstorrent/tt-metal) | `ssinghal/dsv4.1-rel11` |
+| [vllm-tt-plugin](https://github.com/tenstorrent/vllm-tt-plugin) | `ssinghal/dsv4.1-rel11` |
+| [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) | `ssinghal/dsv4.1-rel11` |
 
 ## 2. Build the image
 
@@ -22,13 +22,13 @@ Requirements:
 ```bash
 SRC=$HOME/dsv41-src
 mkdir -p $SRC && cd $SRC
-git clone --recurse-submodules -b ssinghal/dsv4.1-rel10.2 https://github.com/tenstorrent/tt-metal.git
-git clone -b ssinghal/dsv4.1-rel10.2 https://github.com/tenstorrent/vllm-tt-plugin.git
-git clone -b ssinghal/dsv4.1-rel10.2 https://github.com/tenstorrent/tt-inference-server.git
+git clone --recurse-submodules -b ssinghal/dsv4.1-rel11 https://github.com/tenstorrent/tt-metal.git
+git clone -b ssinghal/dsv4.1-rel11 https://github.com/tenstorrent/vllm-tt-plugin.git
+git clone -b ssinghal/dsv4.1-rel11 https://github.com/tenstorrent/tt-inference-server.git
 
 cd $SRC/tt-inference-server
 TT_METAL_DIR=$SRC/tt-metal PLUGIN_DIR=$SRC/vllm-tt-plugin TTIS_DIR=$SRC/tt-inference-server CTX_ROOT=$SRC/ctx \
-MODEL_SPEC_JSON=release/dsv41_flash_rel8/model_spec.json \
+MODEL_SPEC_JSON=release/dsv41_flash_rel11/model_spec.json \
   scripts/build_local_dsv41_image.sh
 ```
 
@@ -38,7 +38,7 @@ The script runs three steps:
 3. It builds the server image with `vllm-tt-metal/vllm.tt-metal.local.Dockerfile`:
    - compiles tt-metal and ttnn;
    - installs vLLM and the plugin;
-   - bakes in the release catalog `release/dsv41_flash_rel8/model_spec.json`, which holds the `--impl` entries for B=4, B=8 and B=16;
+   - bakes in the release catalog `release/dsv41_flash_rel11/model_spec.json`, which holds the `--impl` entries for B=4, B=8 and B=16;
    - bakes in the AgentX client environment.
 
 The last line it prints is `BUILT dsv41-flash-local:<tag>`. The tag is made of the three commits: tt-metal (11 characters), tt-inference-server (8) and the plugin (7). The image records the full commits in `/home/container_app_user/BUILD_INFO`.
@@ -48,12 +48,28 @@ Optional settings:
 - `BASE_TAG`: reuse a toolchain image you already have.
 - `REUSE_CTX=1`: reuse the exported context to resume after a failed build.
 
+### The Engram library
+`scripts/build_local_dsv41_image.sh` does not build `libdsv41_engram.so`. The release image has it, added in one layer on top of the built image (the layer only builds the library, no catalog or code changes):
+
+```bash
+mkdir -p $SRC/engram_layer && cat > $SRC/engram_layer/Dockerfile <<'EOF'
+FROM dsv41-flash-local:<tag>
+USER root
+RUN /bin/bash -euo pipefail -c "cd /home/container_app_user/tt-metal && . \$PYTHON_ENV_DIR/bin/activate && PYTHONDONTWRITEBYTECODE=1 python -m models.demos.blackhole.deepseek_v41_flash.tt.engram_native --build && test -s /home/container_app_user/tt-metal/models/demos/blackhole/deepseek_v41_flash/tt/libdsv41_engram.so && chown container_app_user:container_app_user /home/container_app_user/tt-metal/models/demos/blackhole/deepseek_v41_flash/tt/libdsv41_engram.so"
+LABEL relv.engram_native=built
+USER container_app_user
+EOF
+docker build -t dsv41-flash-local:<tag>-engram $SRC/engram_layer
+```
+
+Use `dsv41-flash-local:<tag>-engram` as `IMG` below. The layer needs no Tenstorrent device.
+
 ## 3. Run the image
 
 Follow [GETTING_STARTED.md](GETTING_STARTED.md) with `IMG` set to the image you built:
 
 ```bash
-IMG=dsv41-flash-local:<tag>      # the tag printed on the BUILT line
+IMG=dsv41-flash-local:<tag>-engram      # the tag printed on the BUILT line, plus the Engram layer
 ```
 
 The server command, the AgentX client and the operations notes there apply unchanged.

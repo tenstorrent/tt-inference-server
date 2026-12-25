@@ -1,21 +1,21 @@
-# DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started (0.29.2, rel10.2)
+# DeepSeek-V4.1-Flash on a Blackhole Galaxy: getting started (0.30.0, rel11)
 
-Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.29.2-26d7983-50b8a9c-a5300a2` (digest `sha256:0460a6342d848b931c7896cb39fcc5095a871afd8595f13ccb6ef00c7abbef53`). Get it with `docker pull <that tag>`. The package belongs to the tenstorrent organization on ghcr.io; if the pull is refused, run `docker login ghcr.io` with an account that has read access. The same image was built locally as `dsv41-flash-local:rel10.2-26d798331f7-50b8a9c-a5300a215` (image id `sha256:0460a6342d848b931c7896cb39fcc5095a871afd8595f13ccb6ef00c7abbef53`); to build it yourself, see [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md).
+Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.30.0-cca9f3f-eb9f39a-132c394` (digest `sha256:39be7581ea161249a74ae51455acbdf289ea692892954b873660c51032184e9e`). Get it with `docker pull <that tag>`. The package belongs to the tenstorrent organization on ghcr.io; if the pull is refused, run `docker login ghcr.io` with an account that has read access. The same image was built locally as `dsv41-flash-local:rel11-cca9f3f08da-eb9f39a-132c394b8` (image id `sha256:39be7581ea161249a74ae51455acbdf289ea692892954b873660c51032184e9e`); to build it yourself, see [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md).
 
 Server and benchmark client both run on the same host; everything below assumes that.
 
 ## 1. Requirements
 - Blackhole Galaxy host (32 chips; `tt-smi -ls` shows 64 lines), 1G hugepages at `/dev/hugepages-1G`, Docker.
 - Every Ethernet link up after a board reset.
-- At least 250 GB of free RAM (`MemAvailable`) before each boot. Every final boot started with 528 to 553 GB available.
+- At least 250 GB of free RAM (`MemAvailable`) before each boot. Every final boot started with 549 to 551 GB available.
 - A fast local NVMe for the cache (below: `$CACHE`). It holds `weights/`, `unified/` and `kernels/`. Board resets (`tt-smi -glx_reset`) can detach the NVMe: remount it and check before booting.
 - The DeepSeek-V4.1-Flash-1214 checkpoint directory (`$CKPT`, with `config.json`, `tokenizer.json`, `tokenizer_config.json`).
 
 ## 2. Start the server
-Pick the entry by batch size: `deepseek-v41-flash-b4-1m-pone-pb` (4 users), `deepseek-v41-flash-b8-1m-pone-pb` (8 users) or `deepseek-v41-flash-b16-1m-pone-pb` (16 users). A request (prompt plus requested output) can be up to 1,044,480 tokens. All three entries carry every switch in the catalog baked into the image (P-only prefill, prefix cache, images, scheduler, decode settings and the decode optimizations of this release; see RELEASE_NOTES.md), so no extra flags or env are needed.
+Pick the entry by batch size: `deepseek-v41-flash-b4-1m-pone-pb` (4 users), `deepseek-v41-flash-b8-1m-pone-pb` (8 users) or `deepseek-v41-flash-b16-1m-pone-pb` (16 users). A request (prompt plus requested output) can be up to 1,044,480 tokens. All three entries carry every switch in the catalog baked into the image (P-only prefill, prefix cache, images, scheduler, decode settings and the decode, prefill and host optimizations of this release; see RELEASE_NOTES.md), so no extra flags or env are needed.
 
 ```bash
-IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.29.2-26d7983-50b8a9c-a5300a2   # or your local build
+IMG=ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.30.0-cca9f3f-eb9f39a-132c394   # or your local build
 IMPL=deepseek-v41-flash-b8-1m-pone-pb                     # or deepseek-v41-flash-b4-1m-pone-pb / deepseek-v41-flash-b16-1m-pone-pb
 CKPT=/path/to/DeepSeek-V4.1-Flash-1214
 CACHE=/path/to/nvme/cache      # TT cache (weights/, unified/, kernels/): empty on a new host, the first boot fills it; reuse it for later boots
@@ -42,14 +42,14 @@ docker run -d --name dsv41 --network host --ipc host \
 Keep the `$STATE/p_art` mount. The prefill model's spec inside the image names `/home/ttuser/ssinghal/tt-metal-cache/p7demo/art` as its artifact directory. Every verified boot had a host directory mounted there.
 
 Our verification launches used this command with additions you should **not** copy. They are for our test hosts only and are not in the catalog. Every final boot used all of them:
-- `--init` on the server and client containers.
+- `--init` on the server and client containers, and `--memory M --memory-swap M` on both (`M` = the host's `MemAvailable` minus 40 GiB at launch), a rule of our shared test hosts.
 - `-v <state>/scratch/tmp:/tmp` and `-v <state>/scratch/generated:/home/container_app_user/tt-metal/generated`: they keep the container's scratch files on the cache NVMe instead of our hosts' small root disks. The image makes `tt-metal/generated` writable for any user.
 - `-v <patched inspector_data.py>:/home/container_app_user/tt-metal/tools/triage/inspector_data.py:ro`: a triage reader that copes with large program data. Triage runs only after a device timeout; none happened in these runs.
 - The AgentX client (section 3) also had its `/tmp` on a local NVMe and passed `--server-url http://<host address>:8000` (the same server as the default), `--duration 3600` and `--concurrency <batch size>` (the defaults).
 
-No final boot added any `-e` setting: the server ran with the catalog env only.
+The one `-e` setting added to the final server boots was `DSV41_VLLM_SPEC_KFILE=/home/container_app_user/logs/kfile`, a live switch that pins the speculation depth. Its file held `0` (adaptive k, the default) except during an exactness probe, before the AgentX run, that pinned k=3. The server ran with the catalog env otherwise.
 
-Boot to ready took 2,393 s (40 min) at B=4, 3,156 s (53 min) at B=8 and 1,840 s (31 min) at B=16 in the final runs, on hosts whose cache earlier boots had filled. A first boot on a new host also builds the weight cache and compiles the kernels. Wait for `Application startup complete` in `docker logs dsv41` (or `curl localhost:8000/health` returning 200), then test:
+Boot to ready took 2,282 s (38 min) at B=4, 3,243 s (54 min) at B=8 and 2,283 s (38 min) at B=16 in the final runs, on hosts whose cache earlier boots had filled. A first boot on a new host also builds the weight cache and compiles the kernels. Wait for `Application startup complete` in `docker logs dsv41` (or `curl localhost:8000/health` returning 200), then test:
 
 ```bash
 curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
@@ -57,7 +57,7 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
 ```
 
 The server log should show these lines once at start-up, from the model and the scheduler:
-- `pone ON: every prefill runs on P (ApcBackend); step 5120 tokens, sizes (1024, 5120), 1 request(s) per step, 2 chunk(s) in flight`
+- `pone ON: every prefill runs on P (ApcBackend); step 5120 tokens, sizes (1024, 5120), 1 request(s) per step, 2 chunk(s) in flight` (`sizes (1024, 3072, 5120)` at B=8)
 - `TT scheduler: one prefill unit per prefill step: at most 5120 tokens and 1 request(s) per step, pick srpt (quantum 1), decode interleave (True, 2, 1)`
 
 The server uses `--network host`, so a client on the same host reaches it at `localhost:8000`. A remote client uses the same server command.
@@ -80,10 +80,10 @@ Options after the batch size: `--duration SECONDS` (default 3600, minimum 900), 
 
 About the client:
 - Our AgentX numbers (RESULTS.md) come from this command with `4`, `8` and `16`.
-- The client takes its settings from the release entry of the batch size (`deepseek_v41_flash_b4_1m_pone_pb`, `..._b8_...`, `..._b16_...`), whose context is the server's 1,044,480. A trace request above it would get HTTP 400 and count as an error. None did in our runs: the largest prompts were 615,254 tokens (B=4), 572,707 (B=8) and 755,775 (B=16).
+- The client takes its settings from the release entry of the batch size (`deepseek_v41_flash_b4_1m_pone_pb`, `..._b8_...`, `..._b16_...`), whose context is the server's 1,044,480. A trace request above it would get HTTP 400 and count as an error. None did in our runs: the largest prompts were 615,255 tokens (B=4), 575,202 (B=8) and 755,776 (B=16).
 - The first run downloads the public trace dataset (about 2 GB, `huggingface.co`, no token) into `$HFC`; later runs are offline. Everything else (tokenizer, InferenceX with aiperf 0.12.0, the metrics script) is in the image.
 
-When it finishes, it prints the headline metrics (TTFT p50/p90, ITL, interactivity, aggregate tok/s, request counts) and saves them in `$OUT/agentx_summary.txt`. The full aiperf output is under `$OUT/workflow_logs`. RESULTS.md takes output tok/s and per-user tok/s (average and median) from aiperf's `profile_export_aiperf.json` there (`output_token_throughput`, `output_token_throughput_per_user`).
+When it finishes, it prints the headline metrics (TTFT p50/p90, ITL, interactivity, aggregate tok/s, request counts) and saves them in `$OUT/agentx_summary.txt`. The full aiperf output is under `$OUT/workflow_logs`. RESULTS.md takes output tok/s and per-user tok/s (average without replies above 300 tok/s, and median) from aiperf's `profile_export_aiperf.json` there (`output_token_throughput`, `output_token_throughput_per_user`).
 
 After the run, check the server log (`docker logs dsv41`): no `Traceback` or `TT_FATAL`; the cache hit in `agentx_summary.txt` should be above 95 %.
 

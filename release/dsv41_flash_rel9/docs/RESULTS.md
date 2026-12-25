@@ -1,6 +1,8 @@
-# DeepSeek-V4.1-Flash on Blackhole Galaxy: results (release 0.29.2, rel10.2)
+# DeepSeek-V4.1-Flash on Blackhole Galaxy: results (release 0.30.0, rel11)
 
-Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.29.2-26d7983-50b8a9c-a5300a2`
+Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0.30.0-cca9f3f-eb9f39a-132c394`
+
+GSM8K ran on the shipped image. GPQA diamond and tau3 ran on earlier builds of the same commits that lack the native Engram library (the Engram hash and rows ran in numpy) and, at B=4 and B=16, the three API-server keys `DSV41_PH_TOKPAR`, `DSV41_HP_DETOK_TAIL` and `DSV41_HP_OWN_IDS`; the served probe was ALL_EQUAL on every build at every batch size.
 
 # B=4
 
@@ -9,20 +11,22 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 | Metric | Value |
 |---|---|
 | Duration, sessions | 3,600 s, 4 |
-| Requests completed (client errors) | 507 (0) |
-| Output throughput | 181.4 tok/s |
-| Output per user, median / average / p90 / p99 | 160.4 / 641.7 / 198.6 / 4,460.8 tok/s |
-| TTFT p50 / p90 / p99 | 0.45 / 1.04 / 6.24 s |
-| ITL mean / p50 / p90 / p99 | 6.66 / 6.23 / 8.98 / 13.18 ms |
-| Cache hit (by prompt tokens) | 97.24 % |
+| Requests completed (client errors) | 506 (0) |
+| Output throughput | 177.6 tok/s |
+| Output per user, median / average (a) / p90 / p99 | 159.6 / 157.2 / 198.7 / 226.2 tok/s |
+| TTFT p50 / p90 / p99 | 0.32 / 0.77 / 2.42 s |
+| ITL mean / p50 / p90 / p99 | 6.86 / 6.27 / 9.09 / 20.60 ms |
+| Cache hit (by prompt tokens) | 97.34 % |
+
+(a) Average without the replies that aiperf scores above 300 tok/s (none).
 
 ## Evals
 
 | Eval | Score | Metric | Gate | Notes |
 |---|---|---|---|---|
-| GSM8K (1,319 problems) | 0.9583 ± 0.0055 | flexible-extract exact match | at least 0.9577 | 1,264 correct; strict-match 0.4230 |
-| GPQA diamond, thinking on (198 questions) | 0.9343 ± 0.0176 | flexible-extract exact match | at least 0.76 | 185 correct |
-| tau3 airline (50 tasks) | 0.84 | mean reward | at least 0.60 | 42 passed, 0 errored |
+| GSM8K (1,319 problems) | 0.9591 ± 0.0055 | flexible-extract exact match | at least 0.95 | 1,265 correct; strict-match 0.4261 |
+| GPQA diamond, thinking on (198 questions) | 0.9293 ± 0.0183 | flexible-extract exact match | at least 0.88 | 184 correct |
+| tau3 airline (50 tasks) | 0.74 | mean reward | at least 0.60 | 37 passed, 0 errored |
 
 ---
 
@@ -33,20 +37,22 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 | Metric | Value |
 |---|---|
 | Duration, sessions | 3,600 s, 8 |
-| Requests completed (client errors) | 1,091 (0) |
-| Output throughput | 328.9 tok/s |
-| Output per user, median / average / p90 / p99 | 121.7 / 493.0 / 155.4 / 187.9 tok/s |
-| TTFT p50 / p90 / p99 | 0.52 / 0.99 / 2.76 s |
-| ITL mean / p50 / p90 / p99 | 9.28 / 8.22 / 12.78 / 22.29 ms |
-| Cache hit (by prompt tokens) | 96.74 % |
+| Requests completed (client errors) | 1,108 (0) |
+| Output throughput | 337.5 tok/s |
+| Output per user, median / average (a) / p90 / p99 | 127.6 / 124.3 / 157.8 / 179.6 tok/s |
+| TTFT p50 / p90 / p99 | 0.31 / 0.69 / 1.99 s |
+| ITL mean / p50 / p90 / p99 | 8.64 / 7.84 / 11.70 / 21.37 ms |
+| Cache hit (by prompt tokens) | 96.81 % |
+
+(a) Average without the replies that aiperf scores above 300 tok/s (none).
 
 ## Evals
 
 | Eval | Score | Metric | Gate | Notes |
 |---|---|---|---|---|
-| GSM8K (1,319 problems) | 0.9613 ± 0.0053 | flexible-extract exact match | at least 0.9577 | 1,268 correct; strict-match 0.4215 |
-| GPQA diamond, thinking on (198 questions) | 0.9091 ± 0.0205 | flexible-extract exact match | at least 0.76 | 180 correct |
-| tau3 airline (50 tasks) | 0.82 | mean reward | at least 0.60 | 41 passed, 0 errored |
+| GSM8K (1,319 problems) | 0.9629 ± 0.0052 | flexible-extract exact match | at least 0.95 | 1,270 correct; strict-match 0.4170 |
+| GPQA diamond, thinking on (198 questions) | 0.9192 ± 0.0194 | flexible-extract exact match | at least 0.88 | 182 correct |
+| tau3 airline (50 tasks) | 0.74 | mean reward | at least 0.60 | 37 passed, 0 errored |
 
 ---
 
@@ -57,17 +63,19 @@ Image: `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-dsv4.1-flash:0
 | Metric | Value |
 |---|---|
 | Duration, sessions | 3,600 s, 16 |
-| Requests completed (client errors) | 1,966 (0) |
-| Output throughput | 506.3 tok/s |
-| Output per user, median / average / p90 / p99 | 66.2 / 70.8 / 93.8 / 133.8 tok/s |
-| TTFT p50 / p90 / p99 | 0.54 / 1.06 / 2.71 s |
-| ITL mean / p50 / p90 / p99 | 16.59 / 15.11 / 22.91 / 40.71 ms |
-| Cache hit (by prompt tokens) | 96.45 % |
+| Requests completed (client errors) | 2,044 (0) |
+| Output throughput | 524.6 tok/s |
+| Output per user, median / average (a) / p90 / p99 | 70.5 / 71.0 / 96.0 / 132.8 tok/s |
+| TTFT p50 / p90 / p99 | 0.41 / 0.86 / 2.44 s |
+| ITL mean / p50 / p90 / p99 | 15.68 / 14.19 / 22.12 / 38.79 ms |
+| Cache hit (by prompt tokens) | 96.48 % |
+
+(a) Average without the replies that aiperf scores above 300 tok/s (none).
 
 ## Evals
 
 | Eval | Score | Metric | Gate | Notes |
 |---|---|---|---|---|
-| GSM8K (1,319 problems) | 0.9583 ± 0.0055 | flexible-extract exact match | at least 0.9577 | 1,264 correct; strict-match 0.4238 |
-| GPQA diamond, thinking on (198 questions) | 0.8990 ± 0.0215 | flexible-extract exact match | at least 0.76 | 178 correct |
+| GSM8K (1,319 problems) | 0.9629 ± 0.0052 | flexible-extract exact match | at least 0.95 | 1,270 correct; strict-match 0.4215 |
+| GPQA diamond, thinking on (198 questions) | 0.9242 ± 0.0189 | flexible-extract exact match | at least 0.88 | 183 correct |
 | tau3 airline (50 tasks) | 0.78 | mean reward | at least 0.60 | 39 passed, 0 errored |
