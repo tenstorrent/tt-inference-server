@@ -613,7 +613,7 @@ def test_minimax_maps_the_cpp_call_to_the_pipeline(monkeypatch):
         monkeypatch, "models.tt_dit.pipelines.minimax_h3.packing_ref2va",
         MiniMaxH3Reference=lambda **kw: refs.setdefault("made", []).append(kw) or kw,
         decode_reference_audio=lambda p: ("wave", 16000),
-        reference_from_video_file=lambda p: "video-ref",
+        reference_from_video_file=lambda p, with_audio: ("video", with_audio),
     )  # fmt: skip
     options = {
         "pipeline": "h3", "task": "ref2va", "weights_dir": None, "dit_fsdp": True,
@@ -625,13 +625,22 @@ def test_minimax_maps_the_cpp_call_to_the_pipeline(monkeypatch):
         {
             "prompt": "x", "num_frames": 124, "aspect_ratio": [16, 9], "height": None,
             "width": None, "num_inference_steps": 50, "seed": 3,
-            "first_image": png_b64(), "references": {"images": [png_b64()]},
+            "first_image": png_b64(),
+            "references": {
+                "images": [png_b64()], "videos": ["VklE", "VklE"],
+                "use_audio": [False, True], "audios": ["QVVE"],
+            },
         }
     )  # fmt: skip
     args, kwargs = P.created[0][2].calls[0]
     assert args == ("x",) and kwargs["aspect_ratio"] == (16, 9)
     assert kwargs["image"].size == (8, 6) and kwargs["last_image"] is None
     assert kwargs["references"][0]["image"].size == (8, 6)
+    assert kwargs["references"][1:] == [
+        ("video", False),
+        ("video", True),
+        {"audio": "wave", "sample_rate": 16000},
+    ]
     assert result["kind"] == "av" and result["frames"].shape == (2, 4, 6, 3)
     assert result["frames"].dtype == np.float32 and result["audio"].shape == (2, 100)
     assert result["sampling_rate"] == 16000 and result["pixel_format"] == "rgb24"

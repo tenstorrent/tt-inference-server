@@ -152,6 +152,12 @@ struct VideoGenerateRequest : BaseRequest {
           }
           item["b64"] = source["b64"];
         }
+        if (key == "videos" && source.isMember("use_audio")) {
+          if (!source["use_audio"].isBool()) {
+            throw std::invalid_argument("video use_audio must be a boolean");
+          }
+          item["use_audio"] = source["use_audio"];
+        }
         list.append(item);
       }
       total += list.size();

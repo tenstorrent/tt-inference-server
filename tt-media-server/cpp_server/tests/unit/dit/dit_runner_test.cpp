@@ -1300,6 +1300,17 @@ TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
   const Json::Value refs = ref->buildCall(ok)["references"];
   EXPECT_EQ(refs["images"][0].asString(), testImg);
   EXPECT_TRUE(refs["audios"].empty());
+
+  DiTRequest clips = ok;
+  clips.references["videos"][0]["b64"] = "VklE";
+  clips.references["videos"][0]["use_audio"] = false;
+  clips.references["videos"][1]["b64"] = "VklE";
+  ref->validate(clips);
+  const auto flags = ref->buildCall(clips)["references"]["use_audio"];
+  ASSERT_EQ(flags.size(), 2u);
+  EXPECT_FALSE(flags[0].asBool());
+  EXPECT_TRUE(flags[1].asBool());
+
   const Json::Value options = ref->adapterOptions({false});
   EXPECT_EQ(options["task"].asString(), "ref2va");
   EXPECT_TRUE(options["dit_fsdp"].asBool());
