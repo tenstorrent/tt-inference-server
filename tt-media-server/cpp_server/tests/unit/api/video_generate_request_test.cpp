@@ -431,6 +431,10 @@ TEST(VideoDeploymentTest, RunnerNamesAreClassifiedLikePython) {
   EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fl2va"), VideoDeployment::Fl2va);
   EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-ref2va-lightx2v"),
             VideoDeployment::Ref2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fl2va-hyperflow"),
+            VideoDeployment::Fl2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-ref2va-hyperflow"),
+            VideoDeployment::Ref2va);
   EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fasth3"),
             VideoDeployment::H3Text);
 }

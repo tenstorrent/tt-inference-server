@@ -41,7 +41,9 @@
     ],
     "VIDEO": [
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+      "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4",
       "Wan-AI/Wan2.2-I2V-AniSora-V3.2",
       "Wan-AI/Wan2.2-I2V-Distill-LightX2V",
       "Wan-AI/Wan2.2-I2V-Lightning",
@@ -49,6 +51,7 @@
       "genmo/mochi-1-preview",
       "Lightricks/LTX-2.3-distilled",
       "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4",
       "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
       "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
       "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
@@ -128,7 +131,8 @@
       "Qwen/Qwen3.6-27B",
       "ornith-ai/Ornith-1.5-35B-A3B",
       "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-      "Nanbeige/Nanbeige4.3-33B"
+      "Nanbeige/Nanbeige4.3-33B",
+      "thinkingmachines/Inkling-2-Mini"
     ]
   },
   "available_markers": {
@@ -363,7 +367,8 @@
     },
     "wan": {
       "weights": [
-        "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
@@ -372,17 +377,20 @@
         "p150x4",
         "p150x8",
         "p300x2",
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v": {
       "id_name": "wan-i2v",
       "weights": [
-        "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "mochi": {
@@ -406,7 +414,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_distill": {
@@ -416,7 +425,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_lora": {
@@ -426,7 +436,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_lightning": {
@@ -436,7 +447,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "sdxl": {
@@ -1300,6 +1312,16 @@
         "google/gemma-4-12B-it"
       ]
     },
+    "thinkingmachines/Inkling-2-Mini": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "thinkingmachines--Inkling-2-Mini",
+      "weights": [
+        "thinkingmachines/Inkling-2-Mini"
+      ]
+    },
     "flux2_klein": {
       "id_name": "flux2-klein",
       "weights": [
@@ -1353,11 +1375,13 @@
     "minimax_h3_fl2va_lightx2v": {
       "id_name": "minimax-h3-fl2va-lightx2v",
       "weights": [
-        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V"
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va_lightx2v": {
@@ -1367,7 +1391,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_fl2va_hyperflow": {
@@ -1397,7 +1422,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va": {
@@ -1407,7 +1433,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     }
   },

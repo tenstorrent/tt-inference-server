@@ -108,12 +108,14 @@ python3 run.py --model Wan2.2-I2V-Lightning --tt-device blackhole_galaxy --workf
 ```
 
 The weight switches of these runners (`LORA_HIGH_PATH`, `LORA_LOW_PATH`,
-`ANISORA_LOCAL_DIR`, `LIGHTX2V_LOCAL_DIR`, `TT_DIT_ALLOW_HF_DOWNLOAD`, see
-[Models](#models)) are per host, so `run.py` has no values for them. It passes on those in
-the `env_vars` of the model's spec, in `.env`, or in the shell that runs it. LoRA has no
-default weights: without `LORA_HIGH_PATH` or `LORA_LOW_PATH`, `run.py` stops before the
-container starts, and the server itself refuses to start (the path is a path inside the
-container). The other three variants fall back to the Hugging Face cache or a download.
+`LORA_DOWNLOAD_REPO`, `LORA_DOWNLOAD_HIGH`, `LORA_DOWNLOAD_LOW`, `ANISORA_LOCAL_DIR`,
+`LIGHTX2V_LOCAL_DIR`, `TT_DIT_ALLOW_HF_DOWNLOAD`, see [Models](#models)) are per host or
+per spec. `run.py` passes on those in the `env_vars` of the model's spec, in `.env`, or in
+the shell that runs it. LoRA needs an adapter: a file inside the container
+(`LORA_HIGH_PATH` / `LORA_LOW_PATH`), or a Hugging Face repo with the two file names in it
+(`LORA_DOWNLOAD_*`; the dev spec names `lightx2v/Wan2.2-Lightning`). Without either,
+`run.py` stops before the container starts, and the server itself refuses to start. The
+other three variants fall back to the Hugging Face cache or a download.
 
 Several hosts, one mesh (the quad: `DEVICE=galaxy_quad`, a 4x32 mesh over four Blackhole
 Galaxies). `run_cpp.sh` wraps the same server command in `tt-run` when
@@ -204,14 +206,15 @@ The pipelines themselves (`WanPipeline`, `WanPipelineI2V`, `MochiPipeline`,
 | `tt-mochi-1` | text | t3k, galaxy, bh-galaxy, p150x4, p150x8, p300x2, galaxy_quad |
 | `tt-ltx-2.3-distilled` | text | galaxy, bh-galaxy (mesh 4x8, Ring fabric) |
 
-The fine-tunes use the 720p I2V pipeline of the Blackhole Galaxy and differ from
+The fine-tunes serve the same sizes as `tt-wan2.2-i2v` on the same mesh (720p and 480p,
+both orientations, on bh-galaxy; 720p on the quad), picked per request, and differ from
 `tt-wan2.2-i2v` as the Python server's runners do:
 
 | `MODEL_RUNNER` | Steps | Guidance (high, low) | Negative prompt | Weights |
 |---|---|---|---|---|
 | `tt-wan2.2-i2v-anisora` | 8, the request is ignored | 3.5, 3.5 | yes | `IndexTeam/Index-anisora` (`V3.2/`), from the HF cache or `ANISORA_LOCAL_DIR`; `TT_DIT_ALLOW_HF_DOWNLOAD=1` allows a download |
 | `tt-wan2.2-i2v-distill` | 4, the request is ignored | 1.0, 1.0 | no | `lightx2v/Wan2.2-Distill-Models`, from the HF cache or `LIGHTX2V_LOCAL_DIR`; `TT_DIT_ALLOW_HF_DOWNLOAD=1` allows a download |
-| `tt-wan2.2-i2v-lora` | the request | 4.0, 3.0 | yes | the files in `LORA_HIGH_PATH` and `LORA_LOW_PATH` (at least one is required) |
+| `tt-wan2.2-i2v-lora` | the request | 4.0, 3.0 | yes | the files in `LORA_HIGH_PATH` and `LORA_LOW_PATH`, else the files `LORA_DOWNLOAD_HIGH` / `LORA_DOWNLOAD_LOW` from the repo `LORA_DOWNLOAD_REPO` (one source is required) |
 | `tt-wan2.2-i2v-lightning` | 4, the request is ignored | 1.0, 1.0 | no | `lightx2v/Wan2.2-Lightning`, downloaded into the HF cache unless `LORA_HIGH_PATH` / `LORA_LOW_PATH` name the files; no CFG pass, boundary ratio 0.875 |
 
 All four also need the base `Wan-AI/Wan2.2-I2V-A14B-Diffusers` checkpoint. AniSora and

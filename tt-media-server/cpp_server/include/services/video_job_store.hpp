@@ -54,6 +54,8 @@ class VideoJobStore {
   VideoJobStore(size_t maxJobs, int64_t retentionSeconds)
       : maxJobs_(maxJobs), retentionSeconds_(retentionSeconds) {}
 
+  int64_t retentionSeconds() const { return retentionSeconds_; }
+
   /**
    * Limits the result files to this directory (Python validates the result path
    * before deleting). A result outside it is refused by complete(), and a file

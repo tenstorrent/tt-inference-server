@@ -57,7 +57,7 @@ def _run_video_generation_eval(ctx: MediaContext) -> dict:
     i2v_subset = (
         i2v_eval_subset(limit_samples_mode) if generation_mode == "I2V" else None
     )
-    num_prompts = i2v_eval_num_pairs(i2v_subset) if i2v_subset else 5
+    num_prompts = i2v_eval_num_pairs(i2v_subset, ctx.device) if i2v_subset else 5
     num_inference_steps = 40
     start_from = 0
     frame_sample_rate = 8
@@ -324,6 +324,15 @@ def _generation_data(eval_result: dict) -> dict:
         "num_prompts": eval_result.get("num_prompts", 0),
         "num_generated": eval_result.get("num_generated", 0),
     }
+    # Too few videos is no measurement of the model. Acceptance blocks an
+    # incomplete eval whatever the model status, so an EXPERIMENTAL model
+    # cannot pass with none.
+    required = eval_result.get("min_generated", data["num_prompts"])
+    if data["num_generated"] < required:
+        data["incomplete"] = True
+        data["reason"] = (
+            f"{data['num_generated']} of {data['num_prompts']} videos generated"
+        )
     rejected = eval_result.get("rejected_videos") or []
     if rejected:
         data["num_rejected"] = len(rejected)
