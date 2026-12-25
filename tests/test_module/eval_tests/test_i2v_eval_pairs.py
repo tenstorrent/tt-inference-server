@@ -149,6 +149,17 @@ def test_the_eval_requests_the_runs_subset(
     )
 
 
+@pytest.mark.parametrize("subset", ["dev", "ci", "all"])
+def test_the_quad_runs_only_the_720p_videos(eval_data, subset):
+    quad = SimpleNamespace(name="QUAD_GALAXY")
+    count = i2v_eval_num_pairs(subset, quad)
+    pairs = load_i2v_eval_pairs(count, subset, quad)
+    assert count == 2
+    assert {p["shape"] for p in pairs} == {(1280, 720), (720, 1280)}
+    galaxy = SimpleNamespace(name="BLACKHOLE_GALAXY")
+    assert i2v_eval_num_pairs(subset, galaxy) == i2v_eval_num_pairs(subset)
+
+
 def test_an_unknown_subset_is_refused(eval_data):
     with pytest.raises(ValueError, match="nightly"):
         i2v_eval_num_pairs("nightly")
@@ -192,6 +203,18 @@ def test_payload_sends_the_videos_shape_seed_and_negative_prompt():
     )
     assert (payload["seed"], payload["negative_prompt"]) == (913, "n")
     assert (payload["aspect_ratio"], payload["size"]) == ("9:16", "480p")
+
+
+def test_a_video_api_payload_names_the_shape_in_pixels():
+    payload = build_video_generation_payload(
+        prompt="p",
+        num_inference_steps=4,
+        model_name="Wan-AI/Wan2.2-I2V-Lightning",
+        image_b64="ZmFrZQ==",
+        shape=(480, 832),
+    )
+    assert (payload["width"], payload["height"]) == (480, 832)
+    assert "size" not in payload and "aspect_ratio" not in payload
 
 
 def test_the_eval_sends_each_video_its_request_and_rejects_wrong_shapes(

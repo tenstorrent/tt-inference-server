@@ -612,6 +612,18 @@
                 }
             }
         },
+        "thinkingmachines/Inkling-2-Mini": {
+            "inference_engine": "vLLM",
+            "impl": "inkling2-mini-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
         "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
             "inference_engine": "vLLM",
             "impl": "nemochonk-nano-qb2",

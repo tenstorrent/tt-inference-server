@@ -12164,10 +12164,48 @@ _eval_config_list = [
             ),
         ],
     ),
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
     # I2V is graded by VBench against the GPU references, not by this score
     # (test_module/eval_tests/video_eval_tests._i2v_eval_block).
     EvalConfig(
         hf_model_repo="Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4",
         tasks=[
             EvalTask(
                 task_name="load_video",
@@ -12326,6 +12364,25 @@ _eval_config_list = [
     ),
     EvalConfig(
         hf_model_repo="MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4",
         tasks=[
             EvalTask(
                 task_name="load_video",
@@ -14962,6 +15019,75 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(
                 sampling=_NANBEIGE_AGENTIC_SAMPLING,
                 max_tokens=32 * 1024,
+            ),
+        ],
+    ),
+    # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2, the repo's only profile; the Astra re-bring-up):
+    # GPQA Diamond plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each).
+    # The bring-up's evaluation sampling: temperature 1.0, top_p 1, top_k unset (sampled on device),
+    # reasoning_effort "high" = 0.9, the chat template's default, so no effort is sent.
+    EvalConfig(
+        hf_model_repo="thinkingmachines/Inkling-2-Mini",
+        tasks=[
+            EvalTask(
+                # Up to 65536 generated tokens per question, as in the bring-up's GPQA run.
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card (163/198).
+                    published_score=86.6,
+                    published_score_ref="https://thinkingmachines.ai/model-card/inkling-2-mini/ (GPQA Diamond)",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 needs 29/40, P(fail) 3.7% for a binomial at 33/40. The full 198 run scored
+                    # 170/198 (85.86%; 9 replies at the 65536-token cap counted as answered).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=82.5,
+                            ref="local QB2 GPQA on the first 40 questions: 33/40 (full 198 run 170/198, qb2-120-p02t05, bring-up ad94251bfd6, 2026-12-22); needs 29/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 28800,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 64 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The bring-up's agent budgets: Terminal-Bench 16K output per request, SWE-bench 8K per turn
+            # (inputs bounded here at 128K; the 1,048,576 context is far larger, prefill of 32K takes 20 s).
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
+                max_input_tokens=128 * 1024,
+                max_output_tokens=16 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(
+                sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
+                max_tokens=8 * 1024,
             ),
         ],
     ),
