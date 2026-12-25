@@ -61,6 +61,8 @@ def _adapter(adapter_dir: str) -> tuple[dict, float, bool]:
                 f"the adapter defines duplicate lora_{part} weights for {weight_name!r}"
             )
         slot[part] = tensor
+    if not pairs:
+        raise ValueError(f"{adapter_dir} holds no LoRA adapter weights")
     if incomplete := sorted(name for name, pair in pairs.items() if len(pair) != 2):
         raise ValueError(f"the adapter lacks A or B for {incomplete}")
     return pairs, scale, bool(config.get("fan_in_fan_out"))
