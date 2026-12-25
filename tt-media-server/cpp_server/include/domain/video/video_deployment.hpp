@@ -37,13 +37,16 @@ inline VideoDeployment classifyVideoRunner(const std::string& runnerName) {
     return VideoDeployment::ImageOnly;
   }
   if (name == "tt-minimax-h3-ref2va" ||
-      name == "tt-minimax-h3-ref2va-lightx2v") {
+      name == "tt-minimax-h3-ref2va-lightx2v" ||
+      name == "tt-minimax-h3-ref2va-hyperflow" ||
+      name == "tt-minimax-h3-ref2va-fasth3-omni") {
     return VideoDeployment::Ref2va;
   }
-  if (name == "tt-minimax-h3-fl2va" || name == "tt-minimax-h3-fl2va-lightx2v") {
+  if (name == "tt-minimax-h3-fl2va" || name == "tt-minimax-h3-fl2va-lightx2v" ||
+      name == "tt-minimax-h3-fl2va-hyperflow") {
     return VideoDeployment::Fl2va;
   }
-  if (name == "tt-minimax-h3-t2va" || name == "tt-minimax-h3-fasth3") {
+  if (name == "tt-minimax-h3-t2va" || name == "tt-minimax-h3-t2va-fasth3") {
     return VideoDeployment::H3Text;
   }
   return VideoDeployment::Text;
@@ -61,7 +64,7 @@ inline VideoDeployment servedVideoDeployment() {
  *  and `/v1/jobs`), the only API whose jobs carry an output URL. */
 inline bool servesGenerationsApi(VideoDeployment d) {
   return d == VideoDeployment::ImageOnly || d == VideoDeployment::Ref2va ||
-         d == VideoDeployment::Fl2va;
+         d == VideoDeployment::Fl2va || d == VideoDeployment::H3Text;
 }
 
 inline bool isMiniMaxH3(VideoDeployment d) {

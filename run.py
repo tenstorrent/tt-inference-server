@@ -1393,6 +1393,7 @@ def main():
                     model_spec=model_spec,
                     setup_config=setup_config,
                     tt_smi_path=multihost_config.tt_smi_path,
+                    runtime_spec_json_path=docker_json_fpath,
                 )
                 orchestrator.prepare()
 

@@ -55,6 +55,8 @@
       "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
       "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
       "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+      "MiniMaxAI/MiniMax-H3-T2VA-FastH3",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni",
       "MiniMaxAI/MiniMax-H3-FL2VA",
       "MiniMaxAI/MiniMax-H3-Ref2VA"
     ],
@@ -131,7 +133,8 @@
       "Qwen/Qwen3.6-27B",
       "ornith-ai/Ornith-1.5-35B-A3B",
       "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-      "Nanbeige/Nanbeige4.3-33B"
+      "Nanbeige/Nanbeige4.3-33B",
+      "thinkingmachines/Inkling-2-Mini"
     ]
   },
   "available_markers": {
@@ -198,6 +201,8 @@
       "minimax_h3_ref2va_lightx2v": "MiniMax-H3 Ref2VA LightX2V generation API tests",
       "minimax_h3_fl2va_hyperflow": "MiniMax-H3 FL2VA HyperFlow generation API tests",
       "minimax_h3_ref2va_hyperflow": "MiniMax-H3 Ref2VA HyperFlow generation API tests",
+      "minimax_h3_t2va_fasth3": "MiniMax-H3 T2VA FastH3 generation API tests",
+      "minimax_h3_ref2va_fasth3_omni": "MiniMax-H3 Ref2VA FastH3-Omni generation API tests",
       "minimax_h3_fl2va": "MiniMax-H3 FL2VA generation API tests",
       "minimax_h3_ref2va": "MiniMax-H3 Ref2VA generation API tests"
     }
@@ -376,7 +381,8 @@
         "p150x4",
         "p150x8",
         "p300x2",
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v": {
@@ -387,7 +393,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "mochi": {
@@ -411,7 +418,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_distill": {
@@ -421,7 +429,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_lora": {
@@ -431,7 +440,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_lightning": {
@@ -441,7 +451,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "sdxl": {
@@ -1295,6 +1306,16 @@
         "Nanbeige/Nanbeige4.3-33B"
       ]
     },
+    "thinkingmachines/Inkling-2-Mini": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "thinkingmachines--Inkling-2-Mini",
+      "weights": [
+        "thinkingmachines/Inkling-2-Mini"
+      ]
+    },
     "flux2_klein": {
       "id_name": "flux2-klein",
       "weights": [
@@ -1353,7 +1374,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va_lightx2v": {
@@ -1363,7 +1385,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_fl2va_hyperflow": {
@@ -1386,6 +1409,26 @@
         "blackhole_galaxy"
       ]
     },
+    "minimax_h3_t2va_fasth3": {
+      "id_name": "minimax-h3-t2va-fasth3",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-T2VA-FastH3"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_fasth3_omni": {
+      "id_name": "minimax-h3-ref2va-fasth3-omni",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
     "minimax_h3_fl2va": {
       "id_name": "minimax-h3-fl2va",
       "weights": [
@@ -1393,7 +1436,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va": {
@@ -1403,7 +1447,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     }
   },

@@ -108,7 +108,9 @@ class VideoGenerationEvalsTest(BaseTest):
         conditioning = None
         if is_i2v_video_model(request.model_name):
             logger.info(f"Step 1: Loading {request.num_prompts} I2V validation videos")
-            conditioning = load_i2v_eval_pairs(request.num_prompts, request.i2v_subset)
+            conditioning = load_i2v_eval_pairs(
+                request.num_prompts, request.i2v_subset, request.device
+            )
             prompts = [pair["prompt"] for pair in conditioning]
         else:
             logger.info(
@@ -167,6 +169,7 @@ class VideoGenerationEvalsTest(BaseTest):
             "model": request.model_name,
             "num_prompts": request.num_prompts,
             "num_generated": num_generated,
+            "min_generated": min_required,
             "num_inference_steps": request.num_inference_steps,
             "clip_results": clip_results,
             "accuracy_check": accuracy_check,

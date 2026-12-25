@@ -78,9 +78,13 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 TEST(DiTRegistry, ServesTheRunnersOfThisServer) {
   const std::vector<std::string> expected = {"tt-ltx-2.3-distilled",
                                              "tt-minimax-h3-fl2va",
+                                             "tt-minimax-h3-fl2va-hyperflow",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
+                                             "tt-minimax-h3-ref2va-fasth3-omni",
+                                             "tt-minimax-h3-ref2va-hyperflow",
                                              "tt-minimax-h3-ref2va-lightx2v",
+                                             "tt-minimax-h3-t2va-fasth3",
                                              "tt-mochi-1",
                                              "tt-wan2.2",
                                              "tt-wan2.2-i2v",
@@ -1300,6 +1304,17 @@ TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
   const Json::Value refs = ref->buildCall(ok)["references"];
   EXPECT_EQ(refs["images"][0].asString(), testImg);
   EXPECT_TRUE(refs["audios"].empty());
+
+  DiTRequest clips = ok;
+  clips.references["videos"][0]["b64"] = "VklE";
+  clips.references["videos"][0]["use_audio"] = false;
+  clips.references["videos"][1]["b64"] = "VklE";
+  ref->validate(clips);
+  const auto flags = ref->buildCall(clips)["references"]["use_audio"];
+  ASSERT_EQ(flags.size(), 2u);
+  EXPECT_FALSE(flags[0].asBool());
+  EXPECT_TRUE(flags[1].asBool());
+
   const Json::Value options = ref->adapterOptions({false});
   EXPECT_EQ(options["task"].asString(), "ref2va");
   EXPECT_TRUE(options["dit_fsdp"].asBool());
@@ -1393,4 +1408,81 @@ TEST(DiTMiniMax, LightX2VNeedsItsAdapterFile) {
           .asInt(),
       5);
   fs::remove(file);
+}
+
+TEST(DiTMiniMax, HyperFlowNeedsItsAdapterFileAndSendsNoShift) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-fl2va-hyperflow", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-hyperflow.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  for (const char* runner :
+       {"tt-minimax-h3-fl2va-hyperflow", "tt-minimax-h3-ref2va-hyperflow"}) {
+    const Json::Value o = make(runner, "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(o["pipeline"].asString(), "hyperflow") << runner;
+    EXPECT_EQ(o["lora_path"].asString(), file.string()) << runner;
+    EXPECT_FALSE(o.isMember("video_shift")) << runner;
+    EXPECT_FALSE(o.isMember("audio_shift")) << runner;
+  }
+  EXPECT_EQ(make("tt-minimax-h3-ref2va-hyperflow", "bh-galaxy")
+                ->adapterOptions({})["task"]
+                .asString(),
+            "ref2va");
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      9);
+  fs::remove(file);
+}
+
+TEST(DiTMiniMax, FastH3IsTextOnlyAndNeedsItsAdapterFile) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-t2va-fasth3", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-fasth3.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "fast");
+  EXPECT_EQ(o["task"].asString(), "t2va");
+  EXPECT_EQ(o["lora_path"].asString(), file.string());
+  // The pipeline takes the checkpoint's shifts.
+  EXPECT_FALSE(o.isMember("video_shift"));
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      5);
+  expectRefused<RequestError>(
+      [&] {
+        model->validate(request(
+            R"({"prompt":"x","image_prompts":[{"image":"aGVsbG8=","frame_pos":0}]})"));
+      },
+      "image_prompts");
+  fs::remove(file);
+}
+
+TEST(DiTMiniMax, FastH3OmniNeedsItsExportDirectory) {
+  EnvGuard exportDir("MINIMAX_H3_PDD_EXPORT");
+  const auto model = make("tt-minimax-h3-ref2va-fasth3-omni", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_PDD_EXPORT");
+  const fs::path dir = fs::temp_directory_path() / "dit-fasth3-omni";
+  fs::create_directories(dir);
+  ::setenv("MINIMAX_H3_PDD_EXPORT", dir.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "pdd");
+  EXPECT_EQ(o["task"].asString(), "ref2va");
+  EXPECT_EQ(o["pdd_export_dir"].asString(), dir.string());
+  EXPECT_FALSE(o.isMember("lora_path"));
+  EXPECT_EQ(
+      model
+          ->buildCall(request(
+              R"({"prompt":"x","references":{"images":[{"b64":"aGVsbG8="}]}})"))
+              ["num_inference_steps"]
+          .asInt(),
+      9);
+  fs::remove(dir);
 }

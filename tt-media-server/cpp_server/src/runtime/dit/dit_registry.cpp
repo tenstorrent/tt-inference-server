@@ -27,10 +27,9 @@ const Meshes WAN_MESHES = {{"n150", {1, 1}},   {"t3k", {2, 4}},
                            {"galaxy", {4, 8}}, {"bh-galaxy", {4, 8}},
                            {"p150x4", {1, 4}}, {"p150x8", {2, 4}},
                            {"p300x2", {2, 2}}, {"galaxy_quad", {4, 32}}};
-const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},         {"galaxy", {4, 8}},
-                             {"bh-galaxy", {4, 8}},   {"p150x4", {1, 4}},
-                             {"p150x8", {2, 4}},      {"p300x2", {2, 2}},
-                             {"galaxy_quad", {4, 32}}};
+const Meshes MOCHI_MESHES = {{"t3k", {2, 4}},       {"galaxy", {4, 8}},
+                             {"bh-galaxy", {4, 8}}, {"p150x4", {1, 4}},
+                             {"p150x8", {2, 4}},    {"p300x2", {2, 2}}};
 Meshes withoutN150(Meshes m) {
   m.erase("n150");
   return m;
@@ -97,6 +96,16 @@ const Entry ENTRIES[] = {
        return std::make_unique<LightX2VModel<MiniMaxRef2VAModel>>(
            c, video("MiniMaxH3-Ref2VA-LightX2V", H3_MESHES, H3), 12.0, 3.0);
      }},
+    {"tt-minimax-h3-t2va-fasth3",
+     [](const RunnerConfig& c) {
+       return make<MiniMaxFastH3Model>(
+           c, video("MiniMaxH3-T2VA-FastH3", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-ref2va-fasth3-omni",
+     [](const RunnerConfig& c) {
+       return make<MiniMaxFastH3OmniModel>(
+           c, video("MiniMaxH3-Ref2VA-FastH3-Omni", H3_MESHES, H3));
+     }},
     {"tt-wan2.2-i2v-anisora",
      [](const RunnerConfig& c) {
        auto s = video("Wan22-I2V-AniSora", BH_GALAXY_MESHES, WAN_I2V);
@@ -123,6 +132,16 @@ const Entry ENTRIES[] = {
     {"tt-mochi-1",
      [](const RunnerConfig& c) {
        return make<MochiModel>(c, video("Mochi1", MOCHI_MESHES, MOCHI));
+     }},
+    {"tt-minimax-h3-fl2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxFL2VAModel>>(
+           c, video("MiniMaxH3-FL2VA-HyperFlow", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-ref2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxRef2VAModel>>(
+           c, video("MiniMaxH3-Ref2VA-HyperFlow", H3_MESHES, H3));
      }},
     // LTX-2.3
     {"tt-ltx-2.3-distilled",
