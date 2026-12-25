@@ -1175,6 +1175,20 @@ def start_media_server():
                 self.send(302, headers={"Location": "/loop.png"})
             elif path == "/missing.png":
                 self.send(404, b"gone")
+            elif path == "/chunked.png":
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                # Leave the stream unfinished. Waiting for EOF instead of
+                # enforcing the cap while reading would give a fetch error.
+                try:
+                    for _ in range(33):
+                        self.wfile.write(b"10000\r\n" + b"x" * 65536 + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             elif path == "/huge.png":
                 self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
             elif path == "/page.png":
@@ -1270,6 +1284,15 @@ def check_media_url(base, token):
             "media url: a body over the cap is 413",
             I2V,
             body(f"{here}/huge.png"),
+            413,
+            "download cap",
+        )
+        expect(
+            base,
+            token,
+            "media url: a chunked body over the cap is 413",
+            I2V,
+            body(f"{here}/chunked.png"),
             413,
             "download cap",
         )

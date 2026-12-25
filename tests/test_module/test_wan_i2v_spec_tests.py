@@ -61,6 +61,40 @@ def test_valid_payload_is_valid():
     assert not _validation_errors(contract.valid_payload())
 
 
+@pytest.mark.parametrize(
+    "device, shape", [("QUAD_GALAXY", (1280, 720)), ("BLACKHOLE_GALAXY", (832, 480))]
+)
+def test_contract_asks_for_a_shape_the_device_serves(monkeypatch, device, shape):
+    seen = {}
+
+    async def run_create_contract(**kwargs):
+        seen.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(contract, "run_create_contract", run_create_contract)
+    ctx = SimpleNamespace(
+        service_port=0, base_url="http://x", device=SimpleNamespace(name=device)
+    )
+    test = contract.WanI2VCreateContractTest(_TestConfig.create_default(), {}, ctx=ctx)
+    asyncio.run(test._run_specific_test_async())
+    assert seen["shape"] == shape
+    assert not _validation_errors(contract.valid_payload(shape))
+
+
+def test_contract_passes_at_720p():
+    result = asyncio.run(
+        _with_server(
+            _contract_routes(),
+            lambda url: contract.run_create_contract(
+                base_url=url, api_key=API_KEY, shape=(1280, 720)
+            ),
+        )
+    )
+    assert result["success"], [
+        r for r in result["detailed_test_results"] if not r["passed"]
+    ]
+
+
 def test_the_unfetchable_url_can_point_at_an_allowed_host():
     url = "https://allowed.example.com/missing.png"
     [case] = [c for c in contract.cases(url) if c.name == "unfetchable_first_frame_url"]

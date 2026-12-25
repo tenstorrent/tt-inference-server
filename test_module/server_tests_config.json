@@ -376,7 +376,8 @@
         "p150x4",
         "p150x8",
         "p300x2",
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v": {
@@ -387,7 +388,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "mochi": {
@@ -411,7 +413,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_distill": {
@@ -421,7 +424,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_lora": {
@@ -431,7 +435,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v_lightning": {
@@ -441,7 +446,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "sdxl": {
@@ -1353,7 +1359,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va_lightx2v": {
@@ -1363,7 +1370,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_fl2va_hyperflow": {
@@ -1393,7 +1401,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va": {
@@ -1403,7 +1412,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     }
   },

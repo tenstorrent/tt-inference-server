@@ -149,6 +149,17 @@ def test_the_eval_requests_the_runs_subset(
     )
 
 
+@pytest.mark.parametrize("subset", ["dev", "ci", "all"])
+def test_the_quad_runs_only_the_720p_videos(eval_data, subset):
+    quad = SimpleNamespace(name="QUAD_GALAXY")
+    count = i2v_eval_num_pairs(subset, quad)
+    pairs = load_i2v_eval_pairs(count, subset, quad)
+    assert count == 2
+    assert {p["shape"] for p in pairs} == {(1280, 720), (720, 1280)}
+    galaxy = SimpleNamespace(name="BLACKHOLE_GALAXY")
+    assert i2v_eval_num_pairs(subset, galaxy) == i2v_eval_num_pairs(subset)
+
+
 def test_an_unknown_subset_is_refused(eval_data):
     with pytest.raises(ValueError, match="nightly"):
         i2v_eval_num_pairs("nightly")
