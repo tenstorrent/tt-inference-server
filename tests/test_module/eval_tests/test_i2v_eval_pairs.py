@@ -205,6 +205,19 @@ def test_payload_sends_the_videos_shape_seed_and_negative_prompt():
     assert (payload["aspect_ratio"], payload["size"]) == ("9:16", "480p")
 
 
+def test_a_text_only_h3_payload_carries_no_keyframe():
+    def payload(name):
+        return build_video_generation_payload(
+            prompt="p",
+            num_inference_steps=40,
+            model_name=name,
+            image_b64="ZmFrZQ==",
+        )
+
+    assert "first_frame" not in payload("MiniMaxAI/MiniMax-H3-T2VA-FastH3")
+    assert "first_frame" in payload("MiniMaxAI/MiniMax-H3-FL2VA")
+
+
 def test_a_video_api_payload_names_the_shape_in_pixels():
     payload = build_video_generation_payload(
         prompt="p",
