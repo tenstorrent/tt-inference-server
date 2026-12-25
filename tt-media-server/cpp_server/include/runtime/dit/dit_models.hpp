@@ -235,31 +235,6 @@ class MiniMaxFastH3OmniModel : public MiniMaxRef2VAModel {
   void addPipelineOptions(Json::Value& options) const override;
 };
 
-// -- LTX-2.3 ----------------------------------------------------------------
-
-/** The one shape the pipeline's traces are captured for. */
-constexpr int LTX_NUM_FRAMES = 153;
-constexpr int LTX_HEIGHT = 1088;
-constexpr int LTX_WIDTH = 1920;
-constexpr double LTX_FPS = 25.0;
-
-/** Nearest legal LTX frame count, (n - 1) % 8 == 0. */
-int ltxSnapNumFrames(long n);
-
-/** LTX-2.3 distilled text to audio-video. The pipeline writes the mp4 (h264 +
- *  aac) itself, so the call names the output file and the adapter returns its
- *  path. A request may only ask for the served shape. */
-class LtxModel : public DiTModel {
- public:
-  LtxModel(RunnerConfig config, ModelSpec spec)
-      : DiTModel(std::move(config), std::move(spec)) {}
-  std::string adapterName() const override { return "ltx"; }
-  Json::Value adapterOptions(const HostEnv& host) const override;
-  Json::Value buildCall(const DiTRequest& request) const override;
-  DeviceParams deviceParams(const HostEnv& host) const override;
-  void validate(const DiTRequest& request) const override;
-};
-
 /** AniSora V3.2: 8 steps, real classifier-free guidance of 3.5 on both experts.
  */
 class WanAniSoraModel : public WanI2VModel {
@@ -352,5 +327,30 @@ void HyperFlowModel<Base>::addPipelineOptions(Json::Value& options) const {
   options["pipeline"] = "hyperflow";
   addHyperFlowOptions(options, this->spec().logName);
 }
+
+// -- LTX-2.3 ----------------------------------------------------------------
+
+/** The one shape the pipeline's traces are captured for. */
+constexpr int LTX_NUM_FRAMES = 153;
+constexpr int LTX_HEIGHT = 1088;
+constexpr int LTX_WIDTH = 1920;
+constexpr double LTX_FPS = 25.0;
+
+/** Nearest legal LTX frame count, (n - 1) % 8 == 0. */
+int ltxSnapNumFrames(long n);
+
+/** LTX-2.3 distilled text to audio-video. The pipeline writes the mp4 (h264 +
+ *  aac) itself, so the call names the output file and the adapter returns its
+ *  path. A request may only ask for the served shape. */
+class LtxModel : public DiTModel {
+ public:
+  LtxModel(RunnerConfig config, ModelSpec spec)
+      : DiTModel(std::move(config), std::move(spec)) {}
+  std::string adapterName() const override { return "ltx"; }
+  Json::Value adapterOptions(const HostEnv& host) const override;
+  Json::Value buildCall(const DiTRequest& request) const override;
+  DeviceParams deviceParams(const HostEnv& host) const override;
+  void validate(const DiTRequest& request) const override;
+};
 
 }  // namespace tt::dit
