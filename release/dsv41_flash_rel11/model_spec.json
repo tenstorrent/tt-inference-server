@@ -20585,7 +20585,10 @@
         "DSV41_RFP_P_RC_CHUNKS": "5120",
         "DSV41_RFP_P_DRAM_SHARE": "1",
         "MOE_COMPUTE_PAIR": "1",
-        "DSV41_PH_ONE_KEYS": "bsel"
+        "DSV41_PH_ONE_KEYS": "bsel",
+        "DSV41_PH_TOKPAR": "1",
+        "DSV41_HP_DETOK_TAIL": "1",
+        "DSV41_HP_OWN_IDS": "1"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -21034,7 +21037,10 @@
        "DSV41_RFP_P_RC_CHUNKS": "5120",
        "DSV41_RFP_P_DRAM_SHARE": "1",
        "MOE_COMPUTE_PAIR": "1",
-       "DSV41_PH_ONE_KEYS": "bsel"
+       "DSV41_PH_ONE_KEYS": "bsel",
+       "DSV41_PH_TOKPAR": "1",
+       "DSV41_HP_DETOK_TAIL": "1",
+       "DSV41_HP_OWN_IDS": "1"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
@@ -21532,7 +21538,10 @@
         "DSV41_RFP_P_RC": "1",
         "DSV41_PH_VLIN": "1",
         "DSV41_PH_HIT_BUDGET": "1",
-        "DSV41_PH_DRAM_MARGIN": "66"
+        "DSV41_PH_DRAM_MARGIN": "66",
+        "DSV41_PH_TOKPAR": "1",
+        "DSV41_HP_DETOK_TAIL": "1",
+        "DSV41_HP_OWN_IDS": "1"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -21957,7 +21966,10 @@
        "DSV41_RFP_P_RC": "1",
        "DSV41_PH_VLIN": "1",
        "DSV41_PH_HIT_BUDGET": "1",
-       "DSV41_PH_DRAM_MARGIN": "66"
+       "DSV41_PH_DRAM_MARGIN": "66",
+       "DSV41_PH_TOKPAR": "1",
+       "DSV41_HP_DETOK_TAIL": "1",
+       "DSV41_HP_OWN_IDS": "1"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
