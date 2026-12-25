@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+#include <algorithm>
+#include <cctype>
+#include <set>
 #include <stdexcept>
 
 #include "runtime/dit/device_params.hpp"
@@ -94,6 +97,114 @@ DeviceParams WanModel::deviceParams(const HostEnv& host) const {
 Json::Value WanI2VModel::buildCall(const DiTRequest& r) const {
   Json::Value call = WanModel::buildCall(r);
   call["image_prompts"] = imagePromptsJson(r.imagePrompts);
+  if (r.width.has_value() != r.height.has_value()) {
+    throw RequestError("Wan2.2 I2V requires both width and height");
+  }
+  // With neither dimension set, the pipeline uses its default size.
+  if (r.width && r.height) {
+    const auto sizes =
+        wan22I2VServedSizes(mesh(), isBlackholeDevice(config().device));
+    const auto size = std::make_pair(*r.width, *r.height);
+    if (std::find(sizes.begin(), sizes.end(), size) == sizes.end()) {
+      throw RequestError("unsupported Wan2.2 I2V size " +
+                         std::to_string(*r.width) + "x" +
+                         std::to_string(*r.height) + " for " + config().device);
+    }
+    call["width"] = *r.width;
+    call["height"] = *r.height;
+  }
+  return call;
+}
+
+namespace {
+const MeshShape QUAD_MESH{4, 32};
+}  // namespace
+
+std::vector<std::pair<int, int>> wan22I2VServedSizes(MeshShape mesh,
+                                                     bool blackhole) {
+  if (blackhole && mesh == QUAD_MESH) return {{1280, 720}, {720, 1280}};
+  if (blackhole && mesh == MeshShape{4, 8}) {
+    return {{1280, 720}, {720, 1280}, {832, 480}, {480, 832}};
+  }
+  if (blackhole && mesh == MeshShape{2, 2}) return {{832, 480}, {480, 832}};
+  return {{832, 480}};
+}
+
+bool isBlackholeDevice(const std::string& device) {
+  std::string d = device;
+  std::transform(d.begin(), d.end(), d.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  return d.rfind("bh-", 0) == 0 || d.rfind("blackhole", 0) == 0 ||
+         d.rfind("p150", 0) == 0 || d.rfind("p300", 0) == 0 ||
+         d == "galaxy_quad";
+}
+
+Json::Value WanI2VModel::adapterOptions(const HostEnv& host) const {
+  Json::Value o = WanModel::adapterOptions(host);
+  // Without a size the pipeline builds every size tt-metal's policy serves on
+  // the mesh. Naming sizes drops the preset's spatial buckets, so they are
+  // named only where the policy must be narrowed.
+  o.removeMember("height");
+  o.removeMember("width");
+  if (host.blackhole && mesh() == QUAD_MESH) {
+    for (const auto& [width, height] :
+         wan22I2VServedSizes(mesh(), host.blackhole)) {
+      Json::Value size(Json::arrayValue);
+      size.append(width);
+      size.append(height);
+      o["resolutions"].append(size);
+    }
+  }
+  return o;
+}
+
+DeviceParams WanI2VModel::deviceParams(const HostEnv& host) const {
+  // The controller only sees DEVICE. Reject a mismatched mesh policy
+  // before opening the device or warming a different set of resolutions.
+  const auto sizes =
+      wan22I2VServedSizes(mesh(), isBlackholeDevice(config().device));
+  if (sizes != wan22I2VServedSizes(mesh(), host.blackhole)) {
+    throw std::runtime_error("Wan2.2 I2V DEVICE=" + config().device +
+                             " disagrees with the detected hardware. Check "
+                             "DEVICE (galaxy vs bh-galaxy).");
+  }
+  DeviceParams p = WanModel::deviceParams(host);
+  // Where a trace region is reserved, one per spatial bucket; sizes of the
+  // same area share a bucket.
+  if (p.traceRegionBytes) {
+    std::set<long> areas;
+    for (const auto& [width, height] : sizes) {
+      areas.insert(static_cast<long>(width) * height);
+    }
+    p.traceRegionBytes = static_cast<long>(areas.size()) *
+                         traceRegionPerBucket(*p.traceRegionBytes);
+  }
+  return p;
+}
+
+std::vector<DiTRequest> WanI2VModel::warmupRequests(const HostEnv& host) const {
+  // Each size is traced with and without a last frame: conditioning on it
+  // makes the VAE encode every frame, which compiles anew.
+  std::vector<DiTRequest> runs;
+  for (const auto& [width, height] :
+       wan22I2VServedSizes(mesh(), host.blackhole)) {
+    for (const bool lastFrame : {false, true}) {
+      DiTRequest r = warmupRequest();
+      r.width = width;
+      r.height = height;
+      if (lastFrame) {
+        r.imagePrompts.push_back(
+            {r.imagePrompts.front().image, kWan22NumFrames - 1});
+      }
+      runs.push_back(std::move(r));
+    }
+  }
+  return runs;
+}
+
+Json::Value WanI2VA14BModel::buildCall(const DiTRequest& r) const {
+  Json::Value call = WanI2VModel::buildCall(r);
+  call["flow_shift"] = WAN22_I2V_A14B_FLOW_SHIFT;
   return call;
 }
 

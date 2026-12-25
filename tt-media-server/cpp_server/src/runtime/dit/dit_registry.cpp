@@ -74,7 +74,7 @@ const Entry ENTRIES[] = {
      [](const RunnerConfig& c) {
        auto s = video("Wan22-I2V", withoutN150(WAN_MESHES), WAN_I2V);
        s.untracedDevices = {"t3k"};  // same pipeline, same mesh as T2V
-       return make<WanI2VModel>(c, s);
+       return make<WanI2VA14BModel>(c, s);
      }},
     // MiniMax-H3
     {"tt-minimax-h3-fl2va",
@@ -123,6 +123,16 @@ const Entry ENTRIES[] = {
     {"tt-mochi-1",
      [](const RunnerConfig& c) {
        return make<MochiModel>(c, video("Mochi1", MOCHI_MESHES, MOCHI));
+     }},
+    {"tt-minimax-h3-fl2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxFL2VAModel>>(
+           c, video("MiniMaxH3-FL2VA-HyperFlow", H3_MESHES, H3));
+     }},
+    {"tt-minimax-h3-ref2va-hyperflow",
+     [](const RunnerConfig& c) {
+       return make<HyperFlowModel<MiniMaxRef2VAModel>>(
+           c, video("MiniMaxH3-Ref2VA-HyperFlow", H3_MESHES, H3));
      }},
     // LTX-2.3
     {"tt-ltx-2.3-distilled",

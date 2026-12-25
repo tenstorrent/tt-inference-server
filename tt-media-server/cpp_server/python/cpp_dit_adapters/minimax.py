@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 """MiniMax-H3 adapter (TTMiniMaxH3*Runner): t2va, fl2va (first_image /
-last_image), ref2va (references) and the LightX2V variants, which
-differ only in the create() options the C++ model sends."""
+last_image), ref2va (references) and the LightX2V and HyperFlow variants,
+which differ only in the create() options the C++ model sends."""
 
 from __future__ import annotations
 
@@ -35,10 +35,12 @@ def _references(refs: dict) -> list:
     )
 
     out = [MiniMaxH3Reference(image=decode_image(b)) for b in refs.get("images", [])]
-    for b64 in refs.get("videos", []):
+    videos = refs.get("videos", [])
+    use_audio = refs.get("use_audio", [True] * len(videos))
+    for b64, enabled in zip(videos, use_audio, strict=True):
         path = _write_temp(b64, ".mp4")
         try:
-            out.append(reference_from_video_file(path))
+            out.append(reference_from_video_file(path, with_audio=enabled))
         finally:
             os.unlink(path)
     for b64 in refs.get("audios", []):
@@ -74,6 +76,10 @@ def minimax(mesh, o: dict) -> Adapter:
     if o["pipeline"] == "turbo":
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
             MiniMaxH3TurboPipeline as Pipeline,
+        )
+    elif o["pipeline"] == "hyperflow":
+        from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo import (
+            MiniMaxH3HyperFlowPipeline as Pipeline,
         )
     else:
         from models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3 import (
