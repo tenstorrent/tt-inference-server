@@ -20,6 +20,7 @@ from workflows.model_spec import (
     ProdModelSpecTemplate,
     VersionRequirement,
     export_model_specs_json,
+    generate_default_docker_link,
     get_model_spec_map,
     resolve_model_spec,
     spec_templates,
@@ -1402,6 +1403,20 @@ class TestKnownIssue:
             json.dump(spec_payload, f)
         with pytest.raises(ValueError):
             ModelSpec.from_json(spec_json)
+
+
+class TestTrainingInferenceEngine:
+    def test_default_docker_link_uses_training_repo(self):
+        link = generate_default_docker_link(
+            "0.1.0", "abc1234", None, inference_engine="training"
+        )
+        assert link.startswith(
+            "ghcr.io/tenstorrent/tt-media-inference-server-training:"
+        )
+
+    def test_training_is_a_media_server_engine(self):
+        assert InferenceEngine.TRAINING.value in InferenceEngine.media_server_values()
+        assert InferenceEngine.VLLM.value not in InferenceEngine.media_server_values()
 
 
 if __name__ == "__main__":
