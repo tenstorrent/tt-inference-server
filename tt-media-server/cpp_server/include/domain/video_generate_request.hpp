@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "domain/base_request.hpp"
 #include "domain/json_field.hpp"
@@ -47,6 +48,10 @@ struct VideoGenerateRequest : BaseRequest {
   std::optional<Json::Value> imagePrompts;
   // {"images": [{"b64": ...}], "videos": [...], "audios": [...]}
   std::optional<Json::Value> references;
+  // The decoded size of the first image_prompts entry, kept in the job record
+  // (never sent to the runner): the generations API reports the output size,
+  // which an `adaptive` MiniMax-H3 request takes from its keyframe.
+  std::optional<std::pair<int, int>> keyframeSize;
 
   /** `withMedia` false leaves out `image_prompts` and `references` altogether
    *  (the images, their `frame_pos` and the reference counts), for the job
@@ -66,6 +71,9 @@ struct VideoGenerateRequest : BaseRequest {
     if (withMedia) {
       if (imagePrompts) json["image_prompts"] = *imagePrompts;
       if (references) json["references"] = *references;
+    } else if (keyframeSize) {
+      json["keyframe_width"] = keyframeSize->first;
+      json["keyframe_height"] = keyframeSize->second;
     }
     return json;
   }
@@ -143,6 +151,12 @@ struct VideoGenerateRequest : BaseRequest {
             throw std::invalid_argument(field + "[].b64 must not be empty");
           }
           item["b64"] = source["b64"];
+        }
+        if (key == "videos" && source.isMember("use_audio")) {
+          if (!source["use_audio"].isBool()) {
+            throw std::invalid_argument("video use_audio must be a boolean");
+          }
+          item["use_audio"] = source["use_audio"];
         }
         list.append(item);
       }

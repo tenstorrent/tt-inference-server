@@ -30,9 +30,11 @@ GENERATIONS_API_JOBS_ENDPOINT = "v1/jobs"
 # full repo ID match.
 GENERATIONS_API_SUBMIT_ENDPOINTS = {
     "Wan2.2-I2V-A14B-Diffusers": "v1/generations/wan-ai/wan2.2-i2v-a14b",
+    "Wan2.2-I2V-A14B-Diffusers-Multihost4": "v1/generations/wan-ai/wan2.2-i2v-a14b",
     "MiniMax-H3-FL2VA": "v1/generations/minimaxai/minimax-h3-fl2va",
     "MiniMax-H3-Ref2VA": "v1/generations/minimaxai/minimax-h3-ref2va",
     "MiniMax-H3-FL2VA-LightX2V": "v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
+    "MiniMax-H3-FL2VA-LightX2V-Multihost4": "v1/generations/lightx2v/minimax-h3-fl2va-lightx2v",
     "MiniMax-H3-Ref2VA-LightX2V": "v1/generations/lightx2v/minimax-h3-ref2va-lightx2v",
     "MiniMax-H3-FL2VA-HyperFlow": "v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow",
     "MiniMax-H3-Ref2VA-HyperFlow": "v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow",
@@ -92,13 +94,24 @@ def uses_generations_api(model_name: str) -> bool:
     return model_name.split("/")[-1] in GENERATIONS_API_SUBMIT_ENDPOINTS
 
 
+WAN22_720P_DEVICES = frozenset({"BLACKHOLE_GALAXY", "QUAD_GALAXY"})
+
+
 def wan_size_for_device(device: Any) -> str:
-    """Wan2.2's size tier on ``device``: 720p on a Blackhole Galaxy, the only
-    mesh whose tt_dit preset serves it, and 480p elsewhere. The tests send
+    """Wan2.2's size tier on ``device``: 720p on a Blackhole Galaxy or the quad,
+    the meshes whose tt_dit preset serves it, and 480p elsewhere. The tests send
     16:9, the one aspect ratio every preset serves."""
     return (
-        "720p" if device is not None and device.name == "BLACKHOLE_GALAXY" else "480p"
+        "720p" if device is not None and device.name in WAN22_720P_DEVICES else "480p"
     )
+
+
+def wan_i2v_served_shapes(device: Any) -> list[tuple[int, int]]:
+    """Wan2.2 I2V shapes ``device`` serves: 720p only on the quad, whose
+    tt-metal SDPA chunk table has no 480p entry; every shape elsewhere."""
+    if device is not None and device.name == "QUAD_GALAXY":
+        return [s for s, (_, size) in WAN22_I2V_SHAPES.items() if size == "720p"]
+    return list(WAN22_I2V_SHAPES)
 
 
 def _load_fixture_image_base64() -> str:
@@ -129,8 +142,10 @@ def i2v_eval_subset(limit_samples_mode: str | None) -> str:
     return "ci"
 
 
-def i2v_eval_videos(subset: str | None = None) -> list[dict]:
-    """The validation set's manifest entries in ``subset`` (default ci), one per video."""
+def i2v_eval_videos(subset: str | None = None, device: Any = None) -> list[dict]:
+    """The validation set's manifest entries in ``subset`` (default ci), one per
+    video, at the shapes ``device`` serves: a 480p clip asked for at 720p would
+    have no GPU reference of its shape to be compared with."""
     from .vbench_i2v import hf_snapshot
 
     subset = subset or DEFAULT_I2V_EVAL_SUBSET
@@ -140,15 +155,23 @@ def i2v_eval_videos(subset: str | None = None) -> list[dict]:
         )
     manifest_path = hf_snapshot([I2V_EVAL_MANIFEST]) / I2V_EVAL_MANIFEST
     manifest = json.loads(manifest_path.read_text())
-    return [e for e in manifest if subset == "all" or e[subset]]
+    served = set(wan_i2v_served_shapes(device))
+    return [
+        e
+        for e in manifest
+        if (subset == "all" or e[subset]) and (e["width"], e["height"]) in served
+    ]
 
 
-def i2v_eval_num_pairs(subset: str | None = None) -> int:
-    """How many videos the I2V eval runs: its whole subset."""
-    return len(i2v_eval_videos(subset))
+def i2v_eval_num_pairs(subset: str | None = None, device: Any = None) -> int:
+    """How many videos the I2V eval runs: its whole subset, at the shapes
+    ``device`` serves."""
+    return len(i2v_eval_videos(subset, device))
 
 
-def load_i2v_eval_pairs(num_pairs: int, subset: str | None = None) -> list[dict]:
+def load_i2v_eval_pairs(
+    num_pairs: int, subset: str | None = None, device: Any = None
+) -> list[dict]:
     """The I2V eval's first ``num_pairs`` videos: ``{prompt, image, image_b64, ...}``.
 
     ``prompt`` is VBench's prompt for ``image``, so the video is scored against
@@ -162,10 +185,11 @@ def load_i2v_eval_pairs(num_pairs: int, subset: str | None = None) -> list[dict]
     from .vbench_i2v import hf_snapshot
 
     subset = subset or DEFAULT_I2V_EVAL_SUBSET
-    videos = i2v_eval_videos(subset)
+    videos = i2v_eval_videos(subset, device)
     if num_pairs > len(videos):
         raise ValueError(
             f"I2V eval wants {num_pairs} videos; subset {subset} has {len(videos)}"
+            " at the shapes the device serves"
         )
     videos = videos[:num_pairs]
     root = hf_snapshot([e["image"] for e in videos])
@@ -258,8 +282,9 @@ def build_video_generation_payload(
         }
     )
     if shape is not None:
-        aspect_ratio, size = WAN22_I2V_SHAPES[tuple(shape)]
-        payload.update({"aspect_ratio": aspect_ratio, "size": size})
+        # The video API has no size tier: it takes the output size in pixels.
+        width, height = shape
+        payload.update({"width": width, "height": height})
     return payload
 
 

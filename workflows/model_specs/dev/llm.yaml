@@ -2263,6 +2263,85 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# thinkingmachines/Inkling-2-Mini TP4 (agentic-models inkling_2_mini, vllm phase): the Astra re-bring-up
+# (tt-metal ad94251bfd6 on 37178622 + agentic-models d1ec68c6 series, plugin f6fe76b, vLLM 0.32.0; qb2-120-p02t05,
+# Dec 18-20), ported to the agentic-models pins 57d4ca8d. It replaces the package's scenario-2 port. Text only,
+# bf16 weights with the bring-up's precision corrections. The bring-up launcher's defaults (the evaluated
+# configuration): 16 slots sharing one 1,048,576-token KV pool at the full 1,048,576 context, 128-token pages with
+# the hybrid KV cache manager (five 1,024-token sliding-window layers per global layer), prefix caching with a
+# checkpoint every 128 tokens, async scheduling, 2,048-token prefill chunks, decode traced and sampled on device
+# (temperature, greedy and unset top_k/top_p; the first token is sampled on the host from device logits). The
+# chat template's default reasoning_effort is 0.9 ("high", the bring-up's evaluation setting); the served
+# template adds a visible-answer opt-in for chat_template_kwargs.enable_thinking=false. The server runs on the
+# package's served directory, built at start by serve/prestart.py through metadata.served_model_dir_builder; on
+# the first start per cache volume the generator converts the expert weights into $TT_CACHE_PATH/inkling_local
+# (about 92 GB).
+- weights:
+    - thinkingmachines/Inkling-2-Mini
+  impl: inkling2_mini_qb2
+  # The repo name has no parameter count to infer these from (setup_host checks both with --host-volume).
+  # Disk: checkpoint 19 GB + converted expert tiles 92 GB + kernel and trace caches. RAM: the serving process held
+  # about 69 GB of host memory on the bring-up host.
+  min_disk_gb: 140
+  min_ram_gb: 110
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 1048576
+      max_tokens_all_users_override: 1048576
+      default_impl: true
+      tensor_cache_timeout: 5400
+      env_vars:
+        MESH_DEVICE: P300x2
+        EXTRA_MODELS_DIR: /home/container_app_user/agentic-models/src/agentic_models/models/inkling_2_mini
+        TT_MODEL_CLASS_OVERRIDES: "Inkling2ForCausalLM=agentic_models.models.inkling_2_mini.vllm.tt.hybrid:Inkling2ForCausalLM"
+        INKLING_KV_TOKENS: "1048576"
+        INKLING_FILTER_PARALLEL: "1"
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        OMP_NUM_THREADS: "4"
+        VLLM_RPC_TIMEOUT: "900000"
+      override_tt_config:
+        trace_mode: decode_only
+        sample_on_device_mode: decode_only
+        trace_region_size: 201326592
+        worker_l1_size: 1359872
+        l1_small_size: 4096
+        fabric_config: FABRIC_1D
+      vllm_args:
+        revision: 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c
+        tokenizer_revision: 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c
+        hf-overrides: '{"architectures": ["TTInkling2ForCausalLM"]}'
+        max_model_len: "1048576"
+        max_num_seqs: "16"
+        max_num_batched_tokens: "2048"
+        block_size: "128"
+        dtype: bfloat16
+        async_scheduling: true
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        enable-prompt-tokens-details: true
+        no-disable-hybrid-kv-cache-manager: true
+        prefix-cache-retention-interval: "128"
+        chat-template-content-format: string
+        reasoning-parser: inkling
+        enable-auto-tool-choice: true
+        tool-call-parser: inkling
+  # FUNCTIONAL: 128/128 at 1 user the bring-up served TTFT 189.9 ms and 76.55 t/s/u against the
+  # functional bar (10x the 45 ms TTFT roofline = 453 ms; 10% of 228 t/s/u = 22.8). The bring-up's own
+  # targets (50% DRAM at 32K, first token 0.1 / 0.5 / 4.0 s) were not met.
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    thinkingmachines/Inkling-2-Mini:
+      reasoning_parser_name: inkling
+      tool_call_parser_name: inkling
+      # run_vllm_api_server.py runs this module before vLLM starts (the served directory).
+      served_model_dir_builder: agentic_models.models.inkling_2_mini.vllm.serve.prestart
+
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
 # 4x p300c QB2). EXTRA_MODELS_DIR assumes the same image layout as gemma-4-12B-it above. The TT plugin registers

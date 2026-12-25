@@ -382,6 +382,11 @@ inline void checkReferenceClipDurations(
       throw std::invalid_argument(message.str());
     }
   };
+  if (audioSeconds.size() > kH3MaxReferenceAudios) {
+    throw std::invalid_argument(
+        "H3 accepts at most " + std::to_string(kH3MaxReferenceAudios) +
+        " audio references, got " + std::to_string(audioSeconds.size()));
+  }
   check("videos", videoSeconds);
   check("audios", audioSeconds);
 }
@@ -418,6 +423,23 @@ inline void checkReferenceCounts(size_t images, size_t videos, size_t audios) {
 
 namespace detail {
 
+// A soundtrack counts against the audio limits, but its video is still
+// just one input for the total reference limit.
+struct ReferenceDurations {
+  std::vector<double> videos;
+  std::vector<double> audios;
+
+  void add(ClipProbe& probe, bool isVideo, bool useAudio) {
+    if (isVideo) {
+      videos.push_back(probe.durationSeconds);
+      if (!useAudio) probe.audioChannels.reset();
+    }
+    if (!isVideo || probe.audioChannels) {
+      audios.push_back(probe.durationSeconds);
+    }
+  }
+};
+
 inline std::vector<uint8_t> decodeImage(const std::string& b64,
                                         const std::string& name,
                                         std::pair<int, int>* size) {
@@ -447,12 +469,13 @@ inline void checkCap(const std::string& name, const std::string& b64,
 /** Python's submit-time media rules for a parsed request: sizes, counts,
  *  decoding and probing, so an unreadable asset is a 4xx now and not a failed
  *  job later. Throws MediaRequestError (status and message to answer).
+ *  Returns the decoded size of each image_prompts entry, in order.
  *
  *  On a MiniMax-H3 deployment the request is then admitted against the
  *  model's served envelope (aspect ratio, duration, canvas, keyframe and
  *  reference shapes), like Python's `admit_request`, so a request the model
  *  is not warmed for is a 422 now and not a failed job later. */
-inline void checkRequestMedia(
+inline std::vector<std::pair<int, int>> checkRequestMedia(
     const VideoGenerateRequest& request, VideoDeployment deployment,
     std::optional<size_t> inlineMediaChars = std::nullopt) {
   const Json::Value* prompts =
@@ -539,7 +562,7 @@ inline void checkRequestMedia(
       const char* key;
       size_t cap;
     };
-    std::vector<double> videoSeconds, audioSeconds;
+    detail::ReferenceDurations durations;
     referenceInfos.emplace();
     for (const Group& group : {Group{"images", kMaxBase64ImageLen},
                                Group{"videos", kMaxBase64VideoLen},
@@ -562,10 +585,10 @@ inline void checkRequestMedia(
                                              "not be probed)");
           }
           try {
-            const ClipProbe probe = probeClip(*bytes);
+            ClipProbe probe = probeClip(*bytes);
             const bool isVideo = std::string(group.key) == "videos";
-            (isVideo ? videoSeconds : audioSeconds)
-                .push_back(probe.durationSeconds);
+            const bool useAudio = source.get("use_audio", true).asBool();
+            durations.add(probe, isVideo, useAudio);
             // Python gives an audio reference no size and no frame rate.
             referenceInfos->push_back({name, isVideo ? "video" : "audio",
                                        isVideo ? probe.size : std::nullopt,
@@ -580,7 +603,7 @@ inline void checkRequestMedia(
       }
     }
     try {
-      checkReferenceClipDurations(videoSeconds, audioSeconds);
+      checkReferenceClipDurations(durations.videos, durations.audios);
     } catch (const std::invalid_argument& e) {
       throw MediaRequestError(422, e.what());
     }
@@ -594,6 +617,9 @@ inline void checkRequestMedia(
       throw MediaRequestError(422, e.what());
     }
   }
+  std::vector<std::pair<int, int>> sizes;
+  for (const auto& keyframe : keyframes) sizes.push_back(keyframe.second);
+  return sizes;
 }
 
 }  // namespace tt::domain::video
