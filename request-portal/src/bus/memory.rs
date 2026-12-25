@@ -47,6 +47,7 @@ struct Inner {
 struct Faults {
     fail_next: Vec<SendError>,
     fail_next_completions: Vec<SendError>,
+    panic_completion: bool,
     drop_completions: bool,
     known_topics: Option<HashSet<String>>,
     task_send_delay: Duration,
@@ -120,6 +121,11 @@ impl MemoryBus {
         self.inner.faults.lock().unwrap().task_send_delay = delay;
     }
 
+    /// Inject a one-shot panic before the broker accepts a completion.
+    pub fn panic_next_completion(&self) {
+        self.inner.faults.lock().unwrap().panic_completion = true;
+    }
+
     /// Accept completions but never deliver them (a lost reply path).
     pub fn drop_completions(&self, drop: bool) {
         self.inner.faults.lock().unwrap().drop_completions = drop;
@@ -166,6 +172,10 @@ impl Producer for MemoryBus {
         let is_completion = *rec.topic == *inner.completions_topic;
         let stall = {
             let mut faults = inner.faults.lock().unwrap();
+            if is_completion && std::mem::take(&mut faults.panic_completion) {
+                drop(faults);
+                panic!("injected completion panic");
+            }
             if !faults.fail_next.is_empty() {
                 return Err(faults.fail_next.remove(0));
             }

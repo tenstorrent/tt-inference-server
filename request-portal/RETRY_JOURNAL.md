@@ -15,3 +15,9 @@ The journal contains counts, pending DLQ metadata and terminal markers. Payloads
 ## Failure windows
 
 A crash after reserving but before dispatch can consume one slot without sending HTTP. Exhaustion with an unknown last response reports `attempt_outcome_unknown`. Replaying a pending failure resumes the DLQ write. A completed marker suppresses further writes. Kafka acknowledgement and saving the completed marker are separate writes. A crash in between may duplicate a DLQ record. Recovery of pending DLQ metadata does not reconstruct a lost HTTP completion. There is no guarantee of exactly-once inference or exactly-once publication. Use a transactional broker outbox or equivalent atomic publish and offset protocol for strict terminal deduplication. Separate sites without shared storage require a replicated state store.
+
+## Handler panics
+
+For a valid request with a configured dead-letter topic, a caught handler panic is terminal. Replaying an HTTP call after an unknown outcome could start another generation. If exhaustion metadata is already available, the processor publishes that record unchanged. Otherwise it publishes a metadata-only record with reason `processor_panic`, synthetic status 502 and the attempt count. The status describes the failure inside the processor. The caller may time out if completion publication panicked.
+
+Both modes wait for the broker to accept the dead letter before acknowledging the source. With the journal enabled the processor also saves Pending before publication and Done after acknowledgement. A runtime abort, losing power or killing the process is outside this panic handler. The crash windows described above still apply.

@@ -787,3 +787,53 @@ async fn dead_letter_must_be_acknowledged_before_the_task_even_on_shutdown() {
     assert!(h.bus.sent("failures").is_empty());
     assert!(h.bus.acked().is_empty());
 }
+
+#[tokio::test]
+async fn completion_panic_preserves_failure_and_unblocks_following_tasks() {
+    for durable in [false, true] {
+        for status in [503, 200] {
+            let dir = tempfile::tempdir().unwrap();
+            let processor = if durable {
+                format!(
+                    "{{ admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}' }}",
+                    dir.path().display()
+                )
+            } else {
+                DEAD_LETTER.to_owned()
+            };
+            let mock = MockInference::start(move |_| Answer::status(status, "private reply")).await;
+            let h = Harness::builder()
+                .processor(&processor)
+                .topics(TWO_ATTEMPTS)
+                .mock(mock)
+                .start()
+                .await;
+            h.bus.panic_next_completion();
+            let base = h.base.clone();
+            let caller =
+                tokio::spawn(async move { send(&base, "POST", "/x", &[], "private prompt").await });
+            h.eventually("panicking task acknowledged", |h| h.bus.acked().len() == 1)
+                .await;
+            caller.abort();
+            let records = h.bus.sent("failures");
+            assert_eq!(records.len(), 1);
+            let data: serde_json::Value = serde_json::from_slice(&records[0].payload).unwrap();
+            let (reason, code, attempts) = if status == 503 {
+                ("http_status", 503, 2)
+            } else {
+                ("processor_panic", 502, 1)
+            };
+            assert_eq!(data["reason"], reason);
+            assert_eq!(data["status"], code);
+            assert_eq!(data["attempts"], attempts);
+            assert_eq!(h.mock.calls(), attempts);
+            if durable {
+                let path = dir.path().join(data["id"].as_str().unwrap());
+                assert_eq!(std::fs::read_to_string(path).unwrap(), r#""Done""#);
+            }
+            assert_eq!(h.post("/x", "next").await.status.as_u16(), status);
+            h.eventually("next task acknowledged", |h| h.bus.acked().len() == 2)
+                .await;
+        }
+    }
+}

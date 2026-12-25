@@ -176,8 +176,15 @@ impl Upstream {
         max_response_bytes: usize,
         metrics: &TopicHandles,
     ) -> CallResult {
-        self.execute_with_journal(env, retry, budget, max_response_bytes, metrics, None)
-            .await
+        self.execute_with_journal(
+            env,
+            retry,
+            budget,
+            max_response_bytes,
+            metrics,
+            &mut super::Progress::default(),
+        )
+        .await
     }
 
     pub(super) async fn execute_with_journal(
@@ -187,14 +194,15 @@ impl Upstream {
         budget: Duration,
         max_response_bytes: usize,
         metrics: &TopicHandles,
-        journal: Option<&super::Journal>,
+        progress: &mut super::Progress<'_>,
     ) -> CallResult {
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
-        let mut attempt = match journal.map(|j| &j.state) {
+        let mut attempt = match progress.journal.map(|j| &j.state) {
             Some(super::State::Running(used)) => *used,
             _ => 0,
         };
+        progress.attempts = attempt;
         if attempt >= retry.max_attempts {
             let mut result = CallResult::failure(
                 Outcome::Internal,
@@ -225,9 +233,10 @@ impl Upstream {
 
             // Persist the reservation before dispatch. A crash between these
             // two operations consumes a slot but cannot exceed the budget.
-            if let Some(j) = journal {
+            if let Some(j) = progress.journal {
                 j.save(super::State::Running(attempt)).await;
             }
+            progress.attempts = attempt;
             let remaining = left();
             if remaining.is_zero() {
                 return CallResult::failure(

@@ -343,18 +343,30 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
             return;
         }
     }
-    let handled = AssertUnwindSafe(handle(topic, shared, d, journal.as_ref())).catch_unwind();
-    match handled.await {
-        Ok(Some(record)) => publish_dead_letter(shared.producer.as_ref(), record).await,
-        Ok(None) => {}
-        Err(_) => {
-            if journal.is_some() {
-                tracing::error!(topic=%topic.name,partition,offset,"task panicked, withholding acknowledgement");
-                return;
-            }
-            tracing::error!(topic = %topic.name, partition, offset, "a task panicked; dropping it");
-            topic.handles.result(TaskResult::Internal).inc();
+    // Keep terminal metadata outside the unwind boundary. A completion
+    // panic must not discard an exhausted reply or retry an ambiguous POST.
+    let mut progress = Progress {
+        journal: journal.as_ref(),
+        ..Default::default()
+    };
+    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress))
+        .catch_unwind()
+        .await
+        .is_err()
+    {
+        topic.handles.result(TaskResult::Internal).inc();
+        tracing::error!(topic=%topic.name,partition,offset,"task panicked; treating as terminal");
+        if progress.dead_letter.is_none()
+            && let Some(dlq) = &shared.dead_letter_topic
+            && let Some((id, _)) = RequestEnvelope::salvage_reply(&d)
+        {
+            progress
+                .stage(dlq, id, &topic.name, &d, "processor_panic", 502)
+                .await;
         }
+    }
+    if let Some(record) = progress.dead_letter {
+        publish_dead_letter(shared.producer.as_ref(), record).await;
     }
     if let Some(j) = journal {
         j.save(State::Done).await;
@@ -378,20 +390,62 @@ async fn publish_dead_letter(producer: &dyn Producer, record: OutRecord) {
     }
 }
 
-async fn handle(
-    topic: &TopicRuntime,
-    shared: &Shared,
-    d: Delivery,
-    journal: Option<&Journal>,
-) -> Option<OutRecord> {
+#[derive(Default)]
+struct Progress<'a> {
+    journal: Option<&'a Journal>,
+    attempts: u32,
+    dead_letter: Option<OutRecord>,
+}
+
+impl Progress<'_> {
+    async fn stage(
+        &mut self,
+        dlq: &Arc<str>,
+        id: uuid::Uuid,
+        source: &str,
+        d: &Delivery,
+        reason: &str,
+        status: u16,
+    ) {
+        let metadata = serde_json::json!({
+            "id": id.to_string(),
+            "source_topic": source,
+            "partition": d.partition,
+            "offset": d.offset,
+            "reason": reason,
+            "status": status,
+            "attempts": self.attempts,
+        })
+        .to_string();
+        let timestamp_ms = now_ms();
+        if let Some(j) = self.journal {
+            j.save(State::Pending {
+                topic: dlq.to_string(),
+                metadata: metadata.clone(),
+                timestamp_ms,
+            })
+            .await;
+        }
+        self.dead_letter = Some(OutRecord {
+            topic: dlq.clone(),
+            partition: None,
+            key: id.to_string().into(),
+            headers: Headers::default(),
+            payload: metadata.into(),
+            timestamp_ms,
+        });
+    }
+}
+
+async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &mut Progress<'_>) {
     let picked_ms = now_ms();
-    let env = match RequestEnvelope::from_delivery(&d) {
+    let env = match RequestEnvelope::from_delivery(d) {
         Ok(env) => env,
         Err(e) => {
             topic.handles.result(TaskResult::Invalid).inc();
             tracing::warn!(topic = %topic.name, partition = d.partition, offset = d.offset, error = %e, "discarding an invalid envelope");
             // If the caller can still be reached, tell it now rather than let it time out.
-            if let Some((id, reply)) = RequestEnvelope::salvage_reply(&d) {
+            if let Some((id, reply)) = RequestEnvelope::salvage_reply(d) {
                 let completion = Completion {
                     id,
                     reply_to: reply.instance.to_string(),
@@ -410,7 +464,7 @@ async fn handle(
                     .send(completion.to_record(&reply, now_ms()))
                     .await;
             }
-            return None;
+            return;
         }
     };
 
@@ -426,7 +480,7 @@ async fn handle(
     if remaining_ms <= 0 {
         topic.handles.result(TaskResult::Expired).inc();
         tracing::debug!(id = %env.id, topic = %topic.name, late_ms = -remaining_ms, "skipping a request whose caller has gone");
-        return None;
+        return;
     }
     let budget = topic
         .request_timeout
@@ -441,7 +495,7 @@ async fn handle(
             budget,
             shared.max_response_bytes,
             &topic.handles,
-            journal,
+            progress,
         )
         .await;
     let exec = started.elapsed();
@@ -449,36 +503,11 @@ async fn handle(
 
     let exec_ms = Some(exec.as_millis() as u64);
     let attempts = result.attempts;
-    // A source coordinate identifies the original input without copying the
-    // prompt, credentials or upstream error body into another topic.
-    let dead_letter = match (result.exhausted, &shared.dead_letter_topic) {
-        (Some(reason), Some(dlq)) => Some(OutRecord {
-            topic: dlq.clone(),
-            partition: None,
-            key: env.id.to_string().into(),
-            headers: Headers::default(),
-            payload: serde_json::json!({
-                "id": env.id.to_string(),
-                "source_topic": topic.name,
-                "partition": d.partition,
-                "offset": d.offset,
-                "reason": reason,
-                "status": result.status,
-                "attempts": attempts,
-            })
-            .to_string()
-            .into(),
-            timestamp_ms: now_ms(),
-        }),
-        _ => None,
-    };
-    if let (Some(j), Some(record)) = (journal, &dead_letter) {
-        j.save(State::Pending {
-            topic: record.topic.to_string(),
-            metadata: String::from_utf8(record.payload.to_vec()).expect("JSON metadata"),
-            timestamp_ms: record.timestamp_ms,
-        })
-        .await;
+    progress.attempts = attempts;
+    if let (Some(reason), Some(dlq)) = (result.exhausted, &shared.dead_letter_topic) {
+        progress
+            .stage(dlq, env.id, &topic.name, d, reason, result.status)
+            .await;
     }
     let completion = Completion {
         id: env.id,
@@ -535,5 +564,4 @@ async fn handle(
             tracing::error!(id = %env.id, topic = %topic.name, error = %e, "the task ran but its completion could not be delivered; giving it up");
         }
     }
-    dead_letter
 }

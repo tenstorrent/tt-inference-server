@@ -12,6 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+// Poll a contended cross-host lock at most four times per second per waiter.
+// This is a latency/I/O tradeoff, not a measured filesystem timeout. Yield
+// the runtime thread while another processor may be doing a long HTTP call.
+const JOURNAL_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
+// No file is the initial (idle) state, represented by Running(0). I/O
+// errors leave the last durable state intact and retry the same operation.
+// Only a transition that changes recovery behavior needs a distinct state.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) enum State {
     Running(u32),
@@ -46,7 +54,7 @@ async fn durable<T: Send + 'static>(op: impl Fn() -> io::Result<T> + Send + Sync
             }
             Err(e) => tracing::error!(error=%e,"retry journal worker failed"),
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(JOURNAL_RETRY_INTERVAL).await;
     }
 }
 
