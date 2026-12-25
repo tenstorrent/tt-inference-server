@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+#pragma once
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// Cuts a long text into pieces that the TTS model speaks one after another.
+//
+// Long texts are spoken worse than short ones: the further a text runs, the
+// more words the model drops, and some long texts stop well before their end.
+// Pieces of a few hundred characters avoid both, so the service can send a
+// long text as a chain of pieces on one stream (TTS_SPLIT_CHARS).
+//
+// The rule:
+//   * A text at or under the limit comes back whole (trimmed).
+//   * Otherwise the text is cut into n = ceil(length / limit) pieces of about
+//     equal length. Each cut is at the sentence end nearest to an even share
+//     of what is left, and no piece is longer than the limit.
+//   * A stretch with no sentence end inside the limit is cut after its last
+//     clause mark (; : ,), then at its last space. A run of characters longer
+//     than the limit with no space in it is cut at the limit.
+//   * A sentence end is . ! ? or an ellipsis, optionally followed by closing
+//     quotes or brackets, and then whitespace. A period inside a number (3.5)
+//     is never followed by whitespace, so it is not one. Neither is a period
+//     after a known abbreviation (Dr. e.g.) or after a single letter (an
+//     initial).
+//
+// Lengths count Unicode code points, not bytes, and a cut never falls inside
+// a UTF-8 sequence. Pieces are trimmed; whitespace between pieces is dropped,
+// nothing else is. Character classes follow Python's: whitespace is the
+// Unicode whitespace set, and a word character is a letter, a digit or '_'.
+// Outside ASCII a word character is approximated as anything that is not
+// whitespace, punctuation or a symbol, which only matters for telling an
+// abbreviation or an initial from a sentence end.
+namespace tt::utils::tts_split {
+
+namespace detail {
+
+struct CodePoint {
+  char32_t value;
+  size_t byte;  // offset of its first byte in the text
+};
+
+// Decodes UTF-8. A byte that does not start a valid sequence becomes one
+// replacement character of one byte, so the text is still cut only between
+// whole sequences and comes back byte for byte.
+inline std::vector<CodePoint> decode(std::string_view text) {
+  std::vector<CodePoint> out;
+  out.reserve(text.size());
+  size_t i = 0;
+  while (i < text.size()) {
+    const auto b0 = static_cast<unsigned char>(text[i]);
+    size_t len = 1;
+    char32_t cp = b0;
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+      len = 2;
+      cp = b0 & 0x1F;
+    } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+      len = 3;
+      cp = b0 & 0x0F;
+    } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+      len = 4;
+      cp = b0 & 0x07;
+    }
+    bool valid = len == 1 || i + len <= text.size();
+    for (size_t k = 1; valid && k < len; ++k) {
+      const auto b = static_cast<unsigned char>(text[i + k]);
+      if ((b & 0xC0) != 0x80) {
+        valid = false;
+      } else {
+        cp = (cp << 6) | (b & 0x3F);
+      }
+    }
+    if (!valid) {
+      len = 1;
+      cp = 0xFFFD;
+    }
+    out.push_back({cp, i});
+    i += len;
+  }
+  return out;
+}
+
+// Python's str.isspace() and re's \s for str patterns.
+inline bool isSpace(char32_t c) {
+  return (c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20) || c == 0x85 ||
+         c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+         c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F ||
+         c == 0x3000;
+}
+
+// Punctuation and symbol blocks outside ASCII: not word characters.
+inline bool isNonAsciiMark(char32_t c) {
+  if (c >= 0x80 && c <= 0xBF) {
+    // Latin-1 punctuation and signs; a few of them are letters or digits.
+    return !(c == 0xAA || c == 0xB2 || c == 0xB3 || c == 0xB5 || c == 0xB9 ||
+             c == 0xBA || (c >= 0xBC && c <= 0xBE));
+  }
+  return c == 0xD7 || c == 0xF7 || (c >= 0x2000 && c <= 0x2BFF) ||
+         (c >= 0x3000 && c <= 0x303F) || (c >= 0xFE30 && c <= 0xFE4F) ||
+         (c >= 0xFF01 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) ||
+         (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65) ||
+         (c >= 0x1F000 && c <= 0x1FAFF);
+}
+
+inline bool isAsciiAlpha(char32_t c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+// Python's \w for str patterns (exact in ASCII, approximated outside it).
+inline bool isWord(char32_t c) {
+  if (c < 0x80) {
+    return isAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '_';
+  }
+  return !isSpace(c) && !isNonAsciiMark(c);
+}
+
+// Python's str.isalpha() for one character (approximated outside ASCII).
+inline bool isAlpha(char32_t c) {
+  if (c < 0x80) {
+    return isAsciiAlpha(c);
+  }
+  return isWord(c) &&
+         !(c == 0xB2 || c == 0xB3 || c == 0xB9 || (c >= 0xBC && c <= 0xBE));
+}
+
+inline bool isSentenceMark(char32_t c) {
+  return c == '.' || c == '!' || c == '?' || c == 0x2026;
+}
+
+inline bool isCloser(char32_t c) {
+  return c == '"' || c == '\'' || c == 0x201D || c == 0x2019 || c == ')' ||
+         c == ']';
+}
+
+inline bool isClauseMark(char32_t c) {
+  return c == ';' || c == ':' || c == ',';
+}
+
+// A period after these is not a sentence end.
+inline bool isAbbreviation(const std::u32string& w) {
+  static const char* const kAbbreviations[] = {
+      "mr",  "mrs", "ms", "dr", "prof", "st",  "vs",  "etc", "e.g",
+      "i.e", "no",  "jr", "sr", "mt",   "inc", "ltd", "co"};
+  for (const char* a : kAbbreviations) {
+    const std::string_view s(a);
+    if (s.size() == w.size()) {
+      bool same = true;
+      for (size_t i = 0; i < s.size() && same; ++i) {
+        same = static_cast<char32_t>(s[i]) == w[i];
+      }
+      if (same) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Positions just past each sentence end (its trailing whitespace included) in
+// s[0, n).
+inline std::vector<size_t> sentenceEnds(const std::vector<CodePoint>& s,
+                                        size_t begin, size_t n) {
+  std::vector<size_t> out;
+  size_t i = 0;
+  while (i < n) {
+    if (!isSentenceMark(s[begin + i].value)) {
+      ++i;
+      continue;
+    }
+    size_t j = i;
+    while (j < n && isSentenceMark(s[begin + j].value)) {
+      ++j;
+    }
+    while (j < n && isCloser(s[begin + j].value)) {
+      ++j;
+    }
+    if (j == n || !isSpace(s[begin + j].value)) {
+      i = j;  // no whitespace after the marks: not a sentence end
+      continue;
+    }
+    while (j < n && isSpace(s[begin + j].value)) {
+      ++j;
+    }
+    bool keep = true;
+    if (s[begin + i].value == '.') {
+      // The word in front of the period: letters, digits and periods, ending
+      // where the period starts (or before one newline that ends that text).
+      size_t end = i;
+      if (end > 0 && s[begin + end - 1].value == '\n') {
+        --end;
+      }
+      size_t start = end;
+      while (start > 0 && (isWord(s[begin + start - 1].value) ||
+                           s[begin + start - 1].value == '.')) {
+        --start;
+      }
+      std::u32string w;
+      for (size_t k = start; k < end; ++k) {
+        char32_t c = s[begin + k].value;
+        if (c >= 'A' && c <= 'Z') {
+          c = c - 'A' + 'a';
+        }
+        w.push_back(c);
+      }
+      while (!w.empty() && w.back() == '.') {
+        w.pop_back();
+      }
+      if (isAbbreviation(w) || (w.size() == 1 && isAlpha(w[0]))) {
+        keep = false;
+      }
+    }
+    if (keep) {
+      out.push_back(j);
+    }
+    i = j;
+  }
+  return out;
+}
+
+// Where to cut s[begin, begin + n): at most limit + 1 (the +1 leaves room for
+// the whitespace after the piece) and as near to target as a sentence end
+// allows.
+inline size_t cutAt(const std::vector<CodePoint>& s, size_t begin, size_t n,
+                    size_t limit, double target) {
+  bool found = false;
+  size_t best = 0;
+  double bestDistance = 0;
+  for (const size_t e : sentenceEnds(s, begin, n)) {
+    if (e > limit + 1) {
+      break;
+    }
+    const double d = std::fabs(static_cast<double>(e) - target);
+    if (!found || d < bestDistance) {
+      found = true;
+      best = e;
+      bestDistance = d;
+    }
+  }
+  if (found) {
+    return best;
+  }
+  // The end of the last clause mark's whitespace, then of the last whitespace
+  // run, that ends inside the limit.
+  for (const bool clause : {true, false}) {
+    size_t last = 0;
+    for (size_t i = 0; i < n;) {
+      const char32_t c = s[begin + i].value;
+      const bool starts = clause ? isClauseMark(c) && i + 1 < n &&
+                                       isSpace(s[begin + i + 1].value)
+                                 : isSpace(c);
+      if (!starts) {
+        ++i;
+        continue;
+      }
+      size_t j = clause ? i + 1 : i;
+      while (j < n && isSpace(s[begin + j].value)) {
+        ++j;
+      }
+      if (j > limit + 1) {
+        break;
+      }
+      last = j;
+      i = j;
+    }
+    if (last > 0) {
+      return last;
+    }
+  }
+  return limit;
+}
+
+}  // namespace detail
+
+inline std::vector<std::string> splitText(std::string_view text, size_t limit) {
+  using detail::isSpace;
+  const std::vector<detail::CodePoint> s = detail::decode(text);
+  auto byteAt = [&](size_t i) {
+    return i < s.size() ? s[i].byte : text.size();
+  };
+  auto piece = [&](size_t from, size_t to) {  // trimmed s[from, to)
+    while (from < to && isSpace(s[from].value)) {
+      ++from;
+    }
+    while (to > from && isSpace(s[to - 1].value)) {
+      --to;
+    }
+    return std::string(text.substr(byteAt(from), byteAt(to) - byteAt(from)));
+  };
+  size_t begin = 0;
+  size_t end = s.size();
+  while (begin < end && isSpace(s[begin].value)) {
+    ++begin;
+  }
+  while (end > begin && isSpace(s[end - 1].value)) {
+    --end;
+  }
+  if (limit == 0 || end - begin <= limit) {
+    return {piece(begin, end)};
+  }
+  std::vector<std::string> out;
+  while (end - begin > limit) {
+    const size_t n = end - begin;
+    const size_t parts = (n + limit - 1) / limit;
+    const size_t k =
+        detail::cutAt(s, begin, n, limit,
+                      static_cast<double>(n) / static_cast<double>(parts));
+    std::string head = piece(begin, begin + k);
+    begin += k;
+    while (begin < end && isSpace(s[begin].value)) {
+      ++begin;
+    }
+    if (head.empty()) {
+      break;
+    }
+    out.push_back(std::move(head));
+  }
+  if (begin < end) {
+    out.push_back(piece(begin, end));
+  }
+  return out;
+}
+
+}  // namespace tt::utils::tts_split
