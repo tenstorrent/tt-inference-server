@@ -308,6 +308,24 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
         }
     }
 
+    if let Some(dir) = &c.processor.retry_journal_dir
+        && (!dir.is_absolute() || c.processor.dead_letter_topic.is_none())
+    {
+        p.push(
+            "processor.retry_journal_dir requires an absolute path and processor.dead_letter_topic"
+                .into(),
+        );
+    }
+    if let Some(dlq) = &c.processor.dead_letter_topic {
+        if !valid_topic_name(dlq) {
+            p.push("processor.dead_letter_topic: invalid Kafka topic name".into());
+        } else if c.topics.contains_key(dlq) || *dlq == c.completions.topic {
+            p.push(
+                "processor.dead_letter_topic must be distinct from tasks and completions".into(),
+            );
+        }
+    }
+
     let comp = &c.completions;
     if !valid_topic_name(&comp.topic) {
         p.push(format!(
@@ -669,6 +687,25 @@ upstreams:
                 .replace("topic: image", "topic: 'bad topic'"),
         );
         assert!(msg.contains("not a valid Kafka topic name"), "{msg}");
+    }
+
+    #[test]
+    fn journal_requires_absolute_directory_and_dlq() {
+        for fields in [
+            "retry_journal_dir: /journal",
+            "retry_journal_dir: relative, dead_letter_topic: failures",
+        ] {
+            let yaml = format!("{MINIMAL}processor: {{ {fields} }}");
+            assert!(problems(&yaml).contains("retry_journal_dir"));
+        }
+    }
+
+    #[test]
+    fn dead_letter_topic_must_be_valid_and_separate() {
+        for name in ["image", "request-portal.completions", "bad name", ""] {
+            let yaml = format!("{MINIMAL}processor: {{ dead_letter_topic: '{name}' }}");
+            assert!(problems(&yaml).contains("processor.dead_letter_topic"));
+        }
     }
 
     #[test]

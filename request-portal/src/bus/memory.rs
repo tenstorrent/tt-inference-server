@@ -47,6 +47,7 @@ struct Inner {
 struct Faults {
     fail_next: Vec<SendError>,
     fail_next_completions: Vec<SendError>,
+    panic_completion: bool,
     drop_completions: bool,
     known_topics: Option<HashSet<String>>,
     task_send_delay: Duration,
@@ -120,6 +121,11 @@ impl MemoryBus {
         self.inner.faults.lock().unwrap().task_send_delay = delay;
     }
 
+    /// Inject a one-shot panic before the broker accepts a completion.
+    pub fn panic_next_completion(&self) {
+        self.inner.faults.lock().unwrap().panic_completion = true;
+    }
+
     /// Accept completions but never deliver them (a lost reply path).
     pub fn drop_completions(&self, drop: bool) {
         self.inner.faults.lock().unwrap().drop_completions = drop;
@@ -166,6 +172,10 @@ impl Producer for MemoryBus {
         let is_completion = *rec.topic == *inner.completions_topic;
         let stall = {
             let mut faults = inner.faults.lock().unwrap();
+            if is_completion && std::mem::take(&mut faults.panic_completion) {
+                drop(faults);
+                panic!("injected completion panic");
+            }
             if !faults.fail_next.is_empty() {
                 return Err(faults.fail_next.remove(0));
             }
@@ -283,6 +293,37 @@ impl Consumer for MemoryReplies {
 
 #[async_trait]
 impl Bus for MemoryBus {
+    async fn probe_dead_letter(
+        &self,
+        record: &OutRecord,
+        from: Option<i64>,
+    ) -> Result<super::DeadLetterProbe, BusError> {
+        let sent = self.sent(&record.topic);
+        let next = sent
+            .iter()
+            .filter(|r| r.partition == 0)
+            .map(|r| r.offset + 1)
+            .max()
+            .unwrap_or(0);
+        if let Some(start) = from {
+            if !(0..=next).contains(&start) {
+                return Err(BusError::new("invalid dead-letter cursor"));
+            }
+            for r in sent
+                .iter()
+                .filter(|r| r.partition == 0 && r.offset >= start)
+            {
+                if r.key.as_ref() == Some(&record.key) {
+                    if r.payload != record.payload {
+                        return Err(BusError::new("conflicting dead-letter metadata"));
+                    }
+                    return Ok(super::DeadLetterProbe::Present);
+                }
+            }
+        }
+        Ok(super::DeadLetterProbe::Absent { next })
+    }
+
     fn producer(&self) -> Arc<dyn Producer> {
         Arc::new(self.clone())
     }

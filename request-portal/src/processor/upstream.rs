@@ -58,6 +58,8 @@ pub struct CallResult {
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Bytes,
     pub attempts: u32,
+    /// Set only when the final allowed attempt hit an enabled retry condition.
+    pub exhausted: Option<&'static str>,
     pub detail: Option<String>,
 }
 
@@ -69,6 +71,7 @@ impl CallResult {
             headers: Vec::new(),
             body: Bytes::new(),
             attempts,
+            exhausted: None,
             detail: Some(detail.into()),
         }
     }
@@ -173,9 +176,43 @@ impl Upstream {
         max_response_bytes: usize,
         metrics: &TopicHandles,
     ) -> CallResult {
+        self.execute_with_journal(
+            env,
+            retry,
+            budget,
+            max_response_bytes,
+            metrics,
+            &mut super::Progress::default(),
+        )
+        .await
+    }
+
+    pub(super) async fn execute_with_journal(
+        &self,
+        env: &RequestEnvelope,
+        retry: &RetryConfig,
+        budget: Duration,
+        max_response_bytes: usize,
+        metrics: &TopicHandles,
+        progress: &mut super::Progress<'_>,
+    ) -> CallResult {
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
-        let mut attempt = 0u32;
+        let mut attempt = match progress.journal.map(|j| &j.state) {
+            Some(super::State::Running(used)) => *used,
+            _ => 0,
+        };
+        progress.attempts = attempt;
+        if attempt >= retry.max_attempts {
+            let mut result = CallResult::failure(
+                Outcome::Internal,
+                502,
+                attempt,
+                "prior execution ended without a recorded response",
+            );
+            result.exhausted = Some("attempt_outcome_unknown");
+            return result;
+        }
         loop {
             attempt += 1;
             let remaining = left();
@@ -194,6 +231,21 @@ impl Upstream {
                 }
             };
 
+            // Persist the reservation before dispatch. A crash between these
+            // two operations consumes a slot but cannot exceed the budget.
+            if let Some(j) = progress.journal {
+                j.save(super::State::Running(attempt)).await;
+            }
+            progress.attempts = attempt;
+            let remaining = left();
+            if remaining.is_zero() {
+                return CallResult::failure(
+                    Outcome::UpstreamTimeout,
+                    504,
+                    attempt,
+                    "deadline expired while reserving attempt",
+                );
+            }
             let response = match tokio::time::timeout(remaining, self.client.request(request)).await
             {
                 Err(_) => {
@@ -219,18 +271,23 @@ impl Upstream {
                     } else {
                         "the connection to the inference server failed"
                     };
-                    return CallResult::failure(
+                    let mut result = CallResult::failure(
                         Outcome::UpstreamUnreachable,
                         502,
                         attempt,
                         format!("{why}: {}", root_cause(&e)),
                     );
+                    if connect && retry.on_connect_error && attempt == retry.max_attempts {
+                        result.exhausted = Some("connect_error");
+                    }
+                    return result;
                 }
                 Ok(Ok(resp)) => resp,
             };
 
             let status = response.status();
-            if retry.on_status.contains(&status.as_u16()) && attempt < retry.max_attempts {
+            let retryable = retry.on_status.contains(&status.as_u16());
+            if retryable && attempt < retry.max_attempts {
                 let delay = backoff(retry, attempt, retry_after(response.headers()));
                 if delay < left() {
                     // The server said "not now" before doing any work.
@@ -279,6 +336,8 @@ impl Upstream {
                             .collect(),
                         body: collected.to_bytes(),
                         attempts: attempt,
+                        exhausted: (retryable && attempt == retry.max_attempts)
+                            .then_some("http_status"),
                         detail: None,
                     }
                 }
