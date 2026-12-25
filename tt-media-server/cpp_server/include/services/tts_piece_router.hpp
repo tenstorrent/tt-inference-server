@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "domain/tts/tts_types.hpp"
+
+namespace tt::services {
+
+// Runs the pieces of a split request (TTS_SPLIT_CHARS) one after another as
+// one stream: one admission place, one response, chunk indices that run on
+// across the pieces, and one final at the end.
+//
+// The first piece keeps the stream's id and is pushed by the service the way
+// an unsplit task is, so a full queue at that point is the usual 429. Every
+// later piece gets an id of its own and is pushed from here when the piece
+// before it ends, never earlier: the engine sees ordinary requests, and with
+// voice reuse each piece after the first finds its voice already in the slot
+// the piece before it freed.
+//
+// A piece that ends with an error or is cut ends the stream with that reason,
+// as a single request would end; the pieces after it are dropped. A cancel
+// names the piece in flight and drops the rest. A piece that does not fit in
+// a full task queue is held and pushed again by retry() (called for every
+// delivered message, like the cancel retry): a stream that has started never
+// gets a 429.
+//
+// Not used for unsplit requests: every call returns nullopt for them, and
+// costs an atomic load while no split stream is open. Thread-safe. tryPush is
+// called with no lock held.
+class TtsPieceRouter {
+ public:
+  using Task = domain::tts::TtsTask;
+  using TryPush = std::function<bool(const Task&)>;
+  using NewTaskId = std::function<uint32_t()>;
+
+  struct Chunk {
+    uint32_t streamId;
+    uint32_t chunkIndex;  // in the stream, counting every earlier piece
+  };
+  struct Final {
+    uint32_t streamId;
+    bool streamEnds;  // false: the next piece is on its way, say nothing
+  };
+
+  TtsPieceRouter(TryPush tryPush, NewTaskId newTaskId)
+      : tryPush_(std::move(tryPush)), newTaskId_(std::move(newTaskId)) {}
+
+  // Opens a stream from its pieces, in order. Returns the first piece, with
+  // the stream's id, for the caller to push.
+  [[nodiscard]] Task start(uint32_t streamId, std::vector<Task> pieces) {
+    Stream s;
+    s.current = streamId;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+      pieces[i].task_id = i == 0 ? streamId : newTaskId_();
+      if (i > 0) {
+        s.rest.push_back(std::move(pieces[i]));
+      }
+    }
+    Task first = std::move(pieces.at(0));
+    std::lock_guard<std::mutex> lock(mutex_);
+    owner_[streamId] = streamId;
+    streams_[streamId] = std::move(s);
+    open_.store(streams_.size(), std::memory_order_release);
+    return first;
+  }
+
+  // Closes a stream whose first piece could not be pushed.
+  void forget(uint32_t streamId) { (void)cancel(streamId); }
+
+  std::optional<Chunk> onChunk(uint32_t taskId, uint32_t chunkIndex) {
+    if (open_.load(std::memory_order_acquire) == 0) {
+      return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    Stream* s = streamOf(taskId);
+    if (s == nullptr) {
+      return std::nullopt;
+    }
+    const uint32_t index = s->base + chunkIndex;
+    s->next = std::max(s->next, index + 1);
+    return Chunk{owner_.at(taskId), index};
+  }
+
+  std::optional<Final> onFinal(uint32_t taskId,
+                               domain::tts::TtsFinishReason reason) {
+    if (open_.load(std::memory_order_acquire) == 0) {
+      return std::nullopt;
+    }
+    Task next;
+    uint32_t streamId = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      Stream* s = streamOf(taskId);
+      if (s == nullptr) {
+        return std::nullopt;
+      }
+      streamId = owner_.at(taskId);
+      owner_.erase(taskId);
+      if (reason != domain::tts::TtsFinishReason::Completed ||
+          s->rest.empty()) {
+        streams_.erase(streamId);
+        open_.store(streams_.size(), std::memory_order_release);
+        return Final{streamId, true};
+      }
+      next = std::move(s->rest.front());
+      s->rest.pop_front();
+      s->base = s->next;
+      s->current = next.task_id;
+      owner_[next.task_id] = streamId;
+    }
+    if (!tryPush_(next)) {
+      hold(streamId, std::move(next), /*front=*/false);
+    }
+    return Final{streamId, false};
+  }
+
+  // The client has gone. Returns the id of the piece in flight, for the
+  // worker's cancel, or nullopt when streamId is not an open split stream.
+  std::optional<uint32_t> cancel(uint32_t streamId) {
+    if (open_.load(std::memory_order_acquire) == 0) {
+      return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = streams_.find(streamId);
+    if (it == streams_.end()) {
+      return std::nullopt;
+    }
+    const uint32_t inFlight = it->second.current;
+    owner_.erase(inFlight);
+    streams_.erase(it);
+    open_.store(streams_.size(), std::memory_order_release);
+    // A held piece of this stream is dropped by retry().
+    return inFlight;
+  }
+
+  // Pushes held pieces, oldest first, while the queue takes them.
+  void retry() {
+    if (!anyHeld_.load(std::memory_order_acquire)) {
+      return;
+    }
+    while (true) {
+      Task task;
+      uint32_t streamId = 0;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (held_.empty()) {
+          anyHeld_.store(false, std::memory_order_release);
+          return;
+        }
+        streamId = held_.front().first;
+        task = std::move(held_.front().second);
+        held_.pop_front();
+        if (!isCurrent(streamId, task.task_id)) {
+          continue;  // cancelled while it waited
+        }
+      }
+      if (!tryPush_(task)) {
+        hold(streamId, std::move(task), /*front=*/true);
+        return;
+      }
+    }
+  }
+
+  size_t held() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return held_.size();
+  }
+
+  size_t streams() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return streams_.size();
+  }
+
+  void clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    streams_.clear();
+    owner_.clear();
+    held_.clear();
+    open_.store(0, std::memory_order_release);
+    anyHeld_.store(false, std::memory_order_release);
+  }
+
+ private:
+  struct Stream {
+    std::deque<Task> rest;  // pieces not pushed yet
+    uint32_t current = 0;   // task id of the piece in flight (or held)
+    uint32_t base = 0;      // stream index of the current piece's chunk 0
+    uint32_t next = 0;      // one past the highest stream index delivered
+  };
+
+  // Caller holds mutex_.
+  Stream* streamOf(uint32_t taskId) {
+    auto o = owner_.find(taskId);
+    if (o == owner_.end()) {
+      return nullptr;
+    }
+    auto s = streams_.find(o->second);
+    return s == streams_.end() ? nullptr : &s->second;
+  }
+
+  bool isCurrent(uint32_t streamId, uint32_t taskId) const {
+    auto s = streams_.find(streamId);
+    return s != streams_.end() && s->second.current == taskId;
+  }
+
+  void hold(uint32_t streamId, Task task, bool front) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!isCurrent(streamId, task.task_id)) {
+      return;  // cancelled meanwhile; its cancel has gone to the worker
+    }
+    if (front) {
+      held_.emplace_front(streamId, std::move(task));
+    } else {
+      held_.emplace_back(streamId, std::move(task));
+    }
+    anyHeld_.store(true, std::memory_order_release);
+  }
+
+  TryPush tryPush_;
+  NewTaskId newTaskId_;
+  mutable std::mutex mutex_;
+  std::unordered_map<uint32_t, Stream> streams_;  // by stream id
+  std::unordered_map<uint32_t, uint32_t> owner_;  // task in flight -> stream
+  std::deque<std::pair<uint32_t, Task>> held_;    // (stream, piece)
+  std::atomic<size_t> open_{0};
+  std::atomic<bool> anyHeld_{false};
+};
+
+}  // namespace tt::services

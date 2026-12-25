@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+#include "services/tts_piece_router.hpp"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace tt::services {
+namespace {
+
+using domain::tts::TtsFinishReason;
+using domain::tts::TtsTask;
+
+// The worker task queue: bounded, and it can be made to refuse everything.
+struct FakeQueue {
+  size_t capacity = 64;
+  std::mutex mutex;
+  std::deque<TtsTask> items;
+  std::vector<uint32_t> pushed;  // task ids, in push order
+
+  bool tryPush(const TtsTask& task) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (items.size() >= capacity) {
+      return false;
+    }
+    items.push_back(task);
+    pushed.push_back(task.task_id);
+    return true;
+  }
+  std::optional<TtsTask> pop() {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (items.empty()) {
+      return std::nullopt;
+    }
+    TtsTask t = std::move(items.front());
+    items.pop_front();
+    return t;
+  }
+  size_t size() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return items.size();
+  }
+};
+
+// What the client of one stream sees, routed the way TtsService routes it:
+// chunks of a piece go to the stream with their stream index, a piece's final
+// either moves on to the next piece or ends the stream.
+struct Client {
+  std::vector<uint32_t> chunkIndices;
+  std::vector<TtsFinishReason> finals;
+};
+
+std::vector<TtsTask> pieces(std::vector<std::string> texts) {
+  std::vector<TtsTask> out;
+  for (auto& t : texts) {
+    TtsTask task;
+    task.text = std::move(t);
+    task.promptTokens = {1, 2, 3};
+    out.push_back(std::move(task));
+  }
+  return out;
+}
+
+struct Harness {
+  FakeQueue queue;
+  uint32_t nextId = 1000;
+  TtsPieceRouter router{[this](const TtsTask& t) { return queue.tryPush(t); },
+                        [this] { return nextId++; }};
+  Client client;
+  uint32_t stream = 7;
+
+  // The service's push of the first piece.
+  void start(std::vector<std::string> texts) {
+    TtsTask first = router.start(stream, pieces(std::move(texts)));
+    ASSERT_EQ(first.task_id, stream);
+    ASSERT_TRUE(queue.tryPush(first));
+  }
+  void chunk(uint32_t taskId, uint32_t index) {
+    if (auto r = router.onChunk(taskId, index)) {
+      ASSERT_EQ(r->streamId, stream);
+      client.chunkIndices.push_back(r->chunkIndex);
+    }
+  }
+  void final(uint32_t taskId, TtsFinishReason reason) {
+    if (auto r = router.onFinal(taskId, reason)) {
+      ASSERT_EQ(r->streamId, stream);
+      if (r->streamEnds) {
+        client.finals.push_back(reason);
+      }
+    }
+  }
+  // The engine: takes the next task and plays it out as `chunks` chunks and a
+  // final.
+  uint32_t runOne(uint32_t chunks,
+                  TtsFinishReason reason = TtsFinishReason::Completed) {
+    auto task = queue.pop();
+    EXPECT_TRUE(task.has_value());
+    if (!task) {
+      return 0;
+    }
+    for (uint32_t i = 0; i < chunks; ++i) {
+      chunk(task->task_id, i);
+    }
+    final(task->task_id, reason);
+    return task->task_id;
+  }
+};
+
+TEST(TtsPieceRouter, PiecesRunInOrderAsOneStream) {
+  Harness h;
+  h.start({"one.", "two.", "three."});
+  EXPECT_EQ(h.router.streams(), 1u);
+
+  std::vector<std::string> ran;
+  for (uint32_t chunks : {3u, 2u, 4u}) {
+    ASSERT_EQ(h.queue.size(),
+              1u);  // one piece of a stream in the queue at a time
+    ran.push_back(h.queue.items.front().text);
+    h.runOne(chunks);
+  }
+  EXPECT_EQ(ran, (std::vector<std::string>{"one.", "two.", "three."}));
+  EXPECT_EQ(h.client.chunkIndices,
+            (std::vector<uint32_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
+  EXPECT_EQ(h.client.finals,
+            std::vector<TtsFinishReason>{TtsFinishReason::Completed});
+  EXPECT_EQ(h.queue.size(), 0u);
+  EXPECT_EQ(h.router.streams(), 0u);
+}
+
+TEST(TtsPieceRouter, EachPieceGetsItsOwnTaskIdAndKeepsTheRequest) {
+  Harness h;
+  h.start({"one.", "two.", "three."});
+  const uint32_t a = h.runOne(1);
+  const uint32_t b = h.runOne(1);
+  const uint32_t c = h.runOne(1);
+  EXPECT_EQ(a, h.stream);
+  EXPECT_NE(b, a);
+  EXPECT_NE(c, b);
+  EXPECT_NE(c, a);
+  EXPECT_EQ(h.queue.pushed, (std::vector<uint32_t>{a, b, c}));
+}
+
+TEST(TtsPieceRouter, OnlyTheLastPieceEndsTheStream) {
+  Harness h;
+  h.start({"one.", "two."});
+  h.runOne(2);
+  EXPECT_TRUE(h.client.finals.empty());
+  h.runOne(2);
+  EXPECT_EQ(h.client.finals.size(), 1u);
+}
+
+TEST(TtsPieceRouter, AnErrorInAPieceEndsTheStreamAndDropsTheRest) {
+  for (const auto reason :
+       {TtsFinishReason::Error, TtsFinishReason::Cancelled}) {
+    Harness h;
+    h.start({"one.", "two.", "three."});
+    h.runOne(2);
+    const uint32_t second = h.runOne(1, reason);
+    EXPECT_EQ(h.client.finals, std::vector<TtsFinishReason>{reason});
+    EXPECT_EQ(h.client.chunkIndices, (std::vector<uint32_t>{0, 1, 2}));
+    EXPECT_EQ(h.queue.size(), 0u);  // the third piece never goes out
+    EXPECT_EQ(h.router.streams(), 0u);
+    // Anything late from that piece is not routed.
+    EXPECT_FALSE(h.router.onChunk(second, 5).has_value());
+    EXPECT_FALSE(
+        h.router.onFinal(second, TtsFinishReason::Completed).has_value());
+  }
+}
+
+TEST(TtsPieceRouter, CancelMidPieceCancelsThePieceInFlightAndDropsTheRest) {
+  Harness h;
+  h.start({"one.", "two.", "three."});
+  h.runOne(2);
+  auto second = h.queue.pop();
+  ASSERT_TRUE(second.has_value());
+  h.chunk(second->task_id, 0);
+
+  // The client goes away in the middle of the second piece.
+  EXPECT_EQ(h.router.cancel(h.stream),
+            std::optional<uint32_t>(second->task_id));
+  EXPECT_EQ(h.router.streams(), 0u);
+
+  // What the engine still sends for that piece goes nowhere, and the third
+  // piece is never pushed.
+  h.chunk(second->task_id, 1);
+  h.final(second->task_id, TtsFinishReason::Cancelled);
+  EXPECT_EQ(h.client.chunkIndices, (std::vector<uint32_t>{0, 1, 2}));
+  EXPECT_TRUE(h.client.finals.empty());
+  EXPECT_EQ(h.queue.size(), 0u);
+  EXPECT_EQ(h.queue.pushed.size(), 2u);
+  // A second cancel is not for a split stream any more.
+  EXPECT_FALSE(h.router.cancel(h.stream).has_value());
+}
+
+TEST(TtsPieceRouter, CancelDuringTheFirstPieceNamesTheStreamItself) {
+  Harness h;
+  h.start({"one.", "two."});
+  EXPECT_EQ(h.router.cancel(h.stream), std::optional<uint32_t>(h.stream));
+  EXPECT_FALSE(
+      h.router.onFinal(h.stream, TtsFinishReason::Cancelled).has_value());
+}
+
+TEST(TtsPieceRouter, AFullQueueHoldsTheNextPieceInsteadOfEndingTheStream) {
+  Harness h;
+  h.start({"one.", "two.", "three."});
+  auto first = h.queue.pop();
+  ASSERT_TRUE(first.has_value());
+  h.queue.capacity = 0;  // other requests have filled the queue
+  h.chunk(first->task_id, 0);
+  h.final(first->task_id, TtsFinishReason::Completed);
+
+  EXPECT_TRUE(h.client.finals.empty());  // no error, no end
+  EXPECT_EQ(h.router.held(), 1u);
+  h.router.retry();
+  EXPECT_EQ(h.router.held(), 1u);  // still full: still held, in order
+
+  h.queue.capacity = 64;
+  h.router.retry();
+  EXPECT_EQ(h.router.held(), 0u);
+  ASSERT_EQ(h.queue.size(), 1u);
+  EXPECT_EQ(h.queue.items.front().text, "two.");
+  h.runOne(2);
+  h.runOne(1);
+  EXPECT_EQ(h.client.chunkIndices, (std::vector<uint32_t>{0, 1, 2, 3}));
+  EXPECT_EQ(h.client.finals,
+            std::vector<TtsFinishReason>{TtsFinishReason::Completed});
+}
+
+TEST(TtsPieceRouter, CancelWhileTheNextPieceIsHeldDropsIt) {
+  Harness h;
+  h.start({"one.", "two."});
+  h.queue.capacity = 1;  // the first piece fills it until the engine takes it
+  auto first = h.queue.pop();
+  h.queue.capacity = 0;
+  h.final(first->task_id, TtsFinishReason::Completed);
+  ASSERT_EQ(h.router.held(), 1u);
+
+  EXPECT_TRUE(h.router.cancel(h.stream).has_value());
+  h.queue.capacity = 64;
+  h.router.retry();
+  EXPECT_EQ(h.router.held(), 0u);
+  EXPECT_EQ(h.queue.size(), 0u);
+}
+
+TEST(TtsPieceRouter, HeldPiecesGoOutInTheOrderTheyWereHeld) {
+  FakeQueue queue;
+  uint32_t nextId = 1000;
+  TtsPieceRouter router([&](const TtsTask& t) { return queue.tryPush(t); },
+                        [&] { return nextId++; });
+  for (uint32_t s : {1u, 2u, 3u}) {
+    ASSERT_TRUE(queue.tryPush(router.start(s, pieces({"a.", "b."}))));
+  }
+  std::vector<uint32_t> firstIds;
+  while (auto t = queue.pop()) {
+    firstIds.push_back(t->task_id);
+  }
+  queue.capacity = 0;
+  for (uint32_t id : firstIds) {
+    ASSERT_FALSE(router.onFinal(id, TtsFinishReason::Completed)->streamEnds);
+  }
+  EXPECT_EQ(router.held(), 3u);
+  queue.capacity = 2;
+  router.retry();
+  EXPECT_EQ(router.held(), 1u);
+  queue.pop();
+  queue.pop();
+  router.retry();
+  EXPECT_EQ(router.held(), 0u);
+  // Pushed: three first pieces, then the second pieces of streams 1, 2, 3.
+  ASSERT_EQ(queue.pushed.size(), 6u);
+  EXPECT_LT(queue.pushed[3], queue.pushed[4]);
+  EXPECT_LT(queue.pushed[4], queue.pushed[5]);
+}
+
+TEST(TtsPieceRouter, RequestsThatWereNotSplitAreLeftAlone) {
+  Harness h;
+  EXPECT_FALSE(h.router.onChunk(42, 0).has_value());
+  EXPECT_FALSE(h.router.onFinal(42, TtsFinishReason::Completed).has_value());
+  EXPECT_FALSE(h.router.cancel(42).has_value());
+  h.start({"one.", "two."});
+  EXPECT_FALSE(h.router.onChunk(42, 0).has_value());
+  EXPECT_FALSE(h.router.cancel(42).has_value());
+}
+
+TEST(TtsPieceRouter, ForgetUndoesAStartWhoseFirstPushFailed) {
+  Harness h;
+  (void)h.router.start(h.stream, pieces({"one.", "two."}));
+  h.router.forget(h.stream);
+  EXPECT_EQ(h.router.streams(), 0u);
+  EXPECT_FALSE(
+      h.router.onFinal(h.stream, TtsFinishReason::Completed).has_value());
+}
+
+// Many streams, pieces played out by two engine threads while a third thread
+// cancels some streams: every stream that was not cancelled sees one final and
+// gapless chunk indices; a cancelled stream never sees a final.
+TEST(TtsPieceRouter, ManyStreamsOnTwoWorkersStayConsistent) {
+  FakeQueue queue;
+  queue.capacity = 8;  // small, so pieces are held and retried
+  std::atomic<uint32_t> nextId{100000};
+  TtsPieceRouter router([&](const TtsTask& t) { return queue.tryPush(t); },
+                        [&] { return nextId++; });
+  constexpr uint32_t kStreams = 200;
+  std::mutex clientMutex;
+  std::vector<std::vector<uint32_t>> chunks(kStreams + 1);
+  std::vector<int> finals(kStreams + 1, 0);
+
+  std::vector<TtsTask> firsts;
+  for (uint32_t s = 1; s <= kStreams; ++s) {
+    firsts.push_back(router.start(s, pieces({"a.", "b.", "c.", "d."})));
+  }
+  std::atomic<bool> stop{false};
+  auto engine = [&] {
+    while (!stop.load()) {
+      router.retry();
+      auto t = queue.pop();
+      if (!t) {
+        std::this_thread::yield();
+        continue;
+      }
+      for (uint32_t i = 0; i < 3; ++i) {
+        if (auto r = router.onChunk(t->task_id, i)) {
+          std::lock_guard<std::mutex> lock(clientMutex);
+          chunks[r->streamId].push_back(r->chunkIndex);
+        }
+      }
+      if (auto r = router.onFinal(t->task_id, TtsFinishReason::Completed)) {
+        if (r->streamEnds) {
+          std::lock_guard<std::mutex> lock(clientMutex);
+          ++finals[r->streamId];
+        }
+      }
+    }
+  };
+  std::thread w1(engine);
+  std::thread w2(engine);
+  std::vector<bool> cancelled(kStreams + 1, false);
+  for (auto& f : firsts) {
+    while (!queue.tryPush(f)) {
+      std::this_thread::yield();
+    }
+    if (f.task_id % 5 == 0) {
+      cancelled[f.task_id] = router.cancel(f.task_id).has_value();
+    }
+  }
+  for (int i = 0; i < 20000 && router.streams() > 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  stop = true;
+  w1.join();
+  w2.join();
+  EXPECT_EQ(router.streams(), 0u);
+  EXPECT_EQ(router.held(), 0u);
+  for (uint32_t s = 1; s <= kStreams; ++s) {
+    if (cancelled[s]) {
+      EXPECT_EQ(finals[s], 0) << s;
+      continue;
+    }
+    EXPECT_EQ(finals[s], 1) << s;
+    ASSERT_EQ(chunks[s].size(), 12u) << s;
+    for (uint32_t i = 0; i < 12; ++i) {
+      EXPECT_EQ(chunks[s][i], i) << s;
+    }
+  }
+}
+
+}  // namespace
+}  // namespace tt::services
