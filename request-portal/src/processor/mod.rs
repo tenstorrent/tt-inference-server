@@ -62,6 +62,7 @@ use upstream::Upstream;
 
 use publish::publish;
 struct Shared {
+    bus: Arc<dyn Bus>,
     instance: String,
     producer: Arc<dyn Producer>,
     max_response_bytes: usize,
@@ -184,6 +185,7 @@ impl Processor {
 
         Ok(Self {
             shared: Arc::new(Shared {
+                bus: bus.clone(),
                 instance: instance.to_string(),
                 producer: bus.producer(),
                 journal: config.processor.retry_journal_dir.clone(),
@@ -332,8 +334,8 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
         None
     };
     if let Some(j) = &journal {
-        if let Some(record) = j.pending() {
-            publish_dead_letter(shared.producer.as_ref(), record).await;
+        if let Some((record, from)) = j.pending() {
+            publish_dead_letter(shared, Some(j), record, from).await;
             j.save(State::Done).await;
             consumer.ack(partition, offset);
             return;
@@ -366,7 +368,7 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
         }
     }
     if let Some(record) = progress.dead_letter {
-        publish_dead_letter(shared.producer.as_ref(), record).await;
+        publish_dead_letter(shared, journal.as_ref(), record, None).await;
     }
     if let Some(j) = journal {
         j.save(State::Done).await;
@@ -376,18 +378,54 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
 
 /// Retry only the small metadata record, independently of the HTTP deadline.
 /// Keep the slot occupied while the broker is down to bound pending work.
-async fn publish_dead_letter(producer: &dyn Producer, record: OutRecord) {
+async fn publish_dead_letter(
+    shared: &Shared,
+    journal: Option<&Journal>,
+    mut record: OutRecord,
+    mut from: Option<i64>,
+) {
     let mut delay = Duration::from_millis(100);
     loop {
-        match producer.send(record.clone()).await {
+        if let Some(j) = journal {
+            use crate::bus::DeadLetterProbe;
+            // The request lock spans reconciliation, publication and Done.
+            // Save a lower bound BEFORE sending, not a receipt after sending.
+            record.partition = Some(0);
+            match shared.bus.probe_dead_letter(&record, from).await {
+                Ok(DeadLetterProbe::Present) => return,
+                Ok(DeadLetterProbe::Absent { next }) => {
+                    if from != Some(next) {
+                        j.save(State::Pending {
+                            topic: record.topic.to_string(),
+                            metadata: String::from_utf8(record.payload.to_vec())
+                                .expect("DLQ metadata is JSON"),
+                            timestamp_ms: record.timestamp_ms,
+                            scan_from: Some(next),
+                        })
+                        .await;
+                        from = Some(next);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(topic=%record.topic, %error, "cannot verify dead letter; withholding source ack");
+                    retry_delay(&mut delay).await;
+                    continue;
+                }
+            }
+        }
+        match shared.producer.send(record.clone()).await {
             Ok(()) => return,
             Err(error) => {
                 tracing::warn!(topic = %record.topic, %error, "retrying dead letter");
-                tokio::time::sleep(delay.mul_f64(0.8 + fastrand::f64() * 0.4)).await;
-                delay = (delay * 2).min(Duration::from_secs(5));
+                retry_delay(&mut delay).await;
             }
         }
     }
+}
+
+async fn retry_delay(delay: &mut Duration) {
+    tokio::time::sleep(delay.mul_f64(0.8 + fastrand::f64() * 0.4)).await;
+    *delay = (*delay * 2).min(Duration::from_secs(5));
 }
 
 #[derive(Default)]
@@ -422,6 +460,7 @@ impl Progress<'_> {
             j.save(State::Pending {
                 topic: dlq.to_string(),
                 metadata: metadata.clone(),
+                scan_from: None,
                 timestamp_ms,
             })
             .await;

@@ -140,9 +140,25 @@ pub trait Consumer: Send + Sync + 'static {
     async fn close(&self);
 }
 
+/// A snapshot of the dedicated, single-partition dead-letter log.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeadLetterProbe {
+    Present,
+    Absent { next: i64 },
+}
+
 #[async_trait]
 pub trait Bus: Send + Sync + 'static {
     fn producer(&self) -> Arc<dyn Producer>;
+
+    /// With no cursor, capture the end before the first publication. On
+    /// recovery, verify the complete range from the stored cursor to that end.
+    /// An incomplete read must return an error, never Absent.
+    async fn probe_dead_letter(
+        &self,
+        record: &OutRecord,
+        from: Option<i64>,
+    ) -> Result<DeadLetterProbe, BusError>;
 
     /// Join consumer group `group` on a task topic: its partitions are shared
     /// among the group's members, and each record goes to exactly one of them.

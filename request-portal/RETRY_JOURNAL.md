@@ -12,9 +12,23 @@ The per-topic `retry.max_attempts` limits HTTP dispatches including the initial 
 
 The journal contains counts, pending DLQ metadata and terminal markers. Payloads, prompts and HTTP headers are excluded. If journal I/O fails, handling waits instead of spending an unrecorded attempt or committing the source. Monitor I/O and inode consumption. A durable file and a lock file remain per UUID. For isolated runs remove the directory only after all processors have stopped and redelivery is no longer possible. Production deployments need an explicit retention and compaction policy.
 
-## Failure windows
+## Recovering a pending dead letter
 
-A crash after reserving but before dispatch can consume one slot without sending HTTP. Exhaustion with an unknown last response reports `attempt_outcome_unknown`. Replaying a pending failure resumes the DLQ write. A completed marker suppresses further writes. Kafka acknowledgement and saving the completed marker are separate writes. A crash in between may duplicate a DLQ record. Recovery of pending DLQ metadata does not reconstruct a lost HTTP completion. There is no guarantee of exactly-once inference or exactly-once publication. Use a transactional broker outbox or equivalent atomic publish and offset protocol for strict terminal deduplication. Separate sites without shared storage require a replicated state store.
+Use the dedicated single-partition, uncompacted DLQ created by the portal, with the default idempotent producer and all replicas acknowledging writes. The processor needs permission to read the DLQ and query its offsets as well as publish to it. Keep the topic and its history for the maximum expected recovery time. Do not delete and recreate it or mix old and new writers during recovery.
+
+The processor holds the per-request lock throughout these steps.
+
+1. Save Pending with the metadata and a null cursor. The first send has not started.
+2. Read the end of partition 0 and persist that offset in Pending before submitting the record.
+3. On acknowledgement, save Done and then acknowledge the source. If the processor dies before Done, the next owner reads from the saved offset to a snapshot of the end. A matching request key and identical metadata prove the write is present. The processor can save Done without publishing again. If the full range contains no match, it can send the missing record.
+
+The recovery reader uses manual assignment without committing offsets. Timeouts, conflicting metadata, gaps or lost history block the source acknowledgement and trigger another check. Investigate the processor warning and restore access or reconcile missing history before resuming. Older Pending entries without a cursor require history from offset zero. Drain these entries before upgrading if retention has already removed that history.
+
+## Remaining limits
+
+This handles a kill after broker acknowledgement and before Done. A write still in flight when its producer disappears can become visible after the new owner's snapshot. The check and send are separate operations. Strict exactly-once publication under ambiguous broker outcomes would require fencing and an atomic broker protocol. Deployments without a shared journal retain at-least-once behavior.
+
+A crash after reserving but before dispatch can consume one slot without sending HTTP. Exhaustion with an unknown last response reports `attempt_outcome_unknown`. Recovery of pending DLQ metadata cannot reconstruct a lost HTTP completion. Separate sites without shared storage require a replicated state store.
 
 ## Handler panics
 

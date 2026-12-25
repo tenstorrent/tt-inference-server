@@ -187,7 +187,8 @@ processor:
   # until publication succeeds or the processor shuts down.
   dead_letter_topic: request-portal.dead-letter
   # Opt-in durable HTTP attempt budget. Pre-create a private shared directory
-  # with cross-host file locks and atomic rename. See RETRY_JOURNAL.md.
+  # with cross-host file locks and atomic rename. Recovery also needs read
+  # access to partition 0 of the retained DLQ. See RETRY_JOURNAL.md.
   # retry_journal_dir: /var/lib/request-portal/retries
   admin_listen: ${REQUEST_PORTAL_PROCESSOR_ADMIN_LISTEN:-0.0.0.0:9903}
   instance_id: ${HOSTNAME:-}

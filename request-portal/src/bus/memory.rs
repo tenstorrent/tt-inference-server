@@ -293,6 +293,37 @@ impl Consumer for MemoryReplies {
 
 #[async_trait]
 impl Bus for MemoryBus {
+    async fn probe_dead_letter(
+        &self,
+        record: &OutRecord,
+        from: Option<i64>,
+    ) -> Result<super::DeadLetterProbe, BusError> {
+        let sent = self.sent(&record.topic);
+        let next = sent
+            .iter()
+            .filter(|r| r.partition == 0)
+            .map(|r| r.offset + 1)
+            .max()
+            .unwrap_or(0);
+        if let Some(start) = from {
+            if !(0..=next).contains(&start) {
+                return Err(BusError::new("invalid dead-letter cursor"));
+            }
+            for r in sent
+                .iter()
+                .filter(|r| r.partition == 0 && r.offset >= start)
+            {
+                if r.key.as_ref() == Some(&record.key) {
+                    if r.payload != record.payload {
+                        return Err(BusError::new("conflicting dead-letter metadata"));
+                    }
+                    return Ok(super::DeadLetterProbe::Present);
+                }
+            }
+        }
+        Ok(super::DeadLetterProbe::Absent { next })
+    }
+
     fn producer(&self) -> Arc<dyn Producer> {
         Arc::new(self.clone())
     }

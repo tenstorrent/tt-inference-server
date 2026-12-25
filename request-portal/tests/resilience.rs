@@ -837,3 +837,71 @@ async fn completion_panic_preserves_failure_and_unblocks_following_tasks() {
         }
     }
 }
+
+#[tokio::test]
+async fn pending_dead_letter_is_reconciled_before_source_ack() {
+    for (published, legacy) in [(true, false), (false, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let processor = format!(
+            "{{ admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}' }}",
+            dir.path().display()
+        );
+        let mut h = Harness::builder()
+            .processor(&processor)
+            .topics(TWO_ATTEMPTS)
+            .processors(0)
+            .start()
+            .await;
+        let base = h.base.clone();
+        let caller = tokio::spawn(async move { send(&base, "POST", "/x", &[], "private").await });
+        h.eventually("queued", |h| !h.bus.sent("image").is_empty())
+            .await;
+        let task = &h.bus.sent("image")[0];
+        let id = request_portal::envelope::RequestEnvelope::from_delivery(task)
+            .unwrap()
+            .id
+            .to_string();
+        let metadata = serde_json::json!({"id":id, "source_topic":"image", "partition":task.partition, "offset":task.offset, "attempts":2, "reason":"http_status","status":503}).to_string();
+        let mut state = serde_json::json!({"Pending":{"topic":"failures","metadata":metadata,"timestamp_ms":123}});
+        if !legacy {
+            state["Pending"]["scan_from"] = 0.into();
+        }
+        let path = dir.path().join(&id);
+        std::fs::write(&path, state.to_string()).unwrap();
+        let producer = h.bus.producer();
+        let record = OutRecord {
+            topic: "failures".into(),
+            partition: Some(0),
+            key: id.clone().into(),
+            headers: Headers::default(),
+            payload: metadata.into(),
+            timestamp_ms: 123,
+        };
+        producer
+            .send(OutRecord {
+                key: "unrelated".into(),
+                ..record.clone()
+            })
+            .await
+            .unwrap();
+        if published {
+            producer.send(record).await.unwrap();
+        }
+        h.start_processor(None).await;
+        h.eventually("source ack after reconciliation", |h| {
+            h.bus.acked().len() == 1
+        })
+        .await;
+        caller.abort();
+        assert_eq!(h.mock.calls(), 0);
+        assert_eq!(
+            h.bus
+                .sent("failures")
+                .iter()
+                .filter(|d| d.key.as_deref() == Some(id.as_bytes()))
+                .count(),
+            1
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#""Done""#);
+    }
+}
