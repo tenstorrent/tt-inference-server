@@ -268,6 +268,15 @@ class TestSafetensorsMergeUnit:
     ):
         from utils.safetensors_merge import merge_adapter_files
 
+        # Empty adapter
+        b0, a0, o0, *_ = self._setup_case(
+            tmp_path / "empty",
+            monkeypatch,
+            adapter_tensors={},
+        )
+        with pytest.raises(ValueError, match="holds no LoRA adapter weights"):
+            merge_adapter_files(str(b0), str(a0), str(o0))
+
         # Non-LoRA tensor key
         b1, a1, o1, *_ = self._setup_case(
             tmp_path / "badkey",
