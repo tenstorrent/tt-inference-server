@@ -1,5 +1,5 @@
 {
-    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.27.0-37178622051a06321789c9962d1c4b9b753a8131-f6fe76b-203720010122416",
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-52346614530595",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
@@ -603,6 +603,18 @@
         "Nanbeige/Nanbeige4.3-33B": {
             "inference_engine": "vLLM",
             "impl": "nanbeige43-33b-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "thinkingmachines/Inkling-2-Mini": {
+            "inference_engine": "vLLM",
+            "impl": "inkling2-mini-qb2",
             "image_source": "agentic-models",
             "ci": {
                 "release": {
