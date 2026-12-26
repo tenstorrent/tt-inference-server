@@ -134,7 +134,8 @@
       "ornith-ai/Ornith-1.5-35B-A3B",
       "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
       "Nanbeige/Nanbeige4.3-33B",
-      "thinkingmachines/Inkling-2-Mini"
+      "thinkingmachines/Inkling-2-Mini",
+      "mistralai/NemoChonk-Nano-95B-A7B-Preview"
     ]
   },
   "available_markers": {
@@ -1315,6 +1316,16 @@
       "id_name": "thinkingmachines--Inkling-2-Mini",
       "weights": [
         "thinkingmachines/Inkling-2-Mini"
+      ]
+    },
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "mistralai--NemoChonk-Nano-95B-A7B-Preview",
+      "weights": [
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
       ]
     },
     "flux2_klein": {

@@ -49,6 +49,8 @@ QB2_IMPLS = {
     "nanbeige43_33b_qb2": ("Nanbeige/Nanbeige4.3-33B", True),
     # Inkling-2-Mini links at its own agentic-models revision (its package lands after the shared one).
     "inkling2_mini_qb2": ("thinkingmachines/Inkling-2-Mini", True),
+    # NemoChonk links at its own agentic-models revision (its package is on tt-metal 57d4ca8d).
+    "nemochonk_nano_qb2": ("mistralai/NemoChonk-Nano-95B-A7B-Preview", True),
 }
 
 # Single-card agentic-models impls: impl_id -> (HF repo, device, default on that device). Each links at
@@ -108,7 +110,8 @@ def test_agentic_models_impls_link_at_their_own_revision():
     assert {
         impl.code_revision
         for impl_id, impl in agentic.items()
-        if impl_id not in ("nanbeige43_33b_qb2", "inkling2_mini_qb2")
+        if impl_id
+        not in ("nanbeige43_33b_qb2", "inkling2_mini_qb2", "nemochonk_nano_qb2")
         and impl_id not in SINGLE_CARD_IMPLS
     } == {AGENTIC_MODELS_QB2_REVISION}
     assert agentic["inkling2_mini_qb2"].code_revision == AGENTIC_MODELS_INKLING_REVISION
@@ -319,3 +322,33 @@ def test_prod_leaf_of_an_agentic_models_impl_names_the_agentic_release_image():
     )
     built = _spec(_IMPL_REGISTRY["tt_transformers"], tt_metal_commit=IMAGE_TT_METAL)
     assert built.docker_image == f"{VLLM_RELEASE_REPOSITORY}:0.0.0-37178622051a-abc123"
+
+
+# Environment the NemoChonk package reads without a default (os.environ[...] in agentic-models
+# nemochonk_nano_95b_a7b_preview/vllm: serving/adapter.py, serving/burst*.py, tt/model.py). A missing one
+# stops the engine at model load. NEMO_CACHE_DIR stands in for tt/model.py's $HF_HOME default: vLLM
+# containers get no HF_HOME (spec_tests run 50900616681 stopped on KeyError: 'HF_HOME').
+NEMOCHONK_REQUIRED_ENV = (
+    "NEMO_BATCH_PROJECTION",
+    "NEMO_KV_TOKENS",
+    "NEMO_PREFILL_CHUNK",
+    "NEMO_PACK_PREFILL",
+    "NEMO_COALESCE_MS",
+    "NEMO_BURST_HINT",
+    "NEMO_CACHE_DIR",
+)
+
+
+def test_nemochonk_env_has_what_the_package_reads_without_a_default():
+    template = next(
+        t
+        for t in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        if t.impl.impl_id == "nemochonk_nano_qb2"
+    )
+    env = template.expand_to_specs()[0].env_vars
+    assert [name for name in NEMOCHONK_REQUIRED_ENV if not env.get(name)] == []
+    # The packed experts (~90 GiB) live on the persistent cache_root volume, keyed by the pinned revision.
+    assert env["NEMO_CACHE_DIR"] == (
+        "/home/container_app_user/cache_root/tt-nemochonk/"
+        "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+    )

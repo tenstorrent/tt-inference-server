@@ -628,6 +628,16 @@ gemma4_12b_p300_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_GEMMA4_12B_P300_REVISION,
 )
 
+# mistralai/NemoChonk-Nano-95B-A7B-Preview TP4 (hybrid MoE, 512 experts / 10 active)
+nemochonk_nano_qb2_impl = ImplSpec(
+    impl_id="nemochonk_nano_qb2",
+    impl_name="nemochonk-nano-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nemochonk_nano_95b_a7b_preview/vllm",
+    # agentic-models #576 merge commit: the NemoChonk package on tt-metal 57d4ca8d; its own revision.
+    code_revision="73291e32c792125d92b3995981eca379fa6a0e55",
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -717,6 +727,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
+    "nemochonk_nano_qb2": nemochonk_nano_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,

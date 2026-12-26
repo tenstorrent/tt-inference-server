@@ -1351,6 +1351,25 @@
           }
         }
       ]
+    },
+    {
+      "devices": [
+        "p300x2"
+      ],
+      "impls": [
+        "nemochonk_nano_qb2"
+      ],
+      "models": [
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off by the server default)",
+          "_comment": "Mistral tokenizer: vLLM refuses any request-level chat_template_kwargs, so the suite sends none (as for the other Mistral rows). The serving entry's default_chat_template_kwargs turns thinking off; the package prefills an empty reasoning block for that default."
+        }
+      ]
     }
   ]
 }

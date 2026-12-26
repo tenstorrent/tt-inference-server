@@ -2017,3 +2017,116 @@ def test_inkling_spec_builds_its_served_dir_from_its_own_package():
     builder = spec.metadata["served_model_dir_builder"]
     package = spec.impl.code_path.removeprefix("src/").replace("/", ".")
     assert builder == f"{package}.serve.prestart"
+
+
+def _nemochonk_qb2_spec():
+    template = next(
+        t
+        for t in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        if t.impl.impl_id == "nemochonk_nano_qb2"
+    )
+    spec = template.expand_to_specs()[0]
+    return {
+        "model_name": spec.model_name,
+        "metadata": dict(spec.metadata),
+        "hf_model_repo": spec.hf_model_repo,
+        "impl": {"impl_id": spec.impl.impl_id},
+        "device_model_spec": {"vllm_args": dict(spec.device_model_spec.vllm_args)},
+    }
+
+
+def _mistral_native_checkpoint(path):
+    path.mkdir()
+    for name in ("params.json", "tekken.json", "consolidated-00001.safetensors"):
+        (path / name).write_text("{}")
+    return path
+
+
+def _setup_env(monkeypatch, tmp_path, module, weights):
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path))
+    monkeypatch.setenv("TT_CACHE_PATH", str(tmp_path / "tt-cache"))
+    monkeypatch.setenv("MODEL_WEIGHTS_DIR", str(weights))
+    monkeypatch.setenv("VLLM_LOGGING_CONFIG_PATH", "/stale")
+    module.set_vllm_logging_config.return_value = ("logging.json", "server.log")
+    module.create_model_symlink.return_value = str(weights)
+
+
+def test_tokenizer_files_give_vllm_a_tokenizer_dir_without_the_model_config(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    # A Mistral-native checkpoint as --tokenizer makes vLLM parse its params.json; the
+    # NemoChonk catalog entry names its tokenizer files so only those are visible.
+    module = run_vllm_api_server_module
+    weights = _mistral_native_checkpoint(tmp_path / "weights")
+    _setup_env(monkeypatch, tmp_path, module, weights)
+    spec = _nemochonk_qb2_spec()
+    assert "tokenizer" not in spec["device_model_spec"]["vllm_args"]
+    module.model_setup(spec)
+    view = Path(spec["device_model_spec"]["vllm_args"]["tokenizer"])
+    assert view.parent == tmp_path / "model_file_symlinks_map"
+    assert sorted(p.name for p in view.iterdir()) == ["tekken.json"]
+    assert (view / "tekken.json").resolve() == weights / "tekken.json"
+    # A restart replaces the links (stale ones included) instead of failing.
+    (view / "old.json").symlink_to(weights / "params.json")
+    spec["device_model_spec"]["vllm_args"].pop("tokenizer")
+    module.model_setup(spec)
+    assert sorted(p.name for p in view.iterdir()) == ["tekken.json"]
+
+
+@pytest.mark.parametrize(
+    "tokenizer_files", [[], "tekken.json", ["../tekken.json"], ["a/tekken.json"], [""]]
+)
+def test_tokenizer_files_must_name_files(
+    monkeypatch, tmp_path, run_vllm_api_server_module, tokenizer_files
+):
+    module = run_vllm_api_server_module
+    weights = _mistral_native_checkpoint(tmp_path / "weights")
+    _setup_env(monkeypatch, tmp_path, module, weights)
+    spec = _nemochonk_qb2_spec()
+    spec["metadata"]["tokenizer_files"] = tokenizer_files
+    with pytest.raises(ValueError, match="tokenizer_files"):
+        module.model_setup(spec)
+    assert "tokenizer" not in spec["device_model_spec"]["vllm_args"]
+
+
+def test_tokenizer_files_missing_from_checkpoint_stop_startup(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    weights = _mistral_native_checkpoint(tmp_path / "weights")
+    (weights / "tekken.json").unlink()
+    _setup_env(monkeypatch, tmp_path, module, weights)
+    spec = _nemochonk_qb2_spec()
+    with pytest.raises(FileNotFoundError, match="tekken.json"):
+        module.model_setup(spec)
+
+
+def test_tokenizer_files_conflict_with_a_catalog_tokenizer(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    weights = _mistral_native_checkpoint(tmp_path / "weights")
+    _setup_env(monkeypatch, tmp_path, module, weights)
+    spec = _nemochonk_qb2_spec()
+    spec["device_model_spec"]["vllm_args"]["tokenizer"] = str(weights)
+    with pytest.raises(ValueError, match="both set the tokenizer"):
+        module.model_setup(spec)
+
+
+def test_tokenizer_view_refuses_to_clear_real_files(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    module = run_vllm_api_server_module
+    weights = _mistral_native_checkpoint(tmp_path / "weights")
+    _setup_env(monkeypatch, tmp_path, module, weights)
+    spec = _nemochonk_qb2_spec()
+    view = (
+        tmp_path
+        / "model_file_symlinks_map"
+        / f"{spec['hf_model_repo'].split('/')[-1]}-tokenizer"
+    )
+    view.mkdir(parents=True)
+    (view / "keep.json").write_text("{}")
+    with pytest.raises(ValueError, match="not a link"):
+        module.model_setup(spec)
+    assert (view / "keep.json").read_text() == "{}"

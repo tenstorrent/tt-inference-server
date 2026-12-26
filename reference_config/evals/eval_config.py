@@ -1149,6 +1149,39 @@ _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
 )
 
 
+@dataclass(frozen=True)
+class _ReasoningEffortSampling(_QB2Sampling):
+    """_QB2Sampling plus a request-level ``reasoning_effort``, sent in extra_body.
+
+    For Mistral-tokenizer servers, which refuse any request that carries
+    ``chat_template_kwargs`` (HTTP 400, "chat_template is not supported for
+    Mistral tokenizers"). vLLM turns a request ``reasoning_effort`` other than
+    "none" into enable_thinking itself.
+    """
+
+    reasoning_effort: Optional[str] = None
+
+    def openai_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().openai_kwargs()
+        if self.reasoning_effort is not None:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["reasoning_effort"] = self.reasoning_effort
+            kwargs["extra_body"] = extra_body
+        return kwargs
+
+
+# NemoChonk-Nano-95B-A7B-Preview bring-up agentic sampling: card temperature 1.0 and top_p 1.0 (min_p 0.005 is the
+# server default) with explicit Max reasoning, sent as the request's reasoning_effort in extra_body as the bring-up's
+# SWE-bench harness did (eval/swe.py). No chat_template_kwargs: the server runs the Mistral tokenizer, which answers
+# 400 to any request that carries them (release run 51008042448 lost every agentic trial to that). The server's own
+# default is a direct answer (enable_thinking false, effort low); a request effort of max turns thinking on.
+_NEMOCHONK_AGENTIC_SAMPLING = _ReasoningEffortSampling(
+    temperature=1.0,
+    top_p=1.0,
+    reasoning_effort="max",
+)
+
+
 def _qb2_one_of_five_score() -> EvalTaskScore:
     """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
     return EvalTaskScore(
@@ -15093,6 +15126,84 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(
                 sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
                 max_tokens=8 * 1024,
+            ),
+        ],
+    ),
+    # mistralai/NemoChonk-Nano-95B-A7B-Preview (nemochonk-nano-qb2): GPQA Diamond plus the five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets of the QB2 agentic-models configs, each gated at 1 of 5 in
+    # CI. The server defaults to direct answers; every task asks for Max reasoning as the bring-up did. The
+    # checkpoint ships only the Tekken tokenizer (no Hugging Face tokenizer files), so lm-eval runs without a
+    # client tokenizer (chat requests are not tokenized client side).
+    EvalConfig(
+        hf_model_repo="mistralai/NemoChonk-Nano-95B-A7B-Preview",
+        tasks=[
+            EvalTask(
+                # The bring-up's GPQA Diamond setting (182/198 = 91.9, job 1797718656-3ec97591e2): reasoning_effort
+                # max, temperature 1.0, top_p 1.0, min_p 0.005 (server default), one zero-shot request per question.
+                # max_gen_toks is the shipped 73728 context minus 2K for the prompt and chat template.
+                task_name="r1_gpqa_diamond",
+                tokenizer_backend="none",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # No card score for GPQA Diamond: no published or GPU reference (as the QB2 subset scores);
+                    # the full set is reported ungraded.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order) against the local
+                    # QB2 result on exactly those questions under this task's token cap: 74/80 at the bring-up's
+                    # 122880-token cap, of which 3 correct answers (rows 8, 15, 48: 79.9K-96.0K tokens) cannot
+                    # finish within 71680, so 71/80. Tolerance 0.10 keeps P(fail) at 0.3% for a binomial at that
+                    # rate (agentic-models nemochonk_nano_95b_a7b_preview provenance/gpqa_diamond_198.json).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=88.75,
+                            ref="local QB2 GPQA on the first 80 questions: 71/80 within 71680 tokens (74/80 uncapped; 1 run, job 1797718656-3ec97591e2, m1 2026-12-20); needs 63/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 73728,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": "max",
+                    "max_gen_toks": 71680,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The five-task Terminal-Bench 2.1 and SWE-bench Verified QB2 subsets in every mode, each gated at 1
+            # of 5 in ci-nightly, with Max reasoning (the bring-up's agentic setting). Budgets fit the 73728
+            # context; 16384 output tokens per mini-swe-agent step as in the bring-up's SWE-bench run.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_NEMOCHONK_AGENTIC_SAMPLING,
+                max_input_tokens=56 * 1024,
+                max_output_tokens=16 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(
+                sampling=_NEMOCHONK_AGENTIC_SAMPLING,
+                max_tokens=16 * 1024,
             ),
         ],
     ),
