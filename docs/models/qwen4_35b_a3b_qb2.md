@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B on QuietBox 2 (B=8): server and AgentX
 
 Getting-started notes for the Qwen4-35B-A3B MoE (35B total / ~3B active, text +
-image) on one QuietBox 2: four Blackhole chips, TP4 on a `1x4` mesh, served by
+image + video) on one QuietBox 2: four Blackhole chips, TP4 on a `1x4` mesh, served by
 vLLM through the TT plugin. Written for the development catalogue
 (`--dev-mode`) and for the AgentX measured runs that produced the B=8/K=3
 numbers.
@@ -56,6 +56,12 @@ The `qwen4_vlm_b8` entry is in `workflows/model_specs/dev/vlm.yaml`
 (`qwen4_vlm_b4` / `qwen4_vlm_b8` / `qwen4_vlm_b16` are all `EXPERIMENTAL`). It
 selects the image-capable class through
 `TT_MODEL_CLASS_OVERRIDES=Qwen4MoeForConditionalGeneration=...server.vlm:Qwen4MTPForConditionalGeneration`.
+
+Media support: **multi-image, video and mixed prompts** (up to 16 images and
+4 videos per prompt at the API; the context check and the tower ladder are the
+real bounds). A video is prefilled as its per-frame runs with the same 3-D
+position rule as images — positions are bit-identical to HF's
+`get_rope_index` on the processor's live output.
 
 ```bash
 python3 run.py --model Qwen/Qwen4-35B-A3B --impl qwen4_vlm_b8 \
