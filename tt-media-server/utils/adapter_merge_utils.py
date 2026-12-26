@@ -5,11 +5,14 @@
 """Merge a LoRA adapter into its base model, producing a servable checkpoint.
 
 This runs under the *inference* transformers version, in a dedicated venv (see
-`scripts/build_merge_venv.py`).
+`scripts/build_merge_venv.py`). A base model whose architecture that `transformers`
+doesn't know (a model brought up for training alone, say) is merged on its
+safetensors files instead (`utils.safetensors_merge`), which needs no model code.
 """
 
 import argparse
 import gc
+import json
 import os
 import subprocess
 import sys
@@ -54,6 +57,18 @@ def _resolve_dtype(dtype_str: str):
     return mapping[dtype_str]
 
 
+def _adapter_revision(adapter_path: str) -> Optional[str]:
+    """Read the pinned base-model revision from adapter_config.json, if present."""
+    config_path = os.path.join(adapter_path, "adapter_config.json")
+    try:
+        with open(config_path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    revision = config.get("revision") if isinstance(config, dict) else None
+    return revision if isinstance(revision, str) and revision.strip() else None
+
+
 def merge_adapter(
     base_model_name: str,
     adapter_path: str,
@@ -62,17 +77,36 @@ def merge_adapter(
     verify_load: bool = True,
 ) -> None:
     """Merge `adapter_path` into `base_model_name`, writing to `output_dir`."""
+    if not os.path.isdir(adapter_path):
+        raise FileNotFoundError(f"Adapter path does not exist: {adapter_path}")
+    revision = _adapter_revision(adapter_path)
+    if not _transformers_builds(base_model_name, revision=revision):
+        from utils.safetensors_merge import merge_adapter_files
+
+        logger.info(
+            f"transformers doesn't know the architecture of '{base_model_name}': "
+            "merging on its safetensors files"
+        )
+        merge_adapter_files(
+            _local_model_dir(base_model_name, revision=revision),
+            adapter_path,
+            output_dir,
+        )
+        logger.info(f"Adapter merge complete: {output_dir}")
+        return
+
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    if not os.path.isdir(adapter_path):
-        raise FileNotFoundError(f"Adapter path does not exist: {adapter_path}")
-
     torch_dtype = _resolve_dtype(dtype_str)
+    load_kwargs = {"revision": revision} if revision else {}
 
     logger.info(f"Loading base model '{base_model_name}' (dtype={torch_dtype})")
     base_model = AutoModelForCausalLM.from_pretrained(
-        base_model_name, torch_dtype=torch_dtype, low_cpu_mem_usage=True
+        base_model_name,
+        torch_dtype=torch_dtype,
+        low_cpu_mem_usage=True,
+        **load_kwargs,
     )
 
     logger.info(f"Merging LoRA adapter from {adapter_path}")
@@ -85,7 +119,9 @@ def merge_adapter(
     merged_model.save_pretrained(output_dir, safe_serialization=True)
     # save_pretrained writes the config + weights but not the tokenizer, so pull
     # it from the base model to keep the checkpoint self-contained.
-    AutoTokenizer.from_pretrained(base_model_name).save_pretrained(output_dir)
+    AutoTokenizer.from_pretrained(base_model_name, **load_kwargs).save_pretrained(
+        output_dir
+    )
 
     # Free the model before the gate reloads it, keeping peak memory at ~one model.
     del merged_model, base_model
@@ -94,6 +130,37 @@ def merge_adapter(
     if verify_load:
         _verify_merged_model_loads(output_dir, torch_dtype)
     logger.info(f"Adapter merge complete: {output_dir}")
+
+
+def _transformers_builds(
+    base_model_name: str, *, revision: Optional[str] = None
+) -> bool:
+    """Whether `transformers` can build the base model as AutoModelForCausalLM."""
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    load_kwargs = {"revision": revision} if revision else {}
+    try:
+        config = AutoConfig.from_pretrained(base_model_name, **load_kwargs)
+    except (ValueError, KeyError, OSError):
+        return False
+    mapping = getattr(AutoModelForCausalLM, "_model_mapping", None)
+    if mapping is not None and type(config) not in mapping:
+        return False
+    return True
+
+
+def _local_model_dir(base_model_name: str, *, revision: Optional[str] = None) -> str:
+    """A local directory of the base model: as given, or its hub snapshot (weights,
+    config and tokenizer files)."""
+    if os.path.isdir(base_model_name):
+        return base_model_name
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(
+        repo_id=base_model_name,
+        revision=revision,
+        allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"],
+    )
 
 
 def _verify_merged_model_loads(output_dir: str, torch_dtype) -> None:
