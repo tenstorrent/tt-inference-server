@@ -2,7 +2,10 @@
 
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 import inspect
+import json
+import os
 import re
 import sys
 import types
@@ -366,80 +369,423 @@ for submodule, mock in submodules.items():
         sys.modules[submodule] = mock
 
 
-def _install_blacksmith_stubs():
-    """Import shims for tt-blacksmith, which only ships in the crank worker image.
+def _install_ttml_stubs():
+    """Import shims for ttml, which only ships in images built with tt-train.
 
-    Job callbacks subclass Callback at import time, so it cannot be a MagicMock.
-    CrankLLMTrainer is a real class so tests can exercise setup/cleanup. Config
-    stubs just record kwargs.
+    They keep the contract of ttml.jobs (tt-metal's
+    tt-train/sources/ttml/ttml/jobs/) without a device. A
+    TrainingJob runs one config after another: ``setup`` loads the plug-ins and
+    builds the run, ``train`` runs it once, and ``cleanup`` forgets it but keeps
+    the callbacks. A failure in ``setup`` or ``train`` goes to every
+    JobCallback's ``on_setup_error`` / ``on_train_error`` and is
+    re-raised. ``_build`` opens nothing: it gives the run a trainer whose
+    ``train`` does nothing, which tests replace to fire the hooks as ttml's
+    SFTTrainer does. The trainer has the run's ``step``, ``epoch``
+    (STEPS_PER_EPOCH steps an epoch) and ``config.max_steps``.
+
+    Callbacks subclass JobCallback at import time, so it is a real
+    class. ``load_plugins`` loads nothing and records each call in
+    ``PLUGINS_LOADED``; ``registered_components`` names ttml's built-in ones.
+
+    Presets (``ttml.jobs.presets``) are ``StubPreset``s in a registry that
+    holds, to begin with, a LoRA and a full one for Llama 3.1 8B Instruct on p150;
+    ``apply_preset`` lays a job over one (including preset-pinned
+    ``sft_config.model`` clash checks) and checks the job's model, method and
+    size against it, as ttml's does.
     """
 
-    torch_dtypes = {"torch.bfloat16": "bfloat16", "torch.float32": "float32"}
+    class StubTrainerCallback:
+        """ttml.trainers.TrainerCallback: the SFTTrainer's hooks, all no-ops."""
 
-    class StubConfig:
-        def __init__(self, **kwargs):
-            self.__dict__.update(kwargs)
+        def on_train_begin(self, trainer):
+            pass
 
-    class StubCallback:
-        pass
+        def on_after_forward(self, trainer, batch, loss):
+            pass
 
-    class StubCallbackHandler:
-        def __init__(self, trainer, callbacks):
-            self.trainer = trainer
-            self.callbacks = list(callbacks)
+        def on_after_backward(self, trainer, batch):
+            pass
 
-        def __call__(self, method_name, *args, **kwargs):
-            for callback in self.callbacks:
-                if hasattr(callback, method_name):
-                    getattr(callback, method_name)(self.trainer, *args, **kwargs)
+        def on_before_optimizer_step(self, trainer):
+            pass
 
-    class StubCrankLLMTrainer:
-        def __init__(self, callbacks=None):
-            self.callback_handler = StubCallbackHandler(self, callbacks or [])
-            self.config = None
-            self.reproducibility_manager = None
-            self.logger = None
-            self.global_step = 0
-            self.epoch = 0
-            self.step_loss = None
+        def on_step_end(self, trainer, step, *args, **kwargs):
+            pass
 
-        def setup(self, config=None, **kwargs):
-            if self.config is not None:
-                self.cleanup()
-            self.config = config
-            self.model = self._load_model()
-            self.train_dataloader, self.val_dataloader = self._load_dataloaders()
-            self.optimizer = self._load_optimizer()
+        def on_eval_end(self, trainer, step, eval_loss):
+            pass
 
-        def _load_model(self):
-            return MagicMock()
+        def on_save(self, trainer, step, path):
+            pass
 
-        def _load_dataloaders(self):
-            return MagicMock(), MagicMock()
+        def on_train_end(self, trainer):
+            pass
 
-        def _load_optimizer(self):
-            return MagicMock()
+    class StubJobCallback(StubTrainerCallback):
+        def on_setup_error(self, job, exception):
+            pass
+
+        def on_train_error(self, trainer, exception):
+            pass
+
+    class StubTrainer:
+        """What the callbacks read of ttml's SFTTrainer."""
+
+        def __init__(self, max_steps=None, steps_per_epoch=10):
+            self.step = 0
+            self.train_dataloader = None
+            self.eval_dataloader = None
+            self.config = types.SimpleNamespace(max_steps=max_steps)
+            self._steps_per_epoch = steps_per_epoch
+
+        @property
+        def epoch(self):
+            """The epoch of the data the last step trained on."""
+            return max(0, self.step - 1) // self._steps_per_epoch
 
         def train(self):
-            if self.config is None:
-                raise RuntimeError(
-                    "Trainer.setup(config) must be called before train()."
-                )
+            pass
 
-        def loss_to_float(self, loss):
-            return float(loss)
+    plugins_loaded = []
+
+    def load_plugins(modules=()):
+        plugins_loaded.append(list(modules))
+        return []
+
+    def registered_components():
+        return {
+            "strategies": ["sft"],
+            "model_providers": ["hf"],
+            "dataset_providers": ["alpaca", "custom", "sst2"],
+            "losses": ["cross_entropy"],
+            "optimizers": ["AdamW"],
+            "presets": [preset.name for preset in presets()],
+        }
+
+    class PluginError(ImportError):
+        pass
+
+    class StubPreset:
+        def __init__(
+            self,
+            name,
+            model_id,
+            device_type,
+            method,
+            mesh_shape=(1, 1),
+            max_sequence_length=2048,
+            device_config=None,
+            hf_config=None,
+            strategy="sft",
+            model_provider=None,
+            model_options=None,
+            optimizer_type=None,
+            optimizer_options=None,
+            loss_type=None,
+            loss_options=None,
+            allowed_lora_targets=None,
+            max_lora_rank=None,
+        ):
+            self.name = name
+            self.model_id = (
+                model_id[0] if isinstance(model_id, (list, tuple)) else model_id
+            )
+            self.strategy = strategy
+            self.device_type = device_type
+            self.method = method
+            lora_limits = (
+                types.SimpleNamespace(
+                    max_rank=max_lora_rank,
+                    target_modules=list(allowed_lora_targets)
+                    if allowed_lora_targets is not None
+                    else None,
+                )
+                if (max_lora_rank is not None or allowed_lora_targets is not None)
+                else None
+            )
+            self.limits = types.SimpleNamespace(
+                general=types.SimpleNamespace(max_sequence_length=max_sequence_length),
+                model=types.SimpleNamespace(lora=lora_limits)
+                if lora_limits is not None
+                else None,
+                max_sequence_length=max_sequence_length,
+            )
+            self.allowed_lora_targets = (
+                tuple(allowed_lora_targets)
+                if allowed_lora_targets is not None
+                else None
+            )
+            self.max_lora_rank = max_lora_rank
+            self.device_config = copy.deepcopy(
+                device_config or {"mesh_shape": list(mesh_shape)}
+            )
+            self.model_provider = model_provider
+            self.model_options = dict(model_options or {})
+            self.optimizer_type = optimizer_type
+            self.optimizer_options = dict(optimizer_options or {})
+            self.loss_type = loss_type
+            self.loss_options = dict(loss_options or {})
+            self.runner_type = "memory_efficient"
+            self.source = "tests/conftest.py"
+            self.hf_config = hf_config
+
+        @property
+        def optimizer_config(self):
+            if self.optimizer_type is None and not self.optimizer_options:
+                return {}
+            merged = {}
+            if self.optimizer_type is not None:
+                merged["type"] = self.optimizer_type
+            merged.update(self.optimizer_options)
+            return merged
+
+        def covers(self, model):
+            """ttml's Preset.covers: exact model_id, or a local directory whose
+            config.json has every value hf_config lists."""
+            if model == self.model_id:
+                return True
+            config_json = os.path.join(str(model), "config.json")
+            if self.hf_config is None or not os.path.isfile(config_json):
+                return False
+            with open(config_json) as f:
+                config = json.load(f)
+            return all(
+                key in config and config[key] == value
+                for key, value in self.hf_config.items()
+            )
+
+    presets_registry = {}
+
+    def register_preset(preset):
+        if preset.name in presets_registry:
+            raise ValueError(f"a preset named {preset.name!r} is already registered")
+        presets_registry[preset.name] = preset
+        return preset
+
+    def presets():
+        return [presets_registry[name] for name in sorted(presets_registry)]
+
+    def get_preset(name):
+        try:
+            return presets_registry[name]
+        except KeyError:
+            raise ValueError(
+                f"no preset named {name!r}; registered: {sorted(presets_registry)}"
+            ) from None
+
+    def find_presets(model, device_type, method, *, strategy=None):
+        return [
+            p
+            for p in presets()
+            if p.device_type == device_type.lower()
+            and p.method == method
+            and (strategy is None or p.strategy == strategy)
+            and p.covers(model)
+        ]
+
+    def _merge_pinned(preset_name, parent, key, pinned, *, path, empty_keys=()):
+        if not pinned:
+            return
+        target = parent.setdefault(key, {})
+        clash = []
+        for k in pinned:
+            if k not in target:
+                continue
+            val = target[k]
+            if val is None or (k in empty_keys and isinstance(val, dict) and not val):
+                continue
+            clash.append(k)
+        if clash:
+            raise ValueError(
+                f"the preset {preset_name!r} sets {path} {sorted(clash)}: the job may not"
+            )
+        target.update(copy.deepcopy(pinned))
+
+    def apply_preset(preset, job):
+        preset = get_preset(preset) if isinstance(preset, str) else preset
+        config = copy.deepcopy(dict(job))
+        if preset.device_config:
+            held_dev = config.get("device_config")
+            if held_dev:
+                raise ValueError(
+                    f"the preset {preset.name!r} sets device_config "
+                    f"{sorted(held_dev)}: the job may not"
+                )
+            config["device_config"] = copy.deepcopy(preset.device_config)
+        _merge_pinned(
+            preset.name,
+            config,
+            "transformer_config",
+            {"runner_type": preset.runner_type},
+            path="transformer_config",
+        )
+        training = config.setdefault("training_config", {})
+        sft = training.setdefault("sft_config", {})
+        pinned_model = {}
+        if preset.model_provider is not None:
+            pinned_model["provider"] = preset.model_provider
+        if preset.model_options:
+            pinned_model["options"] = dict(preset.model_options)
+        _merge_pinned(
+            preset.name,
+            sft,
+            "model",
+            pinned_model,
+            path="training_config.sft_config.model",
+            empty_keys=("options",),
+        )
+        _merge_pinned(
+            preset.name,
+            training,
+            "optimizer",
+            preset.optimizer_config,
+            path="training_config.optimizer",
+        )
+        pinned_loss = {}
+        if preset.loss_type is not None:
+            pinned_loss["type"] = preset.loss_type
+        if preset.loss_options:
+            pinned_loss["options"] = dict(preset.loss_options)
+        if pinned_loss:
+            _merge_pinned(
+                preset.name,
+                sft,
+                "loss",
+                pinned_loss,
+                path="training_config.sft_config.loss",
+                empty_keys=("options",),
+            )
+        elif sft.get("loss") is None:
+            sft["loss"] = {"type": "cross_entropy"}
+
+        name = f"the preset {preset.name!r}"
+        if not preset.covers(training.get("model_source")):
+            raise ValueError(
+                f"{name} trains {preset.model_id!r}, not {training.get('model_source')!r}"
+            )
+        method = "lora" if sft.get("lora") else "full"
+        if method != preset.method:
+            raise ValueError(
+                f"{name} is for {preset.method} training, and the job's is {method}"
+            )
+        length = config.get("transformer_config", {}).get("max_sequence_length", 128)
+        if length > preset.limits.max_sequence_length:
+            raise ValueError(
+                f"transformer_config.max_sequence_length {length} is past "
+                f"{name}'s {preset.limits.max_sequence_length}"
+            )
+        raw_lora = sft.get("lora")
+        if isinstance(raw_lora, dict):
+            if (
+                preset.max_lora_rank is not None
+                and raw_lora.get("r", 0) > preset.max_lora_rank
+            ):
+                raise ValueError(
+                    f"training_config.sft_config.lora.r {raw_lora['r']} is past "
+                    f"{name}'s limits.model.lora.max_rank ({preset.max_lora_rank})"
+                )
+            if preset.allowed_lora_targets is not None:
+                allowed = set(preset.allowed_lora_targets)
+                disallowed = sorted(
+                    t for t in raw_lora.get("target_modules", []) if t not in allowed
+                )
+                if disallowed:
+                    raise ValueError(
+                        f"training_config.sft_config.lora.target_modules {disallowed} "
+                        f"are not in {name}'s limits.model.lora.target_modules"
+                    )
+        return config
+
+    model = "meta-llama/Llama-3.1-8B-Instruct"
+    register_preset(
+        StubPreset(
+            "llama-3.1-8b-instruct/sft-p150-lora-1k",
+            model,
+            "p150",
+            "lora",
+            max_sequence_length=1024,
+            allowed_lora_targets=[
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ],
+        )
+    )
+    register_preset(
+        StubPreset(
+            "llama-3.1-8b-instruct/sft-p150-full-1k",
+            model,
+            "p150",
+            "full",
+            max_sequence_length=1024,
+        )
+    )
+
+    class StubTrainingJob:
+        STEPS_PER_EPOCH = 10
+
+        def __init__(self, callbacks=(), dataset=None):
+            self.callbacks = list(callbacks)
+            self._dataset = dataset
+            self._reset()
+
+        def _reset(self):
+            self.config = None
+            self.trainer = None
+            self.total_steps = None
+            self._trained = False
+
+        def _fire(self, hook, *args):
+            for callback in self.callbacks:
+                if isinstance(callback, StubJobCallback):
+                    try:
+                        getattr(callback, hook)(*args)
+                    except Exception:
+                        pass
+
+        def setup(self, config):
+            try:
+                if self.config is not None:
+                    self.cleanup()
+                load_plugins()
+                self.config = dict(config)
+                self._build(self.config)
+            except BaseException as exception:
+                self._fire("on_setup_error", self, exception)
+                raise
+
+        def _build(self, config):
+            training = config["training_config"]
+            self.total_steps = (
+                training.get("max_steps")
+                or training["num_epochs"] * self.STEPS_PER_EPOCH
+            )
+            self.trainer = StubTrainer(self.total_steps, self.STEPS_PER_EPOCH)
+            if training.get("eval_every", 0) > 0:
+                self.trainer.eval_dataloader = []
+
+        def train(self):
+            if self.trainer is None:
+                raise RuntimeError(
+                    "TrainingJob.setup(config) must succeed before train()"
+                )
+            if self._trained:
+                raise RuntimeError(
+                    "train() runs once per setup(); call setup(config) again"
+                )
+            self._trained = True
+            try:
+                self.trainer.train()
+            except BaseException as exception:
+                self._fire("on_train_error", self.trainer, exception)
+                raise
 
         def cleanup(self):
-            preserved = {"callback_handler"}
-            for attr in list(self.__dict__):
-                if attr not in preserved:
-                    delattr(self, attr)
-            self.config = None
-            self.reproducibility_manager = None
-            self.logger = None
-            self.global_step = 0
-            self.epoch = 0
-            self.step_loss = None
+            self._reset()
 
     def module(name, **attrs):
         stub = types.ModuleType(name)
@@ -447,39 +793,42 @@ def _install_blacksmith_stubs():
         for key, value in attrs.items():
             setattr(stub, key, value)
         sys.modules[name] = stub
+        # As an import does, the parent package gets its submodule.
+        parent, _, child = name.rpartition(".")
+        if parent:
+            setattr(sys.modules[parent], child, stub)
 
-    module("blacksmith")
+    metal_env_releases = []
+    module("ttml")
+    module("ttml.trainers", TrainerCallback=StubTrainerCallback)
+    module("ttml.core")
     module(
-        "blacksmith.configs",
-        **{
-            name: type(name, (StubConfig,), {})
-            for name in (
-                "CheckpointConfig",
-                "CustomDatasetConfig",
-                "LLMTrainerConfig",
-                "LoggingConfig",
-                "LoraConfig",
-                "MetricsConfig",
-            )
-        },
+        "ttml.core.distributed",
+        release_metal_env=lambda: metal_env_releases.append(True),
+        RELEASES=metal_env_releases,
     )
-    module("blacksmith.models")
-    module("blacksmith.models.hf_models", TORCH_DTYPES=torch_dtypes)
-    module("blacksmith.tools")
-    module("blacksmith.tools.trainer")
-    module("blacksmith.tools.trainer.callback", Callback=StubCallback)
-    module("blacksmith.tools.trainer.strategies")
     module(
-        "blacksmith.tools.trainer.strategies.crank_llm_trainer",
-        CrankLLMTrainer=StubCrankLLMTrainer,
-        IGNORED_INDEX=-100,
+        "ttml.jobs",
+        TrainingJob=StubTrainingJob,
+        JobCallback=StubJobCallback,
+        PluginError=PluginError,
+        load_plugins=load_plugins,
+        registered_components=registered_components,
+        PLUGINS_LOADED=plugins_loaded,
+        StubPreset=StubPreset,
+        register_preset=register_preset,
+        presets=presets,
+        get_preset=get_preset,
+        find_presets=find_presets,
+        apply_preset=apply_preset,
+        PRESETS=presets_registry,
     )
 
 
 try:
-    import blacksmith  # noqa: F401
+    import ttml.jobs  # noqa: F401
 except ImportError:
-    _install_blacksmith_stubs()
+    _install_ttml_stubs()
 
 # Mock open_ai_api modules that use FastAPI decorators with Pydantic models
 # This prevents import errors when test_device_worker.py mocks domain objects.
@@ -757,9 +1106,6 @@ runner_mocks = {
     },
     "tt_model_runners.mock_runner": {
         "MockRunner": create_mock_runner_class("MockRunner")
-    },
-    "tt_model_runners.forge_training_runners.training_gemma_lora_runner": {
-        "TrainingGemmaLoraRunner": create_mock_runner_class("TrainingGemmaLoraRunner")
     },
     "tt_model_runners.speecht5_runner": {
         "TTSpeechT5Runner": create_mock_runner_class("TTSpeechT5Runner")

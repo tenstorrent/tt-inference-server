@@ -154,8 +154,7 @@ class TrainingService(BaseJobService):
             )
         request.device_type = self.settings.device
         # A LoRA run's adapters, or a full fine-tune's checkpoints (model.lora null).
-        is_lora = getattr(getattr(request, "model", None), "lora", True) is not None
-        root = adapters_root() if is_lora else checkpoints_root()
+        root = adapters_root() if request.model.lora is not None else checkpoints_root()
         output_path = os.path.join(root, request._task_id)
         os.makedirs(output_path, exist_ok=True)
         request._output_model_path = output_path
