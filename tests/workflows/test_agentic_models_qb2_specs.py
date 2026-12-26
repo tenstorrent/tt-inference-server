@@ -55,6 +55,7 @@ QB2_IMPLS = {
 # its own agentic-models revision.
 SINGLE_CARD_IMPLS = {
     "gemma4_12b_p300": ("google/gemma-4-12B-it", DeviceTypes.P300, True),
+    "gemma4_12b_p150": ("google/gemma-4-12B-it", DeviceTypes.P150, True),
 }
 
 
@@ -127,7 +128,9 @@ def test_single_card_impl_is_default_only_where_it_is_the_only_impl(impl_id):
         spec
         for template in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
         for spec in template.expand_to_specs()
-        if spec.device_type == device and spec.hf_model_repo == repo
+        if spec.device_type == device
+        and spec.inference_engine == InferenceEngine.VLLM.value
+        and spec.hf_model_repo == repo
     ]
     ours = next(s for s in specs if s.impl.impl_id == impl_id)
     others = [s for s in specs if s.impl.impl_id != impl_id]
@@ -136,6 +139,7 @@ def test_single_card_impl_is_default_only_where_it_is_the_only_impl(impl_id):
     resolved = resolve_model_spec(specs, model=repo, device=device.name.lower())
     assert resolved.impl.impl_id == impl_id
     assert is_agentic_models_impl(ours.impl)
+    assert ours.impl.repo_url == AGENTIC_MODELS_URL
     assert (
         ours.impl.code_revision
         and ours.impl.code_revision != AGENTIC_MODELS_QB2_REVISION

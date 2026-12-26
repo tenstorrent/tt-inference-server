@@ -663,6 +663,23 @@
                             }
                         }
                     }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "gemma4-12b-p150",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P150"
+                            ],
+                            "device-args": {
+                                "P150": {
+                                    "additional-args": "--device-id 0"
+                                }
+                            }
+                        }
+                    }
                 }
             ]
         },
