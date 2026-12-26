@@ -861,12 +861,19 @@ def set_tokenizer_view(model_spec_json, view_dir, weights_dir):
         raise FileNotFoundError(
             f"metadata.tokenizer_files not found in MODEL_WEIGHTS_DIR {weights_dir}: {missing}"
         )
+    # mkdir(exist_ok=True) accepts a link to a directory; clearing it would remove
+    # links elsewhere.
+    if view_dir.is_symlink():
+        raise ValueError(f"tokenizer view {view_dir} is a link, not a directory")
     view_dir.mkdir(parents=True, exist_ok=True)
-    for entry in view_dir.iterdir():
-        if not entry.is_symlink():
-            raise ValueError(
-                f"tokenizer view {view_dir} holds {entry.name}, which is not a link"
-            )
+    # Check every entry before removing any, so a refusal leaves the view as it was.
+    entries = list(view_dir.iterdir())
+    not_links = sorted(entry.name for entry in entries if not entry.is_symlink())
+    if not_links:
+        raise ValueError(
+            f"tokenizer view {view_dir} holds entries that are not a link: {not_links}"
+        )
+    for entry in entries:
         entry.unlink()
     for name in names:
         (view_dir / name).symlink_to(weights_dir / name)

@@ -64,6 +64,19 @@ def _dir_bytes(path: Path) -> int:
 #     --host-hf-cache fetches each into its own repo entry of the cache, mounts that file
 #     into the container and sets env_var, the variable the server reads the file's path
 #     from, to the mounted path. env_var is optional, and needed for --host-hf-cache.
+#   checkpoint_layout: "mistral" for a Mistral-native checkpoint (params.json, tekken.json,
+#     consolidated*.safetensors and consolidated.safetensors.index.json, no config.json).
+#     The weights check then requires params.json, tekken.json and every shard the index
+#     names, pinned or not. Unset: the Hugging Face layouts below, unchanged.
+MISTRAL_LAYOUT = "mistral"
+MISTRAL_INDEX = "consolidated.safetensors.index.json"
+MISTRAL_SIDE_FILES = {"params.json", "tekken.json"}
+
+
+def _is_mistral_layout(model_spec: ModelSpec) -> bool:
+    return model_spec.metadata.get("checkpoint_layout") == MISTRAL_LAYOUT
+
+
 def _hf_download_exclude_args(model_spec: ModelSpec) -> list:
     args = []
     for pattern in [
@@ -404,11 +417,18 @@ class HostSetupManager:
             )
             return False
 
+        mistral_layout = _is_mistral_layout(self.model_spec)
         index_name = self.model_spec.metadata.get(
-            "checkpoint_index", "model.safetensors.index.json"
+            "checkpoint_index",
+            MISTRAL_INDEX if mistral_layout else "model.safetensors.index.json",
         )
-        require_index = bool(self.model_spec.metadata.get("checkpoint_index"))
-        if get_pinned_revision(self.model_spec) and (
+        require_index = mistral_layout or bool(
+            self.model_spec.metadata.get("checkpoint_index")
+        )
+        side_files = (
+            MISTRAL_SIDE_FILES if mistral_layout else {"config.json", "tokenizer.json"}
+        )
+        if (mistral_layout or get_pinned_revision(self.model_spec)) and (
             require_index or (host_weights_dir / index_name).exists()
         ):
             # A matching glob accepts a partial download or a broken symlink.
@@ -418,7 +438,7 @@ class HostSetupManager:
                 shards = set(index["weight_map"].values())
                 if not shards:
                     raise ValueError("checkpoint index has no weight shards")
-                for filename in shards | {"config.json", "tokenizer.json"}:
+                for filename in shards | side_files:
                     path = host_weights_dir / filename
                     with path.open("rb") as handle:
                         if not handle.read(1):
@@ -472,6 +492,15 @@ class HostSetupManager:
                 "tokenizer_optional": True,
             },
         ]
+        if mistral_layout:
+            model_formats = [
+                {
+                    "format_name": "mistral",
+                    "weights_format": "consolidated*.safetensors",
+                    "tokenizer_format": "tekken.json",
+                    "params_format": "params.json",
+                }
+            ]
 
         # Check each format
         for fmt in model_formats:
@@ -527,6 +556,13 @@ class HostSetupManager:
                 and self.setup_config.host_model_weights_snapshot_dir
                 and get_pinned_revision(self.model_spec)
             ):
+                if _is_mistral_layout(self.model_spec):
+                    # The snapshot of a pinned revision only links files whose
+                    # download finished; the weights check requires every shard of
+                    # the index, so a complete one restarts without a new setup.
+                    return self.check_model_weights_dir(
+                        self.setup_config.host_model_weights_snapshot_dir
+                    )
                 # Always let HF verify/resume the immutable snapshot; a single
                 # downloaded shard must not hide a partial earlier download.
                 return False

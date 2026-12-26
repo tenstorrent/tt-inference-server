@@ -2130,3 +2130,53 @@ def test_tokenizer_view_refuses_to_clear_real_files(
     with pytest.raises(ValueError, match="not a link"):
         module.model_setup(spec)
     assert (view / "keep.json").read_text() == "{}"
+
+
+def _tokenizer_view_path(tmp_path, spec):
+    return (
+        tmp_path
+        / "model_file_symlinks_map"
+        / f"{spec['hf_model_repo'].split('/')[-1]}-tokenizer"
+    )
+
+
+def test_tokenizer_view_refuses_a_view_dir_that_is_a_link(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    # mkdir(exist_ok=True) accepts a link to a directory; clearing it would remove the
+    # links of the directory it points to.
+    module = run_vllm_api_server_module
+    weights = _mistral_native_checkpoint(tmp_path / "weights")
+    _setup_env(monkeypatch, tmp_path, module, weights)
+    spec = _nemochonk_qb2_spec()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "unrelated.json").symlink_to(weights / "params.json")
+    view = _tokenizer_view_path(tmp_path, spec)
+    view.parent.mkdir(parents=True)
+    view.symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(ValueError, match="is a link, not a directory"):
+        module.model_setup(spec)
+    assert [p.name for p in elsewhere.iterdir()] == ["unrelated.json"]
+    assert "tokenizer" not in spec["device_model_spec"]["vllm_args"]
+
+
+def test_tokenizer_view_checks_every_entry_before_removing_any(
+    monkeypatch, tmp_path, run_vllm_api_server_module
+):
+    # A refusal leaves the view as it was: no link is removed before a real file is found.
+    module = run_vllm_api_server_module
+    weights = _mistral_native_checkpoint(tmp_path / "weights")
+    _setup_env(monkeypatch, tmp_path, module, weights)
+    spec = _nemochonk_qb2_spec()
+    view = _tokenizer_view_path(tmp_path, spec)
+    view.mkdir(parents=True)
+    links = ["a.json", "m.json", "z.json"]
+    for name in links:
+        (view / name).symlink_to(weights / "params.json")
+    (view / "keep.json").write_text("{}")
+    with pytest.raises(ValueError, match=r"not a link: \['keep.json'\]"):
+        module.model_setup(spec)
+    assert sorted(p.name for p in view.iterdir()) == sorted([*links, "keep.json"])
+    assert all((view / name).is_symlink() for name in links)
+    assert "tokenizer" not in spec["device_model_spec"]["vllm_args"]
