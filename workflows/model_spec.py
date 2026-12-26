@@ -602,6 +602,18 @@ nanbeige43_33b_qb2_impl = ImplSpec(
     code_revision="6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00",
 )
 
+# Qwen/Qwen4-35B-A3B TP2 on one p300 card (1x2 mesh): its own agentic-models package
+# qwen4_35b_a3b_p300 on the standard agentic-models pins (not the QB2 4-chip Qwen4 release).
+# Until the package PR merges: the PR head; after the merge: the merge commit.
+AGENTIC_MODELS_QWEN4_35B_A3B_P300_REVISION = "00b78987ea9b800dd10680ee4054f7371ce9176d"
+qwen4_35b_a3b_p300_impl = ImplSpec(
+    impl_id="qwen4_35b_a3b_p300",
+    impl_name="qwen4-35b-a3b-p300",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen4_35b_a3b_p300/vllm",
+    code_revision=AGENTIC_MODELS_QWEN4_35B_A3B_P300_REVISION,
+)
+
 # thinkingmachines/Inkling-2-Mini TP4 on QB2 from the tenstorrent/agentic-models package inkling_2_mini
 # (vllm phase): the Astra re-bring-up, which replaces the package's scenario-2 port (agentic-models #335).
 # Architecture TTInkling2ForCausalLM on the package's served directory (serve/prestart.py, run through
@@ -715,6 +727,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
+    "qwen4_35b_a3b_p300": qwen4_35b_a3b_p300_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,

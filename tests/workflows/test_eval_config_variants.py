@@ -35,6 +35,7 @@ from workflows.workflow_types import DeviceTypes, WorkflowVenvType
 GEMMA = "google/gemma-4-12B-it"
 QWEN27 = "Qwen/Qwen3.6-27B"
 QWEN35 = "Qwen/Qwen3.6-35B-A3B"
+QWEN4 = "Qwen/Qwen4-35B-A3B"
 SPECS_ROOT = Path(__file__).resolve().parents[2] / "workflows" / "model_specs"
 DEV_LLM_SPECS_PATH = SPECS_ROOT / "dev" / "llm.yaml"
 
@@ -46,6 +47,8 @@ QB2_VARIANTS = {
     "qwen36_35b_a3b_qb2": (QWEN35, "qwen36-35b-a3b-qb2"),
     # One p300 card (P300, agentic-models gemma_4_12b_it_p300), not QB2; same rule.
     "gemma4_12b_p300": (GEMMA, "gemma4-12b-p300"),
+    # One p300 card (P300, agentic-models qwen4_35b_a3b_p300), not QB2; same rule.
+    "qwen4_35b_a3b_p300": (QWEN4, "qwen4-35b-a3b-p300"),
 }
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
 QB2_ONLY_REPOS = {
@@ -187,6 +190,34 @@ def test_gemma_p300_variant_grades_the_full_gpqa_set_against_the_a100_reference(
     assert EvalLimitMode.CI_NIGHTLY not in (gpqa.score.mode_reference_scores or {})
     ref = resolve_eval_reference(gpqa.score, EvalLimitMode.CI_NIGHTLY)
     assert ref["reference_score"] == 74.24 and not ref["is_subset_reference"]
+
+
+def test_qwen4_p300_variant_grades_the_first_40_gpqa_questions_against_the_bring_up():
+    variant = EVAL_CONFIG_VARIANTS["qwen4-35b-a3b-p300"]
+    assert variant.hf_model_repo == QWEN4
+    assert _names(variant.tasks) == [
+        "r1_gpqa_diamond",
+        "terminal_bench_2_1",
+        "swe_bench_verified",
+    ]
+    gpqa = variant.tasks[0]
+    bar = gpqa.score.mode_reference_scores[EvalLimitMode.CI_NIGHTLY]
+    assert gpqa.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == 40
+    assert (bar.score, bar.tolerance) == (92.5, 0.10)  # 37/40
+    assert "needs 33/40" in bar.ref
+    # The bring-up's request settings: card sampling, thinking at the server default
+    # (no chat_template_kwargs), no output cap short of the 262144 context.
+    assert gpqa.thinking is None and not gpqa.request_body
+    assert (
+        gpqa.gen_kwargs["temperature"],
+        gpqa.gen_kwargs["top_p"],
+        gpqa.gen_kwargs["top_k"],
+    ) == (1.0, 0.95, 20)
+    assert gpqa.model_kwargs["max_length"] == 262144
+    assert gpqa.gen_kwargs["max_gen_toks"] <= 262144 - 2048
+    assert gpqa.tokenizer_backend == "None"
+    assert gpqa.score.published_score == 86.9
+    assert gpqa.score.gpu_reference_score is None
 
 
 def test_resolve_eval_config_uses_variant_only_when_named():

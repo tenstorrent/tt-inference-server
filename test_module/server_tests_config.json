@@ -76,6 +76,7 @@
       "Qwen/Qwen2.5-Coder-7B-Instruct",
       "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
       "Qwen/Qwen3.8-27B",
+      "Qwen/Qwen4-35B-A3B",
       "Qwen/Qwen2.5-14B-Instruct-1M",
       "meta-llama/Llama-3.1-8B-Instruct",
       "HuggingFaceTB/SmolLM2-1.7B-Instruct",
@@ -805,6 +806,16 @@
       "id_name": "Qwen--Qwen3.8-27B",
       "weights": [
         "Qwen/Qwen3.8-27B"
+      ]
+    },
+    "Qwen/Qwen4-35B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300"
+      ],
+      "id_name": "Qwen--Qwen4-35B-A3B",
+      "weights": [
+        "Qwen/Qwen4-35B-A3B"
       ]
     },
     "Qwen/Qwen2.5-14B-Instruct-1M": {
