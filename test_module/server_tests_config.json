@@ -621,7 +621,8 @@
         "p300x2",
         "p150x8",
         "blackhole_galaxy",
-        "p300"
+        "p300",
+        "p150"
       ]
     },
     "gpt_oss_20b": {
@@ -1305,16 +1306,6 @@
       "id_name": "Nanbeige--Nanbeige4.3-33B",
       "weights": [
         "Nanbeige/Nanbeige4.3-33B"
-      ]
-    },
-    "google/gemma-4-12B-it": {
-      "category": "LLM",
-      "compatible_devices": [
-        "p150"
-      ],
-      "id_name": "google--gemma-4-12B-it",
-      "weights": [
-        "google/gemma-4-12B-it"
       ]
     },
     "thinkingmachines/Inkling-2-Mini": {

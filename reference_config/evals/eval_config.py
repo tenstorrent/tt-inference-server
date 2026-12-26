@@ -17318,56 +17318,17 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
     "gemma4-12b-p150": EvalConfig(
         hf_model_repo="google/gemma-4-12B-it",
         tasks=[
-            # All 198 questions in every preset, with the protocol of the shared google/gemma-4-12B-it
-            # task (thinking on, T 1.0 / top-k 20 / top-p 0.95, 124K output cap), so the A100
-            # reference 74.24 is like for like. Owner decision of 2026-12-22, made before the first
-            # release run reported: the earlier first-40 ci-nightly bar (27/40 reference, passing
-            # from 22/40) passed a port that is right 50% of the time about 32% of the time.
-            # The bring-up's own setting (top-k 64, 65536 output tokens) scored 138/198 = 69.7 on
-            # the release build (three runs pooled 425/594 = 71.5).
-            EvalTask(
-                task_name="r1_gpqa_diamond",
-                score=EvalTaskScore(
-                    published_score=78.8,
-                    published_score_ref="https://ai.google.dev/gemma/docs/core/model_card_4",
-                    # The shared task's reference: pinned lm-eval fork r1_gpqa_diamond, full 198,
-                    # thinking on, T=1.0/top-k 20/top-p 0.95, seed 42, baseline bf16 checkpoint
-                    # on vLLM 0.30.0 (A100 80 GB). Default tolerance 0.05: passes from 140/198 on
-                    # the ratio rule and from 135/198 on the noise-aware rule (z 1.96, n 198).
-                    gpu_reference_score=74.24,
-                    gpu_reference_score_ref="same-protocol GPU run: lm-eval r1_gpqa_diamond (198), baseline google/gemma-4-12B-it (bf16) on vLLM 0.30.0 (A100 80 GB), thinking on, T=1.0/top-k 20/top-p 0.95, seed 42",
-                    score_func=score_task_single_key,
-                    score_func_kwargs={
-                        "result_keys": [
-                            "exact_match,none",
-                        ],
-                        "unit": "percent",
-                    },
-                ),
-                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
-                # 16 = the server's max_num_seqs; more would only queue inside the 4 h timeout.
-                max_concurrent=16,
-                use_chat_api=True,
-                thinking=True,
-                # As the shared task: 131072 = prompt + the 124K cap (the port serves 262144).
-                model_kwargs={
-                    "max_length": 131072,
-                    "timeout": 14400,
-                },
-                gen_kwargs={
-                    "stream": "false",
-                    "max_gen_toks": 124 * 1024,
-                    "until": [],
-                    "do_sample": "true",
-                    "temperature": 1.0,
-                    "top_k": 20,
-                    "top_p": 0.95,
-                },
-                # Both presets run the full 198 questions (no preset entry).
-                limit_samples_map={
-                    EvalLimitMode.SMOKE_TEST: 0.01,
-                },
-            ),
+            # The shared google/gemma-4-12B-it GPQA task (all 198 questions, thinking on,
+            # T 1.0 / top-k 20 / top-p 0.95, 124K output cap, A100 reference 74.24), so the
+            # two profiles are graded alike. Owner decision of 2026-12-22: the earlier first-40
+            # ci-nightly bar passed a port that is right 50% of the time about 32% of the time.
+            # Only override: 16 concurrent requests = the server's max_num_seqs; more would
+            # only queue inside the 4 h timeout.
+            replace(task, max_concurrent=16)
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
+        ]
+        + [
             # The QB2 five-task subsets with the card sampling (thinking on), 96K input /
             # 32K output as the gemma4-12b-qb2 profile.
             _qb2_terminal_bench_2_1_task(

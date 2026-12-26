@@ -1084,8 +1084,9 @@ templates:
     google/gemma-4-12B-it:
       reasoning_parser_name: gemma4
       tool_call_parser_name: gemma4
-      # GPQA Diamond graded against this port's own bring-up result on the first 40 questions,
-      # plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets
+      # GPQA Diamond: the shared google/gemma-4-12B-it task (all 198 questions, A100 reference
+      # 74.24) with 16 concurrent requests, plus the QB2 five-task Terminal-Bench 2.1 and
+      # SWE-bench Verified subsets
       # (EVAL_CONFIG_VARIANTS["gemma4-12b-p150"] in reference_config/evals/eval_config.py).
       eval_config_variant: gemma4-12b-p150
 
