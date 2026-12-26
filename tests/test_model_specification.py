@@ -1418,6 +1418,22 @@ class TestTrainingInferenceEngine:
         assert InferenceEngine.TRAINING.value in InferenceEngine.media_server_values()
         assert InferenceEngine.VLLM.value not in InferenceEngine.media_server_values()
 
+    def test_dev_ttml_training_spec_uses_training_engine(self):
+        from workflows.model_spec import load_templates_from_yaml
+        from workflows.utils import get_repo_root_path
+
+        templates = load_templates_from_yaml(
+            get_repo_root_path() / "workflows/model_specs/dev/training.yaml"
+        )
+        specs = [
+            s
+            for s in get_model_spec_map(templates).values()
+            if s.impl.impl_id == "ttml_training"
+        ]
+        assert specs
+        for spec in specs:
+            assert spec.inference_engine == InferenceEngine.TRAINING.value
+
 
 if __name__ == "__main__":
     pytest.main([__file__])
