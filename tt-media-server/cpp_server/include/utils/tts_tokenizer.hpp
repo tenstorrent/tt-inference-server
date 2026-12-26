@@ -83,6 +83,20 @@ inline void validateRequiredTokens(const tokenizers::Tokenizer& tokenizer) {
   }
 }
 
+// A new TTS tokenizer, checked for every token the prompt compiler needs.
+// Slow (it parses the whole tokenizer file), so build it once and keep it.
+inline std::unique_ptr<tokenizers::Tokenizer> makeTokenizer(
+    const std::string& tokenizerPath) {
+  if (tokenizerPath.empty()) {
+    throw std::runtime_error(
+        "TTS tokenizer path is empty; set TTS_TOKENIZER_PATH");
+  }
+  auto tokenizer = tokenizers::createTokenizer(
+      config::ModelType::LLAMA_3_1_8B_INSTRUCT, tokenizerPath);
+  validateRequiredTokens(*tokenizer);
+  return tokenizer;
+}
+
 inline const tokenizers::Tokenizer& tokenizerForPath(
     const std::string& tokenizerPath) {
   if (tokenizerPath.empty()) {
@@ -95,9 +109,7 @@ inline const tokenizers::Tokenizer& tokenizerForPath(
       tokenizersByPath;
   auto& tokenizer = tokenizersByPath[tokenizerPath];
   if (!tokenizer) {
-    tokenizer = tokenizers::createTokenizer(
-        config::ModelType::LLAMA_3_1_8B_INSTRUCT, tokenizerPath);
-    validateRequiredTokens(*tokenizer);
+    tokenizer = makeTokenizer(tokenizerPath);
   }
   return *tokenizer;
 }

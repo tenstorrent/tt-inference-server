@@ -5,12 +5,15 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "services/tts_admission.hpp"
 #include "utils/logger.hpp"
+#include "utils/tts_delivery_lag.hpp"
 #include "utils/tts_traffic_log.hpp"
 
 namespace tt::services {
@@ -49,9 +52,22 @@ TtsService::TtsService(config::TtsConfig config,
   }
   TT_LOG_INFO(
       "[TtsService] Initialized worker-backed TTS service "
-      "(runner={}, capacity={}, output_rate={}Hz, channels={}, workers={})",
-      runnerInUse(), capacityLimit(), ttsConfig.audioSampleRateHz,
-      ttsConfig.audioChannels, this->queueManager->audioQueues.size());
+      "(runner={}, capacity={} = min(TTS_TASK_QUEUE_CAPACITY={}, "
+      "TTS_MAX_USERS={}), output_rate={}Hz, channels={}, workers={})",
+      runnerInUse(), capacityLimit(), ttsConfig.taskQueueCapacity,
+      ttsConfig.maxUsers, ttsConfig.audioSampleRateHz, ttsConfig.audioChannels,
+      this->queueManager->audioQueues.size());
+  const size_t over =
+      streamsWithoutBatchPlace(capacityLimit(), ttsConfig.maxBatchSize);
+  if (over > 0 && ttsConfig.runner_type == config::ModelRunnerType::TT_TTS) {
+    TT_LOG_WARN(
+        "[TtsService] TTS_MAX_BATCH_SIZE={} is below the {} requests the "
+        "service admits: {} of them have no place of their own in the "
+        "scheduler. Under load a playing stream can wait for a place before "
+        "its next chunk, and its audio is then late. Set TTS_MAX_BATCH_SIZE "
+        "to at least {}.",
+        ttsConfig.maxBatchSize, capacityLimit(), over, capacityLimit());
+  }
 }
 
 TtsService::~TtsService() { stop(); }
@@ -60,6 +76,13 @@ void TtsService::start() {
   if (running.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
+
+  std::vector<TtsCancelForwarder::TryPush> cancelQueues;
+  for (auto& queue : queueManager->cancelQueues) {
+    cancelQueues.emplace_back(
+        [queue](uint32_t taskId) { return queue->tryPush(taskId); });
+  }
+  cancelForwarder = std::make_unique<TtsCancelForwarder>(std::move(cancelQueues));
 
   workerManager->start();
   audioThreads.reserve(queueManager->audioQueues.size());
@@ -152,16 +175,11 @@ bool TtsService::generate(domain::tts::TtsRequest request,
   // Stamped before preprocessing so the traffic record's ttfc/total cover
   // the whole server-side life of the request, not just post-admission.
   const uint64_t receivedMonoUs = utils::tts_traffic::monoNowUs();
-  auto task = prepareTask(request);
-  TT_LOG_INFO(
-      "[TtsService] Prepared TTS task task_id={} promptTokens={} "
-      "voiceWavPcm={}",
-      task.task_id, task.promptTokens.size(), task.voiceWavPcm.size());
 
   // Built before admission so a rejected request is still described by the
-  // same fields as an accepted one; inflight is filled in under the lock.
+  // same fields as an accepted one.
   utils::tts_traffic::ArrivalInfo arrival;
-  arrival.taskId = task.task_id;
+  arrival.taskId = request.task_id;
   arrival.text = &request.text;
   arrival.description = request.description.has_value() ? &*request.description : nullptr;
   arrival.speechIds = &request.promptSpeechIds;
@@ -173,19 +191,35 @@ bool TtsService::generate(domain::tts::TtsRequest request,
   arrival.clientRequestId =
       request.clientRequestId.has_value() ? &*request.clientRequestId : nullptr;
   arrival.wireFormat = request.wireFormat.c_str();
-  arrival.promptTokens = task.promptTokens.size();
   arrival.receivedMonoUs = receivedMonoUs;
   arrival.capacity = capacityLimit();
 
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    arrival.inflightOnArrival = callbacks.size();
-    if (callbacks.size() >= capacityLimit()) {
-      utils::tts_traffic::onRejected(arrival, "rejected_capacity");
-      throw QueueFullException{};
-    }
-    callbacks.emplace(task.task_id, std::move(callback));
+  // At capacity a request is turned away before its prompt is prepared, and
+  // its record is written with the lock released: the audio thread takes this
+  // lock for every chunk it delivers (see admitInOrder).
+  std::optional<domain::tts::TtsTask> admitted;
+  const AdmitResult admission = admitInOrder(
+      mutex, capacityLimit(), [this] { return callbacks.size(); },
+      [&] { return prepareTask(request); },
+      [&](domain::tts::TtsTask&& prepared, size_t inflight) {
+        arrival.inflightOnArrival = inflight;
+        callbacks.emplace(prepared.task_id, std::move(callback));
+        admitted = std::move(prepared);
+      },
+      [&](size_t inflight, const domain::tts::TtsTask* prepared) {
+        arrival.inflightOnArrival = inflight;
+        arrival.promptTokens = prepared != nullptr ? prepared->promptTokens.size() : 0;
+        utils::tts_traffic::onRejected(arrival, "rejected_capacity");
+      });
+  if (admission != AdmitResult::Admitted) {
+    throw QueueFullException{};
   }
+  const domain::tts::TtsTask& task = *admitted;
+  TT_LOG_INFO(
+      "[TtsService] Prepared TTS task task_id={} promptTokens={} "
+      "voiceWavPcm={}",
+      task.task_id, task.promptTokens.size(), task.voiceWavPcm.size());
+  arrival.promptTokens = task.promptTokens.size();
   utils::tts_traffic::onArrival(arrival);
 
   if (!queueManager->taskQueue->tryPush(
@@ -212,9 +246,17 @@ void TtsService::cancel(uint32_t taskId) {
   }
 
   TT_LOG_DEBUG("[TtsService] Cancel requested for TTS task {}", taskId);
-  if (queueManager) {
-    for (auto& queue : queueManager->cancelQueues) {
-      queue->push(taskId);
+  if (cancelForwarder) {
+    // A full cancel queue holds the cancel for a retry: dropping it would
+    // leave the stream generating for a client that is gone.
+    cancelForwarder->retry();
+    const uint64_t before = cancelForwarder->deferred();
+    cancelForwarder->send(taskId);
+    const uint64_t after = cancelForwarder->deferred();
+    if (after != before && before % 1000 == 0) {  // first, then every 1000th
+      TT_LOG_WARN(
+          "[TtsService] Cancel queue full; holding cancels for retry ({} so far)",
+          after);
     }
   }
   if (callback) {
@@ -246,14 +288,21 @@ void TtsService::audioLoop(size_t workerIndex) {
               workerIndex);
   auto& queue = queueManager->audioQueues.at(workerIndex);
   tt::ipc::tts::TtsAudioChunkMessage message;
+  auto& drainMeter = tt::utils::TtsDrainMeter::instance();
+  auto* drainSlot = drainMeter.registerThisThread();
   while (running.load(std::memory_order_acquire) &&
          queue->blockingPop(message)) {
+    tt::utils::TtsDrainMeter::onMessage(drainSlot, tt::utils::steadyNowUs());
+    if (cancelForwarder) {
+      cancelForwarder->retry();
+    }
     if (message.isFinal()) {
       finishRequest(message.task_id, message.finishReason());
       continue;
     }
     deliverEvent(message.task_id, message.toDomainChunk());
   }
+  drainMeter.unregister(drainSlot);
   TT_LOG_INFO("[TtsService] Audio drain thread stopped for worker {}",
               workerIndex);
 }

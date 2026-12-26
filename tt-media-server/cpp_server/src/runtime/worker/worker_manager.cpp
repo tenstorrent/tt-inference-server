@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <optional>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include "ipc/boost/boost_warmup_signal_queue.hpp"
 #include "ipc/tts_ipc.hpp"
 #include "utils/logger.hpp"
+#include "utils/tts_main_fence.hpp"
 
 namespace {
 
@@ -259,6 +261,13 @@ void WorkerManager::startLivenessChecker() {
   livenessCheckerShouldStop = false;
   livenessCheckerThread = std::thread([this]() {
     TT_LOG_INFO("[WorkerManager] Liveness checker thread started");
+    // TTS: keep this process off the cores of the workers' pinned hot
+    // threads (the main process half of TTS_CPU_FENCE), re-applied each pass.
+    std::optional<tt::utils::tts_fence::MainFence> fence;
+    if (tt::config::isTtsService() &&
+        tt::utils::tts_fence::MainFence::enabledFromEnv()) {
+      fence.emplace();
+    }
     while (!livenessCheckerShouldStop.load()) {
       // Wait 5 seconds, but wake up if stop is requested
       for (int i = 0; i < 50 && !livenessCheckerShouldStop.load(); ++i) {
@@ -276,6 +285,18 @@ void WorkerManager::startLivenessChecker() {
           TT_LOG_ERROR(
               "[WorkerManager] Liveness check: Worker {} is dead (PID {})", i,
               workers[i]->pid);
+        }
+      }
+      if (fence) {
+        std::vector<pid_t> pids;
+        for (const auto& w : workers) {
+          if (w->pid > 0) {
+            pids.push_back(w->pid);
+          }
+        }
+        const std::string line = fence->tick(pids);
+        if (!line.empty()) {
+          TT_LOG_INFO("{}", line);
         }
       }
     }

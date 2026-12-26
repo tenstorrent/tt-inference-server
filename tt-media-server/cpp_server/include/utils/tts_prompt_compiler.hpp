@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -113,6 +114,43 @@ inline std::string compilePromptString(
   prompt << tts_tokens::BOT_TOKEN << trim(text) << tts_tokens::readoutTokens()
          << tts_tokens::SPEECH_START_TOKEN;
   return prompt.str();
+}
+
+// Token ids that bound the audio-prompt block of a compiled prompt.
+struct VoicePrefixTokenIds {
+  uint32_t audioPromptStart = 0;
+  uint32_t audioPromptEnd = 0;
+};
+
+inline VoicePrefixTokenIds voicePrefixTokenIds(
+    const tt::utils::tokenizers::Tokenizer& tokenizer) {
+  const auto vocab = tokenizer.getEncodedVocab();
+  return {tts_tokens::tokenIdForVocab(vocab,
+                                      tts_tokens::AUDIO_PROMPT_START_TOKEN),
+          tts_tokens::tokenIdForVocab(vocab,
+                                      tts_tokens::AUDIO_PROMPT_END_TOKEN)};
+}
+
+// Length of the voice prefix of a compiled prompt: every token up to and
+// including <|audio_prompt_end|> (BOS included). Requests with the same speech
+// IDs share exactly this prefix; the description and the text come after it.
+// 0 when the prompt has no audio-prompt block (no speech IDs), which opens the
+// prompt right after the optional BOS.
+inline size_t voicePrefixLength(const std::vector<uint32_t>& promptTokens,
+                                const VoicePrefixTokenIds& ids) {
+  const auto first = promptTokens.begin();
+  const auto head =
+      first + std::min<std::ptrdiff_t>(
+                  static_cast<std::ptrdiff_t>(promptTokens.size()), 2);
+  const auto start = std::find(first, head, ids.audioPromptStart);
+  if (start == head) {
+    return 0;
+  }
+  const auto end = std::find(start + 1, promptTokens.end(), ids.audioPromptEnd);
+  if (end == promptTokens.end()) {
+    return 0;
+  }
+  return static_cast<size_t>(end - first) + 1;
 }
 
 inline std::vector<uint32_t> compilePromptTokens(

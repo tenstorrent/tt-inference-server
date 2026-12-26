@@ -10,6 +10,7 @@
 #include <thread>
 #include <utility>
 
+#include "runtime/runners/blaze_runner/tts_slot_acks.hpp"
 #include "runtime/worker/single_process_worker_metrics.hpp"
 #include "utils/logger.hpp"
 #include "utils/tts_prompt_compiler.hpp"
@@ -47,6 +48,9 @@ BlazeTtsRunner::BlazeTtsRunner(
       taskQueue(taskQueue),
       audioQueue(audioQueue),
       cancelQueue(cancelQueue),
+      outbox([this](const ipc::tts::TtsAudioChunkMessage& message) {
+        return this->audioQueue->push(message);
+      }),
       outputHangTimeout(this->config.outputHangTimeoutMs) {
   if (!this->scheduler) {
     throw std::invalid_argument("BlazeTtsRunner: scheduler must not be null");
@@ -88,6 +92,9 @@ void BlazeTtsRunner::shutdownScheduler() {
 }
 
 void BlazeTtsRunner::run() {
+  // On this thread, before the first request, so loading the tokenizer does
+  // not delay that request's ALLOCATE.
+  voicePrefix({});
   TT_LOG_INFO("[BlazeTtsRunner] Entering TTS scheduler loop");
   while (!stopped.load(std::memory_order_acquire)) {
     step();
@@ -97,14 +104,11 @@ void BlazeTtsRunner::run() {
 
 void BlazeTtsRunner::step() {
   drainPendingTerminalMessages();
-  if (!pendingTerminalMessages.empty()) {
-    drainSchedulerResponses();
-    drainControlMessages();
-    drainDeferredStops();
-    drainDeferredEvicts();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    return;
-  }
+  logOutboxStats();
+  // While messages wait for room, only audio waits: drainAudioOutputs takes
+  // no more from the scheduler, whose output queue then fills and holds
+  // generation back. Cancels, new tasks, acks and token output go on, and
+  // any terminal message they produce queues behind the held audio.
 
   drainVoiceEncodeResults();
   drainSchedulerResponses();
@@ -124,16 +128,27 @@ void BlazeTtsRunner::step() {
 }
 
 void BlazeTtsRunner::drainPendingTerminalMessages() {
-  while (!pendingTerminalMessages.empty()) {
-    const auto& terminal = pendingTerminalMessages.front();
-    if (!audioQueue->push(terminal.message)) {
-      return;
-    }
-
-    auto delivered = std::move(pendingTerminalMessages.front());
-    pendingTerminalMessages.pop_front();
+  outbox.flush([this](const PendingTerminalMessage& delivered) {
     handleTerminalDelivered(delivered);
+  });
+}
+
+void BlazeTtsRunner::logOutboxStats() {
+  audioQueueMax = std::max(audioQueueMax, audioQueue->size());
+  const auto now = std::chrono::steady_clock::now();
+  const auto& stats = outbox.stats();
+  if (stats.deferred == outboxLoggedDeferred ||
+      now - outboxLoggedAt < std::chrono::seconds(10)) {
+    return;
   }
+  outboxLoggedDeferred = stats.deferred;
+  outboxLoggedAt = now;
+  TT_LOG_INFO(
+      "[BlazeTtsRunner] TTS_RUNNER_OUT deferred={} full_events={} "
+      "max_held={} held={} audio_queue_max={} client_stops={} "
+      "queued_cancel_drops={} ignored_stop_acks={}",
+      stats.deferred, stats.fullEvents, stats.maxHeld, outbox.heldCount(),
+      audioQueueMax, clientStops, queuedCancelDrops, ignoredStopAcks);
 }
 
 void BlazeTtsRunner::drainSchedulerResponses() {
@@ -157,7 +172,7 @@ void BlazeTtsRunner::drainTokenOutputs() {
 void BlazeTtsRunner::drainAudioOutputs() {
   sched::AudioOutput output;
   size_t drained = 0;
-  while (drained < config.audioQueueCapacity &&
+  while (drained < config.audioQueueCapacity && !outbox.held() &&
          scheduler->tryPopAudio(output)) {
     handleAudioOutput(output);
     ++drained;
@@ -223,6 +238,14 @@ void BlazeTtsRunner::drainTasks() {
 }
 
 void BlazeTtsRunner::handleTask(ipc::tts::TtsIpcTask task) {
+  // The client cancelled while this task was still in the task queue; the
+  // service has already answered it.
+  if (queuedCancels.take(task.task_id, std::chrono::steady_clock::now())) {
+    ++queuedCancelDrops;
+    TT_LOG_DEBUG("[BlazeTtsRunner] Dropped task {}, cancelled before it arrived",
+                 task.task_id);
+    return;
+  }
   if (!task.voiceWavPcm.empty()) {
     sched::VoiceEncodeRequest request;
     request.requestId = task.task_id;
@@ -251,6 +274,7 @@ void BlazeTtsRunner::allocateTask(ipc::tts::TtsIpcTask task) {
   request.type = sched::RequestType::ALLOCATE;
   request.requestId = task.task_id;
   request.taskId = task.task_id;
+  request.prefixTokens = voicePrefix(task.promptTokens);
   if (!scheduler->pushRequest(request)) {
     TT_LOG_WARN("[BlazeTtsRunner] Scheduler queue full for ALLOCATE taskId={}",
                 task.task_id);
@@ -259,6 +283,32 @@ void BlazeTtsRunner::allocateTask(ipc::tts::TtsIpcTask task) {
     return;
   }
   pendingAllocations[task.task_id] = std::move(task);
+}
+
+// The leading prompt tokens every request with the same speech IDs shares. Both
+// prompt paths (compiled by the service, or here after voice encoding) reach
+// ALLOCATE through allocateTask, so this is the one place that covers both.
+std::vector<uint32_t> BlazeTtsRunner::voicePrefix(
+    const std::vector<uint32_t>& promptTokens) {
+  if (!voicePrefixIdsLooked) {
+    voicePrefixIdsLooked = true;
+    try {
+      voicePrefixIds = tt::utils::tts_prompt_compiler::voicePrefixTokenIds(
+          tt::utils::tts_tokenizer::tokenizerForPath(config.tokenizerPath));
+    } catch (const std::exception& e) {
+      TT_LOG_WARN(
+          "[BlazeTtsRunner] ALLOCATE will carry no voice prefix, so the "
+          "scheduler cannot pick a slot by voice: {}",
+          e.what());
+    }
+  }
+  if (!voicePrefixIds) {
+    return {};
+  }
+  const auto len = static_cast<std::ptrdiff_t>(
+      tt::utils::tts_prompt_compiler::voicePrefixLength(promptTokens,
+                                                        *voicePrefixIds));
+  return {promptTokens.begin(), promptTokens.begin() + len};
 }
 
 void BlazeTtsRunner::handleControl(uint32_t taskId) {
@@ -276,9 +326,13 @@ void BlazeTtsRunner::handleControl(uint32_t taskId) {
       sendFinish(pending->second.task_id,
                  domain::tts::TtsFinishReason::Cancelled);
       pendingAllocations.erase(pending);
+    } else {
+      // Not here yet (still in the task queue) or already finished.
+      queuedCancels.remember(taskId, std::chrono::steady_clock::now());
     }
     return;
   }
+  ++clientStops;
   requestStop(slot->slotId);
 }
 
@@ -375,6 +429,7 @@ void BlazeTtsRunner::handleAllocateAck(
   slot->task_id = task.task_id;
   slot->completionPending = false;
   slot->audioLastReceived = false;
+  slot->audioSamples = 0;
 
   sched::TtsSubmit submit;
   submit.requestId = task.task_id;
@@ -406,11 +461,32 @@ void BlazeTtsRunner::handleSubmitAck(const sched::SchedulerResponse& response) {
 }
 
 void BlazeTtsRunner::handleStopAck(const sched::SchedulerResponse& response) {
+  const auto* slot = findSlot(response.slotId);
+  if (!slot ||
+      !stopAckFinishesTask(slot->state == SlotState::AWAITING_STOP_ACK,
+                           slot->task_id, response.taskId)) {
+    ++ignoredStopAcks;
+    TT_LOG_WARN(
+        "[BlazeTtsRunner] Ignoring STOP ack for taskId={} on slotId={}: the "
+        "slot does not wait for it",
+        response.taskId, response.slotId);
+    return;
+  }
   sendFinish(response.taskId, domain::tts::TtsFinishReason::Cancelled,
              response.error, response.slotId);
 }
 
 void BlazeTtsRunner::handleEvictAck(const sched::SchedulerResponse& response) {
+  const auto* slot = findSlot(response.slotId);
+  if (!slot ||
+      !evictAckClearsSlot(slot->state == SlotState::AWAITING_EVICT_ACK,
+                          slot->task_id, response.taskId)) {
+    TT_LOG_DEBUG(
+        "[BlazeTtsRunner] Ignoring EVICT ack for taskId={} on slotId={}: the "
+        "slot has moved on",
+        response.taskId, response.slotId);
+    return;
+  }
   cleanupSlot(response.slotId);
 }
 
@@ -437,17 +513,18 @@ void BlazeTtsRunner::handleAudioOutput(const sched::AudioOutput& output) {
   }
 
   if (!output.samplesBf16.empty()) {
+    if (auto* slot = findSlot(output.slotId)) {
+      slot->audioSamples += output.samplesBf16.size();
+    }
     ipc::tts::TtsAudioChunkMessage message;
     message.task_id = output.taskId;
     message.chunkIndex = output.chunkIndex;
     message.sampleRateHz = output.sampleRateHz;
     message.channels = output.channels;
+    message.emitUs = output.emitUs;
     message.samplesBf16 = output.samplesBf16;
-    if (!audioQueue->push(message)) {
-      TT_LOG_ERROR("[BlazeTtsRunner] Audio queue full for taskId={}",
-                   output.taskId);
-      requestStop(output.slotId);
-    }
+    // A full queue holds the chunk; the stream goes on.
+    outbox.send({std::move(message), std::nullopt});
   }
 
   if (output.last) {
@@ -472,21 +549,18 @@ bool BlazeTtsRunner::sendFinish(uint32_t taskId,
     }
   }
 
-  if (!pendingTerminalMessages.empty()) {
-    pendingTerminalMessages.push_back(std::move(terminal));
-    return false;
-  }
-
-  if (audioQueue->push(terminal.message)) {
-    handleTerminalDelivered(terminal);
+  const bool wasHeld = outbox.held();
+  const PendingTerminalMessage delivered{{}, terminal.slotIdToEvict};
+  if (outbox.send(std::move(terminal))) {
+    handleTerminalDelivered(delivered);
     return true;
   }
-
-  pendingTerminalMessages.push_back(std::move(terminal));
-  TT_LOG_WARN(
-      "[BlazeTtsRunner] Audio queue full; deferring terminal event for "
-      "taskId={}",
-      taskId);
+  if (!wasHeld) {
+    TT_LOG_WARN(
+        "[BlazeTtsRunner] Audio queue full; deferring terminal event for "
+        "taskId={}",
+        taskId);
+  }
   return false;
 }
 
@@ -506,6 +580,16 @@ void BlazeTtsRunner::maybeFinalizeCompletedSlot(uint32_t slotId) {
 
   slot->completionPending = false;
   slot->audioLastReceived = false;
+  if (slot->audioSamples == 0) {
+    // The model ended speech before its first code. Not a success: the
+    // client gets an error status and the capture counts it as an error.
+    TT_LOG_WARN(
+        "[BlazeTtsRunner] taskId={} slotId={} completed with no audio",
+        slot->task_id, slotId);
+    sendFinish(slot->task_id, domain::tts::TtsFinishReason::Error,
+               "TTS generation finished without audio", slotId);
+    return;
+  }
   sendFinish(slot->task_id, domain::tts::TtsFinishReason::Completed, {},
              slotId);
 }

@@ -113,6 +113,9 @@ struct TtsAudioChunk {
   std::vector<uint16_t> samplesBf16;
   uint32_t sampleRateHz = 0;
   uint16_t channels = 0;
+  // Steady clock, microseconds: when the scheduler handed the chunk over (0:
+  // not known). The delivery lag is measured from it.
+  uint64_t emitUs = 0;
 };
 
 enum class TtsFinishReason {

@@ -98,4 +98,9 @@ void onFinish(uint32_t taskId, const char* outcome);
 // which is exactly the regime worth tuning for.
 void onRejected(const ArrivalInfo& info, const char* reason);
 
+// Records dropped because the writer thread fell too far behind the file.
+// Records are formatted and written on their own thread, so the threads that
+// finish requests never wait on the file.
+uint64_t droppedRecords();
+
 }  // namespace tt::utils::tts_traffic

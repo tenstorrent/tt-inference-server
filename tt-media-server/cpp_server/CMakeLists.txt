@@ -1074,6 +1074,48 @@ if(ENABLE_BLAZE)
     )
 endif()
 
+add_executable(tts_outbox_test tests/unit/runners/tts_outbox_test.cpp)
+target_link_libraries(tts_outbox_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_outbox_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(lease_pool_test tests/unit/utils/lease_pool_test.cpp)
+target_link_libraries(lease_pool_test PRIVATE GTest::gtest_main)
+target_include_directories(lease_pool_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(tts_admission_test tests/unit/services/tts_admission_test.cpp)
+target_link_libraries(tts_admission_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_admission_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(tts_queued_cancels_test tests/unit/runners/tts_queued_cancels_test.cpp)
+target_link_libraries(tts_queued_cancels_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_queued_cancels_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(tts_slot_acks_test tests/unit/runners/tts_slot_acks_test.cpp)
+target_link_libraries(tts_slot_acks_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_slot_acks_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(tts_delivery_lag_test tests/unit/utils/tts_delivery_lag_test.cpp)
+target_link_libraries(tts_delivery_lag_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_delivery_lag_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(tts_main_fence_test tests/unit/utils/tts_main_fence_test.cpp)
+target_link_libraries(tts_main_fence_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_main_fence_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
 add_executable(sequence_test tests/unit/model/sequence_test.cpp)
 target_link_libraries(sequence_test PRIVATE
     llm_runner_lib
@@ -1095,6 +1137,24 @@ target_link_libraries(tokenizer_test PRIVATE llm_runner_lib GTest::gtest_main)
 
 add_executable(tts_prompt_compiler_test tests/unit/model/tts_prompt_compiler_test.cpp)
 target_link_libraries(tts_prompt_compiler_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+add_executable(tts_voice_prefix_test tests/unit/model/tts_voice_prefix_test.cpp)
+target_link_libraries(tts_voice_prefix_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+add_executable(tts_response_gate_test tests/unit/api/tts_response_gate_test.cpp)
+target_link_libraries(tts_response_gate_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+add_executable(tts_traffic_log_test
+    tests/unit/utils/tts_traffic_log_test.cpp
+    src/utils/tts_traffic_log.cpp
+)
+target_link_libraries(tts_traffic_log_test PRIVATE llm_runner_lib GTest::gtest_main)
+
+add_executable(tts_cancel_forwarder_test tests/unit/services/tts_cancel_forwarder_test.cpp)
+target_link_libraries(tts_cancel_forwarder_test PRIVATE GTest::gtest_main)
+target_include_directories(tts_cancel_forwarder_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
 
 add_executable(conversation_hasher_test tests/unit/model/conversation_hasher_test.cpp)
 target_link_libraries(conversation_hasher_test PRIVATE llm_runner_lib GTest::gtest_main)
@@ -1450,10 +1510,20 @@ if(ENABLE_BLAZE)
     gtest_discover_tests(mock_schedulers_test)
 endif()
 gtest_discover_tests(sequence_test)
+gtest_discover_tests(tts_outbox_test)
+gtest_discover_tests(tts_queued_cancels_test)
+gtest_discover_tests(tts_slot_acks_test)
+gtest_discover_tests(tts_admission_test)
+gtest_discover_tests(lease_pool_test)
+gtest_discover_tests(tts_delivery_lag_test)
 gtest_discover_tests(lockfree_queue_test)
 gtest_discover_tests(tokenizer_test)
 gtest_discover_tests(tts_prompt_compiler_test)
+gtest_discover_tests(tts_traffic_log_test)
+gtest_discover_tests(tts_voice_prefix_test)
+gtest_discover_tests(tts_response_gate_test)
 gtest_discover_tests(conversation_hasher_test)
+gtest_discover_tests(tts_cancel_forwarder_test)
 gtest_discover_tests(cancel_queue_test)
 gtest_discover_tests(worker_metrics_shm_test)
 gtest_discover_tests(concurrent_map_test)

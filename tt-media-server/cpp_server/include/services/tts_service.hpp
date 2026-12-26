@@ -19,6 +19,7 @@
 #include "ipc/tts_ipc.hpp"
 #include "runtime/worker/worker_manager.hpp"
 #include "services/request_pipeline.hpp"
+#include "services/tts_cancel_forwarder.hpp"
 #include "services/tts_request_preprocessor.hpp"
 
 namespace tt::services {
@@ -60,6 +61,9 @@ class TtsService : public IService {
   mutable std::mutex mutex;
   std::unordered_map<uint32_t, StreamCallback> callbacks;
   std::vector<std::thread> audioThreads;
+  // Cancels that did not fit in a worker's cancel queue wait here; retried
+  // by the audio threads and by each new cancel.
+  std::unique_ptr<TtsCancelForwarder> cancelForwarder;
   std::atomic<bool> running{false};
 };
 

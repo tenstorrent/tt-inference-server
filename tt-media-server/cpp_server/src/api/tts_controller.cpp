@@ -130,7 +130,7 @@ TtsRequest parseTtsRequest(const drogon::HttpRequestPtr& req, uint32_t taskId) {
 
 void handleTtsStreaming(
     const std::shared_ptr<tt::services::TtsService>& service,
-    TtsRequest request,
+    const drogon::HttpRequestPtr& req, TtsRequest request,
     std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
   const uint32_t taskId = request.task_id;
   auto servicePtr = service;
@@ -142,7 +142,8 @@ void handleTtsStreaming(
        .channels = servicePtr->outputChannels(),
        .onCancelRequest = [servicePtr](uint32_t id) {
          servicePtr->cancel(id);
-       }});
+       },
+       .connection = req->getConnectionPtr()});
 
   auto onEvent = [writer](const TtsEvent& event) {
     writer->handleEvent(event);
@@ -168,7 +169,8 @@ void handleTtsStreaming(
     return;
   }
 
-  callback(writer->buildResponse());
+  // The 200 waits for the first audio; the writer answers through callback.
+  writer->start(std::move(callback));
 }
 
 }  // namespace
@@ -203,7 +205,7 @@ void TtsController::speech(
     const auto taskId =
         static_cast<uint32_t>(tt::utils::TaskIDGenerator::generate());
     auto request = parseTtsRequest(req, taskId);
-    handleTtsStreaming(service, std::move(request), std::move(callback));
+    handleTtsStreaming(service, req, std::move(request), std::move(callback));
   } catch (const std::exception& e) {
     callback(errorResponse(drogon::k400BadRequest, e.what(),
                            "invalid_request_error"));

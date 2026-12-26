@@ -3,8 +3,12 @@
 
 #pragma once
 
+#include <memory>
+
 #include "config/runner_config.hpp"
 #include "domain/tts/tts_types.hpp"
+#include "utils/lease_pool.hpp"
+#include "utils/tokenizers/tokenizer.hpp"
 
 namespace tt::services {
 
@@ -25,6 +29,10 @@ class TtsRequestPreprocessor {
       const tt::domain::tts::VoiceSample& sample) const;
 
   config::TtsConfig config;
+  // Built in the constructor, so before the server takes requests. Empty when
+  // no tokenizer path is configured (process() then reports that error).
+  std::shared_ptr<tt::utils::LeasePool<tt::utils::tokenizers::Tokenizer>>
+      tokenizers;
 };
 
 }  // namespace tt::services

@@ -112,6 +112,7 @@ struct TtsAudioChunkMessage {
   uint32_t flags = 0;
   uint32_t sampleRateHz = 0;
   uint16_t channels = 0;
+  uint64_t emitUs = 0;  // see TtsAudioChunk::emitUs
   std::vector<uint16_t> samplesBf16;
   std::string error;
 
@@ -132,6 +133,7 @@ struct TtsAudioChunkMessage {
     message.chunkIndex = chunk.chunkIndex;
     message.sampleRateHz = chunk.sampleRateHz;
     message.channels = chunk.channels;
+    message.emitUs = chunk.emitUs;
     message.samplesBf16 = chunk.samplesBf16;
     return message;
   }
@@ -181,6 +183,7 @@ struct TtsAudioChunkMessage {
     chunk.samplesBf16 = samplesBf16;
     chunk.sampleRateHz = sampleRateHz;
     chunk.channels = channels;
+    chunk.emitUs = emitUs;
     return chunk;
   }
 
@@ -191,6 +194,7 @@ struct TtsAudioChunkMessage {
     os.write(reinterpret_cast<const char*>(&sampleRateHz),
              sizeof(sampleRateHz));
     os.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
+    os.write(reinterpret_cast<const char*>(&emitUs), sizeof(emitUs));
     ser::writeVector(os, samplesBf16);
     ser::writeString(os, error);
   }
@@ -205,6 +209,7 @@ struct TtsAudioChunkMessage {
             sizeof(message.sampleRateHz));
     is.read(reinterpret_cast<char*>(&message.channels),
             sizeof(message.channels));
+    is.read(reinterpret_cast<char*>(&message.emitUs), sizeof(message.emitUs));
     message.samplesBf16 = ser::readVector<uint16_t>(is);
     message.error = ser::readString(is);
     return message;
@@ -247,6 +252,7 @@ class TtsAudioChunkQueue {
     return queue->tryPush(message);
   }
   bool tryPop(TtsAudioChunkMessage& out) { return queue->tryPop(out); }
+  size_t size() const { return queue->size(); }
   bool blockingPop(TtsAudioChunkMessage& out) {
     queue->receive(out);
     return !out.isDone();

@@ -81,7 +81,20 @@ std::vector<int16_t> resampleLinear(const std::vector<int16_t>& mono,
 }  // namespace
 
 TtsRequestPreprocessor::TtsRequestPreprocessor(config::TtsConfig config)
-    : config(std::move(config)) {}
+    : config(std::move(config)) {
+  // One tokenizer per HTTP thread, built on its first request, put a build in
+  // front of nearly every request of a cold burst. These are built here, in
+  // parallel and before the server listens, and lent per request instead.
+  if (!this->config.tokenizerPath.empty()) {
+    const std::string path = this->config.tokenizerPath;
+    tokenizers = std::make_shared<
+        tt::utils::LeasePool<tt::utils::tokenizers::Tokenizer>>(
+        std::max<size_t>(this->config.preprocessTokenizers, 1),
+        [&path] { return tt::utils::tts_tokenizer::makeTokenizer(path); });
+    TT_LOG_INFO("[TtsPreprocessor] Built {} shared tokenizers",
+                tokenizers->size());
+  }
+}
 
 tt::domain::tts::TtsTask TtsRequestPreprocessor::process(
     const tt::domain::tts::TtsRequest& request) const {
@@ -105,10 +118,13 @@ tt::domain::tts::TtsTask TtsRequestPreprocessor::process(
   } else {
     // Text-only, or a voice prompt already given as codec speech IDs: the
     // whole prompt can be compiled here, no encoder round trip needed.
-    const auto& tokenizer =
-        tt::utils::tts_tokenizer::tokenizerForPath(config.tokenizerPath);
+    if (!tokenizers) {
+      throw std::runtime_error(
+          "TTS tokenizer path is empty; set TTS_TOKENIZER_PATH");
+    }
+    auto tokenizer = tokenizers->acquire();
     task.promptTokens = tt::utils::tts_prompt_compiler::compilePromptTokens(
-        tokenizer, request.text, request.description, request.promptSpeechIds,
+        *tokenizer, request.text, request.description, request.promptSpeechIds,
         config.bosToken);
 
     // Dump the compiled prompt so it can be diffed against the reference

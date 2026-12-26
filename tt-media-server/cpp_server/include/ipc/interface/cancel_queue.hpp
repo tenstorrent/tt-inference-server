@@ -22,6 +22,13 @@ class ICancelQueue {
    */
   virtual void push(uint32_t taskId) = 0;
 
+  /** Non-blocking push that reports a full queue instead of dropping. The
+   *  default suits queues that never fill. */
+  virtual bool tryPush(uint32_t taskId) {
+    push(taskId);
+    return true;
+  }
+
   /** Drain all available cancel messages into @p out. Non-blocking. */
   virtual void tryPopAll(std::vector<uint32_t>& out) = 0;
 
