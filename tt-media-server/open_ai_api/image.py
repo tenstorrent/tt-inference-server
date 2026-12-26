@@ -4,15 +4,38 @@
 
 from config.constants import ModelRunners
 from config.settings import settings
+from domain.generation_models import GENERATION_MODELS
+from domain.generation_request import GenerationModel, ImageApi, ImageApiError
 from domain.image_edit_request import ImageEditRequest
 from domain.image_generate_request import ImageGenerateRequest
 from domain.image_to_image_request import ImageToImageRequest
+import asyncio
+import base64
 import json
 import os
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Security, UploadFile
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Security,
+    UploadFile,
+)
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from model_services.base_service import BaseService
+from model_services.generation_service import GenerationService, read_manifest
+from pydantic import BaseModel, ValidationError
 from resolver.service_resolver import service_resolver
 from security.api_key_checker import get_api_key
 
@@ -254,6 +277,190 @@ async def lora_status(
         ready = False
     return JSONResponse(content={"active": active, "model_ready": ready})
 
+
+# ----------------------- Generation models, synchronously -----------------------
+# /generations, /image-to-image and /edits for a generation model that declares
+# an ImageApi, for clients that wait for the image (Console). Each request is
+# one ordinary job of the model, made by the model's ImageApi.to_request and
+# queued with the /v1/generations jobs; it is waited for here, returned inline
+# and deleted. A wait that times out, or a client that leaves, cancels the job
+# only if no worker has claimed it: a render is never stopped, and stays at
+# GET /v1/jobs/{id}. Which requests a model serves, sizes included, is the
+# model's to say, not this module's.
+
+# Well under Console's 120 s request timeout.
+SYNC_WAIT_SECONDS = 90.0
+_SYNC_POLL_SECONDS = 0.05
+_FINAL = ("completed", "failed", "cancelled")
+
+
+def _renamed(errors, error_fields) -> RequestValidationError:
+    """The errors of the model's request, or of its submit, on the body's
+    fields."""
+    renamed = []
+    for error in errors:
+        loc = tuple(error.get("loc", ()))
+        if loc[:1] == ("body",):
+            loc = loc[1:]
+        if loc and loc[0] in error_fields:
+            loc = (error_fields[loc[0]],)
+        elif not loc and "" in error_fields:
+            loc = (error_fields[""],)
+        renamed.append({**error, "loc": ("body", *loc)})
+    return RequestValidationError(renamed)
+
+
+def _to_request(image_api: ImageApi, body: BaseModel):
+    try:
+        return image_api.to_request(body)
+    except ImageApiError as e:
+        raise RequestValidationError(
+            [{"loc": ("body", e.field), "msg": str(e), "type": "value_error"}]
+        )
+    except ValidationError as e:
+        raise _renamed(
+            e.errors(include_url=False, include_context=False, include_input=False),
+            image_api.error_fields,
+        )
+
+
+async def _wait_for_job(
+    service: GenerationService,
+    job_id: str,
+    disconnected: Callable[[], Awaitable[bool]],
+) -> dict:
+    """The job once it ends; 504 after SYNC_WAIT_SECONDS or when the client
+    leaves, cancelling the job only if no worker has claimed it."""
+    deadline = time.monotonic() + SYNC_WAIT_SECONDS
+    while True:
+        metadata = service.get_job_metadata(job_id)
+        if metadata is None:
+            raise HTTPException(status_code=500, detail=f"Job {job_id} is gone")
+        if metadata["status"] in _FINAL:
+            return metadata
+        gone = await disconnected()
+        if gone or time.monotonic() > deadline:
+            cancelled = service.cancel_waiting_job(job_id)
+            reason = (
+                "client disconnected"
+                if gone
+                else f"not done within {SYNC_WAIT_SECONDS:g} s"
+            )
+            outcome = (
+                "cancelled before it started"
+                if cancelled
+                else f"it is still rendering: GET /v1/jobs/{job_id}"
+            )
+            raise HTTPException(
+                status_code=504, detail=f"Job {job_id} {reason}; {outcome}"
+            )
+        await asyncio.sleep(_SYNC_POLL_SECONDS)
+
+
+def _read_image(result_path: str) -> str:
+    (output,) = read_manifest(result_path)
+    return base64.b64encode((Path(result_path) / output["file"]).read_bytes()).decode()
+
+
+async def _render(
+    model: GenerationModel,
+    service: GenerationService,
+    http_request: Request,
+    body: BaseModel,
+) -> JSONResponse:
+    started = time.monotonic()
+    request = _to_request(model.image_api, body)
+    # The image API's JPEG quality, for any model.
+    quality = getattr(body, "image_quality", None)
+    if getattr(request, "format", None) == "jpeg" and quality is not None:
+        request._image_quality = quality
+    try:
+        job = await service.submit(request, model.id)
+    except RequestValidationError as e:
+        raise _renamed(e.errors(), model.image_api.error_fields)
+    metadata = await _wait_for_job(service, job["id"], http_request.is_disconnected)
+    if metadata["status"] == "failed":
+        raise HTTPException(status_code=500, detail=metadata["error"]["message"])
+    if metadata["status"] == "cancelled":
+        raise HTTPException(status_code=409, detail=f"Job {job['id']} was cancelled")
+    try:
+        image = await asyncio.to_thread(
+            _read_image, service.get_job_result_path(job["id"])
+        )
+    finally:
+        await service.delete_job(job["id"])
+    return JSONResponse(
+        content={
+            "images": [image],
+            "generation_time": round(time.monotonic() - started, 2),
+        }
+    )
+
+
+class _SyncImageRoute(APIRoute):
+    """Answers a 422 without each error's `input`, which FastAPI echoes: for an
+    image or a mask, megabytes back to the client."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def route_handler(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as e:
+                errors = [
+                    {key: value for key, value in error.items() if key != "input"}
+                    for error in e.errors()
+                ]
+                return JSONResponse(
+                    status_code=422, content={"detail": jsonable_encoder(errors)}
+                )
+
+        return route_handler
+
+
+_SYNC_ROUTES = (
+    ("generations", "/generations", "Generate an image; waits for it."),
+    ("image_to_image", "/image-to-image", "Generate from `image`; waits for it."),
+    ("edits", "/edits", "Edit `image`; waits for it."),
+)
+
+
+def _add_sync_route(
+    router: APIRouter, model: GenerationModel, path: str, body_type, summary: str
+) -> None:
+    @router.post(path, summary=summary)
+    async def render(
+        http_request: Request,
+        body: Annotated[body_type, Body()],
+        service: GenerationService = Depends(service_resolver),
+        api_key: str = Security(get_api_key),
+    ):
+        try:
+            return await _render(model, service, http_request, body)
+        except (HTTPException, RequestValidationError):
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+
+def sync_image_router(model: GenerationModel) -> APIRouter:
+    """The routes of the model's ImageApi; none for a model without one."""
+    router = APIRouter(route_class=_SyncImageRoute)
+    if model.image_api is not None:
+        for name, path, summary in _SYNC_ROUTES:
+            body_type = getattr(model.image_api, name)
+            if body_type is not None:
+                _add_sync_route(router, model, path, body_type, summary)
+    return router
+
+
+# Mounted beside the generations API.
+generation_router = APIRouter()
+if settings.model_runner in GENERATION_MODELS:
+    generation_router.include_router(
+        sync_image_router(GENERATION_MODELS[settings.model_runner])
+    )
 
 router = APIRouter()
 
