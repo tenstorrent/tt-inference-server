@@ -90,7 +90,7 @@ struct Harness {
   // The service's push of the first piece.
   void start(std::vector<std::string> texts) {
     TtsTask first = router.start(stream, pieces(std::move(texts)));
-    ASSERT_EQ(first.task_id, stream);
+    ASSERT_NE(first.task_id, stream);
     ASSERT_TRUE(queue.tryPush(first));
   }
   void chunk(uint32_t taskId, uint32_t index) {
@@ -145,17 +145,41 @@ TEST(TtsPieceRouter, PiecesRunInOrderAsOneStream) {
   EXPECT_EQ(h.router.streams(), 0u);
 }
 
-TEST(TtsPieceRouter, EachPieceGetsItsOwnTaskIdAndKeepsTheRequest) {
+TEST(TtsPieceRouter, EveryPieceTheFirstIncludedGetsItsOwnTaskId) {
   Harness h;
   h.start({"one.", "two.", "three."});
   const uint32_t a = h.runOne(1);
   const uint32_t b = h.runOne(1);
   const uint32_t c = h.runOne(1);
-  EXPECT_EQ(a, h.stream);
+  EXPECT_NE(a, h.stream);
+  EXPECT_NE(b, h.stream);
+  EXPECT_NE(c, h.stream);
   EXPECT_NE(b, a);
   EXPECT_NE(c, b);
   EXPECT_NE(c, a);
   EXPECT_EQ(h.queue.pushed, (std::vector<uint32_t>{a, b, c}));
+}
+
+// A worker that repeats a final, or sends one late, names a piece that has
+// ended. The router no longer knows that id, and it is not the stream's id
+// either, which is what the service's callbacks are kept under: the message
+// finds nothing to end.
+TEST(TtsPieceRouter, ALateMessageForAPieceThatHasEndedFindsNoStream) {
+  Harness h;
+  h.start({"one.", "two.", "three."});
+  const uint32_t first = h.runOne(2);
+  ASSERT_EQ(h.queue.size(), 1u);  // the second piece is in flight
+
+  EXPECT_NE(first, h.stream);
+  EXPECT_FALSE(h.router.onFinal(first, TtsFinishReason::Completed).has_value());
+  EXPECT_FALSE(h.router.onChunk(first, 2).has_value());
+  EXPECT_EQ(h.router.streams(), 1u);
+
+  h.runOne(2);
+  h.runOne(2);
+  EXPECT_EQ(h.client.chunkIndices, (std::vector<uint32_t>{0, 1, 2, 3, 4, 5}));
+  EXPECT_EQ(h.client.finals,
+            std::vector<TtsFinishReason>{TtsFinishReason::Completed});
 }
 
 TEST(TtsPieceRouter, OnlyTheLastPieceEndsTheStream) {
@@ -263,12 +287,12 @@ TEST(TtsPieceRouter, CancelMidPieceCancelsThePieceInFlightAndDropsTheRest) {
   EXPECT_FALSE(h.router.cancel(h.stream).has_value());
 }
 
-TEST(TtsPieceRouter, CancelDuringTheFirstPieceNamesTheStreamItself) {
+TEST(TtsPieceRouter, CancelDuringTheFirstPieceNamesThatPiece) {
   Harness h;
   h.start({"one.", "two."});
-  EXPECT_EQ(h.router.cancel(h.stream), std::optional<uint32_t>(h.stream));
-  EXPECT_FALSE(
-      h.router.onFinal(h.stream, TtsFinishReason::Cancelled).has_value());
+  const uint32_t first = h.queue.items.front().task_id;
+  EXPECT_EQ(h.router.cancel(h.stream), std::optional<uint32_t>(first));
+  EXPECT_FALSE(h.router.onFinal(first, TtsFinishReason::Cancelled).has_value());
 }
 
 TEST(TtsPieceRouter, AFullQueueHoldsTheNextPieceInsteadOfEndingTheStream) {
@@ -410,11 +434,11 @@ TEST(TtsPieceRouter, RequestsThatWereNotSplitAreLeftAlone) {
 
 TEST(TtsPieceRouter, ForgetUndoesAStartWhoseFirstPushFailed) {
   Harness h;
-  (void)h.router.start(h.stream, pieces({"one.", "two."}));
+  const TtsTask first = h.router.start(h.stream, pieces({"one.", "two."}));
   h.router.forget(h.stream);
   EXPECT_EQ(h.router.streams(), 0u);
   EXPECT_FALSE(
-      h.router.onFinal(h.stream, TtsFinishReason::Completed).has_value());
+      h.router.onFinal(first.task_id, TtsFinishReason::Completed).has_value());
 }
 
 // Many streams, pieces played out by two engine threads while a third thread
@@ -431,9 +455,9 @@ TEST(TtsPieceRouter, ManyStreamsOnTwoWorkersStayConsistent) {
   std::vector<std::vector<uint32_t>> chunks(kStreams + 1);
   std::vector<int> finals(kStreams + 1, 0);
 
-  std::vector<TtsTask> firsts;
+  std::vector<std::pair<uint32_t, TtsTask>> firsts;
   for (uint32_t s = 1; s <= kStreams; ++s) {
-    firsts.push_back(router.start(s, pieces({"a.", "b.", "c.", "d."})));
+    firsts.emplace_back(s, router.start(s, pieces({"a.", "b.", "c.", "d."})));
   }
   std::atomic<bool> stop{false};
   auto engine = [&] {
@@ -461,12 +485,12 @@ TEST(TtsPieceRouter, ManyStreamsOnTwoWorkersStayConsistent) {
   std::thread w1(engine);
   std::thread w2(engine);
   std::vector<bool> cancelled(kStreams + 1, false);
-  for (auto& f : firsts) {
-    while (!queue.tryPush(f)) {
+  for (auto& [s, first] : firsts) {
+    while (!queue.tryPush(first)) {
       std::this_thread::yield();
     }
-    if (f.task_id % 5 == 0) {
-      cancelled[f.task_id] = router.cancel(f.task_id).has_value();
+    if (s % 5 == 0) {
+      cancelled[s] = router.cancel(s).has_value();
     }
   }
   for (int i = 0; i < 20000 && router.streams() > 0; ++i) {

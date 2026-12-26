@@ -23,23 +23,27 @@ namespace tt::services {
 // one stream: one admission place, one response, chunk indices that run on
 // across the pieces, and one final at the end.
 //
-// The first piece keeps the stream's id and is pushed by the service the way
-// an unsplit task is, so a full queue at that point is the usual 429. Every
-// later piece gets an id of its own and is pushed from here when the piece
-// before it ends, never earlier: the engine sees ordinary requests, and with
-// voice reuse each piece after the first finds its voice already in the slot
-// the piece before it freed.
+// Every piece, the first included, is a task with an id of its own. The
+// stream's id is the client's request and names no task: a message that comes
+// late or twice for a piece that has ended is not routed here, and finds no
+// request under its id in the service either, so it cannot end the stream.
+//
+// The first piece is pushed by the service the way an unsplit task is, so a
+// full queue at that point is the usual 429. Every later piece is pushed from
+// here when the piece before it ends, never earlier: the engine sees ordinary
+// requests, and with voice reuse each piece after the first finds its voice
+// already in the slot the piece before it freed.
 //
 // A piece that ends with an error or is cut ends the stream with that reason,
 // as a single request would end; the pieces after it are dropped. A piece
 // that ends without audio (NoAudio: the model has nothing to say for a lone
 // symbol or an ellipsis) is not a failure of the text: the stream goes on
 // with the next piece, and ends with an error only when no piece of it gave
-// any audio, as a single request without audio would. A cancel
-// names the piece in flight and drops the rest. A piece that does not fit in
-// a full task queue is held and pushed again by retry() (called for every
-// delivered message and, when none comes, on a short timer, like the cancel
-// retry): a stream that has started never gets a 429.
+// any audio, as a single request without audio would. A cancel names the
+// piece in flight and drops the rest. A piece that does not fit in a full
+// task queue is held and pushed again by retry() (called for every delivered
+// message and, when none comes, on a short timer, like the cancel retry): a
+// stream that has started never gets a 429.
 //
 // tryPush may throw: the task queue does for a task larger than one of its
 // messages, which no retry can cure. That ends the piece's stream with an
@@ -74,19 +78,19 @@ class TtsPieceRouter {
       : tryPush_(std::move(tryPush)), newTaskId_(std::move(newTaskId)) {}
 
   // Opens a stream from its pieces, in order. Returns the first piece, with
-  // the stream's id, for the caller to push.
+  // its task id set, for the caller to push.
   [[nodiscard]] Task start(uint32_t streamId, std::vector<Task> pieces) {
     Stream s;
-    s.current = streamId;
     for (size_t i = 0; i < pieces.size(); ++i) {
-      pieces[i].task_id = i == 0 ? streamId : newTaskId_();
+      pieces[i].task_id = newTaskId_();
       if (i > 0) {
         s.rest.push_back(std::move(pieces[i]));
       }
     }
     Task first = std::move(pieces.at(0));
+    s.current = first.task_id;
     std::lock_guard<std::mutex> lock(mutex_);
-    owner_[streamId] = streamId;
+    owner_[first.task_id] = streamId;
     streams_[streamId] = std::move(s);
     open_.store(streams_.size(), std::memory_order_release);
     return first;

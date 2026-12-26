@@ -307,11 +307,12 @@ bool TtsService::generatePieces(const domain::tts::TtsRequest& request,
   if (admission != AdmitResult::Admitted) {
     throw QueueFullException{};
   }
+  // The workers know the pieces by their own task ids, never by this one.
   TT_LOG_INFO(
       "[TtsService] Prepared TTS task task_id={} as {} pieces of at most {} "
-      "characters, promptTokens={} voiceWavPcm={}",
+      "characters, promptTokens={} voiceWavPcm={}, first piece task_id={}",
       streamId, arrival.pieces, ttsConfig.splitChars, arrival.promptTokens,
-      first->voiceWavPcm.size());
+      first->voiceWavPcm.size(), first->task_id);
   utils::tts_traffic::onArrival(arrival);
 
   // Only the first piece can be turned away here, before any audio: the
