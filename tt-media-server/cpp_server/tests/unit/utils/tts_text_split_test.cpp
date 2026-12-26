@@ -338,7 +338,8 @@ struct LongCase {
 
 // The pieces of long texts, pinned as a count and a digest taken before a
 // cut stopped looking at the whole rest of the text. A change to where texts
-// are cut shows up here.
+// are cut shows up here. (The "mixed" texts have U+3002 in them: their pins
+// were taken again when it became a sentence end.)
 TEST(TtsTextSplit, LongTextsAreCutWhereTheyWereBefore) {
   const std::vector<std::string> prose = {
       "The committee met on Tuesday to review the plan. ",
@@ -376,9 +377,9 @@ TEST(TtsTextSplit, LongTextsAreCutWhereTheyWereBefore) {
       {"no ends", noEnds, 250, 25, 0x33d13e2c3903f555ull},
       {"runs", runs, 40, 170, 0x18bf434e9968e227ull},
       {"runs", runs, 250, 38, 0x914b511df5c97d27ull},
-      {"mixed", mixed, 40, 171, 0xdff79ee27a4a0f2bull},
-      {"mixed", mixed, 250, 25, 0x98a098650d3c4e2bull},
-      {"mixed", mixed, 450, 14, 0xf46475926d1eb94bull}};
+      {"mixed", mixed, 40, 166, 0xe3887a4df83d9cb9ull},
+      {"mixed", mixed, 250, 25, 0x8fbf3e5d49ba15bbull},
+      {"mixed", mixed, 450, 14, 0x59cc22f94453b4c9ull}};
   for (const auto& c : cases) {
     const std::string text = longText(c.parts, 6000);
     const auto pieces = splitText(text, c.limit);
@@ -537,6 +538,120 @@ TEST(TtsTextSplit, TextsWithSomethingToSpeakInEveryPieceAreCutAsBefore) {
   using Pieces = std::vector<std::string>;
   EXPECT_EQ(splitText("Yes, it is good now. :) Yes, it is good now.", 20),
             (Pieces{"Yes, it is good now.", ":) Yes,", "it is good now."}));
+}
+
+// Chinese and Japanese put no space after a sentence mark, so a rule that
+// wants whitespace there finds no sentence end in them and cuts at the limit,
+// in the middle of a sentence. Their marks end a sentence where they stand.
+TEST(TtsTextSplit, ChineseAndJapaneseSentenceMarksEndASentence) {
+  using Pieces = std::vector<std::string>;
+  EXPECT_EQ(
+      splitText("今天天气很好。我们去公园散步吧！你觉得怎么样？我觉得不错。",
+                12),
+      (Pieces{"今天天气很好。", "我们去公园散步吧！", "你觉得怎么样？",
+              "我觉得不错。"}));
+  // Several marks in a row are one end; the wide full stop is a mark too.
+  EXPECT_EQ(splitText("好。。。真的吗？！是的。", 6),
+            (Pieces{"好。。。", "真的吗？！", "是的。"}));
+  EXPECT_EQ(splitText("abc。def！ghi？jkl．mno", 8),
+            (Pieces{"abc。def！", "ghi？", "jkl．mno"}));
+  // Next to text that does put a space after its marks.
+  EXPECT_EQ(splitText("你好！Hello there. 再见。", 9),
+            (Pieces{"你好！", "Hello", "there.", "再见。"}));
+  // Whitespace after a mark is still dropped at the cut.
+  EXPECT_EQ(splitText("今日は天気がいいですね。 公園に行きましょう！\n"
+                      "楽しみです。",
+                      12),
+            (Pieces{"今日は天気がいいですね。", "公園に行きましょう！",
+                    "楽しみです。"}));
+}
+
+// With sentence ends to cut at, a long text is cut into even pieces again:
+// thirty sentences of ten characters at a limit of 250 were one piece of 250
+// that stopped mid-sentence and a rest of 50.
+TEST(TtsTextSplit, LongChineseAndJapaneseTextsAreCutAtSentenceEnds) {
+  for (const std::string sentence :
+       {"这句话正好有十个字。", "これは十文字の文です。"}) {
+    const size_t each = codePoints(sentence);
+    std::string text;
+    for (int i = 0; i < 30; ++i) {
+      text += sentence;
+    }
+    const auto pieces = splitText(text, 250);
+    ASSERT_EQ(pieces.size(), 2u);
+    for (const auto& p : pieces) {
+      EXPECT_EQ(codePoints(p) % each, 0u) << "a cut inside a sentence";
+      EXPECT_GE(codePoints(p), 14 * each);
+      EXPECT_LE(codePoints(p), 16 * each);
+    }
+    EXPECT_EQ(pieces[0] + pieces[1], text);
+  }
+}
+
+// The closing quote or bracket of a sentence stays with it.
+TEST(TtsTextSplit, AClosingQuoteOrBracketStaysWithItsSentence) {
+  using Pieces = std::vector<std::string>;
+  EXPECT_EQ(
+      splitText("他说：「我们走吧。」然后就离开了房间。大家都没有说话。", 14),
+      (Pieces{"他说：「我们走吧。」", "然后就离开了房间。",
+              "大家都没有说话。"}));
+  EXPECT_EQ(splitText("这是第一句。）这是第二句话。", 10),
+            (Pieces{"这是第一句。）", "这是第二句话。"}));
+  EXPECT_EQ(splitText("「真的吗？」』）\"他问我。", 9),
+            (Pieces{"「真的吗？」』）\"", "他问我。"}));
+  EXPECT_EQ(splitText("「好。」他说，「走吧！」然后走了", 7),
+            (Pieces{"「好。」", "他说，", "「走吧！」", "然后走了"}));
+}
+
+// Where no sentence end fits, the cut is after the last clause mark that
+// does, as it is after ", " in other text.
+TEST(TtsTextSplit, ChineseAndJapaneseClauseMarksAreTheNextBestCut) {
+  using Pieces = std::vector<std::string>;
+  EXPECT_EQ(splitText("我买了苹果、香蕉、橘子和很多别的水果", 10),
+            (Pieces{"我买了苹果、香蕉、", "橘子和很多别的水果"}));
+  EXPECT_EQ(splitText("他说：我们走吧；好吗", 6),
+            (Pieces{"他说：", "我们走吧；", "好吗"}));
+  // A mark just past the limit that a second cut would leave as a piece of
+  // its own joins what it ends.
+  EXPECT_EQ(splitText("一二三四五，六七八九十", 5),
+            (Pieces{"一二三四五，", "六七八九十"}));
+  EXPECT_EQ(splitText("一二三四五。六七八九十", 5),
+            (Pieces{"一二三四五。", "六七八九十"}));
+}
+
+// As "3.5" has no sentence end in it, neither has the same number written
+// with wide digits and a wide full stop.
+TEST(TtsTextSplit, AWideFullStopInsideANumberIsNotASentenceEnd) {
+  using Pieces = std::vector<std::string>;
+  EXPECT_EQ(splitText("价格是３．５元。很便宜吧？", 6),
+            (Pieces{"价格是３．５", "元。", "很便宜吧？"}));
+  EXPECT_EQ(splitText("第３．５版。好了吗", 6),
+            (Pieces{"第３．５版。", "好了吗"}));
+}
+
+// A text with none of the eight marks is cut exactly where it was before
+// they were known, whatever else it holds: Chinese, Japanese or Korean
+// words, their quotes and brackets, the marks of other scripts. The counts
+// and digests here were taken before that change.
+TEST(TtsTextSplit, TextsWithoutChineseOrJapaneseMarksAreCutAsBefore) {
+  const std::vector<std::string> noMarks = {
+      "你好世界",      "「引用」",
+      "（注）",        "こんにちは ",
+      "テスト. ",      "한국어 문장. ",
+      "世界! ",        "・",
+      "caf\xC3\xA9. ", "\xF0\x9F\x98\x80 ",
+      "\xE2\x80\xA6 ", "『書名』, ",
+      "３.５ ",        "だ? "};
+  const std::vector<LongCase> cases = {
+      {"no marks", noMarks, 40, 174, 0xb9d9f31c194059a8ull},
+      {"no marks", noMarks, 250, 25, 0x4e3080b029cf2f08ull},
+      {"no marks", noMarks, 450, 14, 0xdf454a07f793d168ull}};
+  for (const auto& c : cases) {
+    const std::string text = longText(c.parts, 6000);
+    const auto pieces = splitText(text, c.limit);
+    EXPECT_EQ(pieces.size(), c.pieces) << c.name << " at " << c.limit;
+    EXPECT_EQ(digest(pieces), c.digest) << c.name << " at " << c.limit;
+  }
 }
 
 // The split runs on the connection's thread, for texts of any length: its

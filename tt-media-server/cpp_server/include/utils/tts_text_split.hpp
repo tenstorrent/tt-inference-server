@@ -30,6 +30,12 @@
 //     is never followed by whitespace, so it is not one. Neither is a period
 //     after a known abbreviation (Dr. e.g.) or after a single letter (an
 //     initial).
+//   * Chinese and Japanese put no space after a mark. Their sentence marks
+//     (U+3002 U+FF01 U+FF1F U+FF0E) end a sentence, and their clause marks
+//     (U+FF0C U+3001 U+FF1B U+FF1A) a clause, wherever they stand: the cut
+//     is right after the mark and the closing quotes or brackets behind it.
+//     A wide full stop between two digits is part of a number. A text with
+//     none of these eight characters is cut as if this rule were not here.
 //   * A piece with nothing to speak on its own (no letter and no digit of any
 //     script: only punctuation, symbols or emoji) is not sent as a piece. The
 //     model gives such a piece a short sound of its own or no audio at all,
@@ -182,6 +188,24 @@ inline bool isClauseMark(char32_t c) {
   return c == ';' || c == ':' || c == ',';
 }
 
+// The marks of Chinese and Japanese: no whitespace follows them.
+inline bool isWideSentenceMark(char32_t c) {
+  return c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == 0xFF0E;
+}
+
+inline bool isWideClauseMark(char32_t c) {
+  return c == 0xFF0C || c == 0x3001 || c == 0xFF1B || c == 0xFF1A;
+}
+
+// Closing quotes and brackets that count after a wide mark only.
+inline bool isWideCloser(char32_t c) {
+  return c == 0x300D || c == 0x300F || c == 0xFF09;
+}
+
+inline bool isDigit(char32_t c) {
+  return (c >= '0' && c <= '9') || (c >= 0xFF10 && c <= 0xFF19);
+}
+
 // A period after these is not a sentence end.
 inline bool isAbbreviation(const std::u32string& w) {
   static const char* const kAbbreviations[] = {
@@ -206,21 +230,34 @@ inline bool isAbbreviation(const std::u32string& w) {
 // s[0, n).
 inline std::vector<size_t> sentenceEnds(const std::vector<CodePoint>& s,
                                         size_t begin, size_t n) {
+  // A wide sentence mark; a wide full stop between two digits is not one.
+  auto wideMark = [&](size_t k) {
+    const char32_t c = s[begin + k].value;
+    return isWideSentenceMark(c) && !(c == 0xFF0E && k > 0 && k + 1 < n &&
+                                      isDigit(s[begin + k - 1].value) &&
+                                      isDigit(s[begin + k + 1].value));
+  };
+  auto mark = [&](size_t k) {
+    return isSentenceMark(s[begin + k].value) || wideMark(k);
+  };
   std::vector<size_t> out;
   size_t i = 0;
   while (i < n) {
-    if (!isSentenceMark(s[begin + i].value)) {
+    if (!mark(i)) {
       ++i;
       continue;
     }
     size_t j = i;
-    while (j < n && isSentenceMark(s[begin + j].value)) {
+    bool wide = false;  // a wide mark among them: no whitespace is needed
+    while (j < n && mark(j)) {
+      wide = wide || wideMark(j);
       ++j;
     }
-    while (j < n && isCloser(s[begin + j].value)) {
+    while (j < n && (isCloser(s[begin + j].value) ||
+                     (wide && isWideCloser(s[begin + j].value)))) {
       ++j;
     }
-    if (j == n || !isSpace(s[begin + j].value)) {
+    if (!wide && (j == n || !isSpace(s[begin + j].value))) {
       i = j;  // no whitespace after the marks: not a sentence end
       continue;
     }
@@ -269,20 +306,25 @@ inline std::vector<size_t> sentenceEnds(const std::vector<CodePoint>& s,
 inline size_t cutAt(const std::vector<CodePoint>& s, size_t begin, size_t n,
                     size_t limit, double target) {
   // Only the first limit + 2 characters can matter. A cut is at most at
-  // limit + 1, and each scan below takes a position only when the whitespace
-  // run that leads to it has ended by then, which the character at limit + 1
-  // decides: a run that reaches the end of this window is past the limit
-  // however far it goes on. Looking no further keeps the cost of a cut
-  // independent of how much text follows it; without this a long text costs
-  // its length squared.
+  // limit + 1, and each scan below takes a position only when the run of
+  // closers and whitespace that leads to it has ended by then, which the
+  // character at limit + 1 decides: a run that reaches the end of this
+  // window is past the limit however far it goes on. Looking no further keeps
+  // the cost of a cut independent of how much text follows it; without this a
+  // long text costs its length squared.
   if (n > limit && n - limit > 2) {
     n = limit + 2;
   }
   bool found = false;
   size_t best = 0;
   double bestDistance = 0;
+  // A cut at e leaves a piece of e characters less the whitespace that ends
+  // it: one more than the limit only when there is whitespace to drop.
+  auto fits = [&](size_t e) {
+    return e <= (isSpace(s[begin + e - 1].value) ? limit + 1 : limit);
+  };
   for (const size_t e : sentenceEnds(s, begin, n)) {
-    if (e > limit + 1) {
+    if (!fits(e)) {
       break;
     }
     const double d = std::fabs(static_cast<double>(e) - target);
@@ -295,24 +337,31 @@ inline size_t cutAt(const std::vector<CodePoint>& s, size_t begin, size_t n,
   if (found) {
     return best;
   }
-  // The end of the last clause mark's whitespace, then of the last whitespace
-  // run, that ends inside the limit.
+  // The end of the last clause mark's whitespace (for a wide clause mark:
+  // of its closers and whitespace, if any), then of the last whitespace run,
+  // that ends inside the limit.
   for (const bool clause : {true, false}) {
     size_t last = 0;
     for (size_t i = 0; i < n;) {
       const char32_t c = s[begin + i].value;
-      const bool starts = clause ? isClauseMark(c) && i + 1 < n &&
-                                       isSpace(s[begin + i + 1].value)
-                                 : isSpace(c);
+      const bool wide = clause && isWideClauseMark(c);
+      const bool starts = wide || (clause ? isClauseMark(c) && i + 1 < n &&
+                                                isSpace(s[begin + i + 1].value)
+                                          : isSpace(c));
       if (!starts) {
         ++i;
         continue;
       }
       size_t j = clause ? i + 1 : i;
+      while (
+          wide && j < n &&
+          (isCloser(s[begin + j].value) || isWideCloser(s[begin + j].value))) {
+        ++j;
+      }
       while (j < n && isSpace(s[begin + j].value)) {
         ++j;
       }
-      if (j > limit + 1) {
+      if (!fits(j)) {
         break;
       }
       last = j;
