@@ -55,6 +55,7 @@ QB2_IMPLS = {
 # its own agentic-models revision.
 SINGLE_CARD_IMPLS = {
     "qwen4_35b_a3b_p300": ("Qwen/Qwen4-35B-A3B", DeviceTypes.P300, True),
+    "gemma4_12b_p300": ("google/gemma-4-12B-it", DeviceTypes.P300, True),
 }
 
 

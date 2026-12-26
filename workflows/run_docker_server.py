@@ -184,6 +184,14 @@ _CPP_VIDEO_RUNNERS = {
         "tt-minimax-h3-ref2va-lightx2v",
         frozenset({"blackhole_galaxy", "quad_galaxy"}),
     ),
+    "MiniMax-H3-T2VA-FastH3": (
+        "tt-minimax-h3-t2va-fasth3",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-FastH3-Omni": (
+        "tt-minimax-h3-ref2va-fasth3-omni",
+        frozenset({"blackhole_galaxy"}),
+    ),
 }
 
 # Where the host tt_dit cache named by HOST_TT_DIT_CACHE_DIR is mounted.

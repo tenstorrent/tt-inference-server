@@ -628,6 +628,18 @@ inkling2_mini_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_INKLING_REVISION,
 )
 
+# google/gemma-4-12B-it TP2 on one p300 card (1x2 mesh): its own agentic-models package
+# gemma_4_12b_it_p300, separate from the QB2 package gemma_4_12b_it above.
+# agentic-models #575 (merged as b60ec2c4).
+AGENTIC_MODELS_GEMMA4_12B_P300_REVISION = "b60ec2c4ffdc24d06a06de677c0a66023cb1fd00"
+gemma4_12b_p300_impl = ImplSpec(
+    impl_id="gemma4_12b_p300",
+    impl_name="gemma4-12b-p300",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/gemma_4_12b_it_p300/vllm",
+    code_revision=AGENTIC_MODELS_GEMMA4_12B_P300_REVISION,
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -717,6 +729,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "qwen4_35b_a3b_p300": qwen4_35b_a3b_p300_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
+    "gemma4_12b_p300": gemma4_12b_p300_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,

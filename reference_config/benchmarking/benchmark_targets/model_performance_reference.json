@@ -9426,6 +9426,42 @@
                 },
                 "_comment": "Vision point in the catalog's VLM convention (one 896x896 image, 128/128, c1 n8, as the gemma-3 entries): ceilings copied from this block's measured text c1 point until a vision run measures it; the workflow engine's LLM benchmark runner executes text params only today (llm_module/benchmark_configs.py), so the point is listed and graded once the runner gains the image client."
             }
+        ],
+        "p300": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the QB2 agentic-models entries; the release sweep is reported ungated. First single-card (P300, one p300 card = 2 chips, mesh 1x2) agentic-models entry: no reviewed precedent.",
+                    "Theoretical: bf16 weight-streaming roofline on the 2-chip mesh at ~560 GB/s per chip (the P300X2 convention per chip), over the decoder plus the LM head (the LM head is tied to the input embedding in the checkpoint but is read once per decoded token; the embedding lookup is excluded); config.json arithmetic:",
+                    "sliding layers 40 x 224.1M (attention 47.2M: q 15.7M + k 7.9M + v 7.9M + o 15.7M; MLP 176.9M) + global layers 8 x 241.8M (attention 64.9M: q 31.5M + k 2.0M + o 31.5M, K = V so no v_proj; MLP 176.9M) + LM head 1.007B",
+                    "= 11.91B params = 23.8 GB bf16, 11.9 GB per chip = 21.3 ms per step = 47.0 t/s/u; dense TTFT floor two step-times = 42.5 ms.",
+                    "The deployed precision streams fewer bytes than that roofline: every decoder linear weight (q/k/v/o, gate/up/down) and the LM head are bfp8 (1088 bytes per 1024 values: 5.80 GB + 0.535 GB per chip), so measured decode exceeds the bf16 theoretical (the bfp8 floor is ~12.4 ms per step).",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers: complete = >= 23.5 t/s/u and <= 85 ms TTFT; the measured block gates only at TOP_PERF (tolerance 0.3).",
+                    "Measured: agentic-models CI run 50901399229 (benchmarks, 2026-12-21, runner qb2-120-p03t02, 2 chips of a QB2 host via --device-id 0,1, image vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-160297045786273, n=8): TTFT 54.8 ms (p99 55.1), TPOT 15.89 ms (62.92 t/s/u), 61.73 tok/s. Bring-up on a local p300 card (2026-12-19): 55.8 ms, 64.6 t/s/u, 63.3 tok/s.",
+                    "Tier: COMPLETE on CI with >= 15% margin on both: TTFT 54.8 ms vs <= 85 ms (36% under), decode 62.92 vs >= 23.5 t/s/u (2.7x)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "gemma4_12b_p300",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 42.5,
+                        "tput_user": 47.0,
+                        "tput": 47.0
+                    },
+                    "measured": {
+                        "ttft_ms": 54.8,
+                        "tput_user": 62.92,
+                        "tput": 61.73,
+                        "tolerance": 0.3
+                    }
+                }
+            }
         ]
     },
     "allenai/olmOCR-2-7B-1025": {

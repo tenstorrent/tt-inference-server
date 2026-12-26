@@ -667,6 +667,23 @@
                             ]
                         }
                     }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "gemma4-12b-p300",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300"
+                            ],
+                            "device-args": {
+                                "P300": {
+                                    "additional-args": "--device-id 0,1"
+                                }
+                            }
+                        }
+                    }
                 }
             ]
         },

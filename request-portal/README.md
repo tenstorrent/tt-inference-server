@@ -47,7 +47,7 @@ Design rationale, the options that were weighed and what a real broker taught ar
 
 ```bash
 cd request-portal
-docker compose up --build        # Redpanda, topics, a mock inference server, sender, processor
+docker compose up --build        # Redpanda, topics, a sender, two mock inference servers with a processor each
 
 curl -s localhost:8090/v1/images/generations \
      -H 'content-type: application/json' -d '{"prompt": "a cat on a skateboard"}'
@@ -56,10 +56,16 @@ curl -s localhost:8090/v1/images/generations \
 curl -s localhost:8090/v1/images/generations -H 'x-priority: high' \
      -H 'content-type: application/json' -d '{"prompt": "urgent"}'      # the priority lane
 curl -s localhost:9902/metrics | grep -E 'portal_sender_(overhead|queue|exec)_seconds_(sum|count)'
-docker compose up --scale processor=3                                   # more processors share the partitions
+
+# a job lives on the server that accepted it; a call about it is answered by that server
+id=$(curl -s localhost:8090/v1/generations/demo/video -H 'content-type: application/json' \
+     -d '{"prompt": "a cat"}' | sed 's/.*"id":"\([^"]*\)".*/\1/')
+curl -si localhost:8090/v1/jobs/$id | grep -iE '^HTTP|x-mock-replica'    # which server answered
+curl -s  localhost:8090/v1/jobs                                         # both servers' jobs, joined
 ```
 
-To use your own inference server, set `MEDIA_SERVER_URL` and drop the `mock-inference` service.
+To use your own inference server, point the processor next to it at it with `MEDIA_SERVER_URL`
+and drop the mock.
 
 ### Without Docker
 
@@ -187,9 +193,10 @@ queued; there is no implicit default. `request-portal explain` shows the verdict
 for a request.
 
 Only calls that *submit* work are routed: polling a job (`GET /v1/jobs/{id}`), downloading its
-output and cancelling it are other paths, which the policy engine sends straight to the media
-server (queued behind a backlog, a cancel would arrive after the job it meant to stop). A new
-image model needs its family added to the image regex, or its submits land on the video topic.
+output and cancelling it are other paths, which are not queued (behind a backlog, a cancel would
+arrive after the job it meant to stop). They are [job calls](#jobs). A route must not take them:
+match the submit paths by name, not with `/v1/videos/**`. A new image model needs its family
+added to the image regex, or its submits land on the video topic.
 
 ### Lanes
 
@@ -229,6 +236,107 @@ coordination, no rebalancing. Instances that happen to share a partition skip ea
 completions (a header comparison), so give the completions topic many more partitions than there
 will be senders (the default is 32). `sender.instance_id` (e.g. `${HOSTNAME}`) makes logs readable.
 
+### Jobs
+
+An inference server keeps its jobs in its own memory. With more than one server, a call about a
+job (status, download, cancel, delete) has to be answered by the server that accepted the job,
+and nothing in front of the servers knows which one that is.
+
+The portal answers it without another component, on one condition: **one processor runs next to
+each inference server** (its `upstreams.<name>.url` is that server, not a Service in front of all
+of them). Then:
+
+```text
+  caller ──► sender ──► jobs topic ──► every processor ──► its own inference server
+     ▲                                        │   "do you have this job?"  (the probe)
+     └──── the owner's answer ◄── completions ┘   then, on the owner only, the call itself
+```
+
+- A request that no `routes` entry takes and that matches a path under `jobs.routes` is a job
+  call. The sender puts it on `jobs.topic`, which **every** processor reads whole (no consumer
+  group), so it reaches all of them.
+- Each processor asks its server the route's `probe` (a read-only `GET`, e.g.
+  `/v1/jobs/{job}`). `2xx` means the job is here: only then does the processor send the call
+  itself, so **a cancel or a delete never reaches a server it is not for**. A status poll is its
+  own probe and costs one call per server during discovery, one total on a cache hit.
+- Each processor reports a verdict on the completions topic: `owner` (with the server's answer),
+  `not_mine`, `denied` (the server answered `401`/`403`) or `unknown` (it could not say). The
+  sender answers with the first `owner`, including a conditional GET's `304`.
+  A denial is returned only if no owner answers before the wait ends.
+- **"Not found" only when every server said so.** The sender answers `404` (a server's own) once
+  every processor has said `not_mine`. If one is silent, said `unknown`, or went away within
+  `jobs.departure_grace`, the job may be on that server: the answer is `503 owner_unknown` with
+  `Retry-After: 2`.
+- The sender learns processor IDs from heartbeats every `jobs.heartbeat`. A processor
+  silent for `jobs.processor_timeout` is away. Discovery tracks new arrivals while waiting
+  and checks membership again before accepting a negative answer.
+- **For a fixed fleet**, set stable `processor.instance_id` values and list them on every
+  sender under `jobs.expected_processors` (for example `[dc-east, dc-west]`). A missing
+  ID keeps negative lookups at 503 and lists marked incomplete, even after a sender restart
+  or expiry of the departure grace period. Update this list when retiring a processor.
+  The default empty list uses heartbeat discovery alone. A restarted sender cannot detect
+  a processor that has been offline since before startup in that mode.
+- **Lists** (`GET /v1/jobs`) are answered by every server and the JSON arrays are joined, each
+  item byte for byte. If a server cannot be asked, the list holds the jobs of the others and the
+  response carries `x-portal-list-incomplete: <n>`, the number of servers missing from it. If
+  none can be asked, the list fails (`503 servers_unavailable`). The sender charges the raw
+  arrays in arrival order against `jobs.max_list_bytes` (64 MiB per call) before queuing
+  replies. Arrays that do not fit count as missing. The merged body also fits this limit.
+- Job calls do not take a topic's `concurrency` slots (they have `jobs.concurrency` of their
+  own), so a poll is answered while the generation it asks about is running.
+
+| Status | `error.code` | When |
+|---|---|---|
+| 503 | `owner_unknown` | not every server could say whether it holds the job (`Retry-After: 2`) |
+| 503 | `no_processors` | no processor is there to ask |
+| 503 | `servers_unavailable` | a list, and no server could be asked |
+| 502 / 504 | `upstream_unreachable`, `upstream_timeout`, `response_too_large` | the owner was found, and its answer to the call itself did not arrive |
+| 405 | `method_not_allowed` | a list path with a method other than `GET` |
+
+What it costs, and what it does not do:
+
+- **A download is not streamed.** It travels as one completion: whole in memory on the processor
+  and on the sender, and no larger than `processor.max_response_bytes` (64MiB) and the
+  completions topic's message limit. A caller fetches a larger file in pieces with `Range`, which
+  is passed to the owner. The bytes also sit on the brokers for the completions topic's
+  retention.
+- **One processor can serve a data center.** Set `upstreams.media.url` to the first local
+  server and `upstreams.media.additional_urls` to a YAML list of the others. Use a separate
+  config and unique processor ID per center. Servers share the upstream credentials and
+  must have disjoint job IDs. Keep the same consumer group across centers. With no additional
+  URLs the processor serves one server as before.
+  The processor distributes queued submissions round-robin and tries the next local server
+  on a retryable connection failure before sending. HTTP status retries stay on the same
+  server. A timeout or connection loss after dispatch never triggers failover. The processor
+  probes local servers concurrently, merges job lists and sends mutations only to a confirmed
+  owner. A targeted poll can reuse a local server hint for 60 seconds.
+  A broadcast always searches afresh. Set `jobs.owner_cache_capacity: 0` on all processes
+  to disable both caches. Concurrency limits are per processor, so consider the number of
+  local servers when sizing them. A processor outage affects all its local servers.
+- **Status polls cache the owner, never the response.** After a successful poll, the sender
+  remembers the processor for that route and job ID for 60 seconds. All processors still read
+  the jobs topic, but only the named processor queries its server on a hit. A missing job,
+  an uncertain result or a slow reply (up to `jobs.owner_poll_timeout`, default 250 ms after publish,
+  capped at half the remaining budget)
+  triggers fresh discovery within the original deadline. An authorization denial is final.
+  A timeout alone preserves the hint. A `not_mine` or `unknown` answer evicts it.
+  A departed processor loses its entries. Lists, downloads and mutations keep their original
+  broadcast behavior. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
+  entries per sender). At capacity new jobs use discovery until space becomes available.
+  Concurrent cold polls for one key share discovery while capacity permits. Each caller
+  still fetches its own status. If discovery yields no hint, waiters retry independently.
+  Monitor `portal_sender_owner_cache_entries` and `portal_sender_owner_cache_events_total`
+  by `event` (hit, miss, coalesced, fallback, eviction). Coalesced polls count as misses.
+  Evictions include expired, invalidated and departed owners.
+  Use unique processor IDs and globally unique job IDs within each route.
+- **A call takes a round trip through the brokers**, like a queued request, not a direct hop.
+- The caller's `authorization` is dropped by default (`sender.drop_request_headers`), so the
+  server sees the processor's key on job calls too: nothing here checks that a job belongs to the
+  caller who asks about it.
+- One processor per server answers job calls. Two processors with `jobs` set in front of the same
+  server would both run a cancel.
+- A list is the join of the servers' own lists: a `limit` in the query applies to each server.
+
 ## Configuration
 
 One YAML file serves both modes: `kafka`, `topics`, `completions` and `logging` are shared;
@@ -248,6 +356,7 @@ duplicate keys are errors, and everything is validated at load, reporting every 
 | `kafka.consumer` | `session_timeout` (30s: how long a dead processor's tasks wait before another instance takes them, and what an outage of every broker longer than it adds to the recovery), `max_poll_interval` (60m) |
 | `topics.<name>` | `partitions` (12), `replication_factor` (1), `retention` (1h), `max_message_bytes` (32MiB), `config` (more topic properties); processor side: `upstream`, `concurrency` (8), `request_timeout` (10m), `retry: {max_attempts (10), initial_backoff (200ms), max_backoff (10s), on_status ([429, 503]), on_connect_error (true)}` |
 | `completions` | `topic` (`request-portal.completions`), `partitions` (32), `replication_factor` (1), `retention` (15m), `max_message_bytes` (64MiB) |
+| `jobs` | optional; `topic` (`request-portal.jobs`), `partitions` (1), `replication_factor` (1), `retention` (5m), `max_message_bytes` (2MiB), `routes[]: {name, paths[] (each with one `{job}` segment), probe, lists[]}`; processor side: `upstream` (the server next to it), `concurrency` (16), `heartbeat` (1s); sender side: `timeout` (30s), `max_body_bytes` (1MiB), `processor_timeout` (5s), `departure_grace` (2m) |
 | `routes[]` | `name`, `match: {method, path, path_regex, headers[] (equals / prefix / contains / regex / present)}`, `topic`, `timeout` |
 | `upstreams.<name>` | `url` (a base path is allowed), `connect_timeout` (5s), `http2` (false), `max_idle_per_host` (256, raised to the topics' total concurrency), `idle_timeout` (60s), `headers` (set on every call, e.g. the processor's own `authorization`) |
 | `sender` | `listen` (`0.0.0.0:8090`), `admin_listen` (`0.0.0.0:9902`, `null` disables), `instance_id`, `reply_partition`, `worker_threads` (0 = per core), `request_timeout` (5m), `max_body_bytes` (64MiB ceiling), `max_buffered_bytes` (1GiB: request bytes held in memory at once; beyond it 503), `max_inflight_requests` (100000, 0 = unlimited; beyond it 503), `max_header_bytes`, `header_read_timeout` (10s), `body_read_timeout` (120s), `graceful_shutdown` (30s), `reuse_port`, `expose_headers` (true), `drop_request_headers` (`[authorization]`: kept off the brokers, see Security), `startup_timeout` (60s) |
@@ -499,6 +608,8 @@ inference server). What to get right:
 | `portal_sender_requests_total{route,class}`, `_rejections_total{reason}` | answers by status class; answers the sender gave itself, by reason |
 | `portal_sender_produce_seconds`, `_completion_lag_seconds` | time to get a request acknowledged; time a completion spent on the broker before the sender read it |
 | `portal_sender_inflight_requests`, `_buffered_bytes`, `_completions_total{result}` | parked requests; request body bytes held in memory (limit `sender.max_buffered_bytes`); completions matched / unknown (caller gone) / foreign (another sender's) / invalid |
+| `portal_sender_job_calls_total{route,result}` | job calls: `owner`, `not_found` (every server said no), `denied`, `unknown` (answered `503`: **the one to alert on**), `list`, `partial_list` |
+| `portal_sender_processors` | processors that answer job calls and were heard from within `jobs.processor_timeout`: should equal the number of inference servers |
 | `portal_processor_tasks_total{topic,result}` | `ok`, `upstream_unreachable`, `upstream_timeout`, `response_too_large`, `internal`, `expired`, `invalid`, `completion_lost` |
 | `portal_processor_queue_seconds`, `_exec_seconds`, `_completion_seconds{topic}` | wait in the topic; time on the server; time to get the completion acknowledged |
 | `portal_processor_inflight_tasks`, `_retries_total{topic,reason}`, `_upstream_responses_total{topic,class}` | running; retried (status / connect / completion); the server's answers by class |
@@ -601,8 +712,8 @@ the same ~1.4 ms in the chain as on its own, and the cancel and polling calls by
 
 The portal sits *below* the policy engine: the engine's `route: { proxy: portal }` sends a call to
 the sender, which answers it like any inference server. A complete example (the upstream, and a
-policy that sends only the calls that *start* work: not polling, downloading or cancelling a
-video job, which must reach the media server directly) is in
+policy for the calls that *start* work and one for the calls about a job that exists, which the
+sender answers from the server that holds the job without queueing them) is in
 [../policy-engine/config/examples/request-portal](../policy-engine/config/examples/request-portal):
 
 ```bash
@@ -612,8 +723,8 @@ cd policy-engine && cargo run -- check -c config/examples/request-portal/policy-
 Prompt enhancement and the other request stages still run first. Set the engine's upstream
 `response_timeout` to at least the longest portal route timeout, since the sender holds the call
 open until the result is ready. Asynchronous APIs (a video job that answers `202` with an id) work
-as before, with the same caveat as without the portal: the polling calls must reach the server
-that holds the job.
+with several media servers as long as the calls about the job come through the sender too: see
+[Jobs](#jobs).
 
 ## Security
 
@@ -646,7 +757,8 @@ first). Responses are not streamed: `stream: true` bodies arrive whole, at the e
 between lanes, not between tenants inside one. The configuration is read at startup. The whole
 body travels in one message, so the topic's message limit is the request's size limit, and the
 sender holds each body in memory while it reads and produces it (bounded by
-`sender.max_buffered_bytes`, see Sizing). The list
+`sender.max_buffered_bytes`, see Sizing). A job's output is downloaded whole, not streamed, and
+every call about a job asks every inference server (see [Jobs](#jobs)). The list
 of what was left out and why is in [docs/architecture.md](docs/architecture.md#7-deliberately-not-in-this-version).
 
 ## Development
