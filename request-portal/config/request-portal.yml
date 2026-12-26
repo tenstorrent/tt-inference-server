@@ -7,8 +7,8 @@
 #   request-portal sender    -c request-portal.yml     # HTTP in -> queue -> HTTP out
 #   request-portal processor -c request-portal.yml     # queue -> inference server -> completion
 #
-# `kafka`, `topics`, `completions` and `logging` are shared. `routes` and
-# `sender` belong to the sender; `upstreams`, `processor` and the per-topic
+# `kafka`, `topics`, `completions`, `jobs` and `logging` are shared. `routes`
+# and `sender` belong to the sender; `upstreams`, `processor` and the per-topic
 # `upstream` / `concurrency` / `request_timeout` / `retry` belong to the
 # processor. A mode ignores what it does not use, so the same ConfigMap can be
 # mounted into both.
@@ -120,10 +120,18 @@ routes:
       path: ['/v1/images/**', '/image/**']     # '{id}' / '*' = one segment, trailing '**' = the rest
     topic: request-portal.image
 
+  # The submits only, each by name: reading, downloading, cancelling and deleting a video job
+  # are calls about a job that exists (see `jobs` below), and a route that took all of
+  # `/v1/videos/**` would queue a cancel behind the job it is meant to stop.
   - name: videos
     match:
       method: POST
-      path: ['/v1/videos/**', '/video/**']
+      path:
+        - /v1/videos/generations
+        - /v1/videos/generations/i2v
+        - /v1/videos/generations/i2v/upload
+        - /v1/videos/generations/ref2va
+        - /video/**
     topic: request-portal.video     # the caller waits sender.request_timeout (5m) for the job id
 
   # The generation API: one submit path per model, POST /v1/generations/{org}/{model}.
@@ -131,8 +139,7 @@ routes:
   # are listed (by family, in any case: tt-media-server lowercases these paths)
   # and every other model is a video model. A new image model needs its family
   # added to the regex, or it lands on the video topic. A job is polled and
-  # downloaded at /v1/jobs/{id}..., which is not routed here: the policy engine
-  # sends those straight to the media server.
+  # downloaded at /v1/jobs/{id}..., which is not queued: see `jobs` below.
   - name: generations-image-priority
     match:
       method: POST
@@ -150,6 +157,52 @@ routes:
       path_regex: '(?i)^/v1/generations/[^/]+/[^/]+/?$'
     topic: request-portal.video
     # timeout: 5m              # a route can set how long its callers wait (default sender.request_timeout)
+
+# Calls about a job that exists: status, download, cancel, delete, list.
+#
+# A media server keeps its jobs in its own memory, so only the server that
+# accepted a job can answer for it. Assign each server to exactly one processor.
+# Use direct URLs in upstreams.media.url and additional_urls so the processor
+# can probe each local server and send the operation to the owner.
+#
+# The answer travels back like any other, so a download is held whole in
+# memory and is limited by `processor.max_response_bytes`; a caller can fetch a
+# larger file in pieces with `Range`.
+jobs:
+  topic: request-portal.jobs
+  partitions: 1
+  retention: 5m
+  upstream: media              # processor: the media server next to it
+  concurrency: 16              # processor: job calls at once, apart from the topics' slots
+  heartbeat: 1s                # processor: how often it says that it is there
+  timeout: 30s                 # sender: how long a job call waits for the answers
+  processor_timeout: 5s        # sender: a processor silent for this long is away
+  departure_grace: 2m          # sender: how long after that a job nobody has is 503, not 404
+  # Set stable processor.instance_id values and list them here to protect
+  # negative lookups when a sender starts while a data center is offline.
+  # expected_processors: [dc-east, dc-west]
+  owner_poll_timeout: 250ms    # at most half the remaining time before broadcasting
+  max_list_bytes: 64MiB        # aggregate array budget, excess replies count as missing
+  owner_cache_capacity: 16384  # sender: status poll hints for 60s, 0 disables
+  routes:
+    # The generation API.
+    - name: jobs
+      paths:
+        - '/v1/jobs/{job}'                      # GET (poll), DELETE
+        - '/v1/jobs/{job}/content/{index}'      # GET (download)
+        - '/v1/jobs/{job}/cancel'               # POST
+      probe: '/v1/jobs/{job}'                   # 2xx on the server that holds the job, 404 elsewhere
+      lists: ['/v1/jobs']                       # every server's list, joined
+
+    # The video API. `POST /v1/videos/generations/i2v` and `.../ref2va` have the shape of a job
+    # path and are submits: the `videos` route takes them first.
+    - name: video-jobs
+      paths:
+        - '/v1/videos/generations/{job}'            # GET (poll), DELETE
+        - '/v1/videos/generations/{job}/download'   # GET
+        - '/v1/videos/generations/{job}/cancel'     # POST
+      probe: '/v1/videos/generations/{job}'
+      lists: ['/v1/videos/jobs']
 
 # The inference servers processors call. A base path is allowed.
 upstreams:

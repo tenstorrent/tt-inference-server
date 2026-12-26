@@ -12411,7 +12411,45 @@ _eval_config_list = [
         ],
     ),
     EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-T2VA-FastH3",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
         hf_model_repo="MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni",
         tasks=[
             EvalTask(
                 task_name="load_video",
@@ -17105,6 +17143,29 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             t
             for t in _eval_config_map["google/gemma-4-12B-it"].tasks
             if t.workflow_venv_type != WorkflowVenvType.EVALS_AGENTIC
+        ]
+        + [
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # gemma4_12b_p300 (agentic-models gemma_4_12b_it_p300, one p300 card, TP2): the shared GPQA
+    # Diamond task unchanged, so every mode (ci-nightly included) scores all 198 questions with
+    # the protocol of the A100 bf16 reference 74.24 (thinking on, T=1.0 / top-k 20 / top-p 0.95,
+    # 124K cap) and grades against that reference (ratio rule with the task's tolerance, or the
+    # shortfall within 1.96 binomial SE: pass from 135/198), plus the QB2 five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each) as for gemma4-12b-qb2.
+    # The other gemma-4-12B-it profiles keep their configs.
+    "gemma4-12b-p300": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            task
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
         ]
         + [
             _qb2_terminal_bench_2_1_task(
