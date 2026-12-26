@@ -724,7 +724,8 @@
       ],
       "category": "LLM",
       "compatible_devices": [
-        "gpu"
+        "gpu",
+        "super_cluster"
       ]
     },
     "mistral_large_4": {
