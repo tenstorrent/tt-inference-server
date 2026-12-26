@@ -620,6 +620,22 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # DeepSeek-V4.1-Flash-1214 on SUPER_CLUSTER (dev catalog), one Galaxy each
+    # for prefill and decode. 32 lanes against decode's 64 slots, because
+    # prefill takes one prompt at a time. The deployment holds more than the
+    # spec's 131072 max_context, which bounds the evals and the sweep.
+    AgenticTracesConfig(
+        model_id="id_blaze_DeepSeek-V4.1-Flash-1214_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126_256k",
+                concurrency=_agentx_concurrency(32),
+                max_context_length=196608,
+            ),
+        ),
+    ),
 ]
 
 AGENTIC_TRACES_CONFIGS: Dict[str, AgenticTracesConfig] = map_configs_by_attr(

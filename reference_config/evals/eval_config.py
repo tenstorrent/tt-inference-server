@@ -1279,6 +1279,33 @@ def _qb2_swe_bench_verified_task(
     )
 
 
+# DeepSeek-V4.1-Flash-1214: the spec's 128K context, less 8K for the prompt and
+# the chat template. The model card asks for 256K at max effort, so replies that
+# reason longer than this are cut.
+DSV41_FLASH_1214_MAX_CONTEXT = 128 * 1024
+DSV41_FLASH_1214_MAX_GEN_TOKS = DSV41_FLASH_1214_MAX_CONTEXT - 8 * 1024
+
+
+def _dsv41_flash_1214_gen_kwargs() -> Dict[str, Any]:
+    return {
+        "stream": "true",
+        "do_sample": "true",
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "max_gen_toks": DSV41_FLASH_1214_MAX_GEN_TOKS,
+        # Dynamo 1.6 answers 400 to an empty stop list.
+        "until": ["<｜end▁of▁sentence｜>"],
+        "reasoning_effort": "max",
+    }
+
+
+def _dsv41_flash_1214_model_kwargs() -> Dict[str, Any]:
+    return {
+        "max_length": DSV41_FLASH_1214_MAX_CONTEXT,
+        "timeout": 3 * 60 * 60,
+    }
+
+
 _eval_config_list = [
     # Fixed Granite release cohorts; published scores are context, not GPU controls.
     EvalConfig(
@@ -6666,6 +6693,87 @@ _eval_config_list = [
                 },
                 gen_kwargs={"stream": "false", "max_gen_toks": "32768"},
                 seed=42,
+            ),
+        ],
+    ),
+    # DeepSeek-V4.1-Flash-1214 on the d-gen P/D deployment (dev catalog,
+    # SUPER_CLUSTER), through --server-url. No score is published for the 1214
+    # checkpoint, so every task is informational. For orientation, the GPU run of
+    # the checkpoint before 1017 scored 91.41 on GPQA Diamond.
+    EvalConfig(
+        hf_model_repo="deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=32,
+                use_chat_api=True,
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs=_dsv41_flash_1214_model_kwargs(),
+                gen_kwargs=_dsv41_flash_1214_gen_kwargs(),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            EvalTask(
+                task_name="aime25",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=32,
+                use_chat_api=True,
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs=_dsv41_flash_1214_model_kwargs(),
+                gen_kwargs=_dsv41_flash_1214_gen_kwargs(),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.5,
+                    EvalLimitMode.SMOKE_TEST: 0.05,
+                },
+            ),
+            EvalTask(
+                task_name="leaderboard_ifeval",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=32,
+                use_chat_api=True,
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["prompt_level_strict_acc,none"],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs=_dsv41_flash_1214_model_kwargs(),
+                gen_kwargs=_dsv41_flash_1214_gen_kwargs(),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
             ),
         ],
     ),
