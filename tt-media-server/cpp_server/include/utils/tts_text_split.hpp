@@ -30,6 +30,14 @@
 //     is never followed by whitespace, so it is not one. Neither is a period
 //     after a known abbreviation (Dr. e.g.) or after a single letter (an
 //     initial).
+//   * A piece with nothing to speak on its own (no letter and no digit of any
+//     script: only punctuation, symbols or emoji) is not sent as a piece. The
+//     model gives such a piece a short sound of its own or no audio at all,
+//     so it is joined to the piece before it, or to the piece after it when
+//     it is the first. The joined piece is the text from the start of the one
+//     to the end of the other, and it is longer than the limit by what was
+//     joined to it: this is the one case of a piece over the limit. A text
+//     with nothing to speak anywhere comes back as one piece.
 //
 // Lengths count Unicode code points, not bytes, and a cut never falls inside
 // a UTF-8 sequence. Pieces are trimmed; whitespace between pieces is dropped,
@@ -37,7 +45,10 @@
 // Unicode whitespace set, and a word character is a letter, a digit or '_'.
 // Outside ASCII a word character is approximated as anything that is not
 // whitespace, punctuation or a symbol, which only matters for telling an
-// abbreviation or an initial from a sentence end.
+// abbreviation or an initial from a sentence end. What can be spoken is a
+// letter or a digit: exact in ASCII, and outside it a word character that is
+// not a mark on another character, a stand-in for an invalid byte or one of
+// a short list of punctuation marks (see isSpoken).
 namespace tt::utils::tts_split {
 
 namespace detail {
@@ -136,6 +147,26 @@ inline bool isAlpha(char32_t c) {
   }
   return isWord(c) &&
          !(c == 0xB2 || c == 0xB3 || c == 0xB9 || (c >= 0xBC && c <= 0xBE));
+}
+
+// A letter or a digit of any script: something the model can speak. Exact in
+// ASCII. Outside it, a word character that is not one of the things that are
+// word characters here and cannot be spoken: combining accents, variation
+// selectors (the tail of many emoji), tag and private-use characters, the
+// replacement character of an invalid byte, and common punctuation outside
+// the blocks isNonAsciiMark() lists (Arabic, Devanagari, the katakana middle
+// dot, small and wide forms).
+inline bool isSpoken(char32_t c) {
+  if (c < 0x80) {
+    return isAsciiAlpha(c) || (c >= '0' && c <= '9');
+  }
+  const bool silent =
+      (c >= 0x300 && c <= 0x36F) || c == 0x60C || c == 0x61B || c == 0x61F ||
+      c == 0x6D4 || c == 0x964 || c == 0x965 || c == 0x180E || c == 0x30FB ||
+      (c >= 0xE000 && c <= 0xF8FF) || (c >= 0xFE00 && c <= 0xFE1F) ||
+      (c >= 0xFE50 && c <= 0xFE6F) || c == 0xFEFF ||
+      (c >= 0xFFE0 && c <= 0xFFFF) || c >= 0xE0000;
+  return isWord(c) && !silent;
 }
 
 inline bool isSentenceMark(char32_t c) {
@@ -302,14 +333,27 @@ inline std::vector<std::string> splitText(std::string_view text, size_t limit) {
   auto byteAt = [&](size_t i) {
     return i < s.size() ? s[i].byte : text.size();
   };
-  auto piece = [&](size_t from, size_t to) {  // trimmed s[from, to)
+  struct Piece {
+    size_t from;
+    size_t to;    // s[from, to), trimmed
+    bool spoken;  // has a letter or a digit
+  };
+  auto piece = [&](size_t from, size_t to) {
     while (from < to && isSpace(s[from].value)) {
       ++from;
     }
     while (to > from && isSpace(s[to - 1].value)) {
       --to;
     }
-    return std::string(text.substr(byteAt(from), byteAt(to) - byteAt(from)));
+    bool spoken = false;
+    for (size_t i = from; i < to && !spoken; ++i) {
+      spoken = detail::isSpoken(s[i].value);
+    }
+    return Piece{from, to, spoken};
+  };
+  auto textOf = [&](const Piece& p) {
+    return std::string(
+        text.substr(byteAt(p.from), byteAt(p.to) - byteAt(p.from)));
   };
   size_t begin = 0;
   size_t end = s.size();
@@ -320,27 +364,46 @@ inline std::vector<std::string> splitText(std::string_view text, size_t limit) {
     --end;
   }
   if (limit == 0 || end - begin <= limit) {
-    return {piece(begin, end)};
+    return {textOf(piece(begin, end))};
   }
-  std::vector<std::string> out;
+  // The cuts, then the pieces with nothing to speak joined to a neighbour.
+  // A piece keeps what the cuts gave it unless it or the piece next to it is
+  // such a piece, so a text without one is split as if this rule were not
+  // here.
+  std::vector<Piece> pieces;
+  auto add = [&](const Piece& p) {
+    if (!pieces.empty() && !p.spoken) {
+      pieces.back().to = p.to;  // joins the piece before it
+    } else if (pieces.size() == 1 && !pieces[0].spoken) {
+      pieces[0].to = p.to;  // the text began with such a piece: it joins this
+      pieces[0].spoken = p.spoken;
+    } else {
+      pieces.push_back(p);
+    }
+  };
   while (end - begin > limit) {
     const size_t n = end - begin;
     const size_t parts = (n + limit - 1) / limit;
     const size_t k =
         detail::cutAt(s, begin, n, limit,
                       static_cast<double>(n) / static_cast<double>(parts));
-    std::string head = piece(begin, begin + k);
+    const Piece head = piece(begin, begin + k);
     begin += k;
     while (begin < end && isSpace(s[begin].value)) {
       ++begin;
     }
-    if (head.empty()) {
+    if (head.from == head.to) {
       break;
     }
-    out.push_back(std::move(head));
+    add(head);
   }
   if (begin < end) {
-    out.push_back(piece(begin, end));
+    add(piece(begin, end));
+  }
+  std::vector<std::string> out;
+  out.reserve(pieces.size());
+  for (const Piece& p : pieces) {
+    out.push_back(textOf(p));
   }
   return out;
 }

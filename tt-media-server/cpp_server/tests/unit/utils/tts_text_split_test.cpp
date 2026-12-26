@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -242,14 +243,15 @@ TEST(TtsTextSplit, InvalidUtf8ComesBackByteForByte) {
 // A byte outside any well-formed sequence is one unknown character, whatever
 // its value. Taken as the code point of that value, a lone 0x85 or 0xA0 (a
 // line break and a no-break space in Latin-1) would be whitespace, and
-// whitespace at a cut is dropped.
+// whitespace at a cut is dropped. (It is nothing to speak either, so a piece
+// that would hold only such a byte joins its neighbour.)
 TEST(TtsTextSplit, AStrayByteIsNeverTakenForWhitespace) {
   using Pieces = std::vector<std::string>;
   const std::string nel = "\x85";
   const std::string nbsp = "\xA0";
   EXPECT_EQ(splitText(nel, 1), Pieces{nel});
   EXPECT_EQ(splitText(nbsp, 1), Pieces{nbsp});
-  EXPECT_EQ(splitText("e" + nel, 1), (Pieces{"e", nel}));
+  EXPECT_EQ(splitText("e" + nel, 1), Pieces{"e" + nel});
   EXPECT_EQ(splitText("ab" + nbsp + "cd", 2), (Pieces{"ab", nbsp + "c", "d"}));
   EXPECT_EQ(splitText(nel + " one two " + nbsp, 5),
             (Pieces{nel + " one", "two " + nbsp}));
@@ -258,15 +260,19 @@ TEST(TtsTextSplit, AStrayByteIsNeverTakenForWhitespace) {
 // Bytes that look like a sequence and are not one: overlong forms (of a
 // space, of U+0085, of U+00A0), a surrogate, a value past U+10FFFF, and
 // sequences cut short. Each of their bytes is a character of its own; read as
-// one character, the overlong ones would be whitespace and vanish at a cut.
+// one character, the overlong ones would be whitespace and vanish at a cut,
+// and each of the others would count as one character where it is several.
 TEST(TtsTextSplit, IllFormedSequencesComeBackByteForByte) {
+  using Pieces = std::vector<std::string>;
   const std::vector<std::string> bad = {
       "\xE0\x80\xA0", "\xE0\x82\x85",     "\xE0\x82\xA0", "\xF0\x80\x80\xA0",
       "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xC0\xA0",     "\xC1\xBF",
       "\xC2",         "\xE2\x82",         "\xF0\x9F\x98", "\xF5\x80",
       "\xFF",         "\x80\xBF"};
   for (const auto& b : bad) {
-    EXPECT_EQ(splitText(b, 1).size(), b.size()) << "bytes of " << b.size();
+    // One character over the limit only if every byte counts as one.
+    EXPECT_EQ(splitText("a" + b + "a", b.size() + 1), (Pieces{"a" + b, "a"}))
+        << "bytes of " << b.size();
     const std::string text = "ab" + b + "cd" + b;
     for (const size_t limit : {1u, 2u, 3u, 4u, 5u}) {
       std::string joined;
@@ -380,6 +386,157 @@ TEST(TtsTextSplit, LongTextsAreCutWhereTheyWereBefore) {
     EXPECT_EQ(pieces.size(), c.pieces) << c.name << " at " << c.limit;
     EXPECT_EQ(digest(pieces), c.digest) << c.name << " at " << c.limit;
   }
+}
+
+// The model gives a piece that holds only a symbol (a smiley, an asterisk, a
+// quote, a dash, an emoji) a short sound of its own, or no audio at all. Such
+// a piece is never sent: it joins the piece before it, with the text between
+// them as it was.
+TEST(TtsTextSplit, APieceWithNothingToSpeakJoinsThePieceBeforeIt) {
+  using Pieces = std::vector<std::string>;
+  EXPECT_EQ(splitText("Well. \"...\" Fine then, go.", 12),
+            (Pieces{"Well. \"...\"", "Fine then,", "go."}));
+  EXPECT_EQ(splitText("aaaaaaaaaa  --\n bbbbbbbbbb", 10),
+            (Pieces{"aaaaaaaaaa  --", "bbbbbbbbbb"}));
+  // At the end of the text, after a sentence that fills its piece: a smiley,
+  // an emoji, an emoji with a variation selector, an asterisk.
+  const std::string sentence = "Yes, it is good now.";  // 20 characters
+  for (const std::string tail :
+       {":)", "\xF0\x9F\x98\x80", "\xE2\x9D\xA4\xEF\xB8\x8F", "*"}) {
+    EXPECT_EQ(splitText(sentence + " " + tail, 20),
+              Pieces{sentence + " " + tail});
+    EXPECT_EQ(splitText("One. " + sentence + " " + tail, 20),
+              (Pieces{"One.", sentence + " " + tail}));
+  }
+  // Several in a row all join the same piece.
+  EXPECT_EQ(splitText("First part is here. ... ... ... ... ... ... ... ... "
+                      "Second part is here.",
+                      20),
+            (Pieces{"First part is here. ... ... ... ... ... ... ... ...",
+                    "Second part is here."}));
+}
+
+// The first piece has no piece before it: it joins the one after it.
+TEST(TtsTextSplit, AFirstPieceWithNothingToSpeakJoinsThePieceAfterIt) {
+  using Pieces = std::vector<std::string>;
+  EXPECT_EQ(splitText("!!!!!!!!!! abc def", 10), Pieces{"!!!!!!!!!! abc def"});
+  EXPECT_EQ(splitText("----------  abcdefghij klmnopqrst", 10),
+            (Pieces{"----------  abcdefghij", "klmnopqrst"}));
+  EXPECT_EQ(splitText("***** ***** abcde fghij", 5),
+            (Pieces{"***** ***** abcde", "fghij"}));
+}
+
+// No piece of such a text can be spoken, so there is nothing to join it to:
+// it comes back whole, as a text under the limit does.
+TEST(TtsTextSplit, ATextWithNothingToSpeakStaysOnePiece) {
+  using Pieces = std::vector<std::string>;
+  const std::string smileys = ":) :) :) :) :) :) :) :) :) :)";
+  EXPECT_EQ(splitText(smileys, 16), Pieces{smileys});
+  std::string dots;
+  for (int i = 0; i < 100; ++i) {
+    dots += "... ";
+  }
+  EXPECT_EQ(splitText(dots, 40), Pieces{dots.substr(0, dots.size() - 1)});
+  EXPECT_EQ(splitText(" :) ", 20), Pieces{":)"});
+}
+
+// What counts as something to speak: a letter or a digit of any script. An
+// underscore, an accent on nothing, a byte that is not valid UTF-8, a
+// private-use character and punctuation of any script do not.
+TEST(TtsTextSplit, LettersAndDigitsOfAnyScriptAreSomethingToSpeak) {
+  using Pieces = std::vector<std::string>;
+  for (const std::string spoken :
+       {"x", "42", "\xE4\xBD\xA0\xE5\xA5\xBD", "\xD0\xB6\xD1\x83\xD0\xBA",
+        "\xD9\xA4\xD9\xA2", "\xEF\xBC\x97", "\xC3\xA9"}) {
+    EXPECT_EQ(splitText("abcde " + spoken, 5), (Pieces{"abcde", spoken}));
+    EXPECT_EQ(splitText("***** " + spoken, 5), Pieces{"***** " + spoken});
+  }
+  for (const std::string silent :
+       {"___", "\xCC\x81\xCC\x81", "\xFF\xFE", "\xE2\x80\x94", "\"", "\xC2\xA9",
+        "\xE3\x80\x82", "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", "\xE3\x83\xBB",
+        "\xD8\x9F", "\xEF\xBF\xA5", "\xEE\x80\x80"}) {
+    EXPECT_EQ(splitText("abcde " + silent, 5), Pieces{"abcde " + silent});
+  }
+}
+
+// Whatever is joined, the pieces are the text: in order, each one a stretch
+// of it, with only whitespace between them. A piece is over the limit only
+// by what was joined to it, and no piece of several has nothing to speak.
+TEST(TtsTextSplit, JoinedPiecesAreStillTheTextAndNothingElse) {
+  const std::vector<std::string> parts = {"word ",
+                                          ":) ",
+                                          "*** ",
+                                          "\"...\" ",
+                                          "A sentence here. ",
+                                          "-- ",
+                                          "\xF0\x9F\x98\x80 ",
+                                          "no. ",
+                                          "(!) ",
+                                          "\xE2\x80\xA6 ",
+                                          "\n\n"};
+  for (const size_t limit : {3u, 5u, 12u, 40u}) {
+    const std::string text = longText(parts, 3000);
+    const auto pieces = splitText(text, limit);
+    ASSERT_GT(pieces.size(), 1u);
+    size_t at = 0;
+    for (const auto& p : pieces) {
+      ASSERT_FALSE(p.empty());
+      while (at < text.size() && (text[at] == ' ' || text[at] == '\n')) {
+        ++at;
+      }
+      ASSERT_EQ(text.compare(at, p.size(), p), 0) << "limit " << limit;
+      at += p.size();
+      bool spoken = false;
+      size_t first = p.size();
+      size_t last = 0;
+      for (size_t i = 0; i < p.size(); ++i) {
+        const auto c = static_cast<unsigned char>(p[i]);
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+            (c >= 'A' && c <= 'Z')) {
+          spoken = true;
+          first = std::min(first, i);
+          last = i;
+        }
+      }
+      EXPECT_TRUE(spoken) << "\"" << p << "\" at limit " << limit;
+      // From its start (its first letter, for the first piece) to its last
+      // letter a piece is what a cut gave: inside the limit.
+      const size_t from = &p == &pieces.front() ? first : 0;
+      EXPECT_LE(codePoints(p.substr(from, last + 1 - from)), limit) << p;
+    }
+    EXPECT_EQ(text.find_first_not_of(" \n", at), std::string::npos);
+  }
+}
+
+// A text in which every piece has something to speak is cut exactly where it
+// was before pieces could be joined, symbols and emoji inside it or not: the
+// counts and digests here were taken before that change.
+TEST(TtsTextSplit, TextsWithSomethingToSpeakInEveryPieceAreCutAsBefore) {
+  const std::vector<std::string> symbols = {
+      "Good :) day. ",
+      "(note) \xE2\x80\x94 yes! ",
+      "\xF0\x9F\x98\x80 smile, ",
+      "*bold* word; ",
+      "\"...\" she said. ",
+      "a_b c-d e/f. ",
+      "50% off \xE2\x9D\xA4\xEF\xB8\x8F today... ",
+      "#tag @name: ok?\n"};
+  const std::vector<LongCase> cases = {
+      {"symbols", symbols, 40, 192, 0xb85d10a4626441abull},
+      {"symbols", symbols, 250, 26, 0xb44439d54f7004b1ull},
+      {"symbols", symbols, 450, 14, 0x878654f802b088ebull}};
+  for (const auto& c : cases) {
+    const std::string text = longText(c.parts, 6000);
+    const auto pieces = splitText(text, c.limit);
+    expectWellFormed(text, c.limit, pieces);
+    EXPECT_EQ(pieces.size(), c.pieces) << c.name << " at " << c.limit;
+    EXPECT_EQ(digest(pieces), c.digest) << c.name << " at " << c.limit;
+  }
+  // A symbol that a cut leaves at the head of a piece with words in it is
+  // not a piece of its own, and stays where it was.
+  using Pieces = std::vector<std::string>;
+  EXPECT_EQ(splitText("Yes, it is good now. :) Yes, it is good now.", 20),
+            (Pieces{"Yes, it is good now.", ":) Yes,", "it is good now."}));
 }
 
 // The split runs on the connection's thread, for texts of any length: its
