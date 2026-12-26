@@ -8975,3 +8975,54 @@ templates:
       # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
       # spec-decode, agentic-traces) must trust remote code to load it.
       tokenizer_trust_remote_code: true
+
+# GPU reference spec (bring-your-own vLLM server; see docs/gpu_workflows.md)
+# for GLM-5.3-Flash: 8xH200 TP8 serving the native FP8 checkpoint per
+# recipes.vllm.ai/zai-org/GLM-5.3-Flash, at its full 1M context. Hopper has no
+# FP8 KV cache for this model (BF16 KV). Text only.
+- weights:
+    - zai-org/GLM-5.3-Flash
+  impl: tt_transformers
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 32
+      max_context: 1048576  # 1024 * 1024, the checkpoint's max_position_embeddings
+      default_impl: true
+      vllm_args:
+        tokenizer_mode: glm5_next
+        disable_flashinfer_autotune: true
+        enable_auto_tool_choice: true
+        tool_call_parser: glm47
+        reasoning_parser: glm47
+  status: EXPERIMENTAL
+  metadata:
+    zai-org/GLM-5.3-Flash:
+      reasoning_parser_name: glm47
+      tool_call_parser_name: glm47
+      # GPQA, TB 2.1, tau3 banking and AutomationBench (EVAL_CONFIG_VARIANTS["glm53-flash-gpu"] in reference_config/evals/eval_config.py)
+      eval_config_variant: glm53-flash-gpu
+
+# Remote-served model: blaze deployment reached via `--server-url`. Runs the
+# GPU spec's tasks (glm53-flash-gpu) at 9 concurrent.
+- weights:
+    - zai-org/GLM-5.3-Flash
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 9
+      max_context: 1048576
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    zai-org/GLM-5.3-Flash:
+      remote_api_model: zai-org/GLM-5.3-Flash
+      reasoning_parser_name: glm47
+      tool_call_parser_name: glm47
+      eval_config_variant: glm53-flash-gpu
