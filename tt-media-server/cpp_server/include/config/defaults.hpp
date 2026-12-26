@@ -258,6 +258,12 @@ constexpr uint32_t TTS_MAX_NEW_TOKENS = 0;
 // stop before their end; pieces of a few hundred characters avoid both.
 // 0 = off: every text goes to the model whole.
 constexpr size_t TTS_SPLIT_CHARS = 0;
+// The smallest limit accepted when the split is on. Every piece is a request
+// of its own, with its own prompt, and a piece shorter than a short sentence
+// is cut in the middle of a clause more often than at its end: a limit of a
+// few characters would make hundreds of requests of a word or less from one
+// text. Start-up refuses a smaller value instead of running like that.
+constexpr size_t TTS_SPLIT_CHARS_MIN = 20;
 
 // Speech sampling sent to blaze per request. Anything is better than leaving
 // it unset: the engine's default-constructed SamplingParams (1.0 / -1 / 1.0)

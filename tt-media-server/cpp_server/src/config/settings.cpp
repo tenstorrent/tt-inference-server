@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -732,8 +734,31 @@ TtsConfig ttsEngineConfig() {
         envBool("TTS_ENCODER_ENABLED", defaults::TTS_ENCODER_ENABLED);
     cfg.maxNewTokens = static_cast<uint32_t>(
         envUlong("TTS_MAX_NEW_TOKENS", defaults::TTS_MAX_NEW_TOKENS));
-    cfg.splitChars = static_cast<size_t>(
-        envUlong("TTS_SPLIT_CHARS", defaults::TTS_SPLIT_CHARS));
+    // Read strictly. Taken the way the other counts are, "-1" wraps to a
+    // limit no text reaches and a typo gives the default: both turn the
+    // split off without a word. And a limit of a few characters is no limit
+    // anyone means (see TTS_SPLIT_CHARS_MIN).
+    cfg.splitChars = [] {
+      const char* v = std::getenv("TTS_SPLIT_CHARS");
+      if (!v || !*v) {
+        return defaults::TTS_SPLIT_CHARS;
+      }
+      const std::string text(v);
+      size_t value = 0;
+      const auto parsed =
+          std::from_chars(text.data(), text.data() + text.size(), value);
+      const bool isCount =
+          std::all_of(text.begin(), text.end(),
+                      [](unsigned char c) { return std::isdigit(c) != 0; }) &&
+          parsed.ec == std::errc();
+      if (!isCount || (value != 0 && value < defaults::TTS_SPLIT_CHARS_MIN)) {
+        throw std::runtime_error(
+            "[Config] TTS_SPLIT_CHARS=\"" + text +
+            "\" must be 0 (off) or a number of characters, at least " +
+            std::to_string(defaults::TTS_SPLIT_CHARS_MIN));
+      }
+      return value;
+    }();
 
     // Transport selection. Reject anything other than socket/tcp up front —
     // a typo here would otherwise silently fall back to shm and fail later
