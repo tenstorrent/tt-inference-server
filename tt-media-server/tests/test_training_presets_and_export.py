@@ -2,9 +2,11 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-"""Preparing checkpoints for inference: the one endpoint that merges a LoRA
-checkpoint or exports a full fine-tune's, the export subprocess, chip-lock
-mutual exclusion, cancellation cleanup, and a diverged run's non-finite metrics.
+"""Training with presets and preparing checkpoints for inference: the training
+model's id, the training workers' chip groups, the catalog's presets, the one
+endpoint that merges a LoRA checkpoint or exports a full fine-tune's, the export
+subprocess, and a diverged run's metrics. tests/test_safetensors_merge.py has the
+merge on safetensors files.
 """
 
 import json
@@ -14,8 +16,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from config.constants import (
+    DeviceIds,
+    DeviceTypes,
     JobTypes,
+    ModelConfigs,
     ModelNames,
+    ModelRunners,
+    SupportedModels,
+    training_model_id,
 )
 
 from tests.test_adapter_merge_workflow import FakeJobManager
@@ -56,6 +64,136 @@ def merge_service(tmp_path, monkeypatch):
         from model_services.training_service import TrainingService
 
         yield TrainingService(), fake_jm
+
+
+class TestTrainingModel:
+    def test_a_model_name_of_the_server_is_its_hub_id(self):
+        assert (
+            training_model_id(ModelNames.LLAMA_3_1_8B_INSTRUCT.value)
+            == SupportedModels.LLAMA_3_1_8B_INSTRUCT.value
+        )
+
+    def test_any_other_name_is_a_hub_id_a_preset_covers(self):
+        assert training_model_id("my-org/brought-up-model") == "my-org/brought-up-model"
+
+    @pytest.mark.parametrize(
+        "device, device_ids, mesh",
+        [
+            (DeviceTypes.P150, DeviceIds.DEVICE_IDS_1, (1, 1)),
+            (DeviceTypes.P300, DeviceIds.DEVICE_IDS_2_GROUP, (1, 2)),
+            (DeviceTypes.P300X2, DeviceIds.DEVICE_IDS_4_GROUP, (1, 4)),
+            (DeviceTypes.P150X4, DeviceIds.DEVICE_IDS_4_GROUP, (1, 4)),
+            (DeviceTypes.P150X8, DeviceIds.DEVICE_IDS_8_GROUP, (2, 4)),
+            (DeviceTypes.BLACKHOLE_GALAXY, DeviceIds.DEVICE_IDS_32_GROUP, (8, 4)),
+            (DeviceTypes.GALAXY, DeviceIds.DEVICE_IDS_32_GROUP, (4, 8)),
+        ],
+    )
+    def test_one_training_worker_takes_all_of_a_boards_chips(
+        self, device, device_ids, mesh
+    ):
+        config = ModelConfigs[(ModelRunners.TTML_TRAINING, device)]
+        assert config["device_ids"] == device_ids.value
+        assert config["device_mesh_shape"] == mesh
+        assert config["is_galaxy"] is False
+
+    @pytest.mark.parametrize("model_env", ["brought-up-model", None])
+    def test_settings_applies_training_config_for_non_enum_model(
+        self, monkeypatch, model_env
+    ):
+        import importlib
+        import sys
+
+        if model_env is None:
+            monkeypatch.delenv("MODEL", raising=False)
+        else:
+            monkeypatch.setenv("MODEL", model_env)
+        monkeypatch.setenv("MODEL_RUNNER", ModelRunners.TTML_TRAINING.value)
+        monkeypatch.setenv("TRAINING_MODEL", "my-org/brought-up-model")
+        monkeypatch.setenv("DEVICE", DeviceTypes.P300X2.value)
+        monkeypatch.delenv("DEVICE_IDS", raising=False)
+        monkeypatch.delenv("IS_GALAXY", raising=False)
+        monkeypatch.delenv("DEVICE_MESH_SHAPE", raising=False)
+
+        # Earlier test modules (e.g. test_scheduler.py) replace sys.modules["config.settings"]
+        # with a Mock at import time; load the real Settings class in isolation.
+        saved_settings = sys.modules.pop("config.settings", None)
+        try:
+            real_settings_mod = importlib.import_module("config.settings")
+            loaded = real_settings_mod.Settings()
+        finally:
+            if saved_settings is not None:
+                sys.modules["config.settings"] = saved_settings
+            else:
+                sys.modules.pop("config.settings", None)
+
+        assert loaded.model_runner == ModelRunners.TTML_TRAINING.value
+        assert loaded.device_ids == DeviceIds.DEVICE_IDS_4_GROUP.value
+        assert loaded.device_mesh_shape == (1, 4)
+        assert loaded.is_galaxy is False
+        assert loaded.download_weights_from_service is False
+
+
+class TestRunnerEnvironment:
+    @pytest.mark.parametrize("device_id, described", [("0", True), ("0,1", False)])
+    def test_a_training_worker_on_one_chip_of_a_board_gets_the_mesh_descriptor(
+        self, monkeypatch, device_id, described
+    ):
+        import utils.runner_utils as runner_utils
+
+        settings = MagicMock()
+        settings.model_runner = ModelRunners.TTML_TRAINING.value
+        settings.device = "p300"
+        settings.is_galaxy = False
+        settings.enable_telemetry = False
+        settings.default_throttle_level = None
+        monkeypatch.setattr(runner_utils, "settings", settings)
+        monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
+        with patch.object(runner_utils, "set_torch_thread_limits"):
+            runner_utils.setup_runner_environment(device_id)
+        assert ("TT_MESH_GRAPH_DESC_PATH" in os.environ) == described
+        monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
+        monkeypatch.delenv("TT_VISIBLE_DEVICES", raising=False)
+
+
+class TestCatalogPresets:
+    def test_lists_the_presets_the_runner_wrote(self, tmp_path, monkeypatch):
+        from utils.build_catalog import build_training_catalog
+
+        monkeypatch.setenv("TRAINING_STORE_ROOT", str(tmp_path))
+        catalog = build_training_catalog(DeviceTypes.P150.value, (1, 1), 1)
+        assert catalog["presets"] == [], "no runner has warmed up"
+        presets = [{"name": "llama-3.1-8b/p150-lora", "method": "lora"}]
+        (tmp_path / "training_presets.json").write_text(json.dumps(presets))
+        catalog = build_training_catalog(DeviceTypes.P150.value, (1, 1), 1)
+        assert catalog["presets"] == presets
+
+    def test_lists_a_model_a_preset_covers_that_the_server_doesnt_name(
+        self, tmp_path, monkeypatch
+    ):
+        from utils.build_catalog import build_training_catalog
+
+        monkeypatch.setenv("TRAINING_STORE_ROOT", str(tmp_path))
+        model = "my-org/brought-up-model"
+        assert build_training_catalog("p150", (1, 1), 1, model=model)["models"] == []
+        presets = [{"name": "mine/p150-lora", "method": "lora", "model": model}]
+        (tmp_path / "training_presets.json").write_text(json.dumps(presets))
+        [listed] = build_training_catalog("p150", (1, 1), 1, model=model)["models"]
+        assert listed["id"] == model and listed["supported"] is True
+
+    def test_lists_a_model_enum_without_display_name_when_preset_matches_hf_id(
+        self, tmp_path, monkeypatch
+    ):
+        from utils.build_catalog import build_training_catalog
+
+        monkeypatch.setenv("TRAINING_STORE_ROOT", str(tmp_path))
+        model_id = ModelNames.QWEN_3_32B.value
+        hf_id = SupportedModels.QWEN_3_32B.value
+        presets = [{"name": "qwen3-32b/p300x2-lora", "method": "lora", "model": hf_id}]
+        (tmp_path / "training_presets.json").write_text(json.dumps(presets))
+        [listed] = build_training_catalog("p300x2", (1, 4), 1, model=model_id)["models"]
+        assert listed["id"] == model_id
+        assert listed["model_config"] == hf_id
+        assert listed["supported"] is True
 
 
 class TestCheckpointExport:
