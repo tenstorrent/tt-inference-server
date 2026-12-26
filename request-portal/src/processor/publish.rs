@@ -165,6 +165,7 @@ mod tests {
             attempts: 1,
             processor: "processor".into(),
             detail: None,
+            verdict: None,
         }
     }
 

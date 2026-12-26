@@ -160,6 +160,11 @@ pub trait Bus: Send + Sync + 'static {
     async fn completions(&self, topic: &str, partition: i32)
     -> Result<Arc<dyn Consumer>, BusError>;
 
+    /// Read every partition of a topic from its current end and outside any
+    /// group: each reader sees every record sent from now on, so a record
+    /// reaches all of them rather than one.
+    async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError>;
+
     async fn partition_count(&self, topic: &str) -> Result<usize, BusError>;
 
     /// Which of `topics` do not exist.

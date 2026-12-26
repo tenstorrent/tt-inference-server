@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "domain/video/video_deployment.hpp"
 #include "domain/video/video_job.hpp"
 #include "domain/video_generate_request.hpp"
 
@@ -25,6 +26,7 @@ using tt::domain::video::miniMaxFl2vaBody;
 using tt::domain::video::miniMaxGenerationsJob;
 using tt::domain::video::miniMaxModelId;
 using tt::domain::video::miniMaxRef2vaBody;
+using tt::domain::video::miniMaxT2vaBody;
 using tt::domain::video::ValidationErrors;
 
 using Errors = std::set<std::pair<std::string, std::string>>;
@@ -281,6 +283,10 @@ TEST(MiniMaxGenerations, ModelIdFollowsTheServedRunner) {
   EXPECT_EQ(miniMaxModelId(), "minimaxai/minimax-h3-ref2va");
   setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-hyperflow", 1);
   EXPECT_EQ(miniMaxModelId(), "videorebirthai/minimax-h3-ref2va-hyperflow");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-ref2va-fasth3-omni", 1);
+  EXPECT_EQ(miniMaxModelId(), "fastvideo/minimax-h3-ref2va-fasth3-omni");
+  setenv("MODEL_RUNNER", "tt-minimax-h3-t2va-fasth3", 1);
+  EXPECT_EQ(miniMaxModelId(), "fastvideo/minimax-h3-t2va-fasth3");
   unsetenv("MODEL_RUNNER");
 }
 
@@ -498,6 +504,36 @@ TEST(MiniMaxFl2va, BadFieldsAreRefusedLikeInPython) {
   b["size"] = "4K";
   EXPECT_EQ(fl2vaErrors(b), (Errors{{"aspect_ratio", "value_error"},
                                     {"size", "literal_error"}}));
+}
+
+TEST(MiniMaxT2va, FastH3EnablesGenerationsOutputStore) {
+  using tt::domain::video::classifyVideoRunner;
+  using tt::domain::video::servesGenerationsApi;
+  const auto deployment = classifyVideoRunner("tt-minimax-h3-t2va-fasth3");
+  ASSERT_EQ(deployment, tt::domain::video::VideoDeployment::H3Text);
+  EXPECT_TRUE(servesGenerationsApi(deployment));
+  EXPECT_FALSE(servesGenerationsApi(tt::domain::video::VideoDeployment::Text));
+}
+
+TEST(MiniMaxT2va, TakesTheSharedFieldsAndNoKeyframes) {
+  Json::Value b;
+  b["prompt"] = "a wren sings";
+  b["aspect_ratio"] = "9x16";
+  b["seed"] = 3;
+  const Json::Value out = miniMaxT2vaBody(b);
+  EXPECT_EQ(out["aspect_ratio"].asString(), "9:16");
+  EXPECT_EQ(out["seed"].asInt(), 3);
+  EXPECT_EQ(out["duration"].asInt(), 5);
+  EXPECT_TRUE(out["async"].asBool());
+  EXPECT_FALSE(out.isMember("image_prompts"));
+
+  b["aspect_ratio"] = "adaptive";
+  EXPECT_EQ(errorsOf(miniMaxT2vaBody, b),
+            (Errors{{"aspect_ratio", "literal_error"}}));
+  b.removeMember("aspect_ratio");
+  b["first_frame"] = "https://example.com/a.png";
+  EXPECT_EQ(errorsOf(miniMaxT2vaBody, b),
+            (Errors{{"first_frame", "extra_forbidden"}}));
 }
 
 TEST(MiniMaxFl2va, JobModelIdFollowsTheRunner) {

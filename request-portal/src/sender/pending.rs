@@ -110,6 +110,7 @@ mod tests {
             attempts: 1,
             processor: "p".into(),
             detail: None,
+            verdict: None,
         }
     }
 
