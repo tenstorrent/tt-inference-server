@@ -21657,7 +21657,10 @@
         "DSV41_TIER_SSD_DELAY_S": "120",
         "DSV41_TIER_SSD_GIB": "1024",
         "DSV41_TIER_SSD_PATH": "/cache/apc_tier",
-        "DSV41_TIER_SSD_TTL_H": "4"
+        "DSV41_TIER_SSD_TTL_H": "4",
+        "DSV41_SPEC2_SAMPLED": "1",
+        "DSV41_DRAFTF_CHAIN": "1",
+        "DSV41_RFL_FSTEP_SORTASC": "1"
        },
        "tensor_cache_timeout": 7200.0,
        "docker_shm_size": null,
@@ -22107,7 +22110,10 @@
        "DSV41_TIER_SSD_DELAY_S": "120",
        "DSV41_TIER_SSD_GIB": "1024",
        "DSV41_TIER_SSD_PATH": "/cache/apc_tier",
-       "DSV41_TIER_SSD_TTL_H": "4"
+       "DSV41_TIER_SSD_TTL_H": "4",
+       "DSV41_SPEC2_SAMPLED": "1",
+       "DSV41_DRAFTF_CHAIN": "1",
+       "DSV41_RFL_FSTEP_SORTASC": "1"
       },
       "tt_metal_commit": null,
       "vllm_commit": null,
