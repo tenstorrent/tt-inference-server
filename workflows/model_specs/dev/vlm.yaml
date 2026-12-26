@@ -593,7 +593,7 @@ templates:
       reasoning_parser: qwen3
       speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 1}'
       additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all"}}'
-      limit_mm_per_prompt: '{"image": 1, "video": 0}'
+      limit_mm_per_prompt: '{"image": 16, "video": 4}'
       mm_processor_kwargs: '{"size": {"longest_edge": 1048576, "shortest_edge": 65536}}'
   status: EXPERIMENTAL
   has_builtin_warmup: true
@@ -668,7 +668,7 @@ templates:
       reasoning_parser: qwen3
       speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 1}'
       additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all"}}'
-      limit_mm_per_prompt: '{"image": 1, "video": 0}'
+      limit_mm_per_prompt: '{"image": 16, "video": 4}'
       mm_processor_kwargs: '{"size": {"longest_edge": 1048576, "shortest_edge": 65536}}'
   status: EXPERIMENTAL
   has_builtin_warmup: true
@@ -745,7 +745,7 @@ templates:
       reasoning_parser: qwen3
       speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 1}'
       additional_config: '{"tt": {"trace_mode": "decode_only", "trace_region_size": 1073741824, "l1_small_size": 4096, "sample_on_device_mode": "all", "decode_interleave_prefill_steps": 1}}'
-      limit_mm_per_prompt: '{"image": 1, "video": 0}'
+      limit_mm_per_prompt: '{"image": 16, "video": 4}'
       mm_processor_kwargs: '{"size": {"longest_edge": 1048576, "shortest_edge": 65536}}'
   status: EXPERIMENTAL
   has_builtin_warmup: true
