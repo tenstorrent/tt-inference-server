@@ -2,11 +2,13 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
+import io
+import zipfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from config.constants import DatasetLoaders
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from open_ai_api.fine_tuning import router
 from resolver.service_resolver import service_resolver
@@ -144,3 +146,118 @@ class TestDeleteJob:
 
         assert response.status_code == 204
         mock_service.delete_job.assert_called_once_with("merge-1", org_id="test-org")
+
+
+class TestSubmitNonFiniteNumbers:
+    """JSON has no inf or NaN, but Python's parser reads Infinity, NaN and 1e400 as
+    such: a job that kept one could not be listed, and a 422 that echoed one could
+    not be encoded."""
+
+    @pytest.fixture
+    def submit(self, client, mock_service):
+        settings = MagicMock()
+        settings.device = "p150"
+        mock_service.create_job = AsyncMock(return_value={"id": "job-1"})
+
+        def _submit(text):
+            with patch("open_ai_api.fine_tuning.get_settings", return_value=settings):
+                return client.post(
+                    "/jobs", content=text, headers={"Content-Type": "application/json"}
+                )
+
+        return _submit
+
+    @pytest.mark.parametrize(
+        "body, loc, value",
+        [
+            ('{"learning_rate": Infinity}', ["learning_rate"], "inf"),
+            ('{"learning_rate": NaN}', ["learning_rate"], "nan"),
+            ('{"batch_size": 1e400}', ["batch_size"], "inf"),
+            (
+                '{"nested": {"betas": [0.9, -Infinity]}}',
+                ["nested", "betas", 1],
+                "-inf",
+            ),
+        ],
+    )
+    def test_refuses_a_number_that_is_not_finite(
+        self, submit, mock_service, body, loc, value
+    ):
+        response = submit(body)
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == [
+            {
+                "type": "finite_number",
+                "loc": ["body", *loc],
+                "msg": "Input should be a finite number",
+                "input": value,
+            }
+        ]
+        mock_service.create_job.assert_not_called()
+
+    def test_accepts_finite_numbers(self, submit, mock_service):
+        response = submit('{"learning_rate": 1e-4}')
+
+        assert response.status_code == 201
+        assert mock_service.create_job.call_args.args[1].learning_rate == 1e-4
+
+
+class TestDownloadCheckpoint:
+    def _download(self, client, mock_service, checkpoint):
+        mock_service.get_checkpoint_download_path.return_value = str(checkpoint)
+        return client.get(f"/jobs/job-1/checkpoints/{checkpoint.name}")
+
+    def test_zips_a_lora_checkpoints_adapter(self, client, mock_service, tmp_path):
+        checkpoint = tmp_path / "ckpt-step-10"
+        checkpoint.mkdir()
+        (checkpoint / "adapter_config.json").write_text("{}")
+        # Resume DCP state/ must not be zipped into memory alongside the adapter.
+        (checkpoint / "state").mkdir()
+        (checkpoint / "state" / "huge.safetensors").write_bytes(b"state")
+
+        response = self._download(client, mock_service, checkpoint)
+
+        assert response.status_code == 200
+        archive = zipfile.ZipFile(io.BytesIO(response.content))
+        assert archive.namelist() == ["adapter_config.json"]
+
+    def test_refuses_a_full_fine_tunes_checkpoint(self, client, mock_service, tmp_path):
+        checkpoint = tmp_path / "ckpt-step-10"
+        (checkpoint / "state").mkdir(parents=True)
+
+        response = self._download(client, mock_service, checkpoint)
+
+        assert response.status_code == 400
+        assert "/checkpoints/ckpt-step-10/export" in response.json()["detail"]
+
+    def test_refuses_an_hf_full_model_checkpoint(self, client, mock_service, tmp_path):
+        checkpoint = tmp_path / "ckpt-step-20"
+        checkpoint.mkdir()
+        (checkpoint / "config.json").write_text('{"model_type": "llama"}')
+
+        response = self._download(client, mock_service, checkpoint)
+
+        assert response.status_code == 400
+        assert "/checkpoints/ckpt-step-20/export" in response.json()["detail"]
+
+
+class TestExportCheckpoint:
+    def test_keeps_the_status_of_a_refusal(self, client, mock_service):
+        mock_service.create_checkpoint_export_job = AsyncMock(
+            side_effect=HTTPException(409, "a training job is queued or running")
+        )
+
+        response = client.post("/jobs/job-1/checkpoints/ckpt-step-10/export")
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == "a training job is queued or running"
+
+    def test_a_missing_checkpoint_is_not_found(self, client, mock_service):
+        mock_service.create_checkpoint_export_job = AsyncMock(
+            side_effect=ValueError("Checkpoint 'ckpt-step-10' not found")
+        )
+
+        response = client.post("/jobs/job-1/checkpoints/ckpt-step-10/export")
+
+        assert response.status_code == 404
