@@ -85,6 +85,7 @@ class BlazeTtsRunner : public IRunner {
   void drainDeferredStops();
   void drainDeferredEvicts();
   void drainTasks();
+  void publishSchedulerStats();
 
   void handleTask(ipc::tts::TtsIpcTask task);
   void handleControl(uint32_t taskId);
@@ -138,6 +139,11 @@ class BlazeTtsRunner : public IRunner {
   std::vector<uint32_t> vocodeSweepSlots;
   std::vector<uint32_t> deferredStopSlots;
   std::vector<uint32_t> deferredEvictSlots;
+  // Scheduler stats are copied to shm at most every SCHEDULER_STATS_PERIOD,
+  // and never again once the scheduler says it has none.
+  tt::worker::tts::SchedulerStats schedulerStats{};
+  bool schedulerHasStats = true;
+  std::chrono::steady_clock::time_point nextSchedulerStats{};
   std::atomic<bool> stopped{false};
   std::chrono::steady_clock::time_point lastOutputTime;
   std::chrono::milliseconds outputHangTimeout;

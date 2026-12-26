@@ -135,6 +135,17 @@ void SingleProcessWorkerMetrics::publishAudioSampleRate(uint32_t sampleRateHz) {
                      static_cast<uint64_t>(sampleRateHz));
 }
 
+void SingleProcessWorkerMetrics::publishSchedulerStats(
+    const tts::SchedulerStats& stats) {
+  if (shm_ == nullptr || layout_ != MetricsLayout::TTS_RUNNER) return;
+  for (size_t i = 0; i < stats.size(); ++i) {
+    shm_->storeScratch(
+        workerId_, tts::schedulerStatIdx(static_cast<tts::SchedulerStat>(i)),
+        stats[i]);
+  }
+  shm_->storeScratch(workerId_, tts::SCRATCH_SCHEDULER_STATS_EPOCH_MS, nowMs());
+}
+
 void SingleProcessWorkerMetrics::incrementActiveRequests() {
   if (shm_ == nullptr) return;
   uint64_t prev =

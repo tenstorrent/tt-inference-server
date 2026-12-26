@@ -26,6 +26,9 @@ namespace tt::worker {
  *   - tt_tts_vocoder_chunks_total{worker_id, device, model_name, batch}
  *   - tt_tts_audio_sample_rate_hz{worker_id}
  *   - tt_tts_last_vocode_age_seconds{worker_id}
+ *   - tt_tts_scheduler_*{worker_id}: the engine scheduler's stats, only once a
+ *     worker has published them (engines without TtsScheduler::stats() never
+ *     do, so these series are then absent rather than zero)
  *
  * The `_total` series are cumulative counts exported as gauges: the shm
  * transport publishes an absolute value per scrape that the renderer Set()s,
@@ -58,7 +61,12 @@ class TtsWorkerMetricsRenderer : public IWorkerMetricsRenderer {
     // One gauge per BatchBucket, indexed by its enum value.
     std::array<prometheus::Gauge*, tts::BATCH_BUCKET_COUNT> audio_frames{};
     std::array<prometheus::Gauge*, tts::BATCH_BUCKET_COUNT> vocoder_chunks{};
+    // One gauge per SchedulerStat; null until the worker publishes stats.
+    std::array<prometheus::Gauge*, tts::SCHEDULER_STAT_COUNT> scheduler{};
   };
+
+  void renderSchedulerStats(const WorkerMetricsShm& shm, int workerId,
+                            WorkerGauges& g);
 
   prometheus::Family<prometheus::Gauge>* alive_family_{nullptr};
   prometheus::Family<prometheus::Gauge>* step_age_family_{nullptr};
@@ -68,6 +76,10 @@ class TtsWorkerMetricsRenderer : public IWorkerMetricsRenderer {
   prometheus::Family<prometheus::Gauge>* vocoder_chunks_family_{nullptr};
   prometheus::Family<prometheus::Gauge>* sample_rate_family_{nullptr};
   prometheus::Family<prometheus::Gauge>* vocode_age_family_{nullptr};
+  // Scheduler-stats families, registered on the first publish.
+  prometheus::Registry* registry_{nullptr};
+  std::array<prometheus::Family<prometheus::Gauge>*, tts::SCHEDULER_STAT_COUNT>
+      scheduler_families_{};
 
   std::unordered_map<int, WorkerGauges> gauges_;
 };

@@ -4,6 +4,7 @@
 #include "runtime/runners/blaze_runner/blaze_tts_scheduler_factory.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -320,6 +321,56 @@ engine_tts::TtsSchedulerParams makeEngineTtsParams(
   return params;
 }
 
+// TtsScheduler::stats() only exists in newer engines. The requires check keeps
+// this building against older ones, which then report no stats.
+template <typename Scheduler>
+bool copyEngineStats(const Scheduler& scheduler,
+                     tt::worker::tts::SchedulerStats& out) {
+  if constexpr (requires { scheduler.stats(); }) {
+    using Stat = tt::worker::tts::SchedulerStat;
+    const auto st = scheduler.stats();
+    const auto set = [&out](Stat stat, uint64_t value) {
+      out[static_cast<size_t>(stat)] = value;
+    };
+    set(Stat::LiveStreams, st.liveStreams);
+    set(Stat::RealtimeLimitMilli,
+        static_cast<uint64_t>(std::llround(
+            std::max(0.0, static_cast<double>(st.realtimeLimit)) * 1000.0)));
+    set(Stat::MeanPerCodeUs, st.meanPerCodeUs);
+    set(Stat::DecoderEstUs, st.decoderEstUs);
+    set(Stat::PrefillQueue, st.prefillQueue);
+    set(Stat::FirstChunkWaiting, st.firstChunkWaiting);
+    set(Stat::FirstChunkReady, st.firstChunkReady);
+    set(Stat::ActiveChunks, st.activeChunks);
+    set(Stat::PagesInFlight, st.pagesInFlight);
+    set(Stat::DecoderQueue, st.decoderQueue);
+    set(Stat::PrefillPages, st.prefillPages);
+    set(Stat::DecodePages, st.decodePages);
+    set(Stat::DecodePageRows, st.decodePageRows);
+    set(Stat::FirstChunksAdmitted, st.firstChunksAdmitted);
+    set(Stat::GateWaitUs, st.gateWaitUsTotal);
+    set(Stat::SlotWaitUs, st.slotWaitUsTotal);
+    set(Stat::PrefillsDone, st.prefillsDone);
+    set(Stat::PrefillUs, st.prefillUsTotal);
+    set(Stat::FirstChunksSlotted, st.firstChunksSlotted);
+    set(Stat::GateClosedMaxLiveUs, st.gateClosedUsMaxLive);
+    set(Stat::GateClosedUnmeasuredUs, st.gateClosedUsUnmeasured);
+    set(Stat::GateClosedRealtimeUs, st.gateClosedUsRealtime);
+    set(Stat::DecoderChunks, st.decoderChunks);
+    set(Stat::DecoderUs, st.decoderUsTotal);
+    set(Stat::FirstAudios, st.firstAudios);
+    set(Stat::FirstAudioUs, st.firstAudioUsTotal);
+    set(Stat::PacingUnderruns, st.pacingUnderruns);
+    set(Stat::RealtimeMisses, st.realtimeMisses);
+    set(Stat::StallUs, st.stallUsTotal);
+    return true;
+  } else {
+    (void)scheduler;
+    (void)out;
+    return false;
+  }
+}
+
 class RealTtsScheduler final : public tts_scheduler::ITtsScheduler {
  public:
   RealTtsScheduler(std::unique_ptr<engine_tts::TtsScheduler> scheduler,
@@ -330,6 +381,10 @@ class RealTtsScheduler final : public tts_scheduler::ITtsScheduler {
 
   void start() override { impl->start(); }
   void stop() override { impl->stop(); }
+
+  bool readStats(tt::worker::tts::SchedulerStats& out) const override {
+    return copyEngineStats(*impl, out);
+  }
 
   bool pushRequest(const tts_scheduler::SchedulerRequest& request) override {
     rememberRequest(request.requestId, request.taskId);
