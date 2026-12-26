@@ -38,8 +38,8 @@ namespace tt::services {
 // any audio, as a single request without audio would. A cancel
 // names the piece in flight and drops the rest. A piece that does not fit in
 // a full task queue is held and pushed again by retry() (called for every
-// delivered message, like the cancel retry): a stream that has started never
-// gets a 429.
+// delivered message and, when none comes, on a short timer, like the cancel
+// retry): a stream that has started never gets a 429.
 //
 // tryPush may throw: the task queue does for a task larger than one of its
 // messages, which no retry can cure. That ends the piece's stream with an

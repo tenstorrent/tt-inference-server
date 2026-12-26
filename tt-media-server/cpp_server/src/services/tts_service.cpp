@@ -4,6 +4,7 @@
 #include "services/tts_service.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -38,6 +39,11 @@ const char* finishReasonName(domain::tts::TtsFinishReason reason) {
   }
   return "unknown";
 }
+
+// How long an audio thread waits for a message before it retries what is
+// held. Short against the time a listener would notice between two pieces
+// of a text, long against the cost of a wake-up per idle thread.
+constexpr std::chrono::milliseconds kHeldRetryPeriod{20};
 
 }  // namespace
 
@@ -428,9 +434,18 @@ void TtsService::audioLoop(size_t workerIndex) {
   tt::ipc::tts::TtsAudioChunkMessage message;
   auto& drainMeter = tt::utils::TtsDrainMeter::instance();
   auto* drainSlot = drainMeter.registerThisThread();
-  while (running.load(std::memory_order_acquire) &&
-         queue->blockingPop(message)) {
-    tt::utils::TtsDrainMeter::onMessage(drainSlot, tt::utils::steadyNowUs());
+  using Pop = tt::ipc::tts::TtsAudioChunkQueue::Pop;
+  while (running.load(std::memory_order_acquire)) {
+    // Held cancels and held pieces are retried for every message, and on a
+    // quiet server by the clock: a piece that waits for room in the task
+    // queue must not also wait for some other stream's audio to arrive.
+    const Pop pop = queue->popWithin(message, kHeldRetryPeriod);
+    if (pop == Pop::Done) {
+      break;
+    }
+    if (pop == Pop::Message) {
+      tt::utils::TtsDrainMeter::onMessage(drainSlot, tt::utils::steadyNowUs());
+    }
     if (cancelForwarder) {
       cancelForwarder->retry();
     }
@@ -440,6 +455,9 @@ void TtsService::audioLoop(size_t workerIndex) {
       for (const uint32_t streamId : pieceRouter->retry()) {
         endRequest(streamId, domain::tts::TtsFinishReason::Error);
       }
+    }
+    if (pop == Pop::TimedOut) {
+      continue;
     }
     if (message.isFinal()) {
       finishRequest(message.task_id, message.finishReason());

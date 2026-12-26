@@ -4,8 +4,12 @@
 #include "ipc/tts_ipc.hpp"
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
+#include <chrono>
 #include <sstream>
+#include <string>
+#include <thread>
 
 namespace tt::ipc::tts {
 namespace {
@@ -52,6 +56,65 @@ TEST(TtsIpcFinish, ACancelledFinalIsCancelledWhateverElseIsSet) {
   auto message = TtsAudioChunkMessage::finish(1, TtsFinishReason::NoAudio);
   message.flags |= TtsAudioChunkMessage::FLAG_CANCELLED;
   EXPECT_EQ(overTheWire(message).finishReason(), TtsFinishReason::Cancelled);
+}
+
+// A queue of its own for each test, removed with it.
+struct AudioQueue {
+  std::string name = "tt_tts_ipc_test_" + std::to_string(::getpid());
+  TtsAudioChunkQueue queue{name, 8};
+  ~AudioQueue() { queue.remove(); }
+};
+
+using Pop = TtsAudioChunkQueue::Pop;
+using std::chrono::milliseconds;
+
+TEST(TtsAudioQueuePopWithin, TimesOutOnAQuietQueue) {
+  AudioQueue q;
+  TtsAudioChunkMessage out;
+  out.task_id = 99;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(q.queue.popWithin(out, milliseconds(30)), Pop::TimedOut);
+  const auto waited = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(waited, milliseconds(20));
+  EXPECT_LT(waited, milliseconds(5000));
+  EXPECT_EQ(out.task_id, 99u);  // untouched
+}
+
+TEST(TtsAudioQueuePopWithin, TakesAMessageThatIsWaiting) {
+  AudioQueue q;
+  TtsAudioChunkMessage in;
+  in.task_id = 7;
+  in.chunkIndex = 3;
+  in.samplesBf16 = {1, 2, 3};
+  ASSERT_TRUE(q.queue.push(in));
+  TtsAudioChunkMessage out;
+  EXPECT_EQ(q.queue.popWithin(out, milliseconds(5000)), Pop::Message);
+  EXPECT_EQ(out.task_id, 7u);
+  EXPECT_EQ(out.chunkIndex, 3u);
+  EXPECT_EQ(out.samplesBf16, in.samplesBf16);
+  EXPECT_EQ(q.queue.popWithin(out, milliseconds(1)), Pop::TimedOut);
+}
+
+TEST(TtsAudioQueuePopWithin, WakesForAMessageThatComesWhileItWaits) {
+  AudioQueue q;
+  std::thread worker([&q] {
+    std::this_thread::sleep_for(milliseconds(50));
+    q.queue.push(TtsAudioChunkMessage::finish(12));
+  });
+  TtsAudioChunkMessage out;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(q.queue.popWithin(out, milliseconds(10000)), Pop::Message);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, milliseconds(5000));
+  worker.join();
+  EXPECT_TRUE(out.isFinal());
+  EXPECT_EQ(out.task_id, 12u);
+}
+
+TEST(TtsAudioQueuePopWithin, ReportsTheEndMarker) {
+  AudioQueue q;
+  q.queue.shutdown();
+  TtsAudioChunkMessage out;
+  EXPECT_EQ(q.queue.popWithin(out, milliseconds(5000)), Pop::Done);
 }
 
 }  // namespace

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <istream>
 #include <memory>
@@ -277,6 +278,19 @@ class TtsAudioChunkQueue {
   bool blockingPop(TtsAudioChunkMessage& out) {
     queue->receive(out);
     return !out.isDone();
+  }
+  enum class Pop {
+    Message,
+    Done,      // the end marker: the queue is shutting down
+    TimedOut,  // nothing came within the time given; `out` is untouched
+  };
+  // Like blockingPop, but gives up after `timeout`, for a reader that has
+  // work to do while the queue is quiet.
+  Pop popWithin(TtsAudioChunkMessage& out, std::chrono::milliseconds timeout) {
+    if (!queue->timedReceive(out, timeout)) {
+      return Pop::TimedOut;
+    }
+    return out.isDone() ? Pop::Done : Pop::Message;
   }
   void shutdown() { queue->push(TtsAudioChunkMessage::done()); }
   void remove() { queue->remove(); }

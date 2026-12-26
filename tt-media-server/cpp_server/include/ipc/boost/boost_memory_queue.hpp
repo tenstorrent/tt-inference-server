@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <boost/date_time/posix_time/posix_time_types.hpp>
 #include <boost/interprocess/creation_tags.hpp>
 #include <boost/interprocess/ipc/message_queue.hpp>
 #include <boost/interprocess/streams/bufferstream.hpp>
+#include <chrono>
 #include <concepts>
 #include <cstring>
 #include <memory>
@@ -152,6 +154,31 @@ class MemoryQueue {
       queue_->receive(reinterpret_cast<char*>(&out), sizeof(MsgType), recv_size,
                       priority);
     }
+  }
+
+  // -- receive (blocking, for a limited time) -------------------------------
+
+  /** Waits up to `timeout` for a message. False when none came. */
+  bool timedReceive(MsgType& out, std::chrono::microseconds timeout) {
+    // The queue takes an absolute UTC time.
+    const ::boost::posix_time::ptime deadline =
+        ::boost::posix_time::microsec_clock::universal_time() +
+        ::boost::posix_time::microseconds(timeout.count());
+    bi_ipc::message_queue::size_type recv_size = 0;
+    unsigned int priority = 0;
+    if constexpr (Serializable<MsgType>) {
+      auto& buf = recvBuffer();
+      if (!queue_->timed_receive(buf.data(), buf.size(), recv_size, priority,
+                                 deadline))
+        return false;
+      bi_ipc::ibufferstream stream(buf.data(), recv_size);
+      out = MsgType::deserialize(stream);
+    } else {
+      if (!queue_->timed_receive(reinterpret_cast<char*>(&out), sizeof(MsgType),
+                                 recv_size, priority, deadline))
+        return false;
+    }
+    return true;
   }
 
   // -- drain ----------------------------------------------------------------
