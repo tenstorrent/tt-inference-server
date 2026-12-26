@@ -252,7 +252,7 @@ def build_automation_bench_config(
         venv_python=Path(provisioner.venv_python(WorkflowVenvType.AUTOMATION_BENCH)),
         checkout_dir=provisioner.venv_path(WorkflowVenvType.AUTOMATION_BENCH)
         / AUTOMATION_BENCH_DIR_NAME,
-        domains=list(cfg.domains),
+        domains=_automation_bench_domains(cfg),
         toolset=cfg.toolset,
         max_steps=cfg.max_steps,
         max_concurrent=_n_concurrent_trials(cfg),
@@ -262,6 +262,38 @@ def build_automation_bench_config(
         extra_body=dict(agent_kwargs.get("extra_body") or {}),
         timeout_sec=cfg.timeout_sec,
     )
+
+
+def _automation_bench_domains(cfg: Any) -> list[str]:
+    """``cfg.domains``, narrowed to ``AUTOMATION_BENCH_DOMAINS`` (comma-separated) when set.
+
+    The domains are independent task sets, so one eval can run as disjoint
+    shards, for example on two deployments: ``sales,marketing,operations`` on
+    one and ``support,finance,hr`` on the other. A narrowed run scores only its
+    own domains and nothing merges the shards' results: add their per-domain
+    counts (``automation_bench.per_domain`` in each ``result.json``) by hand.
+    An empty value counts as unset; the domains keep their configured order.
+    """
+    raw = os.environ.get("AUTOMATION_BENCH_DOMAINS", "")
+    if not raw.strip():
+        return list(cfg.domains)
+    wanted = {name.strip() for name in raw.split(",") if name.strip()}
+    if not wanted:
+        raise ValueError(f"AUTOMATION_BENCH_DOMAINS names no domain, got {raw!r}")
+    unknown = sorted(wanted - set(cfg.domains))
+    if unknown:
+        raise ValueError(
+            f"AUTOMATION_BENCH_DOMAINS has unknown domain(s) {', '.join(unknown)}; "
+            f"this task runs: {', '.join(cfg.domains)}"
+        )
+    domains = [domain for domain in cfg.domains if domain in wanted]
+    logger.warning(
+        "[agentic] AUTOMATION_BENCH_DOMAINS narrows %d domains to %s: a partial "
+        "run, its score covers only those domains, not the full task set",
+        len(cfg.domains),
+        ",".join(domains),
+    )
+    return domains
 
 
 def _agentic_venv_python() -> Optional[Path]:

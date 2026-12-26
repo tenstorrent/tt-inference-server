@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from llm_module.agentic import automation_bench
 from llm_module.drivers.agentic import (
     AutomationBenchAgenticDriver,
@@ -200,3 +202,93 @@ def test_requirements_pin_the_lock_verifiers():
     assert "verifiers==0.2.1" in lines
     assert "datasets==4.4.2" in lines
     assert len(AUTOMATION_BENCH_COMMIT) == 40
+
+
+class _FakeProvisioner:
+    """Stands in for the venv provisioner: no venv is built."""
+
+    def provision(self, venv_type):
+        return True
+
+    def venv_python(self, venv_type):
+        return "/opt/venvs/automation_bench/bin/python"
+
+    def venv_path(self, venv_type):
+        return Path("/opt/venvs/automation_bench")
+
+
+def _built_config(monkeypatch, tmp_path, *, domains_env=None, config=None):
+    """``build_automation_bench_config`` for one task, with AUTOMATION_BENCH_DOMAINS
+    set to *domains_env* (unset when None)."""
+    from llm_module import DriverContext, ServerConnection
+    from llm_module.drivers.agentic import build_automation_bench_config
+    from workflow_module import venv_provisioner
+
+    monkeypatch.setattr(venv_provisioner, "get_venv_provisioner", _FakeProvisioner)
+    if domains_env is None:
+        monkeypatch.delenv("AUTOMATION_BENCH_DOMAINS", raising=False)
+    else:
+        monkeypatch.setenv("AUTOMATION_BENCH_DOMAINS", domains_env)
+    task = _eval_task(config or AutomationBenchEvalConfig())
+    task.task_name = "automation_bench"
+    server = ServerConnection(
+        base_url="http://127.0.0.1",
+        service_port=8000,
+        model="ricursiveAI/Ripple-65B-Preview",
+    )
+    context = DriverContext(output_dir=tmp_path, device="SUPER_CLUSTER")
+    return build_automation_bench_config(task, server, context)
+
+
+def test_every_configured_domain_runs_when_the_env_var_is_unset(monkeypatch, tmp_path):
+    run_config = _built_config(monkeypatch, tmp_path)
+    assert run_config.domains == AUTOMATION_BENCH_DOMAINS
+
+
+def test_blank_env_var_counts_as_unset(monkeypatch, tmp_path):
+    # A dispatch passes ``AUTOMATION_BENCH_DOMAINS=`` to mean "not set".
+    for blank in ("", "   "):
+        run_config = _built_config(monkeypatch, tmp_path, domains_env=blank)
+        assert run_config.domains == AUTOMATION_BENCH_DOMAINS
+
+
+def test_env_var_narrows_the_domains_in_configured_order(monkeypatch, tmp_path):
+    run_config = _built_config(
+        monkeypatch, tmp_path, domains_env=" hr , sales,marketing "
+    )
+    assert run_config.domains == ["sales", "marketing", "hr"]
+    cmd = automation_bench.build_command(run_config)
+    assert _flag(cmd, "--domains") == "sales,marketing,hr"
+
+
+def test_two_shards_are_disjoint_and_together_the_full_set(monkeypatch, tmp_path):
+    first = _built_config(
+        monkeypatch, tmp_path, domains_env="sales,marketing,operations"
+    ).domains
+    second = _built_config(
+        monkeypatch, tmp_path, domains_env="support,finance,hr"
+    ).domains
+    assert not set(first) & set(second)
+    assert first + second == AUTOMATION_BENCH_DOMAINS
+
+
+def test_unknown_domain_names_the_env_var_and_the_allowed_domains(
+    monkeypatch, tmp_path
+):
+    with pytest.raises(ValueError) as err:
+        _built_config(monkeypatch, tmp_path, domains_env="sales,crm")
+    message = str(err.value)
+    assert "AUTOMATION_BENCH_DOMAINS" in message
+    assert "crm" in message
+    assert "sales, marketing, operations, support, finance, hr" in message
+
+
+def test_env_var_cannot_add_a_domain_the_task_does_not_configure(monkeypatch, tmp_path):
+    config = AutomationBenchEvalConfig(domains=["sales", "marketing"])
+    with pytest.raises(ValueError, match="hr"):
+        _built_config(monkeypatch, tmp_path, domains_env="sales,hr", config=config)
+
+
+def test_env_var_with_no_domain_names_is_an_error(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="AUTOMATION_BENCH_DOMAINS"):
+        _built_config(monkeypatch, tmp_path, domains_env=" , ")

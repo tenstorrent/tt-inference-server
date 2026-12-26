@@ -8975,3 +8975,53 @@ templates:
       # Kimi ships a custom tokenizer; AIPerf-driven sweeps (prefix-cache,
       # spec-decode, agentic-traces) must trust remote code to load it.
       tokenizer_trust_remote_code: true
+
+# GPU reference spec (bring-your-own server; see docs/gpu_workflows.md).
+# No TT device entry yet. Dense 65B (custom RicursiveForCausalLM: 4:1
+# sliding-window/global hybrid, gated attention, value residuals), BF16.
+# Served with vLLM on 8xH200 at 1Mi context, under the served name
+# ricursiveAI/Ripple-65B-Preview (`--served-model-name`; the card's serve.py
+# defaults to "ripple", which tau3's user simulator and verifier would not find).
+- weights:
+    - ricursiveAI/Ripple-65B-Preview
+  impl: tt_transformers
+  inference_engine: VLLM
+  device_model_specs:
+    - device: GPU
+      max_concurrency: 16
+      max_context: 1048576  # 1024 * 1024, the card's context (max_position_embeddings is 2Mi)
+      default_impl: true
+  status: EXPERIMENTAL
+  metadata:
+    ricursiveAI/Ripple-65B-Preview:
+      # Custom architecture (auto_map to the repo's configuration_ricursive.py).
+      tokenizer_trust_remote_code: true
+      reasoning_parser_name: ripple
+      tool_call_parser_name: ripple
+
+# Ripple-65B-Preview on Blaze (SUPER_CLUSTER, as the other blaze entries). Remote-served like the
+# other blaze entries: evaluated against the deployment's OpenAI-compatible
+# frontend via `--server-url`; the device entry only lets the model resolve
+# through MODEL_SPECS / EVAL_CONFIGS and the benchmark sweep, no local serving.
+# Nine users (the blaze deployment's slots), each with the card's 1Mi window;
+# the eval config's SUPER_CLUSTER overrides scale concurrency to them.
+# Parsers as the GPU reference's (the model card's ripple reasoning and
+# tool-call formats).
+- weights:
+    - ricursiveAI/Ripple-65B-Preview
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 9
+      max_context: 1048576  # 1024 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    ricursiveAI/Ripple-65B-Preview:
+      remote_api_model: ricursiveAI/Ripple-65B-Preview
+      tokenizer_trust_remote_code: true
+      reasoning_parser_name: ripple
+      tool_call_parser_name: ripple

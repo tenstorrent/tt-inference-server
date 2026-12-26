@@ -16772,6 +16772,211 @@ _eval_config_list = [
             ),
         ],
     ),
+    # Ripple-65B-Preview GPU reference (8xH200, vLLM, BF16, 1Mi context;
+    # served as ricursiveAI/Ripple-65B-Preview). Sampling is
+    # the checkpoint's generation_config.json (temperature 1.0, top_p 0.95);
+    # the card gives no other. The template has no thinking switch or
+    # reasoning-effort levels. Published scores are the card's instruct table,
+    # which notes that Terminal-Bench is hard to replicate and does not give
+    # its tau3 harness; it has no AutomationBench score. GPU reference scores
+    # are from #5786. The SUPER_CLUSTER (blaze) overrides
+    # scale request and trial concurrency to that deployment's 9 slots (tau3
+    # 4: its agent, user simulator and verifier share them).
+    EvalConfig(
+        hf_model_repo="ricursiveAI/Ripple-65B-Preview",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=85.2,
+                    published_score_ref="https://huggingface.co/ricursiveAI/Ripple-65B-Preview",
+                    gpu_reference_score=86.36,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883363276",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                model_kwargs={
+                    "max_length": 1024 * 1024,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "max_gen_toks": 128 * 1024,
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "stream": "true",
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+                device_overrides={"SUPER_CLUSTER": {"max_concurrent": 9}},
+            ),
+            EvalTask(
+                task_name="terminal_bench_2_1",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Card: Terminal-Bench 2.1, self-reported 80.52; the
+                    # Terminus 2 row also reads 80.5.
+                    published_score=80.5,
+                    published_score_ref="https://huggingface.co/ricursiveAI/Ripple-65B-Preview",
+                    gpu_reference_score=72.73,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883377770",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench-2-1",
+                    agent="terminus-2",
+                    # Below Docker's ~30 default network pools (one per trial).
+                    n_concurrent_trials=28,
+                    n_attempts=1,
+                    n_tasks=89,
+                    agent_timeout_sec=2 * 60 * 60,
+                    agent_kwargs={
+                        "parser_name": "json",
+                        "temperature": 1.0,
+                        "model_info": {
+                            "max_input_tokens": 896 * 1024,
+                            "max_output_tokens": 128 * 1024,
+                        },
+                        "llm_kwargs": {
+                            "top_p": 0.95,
+                            "max_tokens": 128 * 1024,
+                            "timeout": 60 * 60,
+                        },
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                },
+            ),
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Card: tau3-bench banking 31.27 (harness not given).
+                    published_score=31.27,
+                    published_score_ref="https://huggingface.co/ricursiveAI/Ripple-65B-Preview",
+                    gpu_reference_score=23.71,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883379764",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.10,
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    n_concurrent_trials=14,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=3600,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 1.0,
+                        "llm_args_json": '{"top_p": 0.95}',
+                        "max_steps": 200,
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 120,
+                    },
+                    # The user simulator and the NL-assertion verifier are the
+                    # model under test, as for the other tau3 GPU references.
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/ricursiveAI/Ripple-65B-Preview",
+                    },
+                    prepull_images=["python:3.12-slim"],
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/ricursiveAI/Ripple-65B-Preview",
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 20,
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 4}}
+                },
+            ),
+            EvalTask(
+                task_name="automation_bench",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=41.17,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5786#issuecomment-7883382058",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=AutomationBenchEvalConfig(
+                    domains=list(AUTOMATION_BENCH_DOMAINS),
+                    toolset="api",
+                    max_steps=50,
+                    # One in-flight request per task.
+                    n_concurrent_trials=32,
+                    agent_kwargs={
+                        # max_tokens caps each call: on the blaze 1P3D one task's call (70,400-token prompt)
+                        # generated without stopping (~326K tokens per 30-min client timeout, resent each
+                        # time), so the run never ended. Other calls used ~3K output tokens.
+                        "extra_body": {
+                            "temperature": 1.0,
+                            "top_p": 0.95,
+                            "max_tokens": 32768,
+                        },
+                    },
+                    task_names_map={
+                        # The first two tasks of each scored domain.
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "sales.multi_hop_lookup",
+                            "sales.negative_selection",
+                            "marketing.social_engagement_response",
+                            "marketing.lead_enrichment",
+                            "operations.asana_fire_drill",
+                            "operations.trello_basecamp_compliance",
+                            "support.zendesk_sf_case_sync",
+                            "support.helpscout_jira_bugs",
+                            "finance.invoice_email_extract",
+                            "finance.expense_anomaly_detection",
+                            "hr.offboarding_automation",
+                            "hr.training_compliance",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                },
+            ),
+        ],
+    ),
     # Mistral Large 4 GPU references. TB 4.1, DeepSWE and CWE-bench: 8xB300
     # vLLM serving the base FP8 checkpoint, 1M context. GPQA and ChartQA Pro:
     # 8xH200 TP8 serving AMD's Quark MXFP4 checkpoint
