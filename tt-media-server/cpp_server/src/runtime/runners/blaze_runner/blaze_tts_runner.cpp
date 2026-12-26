@@ -583,10 +583,12 @@ void BlazeTtsRunner::maybeFinalizeCompletedSlot(uint32_t slotId) {
   if (slot->audioSamples == 0) {
     // The model ended speech before its first code. Not a success: the
     // client gets an error status and the capture counts it as an error.
+    // Said as NoAudio and not as Error so that the service can tell it from
+    // a failure: for one piece of a split text it goes on with the next.
     TT_LOG_WARN(
         "[BlazeTtsRunner] taskId={} slotId={} completed with no audio",
         slot->task_id, slotId);
-    sendFinish(slot->task_id, domain::tts::TtsFinishReason::Error,
+    sendFinish(slot->task_id, domain::tts::TtsFinishReason::NoAudio,
                "TTS generation finished without audio", slotId);
     return;
   }

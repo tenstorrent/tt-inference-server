@@ -185,6 +185,59 @@ TEST(TtsPieceRouter, AnErrorInAPieceEndsTheStreamAndDropsTheRest) {
   }
 }
 
+// A piece can come back with no audio: the model has nothing to say for a
+// lone symbol or an ellipsis. That piece is skipped; the rest of the text is
+// still spoken.
+TEST(TtsPieceRouter, APieceWithNoAudioDoesNotEndTheStream) {
+  for (const size_t empty : {0u, 1u, 2u}) {  // first, middle, last piece
+    Harness h;
+    h.start({"one.", "two.", "three."});
+    for (size_t k = 0; k < 3; ++k) {
+      EXPECT_TRUE(h.client.finals.empty()) << "before piece " << k;
+      ASSERT_EQ(h.queue.size(), 1u) << "piece " << k << " was not sent";
+      if (k == empty) {
+        h.runOne(0, TtsFinishReason::NoAudio);
+      } else {
+        h.runOne(2);
+      }
+    }
+    EXPECT_EQ(h.client.finals,
+              std::vector<TtsFinishReason>{TtsFinishReason::Completed})
+        << "empty piece " << empty;
+    EXPECT_EQ(h.client.chunkIndices, (std::vector<uint32_t>{0, 1, 2, 3}));
+    EXPECT_EQ(h.router.streams(), 0u);
+  }
+}
+
+// As an unsplit request without audio ends: with an error. But only once
+// every piece has had its turn.
+TEST(TtsPieceRouter, AStreamWithNoAudioAtAllEndsWithAnError) {
+  Harness h;
+  h.start({"...", "*", ":)"});
+  for (size_t k = 0; k < 3; ++k) {
+    EXPECT_TRUE(h.client.finals.empty()) << "before piece " << k;
+    ASSERT_EQ(h.queue.size(), 1u) << "piece " << k << " was not sent";
+    h.runOne(0, TtsFinishReason::NoAudio);
+  }
+  EXPECT_EQ(h.client.finals,
+            std::vector<TtsFinishReason>{TtsFinishReason::Error});
+  EXPECT_TRUE(h.client.chunkIndices.empty());
+  EXPECT_EQ(h.router.streams(), 0u);
+}
+
+TEST(TtsPieceRouter, AFailureAfterAPieceWithNoAudioStillEndsTheStream) {
+  for (const auto reason :
+       {TtsFinishReason::Error, TtsFinishReason::Cancelled}) {
+    Harness h;
+    h.start({"...", "two.", "three."});
+    h.runOne(0, TtsFinishReason::NoAudio);
+    h.runOne(1, reason);
+    EXPECT_EQ(h.client.finals, std::vector<TtsFinishReason>{reason});
+    EXPECT_EQ(h.queue.size(), 0u);  // the third piece never goes out
+    EXPECT_EQ(h.router.streams(), 0u);
+  }
+}
+
 TEST(TtsPieceRouter, CancelMidPieceCancelsThePieceInFlightAndDropsTheRest) {
   Harness h;
   h.start({"one.", "two.", "three."});

@@ -120,11 +120,15 @@ struct TtsAudioChunkMessage {
   static constexpr uint32_t FLAG_ERROR = 2;
   static constexpr uint32_t FLAG_DONE = 4;
   static constexpr uint32_t FLAG_CANCELLED = 8;
+  // Set together with FLAG_ERROR: the task ended without audio, and nothing
+  // else went wrong.
+  static constexpr uint32_t FLAG_NO_AUDIO = 16;
 
   bool isFinal() const { return (flags & FLAG_FINAL) != 0; }
   bool isError() const { return (flags & FLAG_ERROR) != 0; }
   bool isDone() const { return (flags & FLAG_DONE) != 0; }
   bool isCancelled() const { return (flags & FLAG_CANCELLED) != 0; }
+  bool isNoAudio() const { return (flags & FLAG_NO_AUDIO) != 0; }
 
   static TtsAudioChunkMessage fromDomainChunk(
       uint32_t taskId, const domain::tts::TtsAudioChunk& chunk) {
@@ -156,6 +160,9 @@ struct TtsAudioChunkMessage {
       case domain::tts::TtsFinishReason::Error:
         message.flags |= FLAG_ERROR;
         break;
+      case domain::tts::TtsFinishReason::NoAudio:
+        message.flags |= FLAG_ERROR | FLAG_NO_AUDIO;
+        break;
     }
     return message;
   }
@@ -171,7 +178,8 @@ struct TtsAudioChunkMessage {
       return domain::tts::TtsFinishReason::Cancelled;
     }
     if (isError()) {
-      return domain::tts::TtsFinishReason::Error;
+      return isNoAudio() ? domain::tts::TtsFinishReason::NoAudio
+                         : domain::tts::TtsFinishReason::Error;
     }
     return domain::tts::TtsFinishReason::Completed;
   }

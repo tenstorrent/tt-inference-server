@@ -33,6 +33,7 @@ const char* finishReasonName(domain::tts::TtsFinishReason reason) {
     case domain::tts::TtsFinishReason::Cancelled:
       return "cancelled";
     case domain::tts::TtsFinishReason::Error:
+    case domain::tts::TtsFinishReason::NoAudio:  // ended as Error, see below
       return "error";
   }
   return "unknown";
@@ -489,6 +490,10 @@ void TtsService::finishRequest(uint32_t taskId,
       taskId = routed->streamId;
       reason = routed->reason;
     }
+  }
+  if (reason == domain::tts::TtsFinishReason::NoAudio) {
+    // Not a piece of a split text: a request that gave no audio has failed.
+    reason = domain::tts::TtsFinishReason::Error;
   }
   endRequest(taskId, reason);
 }

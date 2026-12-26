@@ -122,6 +122,11 @@ enum class TtsFinishReason {
   Completed,
   Cancelled,
   Error,
+  // The task ran to its end and the model gave no audio for it. Said by a
+  // worker to the service only. The service ends a request with Error for it,
+  // as before, unless the task was one piece of a split text: then the next
+  // piece is spoken (see TtsPieceRouter). A client never sees this value.
+  NoAudio,
 };
 
 using TtsEvent = std::variant<TtsAudioChunk, TtsFinishReason>;

@@ -25,6 +25,7 @@ const char* finishReasonLabel(TtsFinishReason reason) {
     case TtsFinishReason::Cancelled:
       return "cancelled";
     case TtsFinishReason::Error:
+    case TtsFinishReason::NoAudio:  // the service passes it on as Error
       return "error";
   }
   return "unknown";
@@ -43,6 +44,7 @@ drogon::HttpResponsePtr noAudioResponse(TtsFinishReason reason) {
                            "TTS generation finished without audio",
                            "server_error", Json::nullValue, "empty_audio");
     case TtsFinishReason::Error:
+    case TtsFinishReason::NoAudio:
       break;
   }
   return errorResponse(drogon::k500InternalServerError,

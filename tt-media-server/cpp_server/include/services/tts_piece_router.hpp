@@ -31,7 +31,11 @@ namespace tt::services {
 // the piece before it freed.
 //
 // A piece that ends with an error or is cut ends the stream with that reason,
-// as a single request would end; the pieces after it are dropped. A cancel
+// as a single request would end; the pieces after it are dropped. A piece
+// that ends without audio (NoAudio: the model has nothing to say for a lone
+// symbol or an ellipsis) is not a failure of the text: the stream goes on
+// with the next piece, and ends with an error only when no piece of it gave
+// any audio, as a single request without audio would. A cancel
 // names the piece in flight and drops the rest. A piece that does not fit in
 // a full task queue is held and pushed again by retry() (called for every
 // delivered message, like the cancel retry): a stream that has started never
@@ -59,8 +63,10 @@ class TtsPieceRouter {
   struct Final {
     uint32_t streamId;
     bool streamEnds;  // false: the next piece is on its way, say nothing
-    // What the stream ends with. Not always what its last piece ended with: a
-    // stream whose next piece cannot be pushed ends with an error.
+    // When streamEnds, what it ends with: Completed, Cancelled or Error. Not
+    // always what its last piece ended with: a stream whose next piece cannot
+    // be pushed ends with an error, and one whose last piece gave no audio
+    // has completed if an earlier piece gave some.
     domain::tts::TtsFinishReason reason;
   };
 
@@ -118,8 +124,17 @@ class TtsPieceRouter {
       }
       streamId = owner_.at(taskId);
       owner_.erase(taskId);
-      if (reason != domain::tts::TtsFinishReason::Completed ||
-          s->rest.empty()) {
+      using domain::tts::TtsFinishReason;
+      if (reason == TtsFinishReason::Completed) {
+        s->spoke = true;
+      }
+      const bool pieceRan = reason == TtsFinishReason::Completed ||
+                            reason == TtsFinishReason::NoAudio;
+      if (!pieceRan || s->rest.empty()) {
+        if (pieceRan) {
+          reason =
+              s->spoke ? TtsFinishReason::Completed : TtsFinishReason::Error;
+        }
         streams_.erase(streamId);
         open_.store(streams_.size(), std::memory_order_release);
         return Final{streamId, true, reason};
@@ -229,6 +244,7 @@ class TtsPieceRouter {
     uint32_t current = 0;   // task id of the piece in flight (or held)
     uint32_t base = 0;      // stream index of the current piece's chunk 0
     uint32_t next = 0;      // one past the highest stream index delivered
+    bool spoke = false;     // a piece has completed with audio
   };
 
   // Caller holds mutex_.
