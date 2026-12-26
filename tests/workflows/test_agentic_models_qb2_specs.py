@@ -53,6 +53,12 @@ QB2_IMPLS = {
     "nemochonk_nano_qb2": ("mistralai/NemoChonk-Nano-95B-A7B-Preview", True),
 }
 
+# Single-card agentic-models impls: impl_id -> (HF repo, device, default on that device). Each links at
+# its own agentic-models revision.
+SINGLE_CARD_IMPLS = {
+    "gemma4_12b_p300": ("google/gemma-4-12B-it", DeviceTypes.P300, True),
+}
+
 
 def _p300x2_specs():
     return [
@@ -100,12 +106,13 @@ def test_agentic_models_impls_link_at_their_own_revision():
         for impl_id, impl in _IMPL_REGISTRY.items()
         if impl.repo_url == AGENTIC_MODELS_URL
     }
-    assert set(agentic) == set(QB2_IMPLS)
+    assert set(agentic) == set(QB2_IMPLS) | set(SINGLE_CARD_IMPLS)
     assert {
         impl.code_revision
         for impl_id, impl in agentic.items()
         if impl_id
         not in ("nanbeige43_33b_qb2", "inkling2_mini_qb2", "nemochonk_nano_qb2")
+        and impl_id not in SINGLE_CARD_IMPLS
     } == {AGENTIC_MODELS_QB2_REVISION}
     assert agentic["inkling2_mini_qb2"].code_revision == AGENTIC_MODELS_INKLING_REVISION
     tt_metal = [
@@ -114,6 +121,28 @@ def test_agentic_models_impls_link_at_their_own_revision():
         if impl.repo_url == "https://github.com/tenstorrent/tt-metal"
     ]
     assert tt_metal and all(impl.code_revision is None for impl in tt_metal)
+
+
+@pytest.mark.parametrize("impl_id", sorted(SINGLE_CARD_IMPLS))
+def test_single_card_impl_is_default_only_where_it_is_the_only_impl(impl_id):
+    repo, device, default = SINGLE_CARD_IMPLS[impl_id]
+    specs = [
+        spec
+        for template in load_templates_from_yaml(DEV_LLM_SPECS_PATH)
+        for spec in template.expand_to_specs()
+        if spec.device_type == device and spec.hf_model_repo == repo
+    ]
+    ours = next(s for s in specs if s.impl.impl_id == impl_id)
+    others = [s for s in specs if s.impl.impl_id != impl_id]
+    assert ours.device_model_spec.default_impl is default
+    assert default is (not others)
+    resolved = resolve_model_spec(specs, model=repo, device=device.name.lower())
+    assert resolved.impl.impl_id == impl_id
+    assert is_agentic_models_impl(ours.impl)
+    assert (
+        ours.impl.code_revision
+        and ours.impl.code_revision != AGENTIC_MODELS_QB2_REVISION
+    )
 
 
 def _spec(impl, tt_metal_commit, **pins):
@@ -245,7 +274,7 @@ def test_agentic_models_impl_is_recognised_by_its_repository():
         impl_id
         for impl_id, impl in _IMPL_REGISTRY.items()
         if is_agentic_models_impl(impl)
-    } == set(QB2_IMPLS)
+    } == set(QB2_IMPLS) | set(SINGLE_CARD_IMPLS)
     assert not is_agentic_models_impl(None)
 
 

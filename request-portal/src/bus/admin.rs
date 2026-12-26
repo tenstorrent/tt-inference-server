@@ -95,7 +95,8 @@ fn properties(
     c
 }
 
-/// The task topics, then the completions topic.
+/// The task topics, the completions topic, then the topic of job calls if
+/// there is one.
 pub fn topic_specs(config: &Config) -> Vec<TopicSpec> {
     let mut specs: Vec<TopicSpec> = config
         .topics
@@ -114,6 +115,14 @@ pub fn topic_specs(config: &Config) -> Vec<TopicSpec> {
         replication_factor: c.replication_factor,
         config: properties(c.retention, c.max_message_bytes, &c.config),
     });
+    if let Some(j) = &config.jobs {
+        specs.push(TopicSpec {
+            name: j.topic.clone(),
+            partitions: j.partitions,
+            replication_factor: j.replication_factor,
+            config: properties(j.retention, j.max_message_bytes, &j.config),
+        });
+    }
     specs
 }
 

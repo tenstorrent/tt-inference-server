@@ -616,6 +616,18 @@ inkling2_mini_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_INKLING_REVISION,
 )
 
+# google/gemma-4-12B-it TP2 on one p300 card (1x2 mesh): its own agentic-models package
+# gemma_4_12b_it_p300, separate from the QB2 package gemma_4_12b_it above.
+# agentic-models #575 (merged as b60ec2c4).
+AGENTIC_MODELS_GEMMA4_12B_P300_REVISION = "b60ec2c4ffdc24d06a06de677c0a66023cb1fd00"
+gemma4_12b_p300_impl = ImplSpec(
+    impl_id="gemma4_12b_p300",
+    impl_name="gemma4-12b-p300",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/gemma_4_12b_it_p300/vllm",
+    code_revision=AGENTIC_MODELS_GEMMA4_12B_P300_REVISION,
+)
+
 # mistralai/NemoChonk-Nano-95B-A7B-Preview TP4 (hybrid MoE, 512 experts / 10 active)
 nemochonk_nano_qb2_impl = ImplSpec(
     impl_id="nemochonk_nano_qb2",
@@ -714,6 +726,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
+    "gemma4_12b_p300": gemma4_12b_p300_impl,
     "nemochonk_nano_qb2": nemochonk_nano_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,

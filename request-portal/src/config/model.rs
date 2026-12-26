@@ -46,6 +46,10 @@ pub struct Config {
     pub completions: CompletionsConfig,
     #[serde(default)]
     pub routes: Vec<RouteConfig>,
+    /// Calls about jobs that exist. Without it the sender has no job routes
+    /// and the processor answers no job calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<JobsConfig>,
     #[serde(default)]
     pub upstreams: BTreeMap<String, UpstreamConfig>,
     #[serde(default)]
@@ -375,6 +379,92 @@ impl Default for CompletionsConfig {
     }
 }
 
+// ----------------------------------------------------------------- jobs ----
+
+/// Calls about a job that already exists: status, download, cancel, delete,
+/// list. An inference server keeps its jobs in its own memory, so the sender
+/// sends such a call to every processor, each asks the inference server next
+/// to it, and the one that holds the job answers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobsConfig {
+    /// The topic job calls travel on. Every processor reads all of it, and
+    /// every sender reads it for the processors' presence.
+    pub topic: String,
+    pub partitions: u32,
+    pub replication_factor: u16,
+    pub retention: Dur,
+    pub max_message_bytes: Size,
+    pub config: BTreeMap<String, String>,
+    /// Processor: the inference server this processor stands in front of, the
+    /// only one it answers job calls for.
+    pub upstream: Option<String>,
+    /// Processor: job calls run at once. They do not take a topic's slots, so
+    /// a status poll never waits behind a generation.
+    pub concurrency: usize,
+    /// Processor: how often it says that it is there.
+    pub heartbeat: Dur,
+    /// Sender: how long a job call waits for the processors' answers.
+    pub timeout: Dur,
+    /// Sender: the largest body of a job call.
+    pub max_body_bytes: Size,
+    /// Sender: a processor that has said nothing for this long is away.
+    pub processor_timeout: Dur,
+    /// Sender: how long after a processor went away a job nobody has is
+    /// answered `503` rather than `404`: it may have been on that server.
+    pub departure_grace: Dur,
+    /// Sender: stable processor IDs required for an authoritative negative result.
+    pub expected_processors: Vec<String>,
+    /// Sender: maximum wait for a targeted poll before discovery.
+    pub owner_poll_timeout: Dur,
+    /// Sender: combined byte budget for job list responses.
+    pub max_list_bytes: Size,
+    /// Maximum live status-poll hints per sender. Zero disables caching.
+    pub owner_cache_capacity: usize,
+    pub routes: Vec<JobRouteConfig>,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            topic: "request-portal.jobs".into(),
+            partitions: 1,
+            replication_factor: 1,
+            retention: Dur::mins(5),
+            max_message_bytes: Size::mib(2),
+            config: BTreeMap::new(),
+            upstream: None,
+            concurrency: 16,
+            heartbeat: Dur::secs(1),
+            timeout: Dur::secs(30),
+            max_body_bytes: Size::mib(1),
+            processor_timeout: Dur::secs(5),
+            departure_grace: Dur::mins(2),
+            expected_processors: Vec::new(),
+            owner_poll_timeout: Dur::millis(250),
+            max_list_bytes: Size::mib(64),
+            owner_cache_capacity: 16_384,
+            routes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobRouteConfig {
+    pub name: String,
+    /// Path patterns of calls about one job. Each has exactly one `{job}`
+    /// segment, the job id; `*` is one more segment, a trailing `**` the rest.
+    pub paths: Vec<String>,
+    /// A read-only path that answers 2xx on the server that holds the job and
+    /// 404 on the others, e.g. `/v1/jobs/{job}`.
+    pub probe: String,
+    /// Literal paths that list jobs. Every server is asked and the JSON
+    /// arrays are joined. Checked before `paths`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<String>,
+}
+
 // --------------------------------------------------------------- routes ----
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -430,6 +520,9 @@ pub struct HeaderMatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamConfig {
+    /// Other media servers in this processor's data center, sharing the same settings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_urls: Vec<String>,
     /// Base URL of the inference server; a base path is allowed.
     pub url: String,
     #[serde(default = "default_connect_timeout")]

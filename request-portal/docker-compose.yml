@@ -2,8 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-# The whole thing on one machine: Redpanda, the request portal (sender and
-# processor) and a stand-in inference server.
+# The whole thing on one machine: Redpanda, the request portal (a sender and
+# two processors) and two stand-in inference servers, each with its own
+# processor next to it.
 #
 #   docker compose up --build
 #   curl -s localhost:8090/v1/images/generations \
@@ -12,14 +13,22 @@
 #        -H 'content-type: application/json' -d '{"prompt": "urgent"}'     # the priority lane
 #   curl -s localhost:9902/metrics | grep portal_sender_overhead            # what the portal adds
 #
-#   docker compose up --scale processor=3          # more processors share the topics' partitions
 #
-# To use a real inference server instead of the mock, point MEDIA_SERVER_URL at
-# it (and drop the mock-inference service).
+# A job lives on the server that accepted it. Submit one, then ask about it:
+# the sender sends the question to both processors and the one whose server
+# has the job answers (`x-mock-replica` says which server that is).
+#
+#   id=$(curl -s localhost:8090/v1/generations/demo/video \
+#        -H 'content-type: application/json' -d '{"prompt": "a cat"}' | sed 's/.*"id":"\([^"]*\)".*/\1/')
+#   curl -si localhost:8090/v1/jobs/$id                      # status, from the owner
+#   curl -s  localhost:8090/v1/jobs/$id/content/0 -o out.mp4 # download
+#   curl -s  localhost:8090/v1/jobs                           # both servers' jobs
+#
+# To use a real inference server instead of a mock, point the processor next
+# to it at it with MEDIA_SERVER_URL.
 
 x-portal-env: &portal-env
   REQUEST_PORTAL_KAFKA_BROKERS: redpanda:9092
-  MEDIA_SERVER_URL: ${MEDIA_SERVER_URL:-http://mock-inference:18000}
 
 services:
   redpanda:
@@ -55,10 +64,12 @@ services:
       redpanda: { condition: service_healthy }
     restart: "no"
 
-  mock-inference:
+  mock-inference-a: &mock
     image: tt-request-portal-mock
     build: { context: ., target: mock-inference }
-    command: ["--listen", "0.0.0.0:18000", "--delay-ms", "200", "--response-bytes", "2048"]
+    command: ["--listen", "0.0.0.0:18000", "--delay-ms", "200", "--response-bytes", "2048", "--jobs"]
+
+  mock-inference-b: *mock
 
   sender:
     image: tt-request-portal-sender
@@ -75,10 +86,24 @@ services:
       timeout: 5s
       retries: 20
 
-  processor:
+  # One processor next to each inference server: it is the only one that calls
+  # that server, so it can answer for the jobs the server holds.
+  processor-a:
     image: tt-request-portal-processor
     build: { context: ., target: processor }
-    environment: *portal-env
+    environment:
+      <<: *portal-env
+      MEDIA_SERVER_URL: ${MEDIA_SERVER_URL:-http://mock-inference-a:18000}
     depends_on:
       topics: { condition: service_completed_successfully }
-      mock-inference: { condition: service_started }
+      mock-inference-a: { condition: service_started }
+
+  processor-b:
+    image: tt-request-portal-processor
+    build: { context: ., target: processor }
+    environment:
+      <<: *portal-env
+      MEDIA_SERVER_URL: ${MEDIA_SERVER_URL_B:-http://mock-inference-b:18000}
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      mock-inference-b: { condition: service_started }
