@@ -81,6 +81,7 @@ _ENGINE_LABELS = {
     InferenceEngine.VLLM: "vLLM",
     InferenceEngine.MEDIA: "MEDIA",
     InferenceEngine.FORGE: "FORGE",
+    InferenceEngine.TRAINING: "TRAINING",
 }
 
 

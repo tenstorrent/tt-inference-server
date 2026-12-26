@@ -131,8 +131,10 @@ def compute_default_engine_per_model(specs: Iterable[ModelSpec]) -> Dict[str, st
     """
     by_model: Dict[str, set] = defaultdict(set)
     for spec in specs:
-        engine_label = _mapper_for(spec).engine
-        by_model[model_name_from_spec(spec)].add(engine_label)
+        mapper = MAPPERS.get(_spec_engine_value(spec))
+        if mapper is None:
+            continue
+        by_model[model_name_from_spec(spec)].add(mapper.engine)
 
     out: Dict[str, str] = {}
     for model_name, engines in by_model.items():
