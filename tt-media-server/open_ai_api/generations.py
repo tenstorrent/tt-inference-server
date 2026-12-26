@@ -6,6 +6,7 @@
 serves, and the jobs it creates under /v1/jobs. Spec:
 docs/api/openapi/."""
 
+import os
 import time
 from typing import Annotated, Any, Optional, Union
 
@@ -19,7 +20,6 @@ from fastapi.responses import FileResponse
 from model_services.generation_service import (
     IMAGE_FORMATS,
     GenerationService,
-    read_manifest,
 )
 from pydantic import BaseModel, Field
 from resolver.service_resolver import service_resolver
@@ -121,9 +121,8 @@ def _outputs(service: GenerationService, job_id: str) -> Optional[list[dict]]:
     result_path = service.get_job_result_path(job_id)
     if result_path is None:
         return None
-    try:
-        outputs = read_manifest(result_path)
-    except FileNotFoundError:
+    outputs = service.available_outputs(job_id, result_path)
+    if outputs is None:
         return None
     return [
         {
@@ -149,7 +148,9 @@ def _job(service: GenerationService, metadata: dict) -> Optional[Job]:
     if metadata["status"] == "completed":
         outputs = _outputs(service, metadata["id"])
         if outputs is None:
-            return None
+            metadata = service.get_job_metadata(metadata["id"])
+            if not metadata or metadata["status"] != "failed":
+                return None
     return Job.from_metadata(metadata, settings.job_retention_seconds, outputs)
 
 
@@ -290,16 +291,16 @@ def get_job_content(
     result_path = service.get_job_result_path(job_id)
     if result_path is None:
         raise HTTPException(status_code=404, detail=_OUTPUTS_GONE)
-    try:
-        outputs = read_manifest(result_path)
-    except FileNotFoundError:
+    outputs = service.available_outputs(job_id, result_path)
+    if outputs is None:
         raise HTTPException(status_code=404, detail=_OUTPUTS_GONE)
     if index >= len(outputs):
         raise HTTPException(status_code=404, detail=f"Job has {len(outputs)} outputs")
     output = outputs[index]
-    return FileResponse(
-        f"{result_path}/{output['file']}", media_type=output["content_type"]
-    )
+    path = f"{result_path}/{output['file']}"
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail=_OUTPUTS_GONE)
+    return FileResponse(path, media_type=output["content_type"])
 
 
 @router.post(
