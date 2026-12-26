@@ -11,8 +11,10 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace tt::services {
@@ -22,14 +24,20 @@ using domain::tts::TtsFinishReason;
 using domain::tts::TtsTask;
 
 // The worker task queue: bounded, and it can be made to refuse everything.
+// Like the real one it throws for a task it can never take (one larger than a
+// queue message); here that is the task with the text `tooLarge`.
 struct FakeQueue {
   size_t capacity = 64;
+  std::string tooLarge;
   std::mutex mutex;
   std::deque<TtsTask> items;
   std::vector<uint32_t> pushed;  // task ids, in push order
 
   bool tryPush(const TtsTask& task) {
     std::lock_guard<std::mutex> lock(mutex);
+    if (!tooLarge.empty() && task.text == tooLarge) {
+      throw std::length_error("task larger than a queue message");
+    }
     if (items.size() >= capacity) {
       return false;
     }
@@ -95,7 +103,7 @@ struct Harness {
     if (auto r = router.onFinal(taskId, reason)) {
       ASSERT_EQ(r->streamId, stream);
       if (r->streamEnds) {
-        client.finals.push_back(reason);
+        client.finals.push_back(r->reason);
       }
     }
   }
@@ -221,11 +229,11 @@ TEST(TtsPieceRouter, AFullQueueHoldsTheNextPieceInsteadOfEndingTheStream) {
 
   EXPECT_TRUE(h.client.finals.empty());  // no error, no end
   EXPECT_EQ(h.router.held(), 1u);
-  h.router.retry();
+  EXPECT_TRUE(h.router.retry().empty());
   EXPECT_EQ(h.router.held(), 1u);  // still full: still held, in order
 
   h.queue.capacity = 64;
-  h.router.retry();
+  EXPECT_TRUE(h.router.retry().empty());
   EXPECT_EQ(h.router.held(), 0u);
   ASSERT_EQ(h.queue.size(), 1u);
   EXPECT_EQ(h.queue.items.front().text, "two.");
@@ -247,7 +255,7 @@ TEST(TtsPieceRouter, CancelWhileTheNextPieceIsHeldDropsIt) {
 
   EXPECT_TRUE(h.router.cancel(h.stream).has_value());
   h.queue.capacity = 64;
-  h.router.retry();
+  EXPECT_TRUE(h.router.retry().empty());
   EXPECT_EQ(h.router.held(), 0u);
   EXPECT_EQ(h.queue.size(), 0u);
 }
@@ -270,16 +278,71 @@ TEST(TtsPieceRouter, HeldPiecesGoOutInTheOrderTheyWereHeld) {
   }
   EXPECT_EQ(router.held(), 3u);
   queue.capacity = 2;
-  router.retry();
+  EXPECT_TRUE(router.retry().empty());
   EXPECT_EQ(router.held(), 1u);
   queue.pop();
   queue.pop();
-  router.retry();
+  EXPECT_TRUE(router.retry().empty());
   EXPECT_EQ(router.held(), 0u);
   // Pushed: three first pieces, then the second pieces of streams 1, 2, 3.
   ASSERT_EQ(queue.pushed.size(), 6u);
   EXPECT_LT(queue.pushed[3], queue.pushed[4]);
   EXPECT_LT(queue.pushed[4], queue.pushed[5]);
+}
+
+// The task queue throws for a piece larger than one of its messages. That
+// must end the piece's stream, and only that stream: the caller is the audio
+// thread, which serves every other stream too.
+TEST(TtsPieceRouter, APieceThatCannotBePushedEndsItsStreamWithAnError) {
+  Harness h;
+  h.queue.tooLarge = "two.";
+  h.start({"one.", "two.", "three."});
+  auto first = h.queue.pop();
+  ASSERT_TRUE(first.has_value());
+  h.chunk(first->task_id, 0);
+
+  std::optional<TtsPieceRouter::Final> end;
+  ASSERT_NO_THROW(
+      end = h.router.onFinal(first->task_id, TtsFinishReason::Completed));
+  ASSERT_TRUE(end.has_value());
+  EXPECT_EQ(end->streamId, h.stream);
+  EXPECT_TRUE(end->streamEnds);
+  EXPECT_EQ(end->reason, TtsFinishReason::Error);
+  EXPECT_EQ(h.router.streams(), 0u);
+  EXPECT_EQ(h.router.held(), 0u);
+  EXPECT_EQ(h.queue.size(), 0u);  // neither "two." nor "three." went out
+  EXPECT_FALSE(h.router.cancel(h.stream).has_value());
+}
+
+TEST(TtsPieceRouter, AHeldPieceThatCannotBePushedEndsOnlyItsOwnStream) {
+  FakeQueue queue;
+  uint32_t nextId = 1000;
+  TtsPieceRouter router([&](const TtsTask& t) { return queue.tryPush(t); },
+                        [&] { return nextId++; });
+  ASSERT_TRUE(queue.tryPush(router.start(1, pieces({"a.", "b."}))));
+  ASSERT_TRUE(queue.tryPush(router.start(2, pieces({"a.", "huge."}))));
+  ASSERT_TRUE(queue.tryPush(router.start(3, pieces({"a.", "c."}))));
+  std::vector<uint32_t> firstIds;
+  while (auto t = queue.pop()) {
+    firstIds.push_back(t->task_id);
+  }
+  queue.capacity = 0;  // every second piece is held
+  for (uint32_t id : firstIds) {
+    ASSERT_FALSE(router.onFinal(id, TtsFinishReason::Completed)->streamEnds);
+  }
+  ASSERT_EQ(router.held(), 3u);
+
+  queue.capacity = 64;
+  queue.tooLarge = "huge.";
+  std::vector<uint32_t> ended;
+  ASSERT_NO_THROW(ended = router.retry());
+  EXPECT_EQ(ended, std::vector<uint32_t>{2});
+  EXPECT_EQ(router.held(), 0u);
+  EXPECT_EQ(router.streams(), 2u);
+  EXPECT_FALSE(router.cancel(2).has_value());  // stream 2 is closed
+  ASSERT_EQ(queue.size(), 2u);  // the held pieces of streams 1 and 3
+  EXPECT_EQ(queue.pop()->text, "b.");
+  EXPECT_EQ(queue.pop()->text, "c.");
 }
 
 TEST(TtsPieceRouter, RequestsThatWereNotSplitAreLeftAlone) {
@@ -322,7 +385,7 @@ TEST(TtsPieceRouter, ManyStreamsOnTwoWorkersStayConsistent) {
   std::atomic<bool> stop{false};
   auto engine = [&] {
     while (!stop.load()) {
-      router.retry();
+      (void)router.retry();
       auto t = queue.pop();
       if (!t) {
         std::this_thread::yield();
@@ -369,6 +432,91 @@ TEST(TtsPieceRouter, ManyStreamsOnTwoWorkersStayConsistent) {
     EXPECT_EQ(finals[s], 1) << s;
     ASSERT_EQ(chunks[s].size(), 12u) << s;
     for (uint32_t i = 0; i < 12; ++i) {
+      EXPECT_EQ(chunks[s][i], i) << s;
+    }
+  }
+}
+
+// The same, with a third piece the queue throws for in every seventh stream:
+// those streams end once, with an error, after the audio of two pieces, from
+// onFinal() or from retry() as the small queue has it; the others complete.
+TEST(TtsPieceRouter, PiecesThatCannotBePushedAmongManyStreams) {
+  FakeQueue queue;
+  queue.capacity = 8;
+  queue.tooLarge = "huge.";
+  std::atomic<uint32_t> nextId{100000};
+  TtsPieceRouter router([&](const TtsTask& t) { return queue.tryPush(t); },
+                        [&] { return nextId++; });
+  constexpr uint32_t kStreams = 210;
+  std::mutex clientMutex;
+  std::vector<std::vector<uint32_t>> chunks(kStreams + 1);
+  std::vector<std::vector<TtsFinishReason>> finals(kStreams + 1);
+
+  std::vector<std::pair<uint32_t, TtsTask>> firsts;
+  for (uint32_t s = 1; s <= kStreams; ++s) {
+    firsts.emplace_back(
+        s, router.start(
+               s, pieces({"a.", "b.", s % 7 == 0 ? "huge." : "c.", "d."})));
+  }
+  std::atomic<bool> stop{false};
+  auto engine = [&] {
+    while (!stop.load()) {
+      for (uint32_t s : router.retry()) {
+        std::lock_guard<std::mutex> lock(clientMutex);
+        finals[s].push_back(TtsFinishReason::Error);
+      }
+      auto t = queue.pop();
+      if (!t) {
+        std::this_thread::yield();
+        continue;
+      }
+      for (uint32_t i = 0; i < 3; ++i) {
+        if (auto r = router.onChunk(t->task_id, i)) {
+          std::lock_guard<std::mutex> lock(clientMutex);
+          chunks[r->streamId].push_back(r->chunkIndex);
+        }
+      }
+      if (auto r = router.onFinal(t->task_id, TtsFinishReason::Completed)) {
+        if (r->streamEnds) {
+          std::lock_guard<std::mutex> lock(clientMutex);
+          finals[r->streamId].push_back(r->reason);
+        }
+      }
+    }
+  };
+  std::thread w1(engine);
+  std::thread w2(engine);
+  std::vector<bool> cancelled(kStreams + 1, false);
+  for (auto& [s, first] : firsts) {
+    while (!queue.tryPush(first)) {
+      std::this_thread::yield();
+    }
+    if (s % 5 == 0) {
+      cancelled[s] = router.cancel(s).has_value();
+    }
+  }
+  for (int i = 0; i < 20000 && router.streams() > 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  stop = true;
+  w1.join();
+  w2.join();
+  EXPECT_EQ(router.streams(), 0u);
+  EXPECT_EQ(router.held(), 0u);
+  for (uint32_t s = 1; s <= kStreams; ++s) {
+    if (cancelled[s]) {
+      EXPECT_TRUE(finals[s].empty()) << s;
+      continue;
+    }
+    const bool tooLarge = s % 7 == 0;
+    EXPECT_EQ(
+        finals[s],
+        std::vector<TtsFinishReason>{tooLarge ? TtsFinishReason::Error
+                                              : TtsFinishReason::Completed})
+        << s;
+    const uint32_t want = tooLarge ? 6 : 12;
+    ASSERT_EQ(chunks[s].size(), want) << s;
+    for (uint32_t i = 0; i < want; ++i) {
       EXPECT_EQ(chunks[s][i], i) << s;
     }
   }

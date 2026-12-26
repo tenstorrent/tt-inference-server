@@ -37,6 +37,12 @@ namespace tt::services {
 // delivered message, like the cancel retry): a stream that has started never
 // gets a 429.
 //
+// tryPush may throw: the task queue does for a task larger than one of its
+// messages, which no retry can cure. That ends the piece's stream with an
+// error, here and not in the caller, because this class is what has to undo
+// the stream and because the caller is the audio thread: an exception that
+// left onFinal() or retry() would end the thread, and the process with it.
+//
 // Not used for unsplit requests: every call returns nullopt for them, and
 // costs an atomic load while no split stream is open. Thread-safe. tryPush is
 // called with no lock held.
@@ -53,6 +59,9 @@ class TtsPieceRouter {
   struct Final {
     uint32_t streamId;
     bool streamEnds;  // false: the next piece is on its way, say nothing
+    // What the stream ends with. Not always what its last piece ended with: a
+    // stream whose next piece cannot be pushed ends with an error.
+    domain::tts::TtsFinishReason reason;
   };
 
   TtsPieceRouter(TryPush tryPush, NewTaskId newTaskId)
@@ -113,7 +122,7 @@ class TtsPieceRouter {
           s->rest.empty()) {
         streams_.erase(streamId);
         open_.store(streams_.size(), std::memory_order_release);
-        return Final{streamId, true};
+        return Final{streamId, true, reason};
       }
       next = std::move(s->rest.front());
       s->rest.pop_front();
@@ -121,10 +130,19 @@ class TtsPieceRouter {
       s->current = next.task_id;
       owner_[next.task_id] = streamId;
     }
-    if (!tryPush_(next)) {
-      hold(streamId, std::move(next), /*front=*/false);
+    switch (push(next)) {
+      case Push::Sent:
+        break;
+      case Push::Full:
+        hold(streamId, std::move(next), /*front=*/false);
+        break;
+      case Push::Never:
+        if (close(streamId, next.task_id)) {
+          return Final{streamId, true, domain::tts::TtsFinishReason::Error};
+        }
+        break;  // cancelled meanwhile: the client has its answer
     }
-    return Final{streamId, false};
+    return Final{streamId, false, reason};
   }
 
   // The client has gone. Returns the id of the piece in flight, for the
@@ -146,10 +164,13 @@ class TtsPieceRouter {
     return inFlight;
   }
 
-  // Pushes held pieces, oldest first, while the queue takes them.
-  void retry() {
+  // Pushes held pieces, oldest first, while the queue takes them. Returns
+  // the streams that ended here because their held piece can never be pushed:
+  // the caller ends each with an error.
+  [[nodiscard]] std::vector<uint32_t> retry() {
+    std::vector<uint32_t> ended;
     if (!anyHeld_.load(std::memory_order_acquire)) {
-      return;
+      return ended;
     }
     while (true) {
       Task task;
@@ -158,7 +179,7 @@ class TtsPieceRouter {
         std::lock_guard<std::mutex> lock(mutex_);
         if (held_.empty()) {
           anyHeld_.store(false, std::memory_order_release);
-          return;
+          return ended;
         }
         streamId = held_.front().first;
         task = std::move(held_.front().second);
@@ -167,9 +188,18 @@ class TtsPieceRouter {
           continue;  // cancelled while it waited
         }
       }
-      if (!tryPush_(task)) {
-        hold(streamId, std::move(task), /*front=*/true);
-        return;
+      const uint32_t taskId = task.task_id;
+      switch (push(task)) {
+        case Push::Sent:
+          break;
+        case Push::Full:
+          hold(streamId, std::move(task), /*front=*/true);
+          return ended;
+        case Push::Never:
+          if (close(streamId, taskId)) {
+            ended.push_back(streamId);
+          }
+          break;
       }
     }
   }
@@ -214,6 +244,33 @@ class TtsPieceRouter {
   bool isCurrent(uint32_t streamId, uint32_t taskId) const {
     auto s = streams_.find(streamId);
     return s != streams_.end() && s->second.current == taskId;
+  }
+
+  enum class Push {
+    Sent,
+    Full,   // no room now: hold the piece and try again
+    Never,  // tryPush threw: this piece cannot be sent at all
+  };
+
+  Push push(const Task& task) noexcept {
+    try {
+      return tryPush_(task) ? Push::Sent : Push::Full;
+    } catch (...) {
+      return Push::Never;
+    }
+  }
+
+  // Closes a stream whose piece in flight, taskId, was never pushed. False
+  // when a cancel closed the stream first.
+  bool close(uint32_t streamId, uint32_t taskId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!isCurrent(streamId, taskId)) {
+      return false;
+    }
+    owner_.erase(taskId);
+    streams_.erase(streamId);
+    open_.store(streams_.size(), std::memory_order_release);
+    return true;
   }
 
   void hold(uint32_t streamId, Task task, bool front) {

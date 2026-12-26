@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -72,10 +73,7 @@ TtsService::TtsService(config::TtsConfig config,
   }
   if (ttsConfig.splitChars > 0) {
     pieceRouter = std::make_unique<TtsPieceRouter>(
-        [this](const domain::tts::TtsTask& task) {
-          return this->queueManager->taskQueue->tryPush(
-              tt::ipc::tts::TtsIpcTask::fromDomainTask(task));
-        },
+        [this](const domain::tts::TtsTask& task) { return pushTask(task); },
         [] { return tt::utils::TaskIDGenerator::generate(); });
     TT_LOG_INFO(
         "[TtsService] TTS_SPLIT_CHARS={}: longer texts are spoken as pieces "
@@ -252,15 +250,7 @@ bool TtsService::generate(domain::tts::TtsRequest request,
   arrival.promptTokens = task.promptTokens.size();
   utils::tts_traffic::onArrival(arrival);
 
-  if (!queueManager->taskQueue->tryPush(
-          tt::ipc::tts::TtsIpcTask::fromDomainTask(task))) {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      callbacks.erase(task.task_id);
-    }
-    utils::tts_traffic::onFinish(task.task_id, "rejected_task_queue");
-    throw QueueFullException{};
-  }
+  pushAdmitted(task.task_id, task);
   return true;
 }
 
@@ -319,17 +309,58 @@ bool TtsService::generatePieces(const domain::tts::TtsRequest& request,
 
   // Only the first piece can be turned away here, before any audio: the
   // same 429 an unsplit request gets. Later pieces wait for room instead.
-  if (!queueManager->taskQueue->tryPush(
-          tt::ipc::tts::TtsIpcTask::fromDomainTask(*first))) {
-    pieceRouter->forget(streamId);
+  pushAdmitted(streamId, *first);
+  return true;
+}
+
+bool TtsService::pushTask(const domain::tts::TtsTask& task) {
+  try {
+    return queueManager->taskQueue->tryPush(
+        tt::ipc::tts::TtsIpcTask::fromDomainTask(task));
+  } catch (const std::exception& e) {
+    // The queue throws for a task larger than one of its messages. Whoever
+    // called decides what that ends; the sizes are known here.
+    TT_LOG_WARN(
+        "[TtsService] TTS task {} cannot be sent to the workers: {} (text {} "
+        "bytes, {} prompt tokens, {} voice samples; one task message holds {} "
+        "bytes)",
+        task.task_id, e.what(), task.text.size(), task.promptTokens.size(),
+        task.voiceWavPcm.size(),
+        tt::ipc::tts::TtsTaskQueue::Queue::MAX_MSG_SIZE);
+    throw;
+  }
+}
+
+void TtsService::pushAdmitted(uint32_t requestId,
+                              const domain::tts::TtsTask& task) {
+  // The request holds a place and, when split, a stream in the router. A
+  // request that is not going to run gives both back before the client hears
+  // of it, whatever the reason: a place that is kept is lost until restart.
+  auto giveBack = [&](const char* outcome) {
+    if (pieceRouter) {
+      pieceRouter->forget(requestId);
+    }
     {
       std::lock_guard<std::mutex> lock(mutex);
-      callbacks.erase(streamId);
+      callbacks.erase(requestId);
     }
-    utils::tts_traffic::onFinish(streamId, "rejected_task_queue");
+    utils::tts_traffic::onFinish(requestId, outcome);
+  };
+  bool pushed = false;
+  try {
+    pushed = pushTask(task);
+  } catch (const std::exception&) {
+    giveBack("rejected_task_size");
+    throw std::invalid_argument(
+        "TTS request is too large: its text and voice sample must fit in one "
+        "task message of " +
+        std::to_string(tt::ipc::tts::TtsTaskQueue::Queue::MAX_MSG_SIZE) +
+        " bytes");
+  }
+  if (!pushed) {
+    giveBack("rejected_task_queue");
     throw QueueFullException{};
   }
-  return true;
 }
 
 void TtsService::cancel(uint32_t taskId) {
@@ -403,7 +434,11 @@ void TtsService::audioLoop(size_t workerIndex) {
       cancelForwarder->retry();
     }
     if (pieceRouter) {
-      pieceRouter->retry();
+      // A held piece that turned out too large for the queue: its stream
+      // ends here, with an error.
+      for (const uint32_t streamId : pieceRouter->retry()) {
+        endRequest(streamId, domain::tts::TtsFinishReason::Error);
+      }
     }
     if (message.isFinal()) {
       finishRequest(message.task_id, message.finishReason());
@@ -452,8 +487,14 @@ void TtsService::finishRequest(uint32_t taskId,
         return;  // the next piece has been sent; the stream goes on
       }
       taskId = routed->streamId;
+      reason = routed->reason;
     }
   }
+  endRequest(taskId, reason);
+}
+
+void TtsService::endRequest(uint32_t taskId,
+                            domain::tts::TtsFinishReason reason) {
   StreamCallback callback;
   {
     std::lock_guard<std::mutex> lock(mutex);

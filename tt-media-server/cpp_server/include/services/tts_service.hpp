@@ -56,10 +56,20 @@ class TtsService : public IService {
                       std::vector<std::string> pieceTexts,
                       StreamCallback callback,
                       utils::tts_traffic::ArrivalInfo& arrival);
+  // tryPush on the task queue; logs and rethrows what the queue throws.
+  bool pushTask(const domain::tts::TtsTask& task);
+  // Pushes the first task of a request that was just admitted. A request
+  // the queue does not take gives its place back and gets an exception:
+  // QueueFullException for a full queue, std::invalid_argument for a task
+  // larger than a queue message.
+  void pushAdmitted(uint32_t requestId, const domain::tts::TtsTask& task);
 
   void audioLoop(size_t workerIndex);
   bool deliverEvent(uint32_t taskId, domain::tts::TtsEvent event);
+  // A final from a worker: ends the request, or moves a split stream on.
   void finishRequest(uint32_t taskId, domain::tts::TtsFinishReason reason);
+  // Answers the client and frees the request's place.
+  void endRequest(uint32_t taskId, domain::tts::TtsFinishReason reason);
 
   config::TtsConfig ttsConfig;
   std::unique_ptr<tt::worker::WorkerManager> workerManager;
