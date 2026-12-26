@@ -1164,6 +1164,12 @@ add_executable(tts_traffic_log_test
 )
 target_link_libraries(tts_traffic_log_test PRIVATE llm_runner_lib GTest::gtest_main)
 
+add_executable(tts_traffic_record_test
+    tests/unit/utils/tts_traffic_record_test.cpp
+    src/utils/tts_traffic_log.cpp
+)
+target_link_libraries(tts_traffic_record_test PRIVATE llm_runner_lib GTest::gtest_main)
+
 add_executable(tts_cancel_forwarder_test tests/unit/services/tts_cancel_forwarder_test.cpp)
 target_link_libraries(tts_cancel_forwarder_test PRIVATE GTest::gtest_main)
 target_include_directories(tts_cancel_forwarder_test PRIVATE
@@ -1546,6 +1552,7 @@ gtest_discover_tests(lockfree_queue_test)
 gtest_discover_tests(tokenizer_test)
 gtest_discover_tests(tts_prompt_compiler_test)
 gtest_discover_tests(tts_traffic_log_test)
+gtest_discover_tests(tts_traffic_record_test)
 gtest_discover_tests(tts_voice_prefix_test)
 gtest_discover_tests(tts_response_gate_test)
 gtest_discover_tests(audio_codec_test)

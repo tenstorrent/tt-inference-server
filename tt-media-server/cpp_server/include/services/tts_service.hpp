@@ -68,8 +68,10 @@ class TtsService : public IService {
   bool deliverEvent(uint32_t taskId, domain::tts::TtsEvent event);
   // A final from a worker: ends the request, or moves a split stream on.
   void finishRequest(uint32_t taskId, domain::tts::TtsFinishReason reason);
-  // Answers the client and frees the request's place.
-  void endRequest(uint32_t taskId, domain::tts::TtsFinishReason reason);
+  // Answers the client and frees the request's place. piecesNoAudio: pieces
+  // of a split text that gave no audio, for the request's traffic record.
+  void endRequest(uint32_t taskId, domain::tts::TtsFinishReason reason,
+                  uint32_t piecesNoAudio = 0);
 
   config::TtsConfig ttsConfig;
   std::unique_ptr<tt::worker::WorkerManager> workerManager;

@@ -39,11 +39,13 @@ namespace tt::services {
 // that ends without audio (NoAudio: the model has nothing to say for a lone
 // symbol or an ellipsis) is not a failure of the text: the stream goes on
 // with the next piece, and ends with an error only when no piece of it gave
-// any audio, as a single request without audio would. A cancel names the
-// piece in flight and drops the rest. A piece that does not fit in a full
-// task queue is held and pushed again by retry() (called for every delivered
-// message and, when none comes, on a short timer, like the cancel retry): a
-// stream that has started never gets a 429.
+// any audio, as a single request without audio would. The text of such a
+// piece is missing from what the client hears, so the stream counts them and
+// every final says how many there have been: the caller puts them on record.
+// A cancel names the piece in flight and drops the rest. A piece that does
+// not fit in a full task queue is held and pushed again by retry() (called
+// for every delivered message and, when none comes, on a short timer, like
+// the cancel retry): a stream that has started never gets a 429.
 //
 // tryPush may throw: the task queue does for a task larger than one of its
 // messages, which no retry can cure. That ends the piece's stream with an
@@ -72,6 +74,13 @@ class TtsPieceRouter {
     // be pushed ends with an error, and one whose last piece gave no audio
     // has completed if an earlier piece gave some.
     domain::tts::TtsFinishReason reason;
+    // The piece this is about, counted from 1, and how many the text was
+    // split into. From onFinal() it is the piece whose final message came,
+    // from retry() the piece that could not be sent.
+    uint32_t piece = 0;
+    uint32_t pieces = 0;
+    // Pieces of the stream that have ended without audio, this one included.
+    uint32_t piecesNoAudio = 0;
   };
 
   TtsPieceRouter(TryPush tryPush, NewTaskId newTaskId)
@@ -81,6 +90,7 @@ class TtsPieceRouter {
   // its task id set, for the caller to push.
   [[nodiscard]] Task start(uint32_t streamId, std::vector<Task> pieces) {
     Stream s;
+    s.total = static_cast<uint32_t>(pieces.size());
     for (size_t i = 0; i < pieces.size(); ++i) {
       pieces[i].task_id = newTaskId_();
       if (i > 0) {
@@ -119,29 +129,32 @@ class TtsPieceRouter {
       return std::nullopt;
     }
     Task next;
-    uint32_t streamId = 0;
+    Final about{};
     {
       std::lock_guard<std::mutex> lock(mutex_);
       Stream* s = streamOf(taskId);
       if (s == nullptr) {
         return std::nullopt;
       }
-      streamId = owner_.at(taskId);
+      const uint32_t streamId = owner_.at(taskId);
       owner_.erase(taskId);
       using domain::tts::TtsFinishReason;
       if (reason == TtsFinishReason::Completed) {
         s->spoke = true;
+      } else if (reason == TtsFinishReason::NoAudio) {
+        ++s->noAudio;
       }
+      about = Final{streamId, true, reason, s->piece(), s->total, s->noAudio};
       const bool pieceRan = reason == TtsFinishReason::Completed ||
                             reason == TtsFinishReason::NoAudio;
       if (!pieceRan || s->rest.empty()) {
         if (pieceRan) {
-          reason =
+          about.reason =
               s->spoke ? TtsFinishReason::Completed : TtsFinishReason::Error;
         }
         streams_.erase(streamId);
         open_.store(streams_.size(), std::memory_order_release);
-        return Final{streamId, true, reason};
+        return about;
       }
       next = std::move(s->rest.front());
       s->rest.pop_front();
@@ -149,6 +162,7 @@ class TtsPieceRouter {
       s->current = next.task_id;
       owner_[next.task_id] = streamId;
     }
+    const uint32_t streamId = about.streamId;
     switch (push(next)) {
       case Push::Sent:
         break;
@@ -157,11 +171,13 @@ class TtsPieceRouter {
         break;
       case Push::Never:
         if (close(streamId, next.task_id)) {
-          return Final{streamId, true, domain::tts::TtsFinishReason::Error};
+          about.reason = domain::tts::TtsFinishReason::Error;
+          return about;
         }
         break;  // cancelled meanwhile: the client has its answer
     }
-    return Final{streamId, false, reason};
+    about.streamEnds = false;
+    return about;
   }
 
   // The client has gone. Returns the id of the piece in flight, for the
@@ -184,10 +200,10 @@ class TtsPieceRouter {
   }
 
   // Pushes held pieces, oldest first, while the queue takes them. Returns
-  // the streams that ended here because their held piece can never be pushed:
-  // the caller ends each with an error.
-  [[nodiscard]] std::vector<uint32_t> retry() {
-    std::vector<uint32_t> ended;
+  // the finals of the streams that ended here because their held piece can
+  // never be pushed: the caller ends each with that error.
+  [[nodiscard]] std::vector<Final> retry() {
+    std::vector<Final> ended;
     if (!anyHeld_.load(std::memory_order_acquire)) {
       return ended;
     }
@@ -215,8 +231,8 @@ class TtsPieceRouter {
           hold(streamId, std::move(task), /*front=*/true);
           return ended;
         case Push::Never:
-          if (close(streamId, taskId)) {
-            ended.push_back(streamId);
+          if (const auto last = close(streamId, taskId)) {
+            ended.push_back(*last);
           }
           break;
       }
@@ -249,6 +265,13 @@ class TtsPieceRouter {
     uint32_t base = 0;      // stream index of the current piece's chunk 0
     uint32_t next = 0;      // one past the highest stream index delivered
     bool spoke = false;     // a piece has completed with audio
+    uint32_t total = 0;     // pieces the text was split into
+    uint32_t noAudio = 0;   // pieces that have ended without audio
+
+    // The piece in flight (or held), counted from 1.
+    uint32_t piece() const {
+      return total - static_cast<uint32_t>(rest.size());
+    }
   };
 
   // Caller holds mutex_.
@@ -280,17 +303,22 @@ class TtsPieceRouter {
     }
   }
 
-  // Closes a stream whose piece in flight, taskId, was never pushed. False
-  // when a cancel closed the stream first.
-  bool close(uint32_t streamId, uint32_t taskId) {
+  // Closes a stream whose piece in flight, taskId, was never pushed, and
+  // returns the final it ends with. Nullopt when a cancel closed the stream
+  // first.
+  std::optional<Final> close(uint32_t streamId, uint32_t taskId) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!isCurrent(streamId, taskId)) {
-      return false;
+    auto it = streams_.find(streamId);
+    if (it == streams_.end() || it->second.current != taskId) {
+      return std::nullopt;
     }
+    const Stream& s = it->second;
+    const Final ended{streamId,  true,    domain::tts::TtsFinishReason::Error,
+                      s.piece(), s.total, s.noAudio};
     owner_.erase(taskId);
-    streams_.erase(streamId);
+    streams_.erase(it);
     open_.store(streams_.size(), std::memory_order_release);
-    return true;
+    return ended;
   }
 
   void hold(uint32_t streamId, Task task, bool front) {

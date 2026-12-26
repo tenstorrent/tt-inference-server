@@ -94,8 +94,11 @@ void onArrival(const ArrivalInfo& info);
 void onChunk(uint32_t taskId, uint32_t chunkIndex, size_t samples, uint32_t sampleRateHz);
 
 // Closes the record and appends it. `outcome` is one of "completed",
-// "cancelled", "error". Unknown task ids are ignored.
-void onFinish(uint32_t taskId, const char* outcome);
+// "cancelled", "error". Unknown task ids are ignored. `piecesNoAudio` is how
+// many pieces of a split text ended without audio and were left out of the
+// stream: above 0 the record carries it as "pieces_no_audio", because the
+// outcome alone ("completed") does not show that part of the text is missing.
+void onFinish(uint32_t taskId, const char* outcome, size_t piecesNoAudio = 0);
 
 // A request that arrived but was never admitted. Recorded because a rejection
 // is a real arrival: a replay that drops them understates the offered load,

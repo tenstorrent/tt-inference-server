@@ -66,6 +66,11 @@ struct FakeQueue {
 struct Client {
   std::vector<uint32_t> chunkIndices;
   std::vector<TtsFinishReason> finals;
+  // What every final of the stream said, in order: which piece it was about,
+  // and how many pieces had given no audio by then.
+  std::vector<uint32_t> pieceOfFinal;
+  std::vector<uint32_t> noAudioAtFinal;
+  uint32_t piecesNoAudio = 0;  // on the final that ended the stream
 };
 
 std::vector<TtsTask> pieces(std::vector<std::string> texts) {
@@ -102,8 +107,11 @@ struct Harness {
   void final(uint32_t taskId, TtsFinishReason reason) {
     if (auto r = router.onFinal(taskId, reason)) {
       ASSERT_EQ(r->streamId, stream);
+      client.pieceOfFinal.push_back(r->piece);
+      client.noAudioAtFinal.push_back(r->piecesNoAudio);
       if (r->streamEnds) {
         client.finals.push_back(r->reason);
+        client.piecesNoAudio = r->piecesNoAudio;
       }
     }
   }
@@ -247,6 +255,86 @@ TEST(TtsPieceRouter, AStreamWithNoAudioAtAllEndsWithAnError) {
             std::vector<TtsFinishReason>{TtsFinishReason::Error});
   EXPECT_TRUE(h.client.chunkIndices.empty());
   EXPECT_EQ(h.router.streams(), 0u);
+}
+
+// A piece left out is text the client never hears, in a stream that still
+// ends "completed". The router counts such pieces, and every final of the
+// stream says which piece it is about and how many have been left out so far,
+// so that the service can put both on record.
+TEST(TtsPieceRouter, EveryFinalSaysHowManyPiecesGaveNoAudio) {
+  using Counts = std::vector<uint32_t>;
+  const std::vector<Counts> afterEachPiece = {
+      {1, 1, 1}, {0, 1, 1}, {0, 0, 1}};  // first, middle, last piece empty
+  for (const size_t empty : {0u, 1u, 2u}) {
+    Harness h;
+    h.start({"one.", "two.", "three."});
+    for (size_t k = 0; k < 3; ++k) {
+      h.runOne(k == empty ? 0 : 2, k == empty ? TtsFinishReason::NoAudio
+                                              : TtsFinishReason::Completed);
+    }
+    EXPECT_EQ(h.client.finals,
+              std::vector<TtsFinishReason>{TtsFinishReason::Completed});
+    EXPECT_EQ(h.client.piecesNoAudio, 1u) << "empty piece " << empty;
+    EXPECT_EQ(h.client.noAudioAtFinal, afterEachPiece[empty]);
+    EXPECT_EQ(h.client.pieceOfFinal, (Counts{1, 2, 3}));
+  }
+
+  Harness all;  // no piece gives audio: the stream ends with an error
+  all.start({"...", "*", ":)"});
+  for (size_t k = 0; k < 3; ++k) {
+    all.runOne(0, TtsFinishReason::NoAudio);
+  }
+  EXPECT_EQ(all.client.finals,
+            std::vector<TtsFinishReason>{TtsFinishReason::Error});
+  EXPECT_EQ(all.client.piecesNoAudio, 3u);
+  EXPECT_EQ(all.client.noAudioAtFinal, (Counts{1, 2, 3}));
+
+  Harness none;  // every piece speaks: nothing to report
+  none.start({"one.", "two."});
+  none.runOne(2);
+  none.runOne(2);
+  EXPECT_EQ(none.client.piecesNoAudio, 0u);
+  EXPECT_EQ(none.client.noAudioAtFinal, (Counts{0, 0}));
+}
+
+// A stream that ends early, for any other reason, still says what it left
+// out before that: after an error in a later piece, and when the next piece
+// can never be pushed, from onFinal() and from retry().
+TEST(TtsPieceRouter, AStreamThatEndsEarlyStillSaysWhatItLeftOut) {
+  Harness failed;
+  failed.start({"...", "two.", "three."});
+  failed.runOne(0, TtsFinishReason::NoAudio);
+  failed.runOne(1, TtsFinishReason::Error);
+  EXPECT_EQ(failed.client.finals,
+            std::vector<TtsFinishReason>{TtsFinishReason::Error});
+  EXPECT_EQ(failed.client.piecesNoAudio, 1u);
+
+  Harness unsendable;
+  unsendable.queue.tooLarge = "huge.";
+  unsendable.start({"...", "*", "huge.", "four."});
+  unsendable.runOne(0, TtsFinishReason::NoAudio);
+  unsendable.runOne(0, TtsFinishReason::NoAudio);  // "huge." is due next
+  EXPECT_EQ(unsendable.client.finals,
+            std::vector<TtsFinishReason>{TtsFinishReason::Error});
+  EXPECT_EQ(unsendable.client.piecesNoAudio, 2u);
+  EXPECT_EQ(unsendable.client.pieceOfFinal, (std::vector<uint32_t>{1, 2}));
+
+  Harness held;
+  held.start({"...", "huge.", "three."});
+  held.queue.capacity = 0;
+  held.runOne(0, TtsFinishReason::NoAudio);  // "huge." does not fit: held
+  ASSERT_EQ(held.router.held(), 1u);
+  held.queue.capacity = 64;
+  held.queue.tooLarge = "huge.";
+  const auto ended = held.router.retry();
+  ASSERT_EQ(ended.size(), 1u);
+  EXPECT_EQ(ended[0].streamId, held.stream);
+  EXPECT_TRUE(ended[0].streamEnds);
+  EXPECT_EQ(ended[0].reason, TtsFinishReason::Error);
+  EXPECT_EQ(ended[0].piece, 2u);  // the piece that could not be sent
+  EXPECT_EQ(ended[0].pieces, 3u);
+  EXPECT_EQ(ended[0].piecesNoAudio, 1u);
+  EXPECT_EQ(held.router.streams(), 0u);
 }
 
 TEST(TtsPieceRouter, AFailureAfterAPieceWithNoAudioStillEndsTheStream) {
@@ -411,9 +499,11 @@ TEST(TtsPieceRouter, AHeldPieceThatCannotBePushedEndsOnlyItsOwnStream) {
 
   queue.capacity = 64;
   queue.tooLarge = "huge.";
-  std::vector<uint32_t> ended;
+  std::vector<TtsPieceRouter::Final> ended;
   ASSERT_NO_THROW(ended = router.retry());
-  EXPECT_EQ(ended, std::vector<uint32_t>{2});
+  ASSERT_EQ(ended.size(), 1u);
+  EXPECT_EQ(ended[0].streamId, 2u);
+  EXPECT_EQ(ended[0].reason, TtsFinishReason::Error);
   EXPECT_EQ(router.held(), 0u);
   EXPECT_EQ(router.streams(), 2u);
   EXPECT_FALSE(router.cancel(2).has_value());  // stream 2 is closed
@@ -538,9 +628,9 @@ TEST(TtsPieceRouter, PiecesThatCannotBePushedAmongManyStreams) {
   std::atomic<bool> stop{false};
   auto engine = [&] {
     while (!stop.load()) {
-      for (uint32_t s : router.retry()) {
+      for (const auto& ended : router.retry()) {
         std::lock_guard<std::mutex> lock(clientMutex);
-        finals[s].push_back(TtsFinishReason::Error);
+        finals[ended.streamId].push_back(ended.reason);
       }
       auto t = queue.pop();
       if (!t) {

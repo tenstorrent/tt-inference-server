@@ -132,6 +132,7 @@ struct Record {
   uint16_t voiceChannels = 0;
   size_t promptTokens = 0;
   size_t pieces = 1;
+  size_t piecesNoAudio = 0;
   uint32_t sampleRateHz = 0;
   uint64_t ttfcUs = 0;
   std::vector<uint64_t> chunkOffsetsUs;
@@ -183,7 +184,7 @@ class TrafficLog {
     }
   }
 
-  void finish(uint32_t taskId, const char* outcome) {
+  void finish(uint32_t taskId, const char* outcome, size_t piecesNoAudio) {
     Record record;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -194,6 +195,7 @@ class TrafficLog {
       record = std::move(it->second);
       open_.erase(it);
     }
+    record.piecesNoAudio = piecesNoAudio;
     const uint64_t totalUs = monoNowUs() - record.arrivalMonoUs;
     write(taskId, std::move(record), outcome, totalUs);
   }
@@ -317,6 +319,9 @@ class TrafficLog {
     j["prompt_tokens"] = static_cast<Json::UInt64>(r.promptTokens);
     if (r.pieces > 1) {
       j["pieces"] = static_cast<Json::UInt64>(r.pieces);
+    }
+    if (r.piecesNoAudio > 0) {
+      j["pieces_no_audio"] = static_cast<Json::UInt64>(r.piecesNoAudio);
     }
 
     j["outcome"] = outcome;
@@ -472,13 +477,13 @@ void onChunk(uint32_t taskId, uint32_t chunkIndex, size_t samples, uint32_t samp
   }
 }
 
-void onFinish(uint32_t taskId, const char* outcome) {
+void onFinish(uint32_t taskId, const char* outcome, size_t piecesNoAudio) {
   TrafficLog& log = TrafficLog::instance();
   if (!log.enabled()) {
     return;
   }
   try {
-    log.finish(taskId, outcome);
+    log.finish(taskId, outcome, piecesNoAudio);
   } catch (const std::exception& e) {
     TT_LOG_WARN("[tts-traffic] onFinish failed for task {}: {}", taskId, e.what());
   }

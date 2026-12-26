@@ -453,8 +453,8 @@ void TtsService::audioLoop(size_t workerIndex) {
     if (pieceRouter) {
       // A held piece that turned out too large for the queue: its stream
       // ends here, with an error.
-      for (const uint32_t streamId : pieceRouter->retry()) {
-        endRequest(streamId, domain::tts::TtsFinishReason::Error);
+      for (const auto& ended : pieceRouter->retry()) {
+        endRequest(ended.streamId, ended.reason, ended.piecesNoAudio);
       }
     }
     if (pop == Pop::TimedOut) {
@@ -501,24 +501,37 @@ bool TtsService::deliverEvent(uint32_t taskId, domain::tts::TtsEvent event) {
 
 void TtsService::finishRequest(uint32_t taskId,
                                domain::tts::TtsFinishReason reason) {
+  uint32_t piecesNoAudio = 0;
   if (pieceRouter) {
     if (const auto routed = pieceRouter->onFinal(taskId, reason)) {
+      if (reason == domain::tts::TtsFinishReason::NoAudio) {
+        // The stream goes on without this part of the text and may well end
+        // "completed": this line and the traffic record are what show it.
+        TT_LOG_WARN(
+            "[TtsService] TTS task_id={}: piece {} of {} (piece task_id={}) "
+            "ended without audio and is left out of the stream, {} left out "
+            "so far",
+            routed->streamId, routed->piece, routed->pieces, taskId,
+            routed->piecesNoAudio);
+      }
       if (!routed->streamEnds) {
         return;  // the next piece has been sent; the stream goes on
       }
       taskId = routed->streamId;
       reason = routed->reason;
+      piecesNoAudio = routed->piecesNoAudio;
     }
   }
   if (reason == domain::tts::TtsFinishReason::NoAudio) {
     // Not a piece of a split text: a request that gave no audio has failed.
     reason = domain::tts::TtsFinishReason::Error;
   }
-  endRequest(taskId, reason);
+  endRequest(taskId, reason, piecesNoAudio);
 }
 
 void TtsService::endRequest(uint32_t taskId,
-                            domain::tts::TtsFinishReason reason) {
+                            domain::tts::TtsFinishReason reason,
+                            uint32_t piecesNoAudio) {
   StreamCallback callback;
   {
     std::lock_guard<std::mutex> lock(mutex);
@@ -529,7 +542,7 @@ void TtsService::endRequest(uint32_t taskId,
     callback = std::move(it->second);
     callbacks.erase(it);
   }
-  utils::tts_traffic::onFinish(taskId, finishReasonName(reason));
+  utils::tts_traffic::onFinish(taskId, finishReasonName(reason), piecesNoAudio);
   if (callback) {
     callback(reason);
   }
