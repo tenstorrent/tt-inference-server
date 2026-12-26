@@ -858,28 +858,6 @@ class TestTrainingRequest:
             / "workflows/training/expected/llama_3_1_8b_instruct_sst2.yaml"
         )
         body = yaml.safe_load(expected.read_text())["request"]
-        if "dataset_loader" in body:
-            # Before the CI workflow switchover PR updates the YAML, exercise the
-            # exact nested nightly payload directly.
-            body = {
-                "model": {
-                    "lora": {
-                        "r": 4,
-                        "alpha": 8,
-                        "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
-                        "task_type": "CAUSAL_LM",
-                    }
-                },
-                "dataset": {"id": "sst2"},
-                "optimizer": {"type": "adamw", "lr": 0.0001},
-                "dtype": "bfloat16",
-                "max_length": 64,
-                "batch_size": 8,
-                "seed": 0,
-                "stopping_criteria": {"type": "step", "limit": 15},
-                "metrics": {"train": {"frequency": 5}, "validation": {"frequency": 5}},
-                "checkpoint": {"save_strategy": {"type": "none"}},
-            }
         request = _request(**body)
         assert request.stopping_criteria.limit == 15
         assert request.checkpoint.save_strategy.type == "none"
