@@ -1327,6 +1327,30 @@
           }
         }
       ]
+    },
+    {
+      "impls": [
+        "gemma4_12b_p300"
+      ],
+      "models": [
+        "gemma4_12b"
+      ],
+      "devices": [
+        "p300"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "gemma4_12b_p300 (agentic-models gemma_4_12b_it_p300) on one p300 card; the first single-card agentic-models matrix. Same test_config as the Gemma 4 matrix above (the Gemma 4 template's enable_thinking switch). Known failures are waived in the dev spec known_issues.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
     }
   ]
 }

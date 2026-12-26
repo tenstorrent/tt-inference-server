@@ -17148,6 +17148,29 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
         ],
     ),
+    # gemma4_12b_p300 (agentic-models gemma_4_12b_it_p300, one p300 card, TP2): the shared GPQA
+    # Diamond task unchanged, so every mode (ci-nightly included) scores all 198 questions with
+    # the protocol of the A100 bf16 reference 74.24 (thinking on, T=1.0 / top-k 20 / top-p 0.95,
+    # 124K cap) and grades against that reference (ratio rule with the task's tolerance, or the
+    # shortfall within 1.96 binomial SE: pass from 135/198), plus the QB2 five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each) as for gemma4-12b-qb2.
+    # The other gemma-4-12B-it profiles keep their configs.
+    "gemma4-12b-p300": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            task
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
+        ]
+        + [
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
     # qwen36_27b_qb2 (agentic-models qwen3_6_27b): GPQA Diamond plus the QB2 five-task
     # Terminal-Bench 2.1 and SWE-bench Verified subsets. The qwen36_blackhole and quetzal
     # profiles keep the shared Qwen/Qwen3.6-27B config.

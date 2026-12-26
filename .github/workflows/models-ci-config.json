@@ -1,5 +1,5 @@
 {
-    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-52346614530595",
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-133909198546673",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
@@ -644,6 +644,23 @@
                                 "P300X2",
                                 "BH_GALAXY"
                             ]
+                        }
+                    }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "gemma4-12b-p300",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300"
+                            ],
+                            "device-args": {
+                                "P300": {
+                                    "additional-args": "--device-id 0,1"
+                                }
+                            }
                         }
                     }
                 }
