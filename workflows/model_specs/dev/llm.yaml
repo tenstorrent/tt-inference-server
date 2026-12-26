@@ -2354,6 +2354,15 @@ templates:
       tokenizer_trust_remote_code: true
       # no top-level tokenizer.json in the checkpoint (tiktoken tokenizer); its tokenizers-format copy
       checkpoint_tokenizer_file: tokenizer-compat/tokenizer.json
+      # the model's loader opens this index unconditionally: a pinned checkpoint without it is incomplete
+      checkpoint_index: model.safetensors.index.json
+      # the vLLM benchmark client tokenizes from these files of the pinned snapshot (revision above), not from
+      # the bare repo name: the tokenizer is remote code (--trust-remote-code)
+      benchmark_tokenizer_files:
+        - tokenizer_config.json
+        - tokenization_qwen4.py
+        - encoding_qwen4.py
+        - tiktoken.model
       # GPQA Diamond with this profile's own CI bar plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified
       # subsets (EVAL_CONFIG_VARIANTS["qwen4-35b-a3b-p300"]); any shared Qwen/Qwen4-35B-A3B config is another profile's.
       eval_config_variant: qwen4-35b-a3b-p300

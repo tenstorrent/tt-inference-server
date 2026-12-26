@@ -185,3 +185,21 @@ def test_the_qwen4_p300_catalog_spec_names_the_checkpoints_compat_tokenizer(tmp_
     assert not manager.check_model_weights_dir(
         _checkpoint(tmp_path / "none", tokenizer=None)
     )
+
+
+def test_the_qwen4_p300_catalog_spec_requires_the_checkpoint_index(tmp_path):
+    """The model's weight loader opens model.safetensors.index.json unconditionally: a pinned checkpoint
+    without it (here: one shard, no index) must fail setup, not pass the generic format check."""
+    spec = _qwen4_p300_spec()
+    assert spec.metadata["checkpoint_index"] == "model.safetensors.index.json"
+    manager = HostSetupManager(
+        model_spec=spec, hf_token="test-token", host_volume=str(tmp_path / "volume")
+    )
+    root = _checkpoint(tmp_path / "w")
+    assert manager.check_model_weights_dir(root)
+    (root / "model.safetensors.index.json").unlink()
+    (root / SHARDS[1]).unlink()
+    assert not manager.check_model_weights_dir(root)
+    # Without the key the same partial checkpoint passed (the generic glob finds a shard).
+    del spec.metadata["checkpoint_index"]
+    assert manager.check_model_weights_dir(root)
