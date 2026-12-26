@@ -47,9 +47,12 @@ struct CodePoint {
   size_t byte;  // offset of its first byte in the text
 };
 
-// Decodes UTF-8. A byte that does not start a valid sequence becomes one
-// replacement character of one byte, so the text is still cut only between
-// whole sequences and comes back byte for byte.
+// Decodes UTF-8. A byte that does not start a well-formed sequence becomes
+// one replacement character of one byte, so the text is still cut only
+// between whole sequences and comes back byte for byte. That covers a stray
+// continuation byte, a lead byte without its continuation bytes, an overlong
+// form, a surrogate and a value past U+10FFFF: none of them is ever read as
+// the code point its bits spell, which could be whitespace.
 inline std::vector<CodePoint> decode(std::string_view text) {
   std::vector<CodePoint> out;
   out.reserve(text.size());
@@ -68,7 +71,7 @@ inline std::vector<CodePoint> decode(std::string_view text) {
       len = 4;
       cp = b0 & 0x07;
     }
-    bool valid = len == 1 || i + len <= text.size();
+    bool valid = b0 < 0x80 || (len > 1 && i + len <= text.size());
     for (size_t k = 1; valid && k < len; ++k) {
       const auto b = static_cast<unsigned char>(text[i + k]);
       if ((b & 0xC0) != 0x80) {
@@ -76,6 +79,11 @@ inline std::vector<CodePoint> decode(std::string_view text) {
       } else {
         cp = (cp << 6) | (b & 0x3F);
       }
+    }
+    if (valid && len == 3) {
+      valid = cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF);
+    } else if (valid && len == 4) {
+      valid = cp >= 0x10000 && cp <= 0x10FFFF;
     }
     if (!valid) {
       len = 1;

@@ -239,6 +239,46 @@ TEST(TtsTextSplit, InvalidUtf8ComesBackByteForByte) {
   expectWellFormed(text, 25, pieces);
 }
 
+// A byte outside any well-formed sequence is one unknown character, whatever
+// its value. Taken as the code point of that value, a lone 0x85 or 0xA0 (a
+// line break and a no-break space in Latin-1) would be whitespace, and
+// whitespace at a cut is dropped.
+TEST(TtsTextSplit, AStrayByteIsNeverTakenForWhitespace) {
+  using Pieces = std::vector<std::string>;
+  const std::string nel = "\x85";
+  const std::string nbsp = "\xA0";
+  EXPECT_EQ(splitText(nel, 1), Pieces{nel});
+  EXPECT_EQ(splitText(nbsp, 1), Pieces{nbsp});
+  EXPECT_EQ(splitText("e" + nel, 1), (Pieces{"e", nel}));
+  EXPECT_EQ(splitText("ab" + nbsp + "cd", 2), (Pieces{"ab", nbsp + "c", "d"}));
+  EXPECT_EQ(splitText(nel + " one two " + nbsp, 5),
+            (Pieces{nel + " one", "two " + nbsp}));
+}
+
+// Bytes that look like a sequence and are not one: overlong forms (of a
+// space, of U+0085, of U+00A0), a surrogate, a value past U+10FFFF, and
+// sequences cut short. Each of their bytes is a character of its own; read as
+// one character, the overlong ones would be whitespace and vanish at a cut.
+TEST(TtsTextSplit, IllFormedSequencesComeBackByteForByte) {
+  const std::vector<std::string> bad = {
+      "\xE0\x80\xA0", "\xE0\x82\x85",     "\xE0\x82\xA0", "\xF0\x80\x80\xA0",
+      "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xC0\xA0",     "\xC1\xBF",
+      "\xC2",         "\xE2\x82",         "\xF0\x9F\x98", "\xF5\x80",
+      "\xFF",         "\x80\xBF"};
+  for (const auto& b : bad) {
+    EXPECT_EQ(splitText(b, 1).size(), b.size()) << "bytes of " << b.size();
+    const std::string text = "ab" + b + "cd" + b;
+    for (const size_t limit : {1u, 2u, 3u, 4u, 5u}) {
+      std::string joined;
+      for (const auto& p : splitText(text, limit)) {
+        EXPECT_FALSE(p.empty());
+        joined += p;
+      }
+      EXPECT_EQ(joined, text) << "limit " << limit;
+    }
+  }
+}
+
 TEST(TtsTextSplit, LongTextsStayInsideTheLimit) {
   std::string text;
   for (int i = 0; i < 200; ++i) {
