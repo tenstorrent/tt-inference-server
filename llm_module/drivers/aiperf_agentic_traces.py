@@ -32,6 +32,7 @@ from ..agentic_traces import AgenticTracesRun
 from ..agentic_traces.charts import TELEMETRY_CHART_PREFIX, write_point_charts
 from ..agentic_traces.sweep_export import write_agentic_sweep
 from ..config import DriverContext, ServerConnection
+from ..parsers.base import per_user_throughput_from_itl
 from ._subprocess import load_json, run_command, safe_filename_part
 from .aiperf_prefix_cache import (
     PREFIX_CACHE_HITS_METRIC_ALIASES,
@@ -435,9 +436,16 @@ def parse_aiperf_output(
         # request is streaming; e2e normalized interactivity divides by the
         # whole request wall-clock, so it is the honest user-visible speed for
         # a long-prefill agentic turn (40 vs 119 tok/s/user in practice).
+        # The headline is 1000 / mean ITL: AIPerf's own avg is the per-request
+        # mean of 1000/ITL, which one-chunk answers (ITL ~0 ms) blow up
+        # (3200 vs p50 110 on MiniMax-M3.1-Flash c150). That raw mean is kept
+        # under ..._request_mean so the number does not silently disappear.
         "output_token_throughput": _stat("output_token_throughput"),
-        "output_token_throughput_per_user": per_user.get("avg"),
+        "output_token_throughput_per_user": per_user_throughput_from_itl(
+            itl.get("avg")
+        ),
         "median_output_token_throughput_per_user": per_user.get("p50"),
+        "output_token_throughput_per_user_request_mean": per_user.get("avg"),
         "mean_e2e_norm_intvty": e2e_per_user.get("avg"),
         # Tail percentiles read off the low end: this is a rate, so the slow
         # tail is the bottom of the distribution. A "p90" here means what the

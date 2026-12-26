@@ -43,9 +43,10 @@ TIER_ORDER: Tuple[str, ...] = ("functional", "complete", "target")
 def _measured(record: Mapping[str, Any]) -> Dict[str, Optional[float]]:
     """Pull the three graded metrics out of a flat perf record.
 
-    ``tput_user`` is per-user decode throughput: AIPerf and genai-perf
-    report it directly, ``vllm bench serve`` does not, so derive it from
-    mean TPOT the way v1's summary report did (``1000 / mean_tpot_ms``).
+    ``tput_user`` is per-user decode throughput, ``1000 / mean TPOT`` for
+    every tool: the AIPerf and genai-perf parsers derive it from mean ITL,
+    and ``vllm bench serve`` records carry none, so it is derived here the
+    way v1's summary report did (``1000 / mean_tpot_ms``).
     """
     ttft = _as_float(record.get("mean_ttft_ms"))
     tpot = _as_float(record.get("mean_tpot_ms"))
