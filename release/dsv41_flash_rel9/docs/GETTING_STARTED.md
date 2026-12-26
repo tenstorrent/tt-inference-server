@@ -94,3 +94,19 @@ Stop the server when you are done: `docker stop dsv41 && docker rm dsv41`.
 - One server per board; no other device process while it runs.
 - Size client concurrency to the batch size. Requests beyond the user count queue, and only one request is prefilled at a time, so a burst of long cold prompts waits in line.
 - Logs: `$STATE/logs` and `docker logs dsv41`.
+
+## 5. Prefix retention (host DRAM and SSD tiers, on by default)
+The prefix cache has three tiers: the device pool, a host DRAM arena and an SSD directory. A prompt whose prefix is no longer on the device but is in a tier is restored before its prefill resumes (128K tokens in 0.25-0.28 s from the SSD after a restart, TTFT 0.49-0.55 s), and `cached_tokens` counts it. Defaults (the keys are in both env blocks of all three entries):
+
+| tier | default | key |
+|---|---|---|
+| host DRAM arena | 96 GiB (80 GiB blocks + 16 GiB halo records), kept 1.5 h from the last use | `DSV41_TIER_HOST_GIB`, `DSV41_TIER_RETENTION_H` |
+| SSD | 1 TiB at `/cache/apc_tier` (= `$CACHE/apc_tier`), kept 4 h from the last use, written 120 s after the commit | `DSV41_TIER_SSD_GIB`, `DSV41_TIER_SSD_PATH`, `DSV41_TIER_SSD_TTL_H`, `DSV41_TIER_SSD_DELAY_S` |
+| pins | 2 % of a mesh row's pool; a request pins its prefix with `"vllm_xargs": {"tt_pin": "3h"}` (`1` = 1 h, or seconds) | `DSV41_TIER_DEV_PIN_FRAC` |
+
+Disk and memory to plan for. The arena counts against the container memory cap: the engine uses about 272 GiB at ready, so the full arena needs a cap of at least 424 GiB (272 + 96 + 40 + 16); with a smaller cap the arena shrinks to cap - 272 - 40 - 16 GiB and the server logs it. The SSD budget is clipped to the free space of the filesystem minus 1 GiB. Committed prefix state at B=8 was 16.4 GiB per hour of AgentX (12,729 blocks and 2,692 halo records in 3,600 s, 4.9 MB/s), so the host arena holds 5.8 hours and the SSD default holds more than 24 hours; B=4 commits about half and B=16 about twice that (not measured at those batch sizes). Needed GiB = rate x retention hours.
+
+The SSD directory must be on persistent storage: it is what survives a server restart and a board reset. It is part of the cache mount (`-v $CACHE:/cache`), so use the cache NVMe, and check that it is mounted after a reset (a reset can detach it; the directory is empty while it is unmounted and the entries return when it is mounted again). Files are mode 0600 under `<path>/<build fingerprint>/`; entries of another build or checkpoint are never read. `reset_prefix_cache` wipes all tiers. After a restart the server scans the directory at boot and serves hits from it at once; the host arena refills on use.
+
+Faults never change an answer: an unreadable or full SSD pauses SSD writes for 300 s and resumes (log line `SSD writes paused for 300 s`), a corrupt or truncated file is dropped with its descendants (`corrupt SSD entry ... dropped`) and the request recomputes, and a failed restore is a plain recompute. The `pone APC:` line reports `tier: hits ... (host / ssd), restored MiB, failed, demoted blocks + records (queued, forced evictions, unpersisted), pins, retention_shortfall, host / ssd GiB, flush ticks ...`. `forced evictions` counts blocks dropped from the device before they were written: a burst of prefills commits faster than the write-through drains (about 25 blocks/s at most); it was 365 of about 13,100 blocks in an AgentX hour at B=8.
+
