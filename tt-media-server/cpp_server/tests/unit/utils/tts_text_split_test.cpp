@@ -5,7 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -249,6 +251,124 @@ TEST(TtsTextSplit, LongTextsStayInsideTheLimit) {
     EXPECT_GE(pieces.size(), (codePoints(text) + limit - 1) / limit);
     expectWellFormed(text, limit, pieces);
   }
+}
+
+// A text of about `chars` characters built by repeating `parts` in an order
+// that does not repeat with them, so that sentence ends fall differently in
+// every piece.
+std::string longText(const std::vector<std::string>& parts, size_t chars) {
+  std::string text;
+  uint32_t x = 12345;
+  while (codePoints(text) < chars) {
+    x = x * 1103515245u + 12345u;
+    text += parts[(x >> 16) % parts.size()];
+  }
+  return text;
+}
+
+// FNV-1a over the pieces, each followed by a byte no piece contains.
+uint64_t digest(const std::vector<std::string>& pieces) {
+  uint64_t h = 14695981039346656037ull;
+  auto add = [&h](unsigned char c) {
+    h ^= c;
+    h *= 1099511628211ull;
+  };
+  for (const auto& p : pieces) {
+    for (const char c : p) {
+      add(static_cast<unsigned char>(c));
+    }
+    add(0);
+  }
+  return h;
+}
+
+struct LongCase {
+  const char* name;
+  std::vector<std::string> parts;
+  size_t limit;
+  size_t pieces;
+  uint64_t digest;
+};
+
+// The pieces of long texts, pinned as a count and a digest taken before a
+// cut stopped looking at the whole rest of the text. A change to where texts
+// are cut shows up here.
+TEST(TtsTextSplit, LongTextsAreCutWhereTheyWereBefore) {
+  const std::vector<std::string> prose = {
+      "The committee met on Tuesday to review the plan. ",
+      "Nobody expected the result, least of all Dr. Adams. ",
+      "\"Is that everything?\" she asked. ",
+      "It cost 3.50 at the time; now it is closer to 12. ",
+      "He paused... then went on. ",
+      "Rain fell all night, and by morning the river had risen two feet "
+      "above the old mark on the bridge. ",
+      "Yes. ",
+      "(This one is in brackets.) ",
+      "The U.S. team, i.e. the visitors, won.\n\n",
+      "What then?! "};
+  const std::vector<std::string> dense = {"a. ",  "No. ",     "ok! ",
+                                          "b.c ", "\"so.\" ", "e.g. "};
+  const std::vector<std::string> noEnds = {"lorem ", "ipsum, ", "dolor; ",
+                                           "sit ",   "amet: ",  "3.14 "};
+  const std::vector<std::string> runs = {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.", " ", "x, "};
+  const std::vector<std::string> mixed = {"\xE4\xB8\x96\xE7\x95\x8C",
+                                          "\xE3\x80\x82",
+                                          "caf\xC3\xA9. ",
+                                          "\xE2\x80\x9CHi.\xE2\x80\x9D ",
+                                          "\xF0\x9F\x98\x80 ",
+                                          "ni\xC3\xB1o, ",
+                                          "\xE2\x80\xA6 "};
+  const std::vector<LongCase> cases = {
+      {"prose", prose, 40, 199, 0x2bb577dcb7d61521ull},
+      {"prose", prose, 250, 27, 0xe4ca1967ea4af279ull},
+      {"prose", prose, 450, 14, 0xbfb63ec6d2eb4333ull},
+      {"dense", dense, 40, 177, 0x6b5005390fb142feull},
+      {"dense", dense, 250, 25, 0xc5aba8e3e237e2beull},
+      {"no ends", noEnds, 40, 176, 0x5a016572ba801075ull},
+      {"no ends", noEnds, 250, 25, 0x33d13e2c3903f555ull},
+      {"runs", runs, 40, 170, 0x18bf434e9968e227ull},
+      {"runs", runs, 250, 38, 0x914b511df5c97d27ull},
+      {"mixed", mixed, 40, 171, 0xdff79ee27a4a0f2bull},
+      {"mixed", mixed, 250, 25, 0x98a098650d3c4e2bull},
+      {"mixed", mixed, 450, 14, 0xf46475926d1eb94bull}};
+  for (const auto& c : cases) {
+    const std::string text = longText(c.parts, 6000);
+    const auto pieces = splitText(text, c.limit);
+    expectWellFormed(text, c.limit, pieces);
+    EXPECT_EQ(pieces.size(), c.pieces) << c.name << " at " << c.limit;
+    EXPECT_EQ(digest(pieces), c.digest) << c.name << " at " << c.limit;
+  }
+}
+
+// The split runs on the connection's thread, for texts of any length: its
+// cost must grow with the length of the text and not with its square. The
+// worst kind of text, a sentence end every three characters, took tens of
+// seconds at this length before each cut was bounded; the bound here is
+// hundreds of times what it takes now.
+TEST(TtsTextSplit, AVeryLongTextIsSplitInLinearTime) {
+  constexpr size_t kChars = 300000;
+  constexpr size_t kLimit = 40;
+  std::string text;
+  text.reserve(kChars);
+  while (text.size() < kChars) {
+    text += "a. ";
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const auto pieces = splitText(text, kLimit);
+  const auto took = std::chrono::steady_clock::now() - start;
+  EXPECT_LT(std::chrono::duration<double>(took).count(), 5.0);
+
+  // Every cut takes thirteen sentences: 39 characters, the last a space.
+  ASSERT_EQ(pieces.size(), (kChars + 38) / 39);
+  size_t kept = 0;
+  for (const auto& p : pieces) {
+    EXPECT_FALSE(p.empty());
+    EXPECT_LE(p.size(), kLimit);
+    kept += withoutSpaces(p).size();
+  }
+  EXPECT_EQ(kept, withoutSpaces(text).size());
 }
 
 }  // namespace

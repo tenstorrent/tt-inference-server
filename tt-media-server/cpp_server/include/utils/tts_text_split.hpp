@@ -229,6 +229,16 @@ inline std::vector<size_t> sentenceEnds(const std::vector<CodePoint>& s,
 // allows.
 inline size_t cutAt(const std::vector<CodePoint>& s, size_t begin, size_t n,
                     size_t limit, double target) {
+  // Only the first limit + 2 characters can matter. A cut is at most at
+  // limit + 1, and each scan below takes a position only when the whitespace
+  // run that leads to it has ended by then, which the character at limit + 1
+  // decides: a run that reaches the end of this window is past the limit
+  // however far it goes on. Looking no further keeps the cost of a cut
+  // independent of how much text follows it; without this a long text costs
+  // its length squared.
+  if (n > limit && n - limit > 2) {
+    n = limit + 2;
+  }
   bool found = false;
   size_t best = 0;
   double bestDistance = 0;
