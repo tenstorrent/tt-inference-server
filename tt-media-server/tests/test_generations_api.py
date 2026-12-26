@@ -13,6 +13,7 @@ import importlib
 import importlib.util
 import json
 import pathlib
+import shutil
 import tempfile
 import threading
 import time
@@ -539,6 +540,155 @@ async def test_a_failed_upload_serves_the_local_copy(
     assert output["url"] == f"v1/jobs/{job['id']}/content/0"
     content = await client.get(output["url"])
     assert content.content == (tmp_path / job["id"] / "0.mp4").read_bytes()
+
+
+def _generation_service(client):
+    """The GenerationService behind a generations_app client."""
+    from resolver.service_resolver import service_resolver
+
+    return client._transport.app.dependency_overrides[service_resolver]()
+
+
+async def _complete_ltx_job(generations_app):
+    client, device = _ltx_app(generations_app)
+    response = await client.post(_LTX[1], json={"prompt": "a violinist"})
+    job = await _wait_final(client, response.json()["id"])
+    return client, device, job
+
+
+async def test_failed_upload_then_local_directory_loss_hides_the_completed_job(
+    generations_app, s3_store, tmp_path
+):
+    # No bucket: every upload is refused, and the job completes from disk.
+    client, device, job = await _complete_ltx_job(generations_app)
+    assert job["status"] == "completed", job
+    (output,) = job["outputs"]
+    assert output["url"] == f"v1/jobs/{job['id']}/content/0"
+    service = _generation_service(client)
+
+    shutil.rmtree(tmp_path / job["id"])
+
+    poll = await client.get(f"/v1/jobs/{job['id']}")
+    assert poll.status_code == 404
+    assert poll.json()["detail"] == "Job outputs are gone"
+    listed = [
+        item
+        for item in (await client.get("/v1/jobs")).json()
+        if item["id"] == job["id"]
+    ]
+    assert listed == []
+    content = await client.get(f"/v1/jobs/{job['id']}/content/0")
+    assert content.status_code == 404
+    assert content.json()["detail"] == "Job outputs are gone"
+    assert service.get_job_metadata(job["id"])["status"] == "completed"
+
+    for _ in range(2):
+        retry = await client.get(f"/v1/jobs/{job['id']}")
+        assert retry.status_code == 404
+        assert retry.json()["detail"] == "Job outputs are gone"
+    assert len(device.requests) == 1
+
+
+async def test_failed_upload_then_missing_media_file_keeps_completed_status(
+    generations_app, s3_store, tmp_path
+):
+    client, _, job = await _complete_ltx_job(generations_app)
+    assert job["status"] == "completed", job
+    (tmp_path / job["id"] / "0.mp4").unlink()
+    assert (tmp_path / job["id"] / "outputs.json").exists()
+
+    poll = await client.get(f"/v1/jobs/{job['id']}")
+    assert poll.status_code == 200
+    assert poll.json()["status"] == "completed"
+
+    # FileResponse raises when the media file is gone; a real server returns 500.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(
+            app=client._transport.app, raise_app_exceptions=False
+        ),
+        base_url="http://test",
+    ) as quiet:
+        content = await quiet.get(f"/v1/jobs/{job['id']}/content/0")
+    assert content.status_code == 500
+
+
+async def test_successful_upload_then_local_directory_loss_hides_the_s3_object(
+    generations_app, s3_store, tmp_path
+):
+    s3_store.create_bucket(Bucket=_BUCKET)
+    client, _, job = await _complete_ltx_job(generations_app)
+    assert job["status"] == "completed", job
+    key = f"outputs/dc-a/{job['id']}/0.mp4"
+    stored = s3_store.get_object(Bucket=_BUCKET, Key=key)
+    local = (tmp_path / job["id"] / "0.mp4").read_bytes()
+    assert stored["Body"].read() == local
+
+    shutil.rmtree(tmp_path / job["id"])
+
+    poll = await client.get(f"/v1/jobs/{job['id']}")
+    assert poll.status_code == 404
+    assert poll.json()["detail"] == "Job outputs are gone"
+    remaining = s3_store.get_object(Bucket=_BUCKET, Key=key)
+    assert remaining["Body"].read() == local
+
+
+async def test_failed_upload_is_not_retried_after_the_bucket_appears(
+    generations_app, s3_store
+):
+    client, _, job = await _complete_ltx_job(generations_app)
+    assert job["status"] == "completed", job
+    (output,) = job["outputs"]
+    assert output["url"] == f"v1/jobs/{job['id']}/content/0"
+
+    s3_store.create_bucket(Bucket=_BUCKET)
+    poll = await client.get(f"/v1/jobs/{job['id']}")
+    assert poll.status_code == 200
+    (later,) = poll.json()["outputs"]
+    assert later["url"] == f"v1/jobs/{job['id']}/content/0"
+    assert s3_store.list_objects_v2(Bucket=_BUCKET).get("Contents") in (None, [])
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#5807: an inaccessible output must not pass as a successful result",
+)
+async def test_failed_upload_and_host_local_loss_must_not_look_successful(
+    generations_app, s3_store, tmp_path
+):
+    client, _, job = await _complete_ltx_job(generations_app)
+    service = _generation_service(client)
+    shutil.rmtree(tmp_path / job["id"])
+
+    poll = await client.get(f"/v1/jobs/{job['id']}")
+    # Desired: a terminal failure the customer can still read, not a completed
+    # job whose output later disappears.
+    assert poll.status_code == 200, poll.text
+    body = poll.json()
+    assert body["status"] == "failed", body
+    assert service.get_job_metadata(job["id"])["status"] == "failed"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#5807: a successful S3 upload must remain retrievable after local output loss",
+)
+async def test_successful_s3_upload_survives_local_output_loss(
+    generations_app, s3_store, tmp_path
+):
+    s3_store.create_bucket(Bucket=_BUCKET)
+    client, _, job = await _complete_ltx_job(generations_app)
+    key = f"outputs/dc-a/{job['id']}/0.mp4"
+    stored = s3_store.get_object(Bucket=_BUCKET, Key=key)["Body"].read()
+
+    shutil.rmtree(tmp_path / job["id"])
+
+    poll = await client.get(f"/v1/jobs/{job['id']}")
+    assert poll.status_code == 200, poll.text
+    body = poll.json()
+    assert body["status"] == "completed", body
+    (output,) = body["outputs"]
+    assert output["url"].startswith("https://")
+    assert s3_store.get_object(Bucket=_BUCKET, Key=key)["Body"].read() == stored
 
 
 async def test_a_store_turned_off_serves_the_local_copy(
