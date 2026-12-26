@@ -2355,7 +2355,7 @@ templates:
 # checkpoint without config.json. The adapter checks that the downloaded files are 734979ee's (HF etags; the later
 # commits are README-only) and stops otherwise. The scheduler and the middleware share the burst hint file;
 # importing the middleware installs the model's Mistral chat bridge in the API server. First start packs ~90 GiB
-# of expert weights under $HF_HOME/tt-nemochonk (later starts read it).
+# of expert weights into NEMO_CACHE_DIR on the persistent cache_root volume (later starts read it).
 # Licence: Mistral 5 Ecosystem Open-Weight (modified MIT): keep the "2026 - Mistral" notice; Model-as-a-Service
 # operators and organisations above USD 1B revenue need a separate commercial licence from Mistral.
 - weights:
