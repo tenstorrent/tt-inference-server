@@ -191,9 +191,7 @@ class ModelRunners(Enum):
     TT_XLA_UNET = "tt-xla-unet"
     TT_XLA_VIT = "tt-xla-vit"
     TT_XLA_YOLOX_NANO = "tt-xla-yolox-nano"
-    TRAINING_LORA = "training-lora"
-    TRAINER_TRAINING_LORA = "trainer-training-lora"
-    TRAINING_GEMMA_LORA = "training-gemma-lora"
+    TTML_TRAINING = "ttml-training"
     LORA_SINGLE_CHIP = "lora-single-chip"
     MOCK = "mock"
     LLM_TEST = "llm_test"
@@ -289,9 +287,7 @@ MODEL_SERVICE_RUNNER_MAP = {
         ModelRunners.TT_WAN_2_2_I2V_LIGHTNING,
     },
     ModelServices.TRAINING: {
-        ModelRunners.TRAINING_GEMMA_LORA,
-        ModelRunners.TRAINING_LORA,
-        ModelRunners.TRAINER_TRAINING_LORA,
+        ModelRunners.TTML_TRAINING,
     },
     ModelServices.TEXT_TO_SPEECH: {
         ModelRunners.TT_SPEECHT5_TTS,
@@ -657,6 +653,8 @@ TRAINING_STORE_ADAPTERS_DIR = "adapters/"
 TRAINING_STORE_CHECKPOINTS_DIR = "checkpoints/"
 TRAINING_STORE_MERGED_MODELS_DIR = "merged_models/"
 TRAINING_STORE_JOB_DATABASE_FILENAME = "jobs.db"
+# The training presets the runner trains with, which it writes at warmup for the catalog.
+TRAINING_STORE_PRESETS_FILENAME = "training_presets.json"
 
 
 # Root for LoRA adapters / merged models. Precedence, not redundancy — keep both:
@@ -679,6 +677,10 @@ def checkpoints_root() -> str:
 
 def merged_models_root() -> str:
     return os.path.join(_training_store_root(), TRAINING_STORE_MERGED_MODELS_DIR)
+
+
+def training_presets_path() -> str:
+    return os.path.join(_training_store_root(), TRAINING_STORE_PRESETS_FILENAME)
 
 
 def training_model_id(name: str) -> str:
@@ -2078,44 +2080,28 @@ ModelConfigs = {
         "max_batch_size": 1,
         "request_processing_timeout_seconds": 1500,
     },
-    # Training runners download their own weights: from_pretrained(repo_id) fetches into
-    # $HF_HOME/hub on first load, so a startup download would only add an unused copy.
-    (ModelRunners.TRAINING_LORA, DeviceTypes.P150): {
-        "device_mesh_shape": (1, 1),
-        "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_1.value,
-        "max_batch_size": 1,
-        "download_weights_from_service": False,
-    },
-    (ModelRunners.TRAINING_LORA, DeviceTypes.P300): {
-        "device_mesh_shape": (1, 1),
-        "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_2.value,
-        "max_batch_size": 1,
-        "download_weights_from_service": False,
-    },
-    (ModelRunners.TRAINER_TRAINING_LORA, DeviceTypes.P150): {
-        "device_mesh_shape": (1, 1),
-        "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_1.value,
-        "max_batch_size": 1,
-        "download_weights_from_service": False,
-    },
-    (ModelRunners.TRAINER_TRAINING_LORA, DeviceTypes.P300): {
-        "device_mesh_shape": (1, 1),
-        "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_1.value,
-        "max_batch_size": 1,
-        "download_weights_from_service": False,
-    },
-    (ModelRunners.TRAINER_TRAINING_LORA, DeviceTypes.P300X2): {
-        "device_mesh_shape": (1, 1),
-        "is_galaxy": False,
-        "device_ids": DeviceIds.DEVICE_IDS_1.value,
-        "max_batch_size": 1,
-        "download_weights_from_service": False,
-    },
 }
+
+# The training runner downloads its own weights: ttml fetches them into
+# $HF_HOME/hub on first load, so a startup download would only add an unused copy.
+# One worker takes all of a board's chips; the training preset of a job picks the
+# mesh it trains on (one chip, or several: an FSDP or tensor-parallel preset).
+for device, device_ids, mesh_shape in [
+    (DeviceTypes.P150, DeviceIds.DEVICE_IDS_1, (1, 1)),
+    (DeviceTypes.P300, DeviceIds.DEVICE_IDS_2_GROUP, (1, 2)),
+    (DeviceTypes.P300X2, DeviceIds.DEVICE_IDS_4_GROUP, (1, 4)),
+    (DeviceTypes.P150X4, DeviceIds.DEVICE_IDS_4_GROUP, (1, 4)),
+    (DeviceTypes.P150X8, DeviceIds.DEVICE_IDS_8_GROUP, (2, 4)),
+    (DeviceTypes.BLACKHOLE_GALAXY, DeviceIds.DEVICE_IDS_32_GROUP, (8, 4)),
+    (DeviceTypes.GALAXY, DeviceIds.DEVICE_IDS_32_GROUP, (4, 8)),
+]:
+    ModelConfigs[(ModelRunners.TTML_TRAINING, device)] = {
+        "device_mesh_shape": mesh_shape,
+        "is_galaxy": False,
+        "device_ids": device_ids.value,
+        "max_batch_size": 1,
+        "download_weights_from_service": False,
+    }
 
 for runner in [
     ModelRunners.TT_XLA_RESNET,

@@ -46,15 +46,20 @@ def setup_runner_environment(
     _RUNNERS_REQUIRING_MESH_DESCRIPTOR = {
         ModelRunners.TT_WHISPER.value,
         ModelRunners.TT_SPEECHT5_TTS.value,
-        # Training runners init a tt-metal device directly (via torch-xla or
-        # tt-crank). On a single Blackhole chip of a P300 board, tt-metal
-        # otherwise selects the CUSTOM cluster type and asserts that a fabric
-        # mesh graph descriptor path is set. Providing the BH mesh descriptor
-        # avoids that.
-        ModelRunners.TRAINING_LORA.value,
-        ModelRunners.TRAINER_TRAINING_LORA.value,
+        # The training runner inits a tt-metal device directly (via ttml). On a
+        # single Blackhole chip of a P300 board, tt-metal otherwise selects the
+        # CUSTOM cluster type and asserts that a fabric mesh graph descriptor
+        # path is set. Providing the BH mesh descriptor avoids that.
+        ModelRunners.TTML_TRAINING.value,
     }
-    if settings.model_runner in _RUNNERS_REQUIRING_MESH_DESCRIPTOR:
+    needs_descriptor = settings.model_runner in _RUNNERS_REQUIRING_MESH_DESCRIPTOR
+    # The training worker takes all of a board's chips: given more than one, tt-metal
+    # finds the board's own cluster, and a preset's mesh over them needs no descriptor.
+    if settings.model_runner == ModelRunners.TTML_TRAINING.value and "," in str(
+        device_id or ""
+    ):
+        needs_descriptor = False
+    if needs_descriptor:
         if settings.is_galaxy:
             _logger.info("setup_runner_environment: applying galaxy mesh config")
             _setup_galaxy_mesh_config(tt_metal_home)
