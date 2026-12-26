@@ -124,6 +124,7 @@ class RuntimeConfig:
     agentic_traces_duration: Optional[int] = None
     agentic_traces_git_ref: Optional[str] = None
     agentic_traces_metrics_url: Optional[List[str]] = None
+    agentic_traces_delta_bodies: bool = False
 
     # Device configuration
     device_id: Optional[List[int]] = None
@@ -234,6 +235,9 @@ class RuntimeConfig:
             agentic_traces_git_ref=getattr(args, "agentic_traces_git_ref", None),
             agentic_traces_metrics_url=getattr(
                 args, "agentic_traces_metrics_url", None
+            ),
+            agentic_traces_delta_bodies=getattr(
+                args, "agentic_traces_delta_bodies", False
             ),
             device_id=args.device_id,
             host_volume=args.host_volume,
