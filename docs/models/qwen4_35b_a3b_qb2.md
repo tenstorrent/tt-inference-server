@@ -87,14 +87,15 @@ then run the window with `bash`. The client requests text, one image, one four-f
 video, image+video, and two images, in that order; every case must return HTTP 200
 with a non-empty answer.
 
-On four-chip B=8/K=3 silicon runs 4 and 5 (2026-12-27), text, one image, and video
-passed end-to-end with answers `OK`, `red`, and `video`. Two images and mixed
-image+video each reached the expected device-tower encodes and prompt construction,
-but fresh-kernel JIT failures with empty compiler/linker logs killed EngineCore before
-those HTTP requests completed. Thus multi-item processor/adapter/media encoding is
-validated on silicon, but a complete two-image or mixed-media HTTP response is not yet
-proven. All host-inclusive timings from these runs are `TIMING_CONTAMINATED` by a
-foreign CPU process and must not be used for performance claims.
+On four-chip B=8/K=3 silicon run 6 (`mediasmoke_20261227T170718Z`, 2026-12-27), all
+five cases returned HTTP 200 with non-empty answers and `finish_reason=stop`: text `OK`,
+image `red`, video `video`, mixed image+video `color`, and two images `red`. The log
+contains all four expected device-tower vision lines and no `TT_THROW`, `Traceback`, or
+`EngineCore failed`; SIGTERM-only shutdown released all four chips cleanly. Earlier runs
+4 and 5 had passed text/image/video and reached the expected multi-item encodes before
+transient fresh-kernel JIT failures killed EngineCore. The failed run-5 compiler commands
+all succeeded when replayed sequentially. All host-inclusive timings from these runs are
+`TIMING_CONTAMINATED` by a foreign CPU process and must not be used for performance claims.
 
 The sequential 950-image E3 rerun passed: 710/950 (74.7%) versus the AR reference's
 705/950 (74.2%), a -0.53-point drop (0.53 points above AR) against the <=1.5-point
