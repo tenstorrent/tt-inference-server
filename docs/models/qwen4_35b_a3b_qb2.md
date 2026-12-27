@@ -96,6 +96,15 @@ validated on silicon, but a complete two-image or mixed-media HTTP response is n
 proven. All host-inclusive timings from these runs are `TIMING_CONTAMINATED` by a
 foreign CPU process and must not be used for performance claims.
 
+The sequential 950-image E3 rerun passed: 710/950 (74.7%) versus the AR reference's
+705/950 (74.2%), a -0.53-point drop (0.53 points above AR) against the <=1.5-point
+drop gate. All 950
+requests returned HTTP 200 and the clean-stop gate passed. The actual server log confirms
+`device tower (V3)`. A separate generic report prints E0/`SERVING ACCEPTANCE (W2): FAIL`
+because the generated metadata lacks `tower=device`, so that report searches for a host-V2
+line; this metadata mismatch does not alter the E3/E5 gate verdict. Its wall-time numbers
+are also `TIMING_CONTAMINATED` and are not performance results.
+
 ```bash
 python3 run.py --model Qwen/Qwen4-35B-A3B --impl qwen4_vlm_b8 \
   --device p300x2 --workflow server --local-server --dev-mode \
