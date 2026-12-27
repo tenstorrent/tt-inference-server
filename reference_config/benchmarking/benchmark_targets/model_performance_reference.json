@@ -10490,5 +10490,43 @@
                 }
             }
         ]
+    },
+    "meta-models/Muse-Glimmer-1.5-30B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the other QB2 agentic-models entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the untied LM head (input embedding and vision tower excluded; the DFlash-2 drafter is not counted); safetensors-header arithmetic (revision 4bc2b405):",
+                    "52 layers x (attention 85.2M: q 27.3M + k 1.7M + v 1.7M + o 27.3M + output gate 27.3M; MLP 398.7M) = 25.164B + norms 1.4M + LM head 1.345B",
+                    "= 26.51B params (HF total 29.78B incl. the 1.345B embedding table and 1.92B vision tower and adapter) = 53.0 GB bf16, 13.25 GB per chip = 23.67 ms per step = 42.2 t/s/u; dense TTFT floor two step-times = 47.3 ms.",
+                    "The deployed precision streams fewer bytes (bfp8 weights), and speculative decoding with the model's DFlash-2 drafter (15 draft tokens) emits several tokens per target step, so measured decode exceeds the bf16 theoretical.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50% = 21.1 t/s/u, 2x = 94.7 ms) tiers; the measured block gates only at TOP_PERF (tolerance 0.3).",
+                    "Measured: bring-up build b15 (534fa47e450, m2, 2026-12-27) at 128/128 c1, 40 requests per run, two runs: TTFT 27.2 ms, 157 and 126 t/s/u, together 140 t/s/u; tput 137.0 tok/s = 128 tokens / (27.2 ms + 127 / 140 s).",
+                    "Tier: COMPLETE with >= 15% margin on both in the bring-up: TTFT 27.2 vs <= 94.7 ms (71% under), decode 140 vs >= 21.1 t/s/u (6.6x)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "muse_glimmer15_30b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 47.3,
+                        "tput_user": 42.2,
+                        "tput": 42.2
+                    },
+                    "measured": {
+                        "ttft_ms": 27.2,
+                        "tput_user": 140.0,
+                        "tput": 137.0,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
     }
 }

@@ -628,6 +628,19 @@ gemma4_12b_p300_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_GEMMA4_12B_P300_REVISION,
 )
 
+# meta-models/Muse-Glimmer-1.5-30B TP4 on QB2 (dense, text decoder; DFlash-2 speculative decoding with the
+# model's own drafter): the vllm phase of the agentic-models package muse_glimmer_1_5_30b, separate from the
+# Muse-Glimmer-30B (1.0) impl below. Its own revision: until the agentic-models PR merges, the PR head; after
+# the merge, the merge commit.
+AGENTIC_MODELS_MUSE_GLIMMER15_REVISION = "36172745ca10941870673e7c7bced750d7bea491"
+muse_glimmer15_30b_qb2_impl = ImplSpec(
+    impl_id="muse_glimmer15_30b_qb2",
+    impl_name="muse-glimmer15-30b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/muse_glimmer_1_5_30b/vllm",
+    code_revision=AGENTIC_MODELS_MUSE_GLIMMER15_REVISION,
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -717,6 +730,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
+    "muse_glimmer15_30b_qb2": muse_glimmer15_30b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,

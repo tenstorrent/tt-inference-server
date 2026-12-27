@@ -624,6 +624,18 @@
                 }
             }
         },
+        "meta-models/Muse-Glimmer-1.5-30B": {
+            "inference_engine": "vLLM",
+            "impl": "muse-glimmer15-30b-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
         "google/gemma-4-31b-it": {
             "inference_engine": "FORGE",
             "ci": {

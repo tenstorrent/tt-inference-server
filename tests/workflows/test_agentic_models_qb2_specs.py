@@ -8,6 +8,7 @@ from workflows.model_spec import (
     _IMPL_REGISTRY,
     _build_template,
     AGENTIC_MODELS_INKLING_REVISION,
+    AGENTIC_MODELS_MUSE_GLIMMER15_REVISION,
     AGENTIC_MODELS_QB2_REVISION,
     AGENTIC_MODELS_RELEASE_IMAGE,
     AGENTIC_MODELS_REPO_URL,
@@ -49,6 +50,8 @@ QB2_IMPLS = {
     "nanbeige43_33b_qb2": ("Nanbeige/Nanbeige4.3-33B", True),
     # Inkling-2-Mini links at its own agentic-models revision (its package lands after the shared one).
     "inkling2_mini_qb2": ("thinkingmachines/Inkling-2-Mini", True),
+    # Muse-Glimmer-1.5-30B links at its own agentic-models revision (its package lands after the shared one).
+    "muse_glimmer15_30b_qb2": ("meta-models/Muse-Glimmer-1.5-30B", True),
 }
 
 # Single-card agentic-models impls: impl_id -> (HF repo, device, default on that device). Each links at
@@ -108,10 +111,15 @@ def test_agentic_models_impls_link_at_their_own_revision():
     assert {
         impl.code_revision
         for impl_id, impl in agentic.items()
-        if impl_id not in ("nanbeige43_33b_qb2", "inkling2_mini_qb2")
+        if impl_id
+        not in ("nanbeige43_33b_qb2", "inkling2_mini_qb2", "muse_glimmer15_30b_qb2")
         and impl_id not in SINGLE_CARD_IMPLS
     } == {AGENTIC_MODELS_QB2_REVISION}
     assert agentic["inkling2_mini_qb2"].code_revision == AGENTIC_MODELS_INKLING_REVISION
+    assert (
+        agentic["muse_glimmer15_30b_qb2"].code_revision
+        == AGENTIC_MODELS_MUSE_GLIMMER15_REVISION
+    )
     tt_metal = [
         impl
         for impl in _IMPL_REGISTRY.values()

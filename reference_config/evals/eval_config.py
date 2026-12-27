@@ -1148,6 +1148,10 @@ _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
     temperature=1.0, top_p=0.95, presence_penalty=0.0
 )
 
+# Muse-Glimmer-1.5-30B model-card sampling (temperature 1.0, top_p 0.95, top_k 64); the served chat template
+# defaults to the card's reasoning effort xhigh, so no effort or chat_template_kwargs are sent.
+_MUSE_GLIMMER15_CARD_SAMPLING = _QB2Sampling(temperature=1.0, top_p=0.95, top_k=64)
+
 
 def _qb2_one_of_five_score() -> EvalTaskScore:
     """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
@@ -15093,6 +15097,80 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(
                 sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
                 max_tokens=8 * 1024,
+            ),
+        ],
+    ),
+    # meta-models/Muse-Glimmer-1.5-30B (muse-glimmer15-30b-qb2, the repo's only profile): GPQA Diamond plus the
+    # QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each). The bring-up's evaluation
+    # settings: card sampling (temperature 1.0, top_p 0.95, top_k 64, sampled on device), reasoning effort xhigh
+    # (the served template's default; GPQA sends it explicitly, as the bring-up did).
+    EvalConfig(
+        hf_model_repo="meta-models/Muse-Glimmer-1.5-30B",
+        tasks=[
+            EvalTask(
+                # Up to 120000 generated tokens per question within a 131072-token request, as in the
+                # bring-up's GPQA run (its longest reply: 74208 tokens, none capped).
+                task_name="r1_gpqa_diamond",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # The card publishes no GPQA Diamond score and there is no GPU reference: the full
+                    # set is reported ungraded.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order) against the
+                    # local QB2 result on exactly those questions; tolerance 0.10 needs 66/80, P(fail)
+                    # 0.1% for a binomial at 74/80. The full 198 run scored 178/198 (89.9%).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=92.5,
+                            ref="local QB2 GPQA on the first 80 questions: 74/80 (full 198 run 178/198, bring-up build b15 534fa47e450, m2 2026-12-27); needs 66/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": "xhigh",
+                    "max_gen_toks": 120000,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 64,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The bring-up's agent budgets: 65536 output tokens per call; Terminal-Bench inputs up to the
+            # served 1048576 context less that output, with interleaved thinking as in the bring-up.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+                max_input_tokens=960 * 1024,
+                max_output_tokens=64 * 1024,
+                interleaved_thinking=True,
+            ),
+            _qb2_swe_bench_verified_task(
+                sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+                max_tokens=64 * 1024,
             ),
         ],
     ),
