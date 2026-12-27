@@ -1,0 +1,54 @@
+--- a/processing_qwen4.py
++++ b/processing_qwen4.py
+@@ -356,12 +356,17 @@
+         # exactly. Too few visuals would raise a bare StopIteration mid-expansion;
+         # too many would silently leave pixel_values / *_grid_thw rows with no pads
+         # pointing at them, desyncing the batch. Fail here, with the numbers.
+-        for kind, token_id, repls in (
+-            ("image", self.image_token_id, image_repls),
+-            ("video", self.video_token_id, video_repls),
++        # Tolerance: a modality whose visuals are entirely ABSENT passes its pads
++        # through unexpanded -- vLLM's Qwen3VL processing pops the videos, processes
++        # them one by one, then calls this processor again with the text still
++        # carrying the video pads and NO videos (the pads are replaced at the token
++        # level afterwards), so the strict count check must not fire for that call.
++        for kind, token_id, repls, visuals in (
++            ("image", self.image_token_id, image_repls, images),
++            ("video", self.video_token_id, video_repls, videos),
+         ):
+             n_pads = sum(1 for ids in input_ids for t in ids if int(t) == token_id)
+-            if n_pads != len(repls):
++            if n_pads != len(repls) and not (len(repls) == 0 and not visuals):
+                 raise ValueError(
+                     f"got {len(repls)} {kind}(s) but `input_ids` carry {n_pads} "
+                     f"<|{kind}_pad|> placeholder(s); each {kind} must line up with "
+@@ -601,17 +606,21 @@
+         for token_id in ids:
+             token_id = int(token_id)
+             if token_id == self.image_token_id:
+-                out.extend(
+-                    self.tokenizer.tokenize_segment(
+-                        next(image_repls), allow_special=True
++                repl = next(image_repls, None)
++                if repl is None:  # the modality absent: the pad passes through (vLLM's main call)
++                    out.append(token_id)
++                else:
++                    out.extend(
++                        self.tokenizer.tokenize_segment(repl, allow_special=True)
+                     )
+-                )
+             elif token_id == self.video_token_id:
+-                out.extend(
+-                    self.tokenizer.tokenize_segment(
+-                        next(video_repls), allow_special=True
++                repl = next(video_repls, None)
++                if repl is None:  # the modality absent: the pad passes through (vLLM's main call)
++                    out.append(token_id)
++                else:
++                    out.extend(
++                        self.tokenizer.tokenize_segment(repl, allow_special=True)
+                     )
+-                )
+             else:
+                 out.append(token_id)
+         return out

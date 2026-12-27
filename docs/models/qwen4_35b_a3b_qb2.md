@@ -63,6 +63,20 @@ real bounds). A video is prefilled as its per-frame runs with the same 3-D
 position rule as images — positions are bit-identical to HF's
 `get_rope_index` on the processor's live output.
 
+The checkpoint's `processing_qwen4.py` needs the companion patch
+[`qwen4_35b_a3b_qb2_processing_qwen4.patch`](qwen4_35b_a3b_qb2_processing_qwen4.patch).
+vLLM processes each video separately and then calls the HF processor again with
+video placeholders but no video objects; the unpatched count check rejects that
+internal call. The patch passes absent-modality placeholders through instead.
+Its provenance is pinned by SHA-256:
+
+* input: `8dc71255f89c3011b1b5ff58fc273b924c758a7cc08b80655a319d41b582bef8`
+* patched result: `12d3810d9ea45d6a3d25b19f4afafb41b319c1b44431c5846e0bbc3d108e0243`
+
+Apply it to the `processing_qwen4.py` in `--host-weights-dir`, then remove that
+model's entry under `$HF_HOME/modules/transformers_modules` so the next boot
+cannot load a stale cached copy.
+
 ```bash
 python3 run.py --model Qwen/Qwen4-35B-A3B --impl qwen4_vlm_b8 \
   --device p300x2 --workflow server --local-server --dev-mode \
