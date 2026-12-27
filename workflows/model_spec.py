@@ -632,7 +632,7 @@ gemma4_12b_p300_impl = ImplSpec(
 # model's own drafter): the vllm phase of the agentic-models package muse_glimmer_1_5_30b, separate from the
 # Muse-Glimmer-30B (1.0) impl below. Its own revision: until the agentic-models PR merges, the PR head; after
 # the merge, the merge commit.
-AGENTIC_MODELS_MUSE_GLIMMER15_REVISION = "bb878b3bff1d1e570c7155ed010c2953f24c2207"
+AGENTIC_MODELS_MUSE_GLIMMER15_REVISION = "878c388f50ff9e854320beac075e7f2c128a15b2"
 muse_glimmer15_30b_qb2_impl = ImplSpec(
     impl_id="muse_glimmer15_30b_qb2",
     impl_name="muse-glimmer15-30b-qb2",
