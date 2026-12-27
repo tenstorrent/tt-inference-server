@@ -66,7 +66,9 @@ std::string recordOf(size_t pieces, const char* outcome,
   while (std::chrono::steady_clock::now() < deadline) {
     std::ifstream in(path);
     for (std::string line; std::getline(in, line);) {
-      if (line.find(mark) != std::string::npos) {
+      // A line that ends at the end of the file has no newline yet: the log's
+      // thread is still writing it, and it is read again on the next round.
+      if (!in.eof() && line.find(mark) != std::string::npos) {
         return line;
       }
     }
