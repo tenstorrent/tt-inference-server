@@ -77,6 +77,25 @@ Apply it to the `processing_qwen4.py` in `--host-weights-dir`, then remove that
 model's entry under `$HF_HOME/modules/transformers_modules` so the next boot
 cannot load a stale cached copy.
 
+### Served media smoke and validation status
+
+The five-case client and its SIGTERM-only server window are in the tt-metal tree at
+`models/demos/blackhole/qwen4_35b_a3b/tests/perf/serve_spec/`:
+`media_smoke_client_v1.py` and `serve_spec_mediasmoke_window_v1.sh`. Set `T`, `SPEC`,
+`SB=8`, `SK=3`, and `V27_HARNESS` to the directory containing `serve_spec_lib_v27.sh`,
+then run the window with `bash`. The client requests text, one image, one four-frame
+video, image+video, and two images, in that order; every case must return HTTP 200
+with a non-empty answer.
+
+On four-chip B=8/K=3 silicon runs 4 and 5 (2026-12-27), text, one image, and video
+passed end-to-end with answers `OK`, `red`, and `video`. Two images and mixed
+image+video each reached the expected device-tower encodes and prompt construction,
+but fresh-kernel JIT failures with empty compiler/linker logs killed EngineCore before
+those HTTP requests completed. Thus multi-item processor/adapter/media encoding is
+validated on silicon, but a complete two-image or mixed-media HTTP response is not yet
+proven. All host-inclusive timings from these runs are `TIMING_CONTAMINATED` by a
+foreign CPU process and must not be used for performance claims.
+
 ```bash
 python3 run.py --model Qwen/Qwen4-35B-A3B --impl qwen4_vlm_b8 \
   --device p300x2 --workflow server --local-server --dev-mode \
