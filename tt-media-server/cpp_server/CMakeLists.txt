@@ -1185,6 +1185,9 @@ target_include_directories(tts_length_limit_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+add_executable(tts_generation_test tests/unit/runners/tts_generation_test.cpp)
+target_link_libraries(tts_generation_test PRIVATE llm_runner_lib GTest::gtest_main)
+
 add_executable(tts_piece_router_test tests/unit/services/tts_piece_router_test.cpp)
 target_link_libraries(tts_piece_router_test PRIVATE llm_runner_lib GTest::gtest_main)
 
@@ -1572,6 +1575,7 @@ gtest_discover_tests(tts_text_split_test)
 gtest_discover_tests(tts_piece_router_test)
 gtest_discover_tests(tts_split_config_test)
 gtest_discover_tests(tts_length_limit_test)
+gtest_discover_tests(tts_generation_test)
 gtest_discover_tests(tts_token_limit_config_test)
 gtest_discover_tests(tts_ipc_test)
 gtest_discover_tests(cancel_queue_test)

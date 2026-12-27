@@ -10,6 +10,7 @@
 #include <thread>
 #include <utility>
 
+#include "runtime/runners/blaze_runner/tts_generation.hpp"
 #include "runtime/runners/blaze_runner/tts_slot_acks.hpp"
 #include "runtime/worker/single_process_worker_metrics.hpp"
 #include "utils/logger.hpp"
@@ -19,24 +20,6 @@
 namespace tt::runners::blaze {
 
 namespace sched = tts_scheduler;
-
-namespace {
-
-sched::GenerationParams toSchedulerGeneration(
-    const domain::tts::TtsGenerationParams& generation,
-    const config::TtsConfig& config) {
-  sched::GenerationParams out;
-  out.ignoreEos = generation.ignoreEos;
-  out.stopTokens = generation.stopTokenIds;
-  out.temperature = config.temperature;
-  out.topP = config.topP;
-  out.topK = config.topK;
-  out.repetitionPenalty = config.repetitionPenalty;
-  out.frequencyPenalty = config.frequencyPenalty;
-  return out;
-}
-
-}  // namespace
 
 BlazeTtsRunner::BlazeTtsRunner(
     config::TtsConfig config,
@@ -436,7 +419,7 @@ void BlazeTtsRunner::handleAllocateAck(
   submit.taskId = task.task_id;
   submit.slotId = response.slotId;
   submit.promptTokens = std::move(task.promptTokens);
-  submit.generation = toSchedulerGeneration(task.generation, config);
+  submit.generation = toSchedulerGeneration(task.generation, config, task.text);
   if (!scheduler->submit(submit)) {
     sendFinish(slot->task_id, domain::tts::TtsFinishReason::Error,
                "TTS scheduler queue full during SUBMIT", slot->slotId);

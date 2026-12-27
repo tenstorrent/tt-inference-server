@@ -88,6 +88,15 @@ TtsService::TtsService(config::TtsConfig config,
         "another on the same stream",
         ttsConfig.splitChars);
   }
+  if (ttsConfig.maxNewTokensTextPercent > 0) {
+    TT_LOG_INFO(
+        "[TtsService] TTS_MAX_NEW_TOKENS_TEXT_PERCENT={}: a request generates "
+        "at most {} speech tokens plus {}% of what its text is estimated to "
+        "need (each piece of a split text on its own), and never more than "
+        "TTS_MAX_NEW_TOKENS",
+        ttsConfig.maxNewTokensTextPercent, ttsConfig.maxNewTokensTextBase,
+        ttsConfig.maxNewTokensTextPercent);
+  }
 }
 
 TtsService::~TtsService() { stop(); }
