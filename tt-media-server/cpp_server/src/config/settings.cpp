@@ -734,6 +734,36 @@ TtsConfig ttsEngineConfig() {
         envBool("TTS_ENCODER_ENABLED", defaults::TTS_ENCODER_ENABLED);
     cfg.maxNewTokens = static_cast<uint32_t>(
         envUlong("TTS_MAX_NEW_TOKENS", defaults::TTS_MAX_NEW_TOKENS));
+    // Read strictly, like TTS_SPLIT_CHARS below: a typo must not turn the
+    // limit off, or on with another value, without a word.
+    auto readCount = [](const char* name, uint32_t fallback, uint32_t least,
+                        const char* rule) {
+      const char* v = std::getenv(name);
+      if (!v || !*v) {
+        return fallback;
+      }
+      const std::string text(v);
+      uint32_t value = 0;
+      const auto parsed =
+          std::from_chars(text.data(), text.data() + text.size(), value);
+      const bool isCount =
+          std::all_of(text.begin(), text.end(),
+                      [](unsigned char c) { return std::isdigit(c) != 0; }) &&
+          parsed.ec == std::errc();
+      if (!isCount || (value != 0 && value < least)) {
+        throw std::runtime_error("[Config] " + std::string(name) + "=\"" +
+                                 text + "\" must be " + rule);
+      }
+      return value;
+    };
+    cfg.maxNewTokensTextPercent = readCount(
+        "TTS_MAX_NEW_TOKENS_TEXT_PERCENT",
+        defaults::TTS_MAX_NEW_TOKENS_TEXT_PERCENT,
+        defaults::TTS_MAX_NEW_TOKENS_TEXT_PERCENT_MIN,
+        "0 (off) or a percentage of the estimate for the text, at least 100");
+    cfg.maxNewTokensTextBase = readCount("TTS_MAX_NEW_TOKENS_TEXT_BASE",
+                                         defaults::TTS_MAX_NEW_TOKENS_TEXT_BASE,
+                                         0, "a number of speech tokens");
     // Read strictly. Taken the way the other counts are, "-1" wraps to a
     // limit no text reaches and a typo gives the default: both turn the
     // split off without a word. And a limit of a few characters is no limit

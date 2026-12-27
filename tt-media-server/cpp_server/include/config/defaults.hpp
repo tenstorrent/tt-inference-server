@@ -252,6 +252,18 @@ constexpr bool TTS_ENCODER_ENABLED = true;
 // <|speech_end|>; this bounds that runaway to a predictable truncation.
 constexpr uint32_t TTS_MAX_NEW_TOKENS = 0;
 
+// A second limit on speech tokens that follows the text: a request may
+// generate at most TTS_MAX_NEW_TOKENS_TEXT_BASE plus this many percent of the
+// speech tokens its text is estimated to need (see
+// utils/tts_length_limit.hpp), and never more than TTS_MAX_NEW_TOKENS. With a
+// split text (TTS_SPLIT_CHARS) it applies to each piece. A request that
+// misses end of speech otherwise runs to the fixed cap however short its
+// text is. 0 = off. Below 100 the limit would be under the estimate itself
+// and cut ordinary speech, so start-up refuses 1 to 99.
+constexpr uint32_t TTS_MAX_NEW_TOKENS_TEXT_PERCENT = 0;
+constexpr uint32_t TTS_MAX_NEW_TOKENS_TEXT_PERCENT_MIN = 100;
+constexpr uint32_t TTS_MAX_NEW_TOKENS_TEXT_BASE = 150;
+
 // Texts longer than this many characters are cut at sentence ends into pieces
 // of at most this length, spoken one after another on the same stream (see
 // utils/tts_text_split.hpp). The TTS model drops words in long texts and can
