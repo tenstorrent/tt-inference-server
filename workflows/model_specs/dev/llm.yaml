@@ -2249,7 +2249,6 @@ templates:
       vllm_args:
         revision: 382ac0c782af4bf77e1648df08cbfd219b99dcf1
         tokenizer_revision: 382ac0c782af4bf77e1648df08cbfd219b99dcf1
-        hf-overrides: '{"architectures": ["TTNemotronHForCausalLM"]}'
         trust-remote-code: true
         dtype: bfloat16
         max_model_len: "262144"
