@@ -95,7 +95,7 @@ fn properties(
     c
 }
 
-/// Task topics, completions and the optional dead-letter topic.
+/// Task, completion, dead-letter and job topics.
 pub fn topic_specs(config: &Config) -> Vec<TopicSpec> {
     let mut specs: Vec<TopicSpec> = config
         .topics
@@ -120,6 +120,14 @@ pub fn topic_specs(config: &Config) -> Vec<TopicSpec> {
             partitions: 1,
             replication_factor: c.replication_factor,
             config: properties(Dur::mins(24 * 60), Size::mib(1), &BTreeMap::new()),
+        });
+    }
+    if let Some(j) = &config.jobs {
+        specs.push(TopicSpec {
+            name: j.topic.clone(),
+            partitions: j.partitions,
+            replication_factor: j.replication_factor,
+            config: properties(j.retention, j.max_message_bytes, &j.config),
         });
     }
     specs

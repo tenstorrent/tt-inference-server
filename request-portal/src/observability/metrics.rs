@@ -160,6 +160,10 @@ pub enum Rejection {
     UpstreamTimeout,
     ResponseTooLarge,
     Internal,
+    /// A job call: not every processor could say whether its server has the job.
+    OwnerUnknown,
+    /// A job call, and no processor is there to answer it.
+    NoProcessors,
 }
 
 impl Rejection {
@@ -179,6 +183,8 @@ impl Rejection {
             Self::UpstreamTimeout => "upstream_timeout",
             Self::ResponseTooLarge => "response_too_large",
             Self::Internal => "internal",
+            Self::OwnerUnknown => "owner_unknown",
+            Self::NoProcessors => "no_processors",
         }
     }
 
@@ -216,10 +222,44 @@ pub struct SenderMetrics {
     rejections: IntCounterVec,
     completions: IntCounterVec,
     pub reply_partition: IntGauge,
+    pub processors: IntGauge,
+    job_calls: IntCounterVec,
+}
+
+/// How a job call ended, on the sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobResult {
+    /// The server that holds the job answered.
+    Owner,
+    /// Every server said it does not have the job.
+    NotFound,
+    /// A server refused the caller (401/403).
+    Denied,
+    /// Answered `503`: not every server could say. The one to alert on.
+    Unknown,
+    /// A list with every server's jobs.
+    List,
+    /// A list that lacks the jobs of servers that could not be asked.
+    PartialList,
+}
+
+impl JobResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::NotFound => "not_found",
+            Self::Denied => "denied",
+            Self::Unknown => "unknown",
+            Self::List => "list",
+            Self::PartialList => "partial_list",
+        }
+    }
 }
 
 /// The sender's metric families, registered once per registry.
 struct SenderFamilies {
+    cache_events: IntCounterVec,
+    cache_size: IntGauge,
     requests: IntCounterVec,
     duration: HistogramVec,
     overhead: HistogramVec,
@@ -232,6 +272,8 @@ struct SenderFamilies {
     rejections: IntCounterVec,
     completions: IntCounterVec,
     reply_partition: IntGauge,
+    processors: IntGauge,
+    job_calls: IntCounterVec,
 }
 
 impl SenderFamilies {
@@ -304,6 +346,54 @@ impl SenderFamilies {
                 "portal_sender_reply_partition",
                 "The partition of the completions topic this sender reads.",
             ),
+            cache_events: counter_vec(
+                r,
+                "portal_sender_owner_cache_events_total",
+                "Status poll owner cache events by kind.",
+                &["event"],
+            ),
+            cache_size: gauge(
+                r,
+                "portal_sender_owner_cache_entries",
+                "Number of stored job owner hints.",
+            ),
+            processors: gauge(
+                r,
+                "portal_sender_processors",
+                "Processors that answer job calls and were heard from within jobs.processor_timeout.",
+            ),
+            job_calls: counter_vec(
+                r,
+                "portal_sender_job_calls_total",
+                "Calls about a job, by job route and how they ended.",
+                &["route", "result"],
+            ),
+        }
+    }
+}
+
+pub(crate) struct OwnerMetrics {
+    pub hit: IntCounter,
+    pub miss: IntCounter,
+    pub fallback: IntCounter,
+    pub eviction: IntCounter,
+    pub coalesced: IntCounter,
+    pub size: IntGauge,
+}
+
+impl OwnerMetrics {
+    pub fn new(m: &Metrics) -> Self {
+        let f = m
+            .sender
+            .get_or_init(|| SenderFamilies::register(&m.registry));
+        let event = |name| f.cache_events.with_label_values(&[name]);
+        Self {
+            hit: event("hit"),
+            miss: event("miss"),
+            fallback: event("fallback"),
+            eviction: event("eviction"),
+            coalesced: event("coalesced"),
+            size: f.cache_size.clone(),
         }
     }
 }
@@ -332,7 +422,15 @@ impl SenderMetrics {
             rejections: f.rejections.clone(),
             completions: f.completions.clone(),
             reply_partition: f.reply_partition.clone(),
+            processors: f.processors.clone(),
+            job_calls: f.job_calls.clone(),
         }
+    }
+
+    pub fn job_call(&self, route: &str, result: JobResult) {
+        self.job_calls
+            .with_label_values(&[route, result.as_str()])
+            .inc();
     }
 
     pub fn rejected(&self, why: Rejection) {

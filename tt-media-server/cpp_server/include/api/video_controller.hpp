@@ -61,6 +61,16 @@ class VideoController : public drogon::HttpController<VideoController> {
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateMiniMaxRef2va,
                 "/v1/generations/minimaxai/minimax-h3-ref2va", drogon::Post);
+  ADD_METHOD_TO(VideoController::generateMiniMaxRef2vaHyperflow,
+                "/v1/generations/videorebirthai/minimax-h3-ref2va-hyperflow",
+                drogon::Post);
+  ADD_METHOD_TO(VideoController::generateMiniMaxRef2vaFastH3Omni,
+                "/v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni",
+                drogon::Post);
+  // MiniMax-H3 from text alone, served only by the FastH3 runner.
+  ADD_METHOD_TO(VideoController::generateMiniMaxT2vaFastH3,
+                "/v1/generations/fastvideo/minimax-h3-t2va-fasth3",
+                drogon::Post);
   ADD_METHOD_TO(VideoController::listGenerationsJobs, "/v1/jobs", drogon::Get);
   // MiniMax-H3 FL2VA, served only by a FL2VA deployment (404 otherwise).
   ADD_METHOD_TO(VideoController::generateMiniMaxFl2vaLightx2v,
@@ -68,6 +78,9 @@ class VideoController : public drogon::HttpController<VideoController> {
                 drogon::Post);
   ADD_METHOD_TO(VideoController::generateMiniMaxFl2va,
                 "/v1/generations/minimaxai/minimax-h3-fl2va", drogon::Post);
+  ADD_METHOD_TO(VideoController::generateMiniMaxFl2vaHyperflow,
+                "/v1/generations/videorebirthai/minimax-h3-fl2va-hyperflow",
+                drogon::Post);
   // LTX-2.3 distilled, served only by an LTX deployment (404 otherwise).
   ADD_METHOD_TO(VideoController::generateLtx,
                 "/v1/generations/lightricks/ltx-2.3-fast", drogon::Post);
@@ -118,6 +131,15 @@ class VideoController : public drogon::HttpController<VideoController> {
   void generateMiniMaxRef2vaLightx2v(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxRef2vaHyperflow(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxRef2vaFastH3Omni(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxT2vaFastH3(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void listGenerationsJobs(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
@@ -125,6 +147,9 @@ class VideoController : public drogon::HttpController<VideoController> {
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void generateMiniMaxFl2vaLightx2v(
+      const drogon::HttpRequestPtr& req,
+      std::function<void(const drogon::HttpResponsePtr&)>&& callback);
+  void generateMiniMaxFl2vaHyperflow(
       const drogon::HttpRequestPtr& req,
       std::function<void(const drogon::HttpResponsePtr&)>&& callback);
   void generateLtx(

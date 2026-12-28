@@ -3,6 +3,9 @@
 
 //! One request through the sender.
 //!
+//! A request no queue route takes may be a call about a job that exists: see
+//! [`jobs`](super::jobs).
+//!
 //! admit → normalize the path → pick the route → read the body (bounded) →
 //! build the envelope → register → produce → wait → replay the completion.
 //!
@@ -28,7 +31,7 @@ use uuid::Uuid;
 use super::Sender;
 use super::budget::{BufferBudget, Reservation};
 use super::pending::Wait;
-use crate::bus::SendError;
+use crate::bus::{OutRecord, SendError};
 use crate::envelope::{Completion, Outcome, RequestEnvelope};
 use crate::error::{ApiError, Body};
 use crate::http::headers::{request_for_envelope, response_header_allowed};
@@ -38,12 +41,12 @@ use crate::lifecycle::now_ms;
 use crate::observability::metrics::{GaugeGuard, Rejection, class_index};
 
 /// A request the sender answers itself, and why.
-struct Rejected {
+pub(super) struct Rejected {
     reason: Rejection,
     error: ApiError,
 }
 
-fn reject(reason: Rejection, error: ApiError) -> Rejected {
+pub(super) fn reject(reason: Rejection, error: ApiError) -> Rejected {
     Rejected { reason, error }
 }
 
@@ -106,18 +109,24 @@ impl Sender {
                 ApiError::bad_request("invalid_path", format!("invalid request path: {e}")),
             )
         })?;
-        let route = self
-            .routes
-            .find(&parts.method, &path, &parts.headers)
-            .ok_or_else(|| {
-                reject(
-                    Rejection::NoRoute,
-                    ApiError::not_found(format!(
-                        "the request portal has no route for {} {path}",
-                        parts.method
-                    )),
-                )
-            })?;
+        // A queue route wins: a submit may have the shape of a job path.
+        let Some(route) = self.routes.find(&parts.method, &path, &parts.headers) else {
+            if let Some(jobs) = &self.jobs
+                && let Some(hit) = jobs.table.find(&path)
+            {
+                *route_index = Some(self.routes.routes().len() + hit.route().index);
+                return self
+                    .job_call(jobs, hit, &parts, body, &path, id, started, received_ms)
+                    .await;
+            }
+            return Err(reject(
+                Rejection::NoRoute,
+                ApiError::not_found(format!(
+                    "the request portal has no route for {} {path}",
+                    parts.method
+                )),
+            ));
+        };
         *route_index = Some(route.index);
         let timeout = route.timeout.unwrap_or(self.opts.request_timeout);
         // One clock for the whole request: receiving the body, queueing it and
@@ -141,45 +150,17 @@ impl Sender {
             reply: self.reply.clone(),
             headers: request_for_envelope(&parts.headers, &self.opts.drop_headers),
             body,
+            job: None,
         };
         let record = envelope.into_record(route.topic.clone(), now_ms());
 
         // Registered before it is produced: the completion cannot beat us here.
         let registration = self.pending.register(id);
-        let produce_started = Instant::now();
-        let sent = tokio::time::timeout(remaining(), self.producer.send(record)).await;
+        let sent = self.produce(record, id, &route.topic, remaining()).await;
         // The brokers have the body now, or the request failed: the memory it
         // took is free again, however long the wait for the completion lasts.
         drop(buffered);
-        let queue_unavailable = || {
-            reject(
-                Rejection::QueueUnavailable,
-                ApiError::unavailable("queue_unavailable", "the request queue is unavailable"),
-            )
-        };
-        let Ok(sent) = sent else {
-            // The record may still reach the topic once the brokers are back;
-            // its deadline has passed by then, so the processors skip it.
-            tracing::debug!(%id, topic = %route.topic, "the brokers did not acknowledge the request within its timeout");
-            return Err(queue_unavailable());
-        };
-        sent.map_err(|e| match e {
-            SendError::QueueFull => reject(
-                Rejection::QueueFull,
-                ApiError::unavailable("queue_full", "the request queue is full; retry shortly"),
-            ),
-            SendError::TooLarge => reject(
-                Rejection::TooLarge,
-                ApiError::too_large("the request is too large for its queue"),
-            ),
-            SendError::Failed(why) => {
-                tracing::warn!(%id, error = %why, topic = %route.topic, "could not queue the request");
-                queue_unavailable()
-            }
-        })?;
-        self.metrics
-            .produce
-            .observe(produce_started.elapsed().as_secs_f64());
+        sent?;
 
         match registration.wait(remaining()).await {
             Wait::Done(completion) => self.finish(*completion, id, started, route.index),
@@ -204,6 +185,48 @@ impl Sender {
         }
     }
 
+    /// Hand a record to the brokers and wait, at most `left`, for them to take it.
+    pub(super) async fn produce(
+        &self,
+        record: OutRecord,
+        id: Uuid,
+        topic: &str,
+        left: Duration,
+    ) -> Result<(), Rejected> {
+        let produce_started = Instant::now();
+        let sent = tokio::time::timeout(left, self.producer.send(record)).await;
+        let queue_unavailable = || {
+            reject(
+                Rejection::QueueUnavailable,
+                ApiError::unavailable("queue_unavailable", "the request queue is unavailable"),
+            )
+        };
+        let Ok(sent) = sent else {
+            // The record may still reach the topic once the brokers are back;
+            // its deadline has passed by then, so the processors skip it.
+            tracing::debug!(%id, topic, "the brokers did not acknowledge the request within its timeout");
+            return Err(queue_unavailable());
+        };
+        sent.map_err(|e| match e {
+            SendError::QueueFull => reject(
+                Rejection::QueueFull,
+                ApiError::unavailable("queue_full", "the request queue is full; retry shortly"),
+            ),
+            SendError::TooLarge => reject(
+                Rejection::TooLarge,
+                ApiError::too_large("the request is too large for its queue"),
+            ),
+            SendError::Failed(why) => {
+                tracing::warn!(%id, error = %why, topic, "could not queue the request");
+                queue_unavailable()
+            }
+        })?;
+        self.metrics
+            .produce
+            .observe(produce_started.elapsed().as_secs_f64());
+        Ok(())
+    }
+
     /// The body, whole: it becomes one record. Returns it with the budget
     /// reservation that covers it, to be dropped once the brokers have it.
     ///
@@ -218,7 +241,7 @@ impl Sender {
     /// writing its upload when the server answers and closes sees a broken pipe
     /// instead of the answer. Beyond that allowance the answer goes out at once
     /// and the connection is closed.
-    async fn read_body(
+    pub(super) async fn read_body(
         &self,
         headers: &http::HeaderMap,
         body: Incoming,
@@ -318,23 +341,28 @@ impl Sender {
         );
 
         if let Some(reason) = Rejection::from_outcome(c.outcome) {
-            let detail = c
-                .detail
-                .clone()
-                .unwrap_or_else(|| "the inference server could not run the request".into());
-            let (status, code) = match c.outcome {
-                Outcome::UpstreamTimeout => (StatusCode::GATEWAY_TIMEOUT, "upstream_timeout"),
-                Outcome::UpstreamUnreachable => (StatusCode::BAD_GATEWAY, "upstream_unreachable"),
-                Outcome::ResponseTooLarge => (StatusCode::BAD_GATEWAY, "response_too_large"),
-                Outcome::Internal | Outcome::Ok => (StatusCode::BAD_GATEWAY, "internal_error"),
-            };
-            return Err(reject(reason, ApiError::new(status, code, detail)));
+            return Err(reject(reason, Self::upstream_failure(&c)));
         }
         Ok(self.replay(c, id))
     }
 
+    /// The error for a completion whose outcome is not `ok`.
+    pub(super) fn upstream_failure(c: &Completion) -> ApiError {
+        let detail = c
+            .detail
+            .clone()
+            .unwrap_or_else(|| "the inference server could not run the request".into());
+        let (status, code) = match c.outcome {
+            Outcome::UpstreamTimeout => (StatusCode::GATEWAY_TIMEOUT, "upstream_timeout"),
+            Outcome::UpstreamUnreachable => (StatusCode::BAD_GATEWAY, "upstream_unreachable"),
+            Outcome::ResponseTooLarge => (StatusCode::BAD_GATEWAY, "response_too_large"),
+            Outcome::Internal | Outcome::Ok => (StatusCode::BAD_GATEWAY, "internal_error"),
+        };
+        ApiError::new(status, code, detail)
+    }
+
     /// The inference server's answer, as if it had come straight from it.
-    fn replay(&self, c: Completion, id: Uuid) -> Response<Body> {
+    pub(super) fn replay(&self, c: Completion, id: Uuid) -> Response<Body> {
         let status = StatusCode::from_u16(c.status).unwrap_or(StatusCode::BAD_GATEWAY);
         let mut resp = Response::new(Body::new(c.body));
         *resp.status_mut() = status;

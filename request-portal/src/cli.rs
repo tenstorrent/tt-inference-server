@@ -248,6 +248,7 @@ async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
             "topic": r.topic,
         })).collect::<Vec<_>>(),
         "completions_topic": config.completions.topic,
+        "job_routes": config.jobs.iter().flat_map(|j| &j.routes).map(|r| &r.name).collect::<Vec<_>>(),
     });
     let (admin_stop, admin_rx) = watch::channel(false);
     let admin = spawn_admin(
@@ -259,10 +260,13 @@ async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
     let Started {
         sender,
         completions,
+        presence,
     } = sender::start(&config, bus.as_ref(), &metrics, &instance).await?;
     let _ = running.set(sender.clone());
 
     let (pump_stop, pump_rx) = watch::channel(false);
+    let presence =
+        presence.map(|p| tokio::spawn(sender::pump_presence(sender.clone(), p, pump_rx.clone())));
     let pump = tokio::spawn(sender::pump(sender.clone(), completions, pump_rx));
 
     let listen: SocketAddr = config.sender.listen.parse().context("sender.listen")?;
@@ -297,6 +301,9 @@ async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
     sender.close();
     let _ = pump_stop.send(true);
     let _ = pump.await;
+    if let Some(p) = presence {
+        let _ = p.await;
+    }
     bus.producer().flush(Duration::from_secs(10)).await;
     let _ = probe_stop.send(true);
     let _ = probe.await;
@@ -435,6 +442,21 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
             );
         }
     }
+    if let Some(j) = &config.jobs {
+        println!(
+            "\njob routes (a call no route above takes; asked of every processor on {}):",
+            j.topic
+        );
+        for r in &j.routes {
+            println!(
+                "  {:<28} probe {}  paths {}  lists {}",
+                r.name,
+                r.probe,
+                r.paths.join(" "),
+                r.lists.join(" ")
+            );
+        }
+    }
     if print {
         println!("---\n{}", serde_yaml_ng::to_string(&config)?);
     }
@@ -495,7 +517,26 @@ fn explain(
                 .unwrap_or(config.sender.request_timeout.0)
                 .as_secs()
         ),
-        None => println!("\ntopic: none -> the sender answers 404"),
+        None => {
+            let jobs = config
+                .jobs
+                .as_ref()
+                .map(|j| crate::jobs::JobRouteTable::build(&j.routes))
+                .transpose()
+                .map_err(|p| anyhow::anyhow!("invalid job routes:\n  - {}", p.join("\n  - ")))?;
+            match jobs.as_ref().and_then(|t| t.find(&normalized)) {
+                Some(crate::jobs::Hit::Job(route, job)) => println!(
+                    "\ntopic: none\njob route: {} (job {job}) -> every processor asks its server {}, the owner answers",
+                    route.name,
+                    route.probe_path(job)
+                ),
+                Some(crate::jobs::Hit::List(route)) => println!(
+                    "\ntopic: none\njob route: {} (a list) -> every processor's server is asked, the lists are joined",
+                    route.name
+                ),
+                None => println!("\ntopic: none -> the sender answers 404"),
+            }
+        }
     }
     Ok(())
 }

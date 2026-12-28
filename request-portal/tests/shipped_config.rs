@@ -15,6 +15,7 @@ use std::path::Path;
 use http::{HeaderMap, Method};
 use request_portal::config::loader::load_path_with_env;
 use request_portal::config::{Config, Mode};
+use request_portal::jobs::{Hit, JobRouteTable};
 use request_portal::routing::RouteTable;
 
 fn shipped(mode: Mode) -> Config {
@@ -37,6 +38,7 @@ fn every_shipped_topic_carries_the_prefix_that_keeps_it_apart_on_a_shared_cluste
         .topics
         .keys()
         .chain(std::iter::once(&config.completions.topic))
+        .chain(config.jobs.iter().map(|j| &j.topic))
         .filter(|t| !t.starts_with("request-portal."))
         .collect();
     assert!(
@@ -173,5 +175,87 @@ fn the_shipped_routes_send_every_submit_api_to_its_topic_and_nothing_else() {
         ("POST", "/v1/chat/completions"),
     ] {
         assert_eq!(route_of(&table, method, path, &[]), None, "{method} {path}");
+    }
+}
+
+/// What a request that no queue route takes is, in the shipped job routes.
+fn job_of(table: &JobRouteTable, path: &str) -> Option<(String, Option<String>)> {
+    table.find(path).map(|hit| match hit {
+        Hit::Job(route, job) => (route.name.to_string(), Some(job.to_string())),
+        Hit::List(route) => (route.name.to_string(), None),
+    })
+}
+
+#[test]
+fn the_shipped_job_routes_cover_the_media_servers_job_api_and_leave_the_submits_to_the_queue() {
+    let config = shipped(Mode::Both);
+    let routes = RouteTable::build(&config.routes, &config.topics).expect("the routes build");
+    let jobs = config
+        .jobs
+        .as_ref()
+        .expect("the shipped config has job routes");
+    assert_eq!(jobs.upstream.as_deref(), Some("media"));
+    let table = JobRouteTable::build(&jobs.routes).expect("the job routes build");
+    let id = "0b5c7c1e-5a0e-4a44-9d5c-3f1f0a6f2a10";
+
+    // (method, path, job route, probe)
+    let calls = [
+        ("GET", format!("/v1/jobs/{id}"), "jobs"),
+        ("DELETE", format!("/v1/jobs/{id}"), "jobs"),
+        ("GET", format!("/v1/jobs/{id}/content/0"), "jobs"),
+        ("POST", format!("/v1/jobs/{id}/cancel"), "jobs"),
+        ("GET", format!("/v1/videos/generations/{id}"), "video-jobs"),
+        (
+            "DELETE",
+            format!("/v1/videos/generations/{id}"),
+            "video-jobs",
+        ),
+        (
+            "GET",
+            format!("/v1/videos/generations/{id}/download"),
+            "video-jobs",
+        ),
+        (
+            "POST",
+            format!("/v1/videos/generations/{id}/cancel"),
+            "video-jobs",
+        ),
+    ];
+    for (method, path, route) in calls {
+        assert_eq!(
+            route_of(&routes, method, &path, &[]),
+            None,
+            "{method} {path} must not be queued"
+        );
+        assert_eq!(
+            job_of(&table, &path),
+            Some((route.to_string(), Some(id.to_string()))),
+            "{method} {path}"
+        );
+    }
+    assert_eq!(table.routes()[0].probe_path(id), format!("/v1/jobs/{id}"));
+    assert_eq!(
+        table.routes()[1].probe_path(id),
+        format!("/v1/videos/generations/{id}")
+    );
+    for (list, route) in [("/v1/jobs", "jobs"), ("/v1/videos/jobs", "video-jobs")] {
+        assert_eq!(route_of(&routes, "GET", list, &[]), None);
+        assert_eq!(job_of(&table, list), Some((route.to_string(), None)));
+    }
+
+    // The submits that look like a job path are taken by a queue route first.
+    for submit in [
+        "/v1/videos/generations/i2v",
+        "/v1/videos/generations/ref2va",
+    ] {
+        assert!(route_of(&routes, "POST", submit, &[]).is_some(), "{submit}");
+    }
+    // The old aliases have no job API.
+    for path in [
+        "/video/generations/x",
+        "/video/jobs",
+        "/v1/images/generations",
+    ] {
+        assert_eq!(job_of(&table, path), None, "{path}");
     }
 }

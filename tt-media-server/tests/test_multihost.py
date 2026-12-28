@@ -526,6 +526,12 @@ class TestGalaxyQuadDevice:
         assert settings.is_galaxy is False
         assert settings.request_processing_timeout_seconds == 5000
 
+    def test_run_py_quad_name_is_galaxy_quad(self, monkeypatch):
+        # run.py sends DEVICE=quad_galaxy for a QUAD_GALAXY spec.
+        settings = self._settings(monkeypatch, "quad_galaxy")
+        assert settings.device == "galaxy_quad"
+        assert settings.device_mesh_shape == (4, 32)
+
     def test_galaxy_is_still_4x8(self, monkeypatch):
         assert self._settings(monkeypatch, "galaxy").device_mesh_shape == (4, 8)
 

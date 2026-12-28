@@ -20,6 +20,7 @@ from reference_config.evals.eval_config import (
     EvalLimitMode,
     EvalTask,
     resolve_eval_config,
+    resolve_eval_reference,
 )
 from report_module import merge_eval_shards
 from test_module.llm_tests.agentic_eval_tests import _select_agentic_tasks
@@ -43,6 +44,8 @@ QB2_VARIANTS = {
     "gemma4_12b_qb2": (GEMMA, "gemma4-12b-qb2"),
     "qwen36_27b_qb2": (QWEN27, "qwen36-27b-qb2"),
     "qwen36_35b_a3b_qb2": (QWEN35, "qwen36-35b-a3b-qb2"),
+    # One p300 card (P300, agentic-models gemma_4_12b_it_p300), not QB2; same rule.
+    "gemma4_12b_p300": (GEMMA, "gemma4-12b-p300"),
 }
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
 QB2_ONLY_REPOS = {
@@ -50,6 +53,7 @@ QB2_ONLY_REPOS = {
     "ornith-ai/Ornith-1.5-9B": "ornith15_9b_qb2",
     "ornith-ai/Ornith-1.5-35B-A3B": "ornith15_35b_a3b_qb2",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": "nemotron35_lightning_qb2",
+    "thinkingmachines/Inkling-2-Mini": "inkling2_mini_qb2",
 }
 
 
@@ -165,6 +169,26 @@ def test_qb2_variants_replace_the_shared_qwen36_configs():
     assert limits == {"qwen36-27b-qb2": 80, "qwen36-35b-a3b-qb2": 40}
 
 
+def test_gemma_p300_variant_grades_the_full_gpqa_set_against_the_a100_reference():
+    shared = next(
+        t for t in ALL_EVAL_CONFIGS[GEMMA].tasks if t.task_name == "r1_gpqa_diamond"
+    )
+    variant = EVAL_CONFIG_VARIANTS["gemma4-12b-p300"]
+    assert _names(variant.tasks) == [
+        "r1_gpqa_diamond",
+        "terminal_bench_2_1",
+        "swe_bench_verified",
+    ]
+    gpqa = variant.tasks[0]
+    # The shared task itself: same protocol, no ci-nightly subset or subset bar, so a
+    # ci-nightly run scores all 198 questions against the A100 reference.
+    assert gpqa is shared
+    assert EvalLimitMode.CI_NIGHTLY not in gpqa.limit_samples_map
+    assert EvalLimitMode.CI_NIGHTLY not in (gpqa.score.mode_reference_scores or {})
+    ref = resolve_eval_reference(gpqa.score, EvalLimitMode.CI_NIGHTLY)
+    assert ref["reference_score"] == 74.24 and not ref["is_subset_reference"]
+
+
 def test_resolve_eval_config_uses_variant_only_when_named():
     assert resolve_eval_config(GEMMA, _spec({})) is ALL_EVAL_CONFIGS[GEMMA]
     assert resolve_eval_config(GEMMA, None) is ALL_EVAL_CONFIGS[GEMMA]
@@ -232,6 +256,7 @@ def test_qb2_only_repos_have_no_other_profile():
             "terminal_bench_2_1",
             "swe_bench_verified",
         ],
+        "thinkingmachines/Inkling-2-Mini": ["terminal_bench_2_1", "swe_bench_verified"],
     }
 
 

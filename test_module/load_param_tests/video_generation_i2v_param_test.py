@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 import aiohttp
 from report_module.schema import Block
@@ -48,6 +48,7 @@ from .._test_common.video_generation_routing import (
     FIXTURE_IMAGE_PATH,
     WAN22_I2V_SHAPES,
     WAN22_NEGATIVE_PROMPT,
+    wan_i2v_served_shapes,
 )
 from .._test_common.video_output_check import (
     frame_distances_to_image,
@@ -106,11 +107,12 @@ def build_variants(
     *,
     last_image_uri: str | None = None,
     large_image_uri: str | None = None,
+    shapes: Iterable[tuple[int, int]] = WAN22_I2V_SHAPES,
 ) -> dict[str, dict]:
     """The sweep's requests, by name; ``default`` is the base the others change.
 
     ``default`` is at ``shape``, leaves out the negative prompt (so the server
-    uses Wan2.2's) and fixes the seed. Each other shape gets a variant;
+    uses Wan2.2's) and fixes the seed. Each other of ``shapes`` gets a variant;
     ``large_image`` swaps in an image just under the 30 MB limit.
     """
     default = {
@@ -129,7 +131,7 @@ def build_variants(
     }
     if last_image_uri:
         variants["last_frame"] = {**default, "last_frame": last_image_uri}
-    for other in WAN22_I2V_SHAPES:
+    for other in shapes:
         if other != tuple(shape):
             variants[_shape_variant_name(other)] = {**default, **shape_fields(other)}
     if large_image_uri:
@@ -276,6 +278,7 @@ class VideoGenerationI2VParamTest(VideoGenerationI2VTest):
             shape,
             last_image_uri=data_uri(last_image_bytes),
             large_image_uri=data_uri(large_image_bytes),
+            shapes=wan_i2v_served_shapes(self.ctx.device if self.ctx else None),
         )
         logger.info(f"I2V parameter sweep: {len(variants) + 1} clips")
 
