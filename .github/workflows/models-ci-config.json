@@ -612,6 +612,18 @@
                 }
             }
         },
+        "nvidia/Nemotron-Labs-Cascade-3-30B-A3B": {
+            "inference_engine": "vLLM",
+            "impl": "nemotron-cascade3-30b-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
         "thinkingmachines/Inkling-2-Mini": {
             "inference_engine": "vLLM",
             "impl": "inkling2-mini-qb2",

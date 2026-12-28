@@ -134,7 +134,8 @@
       "ornith-ai/Ornith-1.5-35B-A3B",
       "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
       "Nanbeige/Nanbeige4.3-33B",
-      "thinkingmachines/Inkling-2-Mini"
+      "thinkingmachines/Inkling-2-Mini",
+      "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
     ]
   },
   "available_markers": {
@@ -1305,6 +1306,16 @@
       "id_name": "Nanbeige--Nanbeige4.3-33B",
       "weights": [
         "Nanbeige/Nanbeige4.3-33B"
+      ]
+    },
+    "nvidia/Nemotron-Labs-Cascade-3-30B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "nvidia--Nemotron-Labs-Cascade-3-30B-A3B",
+      "weights": [
+        "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
       ]
     },
     "thinkingmachines/Inkling-2-Mini": {
