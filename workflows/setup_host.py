@@ -422,11 +422,16 @@ class HostSetupManager:
             "checkpoint_index",
             MISTRAL_INDEX if mistral_layout else "model.safetensors.index.json",
         )
+        # checkpoint_tokenizer_file: where a checkpoint keeps its tokenizers-format tokenizer when it is not
+        # tokenizer.json at the top level (e.g. a tiktoken tokenizer with a tokenizer-compat/ copy).
+        tokenizer_file = self.model_spec.metadata.get(
+            "checkpoint_tokenizer_file", "tokenizer.json"
+        )
         require_index = mistral_layout or bool(
             self.model_spec.metadata.get("checkpoint_index")
         )
         side_files = (
-            MISTRAL_SIDE_FILES if mistral_layout else {"config.json", "tokenizer.json"}
+            MISTRAL_SIDE_FILES if mistral_layout else {"config.json", tokenizer_file}
         )
         if (mistral_layout or get_pinned_revision(self.model_spec)) and (
             require_index or (host_weights_dir / index_name).exists()
@@ -467,7 +472,7 @@ class HostSetupManager:
             {
                 "format_name": "hf",
                 "weights_format": "model*.safetensors",
-                "tokenizer_format": "tokenizer.json",
+                "tokenizer_format": tokenizer_file,
                 "params_format": "config.json",
             },
             {
@@ -475,7 +480,7 @@ class HostSetupManager:
                 # (K2-Horizon-7B: pytorch_model-00001-of-00036.safetensors).
                 "format_name": "hf",
                 "weights_format": "pytorch_model*.safetensors",
-                "tokenizer_format": "tokenizer.json",
+                "tokenizer_format": tokenizer_file,
                 "params_format": "config.json",
             },
             {
