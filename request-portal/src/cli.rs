@@ -412,6 +412,10 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         .max(20);
     if let Some(r) = &config.rabbitmq {
         println!("  RabbitMQ direct exchange {}", r.exchange);
+        println!(
+            "  Generation pull (basic.get) when model_ready and queue_size <= {}",
+            config.processor.queue_size_threshold.unwrap_or(0)
+        );
         for (name, t) in &config.topics {
             println!(
                 "  {name:<width$} quorum queue  concurrency {}",

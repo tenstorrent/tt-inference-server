@@ -20,5 +20,6 @@ routes:
 upstreams:
   media: { url: 'http://127.0.0.1:8000' }
 processor:
+  queue_size_threshold: 0
   dead_letter_topic: request-portal.dead-letter
   retry_journal_dir: /var/lib/request-portal/journal

@@ -663,6 +663,9 @@ impl Default for SenderConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProcessorConfig {
+    /// Inclusive /tt-liveness limit before fetching a generation request.
+    /// Defaults to zero for RabbitMQ. Kafka probes only when configured.
+    pub queue_size_threshold: Option<u64>,
     /// Optional metadata topic for requests that exhaust upstream retries.
     pub dead_letter_topic: Option<String>,
     /// Dedicated, durable directory shared by all processors of this deployment.
@@ -687,6 +690,7 @@ pub struct ProcessorConfig {
 impl Default for ProcessorConfig {
     fn default() -> Self {
         Self {
+            queue_size_threshold: None,
             dead_letter_topic: None,
             retry_journal_dir: None,
             admin_listen: Some("0.0.0.0:9903".into()),

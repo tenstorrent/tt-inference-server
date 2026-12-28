@@ -16,10 +16,12 @@
 //!   all share the time left before the caller gives up; nothing runs for a
 //!   caller who is gone.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use http::uri::{Authority, Scheme};
 use http::{HeaderName, HeaderValue, Request, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -31,6 +33,7 @@ use crate::config::model::{RetryConfig, UpstreamConfig};
 use crate::envelope::{Outcome, RequestEnvelope};
 use crate::http::headers::{response_header_allowed, upstream_request_header_allowed};
 use crate::observability::metrics::{TopicHandles, class_index};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[cfg(feature = "tls")]
 type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
@@ -59,15 +62,59 @@ impl Pool {
         })
     }
 
-    pub fn candidates(&self) -> impl Iterator<Item = &Upstream> {
-        let idx = self
-            .cursor
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.servers.iter().cycle().skip(idx % self.servers.len())
+    fn next_index(&self) -> usize {
+        self.cursor
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % self.servers.len()
+    }
+
+    /// A reservation spans all topics using this pool. Probes run in parallel
+    /// and dropping the losing futures releases their locks.
+    pub(super) async fn reserve(&self, limit: u64) -> Option<Reservation> {
+        let mut probes = FuturesUnordered::new();
+        let start = self.next_index();
+        for offset in 0..self.servers.len() {
+            let index = (start + offset) % self.servers.len();
+            let server = &self.servers[index];
+            probes.push(async move {
+                let guard = server.reservation.clone().try_lock_owned().ok()?;
+                server.accepts_job(limit).await.then_some(Reservation {
+                    index,
+                    _guard: guard,
+                })
+            });
+        }
+        while let Some(candidate) = probes.next().await {
+            if candidate.is_some() {
+                return candidate;
+            }
+        }
+        None
+    }
+
+    // A reserved request must never fail over to an unprobed server.
+    pub fn candidates(&self, reservation: Option<&Reservation>) -> impl Iterator<Item = &Upstream> {
+        let (servers, start) = match reservation {
+            Some(r) => (&self.servers[r.index..=r.index], 0),
+            None => (self.servers.as_slice(), self.next_index()),
+        };
+        servers.iter().cycle().skip(start)
     }
 }
 
+pub(super) struct Reservation {
+    index: usize,
+    _guard: OwnedMutexGuard<()>,
+}
+
+#[derive(serde::Deserialize)]
+struct Liveness {
+    model_ready: bool,
+    queue_size: u64,
+}
+
 pub struct Upstream {
+    reservation: Arc<Mutex<()>>,
     client: HyperClient,
     scheme: Scheme,
     authority: Authority,
@@ -157,12 +204,43 @@ impl Upstream {
             builder.http2_only(true);
         }
         Ok(Self {
+            reservation: Arc::default(),
             client: builder.build(connector),
             scheme,
             authority,
             base_path: uri.path().trim_end_matches('/').to_string(),
             overrides,
         })
+    }
+
+    /// An unavailable, malformed or slow probe cannot grant admission.
+    async fn accepts_job(&self, limit: u64) -> bool {
+        let probe = async {
+            let uri = Uri::builder()
+                .scheme(self.scheme.clone())
+                .authority(self.authority.clone())
+                .path_and_query(format!("{}/tt-liveness", self.base_path))
+                .build()?;
+            let mut request = Request::get(uri).body(Full::new(Bytes::new()))?;
+            for (key, value) in &self.overrides {
+                request.headers_mut().insert(key, value.clone());
+            }
+            let response = self.client.request(request).await?;
+            if response.status() != http::StatusCode::OK {
+                return Ok::<bool, anyhow::Error>(false);
+            }
+            let body = Limited::new(response.into_body(), 64 * 1024)
+                .collect()
+                .await
+                .map_err(anyhow::Error::from_boxed)?
+                .to_bytes();
+            let state: Liveness = serde_json::from_slice(&body)?;
+            Ok(state.model_ready && state.queue_size <= limit)
+        };
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), probe).await,
+            Ok(Ok(true))
+        )
     }
 
     fn request(&self, env: &RequestEnvelope) -> anyhow::Result<Request<Full<Bytes>>> {

@@ -22,6 +22,53 @@ request-portal sender
 
 The provisioning identity needs configure, write and read access for declarations and bindings. Alternatively have the broker owner provision these. List passively checks existence and reports ready counts. Verify bindings and policies separately. Runtime users publish to the direct exchange, consume assigned queues and need permission to declare and bind exclusive temporary queues for replies and job broadcasts. Restrict publishing to trusted portal components. Use a dedicated exchange without alternate exchanges.
 
+## Pulling generation requests
+
+The sender publishes a persistent request to a shared quorum queue. Each data
+center runs a processor with its own list of compatible media servers. Use
+`--topics` to restrict it to the queues its local servers can handle.
+
+1. Wait for one local processing slot (`topics.<name>.concurrency`).
+2. Probe unlocked servers in parallel with `GET /tt-liveness`. Require HTTP 200,
+   `model_ready: true` and numeric `queue_size <= processor.queue_size_threshold`.
+   The RabbitMQ threshold defaults to zero. A missing field, invalid JSON,
+   failed request or timeout (1 second) cannot authorize a pull. If no server
+   qualifies, wait 50 ms before rechecking. Other data centers can still pull.
+3. Keep the first successful reservation and release the others. Call AMQP
+   `basic.get` once with manual acknowledgement. An empty queue releases the
+   reservation immediately. Idle polling backs off from 10 ms to 250 ms.
+   Every new pull requires a fresh probe.
+4. Check deadline and journal state before dispatch. Keep the reservation
+   during HTTP retries on the chosen server. Release it when HTTP returns,
+   including a 202 response for an asynchronous job. Complete the usual
+   response, journal and dead-letter processing before acknowledging the task.
+   Shutdown stops polling and drains started tasks. Unacknowledged deliveries
+   become available again when the channel closes.
+
+One reader per queue issues one get at a time. Different servers can handle
+requests in parallel. For example, with concurrency 4 and two eligible servers,
+at most two submissions to that pool can be active at once. Topics using the
+same upstream share reservations inside a processor. Give each server one
+owning processor and group its URLs under one upstream. The probe is a
+snapshot. It cannot reserve hardware across independent processes or prevent
+external submissions. Python reports waiting tasks, while C++ video counts
+running work too (see #5827). A zero threshold cannot guarantee idle hardware.
+
+Task queues have no prefetch or registered push consumer. A zero subscription
+count in `topics list` is expected. Distribution depends on which processor
+pulls first. Replies, job broadcasts and the DLQ replay worker retain push
+subscriptions. Kafka configurations continue rotating servers unless the
+threshold is explicitly set.
+
+### Validation
+
+Run `cargo test --locked --test pipeline queue_admission` with loopback access.
+For authorized staging, use two processors with distinct local pools. Keep
+both busy and verify that messages remain ready. Free one server and check
+that only its processor submits a job. Repeat across disconnects before ACK.
+Measure idle probe traffic, time to first dispatch and throughput under load.
+Every pull adds a broker round trip and idle backoff can increase latency.
+
 ## Delivery
 
 * A durable direct exchange routes persistent tasks and plain JSON dead letters to same-named quorum queues. The processor explicitly publishes terminal metadata after its HTTP retry budget. Do not configure a broker dead-letter exchange forwarding raw requests to this queue. Set broker message limits high enough for media plus framing. Configure storage alarms and reject-publish overflow. Provisioning sets x-delivery-limit to -1 to avoid losing tasks on repeated restarts. Monitor poison messages.
