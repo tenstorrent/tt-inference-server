@@ -2706,6 +2706,9 @@ templates:
       tool_call_parser_name: mistral
       tokenizer_files: [tekken.json]
       checkpoint_layout: mistral
+      # the vLLM benchmark client tokenizes from tekken.json of the pinned snapshot (revision above), not from the
+      # bare repo name; vLLM loads its Mistral tokenizer for a directory that holds tekken.json
+      benchmark_tokenizer_files: [tekken.json]
 
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
