@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from llm_module import DriverContext, ServerConnection
 from llm_module.agentic import harbor
+from llm_module.drivers.agentic import build_harbor_config
 from reference_config.evals.eval_config import (
     ALL_EVAL_CONFIGS,
     SWE_BENCH_PRO_DATASET_REF,
@@ -77,6 +79,7 @@ def _harbor_run_config(cfg, tmp_path):
         task_names=cfg.task_names,
         llm_timeout_sec=cfg.llm_timeout_sec,
         venv_python=Path("/opt/venvs/evals_agentic/bin/python"),
+        swe_bench_pro_history_cut=cfg.swe_bench_pro_history_cut,
     )
 
 
@@ -103,3 +106,38 @@ def test_swe_bench_pro_job_pins_the_hub_digest_and_the_bring_up_agent(tmp_path):
     assert model_kwargs["temperature"] == 0.9 and model_kwargs["top_p"] == 1.0
     assert model_kwargs["timeout"] == 6 * 60 * 60
     assert agent["kwargs"]["config"]["agent"]["step_limit"] == 250
+
+
+def test_swe_bench_pro_cuts_the_task_history_before_the_agent(tmp_path):
+    task = _tasks()["swe_bench_pro"]
+    assert task.agentic_eval_config.swe_bench_pro_history_cut is True
+    server = ServerConnection(
+        base_url="http://127.0.0.1", service_port=8000, model="tencent/Hy4.1-flash"
+    )
+    run_cfg = build_harbor_config(
+        task, server, DriverContext(output_dir=tmp_path, device="P300X2")
+    )
+    assert run_cfg.swe_bench_pro_history_cut is True
+    path = harbor._write_harbor_config(run_cfg)
+    try:
+        job = json.loads(Path(path).read_text())
+    finally:
+        Path(path).unlink()
+    (overlay_path,) = job["environment"]["extra_docker_compose"]
+    assert job["verifier"]["env"]["BASH_ENV"] == "/opt/tt-swe/gold_tests.sh"
+    main = json.loads(Path(overlay_path).read_text())["services"]["main"]
+    mounted = {v.split(":")[1]: Path(v.split(":")[0]) for v in main["volumes"]}
+    assert mounted["/opt/tt-swe/history_cut.sh"].read_text().count("git gc --prune=now")
+    assert mounted["/opt/tt-swe/gold_tests.sh"].exists()
+    assert main["healthcheck"]["test"][-1] == "/tmp/tt-swe-history-cut.done"
+    assert "exec sleep infinity" in main["command"][-1]
+
+
+def test_history_cut_is_off_for_every_other_harbor_config():
+    on = [
+        repo
+        for repo, cfg in ALL_EVAL_CONFIGS.items()
+        for t in cfg.tasks
+        if getattr(t.agentic_eval_config, "swe_bench_pro_history_cut", False)
+    ]
+    assert on == [REPO]

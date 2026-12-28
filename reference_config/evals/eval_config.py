@@ -349,6 +349,10 @@ class HarborEvalConfig:
     # agent egress (``[agent] network_mode = "no-network"``, e.g. DeepSWE):
     # the endpoint's host joins Harbor's run-specific agent allowlist.
     allow_agent_endpoint: bool = False
+    # SWE-bench Pro (docker environment): cut each task repository to its base
+    # commit before the agent starts; the verifier rebuilds the gold test files
+    # from the task's test_patch (llm_module/agentic/swe_bench_pro_history_cut.sh).
+    swe_bench_pro_history_cut: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base
     # image every trial's environment build starts FROM: concurrent trials
@@ -1298,6 +1302,7 @@ def _qb2_swe_bench_pro_task(
     llm_timeout_sec: int = 60 * 60,
     n_concurrent_trials: int = 4,
     smoke_test_limit: int = 1,
+    history_cut: bool = False,
 ) -> EvalTask:
     """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
     mini-swe-agent, one attempt per task, the subset in every mode.
@@ -1306,6 +1311,10 @@ def _qb2_swe_bench_pro_task(
     trial. ``min_solved`` of the subset is the ci-nightly gate. ``agent_config`` is merged into
     mini-swe-agent's config (``agent`` section; the ``model`` section carries the sampling).
     ``agent_timeout_sec`` None keeps each task's own limit (times ``timeout_multiplier``).
+    ``history_cut`` removes every commit, ref, tag, reflog and object past the task's base
+    commit before the agent starts (the original images hold each task's fix commit); the
+    verifier rebuilds the gold test files from the task's test_patch. It does not stop
+    network fetches; the audit stays.
     """
     subset = list(task_subset)
     config: Dict[str, Any] = dict(agent_config or {})
@@ -1338,6 +1347,7 @@ def _qb2_swe_bench_pro_task(
                 "config": config,
             },
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+            swe_bench_pro_history_cut=history_cut,
         ),
         limit_samples_map={
             EvalLimitMode.SMOKE_TEST: smoke_test_limit,
@@ -15253,6 +15263,7 @@ _eval_config_list = [
                 agent_setup_timeout_multiplier=3.0,
                 llm_timeout_sec=6 * 60 * 60,
                 n_concurrent_trials=4,
+                history_cut=True,
             ),
         ],
     ),
