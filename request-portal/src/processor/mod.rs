@@ -40,6 +40,7 @@ pub mod replay;
 use journal::{Journal, State};
 pub mod jobs;
 pub mod publish;
+mod pull;
 pub mod upstream;
 
 use std::collections::HashMap;
@@ -88,12 +89,11 @@ struct TopicRuntime {
 }
 
 impl TopicRuntime {
-    /// Called with a free processing slot. A single reader per topic serializes
-    /// pulls, while accepted tasks run concurrently on different servers.
+    /// Kafka keeps one reader per topic to preserve group and offset ownership.
     async fn receive(
         &self,
         consumer: &dyn Consumer,
-    ) -> Result<(Delivery, Option<upstream::Reservation>), RecvError> {
+    ) -> Result<(Delivery, Option<upstream::Assignment>), RecvError> {
         let Some(limit) = self.queue_size_threshold else {
             return Ok((consumer.recv().await?, None));
         };
@@ -118,6 +118,7 @@ impl TopicRuntime {
 pub struct Processor {
     shared: Arc<Shared>,
     topics: Vec<Arc<TopicRuntime>>,
+    rabbitmq: bool,
     jobs: Option<Arc<jobs::JobsRuntime>>,
     bus: Arc<dyn Bus>,
     graceful: Duration,
@@ -281,6 +282,7 @@ impl Processor {
                 ),
             }),
             topics,
+            rabbitmq: config.rabbitmq.is_some(),
             jobs,
             bus,
             graceful: config.processor.graceful_shutdown.0,
@@ -336,15 +338,25 @@ impl Processor {
                 shutdown.clone(),
             ));
         }
-        for t in &self.topics {
-            workers.spawn(run_topic(
-                t.clone(),
+        if self.rabbitmq {
+            workers.spawn(pull::run(
+                self.topics.clone(),
                 self.shared.clone(),
-                self.bus.clone(),
                 self.graceful,
                 self.consuming.clone(),
                 shutdown.clone(),
             ));
+        } else {
+            for t in &self.topics {
+                workers.spawn(run_topic(
+                    t.clone(),
+                    self.shared.clone(),
+                    self.bus.clone(),
+                    self.graceful,
+                    self.consuming.clone(),
+                    shutdown.clone(),
+                ));
+            }
         }
         while let Some(joined) = workers.join_next().await {
             joined.context("a topic worker panicked")??;
@@ -443,7 +455,7 @@ async fn run_task(
     shared: &Shared,
     consumer: Arc<dyn Consumer>,
     d: Delivery,
-    reservation: Option<upstream::Reservation>,
+    assignment: Option<upstream::Assignment>,
 ) {
     let _inflight = GaugeGuard::new(&topic.handles.inflight);
     let (partition, offset) = (d.partition, d.offset);
@@ -499,7 +511,7 @@ async fn run_task(
         chain,
         ..Default::default()
     };
-    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress, reservation))
+    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress, assignment))
         .catch_unwind()
         .await
         .is_err()
@@ -655,7 +667,7 @@ async fn handle(
     shared: &Shared,
     d: &Delivery,
     progress: &mut Progress<'_>,
-    reservation: Option<upstream::Reservation>,
+    assignment: Option<upstream::Assignment>,
 ) {
     let picked_ms = now_ms();
     let env = match RequestEnvelope::from_delivery(d) {
@@ -727,7 +739,7 @@ async fn handle(
     };
     let started = Instant::now();
     let result = upstream::Upstream::execute_with_journal(
-        topic.upstream.candidates(reservation.as_ref()),
+        topic.upstream.candidates(assignment.as_ref()),
         dispatch,
         &topic.retry,
         budget,
@@ -736,7 +748,7 @@ async fn handle(
         progress,
     )
     .await;
-    drop(reservation);
+    drop(assignment);
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 

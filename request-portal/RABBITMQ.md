@@ -28,31 +28,39 @@ The sender publishes a persistent request to a shared quorum queue. Each data
 center runs a processor with its own list of compatible media servers. Use
 `--topics` to restrict it to the queues its local servers can handle.
 
-1. Wait for one local processing slot (`topics.<name>.concurrency`).
-2. Probe unlocked servers in parallel with `GET /tt-liveness`. Require HTTP 200,
-   `model_ready: true` and numeric `queue_size <= processor.queue_size_threshold`.
-   The RabbitMQ threshold defaults to zero. A missing field, invalid JSON,
-   failed request or timeout (1 second) cannot authorize a pull. If no server
-   qualifies, wait 50 ms before rechecking. Other data centers can still pull.
-3. Keep the first successful reservation and release the others. Call AMQP
-   `basic.get` once with manual acknowledgement. An empty queue releases the
-   reservation immediately. Idle polling backs off from 10 ms to 250 ms.
-   Every new pull requires a fresh probe.
-4. Check deadline and journal state before dispatch. Keep the reservation
-   during HTTP retries on the chosen server. Release it when HTTP returns,
-   including a 202 response for an asynchronous job. Complete the usual
-   response, journal and dead-letter processing before acknowledging the task.
-   Shutdown stops polling and drains started tasks. Unacknowledged deliveries
-   become available again when the channel closes.
+Run one processor per data center. It starts one asynchronous worker per
+local server URL across all configured pools. Each worker opens one channel
+per assigned queue on the shared RabbitMQ connection. Size the broker's
+channel limit accordingly. Use one canonical URL per server. Different DNS
+aliases or independent processes can bypass this local coordination.
 
-One reader per queue issues one get at a time. Different servers can handle
-requests in parallel. For example, with concurrency 4 and two eligible servers,
-at most two submissions to that pool can be active at once. Topics using the
-same upstream share reservations inside a processor. Give each server one
-owning processor and group its URLs under one upstream. The probe is a
-snapshot. It cannot reserve hardware across independent processes or prevent
-external submissions. Python reports waiting tasks, while C++ video counts
-running work too (see #5827). A zero threshold cannot guarantee idle hardware.
+1. Skip queues already at their local concurrency limit. If all are full,
+   recheck after a local handler finishes or after 50 ms.
+2. Probe the worker's server with `GET /tt-liveness`. Require HTTP 200,
+   `model_ready: true` and numeric `queue_size <= processor.queue_size_threshold`
+   (default 0). Missing fields, invalid JSON, failures and timeouts (1 s)
+   fail the check. Retry after 50 ms if the server cannot accept work.
+3. Acquire a queue slot and issue one manual-ack `basic.get`. An empty
+   result frees the slot immediately. Try the next eligible queue, reusing
+   the probe for consecutive queues in the same pool. After an empty scan,
+   back off from 10 ms to 250 ms. After a delivery, reset the backoff and
+   start the next scan at the following queue. Queue names confer no priority.
+4. Check the deadline and journal before dispatch. Each worker submits one
+   HTTP request at a time, including retries. After HTTP returns, the worker
+   can probe again while response publication and journal updates finish.
+   A 202 can leave generation running on the server. Shutdown stops polling
+   and drains started handlers. Closing a channel requeues unacknowledged work.
+
+`topics.<name>.concurrency` caps outstanding work for one queue across all
+workers in this processor. The slot stays occupied through completion handling
+and the ACK attempt. With two ready servers and concurrency 4, at most two
+HTTP submissions run concurrently. With concurrency 1, the second server
+must wait for that queue or try a different queue. Higher limits allow
+more pending completions. They do not increase the number of servers.
+
+Readiness is a snapshot. External submissions can change it. Python reports
+waiting tasks, while C++ video counts running work too (see #5827). A zero
+threshold cannot guarantee idle hardware.
 
 Task queues have no prefetch or registered push consumer. A zero subscription
 count in `topics list` is expected. Distribution depends on which processor

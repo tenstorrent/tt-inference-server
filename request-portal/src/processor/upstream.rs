@@ -70,7 +70,7 @@ impl Pool {
 
     /// A reservation spans all topics using this pool. Probes run in parallel
     /// and dropping the losing futures releases their locks.
-    pub(super) async fn reserve(&self, limit: u64) -> Option<Reservation> {
+    pub(super) async fn reserve(&self, limit: u64) -> Option<Assignment> {
         let mut probes = FuturesUnordered::new();
         let start = self.next_index();
         for offset in 0..self.servers.len() {
@@ -78,10 +78,13 @@ impl Pool {
             let server = &self.servers[index];
             probes.push(async move {
                 let guard = server.reservation.clone().try_lock_owned().ok()?;
-                server.accepts_job(limit).await.then_some(Reservation {
-                    index,
-                    _guard: guard,
-                })
+                server
+                    .accepts_job(limit)
+                    .await
+                    .then_some(Assignment::Reserved {
+                        index,
+                        _guard: guard,
+                    })
             });
         }
         while let Some(candidate) = probes.next().await {
@@ -93,18 +96,28 @@ impl Pool {
     }
 
     // A reserved request must never fail over to an unprobed server.
-    pub fn candidates(&self, reservation: Option<&Reservation>) -> impl Iterator<Item = &Upstream> {
-        let (servers, start) = match reservation {
-            Some(r) => (&self.servers[r.index..=r.index], 0),
+    pub fn candidates(&self, assignment: Option<&Assignment>) -> impl Iterator<Item = &Upstream> {
+        let (servers, start) = match assignment {
+            Some(Assignment::Reserved { index, .. } | Assignment::Worker { index, .. }) => {
+                (&self.servers[*index..=*index], 0)
+            }
             None => (self.servers.as_slice(), self.next_index()),
         };
         servers.iter().cycle().skip(start)
     }
 }
 
-pub(super) struct Reservation {
-    index: usize,
-    _guard: OwnedMutexGuard<()>,
+/// Dropping the assignment ends the HTTP submission, including retries.
+/// Completion publication and ACK still hold the per-queue permit.
+pub(super) enum Assignment {
+    Reserved {
+        index: usize,
+        _guard: OwnedMutexGuard<()>,
+    },
+    Worker {
+        index: usize,
+        _done: tokio::sync::oneshot::Sender<()>,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -213,8 +226,27 @@ impl Upstream {
         })
     }
 
+    /// Coalesce the same server across named upstream pools. Preserve base
+    /// paths for distinct services behind one reverse proxy.
+    pub(super) fn endpoint(&self) -> (String, String, u16, String) {
+        let port = self
+            .authority
+            .port_u16()
+            .unwrap_or(if self.scheme == Scheme::HTTPS {
+                443
+            } else {
+                80
+            });
+        (
+            self.scheme.to_string(),
+            self.authority.host().to_ascii_lowercase(),
+            port,
+            self.base_path.clone(),
+        )
+    }
+
     /// An unavailable, malformed or slow probe cannot grant admission.
-    async fn accepts_job(&self, limit: u64) -> bool {
+    pub(super) async fn accepts_job(&self, limit: u64) -> bool {
         let probe = async {
             let uri = Uri::builder()
                 .scheme(self.scheme.clone())

@@ -180,7 +180,7 @@ impl RabbitBus {
         let ephemeral = prefetch.is_none();
         let dlq = self.publisher.dlq.as_deref() == Some(key);
         // Generation queues have no AMQP subscription or prefetched messages.
-        // The processor calls basic.get only after reserving a ready server.
+        // The processor calls basic.get only after checking server readiness and acquiring a queue slot.
         if !ephemeral && !dlq {
             return Ok(Arc::new(Subscription {
                 channel,
