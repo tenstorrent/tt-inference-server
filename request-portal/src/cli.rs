@@ -599,7 +599,7 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         .unwrap_or(0)
         .max(20);
     if let Some(r) = &config.rabbitmq {
-        println!("  RabbitMQ topic exchange {}", r.exchange);
+        println!("  RabbitMQ direct exchange {}", r.exchange);
         for (name, t) in &config.topics {
             println!(
                 "  {name:<width$} quorum queue  concurrency {}",

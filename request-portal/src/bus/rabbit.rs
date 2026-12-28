@@ -96,7 +96,7 @@ impl RabbitBus {
         p.channel
             .exchange_declare(
                 p.exchange.as_str().into(),
-                ExchangeKind::Topic,
+                ExchangeKind::Direct,
                 ExchangeDeclareOptions {
                     durable: true,
                     passive: !create,
