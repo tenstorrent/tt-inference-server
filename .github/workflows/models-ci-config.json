@@ -612,6 +612,18 @@
                 }
             }
         },
+        "tencent/Hy4.1-flash": {
+            "inference_engine": "vLLM",
+            "impl": "hy41-flash-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
         "thinkingmachines/Inkling-2-Mini": {
             "inference_engine": "vLLM",
             "impl": "inkling2-mini-qb2",

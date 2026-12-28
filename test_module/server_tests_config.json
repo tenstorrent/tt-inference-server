@@ -134,7 +134,8 @@
       "ornith-ai/Ornith-1.5-35B-A3B",
       "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
       "Nanbeige/Nanbeige4.3-33B",
-      "thinkingmachines/Inkling-2-Mini"
+      "thinkingmachines/Inkling-2-Mini",
+      "tencent/Hy4.1-flash"
     ]
   },
   "available_markers": {
@@ -1305,6 +1306,16 @@
       "id_name": "Nanbeige--Nanbeige4.3-33B",
       "weights": [
         "Nanbeige/Nanbeige4.3-33B"
+      ]
+    },
+    "tencent/Hy4.1-flash": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "tencent--Hy4.1-flash",
+      "weights": [
+        "tencent/Hy4.1-flash"
       ]
     },
     "thinkingmachines/Inkling-2-Mini": {

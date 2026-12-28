@@ -7,6 +7,7 @@ import pytest
 from workflows.model_spec import (
     _IMPL_REGISTRY,
     _build_template,
+    AGENTIC_MODELS_HY41_FLASH_REVISION,
     AGENTIC_MODELS_INKLING_REVISION,
     AGENTIC_MODELS_QB2_REVISION,
     AGENTIC_MODELS_RELEASE_IMAGE,
@@ -45,6 +46,8 @@ QB2_IMPLS = {
         True,
     ),
     "k2_horizon_mova_qb2": ("IFM/K2-Horizon-MoVA-36B-A4B", True),
+    # Hy4.1-flash links at its own agentic-models revision (its package lands after the shared one).
+    "hy41_flash_qb2": ("tencent/Hy4.1-flash", True),
     # Nanbeige links at its own agentic-models revision (its package lands after the shared one).
     "nanbeige43_33b_qb2": ("Nanbeige/Nanbeige4.3-33B", True),
     # Inkling-2-Mini links at its own agentic-models revision (its package lands after the shared one).
@@ -110,7 +113,9 @@ def test_agentic_models_impls_link_at_their_own_revision():
         for impl_id, impl in agentic.items()
         if impl_id not in ("nanbeige43_33b_qb2", "inkling2_mini_qb2")
         and impl_id not in SINGLE_CARD_IMPLS
+        and impl_id != "hy41_flash_qb2"
     } == {AGENTIC_MODELS_QB2_REVISION}
+    assert agentic["hy41_flash_qb2"].code_revision == AGENTIC_MODELS_HY41_FLASH_REVISION
     assert agentic["inkling2_mini_qb2"].code_revision == AGENTIC_MODELS_INKLING_REVISION
     tt_metal = [
         impl

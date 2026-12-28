@@ -2263,6 +2263,89 @@ templates:
       reasoning_parser_name: qwen3
       tool_call_parser_name: qwen3_coder
 
+# tencent/Hy4.1-flash on QB2 (agentic-models hy4_1_flash, vllm phase): 42 layers, MLA-like attention with a sparse
+# (DSA) index and sliding-window layers, engram tables, 512 routed experts; every device program is a ttnn.generic_op with
+# the model's own kernels. Bring-up: tt-metal branch vkovacevic/hy4-1-flash-qb2-20261228 (23506c65a6d; served build
+# a4b9b169314) on tt-metal 57d4ca8d + agentic-models 19d964d7ad series, plugin f6fe76b + series, vLLM 0.32.0; ported to
+# the agentic-models main pins (tt-metal 0c3520b3). Experts at bfp4, everything else bfp8. This release serves the PLAIN
+# experts (the checkpoint rounded to bfp4 on the first start), not the bring-up's fitted set. The bring-up launcher's
+# defaults: 16 slots sharing one 1,572,864-token KV pool at up to 1,048,576 tokens per request, 256-token blocks, prefix
+# caching, async scheduling, 2,048-token prefill chunks interleaved 1:3 with decode steps while a prompt waits, decode
+# traced and sampled on device. Speculative decoding is not included. The chat template switches thinking with
+# reasoning_effort ("no_think" or "high", the default), not enable_thinking. The checkpoint's model_type (hy_v4_flash)
+# is unknown to vLLM 0.32 and transformers: the server runs on the package's served directory (serve/prestart.py through
+# metadata.served_model_dir_builder; its config names the package's text config class, hence trust-remote-code). On the
+# first start per cache volume the backend builds the weight images (about 92 GB) and the engram tables (61 GB) into
+# $TT_CACHE_PATH/hy4_1_flash (bring-up host: about 20 and 10 minutes); later starts reuse them.
+# Licence: Tencent Hy License 1.0 (LICENSE at e0835510). Its section 10 restricts offering the model as a service to
+# third parties; no legal answer exists yet, so this entry is not for a public API or a hosted third-party service.
+- weights:
+    - tencent/Hy4.1-flash
+  impl: hy41_flash_qb2
+  # The repo name has no parameter count to infer these from (setup_host checks both with --host-volume).
+  # Disk: checkpoint 411 GB + weight images 92 GB + engram tables 61 GB + kernel caches and headroom. RAM: the engram
+  # tables live in host memory (64.7 GB) beside the server and the weight loader.
+  min_disk_gb: 620
+  min_ram_gb: 128
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 1048576
+      max_tokens_all_users_override: 1572864
+      default_impl: true
+      # Cold start (weight images, engram tables, kernel compile) is longer than the default health wait.
+      tensor_cache_timeout: 10800
+      env_vars:
+        MESH_DEVICE: P300x2
+        EXTRA_MODELS_DIR: /home/container_app_user/agentic-models/src/agentic_models/models/hy4_1_flash
+        TT_DECODE_SLOT_ORDER: "1"
+        TT_PREFILL_WAIT_FOR_GRID: "1"
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "30"
+        OMP_NUM_THREADS: "1"
+        HF_HUB_OFFLINE: "1"
+      override_tt_config:
+        sample_on_device_mode: all
+        trace_mode: all
+        fabric_config: FABRIC_1D_RING
+        prefill_chunk_alignment: 2048
+        prefill_rows_per_step: 1
+        decode_interleave_enabled: true
+        decode_interleave_prefill_steps: 1
+        decode_interleave_decode_steps: 3
+      vllm_args:
+        revision: e08355106a4203e212bc512c809912a28d2509ff
+        tokenizer_revision: e08355106a4203e212bc512c809912a28d2509ff
+        hf-overrides: '{"architectures": ["TTHYV4FlashTextForCausalLM"]}'
+        trust-remote-code: true
+        max_model_len: "1048576"
+        max_num_seqs: "16"
+        max_num_batched_tokens: "2048"
+        block_size: "256"
+        distributed-executor-backend: uni
+        shutdown-timeout: "100"
+        async_scheduling: true
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        enable-prompt-tokens-details: true
+        reasoning-parser: hy_v4
+        enable-auto-tool-choice: true
+        tool-call-parser: hy_v4
+  # Bring-up (fitted experts; plain reads the same bytes) at 128/128 c1: first token 70 and 73 ms, 162.6 and 163.4 t/s/u,
+  # against the complete bars 278 ms and 49.5 t/s/u; to be confirmed on a CI runner.
+  status: COMPLETE
+  has_builtin_warmup: true
+  metadata:
+    tencent/Hy4.1-flash:
+      reasoning_parser_name: hy_v4
+      tool_call_parser_name: hy_v4
+      checkpoint_index: model.safetensors.index.json
+      # run_vllm_api_server.py runs this module before vLLM starts (the served directory).
+      served_model_dir_builder: agentic_models.models.hy4_1_flash.vllm.serve.prestart
+
 # thinkingmachines/Inkling-2-Mini TP4 (agentic-models inkling_2_mini, vllm phase): the Astra re-bring-up
 # (tt-metal ad94251bfd6 on 37178622 + agentic-models d1ec68c6 series, plugin f6fe76b, vLLM 0.32.0; qb2-120-p02t05,
 # Dec 18-20), ported to the agentic-models pins 57d4ca8d. It replaces the package's scenario-2 port. Text only,

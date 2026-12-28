@@ -616,6 +616,20 @@ inkling2_mini_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_INKLING_REVISION,
 )
 
+# tencent/Hy4.1-flash on QB2 (4 chips): the vllm phase of the agentic-models package hy4_1_flash (bring-up on
+# tt-metal 57d4ca8d, ported to the agentic-models main pins 0c3520b3). Plain BFP4 experts, built from the public
+# checkpoint on first start. Architecture TTHYV4FlashTextForCausalLM on the package's served directory
+# (serve/prestart.py through metadata.served_model_dir_builder). Its own revision: until the agentic-models PR
+# merges, the PR head; after the merge, the merge commit.
+AGENTIC_MODELS_HY41_FLASH_REVISION = "07428528bccb420783dcf04882ba8a4dd01786dc"
+hy41_flash_qb2_impl = ImplSpec(
+    impl_id="hy41_flash_qb2",
+    impl_name="hy41-flash-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/hy4_1_flash/vllm",
+    code_revision=AGENTIC_MODELS_HY41_FLASH_REVISION,
+)
+
 # google/gemma-4-12B-it TP2 on one p300 card (1x2 mesh): its own agentic-models package
 # gemma_4_12b_it_p300, separate from the QB2 package gemma_4_12b_it above.
 # agentic-models #575 (merged as b60ec2c4).
@@ -716,6 +730,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
+    "hy41_flash_qb2": hy41_flash_qb2_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
