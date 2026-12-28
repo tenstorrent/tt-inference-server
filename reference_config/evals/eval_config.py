@@ -15184,6 +15184,10 @@ _eval_config_list = [
                 # within a 131072-token request, as the bring-up's GPQA runs.
                 task_name="r1_gpqa_diamond",
                 capture_reasoning=True,
+                # Reported, not a must-eval: with no score to grade against, a "must" GPQA is an
+                # ungraded must-eval and fails qualification although nothing missed a bar. Decided
+                # report only before the first release run (builder, 2026-12-28).
+                priority="should",
                 score=EvalTaskScore(
                     # Reported only (no gate). The card at e0835510 publishes no GPQA Diamond score
                     # (only SuperGPQA, for the base model). The bring-up's only full GPQA run

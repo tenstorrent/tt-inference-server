@@ -49,6 +49,10 @@ def test_gpqa_is_reported_on_all_questions_without_a_bar():
         ref = resolve_eval_reference(gpqa.score, mode)
         assert ref["reference_score"] is None
     assert gpqa.score.published_score is None
+    # Reported, not a must-eval (an ungraded must-eval fails qualification); the agentic gates stay must.
+    assert gpqa.priority == "should"
+    assert _tasks()["terminal_bench_2_1"].priority == "must"
+    assert _tasks()["swe_bench_pro"].priority == "must"
 
 
 def _harbor_run_config(cfg, tmp_path):
