@@ -1102,6 +1102,41 @@ _QB2_SWE_BENCH_VERIFIED_SUBSET = (
 _TERMINAL_BENCH_2_1_N_TASKS = 89
 _THINKING_ON = {"enable_thinking": True}
 
+# tencent/Hy4.1-flash's bring-up eval lists (tt-metal branch vkovacevic/hy4-1-flash-qb2-20261228,
+# models/autoports/tencent_hy4_1_flash/evals/tasklists.json): drawn with seed 20261225 before any
+# model run (SWE-bench Pro V1: languages by largest remainder, repositories by systematic sampling;
+# Terminal-Bench 2.1: difficulty by largest remainder, categories by systematic sampling), no task
+# dropped. Its gates (run_spec.json): >= 3 of 10 solved on each.
+_HY41_FLASH_SWE_BENCH_PRO_TASKS = (
+    "scale-ai/instance_flipt-io__flipt-a0cbc0cb65ae601270bdbe3f5313e2dfd49c80e4",
+    "scale-ai/instance_future-architect__vuls-1832b4ee3a20177ad313d806983127cb6e53f5cf",
+    "scale-ai/instance_gravitational__teleport-3587cca7840f636489449113969a5066025dd5bf",
+    "scale-ai/instance_navidrome__navidrome-09ae41a2da66264c60ef307882362d2e2d8d8b89",
+    "scale-ai/instance_element-hq__element-web-d06cf09bf0b3d4a0fbe6bd32e4115caea2083168-vnan",
+    "scale-ai/instance_protonmail__webclients-1917e37f5d9941a3459ce4b0177e201e2d94a622",
+    "scale-ai/instance_ansible__ansible-949c503f2ef4b2c5d668af0492a5c0db1ab86140-v0f01c69f1e2528b935359cfe578530722bca2c59",
+    "scale-ai/instance_ansible__ansible-f8ef34672b961a95ec7282643679492862c688ec-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5",
+    "scale-ai/instance_internetarchive__openlibrary-2fe532a33635aab7a9bfea5d977f6a72b280a30c-v0f5aece3601a5b4419f7ccec1dbda2071be28ee4",
+    "scale-ai/instance_qutebrowser__qutebrowser-ed19d7f58b2664bb310c7cb6b52c5b9a06ea60b2-v059c6fdc75567943479b23ebca7c07b5e9a7f34c",
+)
+_HY41_FLASH_TERMINAL_BENCH_2_1_TASKS = (
+    "terminal-bench/overfull-hbox",
+    "terminal-bench/llm-inference-batching-scheduler",
+    "terminal-bench/make-mips-interpreter",
+    "terminal-bench/torch-tensor-parallelism",
+    "terminal-bench/multi-source-data-merger",
+    "terminal-bench/custom-memory-heap-crash",
+    "terminal-bench/caffe-cifar-10",
+    "terminal-bench/modernize-scientific-stack",
+    "terminal-bench/crack-7z-hash",
+    "terminal-bench/build-pmars",
+)
+# scale-ai/swe-bench-pro on the Harbor Hub (the 731 V1 tasks), revision 2: the content digest
+# whose task hashes equal the Hy4.1-flash bring-up's local copies of its tasks.
+SWE_BENCH_PRO_DATASET_REF = (
+    "sha256:88411d32ff27e53a4c1a7e29f0c2aeba180c8e5d60f221cab5ed56325f33549d"
+)
+
 
 @dataclass(frozen=True)
 class _QB2Sampling:
@@ -1149,24 +1184,32 @@ _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
 )
 
 
-def _qb2_one_of_five_score() -> EvalTaskScore:
-    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+def _qb2_solved_score(*, n_tasks: int, min_solved: int) -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= min_solved of n_tasks.
+
+    The match is the gate in percent, so floor(n_tasks * score%) = min_solved; min_correct keeps
+    the absolute count when an errored trial shrinks n (errors count as not solved).
+    """
     return EvalTaskScore(
         published_score=None,
         published_score_ref=None,
-        # CI gate on the 5-task subset: at least one solved, floor(5 * 20%) = 1;
-        # min_correct keeps it at 1 when an errored trial shrinks n.
         mode_reference_scores={
             EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                score=20.0,
-                ref="CI gate: at least 1 of 5 tasks solved",
+                score=100.0 * min_solved / n_tasks,
+                ref=f"CI gate: at least {min_solved} of {n_tasks} tasks solved",
                 tolerance=0.0,
-                min_correct=1,
+                min_correct=min_solved,
             ),
         },
         score_func=score_task_single_key,
         score_func_kwargs={"result_keys": ["accuracy"], "unit": "percent"},
     )
+
+
+def _qb2_one_of_five_score() -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+    # floor(5 * 20%) = 1.
+    return _qb2_solved_score(n_tasks=5, min_solved=1)
 
 
 def _qb2_terminal_bench_2_1_task(
@@ -1181,6 +1224,8 @@ def _qb2_terminal_bench_2_1_task(
     llm_timeout_sec: int = 60 * 60,
     n_concurrent_trials: int = 5,
     smoke_test_limit: int = 2,
+    min_solved: Optional[int] = None,
+    max_turns: Optional[int] = None,
 ) -> EvalTask:
     """Terminal-Bench 2.1 with terminus-2 (JSON-in-text actions), one attempt per task.
 
@@ -1189,11 +1234,16 @@ def _qb2_terminal_bench_2_1_task(
     The default 2 h per task is the IFM/K2-Horizon-7B setting: five tasks at five
     concurrent trials run as one wave, so the slowest task sets the wall time.
     ``max_output_tokens`` is both the agent's output budget and the request max_tokens.
+    ``min_solved`` sets the ci-nightly gate to that many solved of the subset (a bring-up's
+    own gate); None keeps the shared 1 of 5. ``max_turns`` caps terminus-2's turns; None
+    leaves it uncapped.
     """
     agent_kwargs: Dict[str, Any] = {
         "parser_name": "json",
         "temperature": sampling.temperature,
     }
+    if max_turns is not None:
+        agent_kwargs["max_turns"] = max_turns
     if interleaved_thinking:
         agent_kwargs["interleaved_thinking"] = True
     agent_kwargs["model_info"] = {
@@ -1214,7 +1264,9 @@ def _qb2_terminal_bench_2_1_task(
     return EvalTask(
         task_name="terminal_bench_2_1",
         workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
-        score=_qb2_one_of_five_score(),
+        score=_qb2_one_of_five_score()
+        if min_solved is None
+        else _qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
         agentic_eval_config=TerminalBenchEvalConfig(
             dataset="terminal-bench/terminal-bench-2-1",
             agent="terminus-2",
@@ -1229,6 +1281,68 @@ def _qb2_terminal_bench_2_1_task(
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
         ),
         limit_samples_map=limit_samples_map,
+    )
+
+
+def _qb2_swe_bench_pro_task(
+    *,
+    sampling: _QB2Sampling,
+    task_subset,
+    min_solved: int,
+    max_tokens: int = 32 * 1024,
+    agent_version: str = MINI_SWE_AGENT_VERSION,
+    agent_config: Optional[Dict[str, Any]] = None,
+    agent_timeout_sec: Optional[int] = None,
+    timeout_multiplier: Optional[float] = None,
+    agent_setup_timeout_multiplier: Optional[float] = None,
+    llm_timeout_sec: int = 60 * 60,
+    n_concurrent_trials: int = 4,
+    smoke_test_limit: int = 1,
+) -> EvalTask:
+    """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
+    mini-swe-agent, one attempt per task, the subset in every mode.
+
+    Task names are ``scale-ai/instance_<...>``. Harbor's in-task verifier grades each
+    trial. ``min_solved`` of the subset is the ci-nightly gate. ``agent_config`` is merged into
+    mini-swe-agent's config (``agent`` section; the ``model`` section carries the sampling).
+    ``agent_timeout_sec`` None keeps each task's own limit (times ``timeout_multiplier``).
+    """
+    subset = list(task_subset)
+    config: Dict[str, Any] = dict(agent_config or {})
+    model = dict(config.pop("model", {}))
+    model["model_kwargs"] = {
+        **model.get("model_kwargs", {}),
+        "temperature": sampling.temperature,
+        **sampling.openai_kwargs(),
+    }
+    config["model"] = model
+    return EvalTask(
+        task_name="swe_bench_pro",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
+        agentic_eval_config=HarborEvalConfig(
+            dataset="scale-ai/swe-bench-pro",
+            dataset_ref=SWE_BENCH_PRO_DATASET_REF,
+            agent="mini-swe-agent",
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            agent_timeout_sec=agent_timeout_sec,
+            timeout_multiplier=timeout_multiplier,
+            agent_setup_timeout_multiplier=agent_setup_timeout_multiplier,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": config,
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
     )
 
 
@@ -1277,6 +1391,35 @@ def _qb2_swe_bench_verified_task(
             EvalLimitMode.CI_NIGHTLY: len(subset),
         },
     )
+
+
+# Hy4.1-flash model-card sampling (temperature 0.9, top_p 1.0); reasoning_effort is not sent, so
+# the chat template's default ("high", thinking on) applies, as in the bring-up's evals.
+_HY41_FLASH_CARD_SAMPLING = _QB2Sampling(temperature=0.9, top_p=1.0)
+_hy41_flash_tb = _qb2_terminal_bench_2_1_task(
+    sampling=_HY41_FLASH_CARD_SAMPLING,
+    max_input_tokens=131072,
+    max_output_tokens=32 * 1024,
+    task_subset=_HY41_FLASH_TERMINAL_BENCH_2_1_TASKS,
+    llm_timeout_sec=6 * 60 * 60,
+    n_concurrent_trials=4,
+    min_solved=3,
+)
+# The bring-up's limits: each task's own agent limit x 3 (no flat 2 h), terminus-2 summarizing when
+# fewer than 32768 + 2000 tokens are free. Harbor's one multiplier also scales the verifier and the
+# environment build by 3 (the bring-up: verifier x 2).
+_HY41_FLASH_TERMINAL_BENCH_2_1_TASK = replace(
+    _hy41_flash_tb,
+    agentic_eval_config=replace(
+        _hy41_flash_tb.agentic_eval_config,
+        agent_timeout_sec=None,
+        timeout_multiplier=3.0,
+        agent_kwargs={
+            **_hy41_flash_tb.agentic_eval_config.agent_kwargs,
+            "proactive_summarization_threshold": 32 * 1024 + 2000,
+        },
+    ),
+)
 
 
 _eval_config_list = [
@@ -15024,6 +15167,88 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(
                 sampling=_NANBEIGE_AGENTIC_SAMPLING,
                 max_tokens=32 * 1024,
+            ),
+        ],
+    ),
+    # tencent/Hy4.1-flash (hy41-flash-qb2, the repo's only profile; plain bfp4 experts): GPQA Diamond
+    # reported only, plus the bring-up's own agentic gates: SWE-bench Pro V1, its 10 tasks, >= 3 solved,
+    # and Terminal-Bench 2.1, its 10 tasks, >= 3 solved (the gate counts the audited number, see the PR).
+    # The bring-up's evaluation settings: card sampling (temperature 0.9, top_p 1.0, sampled on device),
+    # reasoning_effort not sent (the template's default "high"), a 131072-token context.
+    EvalConfig(
+        hf_model_repo="tencent/Hy4.1-flash",
+        tasks=[
+            EvalTask(
+                # All 198 questions in every mode but smoke: there is no bar to grade against, so
+                # the full set is the most useful report. Up to 65536 generated tokens per question
+                # within a 131072-token request, as the bring-up's GPQA runs.
+                task_name="r1_gpqa_diamond",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # Reported only (no gate). The card at e0835510 publishes no GPQA Diamond score
+                    # (only SuperGPQA, for the base model). The bring-up's only full GPQA run
+                    # (180/198) used fitted experts that this release does not ship, so it is no
+                    # fair regression bar for the plain experts served here.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 21600,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 65536,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 0.9,
+                    "top_p": 1.0,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The bring-up's agent settings (Harbor 0.31.0): 32768 output tokens per call, up to 6 h per
+            # call, 4 tasks at a time. Terminal-Bench: terminus-2, context 131072, summarizing when fewer
+            # than 34768 tokens are free, each task's own limit x 3, no turn cap.
+            _HY41_FLASH_TERMINAL_BENCH_2_1_TASK,
+            # SWE-bench Pro: mini-swe-agent 3.1.0, at most 250 steps, the conversation compacted at 70 %
+            # of the context, each task's own 3000 s agent limit x 3 (9000 s), setup x 3, verifier and
+            # environment build x 2.
+            _qb2_swe_bench_pro_task(
+                sampling=_HY41_FLASH_CARD_SAMPLING,
+                task_subset=_HY41_FLASH_SWE_BENCH_PRO_TASKS,
+                min_solved=3,
+                max_tokens=32 * 1024,
+                agent_version="3.1.0",
+                agent_config={
+                    "agent": {
+                        "step_limit": 250,
+                        "cost_limit": 0,
+                        "context": {"context_class": "compact", "threshold": 0.7},
+                    },
+                    "model": {
+                        "cost_tracking": "ignore_errors",
+                        "context_window": 131072,
+                    },
+                },
+                agent_timeout_sec=9000,
+                timeout_multiplier=2.0,
+                agent_setup_timeout_multiplier=3.0,
+                llm_timeout_sec=6 * 60 * 60,
+                n_concurrent_trials=4,
             ),
         ],
     ),
