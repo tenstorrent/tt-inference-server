@@ -258,10 +258,7 @@ def test_qb2_only_repos_have_no_other_profile():
             "swe_bench_verified",
         ],
         "thinkingmachines/Inkling-2-Mini": ["terminal_bench_2_1", "swe_bench_verified"],
-        "meta-models/Muse-Glimmer-1.5-30B": [
-            "terminal_bench_2_1",
-            "swe_bench_verified",
-        ],
+        "meta-models/Muse-Glimmer-1.5-30B": ["terminal_bench_2_1", "deepswe"],
     }
 
 

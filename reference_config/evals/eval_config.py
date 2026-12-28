@@ -1067,7 +1067,8 @@ QWQ_R1_REQUEST_TIMEOUT_S = 3 * 60 * 60
 # 1 of 5 in CI. The constructors below hold everything these tasks share; each model's call
 # states only what is its own (sampling, token budgets, task subset). Used by the QB2-only
 # repos' shared configs below and by the per-profile EVAL_CONFIG_VARIANTS at the end of
-# this file.
+# this file. A model whose bring-up set its own gates runs the bring-up's task lists instead:
+# ``min_solved`` on the Terminal-Bench helper, ``_qb2_deepswe_task`` for DeepSWE v1.1.
 _QB2_TERMINAL_BENCH_2_1_SUBSET = (
     "terminal-bench/openssl-selfsigned-cert",
     "terminal-bench/sqlite-db-truncate",
@@ -1098,6 +1099,46 @@ _QB2_SWE_BENCH_VERIFIED_SUBSET = (
     "pytest-dev__pytest-7432",
     "scikit-learn__scikit-learn-14141",
     "pydata__xarray-4629",
+)
+# Muse-Glimmer-1.5-30B's bring-up eval lists (tt-metal bring-up efc10e7e52f,
+# models/autoports/meta_models_muse_glimmer_1_5_30b/evals/tasks.json): drawn with seed 20261225,
+# stratified, before any model run. Two drawn tasks whose reference solution failed on the
+# bring-up host were replaced from its reserve list before any run: Terminal-Bench
+# mcmc-sampling-stan -> fix-code-vulnerability, DeepSWE eicrud-keyset-pagination-cursor ->
+# arktype-json-schema-refs-dependencies. Its gates (run_spec.json): >= 3 of 10 and >= 11 of 20.
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS = (
+    "terminal-bench/pytorch-model-recovery",
+    "terminal-bench/vulnerable-secret",
+    "terminal-bench/fix-code-vulnerability",
+    "terminal-bench/raman-fitting",
+    "terminal-bench/fix-git",
+    "terminal-bench/reshard-c4-data",
+    "terminal-bench/mteb-retrieve",
+    "terminal-bench/polyglot-c-py",
+    "terminal-bench/sam-cell-seg",
+    "terminal-bench/model-extraction-relu-logits",
+)
+_MUSE_GLIMMER15_DEEPSWE_TASKS = (
+    "textual-richlog-follow-state",
+    "scc-bounded-memory-spilling",
+    "kysely-window-grouping-helpers",
+    "mnamer-daemon-watch-lifecycle",
+    "dasel-html-document-format",
+    "arktype-json-schema-refs-dependencies",
+    "psd-tools-blend-range-api",
+    "ts-pattern-match-each",
+    "textual-kitty-key-phases",
+    "pebble-durability-wait-apis",
+    "kea-atomic-signal-selectors",
+    "python-statemachine-state-data-scoping",
+    "koota-composite-trait-aspects",
+    "tengo-callable-instance-isolation",
+    "igel-persist-feature-schema",
+    "wazero-multi-module-snapshots",
+    "kgateway-consistent-hash-policy",
+    "query-persist-restored-query-state",
+    "wasmi-trap-coredumps",
+    "testem-per-launcher-reports",
 )
 _TERMINAL_BENCH_2_1_N_TASKS = 89
 _THINKING_ON = {"enable_thinking": True}
@@ -1153,24 +1194,32 @@ _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
 _MUSE_GLIMMER15_CARD_SAMPLING = _QB2Sampling(temperature=1.0, top_p=0.95, top_k=64)
 
 
-def _qb2_one_of_five_score() -> EvalTaskScore:
-    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+def _qb2_solved_score(*, n_tasks: int, min_solved: int) -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= min_solved of n_tasks.
+
+    The match is the gate in percent, so floor(n_tasks * score%) = min_solved; min_correct keeps
+    the absolute count when an errored trial shrinks n (errors count as not solved).
+    """
     return EvalTaskScore(
         published_score=None,
         published_score_ref=None,
-        # CI gate on the 5-task subset: at least one solved, floor(5 * 20%) = 1;
-        # min_correct keeps it at 1 when an errored trial shrinks n.
         mode_reference_scores={
             EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                score=20.0,
-                ref="CI gate: at least 1 of 5 tasks solved",
+                score=100.0 * min_solved / n_tasks,
+                ref=f"CI gate: at least {min_solved} of {n_tasks} tasks solved",
                 tolerance=0.0,
-                min_correct=1,
+                min_correct=min_solved,
             ),
         },
         score_func=score_task_single_key,
         score_func_kwargs={"result_keys": ["accuracy"], "unit": "percent"},
     )
+
+
+def _qb2_one_of_five_score() -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+    # floor(5 * 20%) = 1.
+    return _qb2_solved_score(n_tasks=5, min_solved=1)
 
 
 def _qb2_terminal_bench_2_1_task(
@@ -1185,6 +1234,8 @@ def _qb2_terminal_bench_2_1_task(
     llm_timeout_sec: int = 60 * 60,
     n_concurrent_trials: int = 5,
     smoke_test_limit: int = 2,
+    min_solved: Optional[int] = None,
+    max_turns: Optional[int] = None,
 ) -> EvalTask:
     """Terminal-Bench 2.1 with terminus-2 (JSON-in-text actions), one attempt per task.
 
@@ -1193,11 +1244,16 @@ def _qb2_terminal_bench_2_1_task(
     The default 2 h per task is the IFM/K2-Horizon-7B setting: five tasks at five
     concurrent trials run as one wave, so the slowest task sets the wall time.
     ``max_output_tokens`` is both the agent's output budget and the request max_tokens.
+    ``min_solved`` sets the ci-nightly gate to that many solved of the subset (a bring-up's
+    own gate); None keeps the shared 1 of 5. ``max_turns`` caps terminus-2's turns; None
+    leaves it uncapped.
     """
     agent_kwargs: Dict[str, Any] = {
         "parser_name": "json",
         "temperature": sampling.temperature,
     }
+    if max_turns is not None:
+        agent_kwargs["max_turns"] = max_turns
     if interleaved_thinking:
         agent_kwargs["interleaved_thinking"] = True
     agent_kwargs["model_info"] = {
@@ -1218,7 +1274,9 @@ def _qb2_terminal_bench_2_1_task(
     return EvalTask(
         task_name="terminal_bench_2_1",
         workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
-        score=_qb2_one_of_five_score(),
+        score=_qb2_one_of_five_score()
+        if min_solved is None
+        else _qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
         agentic_eval_config=TerminalBenchEvalConfig(
             dataset="terminal-bench/terminal-bench-2-1",
             agent="terminus-2",
@@ -1272,6 +1330,68 @@ def _qb2_swe_bench_verified_task(
                             **sampling.openai_kwargs(),
                         }
                     }
+                },
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
+    )
+
+
+def _qb2_deepswe_task(
+    *,
+    sampling: _QB2Sampling,
+    task_subset,
+    min_solved: int,
+    max_tokens: int = 64 * 1024,
+    agent_version: str = "2.4.6",
+    llm_timeout_sec: int = 3 * 60 * 60,
+    n_concurrent_trials: int = 6,
+    smoke_test_limit: int = 1,
+) -> EvalTask:
+    """DeepSWE v1.1 with mini-swe-agent, one attempt per task, the subset in every mode.
+
+    The checkout is datacurve-ai/deep-swe at DEEPSWE_COMMIT (llm_module/agentic/deepswe.py).
+    Each task keeps its own limits (3 h for the agent, no network but the server); no step
+    limit, so the wall time is the only limit. ``min_solved`` of the subset is the ci-nightly
+    gate. ``max_tokens`` is the per-call output cap; ``llm_timeout_sec`` the per-call timeout.
+    """
+    subset = list(task_subset)
+    return EvalTask(
+        task_name="deepswe",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
+        agentic_eval_config=HarborEvalConfig(
+            # Checked out from datacurve-ai/deep-swe at v1.1; not a registry dataset.
+            dataset="datacurve/deep-swe",
+            agent="mini-swe-agent",
+            # Tasks block agent egress; let the agent reach the server.
+            allow_agent_endpoint=True,
+            # Agent-side test runs and the grader both run jest/vitest.
+            environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+            verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            # None keeps each task's own 3 h agent timeout.
+            agent_timeout_sec=None,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": {
+                    "agent": {"step_limit": 0},
+                    "model": {
+                        "model_kwargs": {
+                            "temperature": sampling.temperature,
+                            **sampling.openai_kwargs(),
+                            "timeout": llm_timeout_sec,
+                        }
+                    },
                 },
             },
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
@@ -15101,7 +15221,8 @@ _eval_config_list = [
         ],
     ),
     # meta-models/Muse-Glimmer-1.5-30B (muse-glimmer15-30b-qb2, the repo's only profile): GPQA Diamond plus the
-    # QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each). The bring-up's evaluation
+    # bring-up's own agentic gates: DeepSWE v1.1, its 20 tasks, >= 11 solved, and Terminal-Bench 2.1, its 10
+    # tasks, >= 3 solved (the gate counts the audited number, see the PR). The bring-up's evaluation
     # settings: card sampling (temperature 1.0, top_p 0.95, top_k 64, sampled on device), reasoning effort xhigh
     # (the served template's default; GPQA sends it explicitly, as the bring-up did).
     EvalConfig(
@@ -15160,16 +15281,25 @@ _eval_config_list = [
                     EvalLimitMode.SMOKE_TEST: 2,
                 },
             ),
-            # The bring-up's agent budgets: 65536 output tokens per call; Terminal-Bench inputs up to the
-            # served 1048576 context less that output, with interleaved thinking as in the bring-up.
+            # The bring-up's agent settings: 65536 output tokens and up to 3 h per call; Terminal-Bench inputs up
+            # to the served 1048576 context less that output, terminus-2 with interleaved thinking and at most 250
+            # turns, 2 h per task (no drawn task's own limit is longer), 4 at a time; DeepSWE with mini-swe-agent
+            # 2.4.6, no step limit, each task's own 3 h, 6 at a time.
             _qb2_terminal_bench_2_1_task(
                 sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
                 max_input_tokens=960 * 1024,
                 max_output_tokens=64 * 1024,
+                task_subset=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS,
                 interleaved_thinking=True,
+                llm_timeout_sec=3 * 60 * 60,
+                n_concurrent_trials=4,
+                min_solved=3,
+                max_turns=250,
             ),
-            _qb2_swe_bench_verified_task(
+            _qb2_deepswe_task(
                 sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+                task_subset=_MUSE_GLIMMER15_DEEPSWE_TASKS,
+                min_solved=11,
                 max_tokens=64 * 1024,
             ),
         ],
