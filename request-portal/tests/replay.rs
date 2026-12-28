@@ -16,16 +16,23 @@ const PATH: &str = "/v1/generations/demo/model";
 const PROMPT: &str = r#"{"prompt":"private-content","async":true}"#;
 
 async fn fixture(dir: &tempfile::TempDir, recover: bool) -> Harness {
-    setup(dir, recover, None).await
+    setup(dir, recover, None, Arc::default()).await
 }
 
 async fn setup(
     dir: &tempfile::TempDir,
     recover: bool,
     payload: Option<&tempfile::TempDir>,
+    depth: Arc<AtomicUsize>,
 ) -> Harness {
     let count = AtomicUsize::new(0);
     let mock = MockInference::start(move |req| {
+        if req.target == "/tt-liveness" {
+            return Answer::ok(
+                serde_json::json!({"model_ready":true,"queue_size":depth.load(Ordering::SeqCst)})
+                    .to_string(),
+            );
+        }
         if req.target == "/v1/jobs/job-1" {
             return Answer::ok(r#"{"status":"completed"}"#);
         }
@@ -324,7 +331,8 @@ async fn rabbitmq_recovery_without_offsets() {
             std::fs::set_permissions(payload.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
         }
-        let h = setup(&dir, true, Some(&payload)).await;
+        let depth = Arc::new(AtomicUsize::new(0));
+        let h = setup(&dir, true, Some(&payload), depth.clone()).await;
         let l = fail(&h).await;
         let meta = std::fs::read_to_string(dir.path().join(format!("{}.letter", l.id))).unwrap();
         assert!(meta.contains("rabbitmq"));
@@ -341,9 +349,31 @@ async fn rabbitmq_recovery_without_offsets() {
         std::fs::write(&file, data).unwrap();
         assert_eq!(a.replay(&l, true).await.unwrap(), Decision::Eligible);
         assert_eq!(h.bus.sent("image").len(), 1);
+        // No explicit threshold: RabbitMQ defaults to checking for zero.
+        depth.store(1, Ordering::SeqCst);
+        let before = h.mock.calls();
+        h.eventually("busy probe", |h| h.mock.calls() >= before + 2)
+            .await;
+        let wait_for_capacity = async {
+            let before = h.mock.calls();
+            h.eventually("replay remains ready while upstream is busy", |h| {
+                h.bus.backlog("image") == 1 && h.mock.calls() >= before + 2
+            })
+            .await;
+            assert_eq!(
+                h.mock
+                    .seen()
+                    .iter()
+                    .filter(|r| r.method == http::Method::POST)
+                    .count(),
+                1
+            );
+            depth.store(0, Ordering::SeqCst);
+        };
         if automatic {
             let (tx, rx) = watch::channel(false);
             let worker = tokio::spawn(a.clone().worker(rx));
+            wait_for_capacity.await;
             h.eventually("worker and processor ack", |h| h.bus.acked().len() == 3)
                 .await;
             tx.send_replace(true);
@@ -353,6 +383,7 @@ async fn rabbitmq_recovery_without_offsets() {
                 a.replay(&l, false).await.unwrap(),
                 Decision::Published(_)
             ));
+            wait_for_capacity.await;
             h.eventually("processor ack", |h| h.bus.acked().len() == 2)
                 .await;
         }
@@ -378,9 +409,18 @@ async fn staging_rabbitmq_recovery() -> anyhow::Result<()> {
     };
     use uuid::Uuid;
     let prefix = format!("test-{}", Uuid::now_v7());
-    let count = AtomicUsize::new(0);
-    let mock = MockInference::start(move |_| {
-        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+    let depth = Arc::new(AtomicUsize::new(1));
+    let busy = depth.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let submits = count.clone();
+    let mock = MockInference::start(move |req| {
+        if req.target == "/tt-liveness" {
+            return Answer::ok(
+                serde_json::json!({"model_ready":true,"queue_size":busy.load(Ordering::SeqCst)})
+                    .to_string(),
+            );
+        }
+        if submits.fetch_add(1, Ordering::SeqCst) == 0 {
             Answer::status(503, "busy")
         } else {
             Answer::status(202, r#"{"id":"recovered"}"#)
@@ -464,6 +504,24 @@ dlq_replay:
     bus.producer()
         .send(env.into_record(format!("{prefix}.tasks").into(), now_ms()))
         .await?;
+    // A second channel can still get the same ready task while the first
+    // processor has no local capacity. Close without ACK to test redelivery.
+    let before = mock.calls();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while mock.calls() < before + 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let other = bus.tasks(&format!("{prefix}.tasks"), "other", 1).await?;
+    let held = other
+        .poll_task()
+        .await?
+        .expect("busy processor left request ready");
+    assert_eq!(held.key.as_deref(), Some(id.to_string().as_bytes()));
+    other.close().await;
+    depth.store(0, Ordering::SeqCst);
     let response = tokio::time::timeout(Duration::from_secs(15), replies.recv()).await??;
     assert_eq!(Completion::from_delivery(&response)?.status, 503);
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -475,6 +533,6 @@ dlq_replay:
     tx.send_replace(true);
     worker.await??;
     proc.await??;
-    assert_eq!(mock.calls(), 2);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
     Ok(())
 }

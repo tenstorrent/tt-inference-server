@@ -227,6 +227,11 @@ fn job_api(state: &State, req: &Request<Incoming>) -> Option<Response<Full<Bytes
 
 async fn handle(state: Arc<State>, req: Request<Incoming>) -> Response<Full<Bytes>> {
     let path = req.uri().path().to_string();
+    if req.method() == Method::GET && path == "/tt-liveness" {
+        return Response::new(Full::new(Bytes::from_static(
+            br#"{"model_ready":true,"queue_size":0}"#,
+        )));
+    }
     if req.method() == Method::GET && path == "/health" {
         return Response::new(Full::new(Bytes::from_static(b"ok")));
     }

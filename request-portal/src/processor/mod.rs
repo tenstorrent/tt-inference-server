@@ -17,7 +17,10 @@
 //! slows the consumption of its topic and the backlog sits in the broker,
 //! durable and visible, rather than in the server's own memory.
 //!
-//! **At-least-once.** An offset is committed only after the task's completion
+//! RabbitMQ generation queues use basic.get after a successful capacity probe.
+//! Only the DLQ worker and transient subscriptions use basic.consume.
+//!
+//! **At-least-once.** On Kafka, an offset is committed only after the task's completion
 //! has been acknowledged by the broker, and only up to the oldest unfinished
 //! task. A processor that dies loses nothing: its unfinished tasks run again
 //! elsewhere, unless the caller has given up by then, in which case they are
@@ -80,7 +83,36 @@ struct TopicRuntime {
     request_timeout: Duration,
     retry: RetryConfig,
     upstream: Arc<Pool>,
+    queue_size_threshold: Option<u64>,
     handles: Arc<TopicHandles>,
+}
+
+impl TopicRuntime {
+    /// Called with a free processing slot. A single reader per topic serializes
+    /// pulls, while accepted tasks run concurrently on different servers.
+    async fn receive(
+        &self,
+        consumer: &dyn Consumer,
+    ) -> Result<(Delivery, Option<upstream::Reservation>), RecvError> {
+        let Some(limit) = self.queue_size_threshold else {
+            return Ok((consumer.recv().await?, None));
+        };
+        let mut idle = Duration::from_millis(10);
+        loop {
+            let Some(server) = self.upstream.reserve(limit).await else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            if let Some(d) = consumer.poll_task().await? {
+                return Ok((d, Some(server)));
+            }
+            // A quiet queue must not monopolize a shared server. Always
+            // recheck liveness after an empty pull, even when it was fast.
+            drop(server);
+            tokio::time::sleep(idle).await;
+            idle = (idle * 2).min(Duration::from_millis(250));
+        }
+    }
 }
 
 pub struct Processor {
@@ -174,6 +206,10 @@ impl Processor {
                 name: (*name).clone(),
                 group: format!("{}.{name}", config.processor.consumer_group),
                 concurrency: t.concurrency,
+                queue_size_threshold: config
+                    .processor
+                    .queue_size_threshold
+                    .or(config.rabbitmq.as_ref().map(|_| 0)),
                 request_timeout: t.request_timeout.0,
                 retry: t.retry.clone(),
                 upstream,
@@ -354,16 +390,17 @@ async fn run_topic(
             _ = &mut stopped => break,
         };
         let delivery = tokio::select! {
-            r = consumer.recv() => r,
+            biased;
             _ = &mut stopped => break,
+            r = topic.receive(consumer.as_ref()) => r,
         };
         match delivery {
-            Ok(d) => {
+            Ok((d, reservation)) => {
                 pacer.reset();
                 let (topic, shared, consumer) = (topic.clone(), shared.clone(), consumer.clone());
                 while running.try_join_next().is_some() {}
                 running.spawn(async move {
-                    run_task(&topic, &shared, consumer, d).await;
+                    run_task(&topic, &shared, consumer, d, reservation).await;
                     drop(permit);
                 });
             }
@@ -401,7 +438,13 @@ async fn run_topic(
 
 /// A failed publication must not advance the task offset. Shutdown can
 /// interrupt a pending dead letter after the normal grace period.
-async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consumer>, d: Delivery) {
+async fn run_task(
+    topic: &TopicRuntime,
+    shared: &Shared,
+    consumer: Arc<dyn Consumer>,
+    d: Delivery,
+    reservation: Option<upstream::Reservation>,
+) {
     let _inflight = GaugeGuard::new(&topic.handles.inflight);
     let (partition, offset) = (d.partition, d.offset);
     let journal = if let Some(dir) = &shared.journal {
@@ -456,7 +499,7 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
         chain,
         ..Default::default()
     };
-    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress))
+    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress, reservation))
         .catch_unwind()
         .await
         .is_err()
@@ -607,7 +650,13 @@ impl Progress<'_> {
     }
 }
 
-async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &mut Progress<'_>) {
+async fn handle(
+    topic: &TopicRuntime,
+    shared: &Shared,
+    d: &Delivery,
+    progress: &mut Progress<'_>,
+    reservation: Option<upstream::Reservation>,
+) {
     let picked_ms = now_ms();
     let env = match RequestEnvelope::from_delivery(d) {
         Ok(env) => env,
@@ -678,7 +727,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
     };
     let started = Instant::now();
     let result = upstream::Upstream::execute_with_journal(
-        topic.upstream.candidates(),
+        topic.upstream.candidates(reservation.as_ref()),
         dispatch,
         &topic.retry,
         budget,
@@ -687,6 +736,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
         progress,
     )
     .await;
+    drop(reservation);
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 

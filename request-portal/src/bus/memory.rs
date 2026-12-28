@@ -291,6 +291,15 @@ struct MemoryTasks {
 
 #[async_trait]
 impl Consumer for MemoryTasks {
+    async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
+        use tokio::sync::mpsc::error::TryRecvError;
+        match self.topic.rx.lock().await.try_recv() {
+            Ok(d) => Ok(Some(d)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(RecvError::Closed),
+        }
+    }
+
     async fn recv(&self) -> Result<Delivery, RecvError> {
         self.topic
             .rx

@@ -64,6 +64,11 @@ Keep the task and DLQ queues in an isolated vhost. Workers compete for the
 DLQ itself. An independent consumer can remove work before the worker sees it.
 Use the CLI for non-consuming inspection.
 
+The replay worker uses a push subscription to the metadata queue. Each
+republished generation goes through the [same pull and capacity checks](RABBITMQ.md#pulling-generation-requests)
+as an initial submission. An acknowledged republication can wait in the task
+queue until a processor has capacity. The original deadline still applies.
+
 A quorum queue discards acknowledged deliveries. The processor writes a
 private UUID.request file for each eligible failure before publishing the
 dead letter. It contains the validated request including the prompt. The
@@ -222,7 +227,7 @@ cargo test --locked --lib --test replay --test cli --test memory_budget \
 ```
 
 The ignored RabbitMQ test creates unique durable queues and an exchange in a
-disposable vhost. It runs a synthetic HTTP server, consumes the original 503,
+disposable vhost. It runs a synthetic HTTP server, verifies that another channel can pull a task while the processor is busy, closes that channel without ACK, consumes the original 503,
 and verifies the recovered job ID after worker replay. Only with explicit
 permission, set REQUEST_PORTAL_TEST_AMQPS_URL and REQUEST_PORTAL_TEST_AMQP_CA,
 REQUEST_PORTAL_TEST_AMQP_CERT and REQUEST_PORTAL_TEST_AMQP_KEY to the staging

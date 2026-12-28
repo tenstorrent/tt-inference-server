@@ -131,6 +131,15 @@ pub trait Consumer: Send + Sync + 'static {
     /// call.
     async fn recv(&self) -> Result<Delivery, RecvError>;
 
+    /// One attempt with a reserved inference server. Empty releases the
+    /// reservation. Pull transports must await the broker's definitive reply.
+    async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
+        match tokio::time::timeout(Duration::from_millis(50), self.recv()).await {
+            Ok(result) => result.map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// The record at `offset` is fully handled. Offsets are committed in
     /// order: the committed position only advances past a record once it and
     /// everything before it has been acknowledged, so a record handled out of
@@ -175,7 +184,8 @@ pub trait Bus: Send + Sync + 'static {
 
     /// Join consumer group `group` on a task topic: its partitions are shared
     /// among the group's members, and each record goes to exactly one of them.
-    /// `prefetch` is how many records the consumer should read ahead.
+    /// `prefetch` limits read-ahead for subscriptions. RabbitMQ generation
+    /// readers use individual pulls and ignore this hint.
     async fn tasks(
         &self,
         topic: &str,

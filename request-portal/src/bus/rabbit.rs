@@ -28,9 +28,14 @@ struct Publisher {
     completion: String,
     dlq: Option<String>,
 }
+enum Intake {
+    Pull(String),
+    Push(Mutex<lapin::Consumer>),
+}
+
 struct Subscription {
     channel: Channel,
-    consumer: Mutex<lapin::Consumer>,
+    intake: Intake,
     ephemeral: bool,
     dlq: bool,
     fatal: Arc<kafka::Fatal>,
@@ -127,7 +132,12 @@ impl RabbitBus {
             if create {
                 self.bind(q, q).await?;
             }
-            println!("{} ready={}", q, queue.message_count());
+            println!(
+                "{} ready={} subscriptions={}",
+                q,
+                queue.message_count(),
+                queue.consumer_count()
+            );
         }
         Ok(())
     }
@@ -168,6 +178,18 @@ impl RabbitBus {
     ) -> lapin::Result<Arc<dyn Consumer>> {
         let channel = self.connection.create_channel().await?;
         let ephemeral = prefetch.is_none();
+        let dlq = self.publisher.dlq.as_deref() == Some(key);
+        // Generation queues have no AMQP subscription or prefetched messages.
+        // The processor calls basic.get only after reserving a ready server.
+        if !ephemeral && !dlq {
+            return Ok(Arc::new(Subscription {
+                channel,
+                intake: Intake::Pull(key.to_owned()),
+                ephemeral,
+                dlq,
+                fatal: self.fatal.clone(),
+            }));
+        }
         let queue = if let Some(n) = prefetch {
             channel
                 .basic_qos(n.clamp(1, u16::MAX as usize) as u16, Default::default())
@@ -201,9 +223,9 @@ impl RabbitBus {
             .await?;
         Ok(Arc::new(Subscription {
             channel,
-            consumer: Mutex::new(consumer),
+            intake: Intake::Push(Mutex::new(consumer)),
             ephemeral,
-            dlq: self.publisher.dlq.as_deref() == Some(key),
+            dlq,
             fatal: self.fatal.clone(),
         }))
     }
@@ -380,13 +402,43 @@ impl Producer for Publisher {
 #[async_trait]
 impl Consumer for Subscription {
     async fn recv(&self) -> Result<Delivery, RecvError> {
-        let Some(Ok(msg)) = self.consumer.lock().await.next().await else {
-            self.fatal.trip("RabbitMQ subscription ended");
-            return Err(RecvError::Closed);
+        loop {
+            if let Some(d) = self.poll_task().await? {
+                return Ok(d);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
+        let msg = match &self.intake {
+            Intake::Pull(queue) => {
+                // Never time out a get and reuse the channel. A late delivery
+                // would otherwise remain unacknowledged until disconnect.
+                match self
+                    .channel
+                    .basic_get(queue.as_str().into(), BasicGetOptions { no_ack: false })
+                    .await
+                {
+                    Ok(Some(message)) => message.delivery,
+                    Ok(None) => return Ok(None),
+                    Err(_) => {
+                        self.fatal.trip("RabbitMQ basic.get failed");
+                        return Err(RecvError::Closed);
+                    }
+                }
+            }
+            Intake::Push(consumer) => {
+                let Some(Ok(msg)) = consumer.lock().await.next().await else {
+                    self.fatal.trip("RabbitMQ subscription ended");
+                    return Err(RecvError::Closed);
+                };
+                msg
+            }
         };
         let tag = msg.delivery_tag;
         if self.dlq {
-            return Ok(Delivery {
+            return Ok(Some(Delivery {
                 partition: AMQP_DELIVERY,
                 offset: tag as i64,
                 timestamp_ms: None,
@@ -397,10 +449,10 @@ impl Consumer for Subscription {
                     .map(|id| Bytes::copy_from_slice(id.as_str().as_bytes())),
                 headers: Headers::default(),
                 payload: msg.data.into(),
-            });
+            }));
         }
         if let Some(d) = decode(msg.data, tag as i64) {
-            return Ok(d);
+            return Ok(Some(d));
         }
         if !self.ephemeral
             && self
