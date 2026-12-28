@@ -49,6 +49,8 @@ QB2_VARIANTS = {
     "gemma4_12b_p300": (GEMMA, "gemma4-12b-p300"),
     # One p300 card (P300, agentic-models qwen4_35b_a3b_p300), not QB2; same rule.
     "qwen4_35b_a3b_p300": (QWEN4, "qwen4-35b-a3b-p300"),
+    # The single-chip (P150) gemma-4-12B-it agentic-models profile.
+    "gemma4_12b_p150": (GEMMA, "gemma4-12b-p150"),
 }
 # QB2 agentic-models repos no other profile uses: their QB2 config is the shared one.
 QB2_ONLY_REPOS = {
