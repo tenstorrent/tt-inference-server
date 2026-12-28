@@ -2382,6 +2382,10 @@ templates:
         MUSE_SPECULATE: "1"
         # vLLM closes an idle connection after 5 s; a client that reuses it at that moment loses its request.
         VLLM_HTTP_TIMEOUT_KEEP_ALIVE: "75"
+      known_issues:
+        - workflow_type: SPEC_TESTS
+          task_name: "test_penalties[presence_penalty-1.2-repeat_trap-messages0]"
+          reason: "Rounding knife edge on this text, not a sampler or kernel fault: the reply loops on 'The cat sat on the mat.' and whether a seed leaves the loop is decided by bf16/bfp8 rounding (bring-up REPORT.md, b1/b2: the CPU simulation of the served formats picks the device's words); scope: this one parametrization only; still passing in the same runs: the other 21 cases, among them presence_penalty-1.2 on natural_repetition and semantic_repetition and frequency_penalty and repetition_penalty on repeat_trap; probe: the other two presence_penalty prompts pass, as on bring-up b1/b2; agentic-models runs 52299713106 and 52318250840."
       override_tt_config:
         sample_on_device_mode: all
         trace_mode: all
