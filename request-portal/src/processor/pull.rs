@@ -7,7 +7,6 @@ use super::{Shared, TopicRuntime, run_task, upstream::Assignment};
 use crate::bus::{Consumer, RecvError};
 use crate::lifecycle::wait_stop;
 use anyhow::{Context, Result, bail};
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -167,14 +166,13 @@ async fn serve(lanes: &[Lane], shared: &Arc<Shared>, running: &mut JoinSet<()>) 
             let _ = released.await;
             continue 'scan;
         }
-        if probed.is_none() {
-            // All queues are capped. Wake as soon as any handler finishes,
-            // then check server readiness before claiming a slot for a get.
-            let mut available = lanes
-                .iter()
-                .map(|lane| lane.slots.acquire())
-                .collect::<FuturesUnordered<_>>();
-            drop(available.next().await);
+        if probed.is_none() && !running.is_empty() {
+            // Wake promptly when our own completion frees a slot. Other
+            // workers may free one first, so also recheck on the timer.
+            tokio::select! {
+                Some(done) = running.join_next() => done?,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
         } else if empty {
             tokio::time::sleep(idle).await;
             idle = (idle * 2).min(Duration::from_millis(250));

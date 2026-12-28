@@ -35,7 +35,7 @@ channel limit accordingly. Use one canonical URL per server. Different DNS
 aliases or independent processes can bypass this local coordination.
 
 1. Skip queues already at their local concurrency limit. If all are full,
-   wait for a slot to become available.
+   recheck after a local handler finishes or after 50 ms.
 2. Probe the worker's server with `GET /tt-liveness`. Require HTTP 200,
    `model_ready: true` and numeric `queue_size <= processor.queue_size_threshold`
    (default 0). Missing fields, invalid JSON, failures and timeouts (1 s)
