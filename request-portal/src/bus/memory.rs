@@ -30,6 +30,7 @@ const TASK_PARTITIONS: usize = 4;
 
 #[derive(Clone)]
 pub struct MemoryBus {
+    queue_mode: bool,
     inner: Arc<Inner>,
 }
 
@@ -80,11 +81,18 @@ impl TaskTopic {
 }
 
 impl MemoryBus {
+    /// Model competing consumers without a retained source log.
+    pub fn queue_mode(mut self, enabled: bool) -> Self {
+        self.queue_mode = enabled;
+        self
+    }
+
     pub fn new(completions_topic: &str, completion_partitions: usize) -> Self {
         let (replies, reply_offsets) = (0..completion_partitions)
             .map(|_| (broadcast::channel(65_536).0, AtomicI64::new(0)))
             .unzip();
         Self {
+            queue_mode: false,
             inner: Arc::new(Inner {
                 completions_topic: completions_topic.to_string(),
                 completion_partitions,
@@ -258,6 +266,9 @@ impl Producer for MemoryBus {
                 next[p] += 1;
                 o
             };
+            if self.queue_mode {
+                d.partition = super::rabbit::AMQP_DELIVERY;
+            }
             t.tx.send(d.clone())
                 .map_err(|_| SendError::Failed("topic closed".into()))?;
         }
@@ -333,6 +344,9 @@ impl Consumer for MemoryReplies {
 
 #[async_trait]
 impl Bus for MemoryBus {
+    fn retained_log(&self) -> bool {
+        !self.queue_mode
+    }
     async fn probe_dead_letter(
         &self,
         record: &OutRecord,
