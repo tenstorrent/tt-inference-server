@@ -1147,6 +1147,11 @@ _ORNITH_CODING_SAMPLING = _QB2Sampling(
 _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
     temperature=1.0, top_p=0.95, presence_penalty=0.0
 )
+# gemma-4-12B-it model-card sampling (temperature 1.0, top_p 0.95, top_k 64), thinking on per
+# request; top_k 64 is inside the gemma4-12b-p150 device sampler (top-64).
+_GEMMA4_CARD_SAMPLING = _QB2Sampling(
+    temperature=1.0, top_p=0.95, top_k=64, chat_template_kwargs=_THINKING_ON
+)
 
 
 def _qb2_one_of_five_score() -> EvalTaskScore:
@@ -17304,6 +17309,34 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 max_output_tokens=80 * 1024,
             ),
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # gemma4_12b_p150 (agentic-models gemma_4_12b_it_p150, one Blackhole chip): GPQA Diamond in
+    # full against the A100 same-protocol reference, plus the QB2 five-task Terminal-Bench 2.1
+    # and SWE-bench Verified subsets. The tt_transformers and gemma4_12b_qb2 profiles keep
+    # their own configs.
+    "gemma4-12b-p150": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            # The shared google/gemma-4-12B-it GPQA task (all 198 questions, thinking on,
+            # T 1.0 / top-k 20 / top-p 0.95, 124K output cap, A100 reference 74.24), so the
+            # two profiles are graded alike. Owner decision of 2026-12-22: the earlier first-40
+            # ci-nightly bar passed a port that is right 50% of the time about 32% of the time.
+            # Only override: 16 concurrent requests = the server's max_num_seqs; more would
+            # only queue inside the 4 h timeout.
+            replace(task, max_concurrent=16)
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
+        ]
+        + [
+            # The QB2 five-task subsets with the card sampling (thinking on), 96K input /
+            # 32K output as the gemma4-12b-qb2 profile.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_GEMMA4_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_GEMMA4_CARD_SAMPLING),
         ],
     ),
 }

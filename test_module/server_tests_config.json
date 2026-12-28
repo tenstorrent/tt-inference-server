@@ -621,7 +621,8 @@
         "p300x2",
         "p150x8",
         "blackhole_galaxy",
-        "p300"
+        "p300",
+        "p150"
       ]
     },
     "gpt_oss_20b": {
