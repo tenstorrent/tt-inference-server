@@ -1850,6 +1850,7 @@ def test_main_forwards_validated_package_weight_source(
         host_weights_dir=None,
         image_user="1000",
         workflow="server",
+        interactive=True,
     )
     model = MagicMock(model_id="test-model")
     model.impl.impl_id = "tt_transformers" if selection == "native" else "quetzal"
@@ -1903,6 +1904,7 @@ def test_main_forwards_validated_package_weight_source(
         assert kwargs["host_volume"] == runtime.host_volume
         assert kwargs["host_weights_dir"] is None
         assert kwargs["local_server"] is local_server
+        assert kwargs["interactive"] is True
         assert kwargs["image_user"] == (None if local_server else "1000")
     resolver.assert_called_once_with(model, runtime)
 

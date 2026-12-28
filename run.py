@@ -1371,6 +1371,7 @@ def main():
             ),
             local_server=runtime_config.local_server,
             package_provides_weights=package_mount is not None,
+            interactive=runtime_config.interactive,
         )
 
     # step 4: optionally run inference server. Server bring-up runs as a

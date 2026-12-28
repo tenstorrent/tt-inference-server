@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
@@ -29,6 +30,7 @@ from workflows.model_spec import (
 )
 from workflows.run_docker_server import (
     generate_docker_run_command,
+    generate_docker_volume_name,
     _vllm_override_cli_args,
     _RESERVED_WRAPPER_FLAGS,
 )
@@ -440,11 +442,22 @@ class TestSetupHostRunSetup:
         body = {"gated": gated, "siblings": [{"rfilename": "config.json"}]}
         return lambda url, **kwargs: (json.dumps(body).encode(), 200, {})
 
+    @staticmethod
+    def _docker_volume(mock_system_calls, exists):
+        """Make `docker volume inspect` report whether the model's volume exists."""
+
+        def run(cmd, *args, **kwargs):
+            missing = cmd[:3] == ["docker", "volume", "inspect"] and not exists
+            return MagicMock(returncode=1 if missing else 0)
+
+        mock_system_calls["subprocess"].side_effect = run
+
     def test_default_mode_gated_repo_without_token_fails_early(
         self, tiny_model_spec, mock_system_calls
     ):
         """Default mode: the container downloads the weights, so a gated repo
         with no token must fail in setup_host, not at container startup."""
+        self._docker_volume(mock_system_calls, exists=False)
         mock_http = mock_system_calls["http_request"]
         mock_http.side_effect = self._hf_models_api(gated="manual")
 
@@ -465,6 +478,7 @@ class TestSetupHostRunSetup:
         self, tiny_model_spec, mock_system_calls
     ):
         """Default mode: a public repo still deploys with no token."""
+        self._docker_volume(mock_system_calls, exists=False)
         mock_http = mock_system_calls["http_request"]
         mock_http.side_effect = self._hf_models_api(gated=False)
 
@@ -478,6 +492,101 @@ class TestSetupHostRunSetup:
 
         assert setup_config.host_model_volume_root is None
         assert mock_http.call_count == 1
+
+    @pytest.mark.parametrize("hf_token", ["", "hf_fake_token_for_tests"])
+    def test_default_mode_existing_volume_survives_hf_outage(
+        self, tiny_model_spec, mock_system_calls, hf_token
+    ):
+        """Restart: the Docker volume from an earlier launch keeps the weights,
+        so an HF outage must not abort setup before the container's offline
+        fallback can use them."""
+        self._docker_volume(mock_system_calls, exists=True)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = Exception("Hugging Face is unreachable")
+
+        with patch.dict(os.environ, {"HF_TOKEN": hf_token}):
+            setup_host(
+                model_spec=tiny_model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token=hf_token,
+                automatic_setup=True,
+            )
+
+        mock_http.assert_not_called()
+        # The volume looked up is the one the container mounts as cache_root.
+        commands = [c.args[0] for c in mock_system_calls["subprocess"].call_args_list]
+        assert [
+            "docker",
+            "volume",
+            "inspect",
+            generate_docker_volume_name(tiny_model_spec),
+        ] in commands
+
+    def test_default_mode_new_volume_hf_outage_fails_early(
+        self, tiny_model_spec, mock_system_calls
+    ):
+        """First launch: the container has to download, so the early check
+        still runs and an unreachable HF fails setup."""
+        self._docker_volume(mock_system_calls, exists=False)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = Exception("Hugging Face is unreachable")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+        assert mock_http.call_count == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [FileNotFoundError("docker"), subprocess.TimeoutExpired("docker", 5)],
+    )
+    def test_docker_volume_lookup_failure_keeps_hf_check(
+        self, tiny_model_spec, mock_system_calls, error
+    ):
+        """If the volume cannot be looked up, assume a download is needed."""
+        mock_system_calls["subprocess"].side_effect = error
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+    @pytest.mark.parametrize("spec", ["tiny_model_spec", "training_model_spec"])
+    def test_interactive_mode_skips_hf_check(self, request, spec, mock_system_calls):
+        """--interactive starts the container for manual setup (`sleep infinity`
+        for media models), so a gated repo without HF_TOKEN must not block it
+        and nothing prompts for a token."""
+        model_spec = request.getfixturevalue(spec)
+        self._docker_volume(mock_system_calls, exists=False)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}), patch(
+            "workflows.setup_host.can_prompt_interactively", return_value=True
+        ), patch(
+            "workflows.setup_host.getpass.getpass",
+            side_effect=AssertionError("prompted for HF_TOKEN"),
+        ):
+            setup_host(
+                model_spec=model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="",
+                interactive=True,
+            )
+
+        mock_http.assert_not_called()
 
     def test_weights_on_host_do_not_contact_hf(
         self, tiny_model_spec, temp_dir, mock_system_calls

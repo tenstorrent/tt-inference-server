@@ -320,9 +320,11 @@ class HostSetupManager:
         image_user: str = None,
         local_server: bool = False,
         package_provides_weights: bool = False,
+        interactive: bool = False,
     ):
         self.model_spec = model_spec
         self.automatic = automatic
+        self.interactive = interactive
         self.setup_config = SetupConfig(
             model_spec=model_spec,
             host_volume=host_volume,
@@ -501,6 +503,44 @@ class HostSetupManager:
             return False
         if config.host_model_volume_root:
             return self.model_spec.model_type == ModelType.TRAINING
+        return True
+
+    def _docker_volume_exists(self) -> bool:
+        """True when this model's named Docker volume already exists."""
+        try:
+            result = subprocess.run(
+                ["docker", "volume", "inspect", self.setup_config.docker_volume_name],
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0
+
+    def _needs_hf_access_check(self) -> bool:
+        """True when check_setup() passed but the container is about to
+        download the weights from Hugging Face, so HF access is checked first."""
+        if not self._container_downloads_hf_weights():
+            return False
+        if self.interactive:
+            # --interactive starts the container for manual setup (media models
+            # run `sleep infinity`), not to download weights. As in run.py's
+            # handle_secrets, no HF_TOKEN is expected then.
+            return False
+        if (
+            not self.setup_config.host_model_volume_root
+            and self._docker_volume_exists()
+        ):
+            # An earlier launch already ran the container on this volume, and
+            # the container falls back to the weights it keeps there when
+            # Hugging Face cannot be reached. Skip the check, as for weights on
+            # the host, so restarts keep working during an HF outage.
+            logger.info(
+                f"Docker volume {self.setup_config.docker_volume_name} exists; "
+                "skipping the Hugging Face access check."
+            )
+            return False
         return True
 
     def check_disk_space(self) -> bool:
@@ -964,7 +1004,7 @@ class HostSetupManager:
             return
         setup_completed = self.check_setup()
         if setup_completed:
-            if self._container_downloads_hf_weights():
+            if self._needs_hf_access_check():
                 # Nothing to prepare on the host, but the container fetches the
                 # weights from Hugging Face on startup: check access now, so a
                 # gated repo without a usable token fails here and not at
@@ -987,6 +1027,7 @@ def setup_host(
     image_user=None,
     local_server=False,
     package_provides_weights=False,
+    interactive=False,
 ):
     automatic = bool(automatic_setup)
 
@@ -1001,6 +1042,7 @@ def setup_host(
         image_user=image_user,
         local_server=local_server,
         package_provides_weights=package_provides_weights,
+        interactive=interactive,
     )
     manager.run_setup()
     return manager.setup_config
