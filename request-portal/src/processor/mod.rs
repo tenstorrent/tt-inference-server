@@ -412,11 +412,11 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
         if let Some((record, from)) = j.pending() {
             publish_dead_letter(shared, Some(j), record, from).await;
             j.save(State::Done).await;
-            consumer.ack(partition, offset);
+            consumer.ack(partition, offset).await;
             return;
         }
         if j.state == State::Done {
-            consumer.ack(partition, offset);
+            consumer.ack(partition, offset).await;
             return;
         }
     }
@@ -448,7 +448,7 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
     if let Some(j) = journal {
         j.save(State::Done).await;
     }
-    consumer.ack(partition, offset);
+    consumer.ack(partition, offset).await;
 }
 
 /// Retry only the small metadata record, independently of the HTTP deadline.
@@ -461,7 +461,9 @@ async fn publish_dead_letter(
 ) {
     let mut delay = Duration::from_millis(100);
     loop {
-        if let Some(j) = journal {
+        if let Some(j) = journal
+            && shared.bus.retained_log()
+        {
             use crate::bus::DeadLetterProbe;
             // The request lock spans reconciliation, publication and Done.
             // Save a lower bound BEFORE sending, not a receipt after sending.
@@ -489,7 +491,14 @@ async fn publish_dead_letter(
             }
         }
         match shared.producer.send(record.clone()).await {
-            Ok(()) => return,
+            Ok(()) => {
+                if let Some(j) = journal
+                    && !shared.bus.retained_log()
+                {
+                    j.index(record.payload.to_vec()).await;
+                }
+                return;
+            }
             Err(error) => {
                 tracing::warn!(topic = %record.topic, %error, "retrying dead letter");
                 retry_delay(&mut delay).await;
@@ -520,16 +529,21 @@ impl Progress<'_> {
         reason: &str,
         status: u16,
     ) {
-        let metadata = serde_json::json!({
+        let mut failure = serde_json::json!({
             "id": id.to_string(),
             "source_topic": source,
-            "partition": d.partition,
-            "offset": d.offset,
             "reason": reason,
             "status": status,
             "attempts": self.attempts,
-        })
-        .to_string();
+        });
+        if d.partition == crate::bus::rabbit::AMQP_DELIVERY {
+            // Delivery tags belong to a single channel. They are never durable IDs.
+            failure["source_kind"] = "rabbitmq".into();
+        } else {
+            failure["partition"] = d.partition.into();
+            failure["offset"] = d.offset.into();
+        }
+        let metadata = failure.to_string();
         let timestamp_ms = now_ms();
         if let Some(j) = self.journal {
             j.save(State::Pending {
@@ -679,5 +693,38 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
             topic.handles.result(TaskResult::CompletionLost).inc();
             tracing::error!(id = %env.id, topic = %topic.name, error = %e, "the task ran but its completion could not be delivered; giving it up");
         }
+    }
+}
+
+#[cfg(test)]
+mod rabbit_tests {
+    use super::*;
+    #[tokio::test]
+    async fn dead_letter_index_excludes_transport_tags_and_private_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::now_v7();
+        let journal = Journal::open(dir.path().to_owned(), id).await;
+        let mut progress = Progress {
+            journal: Some(&journal),
+            attempts: 3,
+            ..Default::default()
+        };
+        let mut headers = crate::bus::Headers::default();
+        headers.push("authorization", "secret");
+        let d = crate::bus::rabbit::decode(
+            crate::bus::rabbit::encode(id.to_string().as_bytes(), &headers, 1, b"private"),
+            1234,
+        )
+        .unwrap();
+        progress
+            .stage(&"failures".into(), id, "jobs", &d, "http_status", 503)
+            .await;
+        let data = progress.dead_letter.unwrap().payload;
+        journal.index(data.to_vec()).await;
+        let bytes = std::fs::read(dir.path().join(format!("{id}.letter"))).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            serde_json::json!({"source_kind":"rabbitmq","source_topic":"jobs","id":id.to_string(),"attempts":3,"status":503,"reason":"http_status"})
+        );
     }
 }

@@ -290,7 +290,7 @@ impl Consumer for MemoryTasks {
             .ok_or(RecvError::Closed)
     }
 
-    fn ack(&self, partition: i32, offset: i64) {
+    async fn ack(&self, partition: i32, offset: i64) {
         self.bus
             .acked
             .lock()
@@ -317,7 +317,7 @@ impl Consumer for MemoryReplies {
         }
     }
 
-    fn ack(&self, _partition: i32, _offset: i64) {}
+    async fn ack(&self, _partition: i32, _offset: i64) {}
 
     async fn close(&self) {}
 }

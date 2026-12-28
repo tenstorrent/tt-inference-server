@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 # Request portal
 
-A durable request queue in front of inference servers, on Redpanda (or any Kafka).
+A durable request queue in front of inference servers. For **RabbitMQ** use [the AMQPS setup](RABBITMQ.md) and [example configuration](config/rabbitmq.yml). The Redpanda/Kafka deployment below remains supported.
 
 It has two modes of one binary. The **sender** looks like an inference server: it takes an HTTP
 request, gives it an id, wraps the original API call in an envelope and puts it on a Redpanda

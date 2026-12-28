@@ -187,7 +187,39 @@ pub fn validate(c: &Config, mode: Mode) -> Result<(), ConfigError> {
         ));
     }
 
-    validate_kafka(c, &mut p);
+    if let Some(r) = &c.rabbitmq {
+        if c.processor.dead_letter_topic.is_some() && c.processor.retry_journal_dir.is_none() {
+            p.push("RabbitMQ DLQ requires processor.retry_journal_dir".into());
+        }
+        if !c.kafka.brokers.is_empty() {
+            p.push("configure either rabbitmq or kafka, never both".into());
+        }
+        if !valid_topic_name(&r.exchange) || r.exchange.starts_with("amq.") {
+            p.push("rabbitmq.exchange must be a non-reserved name".into());
+        }
+        if r.url_env.is_empty()
+            || !r
+                .url_env
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            p.push("rabbitmq.url_env must name an environment variable".into());
+        }
+        if !r.tls.verify_hostname || r.tls.cert_file.is_some() != r.tls.key_file.is_some() {
+            p.push(
+                "rabbitmq requires hostname verification and paired TLS certificate and key".into(),
+            );
+        }
+        if c.topics
+            .keys()
+            .chain(c.processor.dead_letter_topic.iter())
+            .any(|q| q.starts_with("amq."))
+        {
+            p.push("RabbitMQ queue names cannot start with amq.".into());
+        }
+    } else {
+        validate_kafka(c, &mut p);
+    }
     validate_topics(c, &mut p);
     validate_jobs(c, mode, &mut p);
 
@@ -410,6 +442,9 @@ fn validate_jobs(c: &Config, mode: Mode, p: &mut Vec<String>) {
             "jobs.topic: {:?} is not a valid Kafka topic name",
             j.topic
         ));
+    }
+    if c.processor.dead_letter_topic.as_ref() == Some(&j.topic) {
+        p.push("jobs.topic must be distinct from the dead-letter queue".into());
     }
     if j.topic == c.completions.topic || c.topics.contains_key(&j.topic) {
         p.push(format!(
@@ -872,5 +907,20 @@ jobs:
             problems(&format!("{MINIMAL}\njobs: {{ upstream: media }}"))
                 .contains("jobs.routes: at least one")
         );
+    }
+
+    #[test]
+    fn rabbitmq_transport() {
+        let yaml = include_str!("../../config/rabbitmq.yml");
+        let cfg = parse(yaml).unwrap();
+        assert!(cfg.rabbitmq.unwrap().tls.verify_hostname);
+        for extra in ["kafka: {brokers: localhost:9092}", ""] {
+            let bad = if extra.is_empty() {
+                yaml.replace("exchange: request-portal", "exchange: amq.topic")
+            } else {
+                format!("{yaml}\n{extra}")
+            };
+            assert!(parse(&bad).is_err());
+        }
     }
 }

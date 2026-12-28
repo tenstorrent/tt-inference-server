@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-//! The message bus: the one layer that knows about Kafka.
+//! Message transport for RabbitMQ, Kafka and local tests.
 //!
 //! The sender and the processor talk to these traits only. [`kafka`] is the
 //! real thing (librdkafka, so Redpanda and Apache Kafka alike); [`memory`] is
@@ -15,6 +15,7 @@ pub mod admin;
 pub mod kafka;
 pub mod memory;
 pub mod offsets;
+pub mod rabbit;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -134,7 +135,7 @@ pub trait Consumer: Send + Sync + 'static {
     /// order: the committed position only advances past a record once it and
     /// everything before it has been acknowledged, so a record handled out of
     /// order never causes an earlier unfinished one to be skipped.
-    fn ack(&self, partition: i32, offset: i64);
+    async fn ack(&self, partition: i32, offset: i64);
 
     /// Commit what was acknowledged and leave the group.
     async fn close(&self);
@@ -150,6 +151,11 @@ pub enum DeadLetterProbe {
 #[async_trait]
 pub trait Bus: Send + Sync + 'static {
     fn producer(&self) -> Arc<dyn Producer>;
+
+    /// Quorum queues cannot be searched by offset after acknowledgement.
+    fn retained_log(&self) -> bool {
+        true
+    }
 
     /// With no cursor, capture the end before the first publication. On
     /// recovery, verify the complete range from the stored cursor to that end.
@@ -185,4 +191,24 @@ pub trait Bus: Send + Sync + 'static {
 
     /// Which of `topics` do not exist.
     async fn missing_topics(&self, topics: &[String]) -> Result<Vec<String>, BusError>;
+}
+
+/// One transport per process. A failed AMQP channel invalidates delivery
+/// tags, so restart under supervision instead of reusing them on reconnect.
+pub async fn connect(
+    config: &crate::config::Config,
+    instance: &str,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<(Arc<dyn Bus>, Arc<kafka::Fatal>, tokio::task::JoinHandle<()>)> {
+    if config.rabbitmq.is_some() {
+        let bus = rabbit::RabbitBus::connect(config).await?;
+        let fatal = bus.fatal.clone();
+        let probe = bus.clone().monitor(stop);
+        Ok((bus, fatal, probe))
+    } else {
+        let bus = kafka::KafkaBus::connect(config, instance)?;
+        let fatal = bus.fatal();
+        let probe = bus.spawn_health_probe(stop);
+        Ok((bus, fatal, probe))
+    }
 }

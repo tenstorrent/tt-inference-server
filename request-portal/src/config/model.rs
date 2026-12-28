@@ -38,7 +38,10 @@ impl<T> OneOrMany<T> {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub version: u32,
+    #[serde(default)]
     pub kafka: KafkaConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rabbitmq: Option<RabbitConfig>,
     /// Every queue this deployment knows about. A route can only point at a
     /// topic listed here, and a processor only drains topics listed here.
     pub topics: BTreeMap<String, TopicConfig>,
@@ -82,6 +85,30 @@ pub struct KafkaConfig {
     /// schema does not cover. They win over the settings above.
     #[serde(default)]
     pub extra: BTreeMap<String, String>,
+}
+
+impl Default for KafkaConfig {
+    fn default() -> Self {
+        Self {
+            brokers: String::new(),
+            client_id: default_client_id(),
+            security: Default::default(),
+            producer: Default::default(),
+            consumer: Default::default(),
+            metadata_timeout: default_metadata_timeout(),
+            extra: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RabbitConfig {
+    /// Environment variable holding the AMQPS URI, including vhost and authentication.
+    pub url_env: String,
+    pub exchange: String,
+    #[serde(default)]
+    pub tls: TlsConfig,
 }
 
 fn default_client_id() -> String {

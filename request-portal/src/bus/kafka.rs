@@ -595,7 +595,7 @@ impl Consumer for KafkaConsumer {
         }
     }
 
-    fn ack(&self, partition: i32, offset: i64) {
+    async fn ack(&self, partition: i32, offset: i64) {
         let Some(tracker) = &self.tracker else { return };
         if let Some(done_through) = tracker.complete(partition, offset)
             && let Err(e) = self

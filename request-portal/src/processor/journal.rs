@@ -94,15 +94,32 @@ impl Journal {
     }
 
     pub async fn save(&self, state: State) {
-        let files = self.files.clone();
+        self.write(
+            self.files.dir.clone(),
+            "",
+            serde_json::to_vec(&state).expect("journal state"),
+        )
+        .await
+    }
+
+    pub async fn index(&self, metadata: Vec<u8>) {
+        self.write(self.files.dir.clone(), ".letter", metadata)
+            .await
+    }
+
+    pub async fn write(&self, dir: PathBuf, suffix: &'static str, data: Vec<u8>) {
+        let name = format!("{}{suffix}", self.files.id);
         durable(move || {
-            let dir = &files.dir;
-            let tmp = dir.join(format!("{}.tmp", files.id));
-            let mut file = File::create(&tmp)?;
-            file.write_all(&serde_json::to_vec(&state)?)?;
+            let tmp = dir.join(format!("{name}.tmp"));
+            let mut options = File::options();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&tmp)?;
+            file.write_all(&data)?;
             file.sync_all()?;
-            fs::rename(tmp, dir.join(files.id.to_string()))?;
-            File::open(dir)?.sync_all()
+            fs::rename(tmp, dir.join(&name))?;
+            File::open(&dir)?.sync_all()
         })
         .await
     }
