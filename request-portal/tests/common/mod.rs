@@ -365,6 +365,7 @@ impl Upload {
 // ------------------------------------------------------------------ harness
 
 pub struct HarnessBuilder {
+    rabbit: bool,
     topics: String,
     routes: String,
     upstreams: String,
@@ -376,6 +377,10 @@ pub struct HarnessBuilder {
 }
 
 impl HarnessBuilder {
+    pub fn rabbit(mut self, on: bool) -> Self {
+        self.rabbit = on;
+        self
+    }
     /// The value of `topics:` (flow-style YAML).
     pub fn topics(mut self, v: &str) -> Self {
         self.topics = v.into();
@@ -433,6 +438,14 @@ impl HarnessBuilder {
             self.sender,
             self.processor,
         );
+        let yaml = if self.rabbit {
+            yaml.replace(
+                "kafka: { brokers: 'memory:0' }",
+                "rabbitmq: { exchange: portal, url_env: AMQP_TEST }",
+            )
+        } else {
+            yaml
+        };
         let config = parse_with_env(&yaml, Path::new("test.yml"), Mode::Both, &|_| None)
             .unwrap_or_else(|e| panic!("bad test config: {e}\n{yaml}"));
         Harness::boot(config, mock, self.processors).await
@@ -467,6 +480,7 @@ pub struct ExtraSender {
 impl Harness {
     pub fn builder() -> HarnessBuilder {
         HarnessBuilder {
+            rabbit: false,
             topics: "{ image: { upstream: mock, concurrency: 16 } }".into(),
             routes: "[ { topic: image } ]".into(),
             upstreams: "{ mock: { url: '{mock}' } }".into(),
@@ -482,16 +496,20 @@ impl Harness {
         let bus = MemoryBus::new(
             &config.completions.topic,
             config.completions.partitions as usize,
-        );
+        )
+        .queue_mode(config.rabbitmq.is_some());
         let metrics = Metrics::new("test");
         let Started {
             sender,
             completions,
+            presence,
         } = sender::start(&config, &bus, &metrics, "test-sender")
             .await
             .unwrap();
 
         let (stop_pump, pump_rx) = watch::channel(false);
+        let presence = presence
+            .map(|p| tokio::spawn(sender::pump_presence(sender.clone(), p, pump_rx.clone())));
         let pump = tokio::spawn(sender::pump(sender.clone(), completions, pump_rx));
 
         let listener = server::bind("127.0.0.1:0".parse().unwrap(), false).unwrap();
@@ -523,7 +541,7 @@ impl Harness {
             pump: Some(pump),
             processors: Vec::new(),
             started_processors: 0,
-            extra_tasks: Vec::new(),
+            extra_tasks: presence.into_iter().collect(),
             extra_stops: Vec::new(),
         };
         for _ in 0..processors {
@@ -538,10 +556,18 @@ impl Harness {
         let Started {
             sender,
             completions,
+            presence,
         } = sender::start(&self.config, &self.bus, &metrics, instance)
             .await
             .unwrap();
         let (stop, rx) = watch::channel(false);
+        if let Some(p) = presence {
+            self.extra_tasks.push(tokio::spawn(sender::pump_presence(
+                sender.clone(),
+                p,
+                rx.clone(),
+            )));
+        }
         self.extra_tasks.push(tokio::spawn(sender::pump(
             sender.clone(),
             completions,

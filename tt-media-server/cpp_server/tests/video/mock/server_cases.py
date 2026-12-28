@@ -1175,6 +1175,20 @@ def start_media_server():
                 self.send(302, headers={"Location": "/loop.png"})
             elif path == "/missing.png":
                 self.send(404, b"gone")
+            elif path == "/chunked.png":
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                # Leave the stream unfinished. Waiting for EOF instead of
+                # enforcing the cap while reading would give a fetch error.
+                try:
+                    for _ in range(33):
+                        self.wfile.write(b"10000\r\n" + b"x" * 65536 + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             elif path == "/huge.png":
                 self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
             elif path == "/page.png":
@@ -1276,6 +1290,15 @@ def check_media_url(base, token):
         expect(
             base,
             token,
+            "media url: a chunked body over the cap is 413",
+            I2V,
+            body(f"{here}/chunked.png"),
+            413,
+            "download cap",
+        )
+        expect(
+            base,
+            token,
             "media url: an HTML page is 422 by its content type",
             I2V,
             body(f"{here}/page.png"),
@@ -1363,6 +1386,8 @@ def check_media_url(base, token):
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
 H3_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
 H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
+H3_FASTH3_OMNI_GENERATIONS = "/v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni"
+H3_T2VA_FASTH3_GENERATIONS = "/v1/generations/fastvideo/minimax-h3-t2va-fasth3"
 LTX_GENERATIONS = "/v1/generations/lightricks/ltx-2.3-fast"
 
 
@@ -1853,6 +1878,15 @@ def check_h3_generations(base, token):
         404,
         "does not serve that model",
     )
+    expect(
+        base,
+        token,
+        "generations ref2va: the FastH3-Omni route is not served by the base runner",
+        H3_FASTH3_OMNI_GENERATIONS,
+        body,
+        404,
+        "does not serve that model",
+    )
     check_h3_output(
         base,
         token,
@@ -2090,6 +2124,15 @@ def check_fl2va_generations(base, token):
         "generations fl2va: the LightX2V route is not served by the base runner",
         FL2VA_LIGHTX2V_GENERATIONS,
         {"prompt": "p", "first_frame": frame},
+        404,
+        "does not serve that model",
+    )
+    expect(
+        base,
+        token,
+        "generations fl2va: the text-only FastH3 route is not served by FL2VA",
+        H3_T2VA_FASTH3_GENERATIONS,
+        {"prompt": "p"},
         404,
         "does not serve that model",
     )

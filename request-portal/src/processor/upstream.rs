@@ -39,6 +39,34 @@ type Connector = HttpConnector;
 
 type HyperClient = Client<Connector, Full<Bytes>>;
 
+/// Rotate the first server per queued task. Only connect failures advance the iterator.
+pub(super) struct Pool {
+    pub servers: Vec<Upstream>,
+    cursor: std::sync::atomic::AtomicUsize,
+}
+
+impl Pool {
+    pub fn new(cfg: &UpstreamConfig) -> anyhow::Result<Self> {
+        let mut servers = vec![Upstream::new(cfg)?];
+        for url in &cfg.additional_urls {
+            let mut member = cfg.clone();
+            member.url.clone_from(url);
+            servers.push(Upstream::new(&member)?);
+        }
+        Ok(Self {
+            servers,
+            cursor: Default::default(),
+        })
+    }
+
+    pub fn candidates(&self) -> impl Iterator<Item = &Upstream> {
+        let idx = self
+            .cursor
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.servers.iter().cycle().skip(idx % self.servers.len())
+    }
+}
+
 pub struct Upstream {
     client: HyperClient,
     scheme: Scheme,
@@ -168,15 +196,16 @@ impl Upstream {
 
     /// Run the call. `budget` is the time left before the caller gives up (or
     /// the topic's own limit, whichever is shorter).
-    pub async fn execute(
-        &self,
+    pub async fn execute<'a>(
+        candidates: impl Iterator<Item = &'a Upstream>,
         env: &RequestEnvelope,
         retry: &RetryConfig,
         budget: Duration,
         max_response_bytes: usize,
         metrics: &TopicHandles,
     ) -> CallResult {
-        self.execute_with_journal(
+        Self::execute_with_journal(
+            candidates,
             env,
             retry,
             budget,
@@ -187,8 +216,8 @@ impl Upstream {
         .await
     }
 
-    pub(super) async fn execute_with_journal(
-        &self,
+    pub(super) async fn execute_with_journal<'a>(
+        mut candidates: impl Iterator<Item = &'a Upstream>,
         env: &RequestEnvelope,
         retry: &RetryConfig,
         budget: Duration,
@@ -196,6 +225,9 @@ impl Upstream {
         metrics: &TopicHandles,
         progress: &mut super::Progress<'_>,
     ) -> CallResult {
+        let mut server = candidates
+            .next()
+            .expect("upstreams always have a primary URL");
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
         let mut attempt = match progress.journal.map(|j| &j.state) {
@@ -224,7 +256,7 @@ impl Upstream {
                     "the deadline passed before the inference server answered",
                 );
             }
-            let request = match self.request(env) {
+            let request = match server.request(env) {
                 Ok(r) => r,
                 Err(e) => {
                     return CallResult::failure(Outcome::Internal, 502, attempt, format!("{e:#}"));
@@ -246,44 +278,45 @@ impl Upstream {
                     "deadline expired while reserving attempt",
                 );
             }
-            let response = match tokio::time::timeout(remaining, self.client.request(request)).await
-            {
-                Err(_) => {
-                    return CallResult::failure(
-                        Outcome::UpstreamTimeout,
-                        504,
-                        attempt,
-                        "the inference server did not answer in time",
-                    );
-                }
-                Ok(Err(e)) => {
-                    let connect = e.is_connect();
-                    if connect && retry.on_connect_error && attempt < retry.max_attempts {
-                        let delay = backoff(retry, attempt, None);
-                        if delay < left() {
-                            metrics.retries_connect.inc();
-                            tokio::time::sleep(delay).await;
-                            continue;
+            let response =
+                match tokio::time::timeout(remaining, server.client.request(request)).await {
+                    Err(_) => {
+                        return CallResult::failure(
+                            Outcome::UpstreamTimeout,
+                            504,
+                            attempt,
+                            "the inference server did not answer in time",
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        let connect = e.is_connect();
+                        if connect && retry.on_connect_error && attempt < retry.max_attempts {
+                            let delay = backoff(retry, attempt, None);
+                            if delay < left() {
+                                server = candidates.next().unwrap_or(server);
+                                metrics.retries_connect.inc();
+                                tokio::time::sleep(delay).await;
+                                continue;
+                            }
                         }
+                        let why = if connect {
+                            "could not connect to the inference server"
+                        } else {
+                            "the connection to the inference server failed"
+                        };
+                        let mut result = CallResult::failure(
+                            Outcome::UpstreamUnreachable,
+                            502,
+                            attempt,
+                            format!("{why}: {}", root_cause(&e)),
+                        );
+                        if connect && retry.on_connect_error && attempt == retry.max_attempts {
+                            result.exhausted = Some("connect_error");
+                        }
+                        return result;
                     }
-                    let why = if connect {
-                        "could not connect to the inference server"
-                    } else {
-                        "the connection to the inference server failed"
-                    };
-                    let mut result = CallResult::failure(
-                        Outcome::UpstreamUnreachable,
-                        502,
-                        attempt,
-                        format!("{why}: {}", root_cause(&e)),
-                    );
-                    if connect && retry.on_connect_error && attempt == retry.max_attempts {
-                        result.exhausted = Some("connect_error");
-                    }
-                    return result;
-                }
-                Ok(Ok(resp)) => resp,
-            };
+                    Ok(Ok(resp)) => resp,
+                };
 
             let status = response.status();
             let retryable = retry.on_status.contains(&status.as_u16());
@@ -470,6 +503,7 @@ mod tests {
             url: url.into(),
             connect_timeout: Dur::secs(1),
             http2: false,
+            additional_urls: vec![],
             max_idle_per_host: 4,
             idle_timeout: Dur::secs(5),
             headers: headers
@@ -512,6 +546,7 @@ mod tests {
                 ),
             ],
             body: Bytes::from_static(b"{}"),
+            job: None,
         }
     }
 
@@ -571,6 +606,7 @@ mod tests {
             url: url.into(),
             connect_timeout: Dur::secs(1),
             http2: false,
+            additional_urls: vec![],
             max_idle_per_host: 1,
             idle_timeout: Dur::secs(1),
             headers: Default::default(),

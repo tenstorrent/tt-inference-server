@@ -1,0 +1,34 @@
+version: 1
+rabbitmq:
+  url_env: REQUEST_PORTAL_AMQPS_URL
+  exchange: request-portal
+  tls:
+    ca_file: /run/secrets/rabbitmq/ca.pem
+    cert_file: /run/secrets/rabbitmq/client.pem
+    key_file: /run/secrets/rabbitmq/client-key.pem
+topics:
+  request-portal.video:
+    upstream: media
+    concurrency: 2
+    request_timeout: 5m
+    retry: { max_attempts: 3, initial_backoff: 1s, max_backoff: 10s }
+completions:
+  topic: request-portal.completions
+routes:
+  - match: { method: POST, path: ['/v1/videos/generations'] }
+    topic: request-portal.video
+upstreams:
+  media: { url: 'http://127.0.0.1:8000' }
+processor:
+  dead_letter_topic: request-portal.dead-letter
+  retry_journal_dir: /var/lib/request-portal/journal
+dlq_replay:
+  enabled: false
+  idempotent_paths: []
+  # Before enrolling any path, provision separate private encrypted storage.
+  # payload_dir: /var/lib/request-portal/replay-payloads
+  initial_backoff: 30s
+  max_backoff: 5m
+  max_replays: 3
+  max_request_age: 30m
+  concurrency: 2

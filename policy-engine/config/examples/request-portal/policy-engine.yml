@@ -4,9 +4,11 @@
 
 # The request portal below the policy engine: image and video generation calls
 # are queued on Redpanda/Kafka by the portal's sender (which looks like an
-# inference server) and run by its processors on the media server. Everything
-# else (chat, models, polling a video job, cancelling it) goes where it always
-# went.
+# inference server) and run by its processors on the media server. Calls about
+# a job that already exists (polling it, downloading it, cancelling it) go to
+# the sender too: it asks the processor next to each media server, and the one
+# whose server holds the job answers, so several media servers can share the
+# work. Everything else (chat, models) goes where it always went.
 #
 #   cargo run -- check -c config/examples/request-portal/policy-engine.yml
 #   cargo run -- explain -c config/examples/request-portal/policy-engine.yml \

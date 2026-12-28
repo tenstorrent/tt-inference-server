@@ -111,3 +111,28 @@ fn inspect_recovers_the_job_id_without_a_broker() {
     assert_eq!(json[0]["job_id"], "video-1");
     assert_eq!(json[0]["processor"], "dc1");
 }
+
+#[test]
+fn rabbitmq_list_and_inspect_are_offline_and_non_consuming() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let cfg = include_str!("../config/rabbitmq.yml").replace(
+        "/var/lib/request-portal/journal",
+        dir.path().to_str().unwrap(),
+    );
+    let letter = serde_json::json!({"id":id,"source_kind":"rabbitmq","source_topic":"request-portal.video","attempts":3,"reason":"http_status","status":503});
+    let path = dir.path().join(format!("{id}.letter"));
+    std::fs::write(&path, letter.to_string()).unwrap();
+    for args in [&["dlq", "list"][..], &["dlq", "inspect", "--id", &id]] {
+        let output = run(&cfg, args, &[("REQUEST_PORTAL_AMQPS_URL", "invalid")]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            letter
+        );
+    }
+    let mut invalid = letter.clone();
+    invalid["offset"] = 123.into();
+    std::fs::write(&path, invalid.to_string()).unwrap();
+    assert!(!run(&cfg, &["dlq", "list"], &[]).status.success());
+}

@@ -9,7 +9,9 @@
 //!   group), each record going to exactly one of them;
 //! - the completions topic is partitioned, an explicit partition on a record
 //!   is honoured, and a reader of a partition sees every record on it from the
-//!   moment it started reading (like `assign` at the end offset).
+//!   moment it started reading (like `assign` at the end offset);
+//! - a topic somebody reads with `broadcast` reaches every such reader, from
+//!   the moment each started reading.
 //!
 //! It is deliberately not a model of Kafka (no rebalancing, no retention);
 //! the real thing is covered by the tests that run against Redpanda.
@@ -28,6 +30,7 @@ const TASK_PARTITIONS: usize = 4;
 
 #[derive(Clone)]
 pub struct MemoryBus {
+    queue_mode: bool,
     inner: Arc<Inner>,
 }
 
@@ -37,6 +40,7 @@ struct Inner {
     topics: Mutex<HashMap<String, Arc<TaskTopic>>>,
     replies: Vec<broadcast::Sender<Delivery>>,
     reply_offsets: Vec<AtomicI64>,
+    casts: Mutex<HashMap<String, Arc<Cast>>>,
     faults: Mutex<Faults>,
     sent: Mutex<Vec<(Arc<str>, Delivery)>>,
     acked: Mutex<Vec<(String, i32, i64)>>,
@@ -51,6 +55,12 @@ struct Faults {
     drop_completions: bool,
     known_topics: Option<HashSet<String>>,
     task_send_delay: Duration,
+}
+
+/// A topic that every reader reads whole.
+struct Cast {
+    tx: broadcast::Sender<Delivery>,
+    next_offset: AtomicI64,
 }
 
 struct TaskTopic {
@@ -71,17 +81,25 @@ impl TaskTopic {
 }
 
 impl MemoryBus {
+    /// Model competing consumers without a retained source log.
+    pub fn queue_mode(mut self, enabled: bool) -> Self {
+        self.queue_mode = enabled;
+        self
+    }
+
     pub fn new(completions_topic: &str, completion_partitions: usize) -> Self {
         let (replies, reply_offsets) = (0..completion_partitions)
             .map(|_| (broadcast::channel(65_536).0, AtomicI64::new(0)))
             .unzip();
         Self {
+            queue_mode: false,
             inner: Arc::new(Inner {
                 completions_topic: completions_topic.to_string(),
                 completion_partitions,
                 topics: Mutex::new(HashMap::new()),
                 replies,
                 reply_offsets,
+                casts: Mutex::new(HashMap::new()),
                 faults: Mutex::new(Faults::default()),
                 sent: Mutex::new(Vec::new()),
                 acked: Mutex::new(Vec::new()),
@@ -97,6 +115,21 @@ impl MemoryBus {
             .unwrap()
             .entry(name.to_string())
             .or_insert_with(|| Arc::new(TaskTopic::new()))
+            .clone()
+    }
+
+    fn cast(&self, name: &str) -> Arc<Cast> {
+        self.inner
+            .casts
+            .lock()
+            .unwrap()
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                Arc::new(Cast {
+                    tx: broadcast::channel(65_536).0,
+                    next_offset: AtomicI64::new(0),
+                })
+            })
             .clone()
     }
 
@@ -209,6 +242,12 @@ impl Producer for MemoryBus {
             d.offset = inner.reply_offsets[p].fetch_add(1, Ordering::Relaxed);
             // No receivers is fine: nobody is listening on that partition.
             let _ = inner.replies[p].send(d.clone());
+        } else if let Some(cast) = {
+            let casts = inner.casts.lock().unwrap();
+            casts.get(&*rec.topic).cloned()
+        } {
+            d.offset = cast.next_offset.fetch_add(1, Ordering::Relaxed);
+            let _ = cast.tx.send(d.clone());
         } else {
             let t = self.topic(&rec.topic);
             let p = rec
@@ -227,6 +266,9 @@ impl Producer for MemoryBus {
                 next[p] += 1;
                 o
             };
+            if self.queue_mode {
+                d.partition = super::rabbit::AMQP_DELIVERY;
+            }
             t.tx.send(d.clone())
                 .map_err(|_| SendError::Failed("topic closed".into()))?;
         }
@@ -259,7 +301,7 @@ impl Consumer for MemoryTasks {
             .ok_or(RecvError::Closed)
     }
 
-    fn ack(&self, partition: i32, offset: i64) {
+    async fn ack(&self, partition: i32, offset: i64) {
         self.bus
             .acked
             .lock()
@@ -279,26 +321,30 @@ impl Consumer for MemoryReplies {
     async fn recv(&self) -> Result<Delivery, RecvError> {
         match self.rx.lock().await.recv().await {
             Ok(d) => Ok(d),
-            Err(broadcast::error::RecvError::Lagged(n)) => Err(RecvError::Transient(format!(
-                "fell behind by {n} completions"
-            ))),
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                Err(RecvError::Transient(format!("fell behind by {n} records")))
+            }
             Err(broadcast::error::RecvError::Closed) => Err(RecvError::Closed),
         }
     }
 
-    fn ack(&self, _partition: i32, _offset: i64) {}
+    async fn ack(&self, _partition: i32, _offset: i64) {}
 
     async fn close(&self) {}
 }
 
 #[async_trait]
 impl Bus for MemoryBus {
+    fn retained_log(&self) -> bool {
+        !self.queue_mode
+    }
     async fn read_at(
         &self,
         topic: &str,
         partition: i32,
         offset: i64,
     ) -> Result<Option<Delivery>, BusError> {
+        assert!(!self.queue_mode);
         Ok(self
             .sent(topic)
             .into_iter()
@@ -371,6 +417,12 @@ impl Bus for MemoryBus {
             .subscribe();
         Ok(Arc::new(MemoryReplies {
             rx: tokio::sync::Mutex::new(rx),
+        }))
+    }
+
+    async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {
+        Ok(Arc::new(MemoryReplies {
+            rx: tokio::sync::Mutex::new(self.cast(topic).tx.subscribe()),
         }))
     }
 
@@ -456,6 +508,19 @@ mod tests {
         assert_eq!(b.recv().await.unwrap().payload, "payload-k");
         let nothing = tokio::time::timeout(Duration::from_millis(50), other.recv()).await;
         assert!(nothing.is_err(), "another partition must not see it");
+    }
+
+    #[tokio::test]
+    async fn a_broadcast_topic_reaches_every_reader_from_when_it_started() {
+        let bus = MemoryBus::new("done", 2);
+        let a = bus.broadcast("calls").await.unwrap();
+        bus.send(record("calls", "first", None)).await.unwrap();
+        let b = bus.broadcast("calls").await.unwrap();
+        bus.send(record("calls", "second", None)).await.unwrap();
+        assert_eq!(a.recv().await.unwrap().payload, "payload-first");
+        assert_eq!(a.recv().await.unwrap().payload, "payload-second");
+        assert_eq!(b.recv().await.unwrap().payload, "payload-second");
+        assert_eq!(bus.backlog("calls"), 0, "it is not also a task queue");
     }
 
     #[tokio::test]

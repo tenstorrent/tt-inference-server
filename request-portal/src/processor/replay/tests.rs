@@ -50,6 +50,7 @@ fn envelope() -> RequestEnvelope {
         path: "/demo".into(),
         query: None,
         route: None,
+        job: None,
         deadline_ms: now_ms() + 60000,
         reply: ReplyAddress {
             instance: "original".into(),
@@ -69,8 +70,9 @@ fn failure(id: Uuid) -> Failure {
         letter: Letter {
             id,
             source_topic: "jobs".into(),
-            partition: 0,
-            offset: 0,
+            source_kind: None,
+            partition: Some(0),
+            offset: Some(0),
             reason: "connect_error".into(),
             status: 502,
             attempts: 2,
@@ -83,6 +85,7 @@ fn failure(id: Uuid) -> Failure {
         },
         failed_ms: now_ms(),
         next: None,
+        digest: None,
         published: false,
     }
 }
@@ -161,7 +164,7 @@ async fn missing_mismatched_expired_and_successful_are_terminal() {
         let mut rec = source.into_record("jobs".into(), f.chain.created_ms);
         rec.partition = Some(0);
         bus.producer().send(rec).await.unwrap();
-        f.letter.offset = offset as i64;
+        f.letter.offset = Some(offset as i64);
         j.save(if offset == 3 {
             State::Done
         } else {

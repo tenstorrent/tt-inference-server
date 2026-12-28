@@ -204,7 +204,7 @@ fn trim_trailing_slash(path: &str) -> &str {
 
 /// `*` / `{name}` = exactly one segment, a trailing `**` = zero or more.
 #[derive(Debug)]
-struct PathPattern {
+pub(crate) struct PathPattern {
     segments: Vec<Seg>,
     rest: bool,
 }
@@ -216,7 +216,7 @@ enum Seg {
 }
 
 impl PathPattern {
-    fn parse(pattern: &str) -> anyhow::Result<Self> {
+    pub(crate) fn parse(pattern: &str) -> anyhow::Result<Self> {
         if !pattern.starts_with('/') {
             bail!("path pattern {pattern:?} must start with '/'");
         }
@@ -249,7 +249,7 @@ impl PathPattern {
         Ok(Self { segments, rest })
     }
 
-    fn matches(&self, path: &str) -> bool {
+    pub(crate) fn matches(&self, path: &str) -> bool {
         let mut it = path.split('/').skip(1).filter(|s| !s.is_empty());
         for seg in &self.segments {
             match (seg, it.next()) {

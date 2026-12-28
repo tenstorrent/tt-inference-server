@@ -16,6 +16,14 @@ const PATH: &str = "/v1/generations/demo/model";
 const PROMPT: &str = r#"{"prompt":"private-content","async":true}"#;
 
 async fn fixture(dir: &tempfile::TempDir, recover: bool) -> Harness {
+    setup(dir, recover, None).await
+}
+
+async fn setup(
+    dir: &tempfile::TempDir,
+    recover: bool,
+    payload: Option<&tempfile::TempDir>,
+) -> Harness {
     let count = AtomicUsize::new(0);
     let mock = MockInference::start(move |req| {
         if req.target == "/v1/jobs/job-1" {
@@ -36,7 +44,13 @@ dlq_replay:
   max_replays: 1",
         dir.path().display()
     );
+    let settings = if let Some(p) = payload {
+        format!("{settings}\n  payload_dir: '{}'", p.path().display())
+    } else {
+        settings
+    };
     Harness::builder()
+        .rabbit(payload.is_some())
         .processor(&settings)
         .topics("{ image: { partitions: 4, upstream: mock, retry: { max_attempts: 1 } } }")
         .mock(mock)
@@ -297,4 +311,170 @@ async fn successful_journal_record_rejects_forged_failure() {
         Decision::Unverified
     );
     assert_eq!(h.mock.calls(), 2);
+}
+
+#[tokio::test]
+async fn rabbitmq_recovery_without_offsets() {
+    for automatic in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(payload.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let h = setup(&dir, true, Some(&payload)).await;
+        let l = fail(&h).await;
+        let meta = std::fs::read_to_string(dir.path().join(format!("{}.letter", l.id))).unwrap();
+        assert!(meta.contains("rabbitmq"));
+        for sensitive in ["offset", "partition", "private-content", "authorization"] {
+            assert!(!meta.contains(sensitive));
+        }
+        let file = payload.path().join(format!("{}.request", l.id));
+        let data = std::fs::read(&file).unwrap();
+        let a = service(&h, automatic);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(a.replay(&l, false).await.unwrap(), Decision::SourceMissing);
+        std::fs::write(&file, b"damaged").unwrap();
+        assert_eq!(a.replay(&l, false).await.unwrap(), Decision::SourceMismatch);
+        std::fs::write(&file, data).unwrap();
+        assert_eq!(a.replay(&l, true).await.unwrap(), Decision::Eligible);
+        assert_eq!(h.bus.sent("image").len(), 1);
+        if automatic {
+            let (tx, rx) = watch::channel(false);
+            let worker = tokio::spawn(a.clone().worker(rx));
+            h.eventually("worker and processor ack", |h| h.bus.acked().len() == 3)
+                .await;
+            tx.send_replace(true);
+            worker.await.unwrap().unwrap();
+        } else {
+            assert!(matches!(
+                a.replay(&l, false).await.unwrap(),
+                Decision::Published(_)
+            ));
+            h.eventually("processor ack", |h| h.bus.acked().len() == 2)
+                .await;
+        }
+        assert!(matches!(
+            a.replay(&l, false).await.unwrap(),
+            Decision::Duplicate(_)
+        ));
+        assert_eq!(h.bus.sent(&h.config.completions.topic).len(), 1);
+        assert_eq!(a.inspect(l.id).await.unwrap()[1]["job_id"], "job-1");
+    }
+}
+
+/// Use a disposable vhost. Durable queues and exchange survive this test.
+#[tokio::test]
+#[ignore = "requires explicit permission and an isolated mTLS RabbitMQ vhost"]
+async fn staging_rabbitmq_recovery() -> anyhow::Result<()> {
+    use request_portal::{
+        bus::rabbit::RabbitBus,
+        config::{Mode, loader::parse_str},
+        envelope::{Completion, ReplyAddress},
+        lifecycle::now_ms,
+        processor::Processor,
+    };
+    use uuid::Uuid;
+    let prefix = format!("test-{}", Uuid::now_v7());
+    let count = AtomicUsize::new(0);
+    let mock = MockInference::start(move |_| {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            Answer::status(503, "busy")
+        } else {
+            Answer::status(202, r#"{"id":"recovered"}"#)
+        }
+    })
+    .await;
+    let journal = tempfile::tempdir()?;
+    let payload = tempfile::tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(payload.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    let cfg = parse_str(
+        &format!(
+            r#"
+version: 1
+rabbitmq:
+  exchange: {prefix}
+  url_env: REQUEST_PORTAL_TEST_AMQPS_URL
+  tls:
+    ca_file: ${{REQUEST_PORTAL_TEST_AMQP_CA}}
+    cert_file: ${{REQUEST_PORTAL_TEST_AMQP_CERT}}
+    key_file: ${{REQUEST_PORTAL_TEST_AMQP_KEY}}
+topics:
+  {prefix}.tasks: {{ upstream: mock, retry: {{ max_attempts: 1 }} }}
+upstreams:
+  mock: {{ url: '{}' }}
+completions: {{ topic: {prefix}.replies }}
+processor:
+  dead_letter_topic: {prefix}.dead
+  retry_journal_dir: '{}'
+dlq_replay:
+  enabled: true
+  initial_backoff: 100ms
+  payload_dir: '{}'
+  idempotent_paths: [{PATH}]
+"#,
+            mock.url(),
+            journal.path().display(),
+            payload.path().display()
+        ),
+        Mode::Processor,
+    )?;
+    let bus = RabbitBus::connect(&cfg).await?;
+    bus.topology(true).await?;
+    let replies = bus.completions(&cfg.completions.topic, 0).await?;
+    let processor = Processor::start(
+        &cfg,
+        bus.clone(),
+        &Metrics::new("processor"),
+        "synthetic",
+        None,
+    )
+    .await?;
+    let replay = Arc::new(Replay::new(
+        cfg.clone(),
+        bus.clone(),
+        &Metrics::new("worker"),
+    ));
+    let (tx, rx) = watch::channel(false);
+    let worker = tokio::spawn(replay.clone().worker(rx.clone()));
+    let proc = tokio::spawn(async move { processor.run(rx).await });
+    let id = Uuid::now_v7();
+    let env = RequestEnvelope {
+        id,
+        method: http::Method::POST,
+        path: PATH.into(),
+        query: None,
+        route: None,
+        job: None,
+        deadline_ms: now_ms() + 60000,
+        reply: ReplyAddress {
+            topic: cfg.completions.topic.into(),
+            partition: 0,
+            instance: "synthetic".into(),
+        },
+        headers: vec![(http::header::CONTENT_TYPE, "application/json".parse()?)],
+        body: PROMPT.into(),
+    };
+    bus.producer()
+        .send(env.into_record(format!("{prefix}.tasks").into(), now_ms()))
+        .await?;
+    let response = tokio::time::timeout(Duration::from_secs(15), replies.recv()).await??;
+    assert_eq!(Completion::from_delivery(&response)?.status, 503);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while replay.inspect(id).await.unwrap()[1]["job_id"] != "recovered" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+    tx.send_replace(true);
+    worker.await??;
+    proc.await??;
+    assert_eq!(mock.calls(), 2);
+    Ok(())
 }

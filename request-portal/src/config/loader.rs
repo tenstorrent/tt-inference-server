@@ -187,8 +187,41 @@ pub fn validate(c: &Config, mode: Mode) -> Result<(), ConfigError> {
         ));
     }
 
-    validate_kafka(c, &mut p);
+    if let Some(r) = &c.rabbitmq {
+        if c.processor.dead_letter_topic.is_some() && c.processor.retry_journal_dir.is_none() {
+            p.push("RabbitMQ DLQ requires processor.retry_journal_dir".into());
+        }
+        if !c.kafka.brokers.is_empty() {
+            p.push("configure either rabbitmq or kafka, never both".into());
+        }
+        if !valid_topic_name(&r.exchange) || r.exchange.starts_with("amq.") {
+            p.push("rabbitmq.exchange must be a non-reserved name".into());
+        }
+        if r.url_env.is_empty()
+            || !r
+                .url_env
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            p.push("rabbitmq.url_env must name an environment variable".into());
+        }
+        if !r.tls.verify_hostname || r.tls.cert_file.is_some() != r.tls.key_file.is_some() {
+            p.push(
+                "rabbitmq requires hostname verification and paired TLS certificate and key".into(),
+            );
+        }
+        if c.topics
+            .keys()
+            .chain(c.processor.dead_letter_topic.iter())
+            .any(|q| q.starts_with("amq."))
+        {
+            p.push("RabbitMQ queue names cannot start with amq.".into());
+        }
+    } else {
+        validate_kafka(c, &mut p);
+    }
     validate_topics(c, &mut p);
+    validate_jobs(c, mode, &mut p);
 
     if tracing_subscriber::EnvFilter::try_new(&c.logging.level).is_err() {
         p.push(format!(
@@ -309,6 +342,17 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
     }
 
     let r = &c.dlq_replay;
+    if c.rabbitmq.is_some()
+        && !r.idempotent_paths.is_empty()
+        && !r.payload_dir.as_ref().is_some_and(|dir| {
+            dir.is_absolute() && Some(dir) != c.processor.retry_journal_dir.as_ref()
+        })
+    {
+        p.push("RabbitMQ replay requires a separate absolute dlq_replay.payload_dir".into());
+    }
+    if c.rabbitmq.is_none() && r.payload_dir.is_some() {
+        p.push("dlq_replay.payload_dir is only used for RabbitMQ".into());
+    }
     if !(1..=100).contains(&r.max_replays) || !(1..=256).contains(&r.concurrency) {
         p.push("dlq_replay requires max_replays in 1..=100 and concurrency in 1..=256".into());
     }
@@ -329,6 +373,7 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
         p.push("dlq_replay.admin_listen must be a socket address or null".into());
     }
     if !r.idempotent_paths.is_empty()
+        && c.rabbitmq.is_none()
         && (c.kafka.producer.acks != super::model::Acks::All
             || !c.kafka.producer.idempotence
             || c.kafka.extra.keys().any(|key| {
@@ -454,6 +499,80 @@ fn validate_sender(c: &Config, p: &mut Vec<String>) {
     }
 }
 
+fn validate_jobs(c: &Config, mode: Mode, p: &mut Vec<String>) {
+    let Some(j) = &c.jobs else { return };
+    if !valid_topic_name(&j.topic) {
+        p.push(format!(
+            "jobs.topic: {:?} is not a valid Kafka topic name",
+            j.topic
+        ));
+    }
+    if c.processor.dead_letter_topic.as_ref() == Some(&j.topic) {
+        p.push("jobs.topic must be distinct from the dead-letter queue".into());
+    }
+    if j.topic == c.completions.topic || c.topics.contains_key(&j.topic) {
+        p.push(format!(
+            "jobs.topic: {:?} is already a task topic or the completions topic",
+            j.topic
+        ));
+    }
+    if j.partitions == 0 {
+        p.push("jobs.partitions must be at least 1".into());
+    }
+    if j.replication_factor == 0 {
+        p.push("jobs.replication_factor must be at least 1".into());
+    }
+    if j.retention.0.is_zero() {
+        p.push("jobs.retention must be greater than zero".into());
+    }
+    if j.max_message_bytes.0 < j.max_body_bytes.0.saturating_add(ENVELOPE_HEADROOM) {
+        p.push(format!(
+            "jobs.max_message_bytes must be at least jobs.max_body_bytes plus {ENVELOPE_HEADROOM} bytes for the envelope"
+        ));
+    }
+    if j.timeout.0.is_zero() {
+        p.push("jobs.timeout must be greater than zero".into());
+    }
+    if j.expected_processors.iter().any(|id| id.trim().is_empty()) {
+        p.push("jobs.expected_processors must contain nonempty processor IDs".into());
+    }
+    if j.owner_poll_timeout.0.is_zero() {
+        p.push("jobs.owner_poll_timeout must be greater than zero".into());
+    }
+    if j.max_list_bytes.0 < 2 {
+        p.push("jobs.max_list_bytes must fit an empty array".into());
+    }
+    if j.heartbeat.0.is_zero() {
+        p.push("jobs.heartbeat must be greater than zero".into());
+    }
+    if j.processor_timeout.0 < j.heartbeat.0 * 2 {
+        p.push(
+            "jobs.processor_timeout must be at least twice jobs.heartbeat, or a processor is taken for gone between two heartbeats".into(),
+        );
+    }
+    if j.concurrency == 0 {
+        p.push("jobs.concurrency must be at least 1".into());
+    }
+    if j.routes.is_empty() {
+        p.push("jobs.routes: at least one job route must be defined".into());
+    }
+    if let Err(problems) = crate::jobs::JobRouteTable::build(&j.routes) {
+        p.extend(problems);
+    }
+    if mode.processor() {
+        match j.upstream.as_deref() {
+            None => p.push(
+                "jobs.upstream: the processor needs the inference server it answers job calls for"
+                    .into(),
+            ),
+            Some(u) if !c.upstreams.contains_key(u) => p.push(format!(
+                "jobs.upstream: {u:?} is not listed under `upstreams`"
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
 fn validate_processor(c: &Config, p: &mut Vec<String>) {
     let pc = &c.processor;
     if !valid_identifier(&pc.consumer_group) {
@@ -485,23 +604,38 @@ fn validate_processor(c: &Config, p: &mut Vec<String>) {
     }
     for (name, u) in &c.upstreams {
         let label = format!("upstreams.{name}");
-        match u.url.parse::<Uri>() {
-            Ok(uri) => {
-                if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.authority().is_none()
-                {
-                    p.push(format!(
-                        "{label}.url: {:?} must be http(s)://host[:port][/base]",
-                        u.url
-                    ));
-                } else if uri.query().is_some() {
-                    p.push(format!("{label}.url: must not carry a query string"));
-                } else if uri.scheme_str() == Some("https") && !cfg!(feature = "tls") {
-                    p.push(format!(
-                        "{label}.url: https upstreams need a build with the `tls` feature"
-                    ));
-                }
+        let mut seen = std::collections::HashSet::new();
+        for (i, url) in std::iter::once(&u.url)
+            .chain(&u.additional_urls)
+            .enumerate()
+        {
+            let field = if i == 0 {
+                format!("{label}.url")
+            } else {
+                format!("{label}.additional_urls[{}]", i - 1)
+            };
+            if !seen.insert(url.trim_end_matches('/')) {
+                p.push(format!("{field}: duplicate upstream URL"));
             }
-            Err(e) => p.push(format!("{label}.url: {e}")),
+            match url.parse::<Uri>() {
+                Ok(uri) => {
+                    if !matches!(uri.scheme_str(), Some("http" | "https"))
+                        || uri.authority().is_none()
+                    {
+                        p.push(format!(
+                            "{field}: {:?} must be http(s)://host[:port][/base]",
+                            url
+                        ));
+                    } else if uri.query().is_some() {
+                        p.push(format!("{field}: must not carry a query string"));
+                    } else if uri.scheme_str() == Some("https") && !cfg!(feature = "tls") {
+                        p.push(format!(
+                            "{field}: https upstreams need a build with the `tls` feature"
+                        ));
+                    }
+                }
+                Err(e) => p.push(format!("{field}: {e}")),
+            }
         }
         if u.connect_timeout.0.is_zero() {
             p.push(format!("{label}.connect_timeout must be greater than zero"));
@@ -769,5 +903,88 @@ upstreams:
             )
             .replace("topic: image", "topic: request-portal.completions");
         assert!(problems(&yaml).contains("cannot also be a task topic"));
+    }
+
+    const JOBS: &str = "
+jobs:
+  upstream: media
+  routes:
+    - name: jobs
+      paths: ['/v1/jobs/{job}']
+      probe: '/v1/jobs/{job}'
+      lists: ['/v1/jobs']
+";
+
+    #[test]
+    fn a_jobs_section_loads_with_defaults_and_the_sender_does_not_need_its_upstream() {
+        let c = parse(&format!("{MINIMAL}{JOBS}")).unwrap();
+        let j = c.jobs.unwrap();
+        assert_eq!(j.topic, "request-portal.jobs");
+        assert_eq!(j.partitions, 1);
+        assert_eq!(j.heartbeat.0, std::time::Duration::from_secs(1));
+
+        let no_upstream = format!("{MINIMAL}{}", JOBS.replace("  upstream: media\n", ""));
+        parse_with_env(&no_upstream, Path::new("t.yml"), Mode::Sender, &|_| None).unwrap();
+        assert!(problems(&no_upstream).contains("jobs.upstream: the processor needs"));
+        assert!(parse(MINIMAL).unwrap().jobs.is_none());
+    }
+
+    #[test]
+    fn every_problem_of_the_jobs_section_is_reported() {
+        let p = problems(&format!(
+            "{MINIMAL}
+jobs:
+  topic: image
+  upstream: nope
+  partitions: 0
+  concurrency: 0
+  heartbeat: 2s
+  processor_timeout: 3s
+  expected_processors: ['']
+  owner_poll_timeout: 0s
+  max_list_bytes: 1
+  timeout: 0s
+  max_body_bytes: 4MiB
+  routes:
+    - name: jobs
+      paths: ['/v1/jobs/*']
+      probe: '/v1/jobs'
+"
+        ));
+        for expected in [
+            "jobs.topic: \"image\" is already a task topic",
+            "jobs.upstream: \"nope\" is not listed",
+            "jobs.partitions must be at least 1",
+            "jobs.concurrency must be at least 1",
+            "jobs.processor_timeout must be at least twice jobs.heartbeat",
+            "jobs.timeout must be greater than zero",
+            "jobs.owner_poll_timeout must be greater than zero",
+            "jobs.max_list_bytes must fit an empty array",
+            "jobs.expected_processors must contain nonempty processor IDs",
+            "jobs.max_message_bytes must be at least jobs.max_body_bytes",
+            "needs exactly one `{job}` segment",
+            "probe \"/v1/jobs\" must be a literal path",
+        ] {
+            assert!(p.contains(expected), "{expected}\n---\n{p}");
+        }
+        assert!(
+            problems(&format!("{MINIMAL}\njobs: {{ upstream: media }}"))
+                .contains("jobs.routes: at least one")
+        );
+    }
+
+    #[test]
+    fn rabbitmq_transport() {
+        let yaml = include_str!("../../config/rabbitmq.yml");
+        let cfg = parse(yaml).unwrap();
+        assert!(cfg.rabbitmq.unwrap().tls.verify_hostname);
+        for extra in ["kafka: {brokers: localhost:9092}", ""] {
+            let bad = if extra.is_empty() {
+                yaml.replace("exchange: request-portal", "exchange: amq.topic")
+            } else {
+                format!("{yaml}\n{extra}")
+            };
+            assert!(parse(&bad).is_err());
+        }
     }
 }

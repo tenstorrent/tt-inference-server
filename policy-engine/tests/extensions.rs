@@ -1045,13 +1045,16 @@ fn the_shipped_config_routes_and_enhances_what_it_says_it_does() {
 }
 
 /// The example that puts the request portal below the policy engine
-/// (`config/examples/request-portal/`) queues every call that submits work and
-/// leaves the rest (polling a job, downloading it, cancelling it) direct. The
-/// portal's own route table for the same paths is `request-portal/config/
-/// request-portal.yml`; its tests (`tests/shipped_config.rs` there) hold the
-/// other half of this list, so a path added here needs a route there.
+/// (`config/examples/request-portal/`) sends to the portal every call that
+/// submits work and every call about an existing job (polling it, downloading
+/// it, cancelling it), and leaves the rest direct. The portal's own tables
+/// for the same paths are in `request-portal/config/request-portal.yml`
+/// (`routes` for what is queued, `jobs.routes` for what is asked of every
+/// media server); its tests (`tests/shipped_config.rs` there) hold the other
+/// half of these lists, so a path added here needs a route there.
 #[test]
-fn the_request_portal_example_queues_what_submits_work_and_leaves_jobs_direct() {
+fn the_request_portal_example_sends_submits_and_job_calls_to_the_portal_and_leaves_the_rest_direct()
+{
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("config/examples/request-portal/policy-engine.yml");
     let engine = Engine::from_path(
@@ -1109,23 +1112,33 @@ fn the_request_portal_example_queues_what_submits_work_and_leaves_jobs_direct() 
         ("POST", "/video/generations/i2v", json),
         ("POST", "/video/generations/i2v/upload", multipart),
     ];
-    let direct = [
-        // A job is polled, downloaded, listed and cancelled on the media server:
-        // behind the queue, a cancel would arrive after the job it meant to stop.
-        ("GET", "/v1/jobs/0199c2a0-0000-7000-8000-000000000001", ""),
-        (
-            "GET",
-            "/v1/jobs/0199c2a0-0000-7000-8000-000000000001/content/0",
-            "",
-        ),
-        (
-            "DELETE",
-            "/v1/jobs/0199c2a0-0000-7000-8000-000000000001",
-            "",
-        ),
+    let id = "0199c2a0-0000-7000-8000-000000000001";
+    let job = |suffix: &str| format!("/v1/jobs/{id}{suffix}");
+    let video = |suffix: &str| format!("/v1/videos/generations/{id}{suffix}");
+    // A job lives on the media server that accepted it, so a call about it
+    // goes to the portal, which asks every media server. The portal does not
+    // queue it: behind the backlog, a cancel would arrive after the job it
+    // meant to stop.
+    let (job_get, job_content, job_cancel) = (job(""), job("/content/0"), job("/cancel"));
+    let (video_get, video_download, video_cancel) =
+        (video(""), video("/download"), video("/cancel"));
+    let jobs = [
+        ("GET", "/v1/jobs", ""),
+        ("GET", job_get.as_str(), ""),
+        ("DELETE", job_get.as_str(), ""),
+        ("GET", job_content.as_str(), ""),
+        ("POST", job_cancel.as_str(), json),
+        ("GET", "/v1/videos/jobs", ""),
+        ("GET", video_get.as_str(), ""),
+        ("DELETE", video_get.as_str(), ""),
+        ("GET", video_download.as_str(), ""),
+        ("POST", video_cancel.as_str(), json),
         ("GET", "/v1/videos/generations/abc123", ""),
-        ("GET", "/v1/videos/generations/abc123/download", ""),
-        ("POST", "/v1/videos/generations/abc123/cancel", json),
+    ];
+    let direct = [
+        // The media server's C++ server has no `/video/...` job paths.
+        ("GET", "/video/generations/abc123", ""),
+        ("GET", "/video/jobs", ""),
         (
             "GET",
             "/v1/generations/black-forest-labs/flux-3-image-klein",
@@ -1140,7 +1153,11 @@ fn the_request_portal_example_queues_what_submits_work_and_leaves_jobs_direct() 
         ),
         ("GET", "/v1/models", ""),
     ];
-    for (expected, cases) in [("proxy:portal", &queued[..]), ("proxy:media", &direct[..])] {
+    for (expected, cases) in [
+        ("proxy:portal", &queued[..]),
+        ("proxy:portal", &jobs[..]),
+        ("proxy:media", &direct[..]),
+    ] {
         for (method, path, content_type) in cases {
             let method = http::Method::from_bytes(method.as_bytes()).unwrap();
             let mut headers = http::HeaderMap::new();

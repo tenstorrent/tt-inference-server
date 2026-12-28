@@ -1,5 +1,7 @@
 # Shared retry journal for #5802
 
+For [RabbitMQ](RABBITMQ.md) the journal is required with a DLQ. Offset reconciliation below applies only to Kafka.
+
 Enable this optional processor setting only on a deployment with durable shared storage. Provision a private directory first. All processors serving the same requests need read and write access to the same files, cross-host exclusive file locking, atomic rename and file and directory sync. Use a different directory for each deployment. Keep the directory inaccessible to untrusted writers. An empty local directory on each host defeats failover protection.
 
 ```yaml

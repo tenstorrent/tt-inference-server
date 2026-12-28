@@ -35,6 +35,7 @@
 mod journal;
 pub mod replay;
 use journal::{Journal, State};
+pub mod jobs;
 pub mod publish;
 pub mod upstream;
 
@@ -59,7 +60,7 @@ use crate::observability::logging::Throttle;
 use crate::observability::metrics::{
     GaugeGuard, Metrics, ProcessorMetrics, TaskResult, TopicHandles,
 };
-use upstream::Upstream;
+use upstream::Pool;
 
 use publish::publish;
 struct Shared {
@@ -78,13 +79,14 @@ struct TopicRuntime {
     concurrency: usize,
     request_timeout: Duration,
     retry: RetryConfig,
-    upstream: Arc<Upstream>,
+    upstream: Arc<Pool>,
     handles: Arc<TopicHandles>,
 }
 
 pub struct Processor {
     shared: Arc<Shared>,
     topics: Vec<Arc<TopicRuntime>>,
+    jobs: Option<Arc<jobs::JobsRuntime>>,
     bus: Arc<dyn Bus>,
     graceful: Duration,
     consuming: Arc<AtomicUsize>,
@@ -101,6 +103,7 @@ impl Processor {
         instance: &str,
         only: Option<&[String]>,
     ) -> anyhow::Result<Self> {
+        replay::validate_storage(config)?;
         let served: Vec<&String> = match only {
             None => config.topics.keys().collect(),
             Some(names) => {
@@ -121,8 +124,11 @@ impl Processor {
             bail!("no topics to serve");
         }
 
-        let mut upstreams: HashMap<&str, Arc<Upstream>> = HashMap::new();
-        let names: Vec<&str> = served.iter().map(|s| s.as_str()).collect();
+        let mut upstreams: HashMap<&str, Arc<Pool>> = HashMap::new();
+        let mut names: Vec<&str> = served.iter().map(|s| s.as_str()).collect();
+        if let Some(j) = &config.jobs {
+            names.push(&j.topic);
+        }
         let processor_metrics = ProcessorMetrics::new(metrics, &names);
         // Calls running at once on one upstream, so its idle pool can hold a
         // connection for each of them: a pool smaller than the concurrency
@@ -133,6 +139,11 @@ impl Processor {
             if let Some(u) = t.upstream.as_deref() {
                 *peak_calls.entry(u).or_default() += t.concurrency;
             }
+        }
+        if let Some(j) = &config.jobs
+            && let Some(u) = j.upstream.as_deref()
+        {
+            *peak_calls.entry(u).or_default() += j.concurrency;
         }
         let mut topics = Vec::new();
         for name in &served {
@@ -153,8 +164,7 @@ impl Processor {
                         .max_idle_per_host
                         .max(peak_calls.get(upstream_name).copied().unwrap_or(0));
                     let u = Arc::new(
-                        Upstream::new(&cfg)
-                            .with_context(|| format!("upstreams.{upstream_name}"))?,
+                        Pool::new(&cfg).with_context(|| format!("upstreams.{upstream_name}"))?,
                     );
                     upstreams.insert(upstream_name, u.clone());
                     u
@@ -181,6 +191,38 @@ impl Processor {
         if let Some(dlq) = &config.processor.dead_letter_topic {
             wanted.push(dlq.clone());
         }
+        let jobs = match &config.jobs {
+            None => None,
+            Some(j) => {
+                let name = j.upstream.as_deref().context("jobs.upstream is not set")?;
+                let upstream = match upstreams.get(name) {
+                    Some(u) => u.clone(),
+                    None => {
+                        let mut cfg = config
+                            .upstreams
+                            .get(name)
+                            .with_context(|| format!("upstreams.{name} is not defined"))?
+                            .clone();
+                        cfg.max_idle_per_host = cfg.max_idle_per_host.max(j.concurrency);
+                        Arc::new(Pool::new(&cfg).with_context(|| format!("upstreams.{name}"))?)
+                    }
+                };
+                Some(Arc::new(jobs::JobsRuntime {
+                    topic: j.topic.as_str().into(),
+                    hints: jobs::LocalOwners::new(j.owner_cache_capacity),
+                    upstream,
+                    concurrency: j.concurrency,
+                    heartbeat: j.heartbeat.0,
+                    handles: processor_metrics.topics[j.topic.as_str()].clone(),
+                    once: RetryConfig {
+                        max_attempts: 1,
+                        ..RetryConfig::default()
+                    },
+                }))
+            }
+        };
+
+        wanted.extend(config.jobs.iter().map(|j| j.topic.clone()));
         wait_for_topics(bus.as_ref(), &wanted, config.processor.startup_timeout.0)
             .await
             .context("the brokers are not ready")?;
@@ -203,6 +245,7 @@ impl Processor {
                 ),
             }),
             topics,
+            jobs,
             bus,
             graceful: config.processor.graceful_shutdown.0,
             consuming: Arc::new(AtomicUsize::new(0)),
@@ -215,8 +258,9 @@ impl Processor {
 
     pub fn ready(&self) -> Result<(), String> {
         let up = self.consuming.load(Ordering::Relaxed);
-        if up < self.topics.len() {
-            return Err(format!("consuming {up} of {} topics", self.topics.len()));
+        let all = self.topics.len() + usize::from(self.jobs.is_some());
+        if up < all {
+            return Err(format!("consuming {up} of {all} topics"));
         }
         if !self.shared.producer.healthy() {
             return Err("the brokers are unreachable".into());
@@ -227,6 +271,35 @@ impl Processor {
     /// Consume every topic until `shutdown`, then let running tasks finish.
     pub async fn run(&self, shutdown: watch::Receiver<bool>) -> anyhow::Result<()> {
         let mut workers = JoinSet::new();
+        let mut heartbeat = None;
+        if let Some(j) = &self.jobs {
+            // Listening before it says so, and saying so before it takes a
+            // task: a sender must know of this processor before a job can
+            // exist on its server.
+            let consumer = self
+                .bus
+                .broadcast(&j.topic)
+                .await
+                .with_context(|| format!("reading {}", j.topic))?;
+            self.shared
+                .producer
+                .send(j.presence(&self.shared))
+                .await
+                .context("announcing this processor on the jobs topic")?;
+            heartbeat = Some(tokio::spawn(jobs::heartbeat(
+                j.clone(),
+                self.shared.clone(),
+                shutdown.clone(),
+            )));
+            workers.spawn(jobs::run(
+                j.clone(),
+                self.shared.clone(),
+                consumer,
+                self.graceful,
+                self.consuming.clone(),
+                shutdown.clone(),
+            ));
+        }
         for t in &self.topics {
             workers.spawn(run_topic(
                 t.clone(),
@@ -239,6 +312,9 @@ impl Processor {
         }
         while let Some(joined) = workers.join_next().await {
             joined.context("a topic worker panicked")??;
+        }
+        if let Some(h) = heartbeat {
+            let _ = h.await;
         }
         self.shared.producer.flush(Duration::from_secs(10)).await;
         Ok(())
@@ -341,7 +417,7 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
     let chain = if replay::marked(&d) {
         let (Some(dir), Ok(env)) = (&shared.journal, RequestEnvelope::from_delivery(&d)) else {
             tracing::error!(partition, offset, "invalid replay or missing journal");
-            consumer.ack(partition, offset);
+            consumer.ack(partition, offset).await;
             return;
         };
         loop {
@@ -352,7 +428,7 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
                 }
                 Err(_) => {
                     tracing::error!(partition, offset, "invalid replay reservation");
-                    consumer.ack(partition, offset);
+                    consumer.ack(partition, offset).await;
                     return;
                 }
             }
@@ -362,14 +438,14 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
     };
     if let Some(j) = &journal {
         if let Some((record, from)) = j.pending() {
-            let terminal = replay::terminal(&shared.replay, &d, &record, chain);
+            let terminal = replay::terminal(&shared.replay, &d, &record, chain, Some(j)).await;
             publish_dead_letter(shared, Some(j), record, from).await;
             j.save(terminal).await;
-            consumer.ack(partition, offset);
+            consumer.ack(partition, offset).await;
             return;
         }
         if !matches!(j.state, State::Running(_)) {
-            consumer.ack(partition, offset);
+            consumer.ack(partition, offset).await;
             return;
         }
     }
@@ -397,18 +473,22 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
         }
     }
     if let Some(record) = progress.dead_letter {
-        progress.terminal = Some(replay::terminal(
-            &shared.replay,
-            &d,
-            &record,
-            progress.chain,
-        ));
+        progress.terminal = Some(
+            replay::terminal(
+                &shared.replay,
+                &d,
+                &record,
+                progress.chain,
+                journal.as_ref(),
+            )
+            .await,
+        );
         publish_dead_letter(shared, journal.as_ref(), record, None).await;
     }
     if let Some(j) = &journal {
         j.save(progress.terminal.unwrap_or(State::Done)).await;
     }
-    consumer.ack(partition, offset);
+    consumer.ack(partition, offset).await;
 }
 
 /// Retry only the small metadata record, independently of the HTTP deadline.
@@ -421,7 +501,9 @@ async fn publish_dead_letter(
 ) {
     let mut delay = Duration::from_millis(100);
     loop {
-        if let Some(j) = journal {
+        if let Some(j) = journal
+            && shared.bus.retained_log()
+        {
             use crate::bus::DeadLetterProbe;
             // The request lock spans reconciliation, publication and Done.
             // Save a lower bound BEFORE sending, not a receipt after sending.
@@ -449,7 +531,14 @@ async fn publish_dead_letter(
             }
         }
         match shared.producer.send(record.clone()).await {
-            Ok(()) => return,
+            Ok(()) => {
+                if let Some(j) = journal
+                    && !shared.bus.retained_log()
+                {
+                    j.index(record.payload.to_vec()).await;
+                }
+                return;
+            }
             Err(error) => {
                 tracing::warn!(topic = %record.topic, %error, "retrying dead letter");
                 retry_delay(&mut delay).await;
@@ -482,16 +571,21 @@ impl Progress<'_> {
         reason: &str,
         status: u16,
     ) {
-        let metadata = serde_json::json!({
+        let mut failure = serde_json::json!({
             "id": id.to_string(),
             "source_topic": source,
-            "partition": d.partition,
-            "offset": d.offset,
             "reason": reason,
             "status": status,
             "attempts": self.attempts,
-        })
-        .to_string();
+        });
+        if d.partition == crate::bus::rabbit::AMQP_DELIVERY {
+            // Delivery tags belong to a single channel. They are never durable IDs.
+            failure["source_kind"] = "rabbitmq".into();
+        } else {
+            failure["partition"] = d.partition.into();
+            failure["offset"] = d.offset.into();
+        }
+        let metadata = failure.to_string();
         let timestamp_ms = now_ms();
         if let Some(j) = self.journal {
             j.save(State::Pending {
@@ -534,6 +628,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
                     attempts: 0,
                     processor: shared.instance.clone(),
                     detail: Some(format!("the queued request is not a valid envelope: {e}")),
+                    verdict: None,
                 };
                 let _ = shared
                     .producer
@@ -582,17 +677,16 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
         &env
     };
     let started = Instant::now();
-    let result = topic
-        .upstream
-        .execute_with_journal(
-            dispatch,
-            &topic.retry,
-            budget,
-            shared.max_response_bytes,
-            &topic.handles,
-            progress,
-        )
-        .await;
+    let result = upstream::Upstream::execute_with_journal(
+        topic.upstream.candidates(),
+        dispatch,
+        &topic.retry,
+        budget,
+        shared.max_response_bytes,
+        &topic.handles,
+        progress,
+    )
+    .await;
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 
@@ -624,6 +718,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
         attempts,
         processor: shared.instance.clone(),
         detail: result.detail,
+        verdict: None,
     };
     // The caller waits until the envelope's deadline; past it, nobody needs
     // the completion any more.
@@ -647,6 +742,7 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
             attempts,
             processor: shared.instance.clone(),
             detail: Some("the response does not fit in a message on the completions topic".into()),
+            verdict: None,
         },
     )
     .await;
@@ -666,5 +762,38 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
             topic.handles.result(TaskResult::CompletionLost).inc();
             tracing::error!(id = %env.id, topic = %topic.name, error = %e, "the task ran but its completion could not be delivered; giving it up");
         }
+    }
+}
+
+#[cfg(test)]
+mod rabbit_tests {
+    use super::*;
+    #[tokio::test]
+    async fn dead_letter_index_excludes_transport_tags_and_private_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::now_v7();
+        let journal = Journal::open(dir.path().to_owned(), id).await;
+        let mut progress = Progress {
+            journal: Some(&journal),
+            attempts: 3,
+            ..Default::default()
+        };
+        let mut headers = crate::bus::Headers::default();
+        headers.push("authorization", "secret");
+        let d = crate::bus::rabbit::decode(
+            crate::bus::rabbit::encode(id.to_string().as_bytes(), &headers, 1, b"private"),
+            1234,
+        )
+        .unwrap();
+        progress
+            .stage(&"failures".into(), id, "jobs", &d, "http_status", 503)
+            .await;
+        let data = progress.dead_letter.unwrap().payload;
+        journal.index(data.to_vec()).await;
+        let bytes = std::fs::read(dir.path().join(format!("{id}.letter"))).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            serde_json::json!({"source_kind":"rabbitmq","source_topic":"jobs","id":id.to_string(),"attempts":3,"status":503,"reason":"http_status"})
+        );
     }
 }
