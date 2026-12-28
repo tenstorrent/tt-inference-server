@@ -24,6 +24,13 @@ The processor holds the per-request lock throughout these steps.
 
 The recovery reader uses manual assignment without committing offsets. Timeouts, conflicting metadata, gaps or lost history block the source acknowledgement and trigger another check. Investigate the processor warning and restore access or reconcile missing history before resuming. Older Pending entries without a cursor require history from offset zero. Drain these entries before upgrading if retention has already removed that history.
 
+When [replay](DLQ_REPLAY.md) is configured, eligible failures use a terminal
+`Failed` marker in place of `Done`. It records one successor reservation per
+failure. Replayed submissions use `Recovered` for the response status and
+optional job ID. Each terminal state suppresses HTTP dispatch on redelivery.
+Upgrade all processors before enabling this feature. Older builds cannot
+read these new states.
+
 ## Remaining limits
 
 This handles a kill after broker acknowledgement and before Done. A write still in flight when its producer disappears can become visible after the new owner's snapshot. The check and send are separate operations. Strict exactly-once publication under ambiguous broker outcomes would require fencing and an atomic broker protocol. Deployments without a shared journal retain at-least-once behavior.

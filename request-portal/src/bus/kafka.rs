@@ -407,6 +407,63 @@ pub struct KafkaBus {
 }
 
 impl KafkaBus {
+    /// Manual assignment, bounded by the watermarks at the start of the read.
+    /// A scan streams metadata through the callback, never buffers a whole log.
+    pub(crate) async fn history(
+        &self,
+        topic: String,
+        partition: i32,
+        exact: Option<i64>,
+        mut visit: impl FnMut(Delivery) + Send + 'static,
+    ) -> Result<(), BusError> {
+        let mut cc = completions_consumer_config(
+            &self.kafka,
+            &self.instance,
+            self.max_record_bytes,
+            &Self::env(),
+        )?;
+        cc.set("enable.auto.commit", "false")
+            .set("enable.auto.offset.store", "false")
+            .set("allow.auto.create.topics", "false")
+            .set("auto.offset.reset", "error")
+            .set("isolation.level", "read_committed");
+        let timeout = self.metadata_timeout();
+        tokio::task::spawn_blocking(move || {
+            let reader: BaseConsumer = cc.create().map_err(BusError::new)?;
+            let (low, high) = reader
+                .fetch_watermarks(&topic, partition, timeout)
+                .map_err(BusError::new)?;
+            let mut cursor = exact.unwrap_or(low);
+            if cursor < low || cursor >= high {
+                return Ok(());
+            }
+            let mut tpl = TopicPartitionList::new();
+            tpl.add_partition_offset(&topic, partition, Offset::Offset(cursor))
+                .map_err(BusError::new)?;
+            reader.assign(&tpl).map_err(BusError::new)?;
+            while cursor < high {
+                let m = reader
+                    .poll(timeout)
+                    .ok_or_else(|| BusError::new("history read timed out"))?
+                    .map_err(BusError::new)?;
+                if m.topic() != topic || m.partition() != partition || m.offset() != cursor {
+                    if exact.is_some() {
+                        return Ok(());
+                    }
+                    return Err(BusError::new("gap in retained dead-letter history"));
+                }
+                visit(to_delivery(&m));
+                if exact.is_some() {
+                    break;
+                }
+                cursor += 1;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(BusError::new)?
+    }
+
     pub fn connect(config: &Config, instance: &str) -> Result<Arc<Self>, BusError> {
         let max = max_record_bytes(config);
         let healthy = Arc::new(AtomicBool::new(true));
@@ -625,6 +682,20 @@ impl Consumer for KafkaConsumer {
 
 #[async_trait]
 impl Bus for KafkaBus {
+    async fn read_at(
+        &self,
+        topic: &str,
+        partition: i32,
+        offset: i64,
+    ) -> Result<Option<Delivery>, BusError> {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        self.history(topic.into(), partition, Some(offset), move |d| {
+            let _ = tx.try_send(d);
+        })
+        .await?;
+        Ok(rx.recv().await)
+    }
+
     async fn probe_dead_letter(
         &self,
         record: &OutRecord,

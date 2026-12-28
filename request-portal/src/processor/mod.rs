@@ -33,6 +33,7 @@
 //! Its publication is independent of how long the sender waits for a reply.
 
 mod journal;
+pub mod replay;
 use journal::{Journal, State};
 pub mod publish;
 pub mod upstream;
@@ -68,6 +69,7 @@ struct Shared {
     max_response_bytes: usize,
     dead_letter_topic: Option<Arc<str>>,
     journal: Option<std::path::PathBuf>,
+    replay: crate::config::model::ReplayConfig,
 }
 
 struct TopicRuntime {
@@ -189,6 +191,7 @@ impl Processor {
                 instance: instance.to_string(),
                 producer: bus.producer(),
                 journal: config.processor.retry_journal_dir.clone(),
+                replay: config.dlq_replay.clone(),
                 dead_letter_topic: config.processor.dead_letter_topic.as_deref().map(Arc::from),
                 // The completions topic's message limit is the real ceiling.
                 max_response_bytes: config.processor.max_response_bytes.as_usize().min(
@@ -333,14 +336,39 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
     } else {
         None
     };
+    // Replays have no HTTP waiter. Never fall through to ordinary dispatch
+    // or completion publication without a durable parent reservation.
+    let chain = if replay::marked(&d) {
+        let (Some(dir), Ok(env)) = (&shared.journal, RequestEnvelope::from_delivery(&d)) else {
+            tracing::error!(partition, offset, "invalid replay or missing journal");
+            consumer.ack(partition, offset);
+            return;
+        };
+        loop {
+            match replay::lineage(dir, &d, &env, &topic.name).await {
+                Ok(chain) => break Some(chain),
+                Err(e) if e.downcast_ref::<std::io::Error>().is_some() => {
+                    tokio::time::sleep(Duration::from_secs(1)).await
+                }
+                Err(_) => {
+                    tracing::error!(partition, offset, "invalid replay reservation");
+                    consumer.ack(partition, offset);
+                    return;
+                }
+            }
+        }
+    } else {
+        None
+    };
     if let Some(j) = &journal {
         if let Some((record, from)) = j.pending() {
+            let terminal = replay::terminal(&shared.replay, &d, &record, chain);
             publish_dead_letter(shared, Some(j), record, from).await;
-            j.save(State::Done).await;
+            j.save(terminal).await;
             consumer.ack(partition, offset);
             return;
         }
-        if j.state == State::Done {
+        if !matches!(j.state, State::Running(_)) {
             consumer.ack(partition, offset);
             return;
         }
@@ -349,6 +377,7 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
     // panic must not discard an exhausted reply or retry an ambiguous POST.
     let mut progress = Progress {
         journal: journal.as_ref(),
+        chain,
         ..Default::default()
     };
     if AssertUnwindSafe(handle(topic, shared, &d, &mut progress))
@@ -368,10 +397,16 @@ async fn run_task(topic: &TopicRuntime, shared: &Shared, consumer: Arc<dyn Consu
         }
     }
     if let Some(record) = progress.dead_letter {
+        progress.terminal = Some(replay::terminal(
+            &shared.replay,
+            &d,
+            &record,
+            progress.chain,
+        ));
         publish_dead_letter(shared, journal.as_ref(), record, None).await;
     }
-    if let Some(j) = journal {
-        j.save(State::Done).await;
+    if let Some(j) = &journal {
+        j.save(progress.terminal.unwrap_or(State::Done)).await;
     }
     consumer.ack(partition, offset);
 }
@@ -430,6 +465,8 @@ async fn retry_delay(delay: &mut Duration) {
 
 #[derive(Default)]
 struct Progress<'a> {
+    chain: Option<replay::Chain>,
+    terminal: Option<State>,
     journal: Option<&'a Journal>,
     attempts: u32,
     dead_letter: Option<OutRecord>,
@@ -517,6 +554,9 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
     // inference time on a result that goes nowhere.
     let remaining_ms = env.deadline_ms - picked_ms;
     if remaining_ms <= 0 {
+        if progress.chain.is_some() {
+            progress.terminal = Some(State::ReplayExpired);
+        }
         topic.handles.result(TaskResult::Expired).inc();
         tracing::debug!(id = %env.id, topic = %topic.name, late_ms = -remaining_ms, "skipping a request whose caller has gone");
         return;
@@ -525,11 +565,27 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
         .request_timeout
         .min(Duration::from_millis(remaining_ms as u64));
 
+    let mut upstream_env;
+    let dispatch = if let Some(chain) = &progress.chain {
+        if !replay::allowed(&env, &shared.replay) || chain.cycle > shared.replay.max_replays {
+            progress.terminal = Some(State::ReplayRejected);
+            return;
+        }
+        if !chain.valid(&shared.replay) {
+            progress.terminal = Some(State::ReplayExpired);
+            return;
+        }
+        upstream_env = env.clone();
+        upstream_env.id = chain.root;
+        &upstream_env
+    } else {
+        &env
+    };
     let started = Instant::now();
     let result = topic
         .upstream
         .execute_with_journal(
-            &env,
+            dispatch,
             &topic.retry,
             budget,
             shared.max_response_bytes,
@@ -547,6 +603,14 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: &Delivery, progress: &
         progress
             .stage(dlq, env.id, &topic.name, d, reason, result.status)
             .await;
+    }
+    if progress.chain.is_some() {
+        progress.terminal = Some(replay::result(&shared.instance, &result));
+        topic
+            .handles
+            .result(TaskResult::from_outcome(result.outcome))
+            .inc();
+        return;
     }
     let completion = Completion {
         id: env.id,

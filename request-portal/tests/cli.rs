@@ -84,3 +84,30 @@ upstreams: { media: { url: 'http://media:8000' } }
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("brokers: redpanda-0:9092"));
 }
+
+#[test]
+fn replay_worker_requires_explicit_enablement_before_connecting() {
+    let output = run(WITH_SECRETS, &["dlq", "worker"], &SECRETS);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("automatic replay is disabled"));
+}
+
+#[test]
+fn inspect_recovers_the_job_id_without_a_broker() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let cfg = format!(
+        "{WITH_SECRETS}\nprocessor: {{dead_letter_topic: dead, retry_journal_dir: '{}'}}",
+        dir.path().display()
+    );
+    std::fs::write(
+        dir.path().join(&id),
+        r#"{"Recovered":{"processor":"dc1","outcome":"ok","status":202,"job_id":"video-1"}}"#,
+    )
+    .unwrap();
+    let out = run(&cfg, &["dlq", "inspect", "--id", &id], &SECRETS);
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json[0]["job_id"], "video-1");
+    assert_eq!(json[0]["processor"], "dc1");
+}

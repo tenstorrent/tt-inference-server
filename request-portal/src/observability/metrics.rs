@@ -518,6 +518,49 @@ impl ProcessorMetrics {
     }
 }
 
+pub struct ReplayMetrics {
+    pub attempts: IntCounter,
+    pub success: IntCounter,
+    pub failures: IntCounter,
+    pub skipped: IntCounter,
+    pub exhausted: IntCounter,
+    pub duplicates: IntCounter,
+    pub source_missing: IntCounter,
+    pub duration: Histogram,
+    pub inflight: IntGauge,
+}
+
+impl ReplayMetrics {
+    pub fn new(metrics: &Metrics) -> Self {
+        let r = &metrics.registry;
+        let counter = |name: &str, help: &str| {
+            let c = IntCounter::new(format!("portal_dlq_replay_{name}_total"), help)
+                .expect("valid replay metric");
+            r.register(Box::new(c.clone()))
+                .expect("unique replay metric");
+            c
+        };
+        Self {
+            attempts: counter("attempts", "Kafka replay publication attempts."),
+            success: counter(
+                "success",
+                "Broker-acknowledged republications, independent of upstream execution.",
+            ),
+            failures: counter("failures", "Replay infrastructure or validation errors."),
+            skipped: counter("skipped", "Ineligible or unverified requests."),
+            exhausted: counter("exhausted", "Requests at the replay limit."),
+            duplicates: counter("duplicates", "Already published successors."),
+            source_missing: counter("source_missing", "Source coordinates no longer retained."),
+            duration: histogram(
+                r,
+                "portal_dlq_replay_duration_seconds",
+                "Time spent checking and republishing, excluding backoff.",
+            ),
+            inflight: gauge(r, "portal_dlq_replay_inflight", "Active replay operations."),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

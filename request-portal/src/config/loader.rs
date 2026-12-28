@@ -308,6 +308,58 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
         }
     }
 
+    let r = &c.dlq_replay;
+    if !(1..=100).contains(&r.max_replays) || !(1..=256).contains(&r.concurrency) {
+        p.push("dlq_replay requires max_replays in 1..=100 and concurrency in 1..=256".into());
+    }
+    if r.initial_backoff.0.as_millis() == 0
+        || r.initial_backoff > r.max_backoff
+        || r.max_request_age.0.as_millis() == 0
+        || r.max_backoff.0.as_millis() > i64::MAX as u128
+        || r.max_request_age.0.as_millis() > i64::MAX as u128
+    {
+        p.push(
+            "dlq_replay requires positive millisecond durations and initial_backoff <= max_backoff"
+                .into(),
+        );
+    }
+    if let Some(addr) = &r.admin_listen
+        && addr.parse::<SocketAddr>().is_err()
+    {
+        p.push("dlq_replay.admin_listen must be a socket address or null".into());
+    }
+    if !r.idempotent_paths.is_empty()
+        && (c.kafka.producer.acks != super::model::Acks::All
+            || !c.kafka.producer.idempotence
+            || c.kafka.extra.keys().any(|key| {
+                matches!(
+                    key.as_str(),
+                    "acks"
+                        | "request.required.acks"
+                        | "enable.idempotence"
+                        | "group.id"
+                        | "enable.auto.offset.store"
+                        | "enable.auto.commit"
+                        | "auto.offset.reset"
+                )
+            }))
+    {
+        p.push("dlq_replay requires idempotent production with all acks and no group, offset or acknowledgement overrides".into());
+    }
+    if r.enabled && r.idempotent_paths.is_empty() {
+        p.push("dlq_replay.enabled requires idempotent_paths".into());
+    }
+    if !r.idempotent_paths.is_empty()
+        && (c.processor.retry_journal_dir.is_none()
+            || r.idempotent_paths
+                .iter()
+                .any(|s| !s.starts_with('/') || s.contains(['*', '?', '#']) || s.trim() != s))
+    {
+        p.push(
+            "dlq_replay.idempotent_paths requires exact paths and processor.retry_journal_dir"
+                .into(),
+        );
+    }
     if let Some(dir) = &c.processor.retry_journal_dir
         && (!dir.is_absolute() || c.processor.dead_letter_topic.is_none())
     {

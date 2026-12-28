@@ -54,6 +54,37 @@ pub struct Config {
     pub processor: ProcessorConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
+    #[serde(default)]
+    pub dlq_replay: ReplayConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReplayConfig {
+    pub enabled: bool,
+    /// Exact POST paths whose upstream durably deduplicates x-portal-id.
+    pub idempotent_paths: Vec<String>,
+    pub initial_backoff: Dur,
+    pub max_backoff: Dur,
+    pub max_replays: u32,
+    pub max_request_age: Dur,
+    pub concurrency: usize,
+    pub admin_listen: Option<String>,
+}
+
+impl Default for ReplayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            idempotent_paths: Vec::new(),
+            initial_backoff: Dur::secs(30),
+            max_backoff: Dur::mins(5),
+            max_replays: 3,
+            max_request_age: Dur::mins(30),
+            concurrency: 2,
+            admin_listen: Some("127.0.0.1:9904".into()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- kafka ----

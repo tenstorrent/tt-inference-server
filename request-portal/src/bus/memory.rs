@@ -293,6 +293,18 @@ impl Consumer for MemoryReplies {
 
 #[async_trait]
 impl Bus for MemoryBus {
+    async fn read_at(
+        &self,
+        topic: &str,
+        partition: i32,
+        offset: i64,
+    ) -> Result<Option<Delivery>, BusError> {
+        Ok(self
+            .sent(topic)
+            .into_iter()
+            .find(|d| d.partition == partition && d.offset == offset))
+    }
+
     async fn probe_dead_letter(
         &self,
         record: &OutRecord,

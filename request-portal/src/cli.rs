@@ -68,6 +68,19 @@ enum CheckMode {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect and recover dead letters.
+    Dlq {
+        #[arg(
+            short,
+            long,
+            global = true,
+            env = "REQUEST_PORTAL_CONFIG",
+            default_value = "config/request-portal.yml"
+        )]
+        config: PathBuf,
+        #[command(subcommand)]
+        command: DlqCommand,
+    },
     /// Sender mode: look like an inference server, queue every request, answer with its result.
     Sender {
         #[command(flatten)]
@@ -129,9 +142,128 @@ enum TopicsCommand {
     },
 }
 
+#[derive(Subcommand)]
+enum DlqCommand {
+    /// Stream retained failure metadata, one JSON object per line.
+    List,
+    /// Show the replay chain and any recovered submission ID.
+    Inspect {
+        #[arg(long)]
+        id: uuid::Uuid,
+    },
+    /// Publish one eligible successor, or check without changing state.
+    Replay {
+        #[arg(long)]
+        id: uuid::Uuid,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Run the dedicated opt-in consumer.
+    Worker,
+}
+
+fn dlq(path: PathBuf, command: DlqCommand) -> anyhow::Result<()> {
+    use crate::processor::replay::{Decision, Letter, Replay};
+    let cfg = load_path(&path, Mode::Processor)?;
+    let _log = logging::init(&cfg.logging);
+    if matches!(command, DlqCommand::Worker) && !cfg.dlq_replay.enabled {
+        bail!("automatic replay is disabled");
+    }
+    runtime(cfg.processor.worker_threads, "dlq-replay")?.block_on(async move {
+        if let DlqCommand::Inspect { id } = command
+            && let Some(dir) = cfg.processor.retry_journal_dir.as_deref()
+        {
+            let chain = Replay::inspect_journal(dir, id).await?;
+            if chain[0]["state"] != "unobserved" && chain[0]["state"] != "terminal_unverified" {
+                println!("{chain}");
+                return Ok(());
+            }
+        }
+        let metrics = Metrics::new("dlq-replay");
+        let kafka = KafkaBus::connect(&cfg, &random_instance_id("replay"))?;
+        let service = Arc::new(Replay::new(cfg, kafka.clone(), &metrics));
+        let topic = service.topic()?.to_owned();
+        anyhow::ensure!(
+            kafka.partition_count(&topic).await? == 1,
+            "expected one DLQ partition"
+        );
+        let (id, dry) = match command {
+            DlqCommand::Worker => {
+                let (tx, rx) = watch::channel(false);
+                let _probe = kafka.spawn_health_probe(rx.clone());
+                let producer = kafka.producer();
+                let ready = move || {
+                    if producer.healthy() {
+                        Ok(())
+                    } else {
+                        Err("broker unavailable".to_owned())
+                    }
+                };
+                let _admin = spawn_admin(
+                    &service.config.dlq_replay.admin_listen,
+                    Admin::new(metrics, ready, serde_json::json!({"mode":"dlq-replay"})),
+                    rx.clone(),
+                )?;
+                let fatal = kafka.fatal();
+                let worker = service.worker(rx);
+                tokio::pin!(worker);
+                tokio::select! {
+                    result=&mut worker=>return result,
+                    reason=fatal.tripped()=>return Err(fatal_exit(reason)),
+                    _=wait_for_termination()=>{tx.send_replace(true);}
+                }
+                return worker.await;
+            }
+            DlqCommand::List => {
+                kafka
+                    .history(topic, 0, None, move |d| {
+                        if let Some(l) = Letter::parse(&d, &service.config) {
+                            println!("{}", serde_json::json!(l));
+                        } else {
+                            eprintln!("invalid dead letter at offset {}", d.offset);
+                        }
+                    })
+                    .await?;
+                return Ok(());
+            }
+            DlqCommand::Inspect { id } => (id, None),
+            DlqCommand::Replay { id, dry_run } => (id, Some(dry_run)),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let config = service.config.clone();
+        kafka
+            .history(topic, 0, None, move |d| {
+                if let Some(l) = Letter::parse(&d, &config)
+                    && l.id == id
+                {
+                    let _ = tx.try_send(l);
+                }
+            })
+            .await?;
+        let letter = rx
+            .recv()
+            .await
+            .context("no retained dead letter for this ID")?;
+        if let Some(dry_run) = dry {
+            let decision = service.replay(&letter, dry_run).await?;
+            println!("{}", serde_json::json!({"id":id,"decision":decision}));
+            if !matches!(
+                decision,
+                Decision::Eligible | Decision::Published(_) | Decision::Duplicate(_)
+            ) {
+                bail!("request is not eligible for replay");
+            }
+        } else {
+            println!("{}", serde_json::json!(letter));
+        }
+        Ok(())
+    })
+}
+
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Dlq { config, command } => dlq(config, command),
         Command::Sender { config } => run_sender(config.config),
         Command::Processor { config, topics } => run_processor(config.config, topics),
         Command::Check {

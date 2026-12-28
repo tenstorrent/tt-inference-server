@@ -199,3 +199,15 @@ processor:
 logging:
   level: info                  # RUST_LOG overrides
   format: json                 # json | text
+
+# See DLQ_REPLAY.md. Leave paths empty unless every possible destination
+# durably deduplicates async POSTs by x-portal-id across sites and restarts.
+dlq_replay:
+  enabled: false
+  idempotent_paths: []
+  initial_backoff: 30s
+  max_backoff: 5m
+  max_replays: 3
+  max_request_age: 30m
+  concurrency: 2
+  admin_listen: 127.0.0.1:9904

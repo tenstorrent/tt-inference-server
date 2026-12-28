@@ -151,6 +151,14 @@ pub enum DeadLetterProbe {
 pub trait Bus: Send + Sync + 'static {
     fn producer(&self) -> Arc<dyn Producer>;
 
+    /// Exact retained record, without touching a consumer group's position.
+    async fn read_at(
+        &self,
+        topic: &str,
+        partition: i32,
+        offset: i64,
+    ) -> Result<Option<Delivery>, BusError>;
+
     /// With no cursor, capture the end before the first publication. On
     /// recovery, verify the complete range from the stored cursor to that end.
     /// An incomplete read must return an error, never Absent.

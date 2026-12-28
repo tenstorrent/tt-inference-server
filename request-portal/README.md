@@ -7,7 +7,7 @@ SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 A durable request queue in front of inference servers, on Redpanda (or any Kafka).
 
-It has two modes of one binary. The **sender** looks like an inference server: it takes an HTTP
+The main request path uses two modes of one binary. The **sender** looks like an inference server: it takes an HTTP
 request, gives it an id, wraps the original API call in an envelope and puts it on a Redpanda
 topic, then holds the call open. A **processor** takes tasks off the topics and runs them on the
 real inference server, then reports the result back on a completions topic. When the sender sees
@@ -24,6 +24,10 @@ it is simply a slow inference server that never falls over.
                               └── response ◄── completion ◄─ completions ◄── processor ─► inference server
                                    (to the waiting call)    └──────────────────────────────────┘     (tt-media-server)
 ```
+
+For exhausted submissions, see [controlled dead-letter replay](DLQ_REPLAY.md).
+The optional worker is disabled by default. Recovery requires a shared
+[retry journal](RETRY_JOURNAL.md) and explicit upstream deduplication support.
 
 What a queue in front of an inference server buys, and what it costs:
 

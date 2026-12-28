@@ -33,6 +33,15 @@ pub(super) enum State {
         scan_from: Option<i64>,
     },
     Done,
+    Failed(super::replay::Failure),
+    ReplayExpired,
+    ReplayRejected,
+    Recovered {
+        processor: String,
+        outcome: String,
+        status: u16,
+        job_id: Option<String>,
+    },
 }
 
 fn legacy_cursor() -> Option<i64> {
