@@ -21,5 +21,21 @@
 #
 # Details: scripts/release/README_AUTOMATION.md
 schema: tt-inference-server/release-input/1
-version: ""
-models: []
+version: "0.29.0"
+models:
+  - model: thinkingmachines/Inkling-2-Mini
+    engine: vLLM
+    impl: inkling2-mini-qb2
+    devices: [P300X2]
+  - model: mistralai/NemoChonk-Nano-95B-A7B-Preview
+    engine: vLLM
+    impl: nemochonk-nano-qb2
+    devices: [P300X2]
+  - model: google/gemma-4-12B-it
+    engine: vLLM
+    impl: gemma4-12b-p300
+    devices: [P300]
+  - model: google/gemma-4-12B-it
+    engine: vLLM
+    impl: gemma4-12b-p150
+    devices: [P150]
