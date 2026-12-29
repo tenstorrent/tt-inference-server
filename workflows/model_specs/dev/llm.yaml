@@ -2792,6 +2792,12 @@ templates:
       reasoning_parser_name: muse_served
       tool_call_parser_name: muse_served
       checkpoint_index: model.safetensors.index.json
+      # the vLLM benchmark client tokenizes from these files of the pinned snapshot (revision above), not from the
+      # bare repo name (the tokenizer has no remote code; chat_template.jinja makes the loaded tokenizer the repo's)
+      benchmark_tokenizer_files:
+        - tokenizer.json
+        - tokenizer_config.json
+        - chat_template.jinja
 
 # IFM/K2-Horizon-MoVA-36B-A4B TP4/EP4 from the tenstorrent/agentic-models package
 # k2_horizon_mova_36b_a4b (tenstorrent/agentic-models#279; tt-model-bringup pipeline on a
