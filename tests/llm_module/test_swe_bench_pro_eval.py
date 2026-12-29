@@ -12,6 +12,7 @@ from llm_module.agentic import harbor
 from llm_module.drivers.agentic import build_harbor_config
 from reference_config.evals.eval_config import (
     ALL_EVAL_CONFIGS,
+    SWE_BENCH_PRO_AGENT_ENV,
     SWE_BENCH_PRO_DATASET_REF,
     EvalLimitMode,
     HarborEvalConfig,
@@ -84,6 +85,22 @@ def test_swe_bench_pro_is_pinned_and_protected_by_default():
     assert cfg.allow_agent_endpoint is True
     assert _ci_gate(task.score).min_correct == 1
     assert task.limit_samples_map[EvalLimitMode.CI_NIGHTLY] == len(_TASKS)
+    assert cfg.score_requested_tasks is True
+    assert cfg.agent_env == {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}
+
+
+def test_agent_env_adds_to_the_litellm_default(tmp_path):
+    cfg = _qb2_swe_bench_pro_task(
+        sampling=_SAMPLING, task_subset=_TASKS, min_solved=1, agent_env={"X": "1"}
+    ).agentic_eval_config
+    assert cfg.agent_env == {**SWE_BENCH_PRO_AGENT_ENV, "X": "1"}
+    run_config = build_harbor_config(
+        _qb2_swe_bench_pro_task(sampling=_SAMPLING, task_subset=_TASKS, min_solved=1),
+        ServerConnection(base_url="http://127.0.0.1", service_port=8000, model="m"),
+        DriverContext(output_dir=tmp_path, device="P300X2"),
+    )
+    env = harbor._harbor_config(run_config)["agents"][0]["env"]
+    assert env["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
 
 
 def test_protections_can_be_turned_off_one_by_one():
@@ -143,6 +160,8 @@ def test_every_swe_bench_pro_config_has_both_protections():
             cfg.swe_bench_pro_history_cut
             and cfg.agent_no_network
             and cfg.allow_agent_endpoint
+            and cfg.score_requested_tasks
+            and cfg.agent_env.get("LITELLM_LOCAL_MODEL_COST_MAP") == "True"
         )
     ]
     assert leaky == []
@@ -153,6 +172,10 @@ def test_protections_are_off_for_every_other_dataset():
         (repo, cfg.dataset)
         for repo, cfg in _harbor_configs()
         if cfg.dataset != "scale-ai/swe-bench-pro"
-        and (cfg.swe_bench_pro_history_cut or cfg.agent_no_network)
+        and (
+            cfg.swe_bench_pro_history_cut
+            or cfg.agent_no_network
+            or cfg.score_requested_tasks
+        )
     ]
     assert on == []

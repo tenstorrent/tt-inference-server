@@ -31,11 +31,16 @@ class AgenticEvalParser(LLMResultParser):
         limit_mode: Any = None,
         priority: str = "must",
         score_all_trials: bool = False,
+        n_expected_trials: Optional[int] = None,
     ) -> None:
         self.task_name = task_name
         # See HarborEvalConfig.score_all_trials: rescore from the per-trial
         # result.json files next to result_path.
         self.score_all_trials = score_all_trials
+        # HarborEvalConfig.score_requested_tasks: the trials the run asked for.
+        # Scored like score_all_trials, over at least this many trials, so a
+        # requested task that never ran counts as not solved.
+        self.n_expected_trials = n_expected_trials
         self.score = score
         self.result_path = result_path
         # EvalLimitMode (or None). Under --ci-mode the accuracy check compares
@@ -49,8 +54,14 @@ class AgenticEvalParser(LLMResultParser):
 
     def parse(self, raw: Mapping[str, Any], *, device: str = "") -> Block:
         metrics = extract_harbor_metrics(raw)
-        if self.score_all_trials and self.result_path is not None:
-            metrics.update(score_all_harbor_trials(self.result_path.parent, raw))
+        if (
+            self.score_all_trials or self.n_expected_trials
+        ) and self.result_path is not None:
+            metrics.update(
+                score_all_harbor_trials(
+                    self.result_path.parent, raw, n_expected=self.n_expected_trials
+                )
+            )
         targets: Dict[str, Any] = {"task_name": self.task_name}
         if device:
             targets["device"] = device
@@ -84,7 +95,9 @@ class AgenticEvalParser(LLMResultParser):
             ),
         )
 
-    def failure_block(self, *, return_code: int, device: str = "") -> Block:
+    def failure_block(
+        self, *, return_code: int, device: str = "", error: Optional[str] = None
+    ) -> Block:
         targets: Dict[str, Any] = {"task_name": self.task_name}
         if device:
             targets["device"] = device
@@ -99,6 +112,7 @@ class AgenticEvalParser(LLMResultParser):
                 score=self.score,
                 metrics={},
                 success=False,
+                error=error,
                 subprocess_rc=return_code,
                 priority=self.priority,
             ),
@@ -185,6 +199,8 @@ def _attach_harbor_targets(targets: Dict[str, Any], metrics: Mapping[str, Any]) 
         "n_unrewarded",
         "harbor_accuracy",
         "harbor_n_trials",
+        "n_requested_trials",
+        "n_trials_found",
     ):
         if key in metrics:
             targets[key] = metrics[key]
@@ -205,7 +221,9 @@ def extract_harbor_metrics(raw: Mapping[str, Any]) -> Dict[str, Any]:
     return metrics
 
 
-def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, Any]:
+def score_all_harbor_trials(
+    job_dir: Path, raw: Mapping[str, Any], n_expected: Optional[int] = None
+) -> Dict[str, Any]:
     """Accuracy over every trial in a Harbor job dir, unrewarded trials as 0.
 
     Reads ``<job_dir>/<trial>/result.json`` (Harbor's per-trial results) and
@@ -214,6 +232,10 @@ def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, 
     wrote a result also counts as 0. Harbor's own summary is kept under
     ``harbor_accuracy`` / ``harbor_n_trials`` for comparison. Returns {} when no
     trial results are found, leaving Harbor's summary in place.
+
+    *n_expected* (the trials the run asked for) raises the denominator further,
+    so a requested task Harbor never ran counts as 0 too; with it, a job with
+    no trial results scores 0 instead of falling back to Harbor's summary.
     """
     rewards: List[float] = []
     n_found = 0
@@ -229,13 +251,15 @@ def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, 
         reward = (verifier.get("rewards") or {}).get("reward")
         if isinstance(reward, (int, float)) and not isinstance(reward, bool):
             rewards.append(float(reward))
-    if not n_found:
+    if not n_found and not n_expected:
         return {}
 
     n_total = raw.get("n_total_trials")
     if not isinstance(n_total, int) or isinstance(n_total, bool):
         n_total = 0
-    n_total = max(n_total, n_found)
+    n_total = max(n_total, n_found, n_expected or 0)
+    if not n_total:
+        return {}
     accuracy = sum(rewards) / n_total
 
     summary = _extract_harbor_summary_metrics(raw)
@@ -246,6 +270,9 @@ def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, 
         "n_resolved": sum(1 for r in rewards if r > 0),
         "n_unrewarded": n_total - len(rewards),
     }
+    if n_expected:
+        metrics["n_requested_trials"] = n_expected
+        metrics["n_trials_found"] = n_found
     if "accuracy" in summary:
         metrics["harbor_accuracy"] = summary["accuracy"]
     if "n_trials" in summary:
