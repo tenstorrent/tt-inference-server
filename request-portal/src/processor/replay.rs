@@ -504,7 +504,7 @@ impl Replay {
         env.id = next;
         env.reply = ReplyAddress {
             topic: "dlq-replay.unused".into(),
-            partition: 0,
+            partition: self.config.rabbitmq.is_none().then_some(0),
             instance: SINK.into(),
         };
         let mut record = env.into_record(letter.source_topic.as_str().into(), now_ms());

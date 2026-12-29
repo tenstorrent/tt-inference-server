@@ -812,10 +812,12 @@ impl Bus for KafkaBus {
 
     async fn completions(
         &self,
-        topic: &str,
-        partition: i32,
+        reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError> {
-        self.tail(topic, vec![partition]).await
+        let partition = reply
+            .partition
+            .ok_or_else(|| BusError::new("missing Kafka reply partition"))?;
+        self.tail(&reply.topic, vec![partition]).await
     }
 
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {

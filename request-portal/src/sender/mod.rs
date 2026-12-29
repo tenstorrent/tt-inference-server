@@ -13,9 +13,8 @@
 //!
 //! The request is registered *before* it is produced and the HTTP call stays
 //! open until its completion arrives, so to the caller the portal is a slow
-//! inference server, nothing more. Each sender instance reads one partition of
-//! the completions topic (chosen from its instance id) and tells the processors
-//! which one in every envelope.
+//! inference server, nothing more. RabbitMQ uses a sender-specific reply key.
+//! Kafka senders include the partition they read in every envelope.
 
 pub mod budget;
 pub mod handler;
@@ -244,20 +243,29 @@ pub async fn start(
         .await
         .context("the brokers are not ready")?;
 
-    let partitions = bus
-        .partition_count(&config.completions.topic)
-        .await
-        .context("reading the completions topic")?;
-    let partition = match config.sender.reply_partition {
-        Some(p) if (p as usize) < partitions => p as i32,
-        Some(p) => anyhow::bail!(
-            "sender.reply_partition {p} does not exist: {} has {partitions} partitions",
-            config.completions.topic
-        ),
-        None => reply_partition_for(instance, partitions),
+    let partition = if config.rabbitmq.is_some() {
+        None
+    } else {
+        let partitions = bus
+            .partition_count(&config.completions.topic)
+            .await
+            .context("reading the completions topic")?;
+        Some(match config.sender.reply_partition {
+            Some(p) if (p as usize) < partitions => p as i32,
+            Some(p) => anyhow::bail!(
+                "sender.reply_partition {p} does not exist: {} has {partitions} partitions",
+                config.completions.topic
+            ),
+            None => reply_partition_for(instance, partitions),
+        })
+    };
+    let reply = ReplyAddress {
+        topic: config.completions.topic.as_str().into(),
+        partition,
+        instance: instance.into(),
     };
     let completions = bus
-        .completions(&config.completions.topic, partition)
+        .completions(&reply)
         .await
         .context("starting the completions reader")?;
 
@@ -276,17 +284,15 @@ pub async fn start(
         names.extend(j.table.routes().iter().map(|r| &*r.name));
     }
     let sender_metrics = SenderMetrics::new(metrics, &names);
-    sender_metrics.reply_partition.set(i64::from(partition));
+    if let Some(p) = partition {
+        metrics.set_reply_partition(p);
+    }
     let mut sender = Sender::new(
         Options::from_config(config),
         routes,
         sender_metrics,
         bus.producer(),
-        ReplyAddress {
-            topic: config.completions.topic.as_str().into(),
-            partition,
-            instance: instance.into(),
-        },
+        reply,
     );
     if let Some(jobs) = jobs {
         sender = sender.with_jobs(jobs);
@@ -295,8 +301,7 @@ pub async fn start(
     tracing::info!(
         instance,
         completions = %config.completions.topic,
-        partition,
-        partitions,
+
         routes = sender.routes.routes().len(),
         "sender started"
     );

@@ -391,6 +391,13 @@ async fn rabbitmq_recovery_without_offsets() {
             a.replay(&l, false).await.unwrap(),
             Decision::Duplicate(_)
         ));
+        let requests = h.bus.sent("image");
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.headers.get("tt-reply-partition").is_none())
+        );
         assert_eq!(h.bus.sent(&h.config.completions.topic).len(), 1);
         assert_eq!(a.inspect(l.id).await.unwrap()[1]["job_id"], "job-1");
     }
@@ -467,7 +474,12 @@ dlq_replay:
     )?;
     let bus = RabbitBus::connect(&cfg).await?;
     bus.topology(true).await?;
-    let replies = bus.completions(&cfg.completions.topic, 0).await?;
+    let reply = ReplyAddress {
+        topic: cfg.completions.topic.as_str().into(),
+        partition: None,
+        instance: "synthetic".into(),
+    };
+    let replies = bus.completions(&reply).await?;
     let processor = Processor::start(
         &cfg,
         bus.clone(),
@@ -493,11 +505,7 @@ dlq_replay:
         route: None,
         job: None,
         deadline_ms: now_ms() + 60000,
-        reply: ReplyAddress {
-            topic: cfg.completions.topic.into(),
-            partition: 0,
-            instance: "synthetic".into(),
-        },
+        reply,
         headers: vec![(http::header::CONTENT_TYPE, "application/json".parse()?)],
         body: PROMPT.into(),
     };

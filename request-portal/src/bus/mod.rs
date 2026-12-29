@@ -193,11 +193,12 @@ pub trait Bus: Send + Sync + 'static {
         prefetch: usize,
     ) -> Result<Arc<dyn Consumer>, BusError>;
 
-    /// Read one partition of the completions topic, from its current end and
-    /// outside any group: it must see every completion on that partition and
-    /// share it with nobody.
-    async fn completions(&self, topic: &str, partition: i32)
-    -> Result<Arc<dyn Consumer>, BusError>;
+    /// Subscribe before sending requests. RabbitMQ binds the instance key;
+    /// Kafka tails the selected partition outside a consumer group.
+    async fn completions(
+        &self,
+        reply: &crate::envelope::ReplyAddress,
+    ) -> Result<Arc<dyn Consumer>, BusError>;
 
     /// Read every partition of a topic from its current end and outside any
     /// group: each reader sees every record sent from now on, so a record

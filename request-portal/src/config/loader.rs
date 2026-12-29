@@ -470,7 +470,8 @@ fn validate_sender(c: &Config, p: &mut Vec<String>) {
             "sender.instance_id: {id:?} must be 1-128 of A-Z a-z 0-9 - _ . :"
         ));
     }
-    if let Some(partition) = s.reply_partition
+    if c.rabbitmq.is_none()
+        && let Some(partition) = s.reply_partition
         && partition >= c.completions.partitions
     {
         p.push(format!(

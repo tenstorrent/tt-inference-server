@@ -55,7 +55,7 @@ fn envelope() -> RequestEnvelope {
         reply: ReplyAddress {
             instance: "original".into(),
             topic: "completions".into(),
-            partition: 0,
+            partition: Some(0),
         },
         headers: vec![(
             http::header::CONTENT_TYPE,

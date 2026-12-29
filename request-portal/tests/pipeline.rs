@@ -514,6 +514,10 @@ mod queue_admission {
             .start()
             .await;
         assert_eq!(h.post("/x", "{}").await.text(), "accepted");
+        let sent = h.bus.sent("image");
+        assert!(sent[0].headers.get("tt-reply-partition").is_none());
+        assert_eq!(sent[0].headers.get_str("tt-reply-to"), Some("test-sender"));
+        assert!(!h.metrics.render().contains("portal_sender_reply_partition"));
         let seen = h.mock.seen();
         let first = seen.iter().position(|r| r.method == Method::POST).unwrap();
         assert!(first >= 5);

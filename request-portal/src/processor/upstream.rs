@@ -634,7 +634,7 @@ mod tests {
             deadline_ms: 0,
             reply: crate::envelope::ReplyAddress {
                 topic: "c".into(),
-                partition: 0,
+                partition: Some(0),
                 instance: "s".into(),
             },
             headers: vec![
