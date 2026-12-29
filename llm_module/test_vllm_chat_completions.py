@@ -408,3 +408,68 @@ def test_penalties(
     assert failure is None, (
         f"Test failed: {penalty_param}={penalty_val} on {prompt_name}: {failure}"
     )
+
+
+# --- Hang investigation soak (branch vkovacevic/qwen4-hang-soak only; not for main) ---
+# Qwen4-35B-A3B on one p300 card froze in tt-shield run 52486385766 inside its B=8 host-sampled
+# decode trace, 14 s into test_penalties[frequency_penalty]. This repeats that request mix (per
+# seed a baseline request, then the same request with the penalty; 5 seeds at once) for
+# SOAK_SECONDS, so that host-sampled B=8 decode runs for hours instead of ~9k steps per API run.
+# It stops at the first failed request (a device hang kills the engine) and says how far it got.
+SOAK_SECONDS = 6 * 3600
+SOAK_PARAMS = (
+    ("presence_penalty", 1.2),
+    ("frequency_penalty", 1.2),
+    ("repetition_penalty", 1.5),
+)
+
+
+def test_zz_hang_soak(api_client, request):
+    import time
+
+    model = request.config.getoption("--model-name", default=None) or ""
+    if "Qwen4" not in model:
+        pytest.skip(f"hang soak is for Qwen4 only, not {model!r}")
+    t0 = time.monotonic()
+    rounds = requests_done = tokens = 0
+    seed = 100
+
+    def progress():
+        return (
+            f"{time.monotonic() - t0:.0f} s, {rounds} rounds, {requests_done} requests, "
+            f"{tokens} completion tokens"
+        )
+
+    while time.monotonic() - t0 < SOAK_SECONDS:
+        for penalty_param, penalty_val in SOAK_PARAMS:
+            for messages in PENALTY_PROMPTS.values():
+                seeds = list(range(seed, seed + len(PENALTY_SEEDS)))
+                seed += len(seeds)
+
+                def run(s, messages=messages, param=penalty_param, val=penalty_val):
+                    base = {
+                        "messages": messages,
+                        "temperature": 0.1,
+                        "max_tokens": 1024,
+                        "seed": s,
+                    }
+                    n = api_client(base, timeout=900)["usage"]["completion_tokens"]
+                    return (
+                        n
+                        + api_client({**base, param: val}, timeout=900)["usage"][
+                            "completion_tokens"
+                        ]
+                    )
+
+                try:
+                    with ThreadPoolExecutor(max_workers=len(seeds)) as pool:
+                        out = list(pool.map(run, seeds))
+                except Exception as e:  # the first failure ends the soak: report where
+                    pytest.fail(
+                        f"soak stopped at {progress()} ({penalty_param}): {e!r}"
+                    )
+                requests_done += 2 * len(seeds)
+                tokens += sum(out)
+        rounds += 1
+        print(f"soak: {progress()}", flush=True)
+    print(f"soak done: {progress()}", flush=True)
