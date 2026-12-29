@@ -349,6 +349,15 @@ class HarborEvalConfig:
     # agent egress (``[agent] network_mode = "no-network"``, e.g. DeepSWE):
     # the endpoint's host joins Harbor's run-specific agent allowlist.
     allow_agent_endpoint: bool = False
+    # SWE-bench Pro (docker environment): cut each task repository to its base
+    # commit before the agent starts; the verifier rebuilds the gold test files
+    # from the task's test_patch (llm_module/agentic/swe_bench_pro_history_cut.sh).
+    swe_bench_pro_history_cut: bool = False
+    # Block the agent's network during the agent phase only (Harbor's own
+    # ``[agent] network_mode = "no-network"``, set in a local copy of the pinned
+    # tasks: llm_module/agentic/agent_no_network.py). Needs dataset_ref, exact
+    # task_names and allow_agent_endpoint.
+    agent_no_network: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base
     # image every trial's environment build starts FROM: concurrent trials
@@ -1102,6 +1111,64 @@ _QB2_SWE_BENCH_VERIFIED_SUBSET = (
 _TERMINAL_BENCH_2_1_N_TASKS = 89
 _THINKING_ON = {"enable_thinking": True}
 
+# nvidia/Nemotron-Labs-Cascade-3-30B-A3B's bring-up eval lists (tt-metal branch
+# vkovacevic/cascade-3-30b-qb2-20261228, models/autoports/nemotron_cascade/evals/tasks.json `swe.long`,
+# `terminal.long`): drawn with seed 20261226 before any score, no reserve list, no task dropped or swapped.
+# Release gates (owner, Dec 28): SWE-bench Pro V1 >= 10 of 30 (the bring-up's mark 13 lowered under the
+# boundary rule: its audited 14 sits on it), Terminal-Bench 2.1 >= 3 of 10.
+# Task names as the Harbor Hub spells them: the Hub lower-cases NodeBB (instance_nodebb__nodebb-...), and Harbor
+# matches names case-sensitively (fnmatch), so the bring-up's NodeBB__NodeBB ids matched nothing and run
+# 52332203457 silently ran 28 of the 30 tasks. Same two tasks, same order.
+_CASCADE3_30B_SWE_BENCH_PRO_TASKS = (
+    "scale-ai/instance_element-hq__element-web-776ffa47641c7ec6d142ab4a47691c30ebf83c2e",
+    "scale-ai/instance_internetarchive__openlibrary-bb152d23c004f3d68986877143bb0f83531fe401-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+    "scale-ai/instance_protonmail__webclients-ac23d1efa1a6ab7e62724779317ba44c28d78cfd",
+    "scale-ai/instance_internetarchive__openlibrary-431442c92887a3aece3f8aa771dd029738a80eb1-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+    "scale-ai/instance_ansible__ansible-d62496fe416623e88b90139dc7917080cb04ce70-v0f01c69f1e2528b935359cfe578530722bca2c59",
+    "scale-ai/instance_qutebrowser__qutebrowser-fcfa069a06ade76d91bac38127f3235c13d78eb1-v5fc38aaf22415ab0b70567368332beee7955b367",
+    "scale-ai/instance_ansible__ansible-949c503f2ef4b2c5d668af0492a5c0db1ab86140-v0f01c69f1e2528b935359cfe578530722bca2c59",
+    "scale-ai/instance_ansible__ansible-d2f80991180337e2be23d6883064a67dcbaeb662-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5",
+    "scale-ai/instance_ansible__ansible-eea46a0d1b99a6dadedbb6a3502d599235fa7ec3-v390e508d27db7a51eece36bb6d9698b63a5b638a",
+    "scale-ai/instance_navidrome__navidrome-fa85e2a7816a6fe3829a4c0d8e893e982b0985da",
+    "scale-ai/instance_ansible__ansible-bec27fb4c0a40c5f8bbcf26a475704227d65ee73-v30a923fb5c164d6cd18280c02422f75e611e8fb2",
+    "scale-ai/instance_element-hq__element-web-ee13e23b156fbad9369d6a656c827b6444343d4f-vnan",
+    "scale-ai/instance_internetarchive__openlibrary-7edd1ef09d91fe0b435707633c5cc9af41dedddf-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+    "scale-ai/instance_internetarchive__openlibrary-0d13e6b4bf80bced6c0946b969b9a1b6963f6bce-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+    "scale-ai/instance_navidrome__navidrome-812dc2090f20ac4f8ac271b6ed95be5889d1a3ca",
+    "scale-ai/instance_nodebb__nodebb-087e6020e490b4a1759f38c1ad03869511928263-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+    "scale-ai/instance_gravitational__teleport-c1b1c6a1541c478d7777a48fca993cc8206c73b9",
+    "scale-ai/instance_future-architect__vuls-ad2edbb8448e2c41a097f1c0b52696c0f6c5924d",
+    "scale-ai/instance_ansible__ansible-3889ddeb4b780ab4bac9ca2e75f8c1991bcabe83-v0f01c69f1e2528b935359cfe578530722bca2c59",
+    "scale-ai/instance_gravitational__teleport-bb69574e02bd62e5ccd3cebb25e1c992641afb2a",
+    "scale-ai/instance_gravitational__teleport-47530e1fd8bfb84ec096ebcbbc29990f30829655-vee9b09fb20c43af7e520f57e9239bbcf46b7113d",
+    "scale-ai/instance_gravitational__teleport-cb712e3f0b06dadc679f895daef8072cae400c26-vee9b09fb20c43af7e520f57e9239bbcf46b7113d",
+    "scale-ai/instance_protonmail__webclients-f161c10cf7d31abf82e8d64d7a99c9fac5acfa18",
+    "scale-ai/instance_gravitational__teleport-fb0ab2b9b771377a689fd0d0374777c251e58bbf",
+    "scale-ai/instance_navidrome__navidrome-9c3b4561652a15846993d477003e111f0df0c585",
+    "scale-ai/instance_nodebb__nodebb-3c85b944e30a0ba8b3ec9e1f441c74f383625a15-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed",
+    "scale-ai/instance_ansible__ansible-164881d871964aa64e0f911d03ae270acbad253c-v390e508d27db7a51eece36bb6d9698b63a5b638a",
+    "scale-ai/instance_qutebrowser__qutebrowser-479aa075ac79dc975e2e949e188a328e95bf78ff-vc2f56a753b62a190ddb23cd330c257b9cf560d12",
+    "scale-ai/instance_gravitational__teleport-2b15263e49da5625922581569834eec4838a9257-vee9b09fb20c43af7e520f57e9239bbcf46b7113d",
+    "scale-ai/instance_flipt-io__flipt-ee02b164f6728d3227c42671028c67a4afd36918",
+)
+_CASCADE3_30B_TERMINAL_BENCH_2_1_TASKS = (
+    "terminal-bench/largest-eigenval",
+    "terminal-bench/hf-model-inference",
+    "terminal-bench/pytorch-model-cli",
+    "terminal-bench/reshard-c4-data",
+    "terminal-bench/path-tracing-reverse",
+    "terminal-bench/log-summary-date-ranges",
+    "terminal-bench/headless-terminal",
+    "terminal-bench/constraints-scheduling",
+    "terminal-bench/pytorch-model-recovery",
+    "terminal-bench/torch-pipeline-parallelism",
+)
+# scale-ai/swe-bench-pro on the Harbor Hub (the 731 V1 tasks), revision 2: the content digest
+# whose task hashes equal the tencent/Hy4.1-flash bring-up's local copies of its tasks.
+SWE_BENCH_PRO_DATASET_REF = (
+    "sha256:88411d32ff27e53a4c1a7e29f0c2aeba180c8e5d60f221cab5ed56325f33549d"
+)
+
 
 @dataclass(frozen=True)
 class _QB2Sampling:
@@ -1187,24 +1254,32 @@ _NEMOCHONK_AGENTIC_SAMPLING = _ReasoningEffortSampling(
 )
 
 
-def _qb2_one_of_five_score() -> EvalTaskScore:
-    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+def _qb2_solved_score(*, n_tasks: int, min_solved: int) -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= min_solved of n_tasks.
+
+    The match is the gate in percent, so floor(n_tasks * score%) = min_solved; min_correct keeps
+    the absolute count when an errored trial shrinks n (errors count as not solved).
+    """
     return EvalTaskScore(
         published_score=None,
         published_score_ref=None,
-        # CI gate on the 5-task subset: at least one solved, floor(5 * 20%) = 1;
-        # min_correct keeps it at 1 when an errored trial shrinks n.
         mode_reference_scores={
             EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                score=20.0,
-                ref="CI gate: at least 1 of 5 tasks solved",
+                score=100.0 * min_solved / n_tasks,
+                ref=f"CI gate: at least {min_solved} of {n_tasks} tasks solved",
                 tolerance=0.0,
-                min_correct=1,
+                min_correct=min_solved,
             ),
         },
         score_func=score_task_single_key,
         score_func_kwargs={"result_keys": ["accuracy"], "unit": "percent"},
     )
+
+
+def _qb2_one_of_five_score() -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+    # floor(5 * 20%) = 1.
+    return _qb2_solved_score(n_tasks=5, min_solved=1)
 
 
 def _qb2_terminal_bench_2_1_task(
@@ -1219,6 +1294,8 @@ def _qb2_terminal_bench_2_1_task(
     llm_timeout_sec: int = 60 * 60,
     n_concurrent_trials: int = 5,
     smoke_test_limit: int = 2,
+    min_solved: Optional[int] = None,
+    max_turns: Optional[int] = None,
 ) -> EvalTask:
     """Terminal-Bench 2.1 with terminus-2 (JSON-in-text actions), one attempt per task.
 
@@ -1227,11 +1304,16 @@ def _qb2_terminal_bench_2_1_task(
     The default 2 h per task is the IFM/K2-Horizon-7B setting: five tasks at five
     concurrent trials run as one wave, so the slowest task sets the wall time.
     ``max_output_tokens`` is both the agent's output budget and the request max_tokens.
+    ``min_solved`` sets the ci-nightly gate to that many solved of the subset (a bring-up's
+    own gate); None keeps the shared 1 of 5. ``max_turns`` caps terminus-2's turns; None
+    leaves it uncapped.
     """
     agent_kwargs: Dict[str, Any] = {
         "parser_name": "json",
         "temperature": sampling.temperature,
     }
+    if max_turns is not None:
+        agent_kwargs["max_turns"] = max_turns
     if interleaved_thinking:
         agent_kwargs["interleaved_thinking"] = True
     agent_kwargs["model_info"] = {
@@ -1252,7 +1334,9 @@ def _qb2_terminal_bench_2_1_task(
     return EvalTask(
         task_name="terminal_bench_2_1",
         workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
-        score=_qb2_one_of_five_score(),
+        score=_qb2_one_of_five_score()
+        if min_solved is None
+        else _qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
         agentic_eval_config=TerminalBenchEvalConfig(
             dataset="terminal-bench/terminal-bench-2-1",
             agent="terminus-2",
@@ -1267,6 +1351,86 @@ def _qb2_terminal_bench_2_1_task(
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
         ),
         limit_samples_map=limit_samples_map,
+    )
+
+
+def _qb2_swe_bench_pro_task(
+    *,
+    sampling: _QB2Sampling,
+    task_subset,
+    min_solved: int,
+    max_tokens: int = 32 * 1024,
+    agent_version: str = MINI_SWE_AGENT_VERSION,
+    agent_config: Optional[Dict[str, Any]] = None,
+    agent_timeout_sec: Optional[int] = None,
+    timeout_multiplier: Optional[float] = None,
+    agent_setup_timeout_multiplier: Optional[float] = None,
+    llm_timeout_sec: int = 60 * 60,
+    n_concurrent_trials: int = 4,
+    smoke_test_limit: int = 1,
+    history_cut: bool = True,
+    agent_no_network: bool = True,
+) -> EvalTask:
+    """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
+    mini-swe-agent, one attempt per task, the subset in every mode.
+
+    Task names are exact ``scale-ai/instance_<...>`` names. Harbor's in-task verifier grades
+    each trial. ``min_solved`` of the subset is the ci-nightly gate (``_qb2_solved_score``).
+    ``agent_config`` is merged into mini-swe-agent's config (``agent`` section; the ``model``
+    section carries the sampling). ``agent_timeout_sec`` None keeps each task's own limit
+    (times ``timeout_multiplier``).
+
+    Two leak protections, on by default (turn one off only to reproduce an old, leaky score):
+
+    - ``history_cut``: the original task images hold the upstream repository's full history,
+      including each task's fix commit. Before the agent starts, every commit, ref, tag,
+      reflog and object past the task's base commit is removed; the verifier rebuilds the
+      gold test files from the task's ``test_patch`` (llm_module/agentic/swe_bench_pro_*.sh).
+    - ``agent_no_network``: the agent phase runs with Harbor's own
+      ``[agent] network_mode = "no-network"`` (set in a local copy of the pinned tasks,
+      llm_module/agentic/agent_no_network.py) and only the inference server allowed, so
+      the fix cannot be fetched from GitHub either. Agent setup and the verifier keep the
+      task's network.
+    """
+    subset = list(task_subset)
+    config: Dict[str, Any] = dict(agent_config or {})
+    model = dict(config.pop("model", {}))
+    model["model_kwargs"] = {
+        **model.get("model_kwargs", {}),
+        "temperature": sampling.temperature,
+        **sampling.openai_kwargs(),
+    }
+    config["model"] = model
+    return EvalTask(
+        task_name="swe_bench_pro",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
+        agentic_eval_config=HarborEvalConfig(
+            dataset="scale-ai/swe-bench-pro",
+            dataset_ref=SWE_BENCH_PRO_DATASET_REF,
+            agent="mini-swe-agent",
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            agent_timeout_sec=agent_timeout_sec,
+            timeout_multiplier=timeout_multiplier,
+            agent_setup_timeout_multiplier=agent_setup_timeout_multiplier,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": config,
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+            swe_bench_pro_history_cut=history_cut,
+            agent_no_network=agent_no_network,
+            allow_agent_endpoint=agent_no_network,
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
     )
 
 
@@ -1315,6 +1479,89 @@ def _qb2_swe_bench_verified_task(
             EvalLimitMode.CI_NIGHTLY: len(subset),
         },
     )
+
+
+# Nemotron-Labs-Cascade-3-30B-A3B card sampling (temperature 1.0, top_p 0.95, top_k off: the server's
+# generation default); chat_template_kwargs not sent, so the template's default (thinking on) applies, as in
+# the bring-up's evals.
+_CASCADE3_30B_SAMPLING = _QB2Sampling(temperature=1.0, top_p=0.95)
+# The bring-up's agent settings for both agentic suites: mini-swe-agent's stock config, at most 250
+# steps, 180 s per shell command, 65536 tokens per call, no cost limit.
+_CASCADE3_30B_MINI_CONFIG = {
+    "agent": {"step_limit": 250, "cost_limit": 0},
+    "environment": {"timeout": 180},
+}
+_cascade3_30b_tb = _qb2_terminal_bench_2_1_task(
+    sampling=_CASCADE3_30B_SAMPLING,
+    max_input_tokens=262144,
+    max_output_tokens=64 * 1024,
+    task_subset=_CASCADE3_30B_TERMINAL_BENCH_2_1_TASKS,
+    llm_timeout_sec=2 * 60 * 60,
+    n_concurrent_trials=1,
+    min_solved=3,
+)
+# Both agentic suites run mini-swe-agent inside the task container, with the LiteLLM Harbor installs there
+# (unpinned). On Alpine images (protonmail, newer teleport) that LiteLLM segfaults at its first call while it
+# fetches its remote cost map: 4 trials of run 52332203457 died 4 s after start. The bring-up's worker set
+# the same variable; cost tracking is off here anyway (cost_limit 0).
+_CASCADE3_30B_AGENT_ENV = {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}
+_CASCADE3_30B_TERMINAL_BENCH_2_1_REF = (
+    "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
+)
+# Terminal-Bench 2.1 as the bring-up ran it: mini-swe-agent 2.4.6 alone (the card also names Claude Code),
+# one task at a time, each task's own agent, verifier and build limits (no flat 2 h, no multiplier).
+_CASCADE3_30B_TERMINAL_BENCH_2_1_TASK = replace(
+    _cascade3_30b_tb,
+    agentic_eval_config=replace(
+        _cascade3_30b_tb.agentic_eval_config,
+        # Pinned: the digest run 52332203457 resolved (= latest on 2026-12-29); all 10 names found once.
+        dataset_ref=_CASCADE3_30B_TERMINAL_BENCH_2_1_REF,
+        agent="mini-swe-agent",
+        agent_timeout_sec=None,
+        timeout_multiplier=None,
+        agent_env={
+            **_cascade3_30b_tb.agentic_eval_config.agent_env,
+            **_CASCADE3_30B_AGENT_ENV,
+        },
+        agent_kwargs={
+            "version": "2.4.6",
+            "max_tokens": 64 * 1024,
+            "config": {
+                **_CASCADE3_30B_MINI_CONFIG,
+                "model": {
+                    "model_kwargs": {
+                        "temperature": _CASCADE3_30B_SAMPLING.temperature,
+                        **_CASCADE3_30B_SAMPLING.openai_kwargs(),
+                    }
+                },
+            },
+        },
+    ),
+)
+# SWE-bench Pro V1 as the bring-up ran it: mini-swe-agent 2.1.0, 250 steps, 180 s per command, 7200 s per
+# task, 6 tasks at a time; the verifier keeps each task's own limit. The shared helper's leak protections stay
+# on (history cut to the base commit, no network for the agent): the bring-up also cut the history.
+_cascade3_30b_swe = _qb2_swe_bench_pro_task(
+    sampling=_CASCADE3_30B_SAMPLING,
+    task_subset=_CASCADE3_30B_SWE_BENCH_PRO_TASKS,
+    min_solved=10,
+    max_tokens=64 * 1024,
+    agent_version="2.1.0",
+    agent_config=_CASCADE3_30B_MINI_CONFIG,
+    agent_timeout_sec=2 * 60 * 60,
+    llm_timeout_sec=2 * 60 * 60,
+    n_concurrent_trials=6,
+)
+_CASCADE3_30B_SWE_BENCH_PRO_TASK = replace(
+    _cascade3_30b_swe,
+    agentic_eval_config=replace(
+        _cascade3_30b_swe.agentic_eval_config,
+        agent_env={
+            **_cascade3_30b_swe.agentic_eval_config.agent_env,
+            **_CASCADE3_30B_AGENT_ENV,
+        },
+    ),
+)
 
 
 _eval_config_list = [
@@ -15063,6 +15310,69 @@ _eval_config_list = [
                 sampling=_NANBEIGE_AGENTIC_SAMPLING,
                 max_tokens=32 * 1024,
             ),
+        ],
+    ),
+    # nvidia/Nemotron-Labs-Cascade-3-30B-A3B (nemotron-cascade3-30b-qb2, the repo's only profile): the
+    # release gates (owner, Dec 28), fixed before any CI run: GPQA Diamond all 198 questions >= 160
+    # (0.95 x the card's 84.8 %, rounded up), SWE-bench Pro V1 its 30 tasks >= 10 solved, Terminal-Bench
+    # 2.1 its 10 tasks >= 3 solved (the gates count the audited number, see the PR). One try per task.
+    EvalConfig(
+        hf_model_repo="nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+        tasks=[
+            EvalTask(
+                # All 198 questions in every mode but smoke, up to 131072 generated tokens per question
+                # (the bring-up's cap), 7 at a time as in the bring-up, card sampling, thinking on (the
+                # server default). The bring-up's full runs: 152 and 156 on older builds, 161 on the
+                # release build.
+                task_name="r1_gpqa_diamond",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    published_score=84.8,
+                    published_score_ref="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=100.0 * 160 / 198,
+                            ref="CI gate: at least 160 of 198 (0.95 x card 84.8 % = 159.5, rounded up)",
+                            tolerance=0.0,
+                            min_correct=160,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=7,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 21600,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 131072,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    # top_k off, as the bring-up sent it (-1) and as the card samples. Without it the
+                    # lm-eval task's own top_k 40 is sent (run 52332203457): other sampling than the
+                    # bring-up, and an explicit bounded top_k takes this model's host-sampling path
+                    # (max_device_top_k 1), which made GPQA 5.0 h instead of 2.8 h.
+                    "top_k": -1,
+                },
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            _CASCADE3_30B_TERMINAL_BENCH_2_1_TASK,
+            _CASCADE3_30B_SWE_BENCH_PRO_TASK,
         ],
     ),
     # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2, the repo's only profile; the Astra re-bring-up):

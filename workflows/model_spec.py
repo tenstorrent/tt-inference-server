@@ -640,6 +640,18 @@ inkling2_mini_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_INKLING_REVISION,
 )
 
+# nvidia/Nemotron-Labs-Cascade-3-30B-A3B on QB2 (4 chips): the vllm phase of the agentic-models package
+# nemotron_cascade_3_30b_a3b (bring-up on tt-metal 57d4ca8d, ported to the agentic-models main pins 0c3520b3; no patch of its own).
+# Its own revision: until the agentic-models PR merges, the PR head; after the merge, the merge commit.
+AGENTIC_MODELS_NEMOTRON_CASCADE3_REVISION = "2e8e98b617e6bd48af9291356d7f1b7a2b8a0c5f"
+nemotron_cascade3_30b_qb2_impl = ImplSpec(
+    impl_id="nemotron_cascade3_30b_qb2",
+    impl_name="nemotron-cascade3-30b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nemotron_cascade_3_30b_a3b/vllm",
+    code_revision=AGENTIC_MODELS_NEMOTRON_CASCADE3_REVISION,
+)
+
 # google/gemma-4-12B-it TP2 on one p300 card (1x2 mesh): its own agentic-models package
 # gemma_4_12b_it_p300, separate from the QB2 package gemma_4_12b_it above.
 # agentic-models #575 (merged as b60ec2c4).
@@ -752,6 +764,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "qwen4_35b_a3b_p300": qwen4_35b_a3b_p300_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
+    "nemotron_cascade3_30b_qb2": nemotron_cascade3_30b_qb2_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
     "nemochonk_nano_qb2": nemochonk_nano_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,

@@ -10567,6 +10567,43 @@
             }
         ]
     },
+    "nvidia/Nemotron-Labs-Cascade-3-30B-A3B": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the other QB2 agentic-models entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the untied LM head (input embedding excluded); parameters from config.json at 382ac0c7: 52 layers = 23 Mamba-2 (38.74M each) + 6 attention (23.40M) + 23 MoE (128 routed experts of 9.98M, 6 active, one 19.96M shared expert, 0.34M router) + LM head 352.3M.",
+                    "per decoded token 3.228B params read = 6.457 GB bf16, 1.614 GB per chip = 2.882 ms per step = 347.0 t/s/u.",
+                    "TTFT (MoE convention, as K2-Horizon-MoVA and Inkling): one full read of all weights a 127-token prompt touches, 31.225B params = 62.45 GB bf16, 15.61 GB per chip = 27.88 ms.",
+                    "theoretical sets the functional (10% = 34.7 t/s/u, 10x = 278.8 ms) and complete (50% = 173.5 t/s/u, 2x = 55.8 ms) tiers; the release gate (owner, run_spec.json) is COMPLETE, >= 174 t/s/u and <= 56 ms. The measured block gates only at TOP_PERF (tolerance 0.3).",
+                    "Measured (to be replaced by the release run's numbers): bring-up build 6b99aafd2d2 through the server on qb2-120-p04t04, 2026-12-27, 128/128 c1, five streams after warm-up: first token 48.93 ms, 190.0 t/s/u (fresh-server repeat 49.0 ms, 190.0; a run with CPU load on the host 56.0 ms, 188.8).",
+                    "Tier: COMPLETE as the owner's gate; the bring-up margin is 9.5% on decode and 12.2% on first token, under the runbook's 15% for claiming COMPLETE, stated in the PR."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "nemotron_cascade3_30b_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 27.88,
+                        "tput_user": 347.0,
+                        "tput": 347.0
+                    },
+                    "measured": {
+                        "ttft_ms": 48.9,
+                        "tput_user": 190.0,
+                        "tput": 190.0,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
     "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
         "p300x2": [
             {
