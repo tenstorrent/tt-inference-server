@@ -349,6 +349,15 @@ class HarborEvalConfig:
     # agent egress (``[agent] network_mode = "no-network"``, e.g. DeepSWE):
     # the endpoint's host joins Harbor's run-specific agent allowlist.
     allow_agent_endpoint: bool = False
+    # SWE-bench Pro (docker environment): cut each task repository to its base
+    # commit before the agent starts; the verifier rebuilds the gold test files
+    # from the task's test_patch (llm_module/agentic/swe_bench_pro_history_cut.sh).
+    swe_bench_pro_history_cut: bool = False
+    # Block the agent's network during the agent phase only (Harbor's own
+    # ``[agent] network_mode = "no-network"``, set in a local copy of the pinned
+    # tasks: llm_module/agentic/agent_no_network.py). Needs dataset_ref, exact
+    # task_names and allow_agent_endpoint.
+    agent_no_network: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base
     # image every trial's environment build starts FROM: concurrent trials
@@ -364,6 +373,14 @@ class HarborEvalConfig:
     # labelled ApiRateLimitError and dropped although it finished and was
     # graded. Leave False for benchmarks whose references used Harbor's score.
     score_all_trials: bool = False
+    # Before the run, check that every requested task name is in the dataset at
+    # dataset_ref, and fail the eval naming the missing ones (Harbor matches
+    # names case-sensitively and drops a name that matches nothing while the
+    # others run: llm_module/agentic/dataset_task_names.py). Score from each
+    # trial's verifier reward over the requested trials (task_names, capped by
+    # n_tasks, times n_attempts): a task that did not run, crashed or has no
+    # reward counts as not solved. Needs dataset_ref and exact task_names.
+    score_requested_tasks: bool = False
 
 
 TerminalBenchEvalConfig = HarborEvalConfig
@@ -1143,6 +1160,18 @@ _MUSE_GLIMMER15_DEEPSWE_TASKS = (
 _TERMINAL_BENCH_2_1_N_TASKS = 89
 _THINKING_ON = {"enable_thinking": True}
 
+# scale-ai/swe-bench-pro on the Harbor Hub (the 731 V1 tasks), revision 2: the content digest
+# whose task hashes equal the tencent/Hy4.1-flash bring-up's local copies of its tasks.
+SWE_BENCH_PRO_DATASET_REF = (
+    "sha256:88411d32ff27e53a4c1a7e29f0c2aeba180c8e5d60f221cab5ed56325f33549d"
+)
+
+# Agent environment of every SWE-bench Pro run. LiteLLM (mini-swe-agent's client, 1.115.1)
+# downloads its model cost map from GitHub at the first call unless told to use the copy it
+# ships: on the musl (Alpine) task images that download segfaults (exit 139, e.g.
+# protonmail/webclients), and with the agent's network blocked it retries and times out.
+SWE_BENCH_PRO_AGENT_ENV = {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}
+
 
 @dataclass(frozen=True)
 class _QB2Sampling:
@@ -1329,6 +1358,97 @@ def _qb2_terminal_bench_2_1_task(
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
         ),
         limit_samples_map=limit_samples_map,
+    )
+
+
+def _qb2_swe_bench_pro_task(
+    *,
+    sampling: _QB2Sampling,
+    task_subset,
+    min_solved: int,
+    max_tokens: int = 32 * 1024,
+    agent_version: str = MINI_SWE_AGENT_VERSION,
+    agent_config: Optional[Dict[str, Any]] = None,
+    agent_timeout_sec: Optional[int] = None,
+    timeout_multiplier: Optional[float] = None,
+    agent_setup_timeout_multiplier: Optional[float] = None,
+    llm_timeout_sec: int = 60 * 60,
+    n_concurrent_trials: int = 4,
+    smoke_test_limit: int = 1,
+    history_cut: bool = True,
+    agent_no_network: bool = True,
+    agent_env: Optional[Dict[str, str]] = None,
+) -> EvalTask:
+    """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
+    mini-swe-agent, one attempt per task, the subset in every mode.
+
+    Task names are exact ``scale-ai/instance_<...>`` names. Harbor's in-task verifier grades
+    each trial. ``min_solved`` of the subset is the ci-nightly gate (``_qb2_solved_score``).
+    ``agent_config`` is merged into mini-swe-agent's config (``agent`` section; the ``model``
+    section carries the sampling). ``agent_timeout_sec`` None keeps each task's own limit
+    (times ``timeout_multiplier``).
+
+    Two leak protections, on by default (turn one off only to reproduce an old, leaky score):
+
+    - ``history_cut``: the original task images hold the upstream repository's full history,
+      including each task's fix commit. Before the agent starts, every commit, ref, tag,
+      reflog and object past the task's base commit is removed; the verifier rebuilds the
+      gold test files from the task's ``test_patch`` (llm_module/agentic/swe_bench_pro_*.sh).
+    - ``agent_no_network``: the agent phase runs with Harbor's own
+      ``[agent] network_mode = "no-network"`` (set in a local copy of the pinned tasks,
+      llm_module/agentic/agent_no_network.py) and only the inference server allowed, so
+      the fix cannot be fetched from GitHub either. Agent setup and the verifier keep the
+      task's network.
+
+    Always on: every name in ``task_subset`` must be in the pinned dataset (else the eval
+    fails before any trial, naming the missing ones; Hub names are lower case and Harbor
+    matches case-sensitively), and the score is solved / requested, a task that did not
+    run or crashed counting as not solved. ``agent_env`` adds to the agent's environment;
+    ``LITELLM_LOCAL_MODEL_COST_MAP=True`` is set by default: LiteLLM otherwise downloads
+    its model cost map at the first call, which segfaults (exit 139) on the musl (Alpine)
+    task images and only times out when the agent's network is blocked.
+    """
+    subset = list(task_subset)
+    config: Dict[str, Any] = dict(agent_config or {})
+    model = dict(config.pop("model", {}))
+    model["model_kwargs"] = {
+        **model.get("model_kwargs", {}),
+        "temperature": sampling.temperature,
+        **sampling.openai_kwargs(),
+    }
+    config["model"] = model
+    return EvalTask(
+        task_name="swe_bench_pro",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
+        agentic_eval_config=HarborEvalConfig(
+            dataset="scale-ai/swe-bench-pro",
+            dataset_ref=SWE_BENCH_PRO_DATASET_REF,
+            agent="mini-swe-agent",
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            agent_timeout_sec=agent_timeout_sec,
+            timeout_multiplier=timeout_multiplier,
+            agent_setup_timeout_multiplier=agent_setup_timeout_multiplier,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": config,
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+            agent_env={**SWE_BENCH_PRO_AGENT_ENV, **(agent_env or {})},
+            swe_bench_pro_history_cut=history_cut,
+            agent_no_network=agent_no_network,
+            allow_agent_endpoint=agent_no_network,
+            score_requested_tasks=True,
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
     )
 
 
