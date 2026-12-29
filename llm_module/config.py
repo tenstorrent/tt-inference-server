@@ -87,6 +87,11 @@ class ServerConnection:
     # repo (e.g. moonshotai/Kimi-* ships a custom tokenizer). Driven per
     # model from the spec metadata; off by default for safety.
     tokenizer_trust_remote_code: bool = False
+    # Local tokenizer directory the vLLM benchmark client uses for every sweep
+    # point (``--tokenizer``), from the spec's
+    # ``metadata.benchmark_tokenizer_files``; empty: the client keeps its
+    # default (the ``model`` name, or ``tokenizer`` for token-timing points).
+    benchmark_tokenizer: str = ""
     # Extra Prometheus ``/metrics`` endpoints (cpp_server workers) scraped
     # by AIPerf via ``--server-metrics``, in addition to the load target in
     # ``base_url``. Read by both the prefix-cache and agentic-traces

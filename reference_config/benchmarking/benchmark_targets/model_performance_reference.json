@@ -8512,6 +8512,45 @@
             }
         ]
     },
+    "Qwen/Qwen4-35B-A3B": {
+        "p300": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the QB2 agentic-models entries; the release sweep is reported ungated. Single-card (P300, one p300 card = 2 chips, mesh 1x2) agentic-models entry.",
+                    "Theoretical: bf16 weight-streaming roofline on the 2-chip mesh at ~560 GB/s per chip (the P300X2 convention per chip); checkpoint tensor shapes (c93e56b8 safetensors headers):",
+                    "decode reads per token: 30 Gated DeltaNet layers 1.012B + 10 sparse-attention layers 0.286B (q 16.8M, k 1.0M, v 1.0M, o 8.4M, indexer 1.3M) + hyper-connection mixes 0.343B + shared experts and routers 0.147B + PLE projections 0.021B + 8/256 routed experts 1.007B (of 32.21B) + untied LM head 0.509B",
+                    "= 3.32B params = 6.65 GB bf16, 3.32 GB per chip = 5.93 ms per step = 168.5 t/s/u. Excluded: the input embedding (0.509B), the PLE n-gram embedding tables (20.48B, host-side lookups), the vision tower (0.447B) and the MTP head (0.859B).",
+                    "TTFT is MoE-aware rather than two decode steps: a 127-token prompt routes 1016 picks over 256 experts per layer (expected 251.5 distinct), so prefill streams essentially every weight: 3.32B - 1.01B + all 32.21B experts = 34.53B params = 69.1 GB bf16, 34.5 GB per chip = 61.7 ms; prefill emits the first token, so no extra step.",
+                    "The deployed precision streams fewer bytes (bfp8 weights, 1088 bytes per 1024 values).",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers: functional = >= 16.9 t/s/u and <= 617 ms TTFT; complete = >= 84.3 t/s/u and <= 123 ms TTFT; the measured block gates only at TOP_PERF (tolerance 0.3).",
+                    "Measured: bring-up on the p300 of a QB2 host (devices 0,1), release HEAD 609810346f9, 2026-12-20 (REPORT.md section 3): TTFT 160 ms, 11.25 ms/token = 88.9 t/s/u at 128/128 c1; to be replaced by the agentic-models CI benchmarks run.",
+                    "Tier: FUNCTIONAL: decode 88.9 t/s/u meets complete (>= 84.3) but without the 15% margin; TTFT 160 ms is within functional (<= 617) but not complete (<= 123)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "qwen4_35b_a3b_p300",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 61.7,
+                        "tput_user": 168.5,
+                        "tput": 168.5
+                    },
+                    "measured": {
+                        "ttft_ms": 160.0,
+                        "tput_user": 88.9,
+                        "tput": 88.9,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
     "ornith-ai/Ornith-1.5-9B": {
         "p300x2": [
             {
@@ -9419,6 +9458,43 @@
                         "ttft_ms": 54.8,
                         "tput_user": 62.92,
                         "tput": 61.73,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ],
+        "p150": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the QB2 agentic-models entries; the release sweep is reported ungated. First single-chip (P150) agentic-models entry.",
+                    "Theoretical: bf16 weight-streaming roofline on one Blackhole chip at ~560 GB/s, over the decoder plus the LM head (tied to the input embedding, read once per decoded token; the embedding lookup reads one row and is excluded; vision and audio towers not served); config.json arithmetic:",
+                    "attention 2.41B (40 sliding layers x 47.2M: q 15.7M + k 7.9M + v 7.9M + o 15.7M; 8 full layers x 64.9M: q 31.5M + k=v 2.0M + o 31.5M) + MLP 8.49B (48 x 177.0M) + LM head 1.01B",
+                    "= 11.91B params = 23.8 GB bf16 on 1 chip = 42.5 ms per step = 23.5 t/s/u; dense TTFT floor two step-times = 85 ms.",
+                    "All weights of this port are BFP8 (LM head included; about 12.65 GB streamed per step), below the bf16 bytes of the roofline, so the measured decode exceeds the bf16 ceiling.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50%, 2x) tiers; the measured block gates at TOP_PERF (tolerance 0.3, the runner-spread cap of the QB2 entries).",
+                    "Measured: agentic-models Manual QB2 vLLM Test benchmarks run 50882491934 (2026-12-21, qb2-120-p03t02, device p150 device-id 0) of package cda69cf29 on tt-metal 57d4ca8d, 128/128 c1 n=8:",
+                    "TTFT 69.1 ms, TPOT 27.8 ms (36.0 t/s/u), 35.6 tok/s. Bring-up (release commit 9e3b32d36df on tt-metal 37178622, 2026-12-20): 70 ms / 27.8 ms (36.2 t/s/u).",
+                    "Tier: COMPLETE (36.0 >= 11.75 t/s/u, 3.1x margin; TTFT 69.1 <= 170 ms, 2.5x margin)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "gemma4_12b_p150",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 85,
+                        "tput_user": 23.5,
+                        "tput": 23.5
+                    },
+                    "measured": {
+                        "ttft_ms": 69.1,
+                        "tput_user": 36.0,
+                        "tput": 35.6,
                         "tolerance": 0.3
                     }
                 }
@@ -10485,6 +10561,44 @@
                         "ttft_ms": 189.9,
                         "tput_user": 76.55,
                         "tput": 69.2,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
+    },
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the other QB2 agentic-models entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention; MoE: shared weights plus active experts, untied LM head, input embedding, vision tower and MTP layer excluded. Safetensors-header arithmetic (consolidated shards, revision 734979ee):",
+                    "non-routed decoder weights 3.3875B (attention / GDP / DSA mixers, shared experts, routers, latent projections) + routed 28 MoE layers x 512 experts x 6.291M = 90.194B, of which 10 of 512 active = 1.7616B + LM head 0.8053B",
+                    "= 5.954B params read per decoded token = 11.909 GB bf16, 2.977 GB per chip = 5.316 ms per step = 188.1 t/s/u.",
+                    "TTFT (MoE, the K2-Horizon-MoVA / Inkling convention): one full read of the weights a 127-token prompt touches; expected distinct experts per MoE layer 512 x (1 - (1 - 10/512)^127) = 470.2, so 82.83B routed + 3.3875B + 0.8053B = 87.02B = 174.0 GB, 43.5 GB per chip = 77.7 ms.",
+                    "theoretical sets the functional (10% decode, 10x TTFT) and complete (50% = 94.05 t/s/u, 2x = 155.4 ms) tiers; the measured block gates only at TOP_PERF (tolerance 0.3).",
+                    "Measured: agentic-models benchmarks run 51002280967 (2026-12-22, healthy runner qb2-120-p03t02, image vllm-server:0.28.0-57d4ca8d-f6fe76b-260495012441348, AM fbc1e60f7, TTI 94ef3f445), 128/128 c1, n=8: TTFT 38.91 ms, TPOT 5.768 ms = 173.37 t/s/u, 165.85 tok/s including TTFT. It replaces the bring-up's HTTP job 1797713726-3ec97591e2 (m1, 2026-12-20, 3 runs: 41.78 ms, 173.46 t/s/u, 165.37 tok/s).",
+                    "Tier: COMPLETE. On that healthy runner TTFT is 75% under the complete bar (38.91 vs 155.4 ms) and t/s/u 84% over it (173.37 vs 94.05), beyond the 15% margin required on both."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "nemochonk_nano_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 77.7,
+                        "tput_user": 188.1,
+                        "tput": 188.1
+                    },
+                    "measured": {
+                        "ttft_ms": 38.9,
+                        "tput_user": 173.4,
+                        "tput": 165.9,
                         "tolerance": 0.3
                     }
                 }
