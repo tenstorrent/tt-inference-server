@@ -13,14 +13,16 @@ Models with status: TOP_PERF, COMPLETE, or FUNCTIONAL.
 | [Llama-3.3-70B-Instruct](Llama-3.3-70B-Instruct_galaxy.md) | - | - | [🟢 Complete](Llama-3.3-70B-Instruct_galaxy.md) | - | [🟡 Functional](Llama-3.3-70B-Instruct_p150x8.md) | [🟡 Functional](Llama-3.3-70B-Instruct_p150x4.md) | - | [🟡 Functional](Llama-3.3-70B-Instruct_p300x2.md) | - | [🟡 Functional](Llama-3.3-70B-Instruct_t3k.md) | - | - |
 | [Qwen3-32B](Qwen3-32B_galaxy.md) | - | - | [🟢 Complete](Qwen3-32B_galaxy.md) | [🟡 Functional](Qwen3-32B_blackhole_galaxy.md) | [🟡 Functional](Qwen3-32B_p150x8.md) | - | - | [🟡 Functional](Qwen3-32B_p300x2.md) | - | [🟡 Functional](Qwen3-32B_t3k.md) | - | - |
 | [Llama-3.1-8B](Llama-3.1-8B_galaxy.md) | - | - | [🟡 Functional](Llama-3.1-8B_galaxy.md) | - | [🟡 Functional](Llama-3.1-8B_p150x8.md) | - | [🟡 Functional](Llama-3.1-8B_p300.md) | [🟡 Functional](Llama-3.1-8B_p300x2.md) | [🛠️ Experimental](Llama-3.1-8B_p150.md) | [🟢 Complete](Llama-3.1-8B_t3k.md) | [🟢 Complete](Llama-3.1-8B_n150.md) | [🟢 Complete](Llama-3.1-8B_n300.md) |
-| [gemma-4-12B-it](gemma-4-12B-it_blackhole_galaxy.md) | - | - | - | [🟢 Complete](gemma-4-12B-it_blackhole_galaxy.md) | - | - | - | [🟢 Complete](gemma-4-12B-it_p300x2.md) | - | - | - | - |
+| [gemma-4-12B-it](gemma-4-12B-it_blackhole_galaxy.md) | - | - | - | [🟢 Complete](gemma-4-12B-it_blackhole_galaxy.md) | - | - | [🟢 Complete](gemma-4-12B-it_p300.md) | [🟢 Complete](gemma-4-12B-it_p300x2.md) | [🟢 Complete](gemma-4-12B-it_p150.md) | - | - | - |
 | [gemma-4-31B-it](gemma-4-31B-it_blackhole_galaxy.md) | - | - | - | [🟢 Complete](gemma-4-31B-it_blackhole_galaxy.md) | - | - | - | [🟢 Complete](gemma-4-31B-it_p300x2.md) | - | - | - | - |
 | [K2-Horizon-7B](K2-Horizon-7B_p300x2.md) | - | - | - | - | - | - | - | [🟢 Complete](K2-Horizon-7B_p300x2.md) | - | - | - | - |
 | [Mistral-7B-Instruct-v0.3](Mistral-7B-Instruct-v0.3_t3k.md) | - | - | - | - | - | - | - | - | - | [🟢 Complete](Mistral-7B-Instruct-v0.3_t3k.md) | [🟢 Complete](Mistral-7B-Instruct-v0.3_n150.md) | [🟢 Complete](Mistral-7B-Instruct-v0.3_n300.md) |
 | [Muse-Glimmer-30B](Muse-Glimmer-30B_p300x2.md) | - | - | - | - | - | - | - | [🟢 Complete](Muse-Glimmer-30B_p300x2.md) | - | - | - | - |
+| [NemoChonk-Nano-95B-A7B-Preview](NemoChonk-Nano-95B-A7B-Preview_p300x2.md) | - | - | - | - | - | - | - | [🟢 Complete](NemoChonk-Nano-95B-A7B-Preview_p300x2.md) | - | - | - | - |
 | [Qwen3.8-27B](Qwen3.8-27B_p300x2.md) | - | - | - | - | - | - | - | [🟢 Complete](Qwen3.8-27B_p300x2.md) | - | - | - | - |
 | [gemma-4-26B-A4B-it](gemma-4-26B-A4B-it_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](gemma-4-26B-A4B-it_p300x2.md) | - | - | - | - |
 | [granite-4.2-30b](granite-4.2-30b_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](granite-4.2-30b_p300x2.md) | - | - | - | - |
+| [Inkling-2-Mini](Inkling-2-Mini_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](Inkling-2-Mini_p300x2.md) | - | - | - | - |
 | [K2-Horizon-MoVA-36B-A4B](K2-Horizon-MoVA-36B-A4B_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](K2-Horizon-MoVA-36B-A4B_p300x2.md) | - | - | - | - |
 | [Llama-3.1-8B-Instruct](Llama-3.1-8B-Instruct_p300x2.md) | - | - | - | - | - | - | - | [🟡 Functional](Llama-3.1-8B-Instruct_p300x2.md) | - | - | - | - |
 | [Llama-3.2-1B](Llama-3.2-1B_t3k.md) | - | - | - | - | - | - | - | - | - | [🟡 Functional](Llama-3.2-1B_t3k.md) | [🟡 Functional](Llama-3.2-1B_n150.md) | [🟡 Functional](Llama-3.2-1B_n300.md) |
