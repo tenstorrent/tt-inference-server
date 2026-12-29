@@ -229,14 +229,26 @@ impl Producer for MemoryBus {
         }
 
         let mut d = Delivery {
-            partition: 0,
+            partition: if self.queue_mode {
+                super::rabbit::AMQP_DELIVERY
+            } else {
+                0
+            },
             offset: 0,
             timestamp_ms: Some(rec.timestamp_ms),
             key: Some(rec.key.clone()),
             headers: rec.headers.clone(),
             payload: rec.payload.clone(),
         };
-        if is_completion {
+        if is_completion && self.queue_mode {
+            let instance = rec
+                .headers
+                .get_str(crate::envelope::key::REPLY_TO)
+                .unwrap_or_default();
+            let key = super::rabbit::reply_key(&rec.topic, instance)
+                .map_err(|e| SendError::Failed(e.into()))?;
+            let _ = self.cast(&key).tx.send(d.clone());
+        } else if is_completion {
             let p = rec.partition.unwrap_or(0).max(0) as usize % inner.completion_partitions;
             d.partition = p as i32;
             d.offset = inner.reply_offsets[p].fetch_add(1, Ordering::Relaxed);
@@ -397,9 +409,16 @@ impl Bus for MemoryBus {
 
     async fn completions(
         &self,
-        topic: &str,
-        partition: i32,
+        reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError> {
+        let topic = reply.topic.as_ref();
+        if self.queue_mode {
+            let key = super::rabbit::reply_key(topic, &reply.instance).map_err(BusError::new)?;
+            return self.broadcast(&key).await;
+        }
+        let partition = reply
+            .partition
+            .ok_or_else(|| BusError::new("missing Kafka reply partition"))?;
         if topic != self.inner.completions_topic {
             return Err(BusError::new(format!(
                 "{topic} is not the completions topic"
@@ -493,12 +512,37 @@ mod tests {
         }
     }
 
+    fn address(partition: Option<i32>, instance: &str) -> crate::envelope::ReplyAddress {
+        crate::envelope::ReplyAddress {
+            topic: "done".into(),
+            partition,
+            instance: instance.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn rabbit_replies_reach_only_the_addressed_sender() {
+        let bus = MemoryBus::new("done", 1).queue_mode(true);
+        let a = bus.completions(&address(None, "sender-a")).await.unwrap();
+        let b = bus.completions(&address(None, "sender-b")).await.unwrap();
+        for name in ["sender-a", "sender-b"] {
+            let mut reply = record("done", name, None);
+            reply.headers.push(
+                crate::envelope::key::REPLY_TO,
+                Bytes::from_static(name.as_bytes()),
+            );
+            bus.send(reply).await.unwrap();
+        }
+        assert_eq!(a.recv().await.unwrap().payload, "payload-sender-a");
+        assert_eq!(b.recv().await.unwrap().payload, "payload-sender-b");
+    }
+
     #[tokio::test]
     async fn completions_reach_every_reader_of_that_partition_only() {
         let bus = MemoryBus::new("done", 4);
-        let a = bus.completions("done", 2).await.unwrap();
-        let b = bus.completions("done", 2).await.unwrap();
-        let other = bus.completions("done", 3).await.unwrap();
+        let a = bus.completions(&address(Some(2), "sender")).await.unwrap();
+        let b = bus.completions(&address(Some(2), "sender")).await.unwrap();
+        let other = bus.completions(&address(Some(3), "sender")).await.unwrap();
         bus.send(record("done", "k", Some(2))).await.unwrap();
         assert_eq!(a.recv().await.unwrap().payload, "payload-k");
         assert_eq!(b.recv().await.unwrap().payload, "payload-k");
@@ -523,7 +567,7 @@ mod tests {
     async fn a_reader_only_sees_what_is_sent_after_it_started() {
         let bus = MemoryBus::new("done", 2);
         bus.send(record("done", "early", Some(0))).await.unwrap();
-        let late = bus.completions("done", 0).await.unwrap();
+        let late = bus.completions(&address(Some(0), "sender")).await.unwrap();
         bus.send(record("done", "later", Some(0))).await.unwrap();
         assert_eq!(late.recv().await.unwrap().payload, "payload-later");
     }

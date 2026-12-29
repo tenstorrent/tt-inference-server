@@ -463,7 +463,15 @@ async fn a_priority_lane_is_not_held_up_by_a_backlog_in_the_normal_lane() {
 async fn an_invalid_envelope_is_answered_when_its_reply_address_is_intact() {
     let h = Harness::builder().start().await;
     let completions_topic = h.config.completions.topic.clone();
-    let replies = h.bus.completions(&completions_topic, 2).await.unwrap();
+    let replies = h
+        .bus
+        .completions(&request_portal::envelope::ReplyAddress {
+            topic: completions_topic.as_str().into(),
+            partition: Some(2),
+            instance: "ghost".into(),
+        })
+        .await
+        .unwrap();
 
     let mut headers = Headers::default();
     for (k, v) in [

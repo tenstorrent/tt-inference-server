@@ -15,10 +15,17 @@ use tokio::sync::{Mutex, watch};
 
 pub(crate) const AMQP_DELIVERY: i32 = -1;
 
+pub(super) fn reply_key(topic: &str, instance: &str) -> Result<String, &'static str> {
+    let key = format!("{topic}:{instance}");
+    if instance.is_empty() || key.len() > 255 {
+        return Err("missing RabbitMQ sender instance or reply key exceeds 255 bytes");
+    }
+    Ok(key)
+}
+
 pub struct RabbitBus {
     connection: Connection,
     publisher: Arc<Publisher>,
-    partitions: usize,
     pub(super) fatal: Arc<kafka::Fatal>,
 }
 struct Publisher {
@@ -91,7 +98,6 @@ impl RabbitBus {
                 completion: config.completions.topic.clone(),
                 dlq: config.processor.dead_letter_topic.clone(),
             }),
-            partitions: config.completions.partitions as usize,
             fatal: Default::default(),
         }))
     }
@@ -258,22 +264,16 @@ impl Bus for RabbitBus {
     }
     async fn completions(
         &self,
-        topic: &str,
-        partition: i32,
+        reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError> {
-        self.subscribe(&format!("{topic}:{partition}"), None)
-            .await
-            .map_err(BusError::new)
+        let key = reply_key(&reply.topic, &reply.instance).map_err(BusError::new)?;
+        self.subscribe(&key, None).await.map_err(BusError::new)
     }
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {
         self.subscribe(topic, None).await.map_err(BusError::new)
     }
-    async fn partition_count(&self, topic: &str) -> Result<usize, BusError> {
-        Ok(if topic == self.publisher.completion {
-            self.partitions
-        } else {
-            1
-        })
+    async fn partition_count(&self, _: &str) -> Result<usize, BusError> {
+        Err(BusError::new("RabbitMQ does not use partitions"))
     }
     async fn missing_topics(&self, topics: &[String]) -> Result<Vec<String>, BusError> {
         let ch = self
@@ -339,17 +339,18 @@ pub(crate) fn decode(data: Vec<u8>, tag: i64) -> Option<Delivery> {
 #[async_trait]
 impl Producer for Publisher {
     async fn send(&self, r: OutRecord) -> Result<(), SendError> {
-        if r.partition.is_some() && !r.headers.is_empty() && r.topic.as_ref() != self.completion {
+        use crate::envelope::{KIND_COMPLETION, key};
+        let completion = r.headers.get_str(key::KIND) == Some(KIND_COMPLETION);
+        if completion != (r.topic.as_ref() == self.completion) {
             return Err(SendError::Failed("invalid completion destination".into()));
         }
         let durable = self.queues.iter().any(|q| q == r.topic.as_ref());
-        let key = if r.topic.as_ref() == self.completion {
-            format!(
-                "{}:{}",
-                r.topic,
-                r.partition
-                    .ok_or_else(|| SendError::Failed("missing completion partition".into()))?
+        let key = if completion {
+            reply_key(
+                &self.completion,
+                r.headers.get_str(key::REPLY_TO).unwrap_or_default(),
             )
+            .map_err(|e| SendError::Failed(e.into()))?
         } else {
             r.topic.to_string()
         };
@@ -483,6 +484,14 @@ impl Consumer for Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replies_use_the_exact_sender_key() {
+        assert_eq!(reply_key("done", "sender-1").unwrap(), "done:sender-1");
+        assert!(reply_key("done", "").is_err());
+        assert!(reply_key("done", &"s".repeat(250)).is_ok());
+        assert!(reply_key("done", &"s".repeat(251)).is_err());
+    }
+
     #[test]
     fn binary_round_trip() {
         let mut h = Headers::default();

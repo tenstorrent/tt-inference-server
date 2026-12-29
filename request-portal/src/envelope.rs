@@ -4,7 +4,7 @@
 //! The envelope: how an HTTP call travels over the bus, and how its result
 //! comes back.
 //!
-//! An envelope is one Kafka record. The **value is the HTTP body, byte for
+//! Kafka carries one envelope per record. The **value is the HTTP body, byte for
 //! byte**: it is never parsed, re-encoded or base64-wrapped, so a 30 MB image
 //! request costs one copy into the producer's buffer and nothing else, and
 //! `rpk topic consume` shows exactly what the client sent. Everything else is
@@ -20,7 +20,7 @@
 //! | `tt-path`, `tt-query`  | the target, normalized path and raw query          |
 //! | `tt-route`             | the route that chose the topic (diagnostic)        |
 //! | `tt-deadline`          | unix ms after which nobody is waiting              |
-//! | `tt-reply-topic`/`-partition`/`-to` | where the completion goes and for whom |
+//! | `tt-reply-topic`/`-partition`/`-to` | destination and sender (partition only on Kafka) |
 //! | `tt-job`, `tt-probe`   | a call about a job: its kind, and the path that says whether a server holds the job |
 //! | `h-<name>`             | an HTTP request header                             |
 //!
@@ -78,7 +78,7 @@ pub mod key {
 }
 
 const KIND_REQUEST: &str = "request";
-const KIND_COMPLETION: &str = "completion";
+pub(crate) const KIND_COMPLETION: &str = "completion";
 const KIND_PRESENCE: &str = "presence";
 
 /// The longest `tt-detail` a completion carries; it is for humans and logs.
@@ -172,12 +172,11 @@ fn push_http_headers(out: &mut Headers, headers: &[(HeaderName, HeaderValue)]) {
     }
 }
 
-/// Where a completion goes: one partition of the completions topic, and the
-/// sender instance that reads it.
+/// RabbitMQ routes to the sender instance. Only Kafka uses a partition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyAddress {
     pub topic: Arc<str>,
-    pub partition: i32,
+    pub partition: Option<i32>,
     pub instance: Arc<str>,
 }
 
@@ -234,10 +233,9 @@ impl RequestEnvelope {
             key::REPLY_TOPIC,
             Bytes::copy_from_slice(self.reply.topic.as_bytes()),
         );
-        h.push(
-            key::REPLY_PARTITION,
-            Bytes::from(self.reply.partition.to_string()),
-        );
+        if let Some(partition) = self.reply.partition {
+            h.push(key::REPLY_PARTITION, Bytes::from(partition.to_string()));
+        }
         h.push(
             key::REPLY_TO,
             Bytes::copy_from_slice(self.reply.instance.as_bytes()),
@@ -286,7 +284,7 @@ impl RequestEnvelope {
             query,
             route: h.get_str(key::ROUTE).map(str::to_string),
             deadline_ms: number(h, key::DEADLINE)?,
-            reply: reply_address(h)?,
+            reply: reply_address(d)?,
             headers: http_headers(h)?,
             body: d.payload.clone(),
             job: match h.get_str(key::JOB) {
@@ -320,15 +318,21 @@ impl RequestEnvelope {
     /// Whatever can be recovered of an envelope that does not decode, so the
     /// processor can still tell the caller instead of leaving it to time out.
     pub fn salvage_reply(d: &Delivery) -> Option<(Uuid, ReplyAddress)> {
-        Some((parse_id(&d.headers).ok()?, reply_address(&d.headers).ok()?))
+        Some((parse_id(&d.headers).ok()?, reply_address(d).ok()?))
     }
 }
 
-fn reply_address(h: &Headers) -> Result<ReplyAddress, EnvelopeError> {
-    let partition: i32 = number(h, key::REPLY_PARTITION)?;
-    if partition < 0 {
-        return Err(invalid(key::REPLY_PARTITION, "must not be negative"));
-    }
+fn reply_address(d: &Delivery) -> Result<ReplyAddress, EnvelopeError> {
+    let h = &d.headers;
+    let partition = if d.partition == crate::bus::rabbit::AMQP_DELIVERY {
+        None
+    } else {
+        let p: i32 = number(h, key::REPLY_PARTITION)?;
+        if p < 0 {
+            return Err(invalid(key::REPLY_PARTITION, "must not be negative"));
+        }
+        Some(p)
+    };
     Ok(ReplyAddress {
         topic: text(h, key::REPLY_TOPIC)?.into(),
         partition,
@@ -508,7 +512,7 @@ impl Completion {
         push_http_headers(&mut h, &self.headers);
         OutRecord {
             topic: to.topic.clone(),
-            partition: Some(to.partition),
+            partition: to.partition,
             key: id,
             headers: h,
             payload: self.body.clone(),
@@ -578,7 +582,7 @@ mod tests {
     fn reply() -> ReplyAddress {
         ReplyAddress {
             topic: "request-portal.completions".into(),
-            partition: 7,
+            partition: Some(7),
             instance: "sender-a".into(),
         }
     }
@@ -624,6 +628,22 @@ mod tests {
             headers: r.headers,
             payload: r.payload,
         }
+    }
+
+    #[test]
+    fn rabbit_request_and_completion_need_no_partition() {
+        let mut req = request();
+        req.reply.partition = None;
+        let mut d = delivered(req.clone().into_record("image".into(), 1));
+        assert!(d.headers.get(key::REPLY_PARTITION).is_none());
+        assert!(
+            RequestEnvelope::from_delivery(&d).is_err(),
+            "Kafka needs a partition"
+        );
+        d.partition = crate::bus::rabbit::AMQP_DELIVERY;
+        assert_eq!(RequestEnvelope::from_delivery(&d).unwrap().reply, req.reply);
+        assert_eq!(RequestEnvelope::salvage_reply(&d).unwrap().1, req.reply);
+        assert_eq!(completion().to_record(&req.reply, 2).partition, None);
     }
 
     #[test]
