@@ -643,7 +643,7 @@ inkling2_mini_qb2_impl = ImplSpec(
 # nvidia/Nemotron-Labs-Cascade-3-30B-A3B on QB2 (4 chips): the vllm phase of the agentic-models package
 # nemotron_cascade_3_30b_a3b (bring-up on tt-metal 57d4ca8d, ported to the agentic-models main pins 0c3520b3; no patch of its own).
 # Its own revision: until the agentic-models PR merges, the PR head; after the merge, the merge commit.
-AGENTIC_MODELS_NEMOTRON_CASCADE3_REVISION = "4a091d4013aa93d8c9ce4a3410da03a3c3a8bd50"
+AGENTIC_MODELS_NEMOTRON_CASCADE3_REVISION = "2e8e98b617e6bd48af9291356d7f1b7a2b8a0c5f"
 nemotron_cascade3_30b_qb2_impl = ImplSpec(
     impl_id="nemotron_cascade3_30b_qb2",
     impl_name="nemotron-cascade3-30b-qb2",
