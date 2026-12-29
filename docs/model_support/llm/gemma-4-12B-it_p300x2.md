@@ -9,6 +9,8 @@
 `gemma-4-12B-it` is also supported on hardware:
 
 - [BH Galaxy](gemma-4-12B-it_blackhole_galaxy.md)
+- [BH P300](gemma-4-12B-it_p300.md)
+- [P150](gemma-4-12B-it_p150.md)
 
 ## Quickstart - Deploy gemma-4-12B-it Inference Server on BH QuietBox 2
 
