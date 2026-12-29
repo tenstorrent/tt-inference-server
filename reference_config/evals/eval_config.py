@@ -15204,8 +15204,9 @@ _eval_config_list = [
     ),
     # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2, the repo's only profile; the Astra re-bring-up):
     # GPQA Diamond plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each).
-    # The bring-up's evaluation sampling: temperature 1.0, top_p 1, top_k unset (sampled on device),
-    # reasoning_effort "high" = 0.9, the chat template's default, so no effort is sent.
+    # The bring-up's evaluation sampling: temperature 1.0, top_p 1, top_k off (sampled on device),
+    # reasoning_effort "high" = 0.9, the chat template's default, so no effort is sent. GPQA sends top_k 0
+    # (off) as the bring-up's GPQA run did: without it lm-eval's r1_gpqa_diamond task default top_k 40 goes out.
     EvalConfig(
         hf_model_repo="thinkingmachines/Inkling-2-Mini",
         tasks=[
@@ -15251,6 +15252,7 @@ _eval_config_list = [
                     "do_sample": "true",
                     "temperature": 1.0,
                     "top_p": 1.0,
+                    "top_k": 0,
                 },
                 # ci-nightly: the first 40 questions; all 198 without a limit mode.
                 limit_samples_map={
@@ -15328,6 +15330,8 @@ _eval_config_list = [
                     "do_sample": "true",
                     "temperature": 1.0,
                     "top_p": 1.0,
+                    # top_k off, as the bring-up sent none: without it lm-eval's task default top_k 40 goes out.
+                    "top_k": 0,
                 },
                 # ci-nightly: the first 80 questions; all 198 without a limit mode.
                 limit_samples_map={
