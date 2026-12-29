@@ -139,3 +139,13 @@ def test_terminal_bench_job_is_the_bring_up_setup(tmp_path):
     (agent,) = job["agents"]
     assert agent.get("override_timeout_sec") is None
     _check_bring_up_agent(agent, "2.4.6")
+
+
+def test_agentic_suites_avoid_the_alpine_litellm_crash_and_keep_the_leak_protections():
+    tasks = _tasks()
+    for name in ("swe_bench_pro", "terminal_bench_2_1"):
+        cfg = tasks[name].agentic_eval_config
+        assert cfg.agent_env["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
+    swe = tasks["swe_bench_pro"].agentic_eval_config
+    assert swe.swe_bench_pro_history_cut is True
+    assert swe.agent_no_network is True and swe.allow_agent_endpoint is True

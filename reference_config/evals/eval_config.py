@@ -349,6 +349,15 @@ class HarborEvalConfig:
     # agent egress (``[agent] network_mode = "no-network"``, e.g. DeepSWE):
     # the endpoint's host joins Harbor's run-specific agent allowlist.
     allow_agent_endpoint: bool = False
+    # SWE-bench Pro (docker environment): cut each task repository to its base
+    # commit before the agent starts; the verifier rebuilds the gold test files
+    # from the task's test_patch (llm_module/agentic/swe_bench_pro_history_cut.sh).
+    swe_bench_pro_history_cut: bool = False
+    # Block the agent's network during the agent phase only (Harbor's own
+    # ``[agent] network_mode = "no-network"``, set in a local copy of the pinned
+    # tasks: llm_module/agentic/agent_no_network.py). Needs dataset_ref, exact
+    # task_names and allow_agent_endpoint.
+    agent_no_network: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base
     # image every trial's environment build starts FROM: concurrent trials
@@ -1155,7 +1164,7 @@ _CASCADE3_30B_TERMINAL_BENCH_2_1_TASKS = (
     "terminal-bench/torch-pipeline-parallelism",
 )
 # scale-ai/swe-bench-pro on the Harbor Hub (the 731 V1 tasks), revision 2: the content digest
-# whose task hashes equal the Hy4.1-flash bring-up's local copies of its tasks.
+# whose task hashes equal the tencent/Hy4.1-flash bring-up's local copies of its tasks.
 SWE_BENCH_PRO_DATASET_REF = (
     "sha256:88411d32ff27e53a4c1a7e29f0c2aeba180c8e5d60f221cab5ed56325f33549d"
 )
@@ -1359,14 +1368,29 @@ def _qb2_swe_bench_pro_task(
     llm_timeout_sec: int = 60 * 60,
     n_concurrent_trials: int = 4,
     smoke_test_limit: int = 1,
+    history_cut: bool = True,
+    agent_no_network: bool = True,
 ) -> EvalTask:
     """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
     mini-swe-agent, one attempt per task, the subset in every mode.
 
-    Task names are ``scale-ai/instance_<...>``. Harbor's in-task verifier grades each
-    trial. ``min_solved`` of the subset is the ci-nightly gate. ``agent_config`` is merged into
-    mini-swe-agent's config (``agent`` section; the ``model`` section carries the sampling).
-    ``agent_timeout_sec`` None keeps each task's own limit (times ``timeout_multiplier``).
+    Task names are exact ``scale-ai/instance_<...>`` names. Harbor's in-task verifier grades
+    each trial. ``min_solved`` of the subset is the ci-nightly gate (``_qb2_solved_score``).
+    ``agent_config`` is merged into mini-swe-agent's config (``agent`` section; the ``model``
+    section carries the sampling). ``agent_timeout_sec`` None keeps each task's own limit
+    (times ``timeout_multiplier``).
+
+    Two leak protections, on by default (turn one off only to reproduce an old, leaky score):
+
+    - ``history_cut``: the original task images hold the upstream repository's full history,
+      including each task's fix commit. Before the agent starts, every commit, ref, tag,
+      reflog and object past the task's base commit is removed; the verifier rebuilds the
+      gold test files from the task's ``test_patch`` (llm_module/agentic/swe_bench_pro_*.sh).
+    - ``agent_no_network``: the agent phase runs with Harbor's own
+      ``[agent] network_mode = "no-network"`` (set in a local copy of the pinned tasks,
+      llm_module/agentic/agent_no_network.py) and only the inference server allowed, so
+      the fix cannot be fetched from GitHub either. Agent setup and the verifier keep the
+      task's network.
     """
     subset = list(task_subset)
     config: Dict[str, Any] = dict(agent_config or {})
@@ -1399,6 +1423,9 @@ def _qb2_swe_bench_pro_task(
                 "config": config,
             },
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+            swe_bench_pro_history_cut=history_cut,
+            agent_no_network=agent_no_network,
+            allow_agent_endpoint=agent_no_network,
         ),
         limit_samples_map={
             EvalLimitMode.SMOKE_TEST: smoke_test_limit,
@@ -1473,6 +1500,11 @@ _cascade3_30b_tb = _qb2_terminal_bench_2_1_task(
     n_concurrent_trials=1,
     min_solved=3,
 )
+# Both agentic suites run mini-swe-agent inside the task container, with the LiteLLM Harbor installs there
+# (unpinned). On Alpine images (protonmail, newer teleport) that LiteLLM segfaults at its first call while it
+# fetches its remote cost map: 4 trials of run 52332203457 died 4 s after start. The bring-up's worker set
+# the same variable; cost tracking is off here anyway (cost_limit 0).
+_CASCADE3_30B_AGENT_ENV = {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}
 # Terminal-Bench 2.1 as the bring-up ran it: mini-swe-agent 2.4.6 alone (the card also names Claude Code),
 # one task at a time, each task's own agent, verifier and build limits (no flat 2 h, no multiplier).
 _CASCADE3_30B_TERMINAL_BENCH_2_1_TASK = replace(
@@ -1482,6 +1514,10 @@ _CASCADE3_30B_TERMINAL_BENCH_2_1_TASK = replace(
         agent="mini-swe-agent",
         agent_timeout_sec=None,
         timeout_multiplier=None,
+        agent_env={
+            **_cascade3_30b_tb.agentic_eval_config.agent_env,
+            **_CASCADE3_30B_AGENT_ENV,
+        },
         agent_kwargs={
             "version": "2.4.6",
             "max_tokens": 64 * 1024,
@@ -1494,6 +1530,30 @@ _CASCADE3_30B_TERMINAL_BENCH_2_1_TASK = replace(
                     }
                 },
             },
+        },
+    ),
+)
+# SWE-bench Pro V1 as the bring-up ran it: mini-swe-agent 2.1.0, 250 steps, 180 s per command, 7200 s per
+# task, 6 tasks at a time; the verifier keeps each task's own limit. The shared helper's leak protections stay
+# on (history cut to the base commit, no network for the agent): the bring-up also cut the history.
+_cascade3_30b_swe = _qb2_swe_bench_pro_task(
+    sampling=_CASCADE3_30B_SAMPLING,
+    task_subset=_CASCADE3_30B_SWE_BENCH_PRO_TASKS,
+    min_solved=10,
+    max_tokens=64 * 1024,
+    agent_version="2.1.0",
+    agent_config=_CASCADE3_30B_MINI_CONFIG,
+    agent_timeout_sec=2 * 60 * 60,
+    llm_timeout_sec=2 * 60 * 60,
+    n_concurrent_trials=6,
+)
+_CASCADE3_30B_SWE_BENCH_PRO_TASK = replace(
+    _cascade3_30b_swe,
+    agentic_eval_config=replace(
+        _cascade3_30b_swe.agentic_eval_config,
+        agent_env={
+            **_cascade3_30b_swe.agentic_eval_config.agent_env,
+            **_CASCADE3_30B_AGENT_ENV,
         },
     ),
 )
@@ -15307,19 +15367,7 @@ _eval_config_list = [
                 },
             ),
             _CASCADE3_30B_TERMINAL_BENCH_2_1_TASK,
-            # SWE-bench Pro V1 as the bring-up ran it: mini-swe-agent 2.1.0, 250 steps, 180 s per command,
-            # 7200 s per task, 6 tasks at a time; the verifier keeps each task's own limit.
-            _qb2_swe_bench_pro_task(
-                sampling=_CASCADE3_30B_SAMPLING,
-                task_subset=_CASCADE3_30B_SWE_BENCH_PRO_TASKS,
-                min_solved=10,
-                max_tokens=64 * 1024,
-                agent_version="2.1.0",
-                agent_config=_CASCADE3_30B_MINI_CONFIG,
-                agent_timeout_sec=2 * 60 * 60,
-                llm_timeout_sec=2 * 60 * 60,
-                n_concurrent_trials=6,
-            ),
+            _CASCADE3_30B_SWE_BENCH_PRO_TASK,
         ],
     ),
     # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2, the repo's only profile; the Astra re-bring-up):
