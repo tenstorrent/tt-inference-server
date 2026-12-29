@@ -1505,12 +1505,17 @@ _cascade3_30b_tb = _qb2_terminal_bench_2_1_task(
 # fetches its remote cost map: 4 trials of run 52332203457 died 4 s after start. The bring-up's worker set
 # the same variable; cost tracking is off here anyway (cost_limit 0).
 _CASCADE3_30B_AGENT_ENV = {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}
+_CASCADE3_30B_TERMINAL_BENCH_2_1_REF = (
+    "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
+)
 # Terminal-Bench 2.1 as the bring-up ran it: mini-swe-agent 2.4.6 alone (the card also names Claude Code),
 # one task at a time, each task's own agent, verifier and build limits (no flat 2 h, no multiplier).
 _CASCADE3_30B_TERMINAL_BENCH_2_1_TASK = replace(
     _cascade3_30b_tb,
     agentic_eval_config=replace(
         _cascade3_30b_tb.agentic_eval_config,
+        # Pinned: the digest run 52332203457 resolved (= latest on 2026-12-29); all 10 names found once.
+        dataset_ref=_CASCADE3_30B_TERMINAL_BENCH_2_1_REF,
         agent="mini-swe-agent",
         agent_timeout_sec=None,
         timeout_multiplier=None,

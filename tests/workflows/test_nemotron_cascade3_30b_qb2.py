@@ -149,3 +149,14 @@ def test_agentic_suites_avoid_the_alpine_litellm_crash_and_keep_the_leak_protect
     swe = tasks["swe_bench_pro"].agentic_eval_config
     assert swe.swe_bench_pro_history_cut is True
     assert swe.agent_no_network is True and swe.allow_agent_endpoint is True
+
+
+def test_both_agentic_datasets_are_pinned():
+    tasks = _tasks()
+    assert (
+        tasks["swe_bench_pro"].agentic_eval_config.dataset_ref
+        == SWE_BENCH_PRO_DATASET_REF
+    )
+    tb = tasks["terminal_bench_2_1"].agentic_eval_config
+    assert tb.dataset == "terminal-bench/terminal-bench-2-1"
+    assert tb.dataset_ref.startswith("sha256:7d7bdc1c")
