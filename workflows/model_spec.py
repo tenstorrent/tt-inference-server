@@ -645,7 +645,7 @@ inkling2_mini_qb2_impl = ImplSpec(
 # checkpoint on first start. Architecture TTHYV4FlashTextForCausalLM on the package's served directory
 # (serve/prestart.py through metadata.served_model_dir_builder). Its own revision: until the agentic-models PR
 # merges, the PR head; after the merge, the merge commit.
-AGENTIC_MODELS_HY41_FLASH_REVISION = "5a5798c3eacfb2c534970d3605bd6fba3b4abb07"
+AGENTIC_MODELS_HY41_FLASH_REVISION = "628ff7c8d2fbdade4d5f149c7e6c1d0ae64985bf"
 hy41_flash_qb2_impl = ImplSpec(
     impl_id="hy41_flash_qb2",
     impl_name="hy41-flash-qb2",
