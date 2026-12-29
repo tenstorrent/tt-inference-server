@@ -167,6 +167,10 @@ class HarborRunConfig:
     # starts, and rebuild the gold test files at verification from the task's
     # test_patch (the cut removes the fix commit test.sh checks them out of).
     swe_bench_pro_history_cut: bool = False
+    # Run a local copy of the selected tasks at ``dataset_ref`` whose task.toml
+    # sets ``[agent] network_mode = "no-network"`` (see ``agent_no_network``);
+    # needs ``allow_agent_endpoint``.
+    agent_no_network: bool = False
 
 
 def _apply_mini_swe_agent_defaults(

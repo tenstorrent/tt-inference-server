@@ -141,3 +141,25 @@ def test_history_cut_is_off_for_every_other_harbor_config():
         if getattr(t.agentic_eval_config, "swe_bench_pro_history_cut", False)
     ]
     assert on == [REPO]
+
+
+def test_swe_bench_pro_agent_runs_offline_but_reaches_the_server():
+    cfg = _tasks()["swe_bench_pro"].agentic_eval_config
+    assert cfg.agent_no_network is True
+    assert cfg.allow_agent_endpoint is True
+    assert cfg.dataset_ref == SWE_BENCH_PRO_DATASET_REF
+    assert all(name.startswith("scale-ai/instance_") for name in cfg.task_names)
+    # Terminal-Bench stays as it was: its audit found no leak to block.
+    assert not getattr(
+        _tasks()["terminal_bench_2_1"].agentic_eval_config, "agent_no_network", False
+    )
+
+
+def test_agent_no_network_is_off_for_every_other_harbor_config():
+    on = [
+        repo
+        for repo, cfg in ALL_EVAL_CONFIGS.items()
+        for t in cfg.tasks
+        if getattr(t.agentic_eval_config, "agent_no_network", False)
+    ]
+    assert on == [REPO]

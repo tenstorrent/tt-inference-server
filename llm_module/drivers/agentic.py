@@ -23,6 +23,7 @@ from llm_module.request_overrides import (
 )
 from ..agentic import automation_bench
 from ..agentic.harbor import HarborRunConfig, harbor_python, run as run_harbor
+from ..agentic.agent_no_network import prepare_agent_no_network_dataset
 from ..agentic.local_datasets import prepare_local_dataset
 from ..config import DriverContext, LLMRunConfig, ServerConnection
 from ..parsers.agentic import AgenticEvalParser
@@ -169,6 +170,8 @@ class HarborAgenticDriver(AgenticEvalDriver):
                 dataset_path,
             )
             run_config = replace(run_config, dataset_path=dataset_path)
+        if run_config.agent_no_network:
+            run_config = _agent_no_network_config(run_config, dataset_path)
         rc = run_harbor(run_config)
         return self._load_result(rc, self.result_path(server, context))
 
@@ -386,9 +389,40 @@ def build_harbor_config(
         enforce_agent_deadline=cfg.enforce_agent_deadline,
         allow_agent_endpoint=getattr(cfg, "allow_agent_endpoint", False),
         swe_bench_pro_history_cut=getattr(cfg, "swe_bench_pro_history_cut", False),
+        agent_no_network=getattr(cfg, "agent_no_network", False),
         prepull_images=list(getattr(cfg, "prepull_images", [])),
         venv_python=venv_python,
     )
+
+
+def _agent_no_network_config(
+    run_config: HarborRunConfig, generated: Optional[Path]
+) -> HarborRunConfig:
+    """*run_config* on a local copy of its tasks with the agent phase offline."""
+    if generated is not None:
+        raise ValueError(
+            f"agent_no_network is not supported for the generated dataset {run_config.dataset}"
+        )
+    if not run_config.allow_agent_endpoint:
+        raise ValueError(
+            "agent_no_network needs allow_agent_endpoint: the agent must reach the server"
+        )
+    if run_config.exclude_task_names:
+        raise ValueError("agent_no_network takes exact task_names, no excludes")
+    dataset_path, local_names = prepare_agent_no_network_dataset(
+        run_config.dataset,
+        run_config.dataset_ref,
+        run_config.task_names,
+        harbor_python(run_config),
+    )
+    logger.info(
+        "[agentic] %r runs %s@%s with the agent offline, from %s",
+        run_config.task_name,
+        run_config.dataset,
+        run_config.dataset_ref,
+        dataset_path,
+    )
+    return replace(run_config, dataset_path=dataset_path, task_names=local_names)
 
 
 def resolve_task_names(task: Any, runtime_config: Any = None) -> List[str]:

@@ -353,6 +353,11 @@ class HarborEvalConfig:
     # commit before the agent starts; the verifier rebuilds the gold test files
     # from the task's test_patch (llm_module/agentic/swe_bench_pro_history_cut.sh).
     swe_bench_pro_history_cut: bool = False
+    # Block the agent's network during the agent phase only (Harbor's own
+    # ``[agent] network_mode = "no-network"``, set in a local copy of the pinned
+    # tasks: llm_module/agentic/agent_no_network.py). Needs dataset_ref, exact
+    # task_names and allow_agent_endpoint.
+    agent_no_network: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base
     # image every trial's environment build starts FROM: concurrent trials
@@ -1303,6 +1308,7 @@ def _qb2_swe_bench_pro_task(
     n_concurrent_trials: int = 4,
     smoke_test_limit: int = 1,
     history_cut: bool = False,
+    agent_no_network: bool = False,
 ) -> EvalTask:
     """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
     mini-swe-agent, one attempt per task, the subset in every mode.
@@ -1314,7 +1320,9 @@ def _qb2_swe_bench_pro_task(
     ``history_cut`` removes every commit, ref, tag, reflog and object past the task's base
     commit before the agent starts (the original images hold each task's fix commit); the
     verifier rebuilds the gold test files from the task's test_patch. It does not stop
-    network fetches; the audit stays.
+    network fetches; ``agent_no_network`` does: the agent phase runs with Harbor's
+    ``[agent] network_mode = "no-network"`` (set in a local copy of the pinned tasks) and only
+    the inference server allowed; agent setup and the verifier keep the task's network.
     """
     subset = list(task_subset)
     config: Dict[str, Any] = dict(agent_config or {})
@@ -1348,6 +1356,8 @@ def _qb2_swe_bench_pro_task(
             },
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
             swe_bench_pro_history_cut=history_cut,
+            agent_no_network=agent_no_network,
+            allow_agent_endpoint=agent_no_network,
         ),
         limit_samples_map={
             EvalLimitMode.SMOKE_TEST: smoke_test_limit,
@@ -15264,6 +15274,9 @@ _eval_config_list = [
                 llm_timeout_sec=6 * 60 * 60,
                 n_concurrent_trials=4,
                 history_cut=True,
+                # Owner (Dec 29): no fix commit from the image's history and no network
+                # fetch of it either; the agent reaches only the inference server.
+                agent_no_network=True,
             ),
         ],
     ),
