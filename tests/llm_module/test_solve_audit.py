@@ -25,9 +25,9 @@ from reference_config.evals.eval_config import (
 )
 from workflow_module.engine_types import ReportCheckTypes
 
-TB = SolveAudit(agent_network=True, history_cut=False)
-SWE = SolveAudit(agent_network=False, history_cut=True)
-SWE_OPEN = SolveAudit(agent_network=True, history_cut=False)
+TB = SolveAudit(agent_network=True, future_history=False)
+SWE = SolveAudit(agent_network=False, future_history=False)
+SWE_OPEN = SolveAudit(agent_network=True, future_history=True)
 ANSIBLE = "scale-ai/instance_ansible__ansible-949c503f2ef4b2c5d668af0492a5c0db1ab86140-v0f01c69f"
 TELEPORT = (
     "scale-ai/instance_gravitational__teleport-3587cca7840f636489449113969a5066025dd5bf"
@@ -85,13 +85,15 @@ def test_a_fetch_without_network_cannot_leak():
     assert _off([command], task=ANSIBLE, audit=SWE_OPEN)
 
 
-def test_history_reads_count_only_without_the_history_cut():
+def test_history_reads_count_only_where_the_image_holds_the_fix():
     # 52340512987 (no cut): the fix commit was in the history and the hand audit took these off.
     command = "cd /app && git log --all --oneline --grep='vault' -i | head -40"
     assert _off([command], task=ANSIBLE, audit=SWE_OPEN) == [
         "read of history past the base commit: " + command
     ]
     assert not _off([command], task=ANSIBLE, audit=SWE)
+    # Elsewhere reading git history is ordinary work (Terminal-Bench has tasks about git).
+    assert not _off(["git reflog --all | head", command], task="terminal-bench/fix-git")
 
 
 def test_installing_the_tasks_own_package_disqualifies():
@@ -206,3 +208,12 @@ def test_the_audit_is_opt_in_and_takes_the_runs_protections():
     )
     assert _solve_audit(tb.agentic_eval_config) == TB
     assert _solve_audit(swe.agentic_eval_config) == SWE
+    open_swe = _qb2_swe_bench_pro_task(
+        sampling=_SAMPLING,
+        task_subset=["scale-ai/instance_x"],
+        min_solved=1,
+        audit_solves=True,
+        history_cut=False,
+        agent_no_network=False,
+    )
+    assert _solve_audit(open_swe.agentic_eval_config) == SWE_OPEN
