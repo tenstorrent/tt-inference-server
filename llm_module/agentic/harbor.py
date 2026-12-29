@@ -171,6 +171,10 @@ class HarborRunConfig:
     # sets ``[agent] network_mode = "no-network"`` (see ``agent_no_network``);
     # needs ``allow_agent_endpoint``.
     agent_no_network: bool = False
+    # Run a local copy of the selected tasks at ``dataset_ref`` in which each task
+    # of ``task_git_reset.GIT_ANSWER_TASKS`` resets its repository to a one-commit
+    # history of the shipped tree before the agent starts (see ``task_git_reset``).
+    task_git_reset: bool = False
 
 
 def _apply_mini_swe_agent_defaults(
