@@ -1,0 +1,56 @@
+# FLUX.3 Image klein on one Wormhole Galaxy (32 chips, 4x8 mesh, one Pod).
+# helm upgrade --install flux3-klein charts/tt-inference-server -n flux3-klein -f values.yaml -f ~/.flux3-klein-auth.yaml
+# The API key is NOT here: it comes from the second file (see auth.example.yaml).
+model: flux-3-image-klein
+device: galaxy
+
+hugepages:
+  enabled: true                 # 32 x 1Gi; the host needs exactly that many free
+
+defaults:
+  replicaCount: 1
+  progressDeadlineSeconds: 7200 # first start converts weights and compiles all warmup shapes
+  resources:
+    requests:
+      cpu: "16"
+      memory: 128Gi
+
+models:
+  flux-3-image-klein:
+    defaultEngine: media
+    media:
+      galaxy:
+        defaultImpl: tt_transformers
+        impls:
+          tt_transformers:
+            progressDeadlineSeconds: 7200
+            image:
+              # built by build.sh and imported into the node's containerd by import.sh
+              repository: localhost/tt-media-inference-server
+              tag: flux3-klein-wh-5f74cf9
+            probes:
+              liveness:
+                path: /tt-liveness
+            env:
+              - name: ARCH_NAME
+                value: wormhole_b0
+              - name: MESH_DEVICE
+                value: TG
+              - name: MODEL_RUNNER
+                value: tt-flux-3-image-klein
+              - name: TT_DIT_CACHE_DIR                # converted weights, kept across restarts on the host mount
+                value: /home/container_app_user/cache_root/tt_dit_cache
+              - name: TT_METAL_CACHE                  # compiled kernels, kept across restarts (<dir>/tt-metal-cache)
+                value: /home/container_app_user/cache_root/kernel_cache
+              - name: FLUX3_PROMPT_UPSAMPLER_FROZEN   # upsampler off; also what enables 4K
+                value: "1"
+              - name: TT_MM_THROTTLE_PERF             # the image defaults to 5, which slows matmuls
+                value: "0"
+              - name: HF_HUB_OFFLINE                  # serve the staged weights, never download
+                value: "1"
+              - name: MEDIA_URL_ALLOW_PUBLIC_HOSTS    # reference images by https URL from any public host
+                value: "true"
+              - name: MAX_WORKER_RESTART_COUNT        # an in-place worker restart hangs without a chip reset; fail the job only
+                value: "1000"
+              - name: FLUX3_4K_STEP_CACHE             # 4K step caching (~20% faster); needs tt-metal's per-request buffer release
+                value: "1"

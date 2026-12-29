@@ -1,0 +1,52 @@
+# Public URL through the ngrok Kubernetes operator (helm chart ngrok/ngrok-operator, installed with the ngrok
+# account's API key and authtoken). Change the host to a domain reserved in that ngrok account.
+# kubectl apply -n flux3-klein -f ingress-ngrok.yaml
+apiVersion: ngrok.k8s.ngrok.com/v1alpha1
+kind: NgrokTrafficPolicy
+metadata:
+  name: flux3-klein
+  namespace: flux3-klein
+spec:
+  policy:
+    on_http_request:
+      - name: block-embargoed-countries
+        expressions:
+          - conn.geo.country_code in ['BY', 'CU', 'IR', 'KP', 'RU']
+        actions:
+          - type: deny
+            config:
+              status_code: 403
+      - name: block-maintenance-routes # health and metrics stay inside the cluster
+        expressions:
+          - req.url.path.startsWith('/tt-') || req.url.path.startsWith('/metrics')
+        actions:
+          - type: deny
+            config:
+              status_code: 404
+    on_tcp_connect:
+      - name: block-embargoed-countries
+        expressions:
+          - conn.geo.country_code in ['BY', 'CU', 'IR', 'KP', 'RU']
+        actions:
+          - type: deny
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flux3-klein-ingress
+  namespace: flux3-klein
+  annotations:
+    k8s.ngrok.com/traffic-policy: flux3-klein
+spec:
+  ingressClassName: ngrok
+  rules:
+    - host: tt-flux3-klein-wh.ngrok.app
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: flux3-klein-tt-inference-server
+                port:
+                  number: 8000
