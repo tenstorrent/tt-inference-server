@@ -3981,6 +3981,419 @@ templates:
   # host-sampling route for requests outside that range (top_k unset or > 64) and for prefill
   # steps with an intermediate chunk. GPQA keeps the lm-eval task's top_k 40, so it samples on
   # device; Terminal-Bench sends no top_k, so it samples on the host.
+- weights:
+    - thinkingmachines/Inkling-2-Mini
+  impl: inkling2_mini_qb2
+    # The repo name has no parameter count to infer these from (setup_host checks both with --host-volume).
+    # Disk: checkpoint 19 GB + converted expert tiles 92 GB + kernel and trace caches. RAM: the serving process held
+    # about 69 GB of host memory on the bring-up host.
+  min_disk_gb: 140
+  min_ram_gb: 110
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  version: "0.29.0"
+  tt_metal_commit: "57d4ca8d9112119828b9c47dbc014116b570aa8c"
+  vllm_commit: "f6fe76b"
+  code_revision: "31009bba43ef5669383f69d9f891a493d68026bd"
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 1048576
+      max_tokens_all_users_override: 1048576
+      default_impl: true
+      tensor_cache_timeout: 5400
+      env_vars:
+        MESH_DEVICE: P300x2
+        EXTRA_MODELS_DIR: /home/container_app_user/agentic-models/src/agentic_models/models/inkling_2_mini
+        TT_MODEL_CLASS_OVERRIDES: "Inkling2ForCausalLM=agentic_models.models.inkling_2_mini.vllm.tt.hybrid:Inkling2ForCausalLM"
+        INKLING_KV_TOKENS: "1048576"
+        INKLING_FILTER_PARALLEL: "1"
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        OMP_NUM_THREADS: "4"
+        VLLM_RPC_TIMEOUT: "900000"
+      override_tt_config:
+        trace_mode: decode_only
+        sample_on_device_mode: decode_only
+        trace_region_size: 201326592
+        worker_l1_size: 1359872
+        l1_small_size: 4096
+        fabric_config: FABRIC_1D
+      vllm_args:
+        revision: 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c
+        tokenizer_revision: 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c
+        hf-overrides: '{"architectures": ["TTInkling2ForCausalLM"]}'
+        max_model_len: "1048576"
+        max_num_seqs: "16"
+        max_num_batched_tokens: "2048"
+        block_size: "128"
+        dtype: bfloat16
+        async_scheduling: true
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        enable-prompt-tokens-details: true
+        no-disable-hybrid-kv-cache-manager: true
+        prefix-cache-retention-interval: "128"
+        chat-template-content-format: string
+        reasoning-parser: inkling
+        enable-auto-tool-choice: true
+        tool-call-parser: inkling
+    # FUNCTIONAL: 128/128 at 1 user the bring-up served TTFT 189.9 ms and 76.55 t/s/u against the
+    # functional bar (10x the 45 ms TTFT roofline = 453 ms; 10% of 228 t/s/u = 22.8). The bring-up's own
+    # targets (50% DRAM at 32K, first token 0.1 / 0.5 / 4.0 s) were not met.
+  status: FUNCTIONAL
+  has_builtin_warmup: true
+  metadata:
+    thinkingmachines/Inkling-2-Mini:
+      reasoning_parser_name: inkling
+      tool_call_parser_name: inkling
+        # run_vllm_api_server.py runs this module before vLLM starts (the served directory).
+      served_model_dir_builder: agentic_models.models.inkling_2_mini.vllm.serve.prestart
+
+  # mistralai/NemoChonk-Nano-95B-A7B-Preview TP4, hybrid MoE (72 layers, 512 routed experts / 10 active, ~6.0B
+  # parameters read per token) from the tenstorrent/agentic-models package nemochonk_nano_95b_a7b_preview (bring-up:
+  # tt-metal 0057aa75c29 on 37178622, m1, Dec 2026; ported to 57d4ca8d in the package). The bring-up's standard
+  # profile verbatim (package provenance/launch_standard.json): 16 slots, 73728 context, 4096-token prefill chunks,
+  # no prefix caching, packed BFP8 experts, decode traces, on-device sampling with the card defaults (T 1.0, min_p
+  # 0.005), direct answers by default (enable_thinking false, reasoning_effort low). The model's settings are
+  # import-time NEMO_* env, so all of them are listed. The checkpoint is Mistral-native (params.json, tekken.json,
+  # consolidated shards, no config.json): vLLM reads the package's text config (hf_config_path) and the local
+  # Tekken tokenizer from a tekken.json-only view (metadata tokenizer_files; vLLM would parse params.json in a
+  # --tokenizer directory and reject its BLOCK activation scales). Pinned to revision 734979ee (revision and
+  # tokenizer_revision): hosts download exactly that snapshot, and metadata checkpoint_layout: mistral makes setup_host
+  # require params.json, tekken.json and every shard of consolidated.safetensors.index.json. The adapter also checks
+  # that the files are 734979ee's (HF etags) and stops otherwise. The scheduler and the middleware share the burst hint file;
+  # importing the middleware installs the model's Mistral chat bridge in the API server. First start packs ~90 GiB
+  # of expert weights into NEMO_CACHE_DIR on the persistent cache_root volume (later starts read it).
+  # Licence: Mistral 5 Ecosystem Open-Weight (modified MIT): keep the "2026 - Mistral" notice; Model-as-a-Service
+  # operators and organisations above USD 1B revenue need a separate commercial licence from Mistral.
+- weights:
+    - mistralai/NemoChonk-Nano-95B-A7B-Preview
+  impl: nemochonk_nano_qb2
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+    # The repo name's last NNB is the active count (7B): set the floors explicitly. Disk: 63 GB checkpoint + ~97 GB
+    # packed experts + kernel caches. RAM: estimate (no server RSS was recorded in the bring-up).
+  min_disk_gb: 200
+  min_ram_gb: 96
+  version: "0.29.0"
+  tt_metal_commit: "57d4ca8d9112119828b9c47dbc014116b570aa8c"
+  vllm_commit: "f6fe76b"
+  code_revision: "31009bba43ef5669383f69d9f891a493d68026bd"
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 16
+      max_context: 73728
+      max_tokens_all_users_override: 589312
+      default_impl: true
+      tensor_cache_timeout: 7200
+      env_vars:
+        MESH_DEVICE: "P300x2"
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        TT_MODEL_CLASS_OVERRIDES: "NemoChonkForCausalLM=agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serving.adapter:NemoChonkForCausalLM"
+        VLLM_PLUGINS: "tt,tt_model_registry"
+        NEMO_PAGE_ORDER: ""
+        NEMO_DEVICE_PENALTIES: "0"
+        NEMO_RESUME_HIT_CAP: "1"
+        NEMO_REPLAY_GENERATED: "1"
+        NEMO_STANDIN: "0"
+        NEMO_KV_TOKENS: "589312"
+        NEMO_BFP8_W1: "0"
+        NEMO_PROTECT_SHARED: "0"
+        NEMO_SORT_SHARED: "0"
+        NEMO_PROTECT_4K: "0"
+        NEMO_PROTECT_GDP: ""
+        NEMO_SHADOW_V: "1"
+        NEMO_DUAL: "1"
+        NEMO_ROLLING_GDP: "1"
+        NEMO_GDP_TRANSPORT: "wave64_lag_compact_x24"
+        NEMO_GDP_INPUT: "off"
+        NEMO_GDP_CONTROL: "off"
+        NEMO_GDP_HISTORY: "off"
+        NEMO_GDP_WIDE_GATE: "off"
+        NEMO_GDP_PACK_ROUND: "off"
+        NEMO_EXPERT_READ: "half_both"
+        NEMO_EXPERT_READ_1024: ""
+        NEMO_EXPERT_READ_2048: "medium_replica"
+        NEMO_LOCAL_PLANS: "1"
+        NEMO_SHORT_READ: "carry-low"
+        NEMO_ROUTE_INPUT: "2"
+        NEMO_EARLY_TP: "5"
+        NEMO_SPLIT_EXPANSION: "16"
+        NEMO_SHORT_FOURTH: "0"
+        NEMO_WINDOW_KV: ""
+        NEMO_RETAIN_DOWN: "1"
+        NEMO_TILED_UP: "1"
+        NEMO_JOIN_FIRST: "1"
+        NEMO_DENSE_ALIAS: "0"
+        NEMO_DENSE_PIPELINE: "18"
+        NEMO_FOUR_SCATTER: "1"
+        NEMO_SHORT_PROJECTION: "1"
+        NEMO_REUSE_MIXED: "1"
+        NEMO_RETAIN_BATCH: "1"
+        NEMO_PROMPT_PRECISION: "standard"
+        NEMO_RMS_SCALE: "both"
+        NEMO_BATCH_ATTENTION_DEPTH: "4"
+        NEMO_BATCH_SHARED_DEPTH: "3"
+        NEMO_BATCH_PROJECTION: "row12_tall"
+        NEMO_GATE_FRACTION: "3"
+        NEMO_WIDE_DENSE: "0"
+        NEMO_WIDE_SHARED: "0"
+        NEMO_GDP_TP: "0"
+        NEMO_GDP_PROMPT_TP: "0"
+        NEMO_SHARED_TP: "0"
+        NEMO_DENSE_TP: "0"
+        NEMO_ROUTED_RMS: "off"
+        NEMO_ROUTED_PRECISION: "0"
+        NEMO_BATCH_ROUTE: "both14"
+        NEMO_BATCH_STAGE: "1"
+        NEMO_BATCH_TRANSFER: "10"
+        NEMO_BATCH_IDLE: "2"
+        NEMO_GDP_SHORT: "fold"
+        NEMO_SAMPLE_REGION: "64"
+        NEMO_VOCAB_STREAM: "split"
+        NEMO_BATCH_STARTUP: "3"
+        NEMO_BATCH_RETURN: "15"
+        NEMO_BATCH_UNPACK: "1"
+        NEMO_DEEP_EXPERTS: "1"
+        NEMO_GDP_GAINS: "2"
+        NEMO_ROW_DECODE: "1"
+        NEMO_STAGE_INPUT: "6"
+        NEMO_B1_TAIL: "0"
+        NEMO_B1_INPUT: "0"
+        NEMO_STAGGER_INPUT: "1"
+        NEMO_INDEX_OVERLAP: ""
+        NEMO_SPARSE_WAVES: "32"
+        NEMO_SPARSE_EXPERTS: "48"
+        NEMO_EARLY_EXPERTS: "1"
+        NEMO_STRIPE_DECODE: "1"
+        NEMO_OVERLAP_DECODE: "1"
+        NEMO_CONVERSATION_POOL: "0"
+        NEMO_BF16_MILLION: "0"
+        NEMO_EXTENDED_SCAN: "0"
+        NEMO_KV_PHASE: "0"
+        NEMO_MILLION_SCAN: "striped"
+        NEMO_RESIDENT_OPTIONS: ""
+        NEMO_PACK_PREFILL: "16"
+        NEMO_PACK_GDP: "1"
+        NEMO_PACK_JOIN: "1"
+        NEMO_PACK_DSA: "1"
+        NEMO_PACK_HEAD: "1"
+        NEMO_PACK_MIXED: "1"
+        NEMO_PREFILL_256: "0"
+        NEMO_PREFILL_1024: "0"
+        NEMO_PREFIX_SLOTS: "0"
+        NEMO_DEVICE_SEEDED_COMPANIONS: "1"
+        NEMO_DEVICE_PREFILL: "1"
+        NEMO_PREFIX_RETIRE: "0"
+        NEMO_PREFIX_CONSUMED: "0"
+        NEMO_PREFIX_TAIL: "0"
+        NEMO_PREFIX_PROMPT_ONLY: "0"
+        NEMO_PREFIX_AUDIT: ""
+        NEMO_PREFIX_GENERATED: "0"
+        NEMO_STATS: ""
+        NEMO_DECODE_CLOCK: ""
+        NEMO_PREFILL_CHUNK: "4096"
+        NEMO_BURST_HINT: "/tmp/nemochonk-burst-hint"
+          # Packed experts (~90 GiB, written on first start) on the persistent cache_root volume; the model's
+          # default is $HF_HOME/tt-nemochonk/<revision>, and vLLM containers get no HF_HOME.
+        NEMO_CACHE_DIR: "/home/container_app_user/cache_root/tt-nemochonk/734979ee6f2e51b194a223139ce58b00f7a6dde2"
+        NEMO_COALESCE_MS: "12"
+        NEMO_COLD_FINISH: "1"
+        VLLM_RPC_TIMEOUT: "7200000"
+      override_tt_config:
+        trace_mode: decode_only
+        trace_region_size: 192000000
+        sample_on_device_mode: all
+        seeded_sampling_policy: auto
+        enable_model_warmup: true
+        prefill_chunk_alignment: 0
+        fabric_config: FABRIC_1D_RING
+        l1_small_size: 24576
+        worker_l1_size: 1378400
+        decode_interleave_prefill_steps: 1
+        decode_interleave_decode_steps: 16
+      vllm_args:
+        tokenizer_mode: mistral
+        config_format: hf
+        hf_config_path: 
+          /home/container_app_user/agentic-models/src/agentic_models/models/nemochonk_nano_95b_a7b_preview/vllm/serving/text
+        revision: 734979ee6f2e51b194a223139ce58b00f7a6dde2
+        tokenizer_revision: 734979ee6f2e51b194a223139ce58b00f7a6dde2
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "73728"
+        max_num_batched_tokens: "4096"
+        shutdown-timeout: "45"
+        enable-chunked-prefill: true
+        no-enable-prefix-caching: true
+        enable-prompt-tokens-details: true
+        async_scheduling: true
+        default_chat_template_kwargs: '{"reasoning_effort": "low", "enable_thinking":
+          false}'
+        reasoning_parser: mistral
+        enable_auto_tool_choice: true
+        tool_call_parser: mistral
+        generation-config: vllm
+        override_generation_config: '{"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}'
+        scheduler-cls: 
+          agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serving.burst_scheduler.CohortScheduler
+        middleware: agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serve.api.NemoChonkApi
+    # COMPLETE from agentic-models benchmarks 51002280967 (healthy qb2-120-p03t02): 38.9 ms / 173.4 t/s/u at 128/128 c1,
+    # >= 15% margin on both complete bars (155.4 ms, 94.05 t/s/u).
+  status: COMPLETE
+  has_builtin_warmup: true
+  metadata:
+    mistralai/NemoChonk-Nano-95B-A7B-Preview:
+      reasoning_parser_name: mistral
+      tool_call_parser_name: mistral
+      tokenizer_files: [tekken.json]
+      checkpoint_layout: mistral
+        # the vLLM benchmark client tokenizes from tekken.json of the pinned snapshot (revision above), not from the
+        # bare repo name; vLLM loads its Mistral tokenizer for a directory that holds tekken.json
+      benchmark_tokenizer_files: [tekken.json]
+- weights:
+    - google/gemma-4-12B-it
+  impl: gemma4_12b_p300
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  version: "0.29.0"
+  tt_metal_commit: "57d4ca8d9112119828b9c47dbc014116b570aa8c"
+  vllm_commit: "f6fe76b"
+  code_revision: "31009bba43ef5669383f69d9f891a493d68026bd"
+  device_model_specs:
+    - device: P300
+      max_concurrency: 16
+      max_context: 262144
+      default_impl: true
+      env_vars:
+        MESH_DEVICE: P300
+        EXTRA_MODELS_DIR: 
+          /home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it_p300
+        TT_MESH_GRAPH_DESC_PATH: 
+          /home/container_app_user/tt-metal/tt_metal/fabric/mesh_graph_descriptors/p300_mesh_graph_descriptor.textproto
+          # The adapter re-owns the decode buckets' shared L1 inside corruptible_allocation_scope.
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        VLLM_RPC_TIMEOUT: "300000"
+      override_tt_config:
+        sample_on_device_mode: all
+        trace_mode: all
+        trace_region_size: 536870912
+        l1_small_size: 24576
+          # The package's tt/model_config.py WORKER_L1_SIZE (kernel-config ring +32 KB).
+        worker_l1_size: 1427552
+        fabric_config: FABRIC_1D
+      vllm_args:
+        revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+        tokenizer_revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+        hf-overrides: '{"architectures": ["TTGemma4_12BP300ForCausalLM"]}'
+        block_size: "64"
+        max_num_seqs: "16"
+        max_model_len: "262144"
+        max_num_batched_tokens: "4096"
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        async-scheduling: true
+        max-logprobs: "-1"
+          # The device sampler covers top_k 1..64 (the card's top_k 64).
+        override_generation_config: '{"top_k": 64}'
+        reasoning-parser: gemma4
+        enable-auto-tool-choice: true
+        tool-call-parser: gemma4
+          # Thinking on for the card evals (the chat template suppresses it otherwise).
+        default-chat-template-kwargs: '{"enable_thinking": true}'
+  status: COMPLETE
+  has_builtin_warmup: true
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    google/gemma-4-12B-it:
+      reasoning_parser_name: gemma4
+      tool_call_parser_name: gemma4
+        # GPQA Diamond with this profile's own CI bar plus the QB2 five-task Terminal-Bench 2.1 and
+        # SWE-bench Verified subsets (EVAL_CONFIG_VARIANTS["gemma4-12b-p300"]); the shared
+        # google/gemma-4-12B-it config and the other profiles' gates are unchanged.
+      eval_config_variant: gemma4-12b-p300
+
+  # google/gemma-4-12B-it (text decoder only) on one Blackhole chip (P150) from the
+  # tenstorrent/agentic-models package gemma_4_12b_it_p150 (tenstorrent/agentic-models#574;
+  # tt-model-bringup on one chip of a QB2 p300c card, release commit 9e3b32d36df on tt-metal
+  # 37178622, 2026-12-19/20; shipped on the agentic-models pins, tt-metal 57d4ca8d). A separate port
+  # from gemma4_12b_qb2: one fused decode program per layer (BFP8 weights streamed on 16 cores, a
+  # batch-invariant attention stage on the rest), bf16 KV pool sized from measured DRAM (7339
+  # 32-token blocks), 16 slots, the full 262144 context, prefill chunk 4096, worker L1 1386560 B.
+  # Thinking on by default; card sampling is the generation-config default (T 1.0, top_p 0.95,
+  # top_k 64, on the device sampler). The adapter registers through EXTRA_MODELS_DIR and switches on
+  # its opt-in tt-metal SDPA patch and its plugin capability. Same values as the package's
+  # vllm/tti_spec.yaml. Default impl on P150: no other impl serves this model on that device.
+- weights:
+    - google/gemma-4-12B-it
+  impl: gemma4_12b_p150
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  version: "0.29.0"
+  tt_metal_commit: "57d4ca8d9112119828b9c47dbc014116b570aa8c"
+  vllm_commit: "f6fe76b"
+  code_revision: "31009bba43ef5669383f69d9f891a493d68026bd"
+  device_model_specs:
+    - device: P150
+      max_concurrency: 16
+      max_context: 262144
+      default_impl: true
+      env_vars:
+        MESH_DEVICE: "(1, 1)"
+        EXTRA_MODELS_DIR: 
+          /home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it_p150
+        TT_MESH_GRAPH_DESC_PATH: 
+          /home/container_app_user/tt-metal/tt_metal/fabric/mesh_graph_descriptors/p150_mesh_graph_descriptor.textproto
+          # The bring-up served with trace allocation tracking on (a replay over a live buffer fails loudly).
+        TT_METAL_TRACE_ALLOC_TRACKING: "1"
+        VLLM_RPC_TIMEOUT: "300000"
+      vllm_args:
+        revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+        tokenizer_revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+        hf-overrides: '{"architectures": ["TTGemma4P150ForCausalLM"]}'
+        block_size: "32"
+        max_num_seqs: "16"
+        max_model_len: "262144"
+        max_num_batched_tokens: "4096"
+        enable-chunked-prefill: true
+        enable-prefix-caching: true
+        async-scheduling: true
+        reasoning-parser: gemma4
+        enable-auto-tool-choice: true
+        tool-call-parser: gemma4
+          # Thinking on for the card evals (the chat template suppresses it otherwise); requests may override it.
+        default-chat-template-kwargs: '{"enable_thinking": true}'
+      override_tt_config:
+        sample_on_device_mode: all
+        trace_mode: all
+        trace_region_size: 100000000
+        enable_model_warmup: true
+        worker_l1_size: 1386560
+  status: COMPLETE
+  has_builtin_warmup: true
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    google/gemma-4-12B-it:
+      reasoning_parser_name: gemma4
+      tool_call_parser_name: gemma4
+        # GPQA Diamond: the shared google/gemma-4-12B-it task (all 198 questions, A100 reference
+        # 74.24) with 16 concurrent requests, plus the QB2 five-task Terminal-Bench 2.1 and
+        # SWE-bench Verified subsets
+        # (EVAL_CONFIG_VARIANTS["gemma4-12b-p150"] in reference_config/evals/eval_config.py).
+      eval_config_variant: gemma4-12b-p150
+
+  # Dedicated Gemma 4 26B A4B implementation (single user): selectable with --impl gemma4-26b-a4b-qb2; the QB2 default
+  # is the tt_transformers entry below (32 users, the MTP speculative contract).
 
 
 
