@@ -1,5 +1,5 @@
 {
-    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-133909198546673",
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-198515361928689",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
@@ -624,9 +624,42 @@
                 }
             }
         },
+        "Qwen/Qwen4-35B-A3B": {
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen4-35b-a3b-p300",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300"
+                            ],
+                            "device-args": {
+                                "P300": {
+                                    "additional-args": "--device-id 0,1"
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        },
         "thinkingmachines/Inkling-2-Mini": {
             "inference_engine": "vLLM",
             "impl": "inkling2-mini-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
+            "inference_engine": "vLLM",
+            "impl": "nemochonk-nano-qb2",
             "image_source": "agentic-models",
             "ci": {
                 "release": {
@@ -671,6 +704,23 @@
                             "device-args": {
                                 "P300": {
                                     "additional-args": "--device-id 0,1"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "gemma4-12b-p150",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P150"
+                            ],
+                            "device-args": {
+                                "P150": {
+                                    "additional-args": "--device-id 0"
                                 }
                             }
                         }
