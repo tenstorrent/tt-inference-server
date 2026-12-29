@@ -1369,6 +1369,33 @@ def _qb2_terminal_bench_2_1_task(
     )
 
 
+# Muse-Glimmer-1.5's Terminal-Bench 2.1 (settings in its EvalConfig entry), pinned at the dataset version its full
+# runs used (agentic-models 52428113870, tt-shield 52556895244: all 10 task digests equal), and with
+# fix-code-vulnerability's answer removed from its image's git (task_git_reset: HEAD and history hold the fix).
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF = (
+    "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
+)
+_muse_glimmer15_tb = _qb2_terminal_bench_2_1_task(
+    sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+    max_input_tokens=960 * 1024,
+    max_output_tokens=64 * 1024,
+    task_subset=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS,
+    interleaved_thinking=True,
+    llm_timeout_sec=3 * 60 * 60,
+    n_concurrent_trials=4,
+    min_solved=3,
+    max_turns=250,
+)
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK = replace(
+    _muse_glimmer15_tb,
+    agentic_eval_config=replace(
+        _muse_glimmer15_tb.agentic_eval_config,
+        dataset_ref=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF,
+        task_git_reset=True,
+    ),
+)
+
+
 def _qb2_swe_bench_pro_task(
     *,
     sampling: _QB2Sampling,
@@ -15529,17 +15556,7 @@ _eval_config_list = [
             # to the served 1048576 context less that output, terminus-2 with interleaved thinking and at most 250
             # turns, 2 h per task (no drawn task's own limit is longer), 4 at a time; DeepSWE with mini-swe-agent
             # 2.4.6, no step limit, each task's own 3 h, 6 at a time.
-            _qb2_terminal_bench_2_1_task(
-                sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
-                max_input_tokens=960 * 1024,
-                max_output_tokens=64 * 1024,
-                task_subset=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS,
-                interleaved_thinking=True,
-                llm_timeout_sec=3 * 60 * 60,
-                n_concurrent_trials=4,
-                min_solved=3,
-                max_turns=250,
-            ),
+            _MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK,
             _qb2_deepswe_task(
                 sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
                 task_subset=_MUSE_GLIMMER15_DEEPSWE_TASKS,

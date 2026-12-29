@@ -428,3 +428,24 @@ def test_bring_up_agentic_gates_count_solved_tasks():
         assert (
             accept_eval_score(ref, 100.0 * (gate - 1) / (n - 1), n_total=n - 1) is False
         )
+
+
+def test_muse_terminal_bench_is_pinned_and_resets_the_git_answer():
+    """Muse-Glimmer-1.5's Terminal-Bench 2.1 runs the dataset version its full runs used,
+    with fix-code-vulnerability's answer removed from its image's git (#5835)."""
+    from llm_module.agentic.task_git_reset import GIT_ANSWER_TASKS
+    from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+
+    (task,) = [
+        t
+        for t in ALL_EVAL_CONFIGS["meta-models/Muse-Glimmer-1.5-30B"].tasks
+        if t.task_name == "terminal_bench_2_1"
+    ]
+    cfg = task.agentic_eval_config
+    assert cfg.dataset_ref == (
+        "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
+    )
+    assert cfg.task_git_reset is True and cfg.agent_no_network is False
+    assert set(cfg.task_names) & set(GIT_ANSWER_TASKS) == {
+        "terminal-bench/fix-code-vulnerability"
+    }
