@@ -1357,7 +1357,8 @@
         "p300"
       ],
       "impls": [
-        "qwen4_35b_a3b_p300"
+        "qwen4_35b_a3b_p300",
+        "agentic_models_qwen4_35b_a3b_p300"
       ],
       "models": [
         "Qwen/Qwen4-35B-A3B"
