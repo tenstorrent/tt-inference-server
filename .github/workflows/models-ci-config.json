@@ -1,5 +1,5 @@
 {
-    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-198515361928689",
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-0c3520b3c6c18a40f35868c07686117c324cc8d3-f6fe76b-64065944362343",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
