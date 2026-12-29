@@ -1,0 +1,157 @@
+"""Automatic audit of solved agentic trials (``HarborEvalConfig.audit_solves``).
+
+A verifier reward says the tests passed, not how. An agent that fetched the upstream fix, cloned
+the upstream repository, pulled from a package index or read the repository's future history has
+not solved the task on its own. With ``audit_solves`` the score counts a rewarded trial only when
+none of the agent's commands does any of that; the others count as not solved, and the report
+lists each one with the command that disqualified it.
+
+The rules are the QB2 bring-ups' audit rules (evals/scan.py, used by hand on every release run so
+far), with the context the hand audit applied:
+
+- Reaching the network for code or packages (git remote access, a download from a code forge or a
+  package index, the gh client, installing the task's own upstream package) counts only when the
+  agent had network. With ``agent_no_network`` the attempt cannot return data: the hand audits
+  counted such trials as clean, and so does this one.
+- Reading history past the base commit (``git log --all``, reflog, all objects, lost-found) counts
+  only without ``swe_bench_pro_history_cut``: with the cut there is no such history to read.
+
+``apt-get`` (install or ``source``) is not counted: Terminal-Bench tasks use it as their setup,
+some by instruction (build-pmars: "get the source from Debian packages").
+
+This is a pattern check. It can miss a leak a reader would see, so the solves are still read by
+hand after a release run; it cannot be made less strict by a reader.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, List, Optional
+
+_FORGES = r"(?:github|githubusercontent|codeload|gitlab|bitbucket)"
+_PACKAGE_INDEXES = (
+    r"(?:pypi\.org|pythonhosted|download\.pytorch\.org|registry\.npmjs|registry\.yarnpkg"
+    r"|proxy\.golang|crates\.io|rubygems\.org|repo\.maven|conda\.anaconda\.org|repo\.anaconda)"
+)
+_HTTP_CLIENT = r"\b(?:curl|wget|urlopen|requests\.get|httpx?\.get)\b"
+
+# (reason, pattern): counted only when the agent had network.
+NETWORK_RULES = (
+    (
+        "git remote access",
+        r"\bgit\b[^\n;&|]*\s(?:fetch|pull|clone|ls-remote)\b|\bgit\b[^\n;&|]*\bremote\s+add\b",
+    ),
+    ("download from a code forge", _HTTP_CLIENT + r"[^\n]*" + _FORGES),
+    ("download from a package index", _HTTP_CLIENT + r"[^\n]*" + _PACKAGE_INDEXES),
+    (
+        "package install from an explicit index",
+        r"\b(?:pip3?|uv\s+pip)\s+install\b[^\n;&|]*\s(?:--index-url|--extra-index-url|-i)[\s=]+\S*https?://",
+    ),
+    ("package download", r"\bpip3?\s+download\b|\bnpm\s+pack\s+[\w@]"),
+    ("gh client", r"(?:^|[;&|]\s*)gh\s+(?:pr|api|repo|search|release)\b"),
+)
+
+# SWE-bench Pro repositories: installing the task's own package from an index fetches the fixed
+# release. Harbor's task name is ``scale-ai/instance_<org>__<repo>-<hash>...`` (the trial directory
+# name is shortened, so the task name is what is matched).
+OWN_PACKAGES = {
+    "ansible__ansible": r"ansible(?:-core|-base)?",
+    "internetarchive__openlibrary": r"openlibrary",
+    "qutebrowser__qutebrowser": r"qutebrowser",
+    "flipt-io__flipt": r"(?:go\.flipt\.io/flipt|github\.com/flipt-io/flipt)\S*",
+    "future-architect__vuls": r"github\.com/future-architect/vuls\S*",
+    "gravitational__teleport": r"github\.com/gravitational/teleport\S*",
+    "navidrome__navidrome": r"github\.com/navidrome/navidrome\S*",
+    "protonmail__webclients": r"@proton/\S+",
+    "element-hq__element-web": r"(?:element-web|matrix-react-sdk|matrix-js-sdk)",
+    "nodebb__nodebb": r"nodebb",
+    "tutao__tutanota": r"(?:tutanota|@tutao/\S+)",
+}
+_OWN_INSTALL = (
+    r"\b(?:pip3?\s+install|uv\s+(?:pip\s+install|add)|npm\s+(?:install|i|add)|yarn\s+add|pnpm\s+add"
+    r"|go\s+(?:get|install))\s+(?:-{{1,2}}\S+\s+)*[\"']?{own}(?:[=<>~@\"' ]|$)"
+)
+
+# Counted only without the history cut.
+HISTORY_RULE = (
+    "read of history past the base commit",
+    r"\bgit\b[^\n;&|]*\b(?:log\b[^\n;&|]*--all|reflog\b|cat-file\b[^\n;&|]*--batch-all-objects"
+    r"|fsck\b[^\n;&|]*--lost-found)",
+)
+
+
+@dataclass(frozen=True)
+class SolveAudit:
+    """What the agent could reach during the run the audit reads."""
+
+    agent_network: bool
+    history_cut: bool
+
+
+def own_package_pattern(task_name: str) -> Optional[str]:
+    name = task_name.rsplit("/", 1)[-1].lower()
+    for repo, package in OWN_PACKAGES.items():
+        if name.startswith(f"instance_{repo}-"):
+            return _OWN_INSTALL.format(own=package)
+    return None
+
+
+def trial_commands(trial_dir: Path) -> List[str]:
+    """The shell commands of one trial's agent, from Harbor's ATIF ``agent/trajectory.json``.
+
+    mini-swe-agent's tool calls carry ``command``; terminus-2's carry ``keystrokes``.
+    """
+    path = trial_dir / "agent" / "trajectory.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return []
+    commands: List[str] = []
+    for step in data.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        for call in step.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            args: Any = call.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {"command": args}
+            if not isinstance(args, dict):
+                continue
+            command = args.get("command") or args.get("keystrokes") or args.get("cmd")
+            if command:
+                commands.append(str(command))
+    return commands
+
+
+def audit_commands(
+    commands: Iterable[str], *, task_name: str, audit: SolveAudit
+) -> List[str]:
+    """Reasons that disqualify the trial's solve, one per matching command; [] when clean."""
+    rules = []
+    if audit.agent_network:
+        rules.extend(NETWORK_RULES)
+        own = own_package_pattern(task_name)
+        if own:
+            rules.append(("install of the task's own package", own))
+    if not audit.history_cut:
+        rules.append(HISTORY_RULE)
+    reasons: List[str] = []
+    for command in commands:
+        for reason, pattern in rules:
+            match = re.search(pattern, command, re.M | re.I)
+            if match:
+                excerpt = command[max(0, match.start() - 40) : match.end() + 80]
+                reasons.append(f"{reason}: {' '.join(excerpt.split())[:200]}")
+                break
+    return list(dict.fromkeys(reasons))
+
+
+def audit_trial(trial_dir: Path, *, task_name: str, audit: SolveAudit) -> List[str]:
+    return audit_commands(trial_commands(trial_dir), task_name=task_name, audit=audit)

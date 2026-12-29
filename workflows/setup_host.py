@@ -10,6 +10,7 @@ import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -375,6 +376,35 @@ def http_request(
         raise Exception from e
 
 
+def _bytes_on_disk_of(root: Optional[Path], check_path: str) -> int:
+    """Bytes the regular files under *root* take on the filesystem of
+    *check_path* (allocated blocks, each hard link once, symlinks not
+    followed). 0 when *root* does not exist."""
+    if root is None:
+        return 0
+    try:
+        device = os.stat(check_path).st_dev
+        if not Path(root).is_dir():
+            return 0
+    except OSError:
+        return 0
+    seen = set()
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in filenames:
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_dev != device:
+                continue
+            if (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            total += st.st_blocks * 512
+    return total
+
+
 class HostSetupManager:
     def __init__(
         self,
@@ -608,7 +638,24 @@ class HostSetupManager:
         else:
             raise ValueError("⛔ Invalid model source.")
 
+    def _model_dir_on_disk(self) -> Optional[Path]:
+        """The directory that holds what this model has already written to the
+        checked disk: its HF cache repo dir with --host-hf-cache, else its own
+        --host-volume dir (weights, tt_metal_cache)."""
+        if self.setup_config.host_hf_cache:
+            repo = self.model_spec.hf_weights_repo or self.model_spec.hf_model_repo
+            return (
+                Path(self.setup_config.host_hf_cache)
+                / "hub"
+                / f"models--{repo.replace('/', '--')}"
+            )
+        return self.setup_config.host_model_volume_root
+
     def check_disk_space(self) -> bool:
+        """``min_disk_gb`` is what the model needs on disk in all, so the space
+        its files already take there (a restart on the same --host-volume or HF
+        cache) is counted toward it; an incomplete download or cache build
+        still needs free space for the rest."""
         if self.setup_config.model_source != ModelSource.HUGGINGFACE.value:
             return True
         if self.setup_config.host_weights_dir:
@@ -621,13 +668,22 @@ class HostSetupManager:
             return True
         total, used, free = shutil.disk_usage(check_path)
         free_gb = free // (1024**3)
-        if free_gb >= self.model_spec.min_disk_gb:
+        required_gb = self.model_spec.min_disk_gb
+        model_dir = self._model_dir_on_disk()
+        present_gb = _bytes_on_disk_of(model_dir, check_path) // (1024**3)
+        needed_gb = max(required_gb - present_gb, 0)
+        present = (
+            f", {present_gb}GB of it already in {model_dir}, {needed_gb}GB more needed"
+            if present_gb
+            else ""
+        )
+        if free_gb >= needed_gb:
             logger.info(
-                f"✅ Sufficient disk space: {free_gb}GB (Required: {self.model_spec.min_disk_gb}GB)"
+                f"✅ Sufficient disk space: {free_gb}GB (Required: {required_gb}GB{present})"
             )
             return True
         logger.error(
-            f"❌ Insufficient disk space: {free_gb}GB (Required: {self.model_spec.min_disk_gb}GB)"
+            f"❌ Insufficient disk space: {free_gb}GB (Required: {required_gb}GB{present})"
         )
         return False
 
