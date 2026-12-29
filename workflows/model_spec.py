@@ -519,6 +519,18 @@ gemma4_12b_qb2_impl = ImplSpec(
     code_path="src/agentic_models/models/gemma_4_12b_it/vllm",
     code_revision=AGENTIC_MODELS_QB2_REVISION,
 )
+# google/gemma-4-12B-it on one Blackhole chip (P150) from the tenstorrent/agentic-models package
+# gemma_4_12b_it_p150 (architecture TTGemma4P150ForCausalLM, registered through EXTRA_MODELS_DIR),
+# a separate tt-model-bringup port: one fused decode program per layer, BFP8 weights, bf16 KV.
+# agentic-models #574 merge commit on main; its own revision, after the shared one.
+AGENTIC_MODELS_GEMMA4_12B_P150_REVISION = "31009bba43ef5669383f69d9f891a493d68026bd"
+gemma4_12b_p150_impl = ImplSpec(
+    impl_id="gemma4_12b_p150",
+    impl_name="gemma4-12b-p150",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/gemma_4_12b_it_p150/vllm",
+    code_revision=AGENTIC_MODELS_GEMMA4_12B_P150_REVISION,
+)
 # C++ Blaze media server. Remote SUPER_CLUSTER catalog entries use this.
 blaze_impl = ImplSpec(
     impl_id="blaze",
@@ -602,6 +614,18 @@ nanbeige43_33b_qb2_impl = ImplSpec(
     code_revision="6cd5b7c094d3bd640dfc68f9c1a26e9299d47d00",
 )
 
+# Qwen/Qwen4-35B-A3B TP2 on one p300 card (1x2 mesh): its own agentic-models package
+# qwen4_35b_a3b_p300 on the standard agentic-models pins (not the QB2 4-chip Qwen4 release).
+# Until the package PR merges: the PR head; after the merge: the merge commit.
+AGENTIC_MODELS_QWEN4_35B_A3B_P300_REVISION = "00b78987ea9b800dd10680ee4054f7371ce9176d"
+qwen4_35b_a3b_p300_impl = ImplSpec(
+    impl_id="qwen4_35b_a3b_p300",
+    impl_name="qwen4-35b-a3b-p300",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/qwen4_35b_a3b_p300/vllm",
+    code_revision=AGENTIC_MODELS_QWEN4_35B_A3B_P300_REVISION,
+)
+
 # thinkingmachines/Inkling-2-Mini TP4 on QB2 from the tenstorrent/agentic-models package inkling_2_mini
 # (vllm phase): the Astra re-bring-up, which replaces the package's scenario-2 port (agentic-models #335).
 # Architecture TTInkling2ForCausalLM on the package's served directory (serve/prestart.py, run through
@@ -626,6 +650,16 @@ gemma4_12b_p300_impl = ImplSpec(
     repo_url="https://github.com/tenstorrent/agentic-models",
     code_path="src/agentic_models/models/gemma_4_12b_it_p300/vllm",
     code_revision=AGENTIC_MODELS_GEMMA4_12B_P300_REVISION,
+)
+
+# mistralai/NemoChonk-Nano-95B-A7B-Preview TP4 (hybrid MoE, 512 experts / 10 active)
+nemochonk_nano_qb2_impl = ImplSpec(
+    impl_id="nemochonk_nano_qb2",
+    impl_name="nemochonk-nano-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/nemochonk_nano_95b_a7b_preview/vllm",
+    # agentic-models #576 merge commit: the NemoChonk package on tt-metal 57d4ca8d; its own revision.
+    code_revision="73291e32c792125d92b3995981eca379fa6a0e55",
 )
 
 # meta-models/Muse-Glimmer-1.5-30B TP4 on QB2 (dense, text decoder; DFlash-2 speculative decoding with the
@@ -716,6 +750,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "gemma4_dflash_contract": gemma4_dflash_contract_impl,
     "gemma4_31b_qb2": gemma4_31b_qb2_impl,
     "gemma4_12b_qb2": gemma4_12b_qb2_impl,
+    "gemma4_12b_p150": gemma4_12b_p150_impl,
     "gemma4_26b_a4b_qb2": gemma4_26b_a4b_qb2_impl,
     "granite42_30b_qb2": granite42_30b_qb2_impl,
     "qwen38_27b_qb2": qwen38_27b_qb2_impl,
@@ -728,8 +763,10 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "ornith15_35b_a3b_qb2": ornith15_35b_a3b_qb2_impl,
     "nemotron35_lightning_qb2": nemotron35_lightning_qb2_impl,
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
+    "qwen4_35b_a3b_p300": qwen4_35b_a3b_p300_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
+    "nemochonk_nano_qb2": nemochonk_nano_qb2_impl,
     "muse_glimmer15_30b_qb2": muse_glimmer15_30b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,

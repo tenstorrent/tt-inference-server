@@ -76,6 +76,7 @@
       "Qwen/Qwen2.5-Coder-7B-Instruct",
       "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
       "Qwen/Qwen3.8-27B",
+      "Qwen/Qwen4-35B-A3B",
       "Qwen/Qwen2.5-14B-Instruct-1M",
       "meta-llama/Llama-3.1-8B-Instruct",
       "HuggingFaceTB/SmolLM2-1.7B-Instruct",
@@ -135,6 +136,7 @@
       "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
       "Nanbeige/Nanbeige4.3-33B",
       "thinkingmachines/Inkling-2-Mini",
+      "mistralai/NemoChonk-Nano-95B-A7B-Preview",
       "meta-models/Muse-Glimmer-1.5-30B"
     ]
   },
@@ -622,7 +624,8 @@
         "p300x2",
         "p150x8",
         "blackhole_galaxy",
-        "p300"
+        "p300",
+        "p150"
       ]
     },
     "gpt_oss_20b": {
@@ -806,6 +809,16 @@
       "id_name": "Qwen--Qwen3.8-27B",
       "weights": [
         "Qwen/Qwen3.8-27B"
+      ]
+    },
+    "Qwen/Qwen4-35B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300"
+      ],
+      "id_name": "Qwen--Qwen4-35B-A3B",
+      "weights": [
+        "Qwen/Qwen4-35B-A3B"
       ]
     },
     "Qwen/Qwen2.5-14B-Instruct-1M": {
@@ -1316,6 +1329,16 @@
       "id_name": "thinkingmachines--Inkling-2-Mini",
       "weights": [
         "thinkingmachines/Inkling-2-Mini"
+      ]
+    },
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "mistralai--NemoChonk-Nano-95B-A7B-Preview",
+      "weights": [
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
       ]
     },
     "meta-models/Muse-Glimmer-1.5-30B": {
