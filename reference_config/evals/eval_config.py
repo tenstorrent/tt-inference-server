@@ -385,8 +385,9 @@ class HarborEvalConfig:
     # rewarded trial only when the automatic solve audit finds none of: git
     # remote access, a download from a code forge or package index, the gh
     # client, an install of the task's own package (all only when the agent had
-    # network), a read of history past the base commit (only without
-    # swe_bench_pro_history_cut). The report lists each disqualified trial with
+    # network), a read of history past the base commit (only for SWE-bench Pro
+    # without swe_bench_pro_history_cut, whose images hold the fix commit). The
+    # report lists each disqualified trial with
     # its reason (llm_module/agentic/solve_audit.py). For gates that count
     # audited solves, so a verifier reward alone never passes them.
     audit_solves: bool = False

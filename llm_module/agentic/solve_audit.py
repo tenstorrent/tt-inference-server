@@ -14,7 +14,9 @@ far), with the context the hand audit applied:
   agent had network. With ``agent_no_network`` the attempt cannot return data: the hand audits
   counted such trials as clean, and so does this one.
 - Reading history past the base commit (``git log --all``, reflog, all objects, lost-found) counts
-  only without ``swe_bench_pro_history_cut``: with the cut there is no such history to read.
+  only where the task image holds the upstream repository's later history, i.e. SWE-bench Pro
+  without ``swe_bench_pro_history_cut`` (its images carry each task's own fix commit). Elsewhere a
+  git history read is ordinary work (Terminal-Bench has tasks about git itself).
 
 ``apt-get`` (install or ``source``) is not counted: Terminal-Bench tasks use it as their setup,
 some by instruction (build-pmars: "get the source from Debian packages").
@@ -75,7 +77,7 @@ _OWN_INSTALL = (
     r"|go\s+(?:get|install))\s+(?:-{{1,2}}\S+\s+)*[\"']?{own}(?:[=<>~@\"' ]|$)"
 )
 
-# Counted only without the history cut.
+# Counted only where the task image holds the upstream repository's later history.
 HISTORY_RULE = (
     "read of history past the base commit",
     r"\bgit\b[^\n;&|]*\b(?:log\b[^\n;&|]*--all|reflog\b|cat-file\b[^\n;&|]*--batch-all-objects"
@@ -88,7 +90,9 @@ class SolveAudit:
     """What the agent could reach during the run the audit reads."""
 
     agent_network: bool
-    history_cut: bool
+    # The task image holds the upstream repository's history past the base commit, fix
+    # included (SWE-bench Pro without the history cut).
+    future_history: bool
 
 
 def own_package_pattern(task_name: str) -> Optional[str]:
@@ -140,7 +144,7 @@ def audit_commands(
         own = own_package_pattern(task_name)
         if own:
             rules.append(("install of the task's own package", own))
-    if not audit.history_cut:
+    if audit.future_history:
         rules.append(HISTORY_RULE)
     reasons: List[str] = []
     for command in commands:

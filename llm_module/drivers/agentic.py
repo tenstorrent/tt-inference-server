@@ -67,7 +67,8 @@ def _solve_audit(cfg: Any) -> Optional[SolveAudit]:
         return None
     return SolveAudit(
         agent_network=not getattr(cfg, "agent_no_network", False),
-        history_cut=bool(getattr(cfg, "swe_bench_pro_history_cut", False)),
+        future_history=getattr(cfg, "dataset", None) == "scale-ai/swe-bench-pro"
+        and not getattr(cfg, "swe_bench_pro_history_cut", False),
     )
 
 
