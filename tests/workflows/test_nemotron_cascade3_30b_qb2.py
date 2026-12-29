@@ -39,6 +39,17 @@ def test_gpqa_gate_is_160_of_all_198_questions():
     assert accept_eval_score(ref, 100.0 * 159 / 198, n_total=198) is False
     # A question without an answer shrinks n but not the count needed.
     assert accept_eval_score(ref, 100.0 * 159 / 197, n_total=197) is False
+    # Card / bring-up sampling: top_k off. The lm-eval task's own top_k 40 must not reach the server.
+    assert gpqa.gen_kwargs["top_k"] == -1
+    assert gpqa.gen_kwargs["temperature"] == 1.0 and gpqa.gen_kwargs["top_p"] == 0.95
+
+
+def test_swe_bench_pro_names_are_the_hubs_spelling():
+    # Harbor matches task names case-sensitively and the Hub spells every V1 id in lower case
+    # (instance_nodebb__nodebb-...): a mixed-case id matches nothing and the task silently drops.
+    task = _tasks()["swe_bench_pro"]
+    names = task.agentic_eval_config.task_names
+    assert all(n == n.lower() and n.startswith("scale-ai/instance_") for n in names)
 
 
 @pytest.mark.parametrize(

@@ -1107,6 +1107,9 @@ _THINKING_ON = {"enable_thinking": True}
 # `terminal.long`): drawn with seed 20261226 before any score, no reserve list, no task dropped or swapped.
 # Release gates (owner, Dec 28): SWE-bench Pro V1 >= 10 of 30 (the bring-up's mark 13 lowered under the
 # boundary rule: its audited 14 sits on it), Terminal-Bench 2.1 >= 3 of 10.
+# Task names as the Harbor Hub spells them: the Hub lower-cases NodeBB (instance_nodebb__nodebb-...), and Harbor
+# matches names case-sensitively (fnmatch), so the bring-up's NodeBB__NodeBB ids matched nothing and run
+# 52332203457 silently ran 28 of the 30 tasks. Same two tasks, same order.
 _CASCADE3_30B_SWE_BENCH_PRO_TASKS = (
     "scale-ai/instance_element-hq__element-web-776ffa47641c7ec6d142ab4a47691c30ebf83c2e",
     "scale-ai/instance_internetarchive__openlibrary-bb152d23c004f3d68986877143bb0f83531fe401-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
@@ -1123,7 +1126,7 @@ _CASCADE3_30B_SWE_BENCH_PRO_TASKS = (
     "scale-ai/instance_internetarchive__openlibrary-7edd1ef09d91fe0b435707633c5cc9af41dedddf-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
     "scale-ai/instance_internetarchive__openlibrary-0d13e6b4bf80bced6c0946b969b9a1b6963f6bce-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
     "scale-ai/instance_navidrome__navidrome-812dc2090f20ac4f8ac271b6ed95be5889d1a3ca",
-    "scale-ai/instance_NodeBB__NodeBB-087e6020e490b4a1759f38c1ad03869511928263-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+    "scale-ai/instance_nodebb__nodebb-087e6020e490b4a1759f38c1ad03869511928263-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
     "scale-ai/instance_gravitational__teleport-c1b1c6a1541c478d7777a48fca993cc8206c73b9",
     "scale-ai/instance_future-architect__vuls-ad2edbb8448e2c41a097f1c0b52696c0f6c5924d",
     "scale-ai/instance_ansible__ansible-3889ddeb4b780ab4bac9ca2e75f8c1991bcabe83-v0f01c69f1e2528b935359cfe578530722bca2c59",
@@ -1133,7 +1136,7 @@ _CASCADE3_30B_SWE_BENCH_PRO_TASKS = (
     "scale-ai/instance_protonmail__webclients-f161c10cf7d31abf82e8d64d7a99c9fac5acfa18",
     "scale-ai/instance_gravitational__teleport-fb0ab2b9b771377a689fd0d0374777c251e58bbf",
     "scale-ai/instance_navidrome__navidrome-9c3b4561652a15846993d477003e111f0df0c585",
-    "scale-ai/instance_NodeBB__NodeBB-3c85b944e30a0ba8b3ec9e1f441c74f383625a15-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed",
+    "scale-ai/instance_nodebb__nodebb-3c85b944e30a0ba8b3ec9e1f441c74f383625a15-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed",
     "scale-ai/instance_ansible__ansible-164881d871964aa64e0f911d03ae270acbad253c-v390e508d27db7a51eece36bb6d9698b63a5b638a",
     "scale-ai/instance_qutebrowser__qutebrowser-479aa075ac79dc975e2e949e188a328e95bf78ff-vc2f56a753b62a190ddb23cd330c257b9cf560d12",
     "scale-ai/instance_gravitational__teleport-2b15263e49da5625922581569834eec4838a9257-vee9b09fb20c43af7e520f57e9239bbcf46b7113d",
@@ -15255,6 +15258,11 @@ _eval_config_list = [
                     "do_sample": "true",
                     "temperature": 1.0,
                     "top_p": 0.95,
+                    # top_k off, as the bring-up sent it (-1) and as the card samples. Without it the
+                    # lm-eval task's own top_k 40 is sent (run 52332203457): other sampling than the
+                    # bring-up, and an explicit bounded top_k takes this model's host-sampling path
+                    # (max_device_top_k 1), which made GPQA 5.0 h instead of 2.8 h.
+                    "top_k": -1,
                 },
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 2,
