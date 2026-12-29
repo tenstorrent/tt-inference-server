@@ -666,7 +666,7 @@ nemochonk_nano_qb2_impl = ImplSpec(
 # model's own drafter): the vllm phase of the agentic-models package muse_glimmer_1_5_30b, separate from the
 # Muse-Glimmer-30B (1.0) impl below. Its own revision: until the agentic-models PR merges, the PR head; after
 # the merge, the merge commit.
-AGENTIC_MODELS_MUSE_GLIMMER15_REVISION = "758487911707ac149d4677f9983c9a3fa27fbb84"
+AGENTIC_MODELS_MUSE_GLIMMER15_REVISION = "f76564278a14c733029a455290ca51e11db856e2"
 muse_glimmer15_30b_qb2_impl = ImplSpec(
     impl_id="muse_glimmer15_30b_qb2",
     impl_name="muse-glimmer15-30b-qb2",

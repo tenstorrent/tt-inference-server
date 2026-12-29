@@ -2753,7 +2753,7 @@ templates:
       known_issues:
         - workflow_type: SPEC_TESTS
           task_name: "test_penalties[presence_penalty-1.2-repeat_trap-messages0]"
-          reason: "Rounding knife edge on this text, not a sampler or kernel fault: the reply loops on 'The cat sat on the mat.' and whether a seed leaves the loop is decided by bf16/bfp8 rounding (bring-up REPORT.md, b1/b2: the CPU simulation of the served formats picks the device's words); scope: this one parametrization only; still passing in the same runs: the other 21 cases, among them presence_penalty-1.2 on natural_repetition and semantic_repetition and frequency_penalty and repetition_penalty on repeat_trap; probe: the other two presence_penalty prompts pass, as on bring-up b1/b2; agentic-models runs 52299713106 and 52318250840."
+          reason: "Waived by the model owner's decision of 2026-12-29. Cause: the bring-up report documents this case as a rounding edge on this text (the reply loops on 'The cat sat on the mat.' and whether a seed leaves the loop is decided by bf16/bfp8 rounding; bring-up REPORT.md, b1/b2); in CI it passed twice on the image built before the main merge (runs 52175032667, 52177687346) and failed twice on the image built after it (52299713106, 52318250840), and the cause of that split is not proven; scope: this one parametrization only; still passing in the same runs: the other 21 cases, among them presence_penalty-1.2 on natural_repetition and semantic_repetition and frequency_penalty and repetition_penalty on repeat_trap; probe: the other two presence_penalty prompts pass, as on bring-up b1/b2; agentic-models runs 52299713106 and 52318250840."
       override_tt_config:
         sample_on_device_mode: all
         trace_mode: all
