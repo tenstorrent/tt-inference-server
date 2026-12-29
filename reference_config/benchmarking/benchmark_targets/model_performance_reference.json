@@ -10615,8 +10615,8 @@
                     "TTFT (MoE convention, as K2-Horizon-MoVA and Inkling): one full read of all weights a 127-token prompt touches, 155.6B params = 311.2 GB bf16, 77.8 GB per chip = 138.9 ms.",
                     "The deployed precision streams fewer bytes (experts bfp4, the rest bfp8), so measured decode exceeds the bf16 theoretical.",
                     "theoretical sets the functional (10% = 9.9 t/s/u, 10x = 1389 ms) and complete (50% = 49.5 t/s/u, 2x = 277.9 ms) tiers; the measured block gates only at TOP_PERF (tolerance 0.3).",
-                    "Measured (to be replaced by the release run's numbers): bring-up build a4b9b169314 through the server on the bring-up QB2, 2026-12-28 00:30Z, 128/128 c1, 100 random prompts: first token 70 ms, 162.6 t/s/u (a second run: 73 ms, 163.4). The bring-up ran the fitted experts; the plain ones are the same size and read the same bytes.",
-                    "Tier: COMPLETE with >= 15% margin on both in the bring-up: TTFT 70 vs <= 277.9 ms (75% under), decode 162.6 vs >= 49.5 t/s/u (3.3x); to be confirmed on CI."
+                    "Measured: bring-up measurement, kept as the target (builder, Dec 29: a missed target must not move the target); release run 52428981211 measured 91.6 ms / 162.57 t/s/u, target tier missed on TTFT, COMPLETE met. Bring-up build a4b9b169314 through the server on the bring-up QB2, 2026-12-28 00:30Z, 128/128 c1, 100 random prompts: first token 70 ms, 162.6 t/s/u (a second run: 73 ms, 163.4). The bring-up ran the fitted experts; the plain ones are the same size and read the same bytes.",
+                    "Tier: COMPLETE with >= 15% margin on both in the bring-up: TTFT 70 vs <= 277.9 ms (75% under), decode 162.6 vs >= 49.5 t/s/u (3.3x); confirmed on CI in release run 52428981211 (91.6 ms, 67% under; 162.57 t/s/u, 3.3x)."
                 ],
                 "isl": 128,
                 "osl": 128,
