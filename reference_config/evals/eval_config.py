@@ -1141,7 +1141,7 @@ _HY41_FLASH_TERMINAL_BENCH_2_1_TASKS = (
     "terminal-bench/build-pmars",
 )
 # scale-ai/swe-bench-pro on the Harbor Hub (the 731 V1 tasks), revision 2: the content digest
-# whose task hashes equal the Hy4.1-flash bring-up's local copies of its tasks.
+# whose task hashes equal the tencent/Hy4.1-flash bring-up's local copies of its tasks.
 SWE_BENCH_PRO_DATASET_REF = (
     "sha256:88411d32ff27e53a4c1a7e29f0c2aeba180c8e5d60f221cab5ed56325f33549d"
 )
@@ -1345,22 +1345,29 @@ def _qb2_swe_bench_pro_task(
     llm_timeout_sec: int = 60 * 60,
     n_concurrent_trials: int = 4,
     smoke_test_limit: int = 1,
-    history_cut: bool = False,
-    agent_no_network: bool = False,
+    history_cut: bool = True,
+    agent_no_network: bool = True,
 ) -> EvalTask:
     """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
     mini-swe-agent, one attempt per task, the subset in every mode.
 
-    Task names are ``scale-ai/instance_<...>``. Harbor's in-task verifier grades each
-    trial. ``min_solved`` of the subset is the ci-nightly gate. ``agent_config`` is merged into
-    mini-swe-agent's config (``agent`` section; the ``model`` section carries the sampling).
-    ``agent_timeout_sec`` None keeps each task's own limit (times ``timeout_multiplier``).
-    ``history_cut`` removes every commit, ref, tag, reflog and object past the task's base
-    commit before the agent starts (the original images hold each task's fix commit); the
-    verifier rebuilds the gold test files from the task's test_patch. It does not stop
-    network fetches; ``agent_no_network`` does: the agent phase runs with Harbor's
-    ``[agent] network_mode = "no-network"`` (set in a local copy of the pinned tasks) and only
-    the inference server allowed; agent setup and the verifier keep the task's network.
+    Task names are exact ``scale-ai/instance_<...>`` names. Harbor's in-task verifier grades
+    each trial. ``min_solved`` of the subset is the ci-nightly gate (``_qb2_solved_score``).
+    ``agent_config`` is merged into mini-swe-agent's config (``agent`` section; the ``model``
+    section carries the sampling). ``agent_timeout_sec`` None keeps each task's own limit
+    (times ``timeout_multiplier``).
+
+    Two leak protections, on by default (turn one off only to reproduce an old, leaky score):
+
+    - ``history_cut``: the original task images hold the upstream repository's full history,
+      including each task's fix commit. Before the agent starts, every commit, ref, tag,
+      reflog and object past the task's base commit is removed; the verifier rebuilds the
+      gold test files from the task's ``test_patch`` (llm_module/agentic/swe_bench_pro_*.sh).
+    - ``agent_no_network``: the agent phase runs with Harbor's own
+      ``[agent] network_mode = "no-network"`` (set in a local copy of the pinned tasks,
+      llm_module/agentic/agent_no_network.py) and only the inference server allowed, so
+      the fix cannot be fetched from GitHub either. Agent setup and the verifier keep the
+      task's network.
     """
     subset = list(task_subset)
     config: Dict[str, Any] = dict(agent_config or {})
@@ -15311,10 +15318,8 @@ _eval_config_list = [
                 agent_setup_timeout_multiplier=3.0,
                 llm_timeout_sec=6 * 60 * 60,
                 n_concurrent_trials=4,
-                history_cut=True,
-                # Owner (Dec 29): no fix commit from the image's history and no network
-                # fetch of it either; the agent reaches only the inference server.
-                agent_no_network=True,
+                # The helper's defaults stay on: history cut and agent network block (owner, Dec 29;
+                # the first release run read fix commits from the images' history and GitHub).
             ),
         ],
     ),

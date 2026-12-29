@@ -133,16 +133,6 @@ def test_swe_bench_pro_cuts_the_task_history_before_the_agent(tmp_path):
     assert "exec sleep infinity" in main["command"][-1]
 
 
-def test_history_cut_is_off_for_every_other_harbor_config():
-    on = [
-        repo
-        for repo, cfg in ALL_EVAL_CONFIGS.items()
-        for t in cfg.tasks
-        if getattr(t.agentic_eval_config, "swe_bench_pro_history_cut", False)
-    ]
-    assert on == [REPO]
-
-
 def test_swe_bench_pro_agent_runs_offline_but_reaches_the_server():
     cfg = _tasks()["swe_bench_pro"].agentic_eval_config
     assert cfg.agent_no_network is True
@@ -153,13 +143,3 @@ def test_swe_bench_pro_agent_runs_offline_but_reaches_the_server():
     assert not getattr(
         _tasks()["terminal_bench_2_1"].agentic_eval_config, "agent_no_network", False
     )
-
-
-def test_agent_no_network_is_off_for_every_other_harbor_config():
-    on = [
-        repo
-        for repo, cfg in ALL_EVAL_CONFIGS.items()
-        for t in cfg.tasks
-        if getattr(t.agentic_eval_config, "agent_no_network", False)
-    ]
-    assert on == [REPO]

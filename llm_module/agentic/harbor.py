@@ -434,10 +434,11 @@ def _swe_history_cut_overlay() -> dict[str, Any]:
                     f"{_SWE_HISTORY_CUT_SCRIPT}:/opt/tt-swe/history_cut.sh:ro",
                     f"{_SWE_GOLD_TESTS_SCRIPT}:{_SWE_GOLD_TESTS_IN_TASK}:ro",
                 ],
+                # POSIX sh: some task images (Alpine) have no bash.
                 "command": [
-                    "bash",
+                    "sh",
                     "-c",
-                    "bash /opt/tt-swe/history_cut.sh > /tmp/tt-swe-history-cut.log 2>&1"
+                    "sh /opt/tt-swe/history_cut.sh > /tmp/tt-swe-history-cut.log 2>&1"
                     " && touch /tmp/tt-swe-history-cut.done && exec sleep infinity",
                 ],
                 "healthcheck": {

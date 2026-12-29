@@ -19,7 +19,11 @@ from llm_module.agentic.agent_no_network import (
 )
 from llm_module.drivers import agentic
 from llm_module.drivers.agentic import _agent_no_network_config, build_harbor_config
-from reference_config.evals.eval_config import ALL_EVAL_CONFIGS
+from reference_config.evals.eval_config import (
+    SWE_BENCH_PRO_DATASET_REF,
+    _qb2_swe_bench_pro_task,
+    _QB2Sampling,
+)
 
 # The shape of a scale-ai/swe-bench-pro task.toml.
 _SWE_PRO_TOML = """schema_version = "1.1"
@@ -139,14 +143,23 @@ def test_needs_a_pinned_ref_and_exact_tasks(tmp_path, ref, names):
         )
 
 
-def _hy41_swe_run_config(tmp_path):
-    task = next(
-        t
-        for t in ALL_EVAL_CONFIGS["tencent/Hy4.1-flash"].tasks
-        if t.task_name == "swe_bench_pro"
+# Three tasks of different repositories (the ones the protections were proven on).
+SWE_PRO_TASKS = (
+    "scale-ai/instance_ansible__ansible-949c503f2ef4b2c5d668af0492a5c0db1ab86140-v0f01c69f1e2528b935359cfe578530722bca2c59",
+    "scale-ai/instance_future-architect__vuls-1832b4ee3a20177ad313d806983127cb6e53f5cf",
+    "scale-ai/instance_qutebrowser__qutebrowser-ed19d7f58b2664bb310c7cb6b52c5b9a06ea60b2-v059c6fdc75567943479b23ebca7c07b5e9a7f34c",
+)
+
+
+def _swe_pro_run_config(tmp_path, **kwargs):
+    task = _qb2_swe_bench_pro_task(
+        sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
+        task_subset=SWE_PRO_TASKS,
+        min_solved=1,
+        **kwargs,
     )
     server = ServerConnection(
-        base_url="http://127.0.0.1", service_port=8000, model="tencent/Hy4.1-flash"
+        base_url="http://127.0.0.1", service_port=8000, model="org/model"
     )
     return build_harbor_config(
         task, server, DriverContext(output_dir=tmp_path, device="P300X2")
@@ -155,7 +168,7 @@ def _hy41_swe_run_config(tmp_path):
 
 @patch.object(harbor, "_docker_host_address", return_value="172.17.0.1")
 def test_runs_the_offline_copy_with_only_the_endpoint_allowed(_host, tmp_path):
-    cfg = _hy41_swe_run_config(tmp_path)
+    cfg = _swe_pro_run_config(tmp_path)
     assert cfg.agent_no_network and cfg.allow_agent_endpoint
     local = tmp_path / "copy" / "swe-bench-pro"
     local_names = [n.rsplit("/", 1)[-1] for n in cfg.task_names]
@@ -167,7 +180,7 @@ def test_runs_the_offline_copy_with_only_the_endpoint_allowed(_host, tmp_path):
         cfg = _agent_no_network_config(cfg, None)
 
     prepare.assert_called_once()
-    assert prepare.call_args.args[1].startswith("sha256:")
+    assert prepare.call_args.args[1] == SWE_BENCH_PRO_DATASET_REF
     path = harbor._write_harbor_config(cfg)
     try:
         job = json.loads(Path(path).read_text())
@@ -182,7 +195,7 @@ def test_runs_the_offline_copy_with_only_the_endpoint_allowed(_host, tmp_path):
 
 
 def test_refuses_without_the_endpoint_allowlist_or_on_a_generated_dataset(tmp_path):
-    cfg = _hy41_swe_run_config(tmp_path)
+    cfg = _swe_pro_run_config(tmp_path)
     with pytest.raises(ValueError, match="allow_agent_endpoint"):
         _agent_no_network_config(replace(cfg, allow_agent_endpoint=False), None)
     with pytest.raises(ValueError, match="generated"):
