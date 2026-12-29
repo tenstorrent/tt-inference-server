@@ -76,6 +76,15 @@ _IN_CONTAINER_AGENTS = (_MINI_SWE_AGENT, "opencode")
 # runs run_tau3_llm_agent.py in the container.
 _IN_CONTAINER_AGENT_IMPORTS = ("adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",)
 
+# SWE-bench Pro history cut (``swe_bench_pro_history_cut``): the original V1 task images
+# hold the upstream history, including each task's fix commit. A compose overlay runs
+# the cut before the agent starts (the main service is healthy only once it is done),
+# and the verifier loads the gold-test rebuild through BASH_ENV.
+_AGENTIC_DIR = Path(__file__).resolve().parent
+_SWE_HISTORY_CUT_SCRIPT = _AGENTIC_DIR / "swe_bench_pro_history_cut.sh"
+_SWE_GOLD_TESTS_SCRIPT = _AGENTIC_DIR / "swe_bench_pro_gold_tests.sh"
+_SWE_GOLD_TESTS_IN_TASK = "/opt/tt-swe/gold_tests.sh"
+
 
 @dataclass(frozen=True)
 class HarborRunConfig:
@@ -154,6 +163,14 @@ class HarborRunConfig:
     prepull_images: list[str] = field(default_factory=list)
     prepull_attempts: int = 3
     prepull_timeout_sec: float = 30 * 60
+    # SWE-bench Pro: cut each task repository to its base commit before the agent
+    # starts, and rebuild the gold test files at verification from the task's
+    # test_patch (the cut removes the fix commit test.sh checks them out of).
+    swe_bench_pro_history_cut: bool = False
+    # Run a local copy of the selected tasks at ``dataset_ref`` whose task.toml
+    # sets ``[agent] network_mode = "no-network"`` (see ``agent_no_network``);
+    # needs ``allow_agent_endpoint``.
+    agent_no_network: bool = False
 
 
 def _apply_mini_swe_agent_defaults(
@@ -369,6 +386,11 @@ def _harbor_config(config: HarborRunConfig) -> dict[str, Any]:
     verifier_config: dict[str, Any] = {}
     if config.verifier_env:
         verifier_config["env"] = _task_side_env(config, config.verifier_env)
+    if config.swe_bench_pro_history_cut:
+        environment_config["extra_docker_compose"] = [
+            str(_swe_history_cut_overlay_path(config))
+        ]
+        verifier_config.setdefault("env", {})["BASH_ENV"] = _SWE_GOLD_TESTS_IN_TASK
 
     harbor_config: dict[str, Any] = {
         "job_name": config.task_name,
@@ -396,6 +418,41 @@ def _harbor_config(config: HarborRunConfig) -> dict[str, Any]:
     return harbor_config
 
 
+def _swe_history_cut_overlay_path(config: HarborRunConfig) -> Path:
+    return config.jobs_dir / f"{config.task_name}_history_cut.compose.json"
+
+
+def _swe_history_cut_overlay() -> dict[str, Any]:
+    """Compose overlay for the task's main service: the scripts mounted read-only, the
+    cut run before ``sleep infinity``, and a healthcheck so ``up --wait`` returns only
+    after it. A failed cut ends the container, so the trial errors instead of running
+    on an uncut repository."""
+    return {
+        "services": {
+            "main": {
+                "volumes": [
+                    f"{_SWE_HISTORY_CUT_SCRIPT}:/opt/tt-swe/history_cut.sh:ro",
+                    f"{_SWE_GOLD_TESTS_SCRIPT}:{_SWE_GOLD_TESTS_IN_TASK}:ro",
+                ],
+                # POSIX sh: some task images (Alpine) have no bash.
+                "command": [
+                    "sh",
+                    "-c",
+                    "sh /opt/tt-swe/history_cut.sh > /tmp/tt-swe-history-cut.log 2>&1"
+                    " && touch /tmp/tt-swe-history-cut.done && exec sleep infinity",
+                ],
+                "healthcheck": {
+                    "test": ["CMD", "test", "-f", "/tmp/tt-swe-history-cut.done"],
+                    "interval": "5s",
+                    "start_period": "30m",
+                    "start_interval": "1s",
+                    "retries": 3,
+                },
+            }
+        }
+    }
+
+
 def _redact_secret_env(harbor_config: dict[str, Any]) -> dict[str, Any]:
     """A copy of ``harbor_config`` with every secret env value redacted."""
     redacted = copy.deepcopy(harbor_config)
@@ -418,6 +475,11 @@ def _write_harbor_config(config: HarborRunConfig) -> Path:
     """
     harbor_config = _harbor_config(config)
     config.jobs_dir.mkdir(parents=True, exist_ok=True)
+    if config.swe_bench_pro_history_cut:
+        # JSON is valid compose YAML.
+        _swe_history_cut_overlay_path(config).write_text(
+            json.dumps(_swe_history_cut_overlay(), indent=2), encoding="utf-8"
+        )
     kept_path = config.jobs_dir / f"{config.task_name}_harbor_config.json"
     with kept_path.open("w", encoding="utf-8") as f:
         json.dump(_redact_secret_env(harbor_config), f, indent=2)
@@ -436,6 +498,7 @@ def _needs_config_file(config: HarborRunConfig) -> bool:
         _get_task_side_endpoint(config) != _get_agent_endpoint(config)
         or config.dataset_path is not None
         or config.allow_agent_endpoint
+        or config.swe_bench_pro_history_cut
         or config.agent_timeout_sec is not None
         or config.agent_setup_timeout_multiplier is not None
         or config.agent_import_path is not None
