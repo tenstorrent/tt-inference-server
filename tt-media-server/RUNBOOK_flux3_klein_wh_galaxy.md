@@ -6,11 +6,14 @@ on one Wormhole Galaxy (32 chips, 4x8 mesh), the way it runs on UF-EV-A11-GWH01 
 
 | Repo | Branch | Commit |
 |---|---|---|
-| `github.com/tenstorrent-metal/tt-metal` | `tvardhineni/flux3-klein-wh-endpoint` | `5f74cf91` |
+| `github.com/tenstorrent-metal/tt-metal` | `tvardhineni/flux3-klein-wh-endpoint` | code at `5f74cf91` (the tip only adds a copy of these docs) |
 | `github.com/tenstorrent/tt-inference-server` | `tvardhineni/flux3-klein-wh-galaxy` | this commit |
 
 The deploy kit (values, ngrok ingress, scripts) is in `tt-media-server/deploy/flux3-klein-wh-galaxy/`. What every
-flag and fix is for: `tt-media-server/NOTES_flux3_klein_wh_galaxy.md`.
+flag and fix is for: `tt-media-server/NOTES_flux3_klein_wh_galaxy.md`. A copy of this runbook and the notes is in the
+tt-metal branch under `models/tt_dit/pipelines/flux3_klein/`; the tt-inference-server copy is the one to keep current.
+
+Known limitation on UF-EV-A11-GWH01: chip 7 freezes rarely (NOTES, "Hangs"); a freeze needs `./restore.sh`.
 
 ---
 
@@ -195,4 +198,5 @@ kubectl exec -n flux3-klein $P -c inference-server -- bash -c 'source $TT_METAL_
 ```
 
 Look for the op that is `RUNNING` on only some devices and the core whose stack differs from the rest
-(NOTES, "Hangs").
+(NOTES, "Hangs"). If triage fails with a Cap'n Proto message size error, at least save the host stack:
+`sudo py-spy dump --pid <server python pid>`.

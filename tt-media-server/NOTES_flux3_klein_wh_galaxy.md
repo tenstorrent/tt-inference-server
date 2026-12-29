@@ -47,8 +47,9 @@ Chart: `hugepages.enabled` (32 x 1 GiB), `progressDeadlineSeconds: 7200` (first 
 ### 2. 2K + large reference hung (tt-metal `627be38c`)
 
 - Symptom: 2K with a reference in the 16384-token bucket (anything above ~1 MP) intermittently never finished.
-- Root cause (tt-triage): the ring joint SDPA K/V chain deadlocked on the streaming path with a 160-row q chunk
-  (`Sq_chunk_t=5`). Present before any of today's changes (run F).
+- Root cause (tt-triage): the ring joint SDPA K/V chain stalled on the streaming path with a 160-row q chunk
+  (`Sq_chunk_t=5`), with device 7 the only chip still in the op (see "Hangs"). Present before any of today's
+  changes (run F).
 - Fix: those lengths take the default (128, 512) chunks.
 - Proof: baseline 3 hangs in ~22 such requests; with the fix 120/120 (X1). Non-streaming also passed (X2) but is
   ~25% slower. Live: 30/30 2K soak with large references, median 9.8 s.
@@ -74,18 +75,33 @@ Chart: `hugepages.enabled` (32 x 1 GiB), `progressDeadlineSeconds: 7200` (first 
 - JPEG output by default (`9697b6dd`): PNG took ~4 s to encode at 4K.
 - 4K step caching (`d49cb19f`), `?wait=true` one-call API (`a10f8d4a`).
 
-## Hangs: one weak core
+## Hangs: chip 7 on UF-EV-A11-GWH01
 
-All three matmul freezes seen (Dec 22 AGMM at 2K; Dec 29 fused MM/RS in production and in the isolated loop) stopped
-on the same core: **device 7, logical core (7,4) (virtual 9-5)**, in the matmul output copy. A software race would land
-on any of the 224 matmul cores; this looks like a marginal core on that chip, tripped by some matmul configs (1x4, 4x1,
-1x1 subblocks) and not by 2x2. Worth reporting to Tenstorrent for this Galaxy (UF-EV-A11-GWH01). On another Galaxy it
-may not exist, or another core may be weak in the same way: if a freeze shows up there, triage it as in the runbook.
+Every hang with a triage report started on **device 7**:
+
+| When | Request | What tt-triage showed |
+|---|---|---|
+| Dec 22 | 2K | AGMM froze on device 7, logical core (7,4), in the matmul output copy |
+| Dec 29 | 2K + large reference | device 7 alone still in RingJointSDPA; the other 31 chips had moved on to the next op |
+| Dec 29 | 4K + large reference | fused MM/RS froze on device 7, core (7,4), in the matmul output copy |
+| Dec 29 | isolated fused MM/RS loop | same: device 7, core (7,4) |
+| Dec 29 19:15 | 1K + URL reference (816x1088) | no report (tt-triage hit the 8 MiB RPC limit); host blocked waiting on the device mid denoise |
+
+A software race would land on any chip and any of the 224 matmul cores. This looks like a marginal chip 7 (core (7,4)
+at least): fixes 2 and 3 and the 2x2 subblocks change settings so it trips far less often, they do not remove the
+cause. Expect a rare freeze on this host in any request type (about 1 in 100+ requests on Dec 29); a freeze needs
+`restore.sh` (~18 min). Reported to Tenstorrent for this Galaxy; the real fix is replacing the chip/tray or another
+Galaxy. On another Galaxy, run the full checks (runbook step 6) before handing it over.
+
+Not the GDDR bit flip seen on UF-EV-A12-GWH01 chip 27 (tt-metal issue #69402): weights here are intact and images that
+finish are correct. The `power_policy=N` workaround from that issue does not apply: tt-kmd 2.5.0 has no power policy
+(added in 2.9). If a host runs tt-kmd 2.9+, setting `power_policy=N` is worth trying.
 
 ## Known items
 
 - Two small text-only shapes still use the default fused MM/RS config: (64, 3072, 3072) and (256, 3072, 3072). At these
   M only grid rows 0-3 get work, so core (7,4) is idle for them; they ran in every request without a freeze.
+- No automatic recovery yet: a frozen request returns 503 after 300 s and the endpoint stays down until `restore.sh`.
 - A reference shape never seen before costs ~60 s once (the VAE encoder compiles per canvas). With `TT_METAL_CACHE`
   this is paid once per host, not after every restart. Encoding on fixed canvases and cropping was tested on CPU and
   dropped: the encoder's GroupNorm and mid-block attention see the whole canvas, so tokens moved 11-17% vs the 0.7-1.4%
