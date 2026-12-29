@@ -417,6 +417,17 @@ def test_penalties(
 # SOAK_SECONDS, so that host-sampled B=8 decode runs for hours instead of ~9k steps per API run.
 # It stops at the first failed request (a device hang kills the engine) and says how far it got.
 SOAK_SECONDS = 6 * 3600
+# History mode (run 2): next to the penalty block, a background worker keeps LONG_WORKERS long, unique prompts in
+# flight (1.5k-12k tokens: >= 1024 tokens are snapshotted, the pool holds 48 so it evicts, > 8192 are chunked), so
+# that prefill, GDN state snapshots/evictions and continuations interleave with host-sampled B=8 decode, as on the
+# server that froze (5.3M prefill tokens, 982 snapshots, 305 continuations before the stop). 5 + 3 rows = bucket 8.
+LONG_WORKERS = 3
+LONG_LENGTHS = (1500, 3000, 6000, 12000)
+LONG_WORDS = (
+    "river stone market winter garden engine paper silver window forest letter harbor candle mountain bridge "
+    "orchard lantern meadow copper thunder valley pocket ladder island blanket compass feather marble shadow "
+    "kettle saddle canyon velvet anchor meadowlark granite timber crystal pepper ribbon falcon cellar"
+).split()
 SOAK_PARAMS = (
     ("presence_penalty", 1.2),
     ("frequency_penalty", 1.2),
@@ -430,17 +441,68 @@ def test_zz_hang_soak(api_client, request):
     model = request.config.getoption("--model-name", default=None) or ""
     if "Qwen4" not in model:
         pytest.skip(f"hang soak is for Qwen4 only, not {model!r}")
+    import random
+    import threading
+
     t0 = time.monotonic()
     rounds = requests_done = tokens = 0
     seed = 100
+    stop = threading.Event()
+    long_stats = {"requests": 0, "prompt_tokens": 0, "errors": []}
+    long_lock = threading.Lock()
+
+    def long_worker(w):
+        i = 0
+        while not stop.is_set():
+            n_words = LONG_LENGTHS[(w + i) % len(LONG_LENGTHS)]
+            rng = random.Random(1_000_003 * w + i)
+            words = " ".join(rng.choice(LONG_WORDS) for _ in range(n_words))
+            messages = [
+                {
+                    "role": "user",
+                    "content": f"Notes {w}-{i}: {words}\n\nName the three words that appear most often above.",
+                }
+            ]
+            i += 1
+            try:
+                out = api_client(
+                    {
+                        "messages": messages,
+                        "temperature": 0.6,
+                        "max_tokens": 64,
+                        "seed": w * 100_000 + i,
+                    },
+                    timeout=900,
+                )
+            except Exception as e:  # recorded; the main loop fails the test with it
+                with long_lock:
+                    long_stats["errors"].append(repr(e))
+                stop.set()
+                return
+            with long_lock:
+                long_stats["requests"] += 1
+                long_stats["prompt_tokens"] += out["usage"]["prompt_tokens"]
 
     def progress():
+        with long_lock:
+            ls = dict(long_stats, errors=len(long_stats["errors"]))
         return (
             f"{time.monotonic() - t0:.0f} s, {rounds} rounds, {requests_done} requests, "
-            f"{tokens} completion tokens"
+            f"{tokens} completion tokens; long prompts {ls}"
         )
 
+    workers = [
+        threading.Thread(target=long_worker, args=(w,), daemon=True)
+        for w in range(LONG_WORKERS)
+    ]
+    for t in workers:
+        t.start()
+
     while time.monotonic() - t0 < SOAK_SECONDS:
+        if long_stats["errors"]:
+            pytest.fail(
+                f"soak stopped at {progress()} (long prompt): {long_stats['errors'][0]}"
+            )
         for penalty_param, penalty_val in SOAK_PARAMS:
             for messages in PENALTY_PROMPTS.values():
                 seeds = list(range(seed, seed + len(PENALTY_SEEDS)))
@@ -465,6 +527,7 @@ def test_zz_hang_soak(api_client, request):
                     with ThreadPoolExecutor(max_workers=len(seeds)) as pool:
                         out = list(pool.map(run, seeds))
                 except Exception as e:  # the first failure ends the soak: report where
+                    stop.set()
                     pytest.fail(
                         f"soak stopped at {progress()} ({penalty_param}): {e!r}"
                     )
@@ -472,4 +535,11 @@ def test_zz_hang_soak(api_client, request):
                 tokens += sum(out)
         rounds += 1
         print(f"soak: {progress()}", flush=True)
+    stop.set()
+    for t in workers:
+        t.join(timeout=300)
+    if long_stats["errors"]:
+        pytest.fail(
+            f"soak stopped at {progress()} (long prompt): {long_stats['errors'][0]}"
+        )
     print(f"soak done: {progress()}", flush=True)
