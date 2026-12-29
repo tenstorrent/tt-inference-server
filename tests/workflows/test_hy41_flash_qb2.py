@@ -44,6 +44,20 @@ def test_bring_up_gate_is_three_of_its_ten_tasks(name):
     assert accept_eval_score(ref, 100.0 * 2 / 9, n_total=9) is False
 
 
+def test_both_gates_count_audited_solves():
+    """A verifier reward alone does not pass the gate: the solve must pass the
+    automatic audit, with the run's own protections (SWE-bench Pro: agent offline,
+    history cut; Terminal-Bench: agent online, no repository history to cut)."""
+    from llm_module.agentic.solve_audit import SolveAudit
+    from llm_module.drivers.agentic import _solve_audit
+
+    swe = _tasks()["swe_bench_pro"].agentic_eval_config
+    tb = _tasks()["terminal_bench_2_1"].agentic_eval_config
+    assert swe.audit_solves is True and tb.audit_solves is True
+    assert _solve_audit(swe) == SolveAudit(agent_network=False, history_cut=True)
+    assert _solve_audit(tb) == SolveAudit(agent_network=True, history_cut=False)
+
+
 def test_gpqa_is_reported_on_all_questions_without_a_bar():
     gpqa = _tasks()["r1_gpqa_diamond"]
     assert EvalLimitMode.CI_NIGHTLY not in gpqa.limit_samples_map

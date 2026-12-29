@@ -2348,7 +2348,8 @@ templates:
 - weights:
     - tencent/Hy4.1-flash
   impl: hy41_flash_qb2
-  # The repo name has no parameter count to infer these from (setup_host checks both with --host-volume).
+  # The repo name has no parameter count to infer these from (setup_host checks both with --host-volume;
+  # the disk check counts what the model already holds on that volume, so a restart does not need 620 GB free).
   # Disk: checkpoint 411 GB + weight images 92 GB + engram tables 61 GB + kernel caches and headroom. RAM: the engram
   # tables live in host memory (64.7 GB) beside the server and the weight loader.
   min_disk_gb: 620

@@ -1511,6 +1511,7 @@ _hy41_flash_tb = _qb2_terminal_bench_2_1_task(
     llm_timeout_sec=6 * 60 * 60,
     n_concurrent_trials=4,
     min_solved=3,
+    audit_solves=True,
 )
 # The bring-up's limits: each task's own agent limit x 3 (no flat 2 h), terminus-2 summarizing when
 # fewer than 32768 + 2000 tokens are free. Harbor's one multiplier also scales the verifier and the
@@ -15279,7 +15280,8 @@ _eval_config_list = [
     ),
     # tencent/Hy4.1-flash (hy41-flash-qb2, the repo's only profile; plain bfp4 experts): GPQA Diamond
     # reported only, plus the bring-up's own agentic gates: SWE-bench Pro V1, its 10 tasks, >= 3 solved,
-    # and Terminal-Bench 2.1, its 10 tasks, >= 3 solved (the gate counts the audited number, see the PR).
+    # and Terminal-Bench 2.1, its 10 tasks, >= 3 solved. Both gates count audited solves (audit_solves:
+    # a solve that reached upstream code or a package index, or read future history, counts as not solved).
     # The bring-up's evaluation settings: card sampling (temperature 0.9, top_p 1.0, sampled on device),
     # reasoning_effort not sent (the template's default "high"), a 131072-token context.
     EvalConfig(
@@ -15342,6 +15344,7 @@ _eval_config_list = [
                 sampling=_HY41_FLASH_CARD_SAMPLING,
                 task_subset=_HY41_FLASH_SWE_BENCH_PRO_TASKS,
                 min_solved=3,
+                audit_solves=True,
                 max_tokens=32 * 1024,
                 agent_version="3.1.0",
                 agent_config={
