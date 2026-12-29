@@ -18,7 +18,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Tuple
 
-from utils.pinned_artifacts import get_pinned_revision
 from utils.submesh_engines import (
     SUBMESH_ENGINE_HOST_ENV,
     submesh_engine_count,
@@ -116,22 +115,126 @@ _CPP_EMBEDDING_DEVICE_IDS = {
 
 # Video models on the cpp_server backend: model name -> (MODEL_RUNNER, devices it
 # runs on). The devices are those of the runner's mesh table in
-# cpp_server/src/runtime/dit/dit_registry.cpp; a device outside it stays on the
-# Python server.
+# cpp_server/src/runtime/dit/dit_registry.cpp that the C++ server has been run on;
+# any other device stays on the Python server.
 _CPP_VIDEO_RUNNERS = {
+    # 4 MPI ranks on one galaxy (TT_VIDEO_MULTIHOST_RANKS in the spec)
+    "Wan2.2-T2V-A14B-Diffusers-Multihost4": (
+        "tt-wan2.2",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-I2V-A14B-Diffusers-Multihost4": (
+        "tt-wan2.2-i2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-FL2VA-LightX2V-Multihost4": (
+        "tt-minimax-h3-fl2va-lightx2v",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "Wan2.2-T2V-A14B-Diffusers": (
+        "tt-wan2.2",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "Wan2.2-I2V-A14B-Diffusers": (
+        "tt-wan2.2-i2v",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
     "LTX-2.3-distilled": (
         "tt-ltx-2.3-distilled",
         frozenset({"galaxy", "blackhole_galaxy"}),
     ),
+    "MiniMax-H3-FL2VA-HyperFlow": (
+        "tt-minimax-h3-fl2va-hyperflow",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-HyperFlow": (
+        "tt-minimax-h3-ref2va-hyperflow",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "mochi-1-preview": ("tt-mochi-1", frozenset({"blackhole_galaxy"})),
+    "Wan2.2-I2V-AniSora-V3.2": (
+        "tt-wan2.2-i2v-anisora",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "Wan2.2-I2V-Distill-LightX2V": (
+        "tt-wan2.2-i2v-distill",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "Wan2.2-I2V-LoRA": (
+        "tt-wan2.2-i2v-lora",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "Wan2.2-I2V-Lightning": (
+        "tt-wan2.2-i2v-lightning",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-FL2VA": (
+        "tt-minimax-h3-fl2va",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA": (
+        "tt-minimax-h3-ref2va",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-FL2VA-LightX2V": (
+        "tt-minimax-h3-fl2va-lightx2v",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-LightX2V": (
+        "tt-minimax-h3-ref2va-lightx2v",
+        frozenset({"blackhole_galaxy", "quad_galaxy"}),
+    ),
+    "MiniMax-H3-T2VA-FastH3": (
+        "tt-minimax-h3-t2va-fasth3",
+        frozenset({"blackhole_galaxy"}),
+    ),
+    "MiniMax-H3-Ref2VA-FastH3-Omni": (
+        "tt-minimax-h3-ref2va-fasth3-omni",
+        frozenset({"blackhole_galaxy"}),
+    ),
 }
+
+# Where the host tt_dit cache named by HOST_TT_DIT_CACHE_DIR is mounted.
+HOST_TT_DIT_CACHE_CONTAINER_DIR = "/home/container_app_user/host_tt_dit_cache"
+
+# Where a runner finds its weights, set per host: a spec's env_vars or run.py's own
+# environment (the shell or .env) reach the container; nothing else does.
+_LORA_DOWNLOAD_SWITCHES = (
+    "LORA_DOWNLOAD_REPO",
+    "LORA_DOWNLOAD_HIGH",
+    "LORA_DOWNLOAD_LOW",
+)
+_CPP_VIDEO_WEIGHT_SWITCHES = (
+    "LORA_HIGH_PATH",
+    "LORA_LOW_PATH",
+    "ANISORA_LOCAL_DIR",
+    "LIGHTX2V_LOCAL_DIR",
+    "TT_DIT_ALLOW_HF_DOWNLOAD",
+    *_LORA_DOWNLOAD_SWITCHES,
+)
+
+# Runners that start without a tt_dit weight cache. Mochi-1 on a Blackhole Galaxy
+# makes noise when its weights come from the cache, and the same pipeline gives a
+# different video after any reload of its weights, so the weights are converted from
+# the checkpoint on every start (see "Known limitations" in cpp_server/docs/VIDEO_SERVICE.md).
+_CPP_VIDEO_NO_WEIGHT_CACHE = frozenset({"tt-mochi-1"})
 
 # device.name.lower() -> (DEVICE of the C++ server, DEVICE_IDS). The C++ binary
 # runs the whole mesh as one device-id group in its own process; the groups mirror
 # constants.py::ModelConfigs.
 _CPP_VIDEO_DEVICE_DEFAULTS = {
+    "t3k": ("t3k", "(0,1,2,3)"),
     "galaxy": ("galaxy", "(" + ",".join(str(i) for i in range(32)) + ")"),
     "blackhole_galaxy": (
         "bh-galaxy",
+        "(" + ",".join(str(i) for i in range(32)) + ")",
+    ),
+    "p150x4": ("p150x4", "(0,1,2,3)"),
+    "p150x8": ("p150x8", "(0,1,2,3,4,5,6,7)"),
+    "p300x2": ("p300x2", "(0,1,2,3)"),
+    # one rank per host, each with the 32 chips of its Blackhole Galaxy
+    "quad_galaxy": (
+        "galaxy_quad",
         "(" + ",".join(str(i) for i in range(32)) + ")",
     ),
 }
@@ -282,7 +385,8 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
     C++ mesh table names it) and the worker layout (DEVICE_IDS, one group with every
     chip). MODEL must NOT be set: like the other cpp_server services it does not take
     the Python server's model name. The tt_dit weight cache lives on the persistent
-    cache_root volume, so the compiled weights survive a container restart.
+    cache_root volume, so the compiled weights survive a container restart, except
+    for the runners in `_CPP_VIDEO_NO_WEIGHT_CACHE`.
     """
     device = model_spec.device_type.name.lower()
     runner = _CPP_VIDEO_RUNNERS[model_spec.model_name][0]
@@ -295,8 +399,26 @@ def _get_cpp_video_server_docker_env_vars(model_spec):
         "DEVICE_IDS": device_ids,
         "CACHE_ROOT": "/home/container_app_user/cache_root",
         "HF_HOME": "/home/container_app_user/cache_root/huggingface",
-        "TT_DIT_CACHE_DIR": "/home/container_app_user/cache_root/tt_dit_cache",
     }
+    if runner not in _CPP_VIDEO_NO_WEIGHT_CACHE:
+        env_vars["TT_DIT_CACHE_DIR"] = (
+            "/home/container_app_user/cache_root/tt_dit_cache"
+        )
+    for name in _CPP_VIDEO_WEIGHT_SWITCHES:
+        value = model_spec.env_vars.get(name) or os.environ.get(name)
+        if value:
+            env_vars[name] = str(value)
+    if (
+        runner == "tt-wan2.2-i2v-lora"
+        and "LORA_HIGH_PATH" not in env_vars
+        and "LORA_LOW_PATH" not in env_vars
+        and not all(name in env_vars for name in _LORA_DOWNLOAD_SWITCHES)
+    ):
+        raise ValueError(
+            f"{runner} needs LORA_HIGH_PATH or LORA_LOW_PATH or LORA_DOWNLOAD_REPO "
+            "with both LORA_DOWNLOAD_HIGH and LORA_DOWNLOAD_LOW. Set them in the "
+            "model spec's env_vars, in .env or in the shell that runs run.py."
+        )
     logger.info(
         f"cpp_server environment variables: MODEL_SERVICE=video, "
         f"MODEL_RUNNER={runner}, DEVICE={cpp_device}, DEVICE_IDS={device_ids}"
@@ -335,16 +457,21 @@ def _media_server_dev_mounts(repo_root_path, user_home_path, model_spec) -> List
     return mounts
 
 
-def get_dev_mode_media_server_env_vars(runtime_config):
+def get_dev_mode_media_server_env_vars(runtime_config, model_spec=None):
     """Media server environment that only --dev-mode runs (local and CI) get.
 
     The server fetches no image URLs until a deployment allows some hosts, so
     on its defaults the spec tests never reach its fetch (422) or
     private-address (400) checks. Dev runs allow any public host; private,
     loopback and metadata addresses stay blocked. Prod runs keep the defaults.
+    The C++ server has no any-public-host mode, so its dev runs allow the
+    reserved .invalid names instead (RFC 2606: they never resolve), which is
+    where the spec tests' unfetchable URL points.
     """
     if not runtime_config.dev_mode:
         return {}
+    if model_spec is not None and _is_cpp_media_spec(model_spec):
+        return {"MEDIA_URL_ALLOWED_DOMAINS": "*.invalid"}
     return {"MEDIA_URL_ALLOW_PUBLIC_HOSTS": "true"}
 
 
@@ -761,13 +888,25 @@ def generate_docker_run_command(
         ])
         # New Hub caches can link repo blobs to a cache-wide sibling store.
         # Keep that relative link chain valid inside the read-only mounts.
-        if setup_config.host_model_weights_snapshot_dir and get_pinned_revision(model_spec):
+        if setup_config.host_model_weights_snapshot_dir:
             shared_blobs = setup_config.host_model_weights_mount_dir.parent / "blobs"
             if shared_blobs.is_dir():
                 container_shared_blobs = setup_config.container_model_weights_mount_dir.parent / "blobs"
                 docker_command.extend([
                     "--mount", f"type=bind,src={shared_blobs},dst={container_shared_blobs},readonly"
                 ])
+
+    # --host-hf-cache: each extra file of the spec is in its own repo entry of the
+    # cache. Mount the file behind its links, alone and read-only.
+    hf_cache_extra_files = []
+    if setup_config and setup_config.hf_cache_extra_files:
+        hf_cache_extra_files = [
+            extra for extra in setup_config.hf_cache_extra_files if extra.host_path
+        ]
+    for extra in hf_cache_extra_files:
+        docker_command.extend([
+            "--mount", f"type=bind,src={extra.host_path.resolve()},dst={extra.container_path},readonly"
+        ])
 
     if quetzal_package_mount:
         docker_command.extend([
@@ -832,8 +971,28 @@ def generate_docker_run_command(
         docker_env_vars.update({k: str(v) for k, v in model_spec.env_vars.items()})
         docker_env_vars.update(get_media_server_docker_env_vars(model_spec))
         # A spec's own env_vars win over the dev-mode defaults.
-        for key, value in get_dev_mode_media_server_env_vars(runtime_config).items():
+        for key, value in get_dev_mode_media_server_env_vars(
+            runtime_config, model_spec
+        ).items():
             docker_env_vars.setdefault(key, value)
+        # The spec may name a tt_dit cache for the Python server; these runners must
+        # not get one on the C++ server.
+        if (
+            docker_env_vars.get("SERVER_MODE") == "cpp"
+            and docker_env_vars.get("MODEL_RUNNER") in _CPP_VIDEO_NO_WEIGHT_CACHE
+        ):
+            docker_env_vars.pop("TT_DIT_CACHE_DIR", None)
+        # A host tt_dit cache (e.g. on shared storage that every host of a
+        # multi-host mesh sees) spares a host with an empty cache_root volume
+        # the weight conversion.
+        host_tt_dit_cache = os.getenv("HOST_TT_DIT_CACHE_DIR")
+        if host_tt_dit_cache and "TT_DIT_CACHE_DIR" in docker_env_vars:
+            src = Path(host_tt_dit_cache).resolve()
+            docker_command += [
+                "--mount",
+                f"type=bind,src={src},dst={HOST_TT_DIT_CACHE_CONTAINER_DIR}",
+            ]
+            docker_env_vars["TT_DIT_CACHE_DIR"] = HOST_TT_DIT_CACHE_CONTAINER_DIR
         # Whether prompts are upsampled: the run's choice, which its evals read
         # too (workflows/prompt_upsampler.py), so it wins over the spec.
         docker_env_vars.update(prompt_upsampler_env_vars(bool(runtime_config.dev_mode)))
@@ -867,6 +1026,11 @@ def generate_docker_run_command(
                     "fall back to its default bearer token. Set OPENAI_API_KEY "
                     "(preferred) or API_KEY to override."
                 )
+
+    # The server reads each mounted extra file's path from the variable its spec
+    # entry names. This overrides the spec's own value, the host-volume path.
+    for extra in hf_cache_extra_files:
+        docker_env_vars[extra.env_var] = str(extra.container_path)
 
     user_home_path = "/home/container_app_user"
     # Mount the runtime spec whenever run.py provides one (dev mode or
@@ -1220,18 +1384,6 @@ def _monitor_multihost_containers(
         elif error_info["source"] == "user":
             logger.info("User requested shutdown")
 
-        # Stop all containers
-        logger.info("Stopping Controller container...")
-        try:
-            subprocess.run(
-                ["docker", "stop", controller_name],
-                capture_output=True,
-                timeout=30,
-            )
-        except Exception as e:
-            logger.warning(f"Failed to stop Controller: {e}")
-
-        logger.info("Stopping Worker containers...")
         orchestrator.stop_all_workers()
 
         logger.info("All multihost containers stopped")
@@ -1272,6 +1424,8 @@ def run_multihost_with_monitoring(
         text=True,
     )
 
+    orchestrator.controller_name = controller_name
+
     # Wait for container to appear
     container_id = _wait_for_container_id(controller_name, timeout=30)
     if not container_id:
@@ -1299,14 +1453,6 @@ def run_multihost_with_monitoring(
 
         def teardown_multihost():
             logger.info("atexit: Stopping multihost inference server containers...")
-            try:
-                subprocess.run(
-                    ["docker", "stop", controller_name],
-                    capture_output=True,
-                    timeout=30,
-                )
-            except Exception as e:
-                logger.warning(f"Failed to stop Controller: {e}")
             orchestrator.stop_all_workers()
             docker_log_file.close()
             clean_log_file(docker_log_file_path)
@@ -1382,6 +1528,7 @@ def run_multihost_server(model_spec, runtime_config, setup_config, json_fpath):
         model_spec=model_spec,
         setup_config=setup_config,
         tt_smi_path=multihost_config.tt_smi_path,
+        runtime_spec_json_path=json_fpath,
     )
 
     try:

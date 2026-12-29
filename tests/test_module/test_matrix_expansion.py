@@ -193,12 +193,24 @@ class TestVideoMatrixExpansion:
         "wan-p150x4",
         "wan-p150x8",
         "wan-p300x2",
+        "wan-blackhole_galaxy",
         "wan-i2v-blackhole_galaxy",
+        "wan-i2v-lightning-blackhole_galaxy",
+        "wan-i2v-lora-blackhole_galaxy",
+        "wan-i2v-distill-blackhole_galaxy",
+        "wan-i2v-anisora-blackhole_galaxy",
+        "wan-quad_galaxy",
+        "wan-i2v-quad_galaxy",
+        "wan-i2v-lightning-quad_galaxy",
+        "wan-i2v-lora-quad_galaxy",
+        "wan-i2v-distill-quad_galaxy",
+        "wan-i2v-anisora-quad_galaxy",
         "mochi-t3k",
         "mochi-galaxy",
         "mochi-p150x4",
         "mochi-p150x8",
         "mochi-p300x2",
+        "mochi-blackhole_galaxy",
         "ltx-distilled-blackhole_galaxy",
         "minimax-h3-fl2va-blackhole_galaxy",
         "minimax-h3-ref2va-blackhole_galaxy",
@@ -206,6 +218,12 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-lightx2v-blackhole_galaxy",
         "minimax-h3-fl2va-hyperflow-blackhole_galaxy",
         "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
+        "minimax-h3-t2va-fasth3-blackhole_galaxy",
+        "minimax-h3-ref2va-fasth3-omni-blackhole_galaxy",
+        "minimax-h3-fl2va-quad_galaxy",
+        "minimax-h3-ref2va-quad_galaxy",
+        "minimax-h3-fl2va-lightx2v-quad_galaxy",
+        "minimax-h3-ref2va-lightx2v-quad_galaxy",
     }
     # The video models with sound run the generation API's video spec tests.
     SOUND_VIDEO_SUITE_IDS = (
@@ -216,6 +234,12 @@ class TestVideoMatrixExpansion:
         "minimax-h3-ref2va-lightx2v-blackhole_galaxy",
         "minimax-h3-fl2va-hyperflow-blackhole_galaxy",
         "minimax-h3-ref2va-hyperflow-blackhole_galaxy",
+        "minimax-h3-t2va-fasth3-blackhole_galaxy",
+        "minimax-h3-ref2va-fasth3-omni-blackhole_galaxy",
+        "minimax-h3-fl2va-quad_galaxy",
+        "minimax-h3-ref2va-quad_galaxy",
+        "minimax-h3-fl2va-lightx2v-quad_galaxy",
+        "minimax-h3-ref2va-lightx2v-quad_galaxy",
     )
 
     # Expected VideoGenerationLoadTest targets per expanded suite: the base
@@ -227,6 +251,29 @@ class TestVideoMatrixExpansion:
         "wan-p150x4": {"video_generation_target_time": 370},
         "wan-p150x8": {"video_generation_target_time": 600, "poll_timeout": 900},
         "wan-p300x2": {"video_generation_target_time": 500, "poll_timeout": 800},
+        "wan-blackhole_galaxy": {
+            "video_generation_target_time": 250,
+            "poll_timeout": 550,
+        },
+    }
+    # The I2V variants run one load test each, on the video API's I2V route.
+    WAN_I2V_VARIANT_LOAD_TARGETS = {
+        "wan-i2v-lightning-blackhole_galaxy": {
+            "video_generation_target_time": 40,
+            "poll_timeout": 600,
+        },
+        "wan-i2v-lora-blackhole_galaxy": {
+            "video_generation_target_time": 60,
+            "poll_timeout": 600,
+        },
+        "wan-i2v-distill-blackhole_galaxy": {
+            "video_generation_target_time": 60,
+            "poll_timeout": 600,
+        },
+        "wan-i2v-anisora-blackhole_galaxy": {
+            "video_generation_target_time": 90,
+            "poll_timeout": 600,
+        },
     }
     MOCHI_LOAD_TARGETS = {
         "mochi-p150x4": {
@@ -250,6 +297,11 @@ class TestVideoMatrixExpansion:
         },
         "mochi-p150x8": {
             "video_generation_target_time": 900,
+            "num_inference_steps": 50,
+            "poll_timeout": 1000,
+        },
+        "mochi-blackhole_galaxy": {
+            "video_generation_target_time": 750,
             "num_inference_steps": 50,
             "poll_timeout": 1000,
         },
@@ -324,6 +376,15 @@ class TestVideoMatrixExpansion:
 
     def test_wan_load_targets_merge_per_device(self):
         for suite_id, expected in self.WAN_LOAD_TARGETS.items():
+            assert (
+                self._case_targets(suite_id, "VideoGenerationLoadTest") == expected
+            ), suite_id
+
+    def test_wan_i2v_variants_run_only_the_load_test(self):
+        suite_map = self._suite_map()
+        for suite_id, expected in self.WAN_I2V_VARIANT_LOAD_TARGETS.items():
+            templates = [tc["template"] for tc in suite_map[suite_id]["test_cases"]]
+            assert templates == ["VideoGenerationLoadTest"], suite_id
             assert (
                 self._case_targets(suite_id, "VideoGenerationLoadTest") == expected
             ), suite_id

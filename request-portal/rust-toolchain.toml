@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+
+# Same toolchain as policy-engine and the tt-dynamo fork, so the whole Rust
+# side of the repository builds with one compiler.
+[toolchain]
+channel = "1.96.1"
+components = ["rustfmt", "clippy"]

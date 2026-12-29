@@ -1147,6 +1147,44 @@ _ORNITH_CODING_SAMPLING = _QB2Sampling(
 _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
     temperature=1.0, top_p=0.95, presence_penalty=0.0
 )
+# gemma-4-12B-it model-card sampling (temperature 1.0, top_p 0.95, top_k 64), thinking on per
+# request; top_k 64 is inside the gemma4-12b-p150 device sampler (top-64).
+_GEMMA4_CARD_SAMPLING = _QB2Sampling(
+    temperature=1.0, top_p=0.95, top_k=64, chat_template_kwargs=_THINKING_ON
+)
+
+
+@dataclass(frozen=True)
+class _ReasoningEffortSampling(_QB2Sampling):
+    """_QB2Sampling plus a request-level ``reasoning_effort``, sent in extra_body.
+
+    For Mistral-tokenizer servers, which refuse any request that carries
+    ``chat_template_kwargs`` (HTTP 400, "chat_template is not supported for
+    Mistral tokenizers"). vLLM turns a request ``reasoning_effort`` other than
+    "none" into enable_thinking itself.
+    """
+
+    reasoning_effort: Optional[str] = None
+
+    def openai_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().openai_kwargs()
+        if self.reasoning_effort is not None:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["reasoning_effort"] = self.reasoning_effort
+            kwargs["extra_body"] = extra_body
+        return kwargs
+
+
+# NemoChonk-Nano-95B-A7B-Preview bring-up agentic sampling: card temperature 1.0 and top_p 1.0 (min_p 0.005 is the
+# server default) with explicit Max reasoning, sent as the request's reasoning_effort in extra_body as the bring-up's
+# SWE-bench harness did (eval/swe.py). No chat_template_kwargs: the server runs the Mistral tokenizer, which answers
+# 400 to any request that carries them (release run 51008042448 lost every agentic trial to that). The server's own
+# default is a direct answer (enable_thinking false, effort low); a request effort of max turns thinking on.
+_NEMOCHONK_AGENTIC_SAMPLING = _ReasoningEffortSampling(
+    temperature=1.0,
+    top_p=1.0,
+    reasoning_effort="max",
+)
 
 
 def _qb2_one_of_five_score() -> EvalTaskScore:
@@ -12131,10 +12169,48 @@ _eval_config_list = [
             ),
         ],
     ),
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
     # I2V is graded by VBench against the GPU references, not by this score
     # (test_module/eval_tests/video_eval_tests._i2v_eval_block).
     EvalConfig(
         hf_model_repo="Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4",
         tasks=[
             EvalTask(
                 task_name="load_video",
@@ -12158,6 +12234,84 @@ _eval_config_list = [
     # needs an entry here to start a release run at all.
     EvalConfig(
         hf_model_repo="Lightricks/LTX-2.3-distilled",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    # The Wan2.2 I2V fine-tunes have no GPU reference clips: VBench scores their
+    # eval clips ungraded.
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-I2V-AniSora-V3.2",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-I2V-Distill-LightX2V",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-I2V-Lightning",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="Wan-AI/Wan2.2-I2V-LoRA",
         tasks=[
             EvalTask(
                 task_name="load_video",
@@ -12233,6 +12387,25 @@ _eval_config_list = [
         ],
     ),
     EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
         hf_model_repo="MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
         tasks=[
             EvalTask(
@@ -12271,7 +12444,45 @@ _eval_config_list = [
         ],
     ),
     EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-T2VA-FastH3",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
         hf_model_repo="MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+        tasks=[
+            EvalTask(
+                task_name="load_video",
+                workflow_venv_type=WorkflowVenvType.EVALS_META,
+                include_path="work_dir",
+                max_concurrent=None,
+                apply_chat_template=False,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=lambda results: 0.0,
+                ),
+            ),
+        ],
+    ),
+    EvalConfig(
+        hf_model_repo="MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni",
         tasks=[
             EvalTask(
                 task_name="load_video",
@@ -14854,6 +15065,153 @@ _eval_config_list = [
             ),
         ],
     ),
+    # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2, the repo's only profile; the Astra re-bring-up):
+    # GPQA Diamond plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each).
+    # The bring-up's evaluation sampling: temperature 1.0, top_p 1, top_k unset (sampled on device),
+    # reasoning_effort "high" = 0.9, the chat template's default, so no effort is sent.
+    EvalConfig(
+        hf_model_repo="thinkingmachines/Inkling-2-Mini",
+        tasks=[
+            EvalTask(
+                # Up to 65536 generated tokens per question, as in the bring-up's GPQA run.
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card (163/198).
+                    published_score=86.6,
+                    published_score_ref="https://thinkingmachines.ai/model-card/inkling-2-mini/ (GPQA Diamond)",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order)
+                    # against the local QB2 accuracy on exactly those questions; tolerance
+                    # 0.10 needs 29/40, P(fail) 3.7% for a binomial at 33/40. The full 198 run scored
+                    # 170/198 (85.86%; 9 replies at the 65536-token cap counted as answered).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=82.5,
+                            ref="local QB2 GPQA on the first 40 questions: 33/40 (full 198 run 170/198, qb2-120-p02t05, bring-up ad94251bfd6, 2026-12-22); needs 29/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 28800,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 64 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The bring-up's agent budgets: Terminal-Bench 16K output per request, SWE-bench 8K per turn
+            # (inputs bounded here at 128K; the 1,048,576 context is far larger, prefill of 32K takes 20 s).
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
+                max_input_tokens=128 * 1024,
+                max_output_tokens=16 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(
+                sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
+                max_tokens=8 * 1024,
+            ),
+        ],
+    ),
+    # mistralai/NemoChonk-Nano-95B-A7B-Preview (nemochonk-nano-qb2): GPQA Diamond plus the five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets of the QB2 agentic-models configs, each gated at 1 of 5 in
+    # CI. The server defaults to direct answers; every task asks for Max reasoning as the bring-up did. The
+    # checkpoint ships only the Tekken tokenizer (no Hugging Face tokenizer files), so lm-eval runs without a
+    # client tokenizer (chat requests are not tokenized client side).
+    EvalConfig(
+        hf_model_repo="mistralai/NemoChonk-Nano-95B-A7B-Preview",
+        tasks=[
+            EvalTask(
+                # The bring-up's GPQA Diamond setting (182/198 = 91.9, job 1797718656-3ec97591e2): reasoning_effort
+                # max, temperature 1.0, top_p 1.0, min_p 0.005 (server default), one zero-shot request per question.
+                # max_gen_toks is the shipped 73728 context minus 2K for the prompt and chat template.
+                task_name="r1_gpqa_diamond",
+                tokenizer_backend="none",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # No card score for GPQA Diamond: no published or GPU reference (as the QB2 subset scores);
+                    # the full set is reported ungraded.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order) against the local
+                    # QB2 result on exactly those questions under this task's token cap: 74/80 at the bring-up's
+                    # 122880-token cap, of which 3 correct answers (rows 8, 15, 48: 79.9K-96.0K tokens) cannot
+                    # finish within 71680, so 71/80. Tolerance 0.10 keeps P(fail) at 0.3% for a binomial at that
+                    # rate (agentic-models nemochonk_nano_95b_a7b_preview provenance/gpqa_diamond_198.json).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=88.75,
+                            ref="local QB2 GPQA on the first 80 questions: 71/80 within 71680 tokens (74/80 uncapped; 1 run, job 1797718656-3ec97591e2, m1 2026-12-20); needs 63/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 73728,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": "max",
+                    "max_gen_toks": 71680,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The five-task Terminal-Bench 2.1 and SWE-bench Verified QB2 subsets in every mode, each gated at 1
+            # of 5 in ci-nightly, with Max reasoning (the bring-up's agentic setting). Budgets fit the 73728
+            # context; 16384 output tokens per mini-swe-agent step as in the bring-up's SWE-bench run.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_NEMOCHONK_AGENTIC_SAMPLING,
+                max_input_tokens=56 * 1024,
+                max_output_tokens=16 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(
+                sampling=_NEMOCHONK_AGENTIC_SAMPLING,
+                max_tokens=16 * 1024,
+            ),
+        ],
+    ),
     # IFM/K2-Horizon-MoVA-36B-A4B (TP4/EP4, P300X2): GPQA Diamond (evals workflow) and a
     # 5-task Terminal-Bench 2.1 subset (agentic workflow, --ci-mode). Model-card settings:
     # reasoning_effort=high (the chat template default), temperature 1.0, top_p 0.95; 32768
@@ -16906,6 +17264,29 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
         ],
     ),
+    # gemma4_12b_p300 (agentic-models gemma_4_12b_it_p300, one p300 card, TP2): the shared GPQA
+    # Diamond task unchanged, so every mode (ci-nightly included) scores all 198 questions with
+    # the protocol of the A100 bf16 reference 74.24 (thinking on, T=1.0 / top-k 20 / top-p 0.95,
+    # 124K cap) and grades against that reference (ratio rule with the task's tolerance, or the
+    # shortfall within 1.96 binomial SE: pass from 135/198), plus the QB2 five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each) as for gemma4-12b-qb2.
+    # The other gemma-4-12B-it profiles keep their configs.
+    "gemma4-12b-p300": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            task
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
+        ]
+        + [
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
     # qwen36_27b_qb2 (agentic-models qwen3_6_27b): GPQA Diamond plus the QB2 five-task
     # Terminal-Bench 2.1 and SWE-bench Verified subsets. The qwen36_blackhole and quetzal
     # profiles keep the shared Qwen/Qwen3.6-27B config.
@@ -17039,6 +17420,104 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 max_output_tokens=80 * 1024,
             ),
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # qwen4_35b_a3b_p300 (agentic-models qwen4_35b_a3b_p300, one p300 card, TP2): GPQA Diamond with the
+    # bring-up's protocol and this profile's own ci-nightly bar, plus the QB2 five-task Terminal-Bench 2.1
+    # and SWE-bench Verified subsets. A variant so that any shared Qwen/Qwen4-35B-A3B config stays the
+    # other profiles'.
+    "qwen4-35b-a3b-p300": EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            # The bring-up's GPQA Diamond setting: thinking on at the server default (reasoning_effort
+            # high, as the bring-up sent it), the card's sampling (T 1.0, top_p 0.95, top_k 20), 32 at
+            # once, no output cap short of the context: max_gen_toks is the 262144 context minus ~2K for
+            # the prompt and chat template.
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=86.9,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (Benchmark Results image, GPQA panel)",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order) against the
+                    # bring-up's accuracy on exactly those questions; tolerance 0.10 keeps P(fail) under 5%
+                    # for a binomial at that rate (0.9% at 37/40). 40, not 80: one of the first 40 took 98 min.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=92.5,
+                            ref="local p300 GPQA on the first 40 questions: 37/40 (bring-up gpqa198_release, release root bcf9a1605a2 = the packaged model code 609810346f9, 2026-12-20, full set 176/198); needs 33/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                # The checkpoint's tokenizer is remote code the eval venv cannot load; chat requests need none.
+                tokenizer_backend="None",
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 254 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # The Qwen3.6 model-card Terminal-Bench harness (the same card sampling); thinking on per
+            # request (enable_thinking true = reasoning_effort high in this chat template).
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=256 * 1024,
+                max_output_tokens=80 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # gemma4_12b_p150 (agentic-models gemma_4_12b_it_p150, one Blackhole chip): GPQA Diamond in
+    # full against the A100 same-protocol reference, plus the QB2 five-task Terminal-Bench 2.1
+    # and SWE-bench Verified subsets. The tt_transformers and gemma4_12b_qb2 profiles keep
+    # their own configs.
+    "gemma4-12b-p150": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            # The shared google/gemma-4-12B-it GPQA task (all 198 questions, thinking on,
+            # T 1.0 / top-k 20 / top-p 0.95, 124K output cap, A100 reference 74.24), so the
+            # two profiles are graded alike. Owner decision of 2026-12-22: the earlier first-40
+            # ci-nightly bar passed a port that is right 50% of the time about 32% of the time.
+            # Only override: 16 concurrent requests = the server's max_num_seqs; more would
+            # only queue inside the 4 h timeout.
+            replace(task, max_concurrent=16)
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
+        ]
+        + [
+            # The QB2 five-task subsets with the card sampling (thinking on), 96K input /
+            # 32K output as the gemma4-12b-qb2 profile.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_GEMMA4_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_GEMMA4_CARD_SAMPLING),
         ],
     ),
 }

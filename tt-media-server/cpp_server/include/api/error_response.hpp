@@ -25,4 +25,21 @@ inline drogon::HttpResponsePtr errorResponse(
   return resp;
 }
 
+// The same error with the message also in `detail`, where FastAPI puts it:
+// for the answers every route can give (auth, unknown path), which clients of
+// the Python server's APIs read.
+inline drogon::HttpResponsePtr errorResponseWithDetail(
+    drogon::HttpStatusCode status, const std::string& message,
+    const std::string& type) {
+  Json::Value body;
+  body["detail"] = message;
+  body["error"]["message"] = message;
+  body["error"]["type"] = type;
+  body["error"]["param"] = Json::nullValue;
+  body["error"]["code"] = Json::nullValue;
+  auto resp = drogon::HttpResponse::newHttpJsonResponse(body);
+  resp->setStatusCode(status);
+  return resp;
+}
+
 }  // namespace tt::api

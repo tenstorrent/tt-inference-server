@@ -41,13 +41,22 @@
     ],
     "VIDEO": [
       "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+      "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4",
       "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+      "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4",
+      "Wan-AI/Wan2.2-I2V-AniSora-V3.2",
+      "Wan-AI/Wan2.2-I2V-Distill-LightX2V",
+      "Wan-AI/Wan2.2-I2V-Lightning",
+      "Wan-AI/Wan2.2-I2V-LoRA",
       "genmo/mochi-1-preview",
       "Lightricks/LTX-2.3-distilled",
       "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+      "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4",
       "MiniMaxAI/MiniMax-H3-Ref2VA-LightX2V",
       "MiniMaxAI/MiniMax-H3-FL2VA-HyperFlow",
       "MiniMaxAI/MiniMax-H3-Ref2VA-HyperFlow",
+      "MiniMaxAI/MiniMax-H3-T2VA-FastH3",
+      "MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni",
       "MiniMaxAI/MiniMax-H3-FL2VA",
       "MiniMaxAI/MiniMax-H3-Ref2VA"
     ],
@@ -67,6 +76,7 @@
       "Qwen/Qwen2.5-Coder-7B-Instruct",
       "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
       "Qwen/Qwen3.8-27B",
+      "Qwen/Qwen4-35B-A3B",
       "Qwen/Qwen2.5-14B-Instruct-1M",
       "meta-llama/Llama-3.1-8B-Instruct",
       "HuggingFaceTB/SmolLM2-1.7B-Instruct",
@@ -124,7 +134,9 @@
       "Qwen/Qwen3.6-27B",
       "ornith-ai/Ornith-1.5-35B-A3B",
       "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-      "Nanbeige/Nanbeige4.3-33B"
+      "Nanbeige/Nanbeige4.3-33B",
+      "thinkingmachines/Inkling-2-Mini",
+      "mistralai/NemoChonk-Nano-95B-A7B-Preview"
     ]
   },
   "available_markers": {
@@ -175,6 +187,10 @@
       "speecht5": "SpeechT5 TTS model tests",
       "wan": "Wan video generation model tests",
       "wan_i2v": "Wan image-to-video generation model tests",
+      "wan_i2v_anisora": "Wan2.2-I2V-AniSora-V3.2 video API tests",
+      "wan_i2v_distill": "Wan2.2-I2V-Distill-LightX2V video API tests",
+      "wan_i2v_lora": "Wan2.2-I2V-LoRA video API tests",
+      "wan_i2v_lightning": "Wan2.2-I2V-Lightning video API tests",
       "mochi": "Mochi video generation model tests",
       "mobilenetv2": "MobileNetV2 CNN model tests",
       "bge_m3": "BGE-M3 embedding model tests",
@@ -187,6 +203,8 @@
       "minimax_h3_ref2va_lightx2v": "MiniMax-H3 Ref2VA LightX2V generation API tests",
       "minimax_h3_fl2va_hyperflow": "MiniMax-H3 FL2VA HyperFlow generation API tests",
       "minimax_h3_ref2va_hyperflow": "MiniMax-H3 Ref2VA HyperFlow generation API tests",
+      "minimax_h3_t2va_fasth3": "MiniMax-H3 T2VA FastH3 generation API tests",
+      "minimax_h3_ref2va_fasth3_omni": "MiniMax-H3 Ref2VA FastH3-Omni generation API tests",
       "minimax_h3_fl2va": "MiniMax-H3 FL2VA generation API tests",
       "minimax_h3_ref2va": "MiniMax-H3 Ref2VA generation API tests"
     }
@@ -355,7 +373,8 @@
     },
     "wan": {
       "weights": [
-        "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-T2V-A14B-Diffusers-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
@@ -363,17 +382,21 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "wan_i2v": {
       "id_name": "wan-i2v",
       "weights": [
-        "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+        "Wan-AI/Wan2.2-I2V-A14B-Diffusers-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "mochi": {
@@ -386,7 +409,52 @@
         "galaxy",
         "p150x4",
         "p150x8",
-        "p300x2"
+        "p300x2",
+        "blackhole_galaxy"
+      ]
+    },
+    "wan_i2v_anisora": {
+      "id_name": "wan-i2v-anisora",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-AniSora-V3.2"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy",
+        "quad_galaxy"
+      ]
+    },
+    "wan_i2v_distill": {
+      "id_name": "wan-i2v-distill",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-Distill-LightX2V"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy",
+        "quad_galaxy"
+      ]
+    },
+    "wan_i2v_lora": {
+      "id_name": "wan-i2v-lora",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-LoRA"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy",
+        "quad_galaxy"
+      ]
+    },
+    "wan_i2v_lightning": {
+      "id_name": "wan-i2v-lightning",
+      "weights": [
+        "Wan-AI/Wan2.2-I2V-Lightning"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "sdxl": {
@@ -554,7 +622,9 @@
       "compatible_devices": [
         "p300x2",
         "p150x8",
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "p300",
+        "p150"
       ]
     },
     "gpt_oss_20b": {
@@ -738,6 +808,16 @@
       "id_name": "Qwen--Qwen3.8-27B",
       "weights": [
         "Qwen/Qwen3.8-27B"
+      ]
+    },
+    "Qwen/Qwen4-35B-A3B": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300"
+      ],
+      "id_name": "Qwen--Qwen4-35B-A3B",
+      "weights": [
+        "Qwen/Qwen4-35B-A3B"
       ]
     },
     "Qwen/Qwen2.5-14B-Instruct-1M": {
@@ -1240,6 +1320,26 @@
         "Nanbeige/Nanbeige4.3-33B"
       ]
     },
+    "thinkingmachines/Inkling-2-Mini": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "thinkingmachines--Inkling-2-Mini",
+      "weights": [
+        "thinkingmachines/Inkling-2-Mini"
+      ]
+    },
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
+      "category": "LLM",
+      "compatible_devices": [
+        "p300x2"
+      ],
+      "id_name": "mistralai--NemoChonk-Nano-95B-A7B-Preview",
+      "weights": [
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+      ]
+    },
     "flux2_klein": {
       "id_name": "flux2-klein",
       "weights": [
@@ -1293,11 +1393,13 @@
     "minimax_h3_fl2va_lightx2v": {
       "id_name": "minimax-h3-fl2va-lightx2v",
       "weights": [
-        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V"
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V",
+        "MiniMaxAI/MiniMax-H3-FL2VA-LightX2V-Multihost4"
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va_lightx2v": {
@@ -1307,7 +1409,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_fl2va_hyperflow": {
@@ -1330,6 +1433,26 @@
         "blackhole_galaxy"
       ]
     },
+    "minimax_h3_t2va_fasth3": {
+      "id_name": "minimax-h3-t2va-fasth3",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-T2VA-FastH3"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
+    "minimax_h3_ref2va_fasth3_omni": {
+      "id_name": "minimax-h3-ref2va-fasth3-omni",
+      "weights": [
+        "MiniMaxAI/MiniMax-H3-Ref2VA-FastH3-Omni"
+      ],
+      "category": "VIDEO",
+      "compatible_devices": [
+        "blackhole_galaxy"
+      ]
+    },
     "minimax_h3_fl2va": {
       "id_name": "minimax-h3-fl2va",
       "weights": [
@@ -1337,7 +1460,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     },
     "minimax_h3_ref2va": {
@@ -1347,7 +1471,8 @@
       ],
       "category": "VIDEO",
       "compatible_devices": [
-        "blackhole_galaxy"
+        "blackhole_galaxy",
+        "quad_galaxy"
       ]
     }
   },

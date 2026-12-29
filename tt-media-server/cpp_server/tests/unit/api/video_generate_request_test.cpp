@@ -420,13 +420,24 @@ TEST(VideoDeploymentTest, RunnerNamesAreClassifiedLikePython) {
   EXPECT_EQ(classifyVideoRunner("tt-wan2.2"), VideoDeployment::Text);
   EXPECT_EQ(classifyVideoRunner(""), VideoDeployment::Text);
   EXPECT_EQ(classifyVideoRunner("tt-wan2.2-i2v"), VideoDeployment::ImageOnly);
+  EXPECT_EQ(classifyVideoRunner("TT-WAN2.2-I2V"), VideoDeployment::ImageOnly);
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
+                           "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    EXPECT_EQ(classifyVideoRunner(name), VideoDeployment::ImageOnly) << name;
+  }
   EXPECT_EQ(classifyVideoRunner("TT-WAN2.2-I2V-LIGHTNING"),
             VideoDeployment::ImageOnly);
   EXPECT_EQ(classifyVideoRunner("tt-wan2.2-t2v-prodia"), VideoDeployment::Text);
   EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fl2va"), VideoDeployment::Fl2va);
   EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-ref2va-lightx2v"),
             VideoDeployment::Ref2va);
-  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fasth3"),
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-fl2va-hyperflow"),
+            VideoDeployment::Fl2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-ref2va-hyperflow"),
+            VideoDeployment::Ref2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-ref2va-fasth3-omni"),
+            VideoDeployment::Ref2va);
+  EXPECT_EQ(classifyVideoRunner("tt-minimax-h3-t2va-fasth3"),
             VideoDeployment::H3Text);
 }
 

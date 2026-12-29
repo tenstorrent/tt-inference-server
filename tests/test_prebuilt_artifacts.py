@@ -28,8 +28,10 @@ from workflows.kernel_cache import (
 from workflows.model_spec import (
     MODEL_SPEC_CATALOG_FILES,
     get_model_spec_map,
+    get_runtime_model_spec,
     load_templates_from_yaml,
 )
+from workflows.setup_host import HostSetupManager
 from workflows.utils import get_repo_root_path
 
 MODEL_SPECS_DIR = get_repo_root_path() / "workflows" / "model_specs"
@@ -149,7 +151,13 @@ class FakeHub:
             {path: data for path, data in files if path != path_in_repo}
         )
 
-    def upload_file(self, path_or_fileobj, path_in_repo, repo_id, revision):
+    def upload_file(
+        self, path_or_fileobj, path_in_repo, repo_id, revision, commit_message=None
+    ):
+        """The content as bytes, or the path of the file that holds it."""
+        if isinstance(path_or_fileobj, str):
+            path_or_fileobj = Path(path_or_fileobj).read_bytes()
+            self.sent.append(path_in_repo)
         return self._commit({**self.files(), path_in_repo: path_or_fileobj})
 
     def upload_folder(
@@ -1311,6 +1319,7 @@ def test_model_info_writes_what_ci_takes_from_the_spec(
         "weights_repo_name": weights_repo_name,
         "converted_weights_dir": CONTAINER_CACHE,
         "original_dir": f"/home/container_app_user/cache_root/weights/{name}",
+        "min_disk_gb": None,
     }
 
 
@@ -1456,6 +1465,7 @@ def test_model_info_names_the_host_folders_of_a_host_volume(tmp_path, made_up_ca
         "weights_repo_name": "Example-Model-tt-weights",
         "converted_weights_dir": CONTAINER_CACHE,
         "original_dir": "/home/container_app_user/cache_root/weights/Example-Model-One",
+        "min_disk_gb": None,
     }
 
 
@@ -2510,7 +2520,7 @@ class FakeHost(FakeDocker):
         self.push_failures, self.digest, self.repo_digests = 0, DIGEST, []
         self.compiled, self.exit_codes = {BASE_IMAGE: 2, LOCAL_IMAGE: 0}, {}
         self.containers, self.writes_logs, self.sleeps = 1, True, []
-        self.started_as = {}
+        self.started_as, self.before_start = {}, lambda number: None
 
     def __call__(self, command, capture_output=False, text=False, env=None, cwd=None):
         seen = os.environ if env is None else env
@@ -2568,6 +2578,13 @@ class FakeHost(FakeDocker):
         start.dotenv, start.dotenv_mode = dotenv.read_text(), dotenv.stat().st_mode
         self.starts.append(start)
         number, compiled = len(self.starts), self.compiled[image]
+        self.before_start(number)
+        container_env = []
+        if option("--host-hf-cache"):
+            # As run.py sets it: the snapshot host setup mounts at this start.
+            setup = mounted_by_run_py(self.root, option("--host-hf-cache"))
+            weights_dir = setup.container_model_weights_path
+            container_env = ["PATH=/usr/bin", f"MODEL_WEIGHTS_DIR={weights_dir}"]
         in_first = compiled if cache is None else min(compiled, 1)
         loads = [f"INFO | loading cache at '{CONTAINER_CACHE}/{SHARED}'."]
         loads.append(f"INFO | Writing cache to '{CONTAINER_CACHE}/{OWN[VARIANT]}'.")
@@ -2595,6 +2612,7 @@ class FakeHost(FakeDocker):
             self.running[f"tt-inference-server-{number}-{index}"] = {
                 "Image": self.started_as.get(image, self.image_ids[image]),
                 "State": {"StartedAt": f"{started:%Y-%m-%dT%H:%M:%S}.123456789Z"},
+                "Config": {"Env": container_env},
             }
         return SimpleNamespace(returncode=self.exit_codes.get(image, 0))
 
@@ -3235,3 +3253,629 @@ def test_build_prints_the_end_of_the_server_log_of_a_start_that_failed(
 def test_the_local_only_name_keeps_the_path_and_tag_of_an_image(image, name):
     """Of the first part only when it is a registry host: run.py reads the version from the tag."""
     assert prebuilt_artifacts.local_only_name(image) == name
+
+
+# A Hugging Face home of the host with the checkpoint of MODEL: the repo of the
+# checkpoint as a download of all of it left it, and the repo of the adapters.
+# Host setup downloads the repo without the folder of the sibling and the docs.
+CHECKPOINT_REPO, ADAPTERS_REPO = "Example-Org/Example-Model", "example-org/adapters"
+CACHE_COMMIT, ADAPTERS_COMMIT = "cac4e000" + "1" * 32, "ada97e85" + "2" * 32
+ADAPTER = f"{VARIANT}.safetensors"
+DOWNLOADED = {
+    path: data
+    for path, data in {
+        **original_subset(VARIANT),
+        **NOT_READ_BY_A_CACHED_START,
+    }.items()
+    if not path.startswith("adapters/")
+}
+NOT_DOWNLOADED = {
+    "transformer_two/config.json": b"{}",
+    "docs/guide.md": b"guide",
+    "docs/images/start.png": b"png",
+    "original/consolidated.pth": b"pth",
+}
+ADAPTERS = {ADAPTER: VARIANT.encode(), f"{SIBLING}.safetensors": SIBLING.encode()}
+CHECKPOINT_FOLDER = f"{VOLUME_FOLDER}/weights/Example-Model-One"
+EXTRA_FILE = {
+    "repo": ADAPTERS_REPO,
+    "filename": ADAPTER,
+    "local_subdir": "adapters",
+    "env_var": "EXAMPLE_ADAPTER_PATH",
+}
+CACHED_MODEL = catalog_entry(
+    MODEL,
+    hf_weights_repo=CHECKPOINT_REPO,
+    metadata={
+        MODEL: {
+            "hf_download_excludes": ["transformer_two/*", "docs/"],
+            "hf_required_globs": ["transformer/*.safetensors", "text_encoder/*"],
+            "hf_extra_files": [EXTRA_FILE],
+            "prebuilt_artifacts": {"original_files": ["model_index.json"]},
+        }
+    },
+)
+
+
+def repo_folder(home, repo):
+    return home / "hub" / ("models--" + repo.replace("/", "--"))
+
+
+def write_hf_repo(home, repo, commit, files, shared_blobs):
+    """A repo of a Hugging Face home: refs/main, blobs named by their sha256 and a snapshot of links to them.
+
+    With shared_blobs a blob of the repo is a link into hub/blobs, as newer
+    versions of huggingface_hub store it.
+    """
+    folder = repo_folder(home, repo)
+    write_files(folder, {"refs/main": commit.encode()})
+    for path, data in files.items():
+        name = hashlib.sha256(data).hexdigest()
+        blob = folder / "blobs" / name
+        if shared_blobs:
+            write_files(home / "hub" / "blobs", {name: data})
+            blob.parent.mkdir(exist_ok=True)
+            if not blob.is_symlink():
+                blob.symlink_to(f"../../blobs/{name}")
+        else:
+            write_files(folder / "blobs", {name: data})
+        link = folder / "snapshots" / commit / path
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(os.path.relpath(blob, link.parent))
+
+
+def state(root):
+    """Of every entry under root, what a write to it would change."""
+    entries = {}
+    for path in sorted(root.rglob("*")):
+        status = path.lstat()
+        link = os.readlink(path) if path.is_symlink() else None
+        relative = path.relative_to(root).as_posix()
+        entries[relative] = (status.st_mode, status.st_size, status.st_mtime_ns, link)
+    return entries
+
+
+def frozen(home):
+    """Take the write permission off a Hugging Face home, as a job finds a shared one; returns its state."""
+    for path in [home, *home.rglob("*")]:
+        if not path.is_symlink():
+            path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+    return state(home)
+
+
+def use_cached_model(tmp_path, monkeypatch, **fields):
+    """Make the catalog the model that reads from the home; a field given here replaces that of its entry."""
+    path = tmp_path / "cached_model.yaml"
+    path.write_text(json.dumps({"templates": [{**CACHED_MODEL, **fields}]}))
+    use_catalog(monkeypatch, load_templates_from_yaml(path, env="dev"))
+
+
+@pytest.fixture
+def hf_home(request, tmp_path, monkeypatch):
+    """The Hugging Face home, and the catalog with the model that reads from it.
+
+    A test parametrizes it with True for blobs that are links into hub/blobs.
+    """
+    if "host" in request.fixturenames:
+        request.getfixturevalue("host")
+    use_cached_model(tmp_path, monkeypatch)
+    home, shared_blobs = tmp_path / "hf_home", getattr(request, "param", False)
+    files = {**DOWNLOADED, **NOT_DOWNLOADED}
+    write_hf_repo(home, CHECKPOINT_REPO, CACHE_COMMIT, files, shared_blobs)
+    write_hf_repo(home, ADAPTERS_REPO, ADAPTERS_COMMIT, ADAPTERS, shared_blobs)
+    yield home
+    for path in [home, *home.rglob("*")]:
+        if not path.is_symlink():
+            path.chmod(0o700)
+
+
+BLOB_LAYOUTS = pytest.mark.parametrize(
+    "hf_home",
+    [False, True],
+    indirect=True,
+    ids=["blobs-in-the-repo", "blobs-shared-by-the-cache"],
+)
+
+
+def held(home, checkpoint=(), adapter=()):
+    """hf_cache of model-info for the home; checkpoint and adapter are what each repo lacks."""
+    checkpoint_repo = {
+        "repo": CHECKPOINT_REPO,
+        "commit": CACHE_COMMIT,
+        "complete": not checkpoint,
+        "missing": list(checkpoint),
+    }
+    adapters_repo = {
+        "repo": ADAPTERS_REPO,
+        "filename": ADAPTER,
+        "path": f"adapters/{ADAPTER}",
+        "commit": None if adapter else ADAPTERS_COMMIT,
+        "complete": not adapter,
+        "missing": list(adapter),
+    }
+    return {
+        "dir": str(home.resolve()),
+        "complete": not (checkpoint or adapter),
+        "checkpoint": checkpoint_repo,
+        "extra_files": [adapters_repo],
+    }
+
+
+def mounted_by_run_py(tmp_path, home, check=False):
+    """Host setup's paths for run.py --host-volume --host-hf-cache, as a server start resolves them.
+
+    With check, whether host setup takes the cache as complete instead.
+    """
+    spec, _, _ = get_runtime_model_spec(model=MODEL, device=DEVICE)
+    setup = HostSetupManager(
+        model_spec=spec,
+        automatic=True,
+        host_volume=str(tmp_path / "volume"),
+        host_hf_cache=str(home),
+    )
+    return setup.check_setup() if check else setup.setup_config
+
+
+@BLOB_LAYOUTS
+def test_model_info_tells_that_a_hugging_face_cache_holds_the_checkpoint(
+    hf_home, tmp_path
+):
+    """As run.py takes it: the files its download would exclude are not counted."""
+    before, out = frozen(hf_home), tmp_path / "model_info.json"
+    assert main(model_info_argv(tmp_path)) == 0
+    without_the_option = json.loads(out.read_text())
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+
+    info = json.loads(out.read_text())
+    assert info.pop("hf_cache") == held(hf_home)
+    assert info == without_the_option and state(hf_home) == before
+    mounted = mounted_by_run_py(tmp_path, hf_home)
+    assert mounted.host_model_weights_snapshot_dir.name == CACHE_COMMIT
+    (extra,) = mounted.hf_cache_extra_files
+    assert extra.host_snapshot_dir.name == ADAPTERS_COMMIT
+
+
+def snapshot(home, repo=CHECKPOINT_REPO, commit=CACHE_COMMIT):
+    return repo_folder(home, repo) / "snapshots" / commit
+
+
+def without_file(path, repo=CHECKPOINT_REPO, commit=CACHE_COMMIT):
+    """A repo that was fetched in part: the snapshot does not list the file."""
+    return lambda home: (snapshot(home, repo, commit) / path).unlink()
+
+
+def without_blob(path):
+    """A link of the snapshot whose blob is gone."""
+    return lambda home: (snapshot(home) / path).resolve().unlink()
+
+
+def without_repo(repo):
+    return lambda home: shutil.rmtree(repo_folder(home, repo))
+
+
+# No glob of the spec requires it; host setup knows no weights format without it.
+NO_FORMAT = "what host setup's own check of the snapshot asks for"
+# Per change of the home: what the repo of the checkpoint and of the adapter lack.
+CACHE_LACKS = {
+    "partial-repo-without-a-required-file": (
+        without_file("transformer/diffusion_pytorch_model.safetensors"),
+        ["transformer/*.safetensors"],
+        [],
+    ),
+    "partial-repo-that-host-setup-takes-for-no-checkpoint": (
+        without_file("model_index.json"),
+        [NO_FORMAT],
+        [],
+    ),
+    "extra-file-not-fetched": (
+        without_file(ADAPTER, ADAPTERS_REPO, ADAPTERS_COMMIT),
+        [],
+        [ADAPTER],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "change, checkpoint, adapter", CACHE_LACKS.values(), ids=CACHE_LACKS.keys()
+)
+def test_model_info_names_what_a_hugging_face_cache_lacks(
+    hf_home, tmp_path, change, checkpoint, adapter
+):
+    """Whatever makes host setup download into the cache at a server start."""
+    change(hf_home)
+    before = frozen(hf_home)
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+
+    info = json.loads((tmp_path / "model_info.json").read_text())
+    assert info["hf_cache"] == held(hf_home, checkpoint, adapter)
+    assert info["hf_cache"]["complete"] is False and state(hf_home) == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [without_file("vae/config.json"), without_blob("docs/guide.md")],
+    ids=["partial-repo-with-what-is-required", "dangling-link"],
+)
+def test_model_info_takes_a_hugging_face_cache_that_host_setup_takes(
+    hf_home, tmp_path, change
+):
+    """Host setup's check is the only one: a file no glob of the spec requires is not missed."""
+    change(hf_home)
+    frozen(hf_home)
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+
+    info = json.loads((tmp_path / "model_info.json").read_text())["hf_cache"]
+    setup = mounted_by_run_py(tmp_path, hf_home, check=True)
+    assert info["complete"] is setup is True
+
+
+@pytest.mark.parametrize(
+    "repo, lacking",
+    [(CHECKPOINT_REPO, "checkpoint"), (ADAPTERS_REPO, "extra_files")],
+)
+def test_model_info_names_a_repo_a_hugging_face_cache_does_not_hold(
+    hf_home, tmp_path, repo, lacking
+):
+    without_repo(repo)(hf_home)
+    before = frozen(hf_home)
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+
+    info = json.loads((tmp_path / "model_info.json").read_text())["hf_cache"]
+    entry = info[lacking] if lacking == "checkpoint" else info[lacking][0]
+    no_snapshot = f"no snapshot of the repo in {hf_home.resolve()}"
+    assert entry["missing"] == [no_snapshot if lacking == "checkpoint" else ADAPTER]
+    assert (entry["commit"], entry["complete"], info["complete"]) == (
+        None,
+        False,
+        False,
+    )
+    assert state(hf_home) == before
+
+
+def test_model_info_refuses_an_extra_file_run_py_could_not_name_to_the_server(
+    hf_home, tmp_path, monkeypatch, capsys
+):
+    """run.py --host-hf-cache sets the variable the entry names to where it mounts the file."""
+    entry = {key: value for key, value in EXTRA_FILE.items() if key != "env_var"}
+    metadata = {MODEL: {**CACHED_MODEL["metadata"][MODEL], "hf_extra_files": [entry]}}
+    use_cached_model(tmp_path, monkeypatch, metadata=metadata)
+    before = frozen(hf_home)
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 1
+
+    error = capsys.readouterr().err
+    assert error.startswith("error: --host-hf-cache: the hf_extra_files entry for ")
+    assert "has no env_var" in error and error.count("\n") == 1
+    assert not (tmp_path / "model_info.json").exists() and state(hf_home) == before
+
+
+NEWER_COMMIT = "0e3e4000" + "3" * 32
+
+
+def with_a_newer_snapshot(home, files):
+    """A second snapshot of the checkpoint repo, written after the first; refs/main names the first."""
+    write_hf_repo(home, CHECKPOINT_REPO, NEWER_COMMIT, files, False)
+    (repo_folder(home, CHECKPOINT_REPO) / "refs/main").write_text(CACHE_COMMIT)
+    for age, commit in enumerate((NEWER_COMMIT, CACHE_COMMIT)):
+        os.utime(snapshot(home, commit=commit), (NOW - age, NOW - age))
+
+
+@pytest.mark.parametrize("files", [DOWNLOADED, {"model_index.json": b"{}"}])
+def test_model_info_tells_of_the_snapshot_run_py_mounts(hf_home, tmp_path, files):
+    """Of several snapshots of the checkpoint repo, the one host setup takes, complete or not."""
+    with_a_newer_snapshot(hf_home, files)
+    before = frozen(hf_home)
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+
+    info = json.loads((tmp_path / "model_info.json").read_text())["hf_cache"]
+    mounted = mounted_by_run_py(tmp_path, hf_home).host_model_weights_snapshot_dir
+    assert info["checkpoint"]["commit"] == mounted.name == NEWER_COMMIT
+    assert info["complete"] is (files == DOWNLOADED)
+    assert state(hf_home) == before
+
+
+@pytest.mark.parametrize("min_disk_gb", [300, None])
+def test_model_info_names_the_disk_space_the_spec_asks_for(
+    hf_home, tmp_path, monkeypatch, min_disk_gb
+):
+    """A fact of the spec, with or without a cache; hf_cache tells of the cache only."""
+    use_cached_model(tmp_path, monkeypatch, min_disk_gb=min_disk_gb)
+    out = tmp_path / "model_info.json"
+
+    assert main(model_info_argv(tmp_path)) == 0
+    without_a_cache = json.loads(out.read_text())
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 0
+
+    info = json.loads(out.read_text())
+    assert info["min_disk_gb"] == without_a_cache["min_disk_gb"] == min_disk_gb
+    assert info.pop("hf_cache") == held(hf_home) and info == without_a_cache
+
+
+@pytest.mark.parametrize("model_source", ["local", "noaction", "other"])
+def test_model_info_refuses_a_cache_run_py_would_not_read(
+    hf_home, tmp_path, monkeypatch, capsys, model_source
+):
+    """run.py takes the weights from elsewhere with MODEL_SOURCE set to another source."""
+    monkeypatch.setenv("MODEL_SOURCE", model_source)
+
+    assert main(model_info_argv(tmp_path, "--host-hf-cache", str(hf_home))) == 1
+
+    error = capsys.readouterr().err
+    assert error.startswith("error: ") and error.count("\n") == 1
+    assert ("MODEL_SOURCE is" in error) is (model_source != "other")
+    assert not (tmp_path / "model_info.json").exists()
+
+
+def checkpoint_folder(tmp_path):
+    return tmp_path / CHECKPOINT_FOLDER
+
+
+def cached_build_argv(tmp_path, hf_home, **options):
+    """build that reads the checkpoint in the home, with a host volume that holds none."""
+    shutil.rmtree(checkpoint_folder(tmp_path), ignore_errors=True)
+    return build_argv(tmp_path, host_hf_cache=str(hf_home), **options)
+
+
+def cached_run_py_command(tmp_path, hf_home, image, *options):
+    """The run.py command of a start of cached_build_argv from an image."""
+    command = run_py_command(tmp_path, image)
+    return [*command, "--host-hf-cache", str(hf_home), *options]
+
+
+@BLOB_LAYOUTS
+def test_build_reads_the_checkpoint_in_a_hugging_face_cache_and_records_its_commit(
+    host, hf_home, tmp_path
+):
+    """Both starts get the cache next to the host volume; nothing is copied or downloaded."""
+    before = frozen(hf_home)
+
+    assert main(cached_build_argv(tmp_path, hf_home)) == 0
+
+    assert state(hf_home) == before
+    assert not checkpoint_folder(tmp_path).exists()
+    capture, check = host.starts
+    cache = str(tmp_path.resolve() / "out" / "work" / "kernel_cache")
+    assert capture.command == cached_run_py_command(
+        tmp_path, hf_home, BASE_IMAGE, "--kernel-cache-dir", cache
+    )
+    assert check.command == cached_run_py_command(
+        tmp_path, hf_home, LOCAL_IMAGE, "--no-source-mounts"
+    )
+    # The upload publishes what it does after a download, under the commit of the snapshot.
+    remote = dict(host.hub.files())
+    manifest = json.loads(remote.pop(f"manifests/{VARIANT}.json"))
+    assert remote == published(VARIANT)
+    mounted = mounted_by_run_py(tmp_path, hf_home).host_model_weights_snapshot_dir
+    assert manifest["source"]["revision"] == mounted.name == CACHE_COMMIT
+    tag = f"{VARIANT}_src-cac4e000_mesh4x8_ttm-aaaaaaaa"
+    assert build_out(tmp_path)["build_record.json"]["tt_weights"]["tag"] == tag
+    assert_nothing_is_left(host, tmp_path)
+
+
+def test_build_records_the_commit_of_the_snapshot_run_py_mounts(
+    host, hf_home, tmp_path
+):
+    """Of several snapshots the one host setup takes, also as --source-revision."""
+    with_a_newer_snapshot(hf_home, DOWNLOADED)
+    before = frozen(hf_home)
+    argv = cached_build_argv(tmp_path, hf_home, source_revision=NEWER_COMMIT)
+
+    assert main(argv) == 0
+
+    manifest = build_out(tmp_path)["tt_weights_manifest.json"]
+    mounted = mounted_by_run_py(tmp_path, hf_home).host_model_weights_snapshot_dir
+    assert manifest["source"]["revision"] == mounted.name == NEWER_COMMIT
+    assert state(hf_home) == before
+
+
+def test_build_does_not_read_a_checkpoint_of_the_host_volume_next_to_a_cache(
+    host, hf_home, tmp_path
+):
+    """What is published is the checkpoint of the cache, whatever the host volume holds."""
+    before = frozen(hf_home)
+    argv = cached_build_argv(tmp_path, hf_home)
+    other = {path: b"other" for path in original_subset(VARIANT)}
+    folder = write_files(checkpoint_folder(tmp_path), other)
+
+    assert main(argv) == 0
+
+    remote = dict(host.hub.files())
+    manifest = json.loads(remote.pop(f"manifests/{VARIANT}.json"))
+    assert remote == published(VARIANT)
+    assert manifest["source"]["revision"] == CACHE_COMMIT
+    assert tree(folder) == other and state(hf_home) == before
+
+
+@BLOB_LAYOUTS
+def test_the_original_subset_of_a_cache_is_that_of_a_download_of_the_same_files(
+    hf_home, tmp_path
+):
+    """Paths, bytes and sha256, in one order: a build from either publishes one manifest."""
+    spec_json = tmp_path / "spec.json"
+    spec_json.write_bytes(model_spec(VARIANT))
+    described = prebuilt_artifacts.spec_prebuilt_artifacts(spec_json)
+    extra_files = prebuilt_artifacts.spec_extra_files(spec_json)
+    folder = write_checkpoint(tmp_path / "downloaded", VARIANT)
+    downloaded = prebuilt_artifacts.OriginalCheckpoint(folder)
+    spec, _, _ = get_runtime_model_spec(model=MODEL, device=DEVICE)
+    before = frozen(hf_home)
+
+    _, cached = prebuilt_artifacts.checkpoint_in_hf_cache(
+        spec, tmp_path / "volume", hf_home
+    )
+
+    subsets = [
+        prebuilt_artifacts.original_subset(checkpoint, described, extra_files)
+        for checkpoint in (downloaded, cached)
+    ]
+    assert subsets[0] == subsets[1]
+    assert [entry["path"] for entry in subsets[0][0]] == sorted(
+        original_subset(VARIANT), key=lambda path: path.split("/")
+    )
+    manifest = {"cache_directories": [], "original_files": subsets[0][0]}
+    contents = [
+        prebuilt_artifacts.local_content(tmp_path, checkpoint, manifest)
+        for checkpoint in (downloaded, cached)
+    ]
+    assert prebuilt_artifacts.content_hash(contents[0]) == (
+        prebuilt_artifacts.content_hash(contents[1])
+    )
+    for path, (file, size, sha256) in contents[1].items():
+        assert file.read_bytes() == contents[0][path][0].read_bytes()
+        assert (size, sha256) == contents[0][path][1:]
+    adapter = contents[1][f"original_subset/adapters/{ADAPTER}"][0]
+    assert adapter == snapshot(hf_home, ADAPTERS_REPO, ADAPTERS_COMMIT) / ADAPTER
+    assert state(hf_home) == before
+
+
+def test_build_from_a_hugging_face_cache_finds_what_a_build_from_a_download_published(
+    host, hf_home, tmp_path, monkeypatch
+):
+    """The same checkpoint gives the same files and the same manifest: nothing is uploaded again."""
+    snapshot(hf_home).rename(snapshot(hf_home, commit=SOURCE_COMMIT))
+    before, image_env = frozen(hf_home), list(host.image_env)
+    assert main(build_argv(tmp_path)) == 0
+    downloaded = build_out(tmp_path)
+    published_once = (host.hub.head, dict(host.hub.tags))
+    monkeypatch.setenv("HF_TT_WEIGHTS_TOKEN", UPLOAD_TOKEN)
+    # The second build starts from the image as built, as the first did.
+    host.image_env, host.repo_digests = image_env, []
+
+    assert main(cached_build_argv(tmp_path, hf_home)) == 0
+
+    assert not checkpoint_folder(tmp_path).exists()
+    assert state(hf_home) == before
+    cached = build_out(tmp_path)
+    weights, earlier = (
+        out["build_record.json"]["tt_weights"] for out in (cached, downloaded)
+    )
+    assert weights == {**earlier, "uploaded": False}
+    assert cached["tt_weights_manifest.json"] == {
+        **downloaded["tt_weights_manifest.json"],
+        "uploaded": False,
+    }
+    assert (host.hub.head, host.hub.tags) == published_once
+    # The starts of the first build downloaded; those of the second read the cache.
+    assert ["--host-hf-cache" in start.command for start in host.starts] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+
+
+def test_build_without_a_weights_repo_reads_the_checkpoint_in_the_cache_too(
+    host, hf_home, tmp_path, monkeypatch
+):
+    monkeypatch.delenv("HF_TT_WEIGHTS_TOKEN")
+    before = frozen(hf_home)
+
+    assert main(cached_build_argv(tmp_path, hf_home, tt_weights_repo="none")) == 0
+
+    assert [start.command[:-2] for start in host.starts[:1]] == [
+        cached_run_py_command(tmp_path, hf_home, BASE_IMAGE)
+    ]
+    assert host.starts[1].command == cached_run_py_command(
+        tmp_path, hf_home, LOCAL_IMAGE, "--no-source-mounts"
+    )
+    assert (host.hub.head, state(hf_home)) == ("0", before)
+    assert not checkpoint_folder(tmp_path).exists()
+
+
+def as_fetched(home):
+    pass
+
+
+def lacks_both(home):
+    without_file("transformer/diffusion_pytorch_model.safetensors")(home)
+    without_file(ADAPTER, ADAPTERS_REPO, ADAPTERS_COMMIT)(home)
+
+
+NO_CHECKPOINT = (
+    "does not hold the checkpoint of Example-Org/Example-Model-One and run.py "
+    "would download into it, so no server was started; missing in "
+)
+# Per refusal: the change of the home, options of the build and the end of the error.
+CACHED_BUILDS_REFUSED = {
+    "cache-without-a-required-file-and-the-extra-file": (
+        lacks_both,
+        {},
+        f"{NO_CHECKPOINT}{CHECKPOINT_REPO}: transformer/*.safetensors; "
+        f"{ADAPTERS_REPO}: {ADAPTER}\n",
+    ),
+    "cache-that-host-setup-takes-for-no-checkpoint": (
+        without_file("model_index.json"),
+        {},
+        f"{NO_CHECKPOINT}{CHECKPOINT_REPO}: {NO_FORMAT}\n",
+    ),
+    "cache-without-the-repo-of-the-checkpoint": (
+        without_repo(CHECKPOINT_REPO),
+        {},
+        f"{NO_CHECKPOINT}{CHECKPOINT_REPO}: no snapshot of the repo in ",
+    ),
+    "cache-without-the-repo-of-the-extra-file": (
+        without_repo(ADAPTERS_REPO),
+        {},
+        f"{NO_CHECKPOINT}{ADAPTERS_REPO}: {ADAPTER}\n",
+    ),
+    "source-revision-of-another-commit": (
+        as_fetched,
+        {"source_revision": SOURCE_COMMIT},
+        f"--source-revision {SOURCE_COMMIT} is not the commit of the checkpoint "
+        f"in the Hugging Face cache, {CACHE_COMMIT}; leave it out\n",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "change, options, error",
+    CACHED_BUILDS_REFUSED.values(),
+    ids=CACHED_BUILDS_REFUSED.keys(),
+)
+def test_build_refuses_a_hugging_face_cache_before_it_starts_a_server(
+    host, hf_home, tmp_path, capsys, change, options, error
+):
+    """run.py would download into a cache it does not take as complete."""
+    change(hf_home)
+    before = frozen(hf_home)
+    argv = cached_build_argv(tmp_path, hf_home, **options)
+    volume = tree(tmp_path / "volume")
+
+    assert main(argv) == 1
+
+    message = capsys.readouterr().err
+    assert message.startswith("error: ") and message.count("\n") == 1
+    assert error in message
+    assert (host.starts, host.pushed, host.hub.head) == ([], [], "0")
+    assert tree(tmp_path / "volume") == volume and state(hf_home) == before
+    assert not prebuilt_artifacts.DOTENV.exists() and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("start, published", [(1, False), (2, True)])
+def test_build_fails_when_a_start_read_another_snapshot_than_it_recorded(
+    host, hf_home, tmp_path, capsys, start, published
+):
+    """run.py resolves the snapshot again at each start; the cache got a newer one before this start."""
+    argv = cached_build_argv(tmp_path, hf_home)
+
+    def cache_changes(number):
+        if number == start:
+            with_a_newer_snapshot(hf_home, DOWNLOADED)
+
+    host.before_start = cache_changes
+
+    assert main(argv) == 1
+
+    assert capsys.readouterr().err == (
+        f"error: the server read the snapshot '{NEWER_COMMIT}' of the checkpoint, "
+        f"not {CACHE_COMMIT}, which the build recorded: the Hugging Face cache "
+        "changed during the build\n"
+    )
+    assert len(host.starts) == start and host.pushed == []
+    assert (host.hub.head != "0") is published
+    assert_nothing_is_left(host, tmp_path)

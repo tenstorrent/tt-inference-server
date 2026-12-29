@@ -13,7 +13,14 @@ from ._common import Adapter, StageTimer, decode_image, frames_result
 
 
 def _shape(o: dict) -> dict:
-    return {"height": o["height"], "width": o["width"], "num_frames": o["num_frames"]}
+    """One (height, width), a list of (width, height) resolutions, or neither:
+    then the pipeline builds every size tt-metal's policy serves on the mesh."""
+    shape = {"num_frames": o["num_frames"]}
+    if "height" in o:
+        shape.update(height=o["height"], width=o["width"])
+    if "resolutions" in o:
+        shape["resolutions"] = [tuple(size) for size in o["resolutions"]]
+    return shape
 
 
 def _run(pipeline, kwargs: dict) -> dict:
@@ -65,11 +72,73 @@ def i2v_cache_kwargs() -> dict:
     return {}
 
 
+def _i2v_checkpoint(o: dict) -> dict:
+    """The checkpoint the C++ model resolved (MODEL_WEIGHTS_DIR when weights are
+    mounted). Without it the I2V pipelines look their repo id up in the
+    container's Hugging Face cache, which mounted weights do not fill."""
+    return {"checkpoint_name": o["checkpoint"]} if o.get("checkpoint") else {}
+
+
 @register("wan_i2v")
 def wan_i2v(mesh, o: dict) -> Adapter:
     from models.tt_dit.pipelines.wan.pipeline_wan_i2v import WanPipelineI2V
 
     pipeline = WanPipelineI2V.create_pipeline(
-        mesh_device=mesh, **_shape(o), **i2v_cache_kwargs()
+        mesh_device=mesh, **_i2v_checkpoint(o), **_shape(o), **i2v_cache_kwargs()
+    )
+    return Adapter(_call_with_images(pipeline), pipeline)
+
+
+@register("wan_anisora")
+def wan_anisora(mesh, o: dict) -> Adapter:
+    from models.tt_dit.experimental.pipelines.pipeline_anisora import AniSoraPipeline
+
+    pipeline = AniSoraPipeline.create_pipeline(
+        mesh_device=mesh, **_i2v_checkpoint(o), **_shape(o)
+    )
+    return Adapter(_call_with_images(pipeline), pipeline)
+
+
+@register("wan_distill")
+def wan_distill(mesh, o: dict) -> Adapter:
+    from models.tt_dit.experimental.pipelines.pipeline_wan_distill import (
+        WanDistillPipelineI2V,
+    )
+
+    pipeline = WanDistillPipelineI2V.create_pipeline(
+        mesh_device=mesh, **_i2v_checkpoint(o), **_shape(o)
+    )
+    return Adapter(_call_with_images(pipeline), pipeline)
+
+
+@register("wan_lora")
+def wan_lora(mesh, o: dict) -> Adapter:
+    """I2V with LoRA adapters. create_pipeline cannot forward LoRA stacks, so
+    the config is built and the pipeline constructed directly. A missing path
+    is downloaded from o["download_repo"] when the C++ model names one."""
+    from models.tt_dit.experimental.pipelines.pipeline_wan_lora import (
+        WanPipelineI2VLora,
+    )
+
+    high, low = o.get("lora_high"), o.get("lora_low")
+    if o.get("download_repo") and not (high and low):
+        from huggingface_hub import hf_hub_download
+
+        high = high or hf_hub_download(
+            repo_id=o["download_repo"], filename=o["download_high"]
+        )
+        low = low or hf_hub_download(
+            repo_id=o["download_repo"], filename=o["download_low"]
+        )
+    extra = {}
+    if o.get("cfg_enabled") is False:
+        extra["cfg_enabled"] = False
+    if "boundary_ratio" in o:
+        extra["config_overrides"] = {"boundary_ratio": o["boundary_ratio"]}
+    config = WanPipelineI2VLora.default_config(
+        mesh_device=mesh, **_i2v_checkpoint(o), **_shape(o), **extra
+    )
+    pipeline = WanPipelineI2VLora(
+        device=mesh, config=config, lora_high=high, lora_low=low
     )
     return Adapter(_call_with_images(pipeline), pipeline)

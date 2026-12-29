@@ -76,6 +76,10 @@ class DiTModel {
     return {};
   }
   virtual DiTRequest warmupRequest() const;
+  /** The warmup runs, in order. */
+  virtual std::vector<DiTRequest> warmupRequests(const HostEnv&) const {
+    return {warmupRequest()};
+  }
   /** false: the pipeline warms itself up when it is built. */
   virtual bool runsWarmupRequest() const { return true; }
   virtual bool requiresImageConditioning() const { return false; }

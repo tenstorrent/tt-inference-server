@@ -384,6 +384,40 @@ async fn engine_metrics_count_requests_by_route_and_class() {
     assert!(text.contains("policy_upstream_ttfb_seconds_count{upstream=\"media\"} 2"));
 }
 
+#[tokio::test]
+async fn overhead_is_the_time_to_the_response_head_minus_the_upstreams_own() {
+    let h = Harness::builder().start().await;
+    h.get("/slow?ms=300").await;
+    h.get("/v1%2Fx").await;
+    let lines = h.wait_for_access_lines(2).await;
+
+    let proxied = &lines[0];
+    let duration = proxied["duration_ms"].as_f64().unwrap();
+    let ttfb = proxied["upstream_ttfb_ms"].as_f64().unwrap();
+    let overhead = proxied["overhead_ms"].as_f64().unwrap();
+    assert!(ttfb >= 300.0, "{proxied}");
+    assert!(
+        overhead < 100.0,
+        "the upstream's 300 ms is not the engine's: {proxied}"
+    );
+    assert!((duration - ttfb - overhead).abs() < 50.0, "{proxied}");
+
+    // Refused before any upstream: all of it is the engine's.
+    let refused = &lines[1];
+    assert!(refused.get("upstream_ttfb_ms").is_none(), "{refused}");
+    assert!(refused["overhead_ms"].as_f64().unwrap() <= refused["duration_ms"].as_f64().unwrap());
+
+    let text = h.engine.metrics().render();
+    assert!(
+        text.contains(r#"policy_overhead_seconds_count{route="proxy:media"} 1"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"policy_overhead_seconds_bucket{route="proxy:media",le="0.1"} 1"#),
+        "{text}"
+    );
+}
+
 const ENHANCE_JSON: &str = r#"
 policies:
   - name: enhance

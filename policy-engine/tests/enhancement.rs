@@ -150,6 +150,22 @@ async fn identical_prompts_are_served_from_the_cache() {
 }
 
 #[tokio::test]
+async fn the_llm_call_counts_as_engine_overhead() {
+    let h = Harness::with_policies(&video_policy("")).await;
+    h.mock.state.set_llm(LlmBehavior {
+        delay: Duration::from_millis(300),
+        ..Default::default()
+    });
+    h.post_json("/v1/videos/generations", &t2v("a slow llm"))
+        .await;
+    let lines = h.wait_for_access_lines(1).await;
+    let overhead = lines[0]["overhead_ms"].as_f64().unwrap();
+    let stage_us = lines[0]["stages"][0]["us"].as_f64().unwrap();
+    assert!(overhead >= 300.0, "{}", lines[0]);
+    assert!(overhead * 1e3 >= stage_us, "{}", lines[0]);
+}
+
+#[tokio::test]
 async fn concurrent_identical_prompts_share_a_single_llm_call() {
     let h = Harness::with_policies(&video_policy("")).await;
     h.mock.state.set_llm(LlmBehavior {

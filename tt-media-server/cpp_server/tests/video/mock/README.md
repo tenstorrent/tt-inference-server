@@ -32,7 +32,17 @@ the queue is full, 503 at `MAX_JOBS` and during warmup, and the cancel/CLAIMED
 race. No device is needed. The script needs a built `./build/tt_media_server_cpp`.
 
 Phases of `server_cases.py`: `main`, `sync-error`, `limits`, `warmup`,
-`cancel-race`.
+`cancel-race`, `i2v`, `media-url`, `ref2va`, `s3`, `s3-fail`.
+
+The `s3` phases run when moto is installed (`pip install "moto[server]"`): the
+script starts a local S3 mock (`S3_PORT`, default 18097) and a server with
+`OUTPUT_STORE=s3`. `s3` checks that a generations job is published and that its
+presigned URL serves the same bytes as `/v1/jobs/{id}/content/0`; `s3-fail`
+that with a missing bucket the job still completes and its URL is the content
+route; `s3-config` that `OUTPUT_STORE=s3` without
+`S3_BUCKET` stops the server; `s3-text` that a text-to-video deployment, which
+has no `/v1/jobs`, ignores it. moto does not check signatures; they are checked
+by `build/output_store_test` against AWS and botocore vectors.
 
 ## Execution mode in the tests
 

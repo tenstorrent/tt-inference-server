@@ -1043,3 +1043,136 @@ fn the_shipped_config_routes_and_enhances_what_it_says_it_does() {
         );
     }
 }
+
+/// The example that puts the request portal below the policy engine
+/// (`config/examples/request-portal/`) sends to the portal every call that
+/// submits work and every call about an existing job (polling it, downloading
+/// it, cancelling it), and leaves the rest direct. The portal's own tables
+/// for the same paths are in `request-portal/config/request-portal.yml`
+/// (`routes` for what is queued, `jobs.routes` for what is asked of every
+/// media server); its tests (`tests/shipped_config.rs` there) hold the other
+/// half of these lists, so a path added here needs a route there.
+#[test]
+fn the_request_portal_example_sends_submits_and_job_calls_to_the_portal_and_leaves_the_rest_direct()
+{
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("config/examples/request-portal/policy-engine.yml");
+    let engine = Engine::from_path(
+        &path,
+        Registry::with_builtins(),
+        AccessLog::disabled(),
+        BuildOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("the example must build: {e}"));
+    let snapshot = engine.snapshot();
+    let body = bytes::Bytes::from_static(br#"{"prompt":"a cat"}"#);
+    let json = "application/json";
+    let multipart = "multipart/form-data; boundary=x";
+
+    let queued = [
+        // The generation API: one submit path per model, in any case, with or
+        // without a trailing slash.
+        (
+            "POST",
+            "/v1/generations/black-forest-labs/flux-3-image-klein",
+            json,
+        ),
+        (
+            "POST",
+            "/v1/generations/Black-Forest-Labs/FLUX-3-Image-Klein",
+            json,
+        ),
+        (
+            "POST",
+            "/v1/generations/black-forest-labs/flux.2-klein-4b",
+            json,
+        ),
+        ("POST", "/v1/generations/ideogram-ai/ideogram-4", json),
+        ("POST", "/v1/generations/qwen/qwen-image-edit-2511", json),
+        ("POST", "/v1/generations/lightricks/ltx-2.3-fast", json),
+        ("POST", "/v1/generations/wan-ai/wan2.2-i2v-a14b/", json),
+        ("POST", "/v1/generations/minimaxai/minimax-h3-fl2va", json),
+        (
+            "POST",
+            "/v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni",
+            json,
+        ),
+        // The image and video APIs, and their deprecated aliases.
+        ("POST", "/v1/images/generations", json),
+        ("POST", "/v1/images/edits", multipart),
+        ("POST", "/v1/images/image-to-image", json),
+        ("POST", "/image/generations", json),
+        ("POST", "/image/edits", multipart),
+        ("POST", "/image/image-to-image", json),
+        ("POST", "/v1/videos/generations", json),
+        ("POST", "/v1/videos/generations/i2v", json),
+        ("POST", "/v1/videos/generations/i2v/upload", multipart),
+        ("POST", "/v1/videos/generations/ref2va", json),
+        ("POST", "/video/generations", json),
+        ("POST", "/video/generations/i2v", json),
+        ("POST", "/video/generations/i2v/upload", multipart),
+    ];
+    let id = "0199c2a0-0000-7000-8000-000000000001";
+    let job = |suffix: &str| format!("/v1/jobs/{id}{suffix}");
+    let video = |suffix: &str| format!("/v1/videos/generations/{id}{suffix}");
+    // A job lives on the media server that accepted it, so a call about it
+    // goes to the portal, which asks every media server. The portal does not
+    // queue it: behind the backlog, a cancel would arrive after the job it
+    // meant to stop.
+    let (job_get, job_content, job_cancel) = (job(""), job("/content/0"), job("/cancel"));
+    let (video_get, video_download, video_cancel) =
+        (video(""), video("/download"), video("/cancel"));
+    let jobs = [
+        ("GET", "/v1/jobs", ""),
+        ("GET", job_get.as_str(), ""),
+        ("DELETE", job_get.as_str(), ""),
+        ("GET", job_content.as_str(), ""),
+        ("POST", job_cancel.as_str(), json),
+        ("GET", "/v1/videos/jobs", ""),
+        ("GET", video_get.as_str(), ""),
+        ("DELETE", video_get.as_str(), ""),
+        ("GET", video_download.as_str(), ""),
+        ("POST", video_cancel.as_str(), json),
+        ("GET", "/v1/videos/generations/abc123", ""),
+    ];
+    let direct = [
+        // The media server's C++ server has no `/video/...` job paths.
+        ("GET", "/video/generations/abc123", ""),
+        ("GET", "/video/jobs", ""),
+        (
+            "GET",
+            "/v1/generations/black-forest-labs/flux-3-image-klein",
+            "",
+        ),
+        // Not a model's submit path.
+        ("POST", "/v1/generations/black-forest-labs", json),
+        (
+            "POST",
+            "/v1/generations/black-forest-labs/flux-3-image-klein/extra",
+            json,
+        ),
+        ("GET", "/v1/models", ""),
+    ];
+    for (expected, cases) in [
+        ("proxy:portal", &queued[..]),
+        ("proxy:portal", &jobs[..]),
+        ("proxy:media", &direct[..]),
+    ] {
+        for (method, path, content_type) in cases {
+            let method = http::Method::from_bytes(method.as_bytes()).unwrap();
+            let mut headers = http::HeaderMap::new();
+            if !content_type.is_empty() {
+                headers.insert("content-type", content_type.parse().unwrap());
+            }
+            let e = snapshot.explain(&RequestView {
+                method: &method,
+                path,
+                query: None,
+                headers: &headers,
+                peer: "127.0.0.1:1".parse().unwrap(),
+                body: Some(&body),
+            });
+            assert_eq!(e.route.as_deref(), Some(expected), "{method} {path}");
+        }
+    }
+}

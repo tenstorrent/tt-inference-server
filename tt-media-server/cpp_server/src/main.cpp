@@ -353,7 +353,7 @@ int main(int argc, char* argv[]) {
                                                          path)) {
           return nullptr;
         }
-        return tt::api::errorResponse(
+        return tt::api::errorResponseWithDetail(
             drogon::k404NotFound,
             "Endpoint not available for the active MODEL_SERVICE",
             "route_not_found");
@@ -377,7 +377,7 @@ int main(int argc, char* argv[]) {
 
         if (authHeader.size() <= bearerPrefix.size() ||
             authHeader.compare(0, bearerPrefix.size(), bearerPrefix) != 0) {
-          auto resp = tt::api::errorResponse(
+          auto resp = tt::api::errorResponseWithDetail(
               drogon::k401Unauthorized,
               "Missing or invalid Authorization header. Expected: Bearer "
               "<token>",
@@ -391,9 +391,9 @@ int main(int argc, char* argv[]) {
                                        authHeader.size() - bearerPrefix.size());
 
         if (providedToken != apiKey) {
-          auto resp =
-              tt::api::errorResponse(drogon::k401Unauthorized,
-                                     "Invalid API key", "authentication_error");
+          auto resp = tt::api::errorResponseWithDetail(drogon::k401Unauthorized,
+                                                       "Invalid API key",
+                                                       "authentication_error");
           resp->addHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"");
           callback(resp);
           return;

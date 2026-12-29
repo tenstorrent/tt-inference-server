@@ -11,6 +11,12 @@ import aiohttp
 from report_module.schema import Block
 
 from .._test_common import BaseTest, HardwareRequirement, TestConfig
+from .._test_common.video_generation_routing import (
+    VIDEO_GENERATION_I2V_SUBMIT_ENDPOINT,
+    build_video_generation_payload,
+    is_i2v_video_model,
+    uses_generations_api,
+)
 
 if TYPE_CHECKING:
     from ..context import MediaContext
@@ -39,6 +45,12 @@ class VideoGenerationLoadTest(BaseTest):
 
     async def _run_specific_test_async(self):
         self.url = f"{self.base_url}/v1/videos/generations"
+        # The I2V variants submit to their own route; their jobs live under self.url.
+        self.submit_url = self.url
+        self.payload = payload
+        model_name = self.ctx.model_spec.hf_model_repo if self.ctx else ""
+        if is_i2v_video_model(model_name) and not uses_generations_api(model_name):
+            self.submit_url = f"{self.base_url}/{VIDEO_GENERATION_I2V_SUBMIT_ENDPOINT}"
         logger.info(self.targets)
         num_concurrent_requests = self._get_num_concurrent_requests(default=1)
         video_generation_target_time = self.targets.get(
@@ -48,6 +60,13 @@ class VideoGenerationLoadTest(BaseTest):
         num_inference_steps = self.targets.get("num_inference_steps", 20)
 
         payload["num_inference_steps"] = num_inference_steps
+        if self.submit_url != self.url:
+            self.payload = build_video_generation_payload(
+                prompt=payload["prompt"],
+                num_inference_steps=num_inference_steps,
+                model_name=model_name,
+                device=self.ctx.model_spec.device_type,
+            )
 
         (
             requests_duration,
@@ -146,7 +165,7 @@ class VideoGenerationLoadTest(BaseTest):
 
                 # Step 1: Submit video generation job
                 async with session.post(
-                    self.url, json=payload, headers=headers
+                    self.submit_url, json=self.payload, headers=headers
                 ) as response:
                     if response.status != 202:
                         raise Exception(

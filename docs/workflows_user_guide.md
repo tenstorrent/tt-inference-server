@@ -120,7 +120,7 @@ You will need to accept the terms for any specific gated datasets or model repos
 
 ### Host Storage Options
 
-When using `--docker-server`, these options control how model weights and caches are persisted. For `--local-server`, they select the weights source while TT caches and logs still use a host persistent volume root. Only one of `--host-volume`, `--host-hf-cache`, `--host-weights-dir` can be specified explicitly at a time.
+When using `--docker-server`, these options control how model weights and caches are persisted. For `--local-server`, they select the weights source while TT caches and logs still use a host persistent volume root. `--host-weights-dir` cannot be combined with `--host-volume` or `--host-hf-cache`. `--host-volume` and `--host-hf-cache` can be given together, except for multi-host deployments: the weights are read from the cache and the host volume holds TT caches and logs.
 
 | Option              | Default                | Description                                                                 |
 |---------------------|------------------------|-----------------------------------------------------------------------------|
@@ -261,11 +261,11 @@ If not set via `.env` or environment, `run.py` will prompt interactively on firs
 
 By default (Docker named volume mode), model weights are downloaded inside the container on first start via `ensure_weights_available()`. No host-side download is needed.
 
-When using `--host-volume` or `--host-hf-cache` with `--docker-server`, weights are downloaded on the host by `setup_host()` before container launch. When using `--host-weights-dir`, weights are assumed to already exist at the specified path.
+When using `--host-volume` or `--host-hf-cache` with `--docker-server`, weights are downloaded on the host by `setup_host()` before container launch: into the host volume, or into the cache when `--host-hf-cache` is given and the cache lacks them. When using `--host-weights-dir`, weights are assumed to already exist at the specified path.
 
 For `--local-server`, `setup_host()` resolves the host paths and creates the cache root, but the local vLLM process handles downloads itself unless `MODEL_WEIGHTS_DIR` is pointed at an existing `--host-hf-cache` snapshot or `--host-weights-dir`.
 
-**Permissions note for Docker modes:** The container runs as a non-root user with no root-level entrypoint. The runtime UID is baked into the image (UID `1000` for default release images). When using `--host-volume`, the host directory must be writable by that UID (e.g. `sudo chown 1000 <path>`). When using `--host-hf-cache` or `--host-weights-dir`, the host path is mounted readonly and only needs read access; TT Metal caches are stored in a separate Docker named volume. The default Docker named volume strategy requires no host permission setup. For `--local-server`, the host process instead uses the current host user's permissions.
+**Permissions note for Docker modes:** The container runs as a non-root user with no root-level entrypoint. The runtime UID is baked into the image (UID `1000` for default release images). When using `--host-volume`, the host directory must be writable by that UID (e.g. `sudo chown 1000 <path>`). When using `--host-hf-cache` or `--host-weights-dir`, the host path is mounted readonly and only needs read access; TT Metal caches are stored in a separate Docker named volume, or in the `--host-volume` directory when it is given with `--host-hf-cache`. The default Docker named volume strategy requires no host permission setup. For `--local-server`, the host process instead uses the current host user's permissions.
 
 See [Host Storage Options](../workflows/README.md#host-storage-options) for details on each strategy.
 
