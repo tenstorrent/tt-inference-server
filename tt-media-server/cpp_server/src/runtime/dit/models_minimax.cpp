@@ -254,30 +254,82 @@ void MiniMaxRef2VAModel::addCallInputs(Json::Value& call,
     if (r.references.isObject() && r.references[kind].isArray()) {
       for (const auto& source : r.references[kind]) {
         list.append(source["b64"]);
+        if (std::string(kind) == "videos") {
+          call["references"]["use_audio"].append(source.get("use_audio", true));
+        }
       }
     }
     call["references"][kind] = list;
   }
 }
 
-void addLightX2VOptions(Json::Value& options, const std::string& modelName,
-                        double videoShift, double audioShift) {
+namespace {
+
+/** MINIMAX_H3_LORA_PATH, which must name a file: the pipeline would only fail
+ *  on it after the base weights are loaded. */
+std::string requireAdapterFile(const std::string& modelName,
+                               const std::string& adapter) {
   const auto lora = envString("MINIMAX_H3_LORA_PATH");
   std::error_code ec;
   if (!lora || !std::filesystem::is_regular_file(*lora, ec)) {
     throw std::invalid_argument(
-        modelName +
-        " needs MINIMAX_H3_LORA_PATH set to the lightx2v Turbo adapter's "
-        ".safetensors file; got '" +
-        lora.value_or("") + "'");
+        modelName + " needs MINIMAX_H3_LORA_PATH set to the " + adapter +
+        " adapter's .safetensors file; got '" + lora.value_or("") + "'");
   }
-  options["lora_path"] = *lora;
+  return *lora;
+}
+
+}  // namespace
+
+void addLightX2VOptions(Json::Value& options, const std::string& modelName,
+                        double videoShift, double audioShift) {
+  options["lora_path"] = requireAdapterFile(modelName, "lightx2v Turbo");
   options["video_shift"] = envString("MINIMAX_H3_VIDEO_SHIFT")
                                ? std::stod(*envString("MINIMAX_H3_VIDEO_SHIFT"))
                                : videoShift;
   options["audio_shift"] = envString("MINIMAX_H3_AUDIO_SHIFT")
                                ? std::stod(*envString("MINIMAX_H3_AUDIO_SHIFT"))
                                : audioShift;
+}
+
+void addHyperFlowOptions(Json::Value& options, const std::string& modelName) {
+  options["lora_path"] = requireAdapterFile(modelName, "HyperFlow");
+}
+
+void MiniMaxFastH3Model::validate(const DiTRequest& r) const {
+  MiniMaxModel::validate(r);
+  if (!r.imagePrompts.empty()) {
+    throw RequestError(
+        "MiniMax-H3 T2VA FastH3 does not accept image_prompts; FastH3 was "
+        "distilled for text to video only");
+  }
+}
+
+void MiniMaxFastH3Model::addPipelineOptions(Json::Value& options) const {
+  const auto lora = envString("MINIMAX_H3_LORA_PATH");
+  std::error_code ec;
+  if (!lora || !std::filesystem::is_regular_file(*lora, ec)) {
+    throw std::invalid_argument(
+        spec().logName +
+        " needs MINIMAX_H3_LORA_PATH set to the FastH3 adapter's "
+        ".safetensors file; got '" +
+        lora.value_or("") + "'");
+  }
+  options["pipeline"] = "fast";
+  options["lora_path"] = *lora;
+}
+
+void MiniMaxFastH3OmniModel::addPipelineOptions(Json::Value& options) const {
+  const auto exportDir = envString("MINIMAX_H3_PDD_EXPORT");
+  std::error_code ec;
+  if (!exportDir || !std::filesystem::is_directory(*exportDir, ec)) {
+    throw std::invalid_argument(
+        spec().logName +
+        " needs MINIMAX_H3_PDD_EXPORT set to the PDD export directory; got '" +
+        exportDir.value_or("") + "'");
+  }
+  options["pipeline"] = "pdd";
+  options["pdd_export_dir"] = *exportDir;
 }
 
 }  // namespace tt::dit

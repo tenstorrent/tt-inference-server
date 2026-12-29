@@ -1,5 +1,5 @@
 {
-    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.27.0-37178622051a06321789c9962d1c4b9b753a8131-f6fe76b-203720010122416",
+    "agentic_image": "ghcr.io/tenstorrent/agentic-models/vllm-server:0.28.0-57d4ca8d9112119828b9c47dbc014116b570aa8c-f6fe76b-198515361928689",
     "models": {
         "deepseek-ai/DeepSeek-R1-0528": {
             "inference_engine": "vLLM",
@@ -275,11 +275,6 @@
                 "nightly": {
                     "devices": [
                         "T3K",
-                        "GALAXY"
-                    ]
-                },
-                "release": {
-                    "devices": [
                         "GALAXY"
                     ]
                 }
@@ -582,12 +577,6 @@
                         "P300X2",
                         "BH_GALAXY"
                     ]
-                },
-                "release": {
-                    "devices": [
-                        "P300X2",
-                        "BH_GALAXY"
-                    ]
                 }
             }
         },
@@ -605,6 +594,51 @@
             "inference_engine": "vLLM",
             "ci": {
                 "nightly": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "Qwen/Qwen4-35B-A3B": {
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen4-35b-a3b-p300",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300"
+                            ],
+                            "device-args": {
+                                "P300": {
+                                    "additional-args": "--device-id 0,1"
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "thinkingmachines/Inkling-2-Mini": {
+            "inference_engine": "vLLM",
+            "impl": "inkling2-mini-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
+                    "devices": [
+                        "P300X2"
+                    ]
+                }
+            }
+        },
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
+            "inference_engine": "vLLM",
+            "impl": "nemochonk-nano-qb2",
+            "image_source": "agentic-models",
+            "ci": {
+                "release": {
                     "devices": [
                         "P300X2"
                     ]
@@ -631,12 +665,40 @@
                                 "P300X2",
                                 "BH_GALAXY"
                             ]
-                        },
+                        }
+                    }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "gemma4-12b-p300",
+                    "image_source": "agentic-models",
+                    "ci": {
                         "release": {
                             "devices": [
-                                "P300X2",
-                                "BH_GALAXY"
-                            ]
+                                "P300"
+                            ],
+                            "device-args": {
+                                "P300": {
+                                    "additional-args": "--device-id 0,1"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "gemma4-12b-p150",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P150"
+                            ],
+                            "device-args": {
+                                "P150": {
+                                    "additional-args": "--device-id 0"
+                                }
+                            }
                         }
                     }
                 }
@@ -876,12 +938,6 @@
                 "nightly": {
                     "devices": [
                         "P300X2"
-                    ]
-                },
-                "release": {
-                    "devices": [
-                        "P300X2",
-                        "BH_GALAXY"
                     ]
                 }
             }

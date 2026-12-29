@@ -935,7 +935,7 @@ class TestVllmOverrideCliArgs:
 
 
 class TestSetupHostValidation:
-    """Test validation: mutual exclusivity of weight source options."""
+    """Test validation: which weight source options go together."""
 
     def _make_mock_model_spec_and_config(self, **cli_overrides):
         """Create a mock model_spec and RuntimeConfig for validate_runtime_args."""
@@ -960,8 +960,12 @@ class TestSetupHostValidation:
         runtime_config = RuntimeConfig(**cli_defaults)
         return mock_spec, runtime_config
 
-    def test_mutual_exclusivity_host_volume_and_hf_cache(self):
-        """Setting both --host-volume and --host-hf-cache should raise."""
+    WEIGHTS_DIR_ALONE = (
+        "--host-weights-dir cannot be combined with --host-volume or --host-hf-cache"
+    )
+
+    def test_host_volume_and_hf_cache_pass_validation(self):
+        """--host-volume with --host-hf-cache: weights from the cache, the volume as cache root."""
         mock_spec, runtime_config = self._make_mock_model_spec_and_config(
             host_volume="/tmp/vol",
             host_hf_cache="/tmp/hf",
@@ -969,11 +973,7 @@ class TestSetupHostValidation:
         with patch.dict(
             "workflows.validate_setup.MODEL_SPECS", {mock_spec.model_id: mock_spec}
         ):
-            with pytest.raises(
-                ValueError,
-                match="Only one of --host-volume, --host-hf-cache, --host-weights-dir",
-            ):
-                validate_runtime_args(mock_spec, runtime_config)
+            validate_runtime_args(mock_spec, runtime_config)
 
     def test_mutual_exclusivity_host_volume_and_weights_dir(self):
         """Setting both --host-volume and --host-weights-dir should raise."""
@@ -984,10 +984,7 @@ class TestSetupHostValidation:
         with patch.dict(
             "workflows.validate_setup.MODEL_SPECS", {mock_spec.model_id: mock_spec}
         ):
-            with pytest.raises(
-                ValueError,
-                match="Only one of --host-volume, --host-hf-cache, --host-weights-dir",
-            ):
+            with pytest.raises(ValueError, match=self.WEIGHTS_DIR_ALONE):
                 validate_runtime_args(mock_spec, runtime_config)
 
     def test_mutual_exclusivity_hf_cache_and_weights_dir(self):
@@ -999,10 +996,7 @@ class TestSetupHostValidation:
         with patch.dict(
             "workflows.validate_setup.MODEL_SPECS", {mock_spec.model_id: mock_spec}
         ):
-            with pytest.raises(
-                ValueError,
-                match="Only one of --host-volume, --host-hf-cache, --host-weights-dir",
-            ):
+            with pytest.raises(ValueError, match=self.WEIGHTS_DIR_ALONE):
                 validate_runtime_args(mock_spec, runtime_config)
 
     def test_all_three_set_raises(self):
@@ -1015,10 +1009,7 @@ class TestSetupHostValidation:
         with patch.dict(
             "workflows.validate_setup.MODEL_SPECS", {mock_spec.model_id: mock_spec}
         ):
-            with pytest.raises(
-                ValueError,
-                match="Only one of --host-volume, --host-hf-cache, --host-weights-dir",
-            ):
+            with pytest.raises(ValueError, match=self.WEIGHTS_DIR_ALONE):
                 validate_runtime_args(mock_spec, runtime_config)
 
     def test_single_option_passes_validation(self):
@@ -1505,9 +1496,11 @@ def test_pinned_failed_host_download_cannot_fall_back_to_other_weights(
             manager.setup_weights_huggingface()
 
 
-def test_unpinned_host_hf_cache_does_not_mount_shared_blobs(
-    tmp_path, tiny_model_spec, mock_cli_args
+@pytest.mark.parametrize("shared_blobs", [True, False])
+def test_unpinned_host_hf_cache_mounts_shared_blobs_when_the_cache_has_them(
+    tmp_path, tiny_model_spec, mock_cli_args, shared_blobs
 ):
+    """A repo entry written by a newer hf client links its files into hub/blobs."""
     root = tmp_path / "cache"
     snapshot = (
         root
@@ -1521,7 +1514,8 @@ def test_unpinned_host_hf_cache_does_not_mount_shared_blobs(
     refs.mkdir()
     (refs / "main").write_text("a" * 40)
     shared = root / "hub" / "blobs"
-    shared.mkdir()
+    if shared_blobs:
+        shared.mkdir()
     config = SetupConfig(model_spec=tiny_model_spec, host_hf_cache=str(root))
     assert config.host_model_weights_snapshot_dir == snapshot
     json_path = tmp_path / "model_spec.json"
@@ -1529,7 +1523,12 @@ def test_unpinned_host_hf_cache_does_not_mount_shared_blobs(
     docker, _ = TestSetupHostDockerCommand()._generate_cmd(
         tiny_model_spec, mock_cli_args, config, json_path
     )
-    assert not any(f"src={shared}," in arg for arg in docker)
+    mount = (
+        f"type=bind,src={shared},"
+        "dst=/home/container_app_user/readonly_weights_mount/blobs,readonly"
+    )
+    assert (mount in docker) is shared_blobs
+    assert not any("/blobs," in str(arg) for arg in docker if arg != mount)
 
 
 def test_pinned_unsharded_checkpoint_uses_normal_format_validation(
@@ -1673,3 +1672,460 @@ class TestSpecDrivenHfDownload:
         partial.mkdir(parents=True)
         (partial / "abc.incomplete").write_text("")
         assert manager.check_model_weights_dir(root) is False
+
+
+H3_LX2V_ADAPTER_REPO = "lightx2v/Minimax-h3-Turbo"
+H3_LX2V_ENV_VAR = "MINIMAX_H3_LORA_PATH"
+# Where the spec says the server finds the adapter after a --host-volume download.
+H3_LX2V_VOLUME_PATH = (
+    f"/home/container_app_user/cache_root/weights/{TINY_MODEL_NAME}"
+    f"/lightx2v/{H3_LX2V_ADAPTER}"
+)
+H3_LX2V_CACHE_METADATA = {
+    **H3_LX2V_METADATA,
+    "hf_extra_files": [
+        {**H3_LX2V_METADATA["hf_extra_files"][0], "env_var": H3_LX2V_ENV_VAR}
+    ],
+}
+H3_CHECKPOINT_FILES = (
+    "model_index.json",
+    "transformer/config.json",
+    "transformer/model-00001.safetensors",
+)
+READONLY_MOUNT = "/home/container_app_user/readonly_weights_mount"
+
+
+def _write_hf_cache_entry(hf_home, repo, files, commit="a" * 40):
+    """A repo entry as `hf download` leaves it: blobs, and a snapshot of links to them.
+
+    Returns the snapshot folder."""
+    entry = hf_home / "hub" / ("models--" + repo.replace("/", "--"))
+    snapshot = entry / "snapshots" / commit
+    for number, name in enumerate(files):
+        blob = entry / "blobs" / f"{commit[:4]}{number}"
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_text(name)
+        link = snapshot / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(os.path.relpath(blob, link.parent))
+    return snapshot
+
+
+def _listing(root):
+    """Every entry under root with its size and modification time."""
+    return {
+        str(path.relative_to(root)): (path.lstat().st_size, path.lstat().st_mtime_ns)
+        for path in sorted(root.rglob("*"))
+    }
+
+
+@pytest.fixture
+def h3_spec(tiny_model_spec):
+    """A media spec with an extra file whose path the server reads from a variable."""
+    import dataclasses
+
+    return dataclasses.replace(
+        tiny_model_spec,
+        inference_engine=InferenceEngine.MEDIA.value,
+        model_type=ModelType.VIDEO,
+        metadata=H3_LX2V_CACHE_METADATA,
+        env_vars={H3_LX2V_ENV_VAR: H3_LX2V_VOLUME_PATH},
+    )
+
+
+@pytest.fixture
+def h3_hf_home(temp_dir):
+    """A Hugging Face home with the checkpoint and the adapter, each in its own entry."""
+    hf_home = temp_dir / "hf_home"
+    _write_hf_cache_entry(hf_home, TINY_HF_REPO, H3_CHECKPOINT_FILES)
+    _write_hf_cache_entry(
+        hf_home, H3_LX2V_ADAPTER_REPO, [H3_LX2V_ADAPTER], commit="b" * 40
+    )
+    return hf_home
+
+
+@pytest.fixture
+def hf_setup_venv(temp_dir):
+    """Stands in for the venv with the `hf` CLI; yields the path of `hf`."""
+    venv = MagicMock()
+    venv.venv_path = temp_dir / "fake_venv"
+    (venv.venv_path / "bin").mkdir(parents=True, exist_ok=True)
+    (venv.venv_path / "bin" / "hf").write_text("#!/bin/bash")
+    with patch("workflows.setup_host.VENV_CONFIGS") as mock_venv_configs, patch.dict(
+        os.environ
+    ):
+        mock_venv_configs.__getitem__ = MagicMock(return_value=venv)
+        yield str(venv.venv_path / "bin" / "hf")
+
+
+def _hf_download_into(hf_home, repos):
+    """Stands in for `hf download`: writes the entry of the repo a command names.
+
+    repos maps a repo to the files a download of it leaves. Returns the commands run."""
+    commands = []
+
+    def download(command):
+        commands.append(command)
+        _write_hf_cache_entry(hf_home, command[2], repos.get(command[2], []))
+        return MagicMock(returncode=0)
+
+    return commands, download
+
+
+class TestHfCacheExtraFiles:
+    """--host-hf-cache reads each extra file of a spec from the file's own repo entry of
+    the cache, mounts it alone and tells the server where it is."""
+
+    def _manager(self, spec, hf_home, **storage):
+        return HostSetupManager(
+            model_spec=spec,
+            automatic=True,
+            hf_token="hf_test_token_123456",
+            host_hf_cache=str(hf_home),
+            **storage,
+        )
+
+    def test_extra_file_is_found_in_its_own_cache_entry(self, h3_spec, h3_hf_home):
+        manager = self._manager(h3_spec, h3_hf_home)
+
+        (extra,) = manager.setup_config.hf_cache_extra_files
+        adapters = h3_hf_home.resolve() / "hub" / "models--lightx2v--Minimax-h3-Turbo"
+        assert extra.host_snapshot_dir == adapters / "snapshots" / ("b" * 40)
+        assert extra.host_path == extra.host_snapshot_dir / H3_LX2V_ADAPTER
+        assert str(extra.container_path) == (
+            f"{READONLY_MOUNT}/extra_files/lightx2v/{H3_LX2V_ADAPTER}"
+        )
+        assert manager.check_setup() is True
+
+    @pytest.mark.parametrize("left", ["entry-without-the-file", "no-entry"])
+    def test_missing_extra_file_is_incomplete(self, h3_spec, h3_hf_home, left):
+        """Also when the checkpoint's snapshot holds a file at the host-volume path."""
+        entry = h3_hf_home / "hub" / "models--lightx2v--Minimax-h3-Turbo"
+        if left == "no-entry":
+            shutil.rmtree(entry)
+        else:
+            (entry / "snapshots" / ("b" * 40) / H3_LX2V_ADAPTER).unlink()
+        manager = self._manager(h3_spec, h3_hf_home)
+        snapshot = manager.setup_config.host_model_weights_snapshot_dir
+        (snapshot / "lightx2v").mkdir()
+        (snapshot / "lightx2v" / H3_LX2V_ADAPTER).write_text("w")
+
+        (extra,) = manager.setup_config.hf_cache_extra_files
+        assert extra.host_path is None
+        assert manager.check_setup() is False
+
+    @pytest.mark.parametrize("newer_holds_the_file", [False, True])
+    def test_extra_file_is_taken_from_the_newest_snapshot_that_holds_it(
+        self, h3_spec, h3_hf_home, newer_holds_the_file
+    ):
+        """A later download of another file of the repo makes a snapshot without this one."""
+        files = ["another_adapter.safetensors"]
+        if newer_holds_the_file:
+            files.append(H3_LX2V_ADAPTER)
+        newer = _write_hf_cache_entry(
+            h3_hf_home, H3_LX2V_ADAPTER_REPO, files, commit="c" * 40
+        )
+        older = newer.parent / ("b" * 40)
+        os.utime(older, (1_000_000_000, 1_000_000_000))
+        os.utime(newer, (1_000_000_001, 1_000_000_001))
+
+        manager = self._manager(h3_spec, h3_hf_home)
+
+        (extra,) = manager.setup_config.hf_cache_extra_files
+        holds_it = newer if newer_holds_the_file else older
+        assert extra.host_snapshot_dir == holds_it.resolve()
+        assert extra.host_path == holds_it.resolve() / H3_LX2V_ADAPTER
+        assert manager.check_setup() is True
+
+    def test_extra_file_behind_a_dangling_link_is_incomplete(self, h3_spec, h3_hf_home):
+        manager = self._manager(h3_spec, h3_hf_home)
+        manager.setup_config.hf_cache_extra_files[0].host_path.resolve().unlink()
+
+        manager = self._manager(h3_spec, h3_hf_home)
+
+        assert manager.setup_config.hf_cache_extra_files[0].host_path is None
+        assert manager.check_setup() is False
+
+    def test_download_fetches_the_extra_file_into_its_own_cache_entry(
+        self, h3_spec, temp_dir, hf_setup_venv
+    ):
+        hf_home = temp_dir / "empty_hf_home"
+        manager = self._manager(h3_spec, hf_home)
+        assert manager.check_setup() is False
+        commands, download = _hf_download_into(
+            hf_home.resolve(),
+            {
+                TINY_HF_REPO: H3_CHECKPOINT_FILES,
+                H3_LX2V_ADAPTER_REPO: [H3_LX2V_ADAPTER],
+            },
+        )
+
+        with patch("subprocess.run", side_effect=download):
+            manager.setup_weights_huggingface()
+
+        checkpoint_cmd, extra_cmd = commands
+        assert checkpoint_cmd[:3] == [hf_setup_venv, "download", TINY_HF_REPO]
+        # No --local-dir: the file goes where the check and the mounts look for it.
+        assert extra_cmd == [
+            hf_setup_venv,
+            "download",
+            H3_LX2V_ADAPTER_REPO,
+            H3_LX2V_ADAPTER,
+        ]
+        assert "--local-dir" not in checkpoint_cmd
+        assert os.environ["HF_HOME"] == str(hf_home.resolve())
+        (extra,) = manager.setup_config.hf_cache_extra_files
+        assert extra.host_path.is_file()
+        assert manager.check_setup() is True
+
+    def test_download_that_does_not_leave_the_extra_file_raises(
+        self, h3_spec, temp_dir, hf_setup_venv
+    ):
+        hf_home = temp_dir / "empty_hf_home"
+        manager = self._manager(h3_spec, hf_home)
+        _, download = _hf_download_into(
+            hf_home.resolve(), {TINY_HF_REPO: H3_CHECKPOINT_FILES}
+        )
+
+        with patch("subprocess.run", side_effect=download):
+            with pytest.raises(AssertionError, match="Not in any snapshot"):
+                manager.setup_weights_huggingface()
+
+    def test_extra_file_download_failure_raises(self, h3_spec, temp_dir, hf_setup_venv):
+        manager = self._manager(h3_spec, temp_dir / "empty_hf_home")
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.side_effect = [MagicMock(returncode=0), MagicMock(returncode=1)]
+            with pytest.raises(AssertionError, match=H3_LX2V_ADAPTER):
+                manager.setup_weights_huggingface()
+
+    def test_docker_command_mounts_the_extra_file_and_names_it_to_the_server(
+        self, h3_spec, h3_hf_home, mock_cli_args, temp_dir
+    ):
+        """The variable of the entry overrides the spec's value, the host-volume path."""
+        config = SetupConfig(model_spec=h3_spec, host_hf_cache=str(h3_hf_home))
+        (extra,) = config.hf_cache_extra_files
+        json_fpath = temp_dir / "model_spec.json"
+        json_fpath.write_text("{}")
+
+        docker_command, _ = TestSetupHostDockerCommand()._generate_cmd(
+            h3_spec, mock_cli_args, config, json_fpath
+        )
+
+        container_path = f"{READONLY_MOUNT}/extra_files/lightx2v/{H3_LX2V_ADAPTER}"
+        # The file behind the links of the cache, so no link dangles in the container.
+        blob = extra.host_path.resolve()
+        assert not blob.is_symlink() and blob.parent.name == "blobs"
+        assert f"type=bind,src={blob},dst={container_path},readonly" in docker_command
+        assert h3_spec.env_vars[H3_LX2V_ENV_VAR] == H3_LX2V_VOLUME_PATH
+        assert _find_env_var(docker_command, H3_LX2V_ENV_VAR) == container_path
+        assert _find_env_var(docker_command, "MODEL_WEIGHTS_DIR") == (
+            f"{READONLY_MOUNT}/{TINY_MODEL_NAME}/snapshots/{'a' * 40}"
+        )
+
+    def test_extra_file_the_cache_lacks_is_not_mounted(
+        self, h3_spec, h3_hf_home, mock_cli_args, temp_dir
+    ):
+        shutil.rmtree(h3_hf_home / "hub" / "models--lightx2v--Minimax-h3-Turbo")
+        config = SetupConfig(model_spec=h3_spec, host_hf_cache=str(h3_hf_home))
+        json_fpath = temp_dir / "model_spec.json"
+        json_fpath.write_text("{}")
+
+        docker_command, _ = TestSetupHostDockerCommand()._generate_cmd(
+            h3_spec, mock_cli_args, config, json_fpath
+        )
+
+        assert "extra_files" not in _join_docker_cmd(docker_command)
+        assert _find_env_var(docker_command, H3_LX2V_ENV_VAR) == H3_LX2V_VOLUME_PATH
+
+    def test_entry_without_env_var_is_an_error_before_any_download(
+        self, h3_spec, h3_hf_home
+    ):
+        import dataclasses
+
+        spec = dataclasses.replace(h3_spec, metadata=H3_LX2V_METADATA)
+
+        with patch("subprocess.run") as mock_run:
+            with pytest.raises(ValueError, match="has no env_var") as error:
+                setup_host(
+                    model_spec=spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="hf_test_token_123456",
+                    automatic_setup=True,
+                    host_hf_cache=str(h3_hf_home),
+                )
+
+        assert H3_LX2V_ADAPTER in str(error.value)
+        mock_run.assert_not_called()
+
+    def test_host_volume_fetches_the_extra_file_into_the_weights_folder(
+        self, h3_spec, mock_cli_args, temp_dir, hf_setup_venv
+    ):
+        """Also for an entry with env_var: the server reads the path of the spec."""
+        manager = HostSetupManager(
+            model_spec=h3_spec,
+            hf_token="hf_test_token_123456",
+            host_volume=str(temp_dir / "persistent_volume"),
+        )
+        config = manager.setup_config
+        assert config.hf_cache_extra_files is None
+        weights_dir = config.host_model_volume_root / "weights" / TINY_MODEL_NAME
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            manager.setup_weights_huggingface()
+
+        extra_cmd = mock_run.call_args_list[1].args[0]
+        assert extra_cmd[1:] == [
+            "download",
+            H3_LX2V_ADAPTER_REPO,
+            H3_LX2V_ADAPTER,
+            "--local-dir",
+            str(weights_dir / "lightx2v"),
+        ]
+        for name in H3_CHECKPOINT_FILES:
+            (weights_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (weights_dir / name).write_text("w")
+        assert manager.check_setup() is False
+        (weights_dir / "lightx2v").mkdir()
+        (weights_dir / "lightx2v" / H3_LX2V_ADAPTER).write_text("w")
+        assert manager.check_setup() is True
+
+        json_fpath = temp_dir / "model_spec.json"
+        json_fpath.write_text("{}")
+        docker_command, _ = TestSetupHostDockerCommand()._generate_cmd(
+            h3_spec, mock_cli_args, config, json_fpath
+        )
+        assert "readonly_weights_mount" not in _join_docker_cmd(docker_command)
+        assert _find_env_var(docker_command, H3_LX2V_ENV_VAR) == H3_LX2V_VOLUME_PATH
+        assert _find_env_var(docker_command, "MODEL_WEIGHTS_DIR") is None
+
+
+class TestHostVolumeWithHfCache:
+    """--host-volume with --host-hf-cache: the weights are read from the cache and the
+    host volume is the server's writable cache root."""
+
+    def _manager(self, spec, hf_home, temp_dir):
+        return HostSetupManager(
+            model_spec=spec,
+            automatic=True,
+            hf_token="hf_test_token_123456",
+            host_volume=str(temp_dir / "persistent_volume"),
+            host_hf_cache=str(hf_home),
+        )
+
+    def test_paths(self, h3_spec, h3_hf_home, temp_dir):
+        config = self._manager(h3_spec, h3_hf_home, temp_dir).setup_config
+
+        volume = (temp_dir / "persistent_volume").resolve()
+        assert config.host_model_volume_root.parent == volume
+        assert config.host_tt_metal_cache_dir == (
+            config.host_model_volume_root
+            / "tt_metal_cache"
+            / f"cache_{TINY_MODEL_NAME}"
+        )
+        entry = (
+            h3_hf_home.resolve()
+            / "hub"
+            / "models--hf-internal-testing--tiny-random-gpt2"
+        )
+        assert config.host_model_weights_snapshot_dir == entry / "snapshots" / (
+            "a" * 40
+        )
+        assert config.host_model_weights_mount_dir == entry
+        assert str(config.container_model_weights_path) == (
+            f"{READONLY_MOUNT}/{TINY_MODEL_NAME}/snapshots/{'a' * 40}"
+        )
+
+    def test_docker_command(self, h3_spec, h3_hf_home, mock_cli_args, temp_dir):
+        config = self._manager(h3_spec, h3_hf_home, temp_dir).setup_config
+        json_fpath = temp_dir / "model_spec.json"
+        json_fpath.write_text("{}")
+
+        docker_command, _ = TestSetupHostDockerCommand()._generate_cmd(
+            h3_spec, mock_cli_args, config, json_fpath
+        )
+
+        assert (
+            f"type=bind,src={config.host_model_volume_root},dst={config.cache_root}"
+            in docker_command
+        )
+        assert "--volume" not in docker_command
+        assert (
+            f"type=bind,src={config.host_model_weights_mount_dir},"
+            f"dst={READONLY_MOUNT}/{TINY_MODEL_NAME},readonly"
+        ) in docker_command
+        assert _find_env_var(docker_command, "MODEL_WEIGHTS_DIR") == str(
+            config.container_model_weights_path
+        )
+        assert _find_env_var(docker_command, "TT_CACHE_PATH").startswith(
+            f"{config.cache_root}/tt_metal_cache/cache_{TINY_MODEL_NAME}/"
+        )
+        assert _find_env_var(docker_command, H3_LX2V_ENV_VAR) == (
+            f"{READONLY_MOUNT}/extra_files/lightx2v/{H3_LX2V_ADAPTER}"
+        )
+
+    def test_complete_cache_is_not_written_to_and_nothing_is_downloaded(
+        self, h3_spec, h3_hf_home, temp_dir
+    ):
+        before = _listing(h3_hf_home)
+
+        with patch("subprocess.run") as mock_run:
+            config = setup_host(
+                model_spec=h3_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="hf_test_token_123456",
+                automatic_setup=True,
+                host_volume=str(temp_dir / "persistent_volume"),
+                host_hf_cache=str(h3_hf_home),
+            )
+
+        mock_run.assert_not_called()
+        assert _listing(h3_hf_home) == before
+        assert config.host_tt_metal_cache_dir.is_dir()
+        assert not (config.host_model_volume_root / "weights").exists()
+
+    def test_checkpoint_in_the_host_volume_is_not_looked_for(self, h3_spec, temp_dir):
+        """A complete checkpoint in the weights folder of the volume does not make up
+        for a cache without it. A check of that folder still answers about the folder."""
+        manager = self._manager(h3_spec, temp_dir / "empty_hf_home", temp_dir)
+        weights_dir = (
+            manager.setup_config.host_model_volume_root / "weights" / TINY_MODEL_NAME
+        )
+        for name in (*H3_CHECKPOINT_FILES, f"lightx2v/{H3_LX2V_ADAPTER}"):
+            (weights_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (weights_dir / name).write_text("w")
+        assert manager.check_model_weights_dir(weights_dir) is True
+
+        assert manager.check_setup() is False
+
+    def test_download_goes_into_the_cache(self, h3_spec, temp_dir, hf_setup_venv):
+        hf_home = temp_dir / "empty_hf_home"
+        manager = self._manager(h3_spec, hf_home, temp_dir)
+        commands, download = _hf_download_into(
+            hf_home.resolve(),
+            {
+                TINY_HF_REPO: H3_CHECKPOINT_FILES,
+                H3_LX2V_ADAPTER_REPO: [H3_LX2V_ADAPTER],
+            },
+        )
+
+        with patch("subprocess.run", side_effect=download):
+            manager.setup_weights_huggingface()
+
+        assert [command[2] for command in commands] == [
+            TINY_HF_REPO,
+            H3_LX2V_ADAPTER_REPO,
+        ]
+        assert not any("--local-dir" in command for command in commands)
+        assert not (temp_dir / "persistent_volume").exists()
+        assert manager.check_setup() is True
+
+    def test_disk_space_is_asked_of_the_cache(self, h3_spec, h3_hf_home, temp_dir):
+        """The download of an incomplete cache goes there."""
+        manager = self._manager(h3_spec, h3_hf_home, temp_dir)
+
+        with patch("shutil.disk_usage", return_value=(0, 0, 10 * 1024**3)) as usage:
+            assert manager.check_disk_space() is True
+
+        usage.assert_called_once_with(str(h3_hf_home.resolve()))

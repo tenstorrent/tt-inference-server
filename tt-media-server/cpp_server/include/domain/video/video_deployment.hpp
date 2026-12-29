@@ -16,7 +16,7 @@ namespace tt::domain::video {
  *  open_ai_api/video.py. */
 enum class VideoDeployment {
   Text,       // text-to-video (Wan2.2 T2V, Mochi, LTX, ...)
-  ImageOnly,  // Wan2.2 I2V: image_prompts are required
+  ImageOnly,  // Wan2.2 I2V and its fine-tunes: image_prompts are required
   Fl2va,      // MiniMax-H3 first/last frame: image_prompts optional (0 and -1)
   Ref2va,     // MiniMax-H3 references
   H3Text,     // MiniMax-H3 t2va: ignores image_prompts
@@ -37,13 +37,16 @@ inline VideoDeployment classifyVideoRunner(const std::string& runnerName) {
     return VideoDeployment::ImageOnly;
   }
   if (name == "tt-minimax-h3-ref2va" ||
-      name == "tt-minimax-h3-ref2va-lightx2v") {
+      name == "tt-minimax-h3-ref2va-lightx2v" ||
+      name == "tt-minimax-h3-ref2va-hyperflow" ||
+      name == "tt-minimax-h3-ref2va-fasth3-omni") {
     return VideoDeployment::Ref2va;
   }
-  if (name == "tt-minimax-h3-fl2va" || name == "tt-minimax-h3-fl2va-lightx2v") {
+  if (name == "tt-minimax-h3-fl2va" || name == "tt-minimax-h3-fl2va-lightx2v" ||
+      name == "tt-minimax-h3-fl2va-hyperflow") {
     return VideoDeployment::Fl2va;
   }
-  if (name == "tt-minimax-h3-t2va" || name == "tt-minimax-h3-fasth3") {
+  if (name == "tt-minimax-h3-t2va" || name == "tt-minimax-h3-t2va-fasth3") {
     return VideoDeployment::H3Text;
   }
   return VideoDeployment::Text;
@@ -55,6 +58,13 @@ inline VideoDeployment classifyVideoRunner(const std::string& runnerName) {
 inline VideoDeployment servedVideoDeployment() {
   const char* runner = std::getenv("MODEL_RUNNER");
   return classifyVideoRunner(runner != nullptr ? runner : "");
+}
+
+/** Whether the deployment serves the generations API (`/v1/generations/...`
+ *  and `/v1/jobs`), the only API whose jobs carry an output URL. */
+inline bool servesGenerationsApi(VideoDeployment d) {
+  return d == VideoDeployment::ImageOnly || d == VideoDeployment::Ref2va ||
+         d == VideoDeployment::Fl2va || d == VideoDeployment::H3Text;
 }
 
 inline bool isMiniMaxH3(VideoDeployment d) {

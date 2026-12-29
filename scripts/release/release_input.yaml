@@ -21,9 +21,5 @@
 #
 # Details: scripts/release/README_AUTOMATION.md
 schema: tt-inference-server/release-input/1
-version: "0.28.0"
-models:
-  - model: Nanbeige/Nanbeige4.3-33B
-    engine: vLLM
-    impl: nanbeige43-33b-qb2
-    devices: [P300X2]
+version: ""
+models: []

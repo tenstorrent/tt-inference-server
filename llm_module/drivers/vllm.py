@@ -140,6 +140,8 @@ def build_vllm_bench_serve_argv(
                 "0",
             ]
         )
+    elif server.benchmark_tokenizer:
+        cmd.extend(["--tokenizer", server.benchmark_tokenizer])
 
     if config.custom_dataset_path is not None:
         cmd.extend(

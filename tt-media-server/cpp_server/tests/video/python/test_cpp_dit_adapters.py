@@ -95,7 +95,16 @@ def cpp_adapter_names():
 
 def test_every_adapter_the_cpp_models_name_exists():
     wanted = cpp_adapter_names()
-    assert wanted == {"wan_t2v", "wan_i2v", "minimax", "ltx"}
+    assert wanted == {
+        "wan_t2v",
+        "wan_i2v",
+        "wan_anisora",
+        "wan_distill",
+        "wan_lora",
+        "minimax",
+        "mochi",
+        "ltx",
+    }
     assert wanted <= set(adapters.adapter_names()), wanted - set(
         adapters.adapter_names()
     )
@@ -160,11 +169,20 @@ def test_cpp_runner_list_and_meshes_match_the_python_server():
     assert set(cpp) == {
         "tt-wan2.2",
         "tt-wan2.2-i2v",
+        "tt-wan2.2-i2v-anisora",
+        "tt-wan2.2-i2v-distill",
+        "tt-wan2.2-i2v-lightning",
+        "tt-wan2.2-i2v-lora",
         "tt-minimax-h3-fl2va",
         "tt-minimax-h3-ref2va",
         "tt-minimax-h3-fl2va-lightx2v",
         "tt-minimax-h3-ref2va-lightx2v",
+        "tt-minimax-h3-fl2va-hyperflow",
+        "tt-minimax-h3-ref2va-hyperflow",
+        "tt-minimax-h3-t2va-fasth3",
+        "tt-minimax-h3-ref2va-fasth3-omni",
         "tt-ltx-2.3-distilled",
+        "tt-mochi-1",
     }
     assert set(cpp) <= python_runners
     expected = {}
@@ -306,7 +324,9 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
         WanPipelineI2V=P, ImagePrompt=ImagePrompt,
     )  # fmt: skip
     adapter = adapters.create("wan_i2v", "MESH", WAN_OPTIONS)
-    assert "checkpoint_name" not in P.created[0][1]  # the I2V pipeline has its own
+    assert P.created[0][1]["checkpoint_name"] == "ckpt"
+    adapters.create("wan_i2v", "MESH", {"num_frames": 81})
+    assert "checkpoint_name" not in P.created[1][1]  # the pipeline's own default
     adapter.call(
         {"prompts": ["a"], "image_prompts": [{"image": png_b64(), "frame_pos": -1}]}
     )
@@ -315,6 +335,141 @@ def test_wan_i2v_turns_image_prompts_into_pipeline_objects(monkeypatch):
     assert kwargs["on_event"] is not None  # the stage timer
     (prompt,) = kwargs["image_prompt"]
     assert prompt.frame_pos == -1 and prompt.image.size == (8, 6)
+
+
+@pytest.mark.parametrize(
+    "sizes, built",
+    [
+        # No size: the pipeline builds every size its policy serves.
+        ({}, {}),
+        (
+            {"resolutions": [[1280, 720], [720, 1280]]},
+            {"resolutions": [(1280, 720), (720, 1280)]},
+        ),
+    ],
+)
+def test_wan_i2v_builds_the_sizes_it_is_given(monkeypatch, sizes, built):
+    P = pipeline_class(FRAMES)
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.wan.pipeline_wan_i2v",
+        WanPipelineI2V=P, ImagePrompt=ImagePrompt,
+    )  # fmt: skip
+    options = {"checkpoint": "ckpt", "num_frames": 81, **sizes}
+    adapter = adapters.create("wan_i2v", "MESH", options)
+    assert P.created[0][1] == {
+        "mesh_device": "MESH", "checkpoint_name": "ckpt", "num_frames": 81, **built,
+    }  # fmt: skip
+    adapter.call(
+        {
+            "prompts": ["a"],
+            "width": 720,
+            "height": 1280,
+            "image_prompts": [{"image": png_b64(), "frame_pos": 0}],
+        }
+    )
+    kwargs = P.created[0][2].calls[0][1]
+    assert (kwargs["width"], kwargs["height"]) == (720, 1280)
+
+
+@pytest.mark.parametrize(
+    "name, dotted, cls",
+    [
+        (
+            "wan_anisora",
+            "models.tt_dit.experimental.pipelines.pipeline_anisora",
+            "AniSoraPipeline",
+        ),
+        (
+            "wan_distill",
+            "models.tt_dit.experimental.pipelines.pipeline_wan_distill",
+            "WanDistillPipelineI2V",
+        ),
+    ],
+)
+def test_wan_anisora_and_distill_create_the_pipeline_and_pass_images(
+    monkeypatch, name, dotted, cls
+):
+    P = pipeline_class(FRAMES)
+    fake_module(monkeypatch, dotted, **{cls: P})
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.wan.pipeline_wan_i2v",
+        ImagePrompt=ImagePrompt,
+    )  # fmt: skip
+    adapter = adapters.create(name, "MESH", WAN_OPTIONS)
+    assert P.created[0][1] == {
+        "mesh_device": "MESH", "checkpoint_name": "ckpt",
+        "height": 480, "width": 832, "num_frames": 81,
+    }  # fmt: skip
+    adapter.call(
+        {
+            "prompts": ["a"], "num_inference_steps": 8, "guidance_scale": 3.5,
+            "image_prompts": [{"image": png_b64(), "frame_pos": 0}],
+        }
+    )  # fmt: skip
+    kwargs = P.created[0][2].calls[0][1]
+    assert "image_prompts" not in kwargs
+    assert kwargs["num_inference_steps"] == 8 and kwargs["guidance_scale"] == 3.5
+    (prompt,) = kwargs["image_prompt"]
+    assert prompt.frame_pos == 0 and prompt.image.size == (8, 6)
+
+
+def _fake_lora_pipeline(monkeypatch):
+    seen = {}
+
+    class Lora(FakePipeline):
+        def __init__(self, device, config, lora_high, lora_low):
+            super().__init__(FRAMES)
+            seen.update(device=device, config=config, high=lora_high, low=lora_low)
+
+        @staticmethod
+        def default_config(**kwargs):
+            seen["config_kwargs"] = kwargs
+            return "CONFIG"
+
+    fake_module(
+        monkeypatch, "models.tt_dit.experimental.pipelines.pipeline_wan_lora",
+        WanPipelineI2VLora=Lora,
+    )  # fmt: skip
+    fake_module(
+        monkeypatch,
+        "models.tt_dit.pipelines.wan.pipeline_wan_i2v",
+        ImagePrompt=ImagePrompt,
+    )
+    return seen
+
+
+def test_wan_lora_passes_the_paths_the_cpp_model_read_from_the_environment(
+    monkeypatch,
+):
+    seen = _fake_lora_pipeline(monkeypatch)
+    options = {**WAN_OPTIONS, "lora_high": "/h", "lora_low": "/l"}
+    adapters.create("wan_lora", "MESH", options)
+    assert seen["high"] == "/h" and seen["low"] == "/l"
+    assert seen["config"] == "CONFIG" and seen["device"] == "MESH"
+    # No Lightning switches: the shared defaults of the I2V config stay.
+    assert seen["config_kwargs"] == {
+        "mesh_device": "MESH", "checkpoint_name": "ckpt",
+        "height": 480, "width": 832, "num_frames": 81,
+    }  # fmt: skip
+
+
+def test_wan_lightning_downloads_missing_adapters_and_turns_cfg_off(monkeypatch):
+    seen = _fake_lora_pipeline(monkeypatch)
+    downloads = []
+    fake_module(
+        monkeypatch, "huggingface_hub",
+        hf_hub_download=lambda repo_id, filename: downloads.append(filename) or f"/dl/{filename}",
+    )  # fmt: skip
+    options = {
+        **WAN_OPTIONS, "lora_high": "/mine/high", "cfg_enabled": False,
+        "boundary_ratio": 0.875, "download_repo": "r", "download_high": "h", "download_low": "l",
+    }  # fmt: skip
+    adapters.create("wan_lora", "MESH", options)
+    assert (
+        seen["high"] == "/mine/high" and seen["low"] == "/dl/l" and downloads == ["l"]
+    )
+    assert seen["config_kwargs"]["cfg_enabled"] is False
+    assert seen["config_kwargs"]["config_overrides"] == {"boundary_ratio": 0.875}
 
 
 # --------------------------------------------------------------------------
@@ -410,6 +565,19 @@ def test_device_check_names_the_wrong_chip():
     assert device_check.wrong_chips(mine, expected) == []
 
 
+def test_mochi_stacks_pil_frames(monkeypatch):
+    from PIL import Image
+
+    P = pipeline_class([[Image.new("RGB", (6, 4)) for _ in range(3)]])
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.mochi.pipeline_mochi", MochiPipeline=P
+    )
+    adapter = adapters.create("mochi", "MESH", {"checkpoint": "m"})
+    assert P.created[0][1] == {"mesh_device": "MESH", "checkpoint_name": "m"}
+    result = adapter.call({"prompts": ["x"]})
+    assert result["frames"].shape == (1, 3, 4, 6, 3)
+
+
 def test_i2v_dbcache_switch(monkeypatch):
     """WAN22_I2V_DBCACHE=0 builds the I2V pipeline without its default DBCache
     (it does not fit the DRAM of a T3K); unset or any other value keeps the default."""
@@ -449,7 +617,7 @@ def test_minimax_maps_the_cpp_call_to_the_pipeline(monkeypatch):
         monkeypatch, "models.tt_dit.pipelines.minimax_h3.packing_ref2va",
         MiniMaxH3Reference=lambda **kw: refs.setdefault("made", []).append(kw) or kw,
         decode_reference_audio=lambda p: ("wave", 16000),
-        reference_from_video_file=lambda p: "video-ref",
+        reference_from_video_file=lambda p, with_audio: ("video", with_audio),
     )  # fmt: skip
     options = {
         "pipeline": "h3", "task": "ref2va", "weights_dir": None, "dit_fsdp": True,
@@ -461,13 +629,22 @@ def test_minimax_maps_the_cpp_call_to_the_pipeline(monkeypatch):
         {
             "prompt": "x", "num_frames": 124, "aspect_ratio": [16, 9], "height": None,
             "width": None, "num_inference_steps": 50, "seed": 3,
-            "first_image": png_b64(), "references": {"images": [png_b64()]},
+            "first_image": png_b64(),
+            "references": {
+                "images": [png_b64()], "videos": ["VklE", "VklE"],
+                "use_audio": [False, True], "audios": ["QVVE"],
+            },
         }
     )  # fmt: skip
     args, kwargs = P.created[0][2].calls[0]
     assert args == ("x",) and kwargs["aspect_ratio"] == (16, 9)
     assert kwargs["image"].size == (8, 6) and kwargs["last_image"] is None
     assert kwargs["references"][0]["image"].size == (8, 6)
+    assert kwargs["references"][1:] == [
+        ("video", False),
+        ("video", True),
+        {"audio": "wave", "sample_rate": 16000},
+    ]
     assert result["kind"] == "av" and result["frames"].shape == (2, 4, 6, 3)
     assert result["frames"].dtype == np.float32 and result["audio"].shape == (2, 100)
     assert result["sampling_rate"] == 16000 and result["pixel_format"] == "rgb24"
@@ -490,6 +667,51 @@ def test_minimax_variants_and_planar_video(monkeypatch):
     )
     result = adapter.call({"prompt": "x", "aspect_ratio": [16, 9]})
     assert result["pixel_format"] == "yuv420p" and result["frames"].dtype == np.uint8
+
+
+def test_minimax_hyperflow_uses_its_own_pipeline(monkeypatch):
+    Turbo, HyperFlow = pipeline_class(None), pipeline_class(None)
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_turbo",
+        MiniMaxH3TurboPipeline=Turbo, MiniMaxH3HyperFlowPipeline=HyperFlow,
+    )  # fmt: skip
+    options = {
+        "pipeline": "hyperflow", "task": "ref2va", "weights_dir": "/w", "dit_fsdp": True,
+        "trace_denoise": False, "bucket_denoise": None, "lora_path": "/l",
+    }  # fmt: skip
+    adapters.create("minimax", "MESH", options)
+    assert not Turbo.created
+    kwargs = HyperFlow.created[0][1]
+    assert kwargs["lora_path"] == "/l" and kwargs["task"] == "ref2va"
+    # The pipeline takes the checkpoint's shifts when none is passed.
+    assert "video_shift" not in kwargs and "audio_shift" not in kwargs
+
+
+def test_minimax_fasth3_pipelines(monkeypatch):
+    fast, pdd = pipeline_class(minimax_output()), pipeline_class(minimax_output())
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_fast",
+        MiniMaxH3FastPipeline=fast,
+    )  # fmt: skip
+    fake_module(
+        monkeypatch, "models.tt_dit.pipelines.minimax_h3.pipeline_minimax_h3_pdd",
+        MiniMaxH3PDDPipeline=pdd,
+    )  # fmt: skip
+    options = {
+        "pipeline": "fast", "task": "t2va", "weights_dir": "/w", "dit_fsdp": False,
+        "trace_denoise": None, "bucket_denoise": None, "lora_path": "/l",
+    }  # fmt: skip
+    adapters.create("minimax", "MESH", options)
+    assert fast.created[0][1]["lora_path"] == "/l"
+    assert "video_shift" not in fast.created[0][1]
+
+    options = {
+        "pipeline": "pdd", "task": "ref2va", "weights_dir": "/w", "dit_fsdp": True,
+        "trace_denoise": None, "bucket_denoise": None, "pdd_export_dir": "/e",
+    }  # fmt: skip
+    adapters.create("minimax", "MESH", options)
+    assert pdd.created[0][1]["pdd_export_dir"] == "/e"
+    assert pdd.created[0][1]["task"] == "ref2va" and not fast.created[1:]
 
 
 def test_minimax_preset(monkeypatch):

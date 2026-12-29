@@ -1039,6 +1039,21 @@ export MAX_BATCH_DELAY_TIME_MS=50
 | `ENABLE_JOB_PERSISTENCE` | `False` | Boolean flag to enable persistent job storage to database. When enabled, jobs are saved to disk and can survive server restarts |
 | `JOB_DATABASE_PATH` | `./jobs.db` | The file system path where the job database is stored. This setting is only applicable when job persistence is enabled |
 
+## Output Store Settings
+
+The generations API can publish each output to an S3-compatible bucket. Uploads happen before a job is `completed`. Each output's `url` is then a presigned GET URL, signed again on every read of the job. An output whose upload fails, after `S3_MAX_ATTEMPTS` tries, keeps the relative `url` of the content route, so the job still completes; the failure is logged and counted in `tt_media_server_output_upload_seconds` with `outcome="failure"`. The local copy stays, so `/v1/jobs/{job_id}/content/{index}` keeps working. Credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, a profile, or an instance role); the key needs `PutObject` and `GetObject` on the prefix. The server never deletes objects: give the bucket a lifecycle rule of at least `JOB_RETENTION_SECONDS`.
+
+| Environment Variable | Default Value | Description |
+|---------------------|---------------|-------------|
+| `OUTPUT_STORE` | `local` | `local`: the job's directory only. `s3`: also upload to `S3_BUCKET` |
+| `S3_BUCKET` | `""` | Bucket for outputs. Required with `OUTPUT_STORE=s3` |
+| `S3_PREFIX` | `outputs` | Objects are written to `{S3_PREFIX}/{job_id}/{file}` |
+| `S3_ENDPOINT_URL` | unset | For a store other than AWS, e.g. MinIO or RustFS |
+| `S3_REGION` | `AWS_REGION`, `AWS_DEFAULT_REGION`, else `us-east-1` | Region of the bucket. Requests and presigned URLs are signed for it, so a wrong region fails every upload |
+| `S3_ADDRESSING_STYLE` | `auto` | `auto` puts the bucket in the host name on AWS and in the path when `S3_ENDPOINT_URL` is set. `virtual` for a store of your own that has per-bucket DNS names; `path` to force the path on AWS |
+| `S3_URL_EXPIRY_SECONDS` | `3600` | Lifetime of a presigned URL, at most 7 days. Behind a service that stores the URL, set it to `JOB_RETENTION_SECONDS` |
+| `S3_MAX_ATTEMPTS` | `3` | Tries per S3 call, the first included |
+
 ## VLLM Settings
 
 These settings configure VLLM-based model runners and are grouped under `settings.vllm` in the configuration.
@@ -1431,6 +1446,17 @@ CI can bake the tt-metal kernel cache of a server start into the server image, p
 One job can build the image and another test it. `kernel-cache build-image` with `--model`, `--device`, `--tt-metal-sha`, `--server-sha` and `--weights-manifest` labels the image (`com.tenstorrent.prebuilt.*`) and puts the weights manifest into it, next to the kernel manifest. The later job needs the image reference alone: `image-info --image <ref> --out <file> --extract-dir <dir>` writes what the image was built for and copies the two manifests out, and `release-file` takes them without `--base-image`. After the server start of that job, `kernel-cache check-log` shows that no kernel was compiled, and the download command above with `--check` that the start wrote no converted weights: it fetches nothing, needs no token, compares the fetched files with the saved record (converted files by name and size, original files by sha256) and fails on a file in `<TT_DIT_CACHE_DIR>` that no download recorded.
 
 `build --model <model> --device <device> --base-image <image> --server-sha <commit> --host-volume <dir> --tt-weights-repo auto|none|<org>/<name> --out-dir <dir>` is the building job as one command, on a host with the device (`auto` also needs `--tt-weights-org <org>`). It starts the server from the base image to capture the kernels and the weights, publishes the weights, bakes and labels the image, starts the server from the baked image to check that nothing is compiled, and only then pushes that image and writes `build_record.json` next to the two manifests. Its rules: the weights are published before the bake, so that the image can name them, and before any test; the image is pushed only after the check start passed; the tests are the later job's. It captures what one server start compiles and converts and sends no request, so a model has to warm up at start everything it serves: what a first request would compile or convert is neither baked nor published. It reads `JWT_SECRET` and `HF_TOKEN` for the server and `HF_TT_WEIGHTS_TOKEN` for the upload from the environment; the server never gets the upload token. It works in `<out-dir>/work` and removes that folder at the end. For the testing job, `model-info --host-volume <dir> --override-docker-image <image>` also names the host folders to download the weights into.
+
+`build --host-hf-cache <dir>` has the server read the original checkpoint in a Hugging Face cache of the host instead of downloading it. `<dir>` is the Hugging Face home, the folder that holds `hub/`, as for `run.py --host-hf-cache`, for example `--host-volume /tmp/prebuilt-run --host-hf-cache ~/.cache/huggingface`. Without the option nothing changes: host setup downloads the checkpoint into `--host-volume`.
+
+- Both starts are `run.py --host-volume <dir> --host-hf-cache <dir>`. The server reads the checkpoint repo in a read-only mount of its cache entry and each file of `hf_extra_files` in a read-only mount of that file, from the newest snapshot of its own repo that holds it (`hub/models--<org>--<name>/snapshots/<commit>/<filename>`). Nothing is copied or downloaded. An `hf_extra_files` entry has to name `env_var`, the variable the server reads the path of the file from.
+- `--host-volume` gets what the starts write: the converted weights, the caches and the logs. It can be an empty folder of the run that is removed afterwards. A checkpoint it already holds is not read.
+- The upload reads the original files in the cache too and publishes what it does after a download: the same paths, an extra file at `<local_subdir>/<filename>`, the same bytes and the same manifest.
+- The cache is only read, so it can be shared and mounted read-only.
+- The commit of the snapshot `run.py` mounts, the newest snapshot of the checkpoint repo in the cache, is recorded as the source revision of the weights. `--source-revision` is not needed and, when given, has to be that commit. `run.py` resolves the snapshot again at each start, so the build fails when a start read another one: the cache changed meanwhile.
+- It stops before any start and names what is missing when `run.py` would not take the cache as complete, as it would then download into the cache: no snapshot of the checkpoint repo, a file the spec requires, or an extra file. Host setup's check for `--host-volume` with `--host-hf-cache` is the only one.
+- Disk: host setup asks for `min_disk_gb` of the spec before a download and for nothing once the checkpoint is complete, so a build that reads the cache asks nothing of the disk of `--host-volume`.
+- `model-info --host-hf-cache <dir>` tells all of this without a start: its JSON gets `hf_cache`, with `complete` and, for the checkpoint repo and for the repo of each extra file, `missing` and `commit`. A cache lists only what was fetched into it, so a file that no `hf_required_globs` pattern of the spec requires is not missed. `model-info` always writes `min_disk_gb` of the spec, null when it names none: the free space a build that downloads needs.
 
 # Profiling
 

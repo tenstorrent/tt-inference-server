@@ -349,12 +349,17 @@ the LLM or waiting for the upstream), is logged with outcome `aborted`, and stat
 response was ever produced, so cancellations are visible rather than silent.
 
 **Metrics**: `policy_http_requests_total{route,class}`, `policy_http_request_duration_seconds`,
-`policy_http_inflight_requests`, `policy_stage_duration_seconds` / `policy_stage_outcomes_total`
+`policy_overhead_seconds{route}`, `policy_http_inflight_requests`, `policy_stage_duration_seconds` / `policy_stage_outcomes_total`
 `{policy,stage,…}`, `policy_upstream_ttfb_seconds`, `policy_upstream_errors_total`,
 `policy_llm_requests_total{llm,outcome}`, `policy_llm_duration_seconds`, `policy_llm_inflight`,
 `policy_llm_circuit_open`, `policy_enhancer_results_total`, `policy_shed_total`,
 `policy_config_generation`, `policy_config_reloads_total`. Labels come from the config, never from
 request content.
+
+**Overhead.** `policy_overhead_seconds` (and `overhead_ms` in the access log) is the time to the
+response head minus the upstream's time to first byte: what the engine adds. It includes stages,
+LLM calls and reading a body a stage needs; it excludes streaming the response body.
+`policy_stage_duration_seconds` and `policy_llm_duration_seconds` say which part of it is which.
 
 **Sizing.** Buffered bodies cost roughly 2.5× their size while in flight (the original plus the
 rewritten copy, plus allocator slack). Set `max_buffered_bytes` to about
@@ -393,6 +398,27 @@ with the same layout (`policy-engine.yml`, `policies/`, any `system_prompt_file`
 `/etc/policy-engine`. `docker build` itself has not been run yet (no Docker on the development
 host); the build and run steps were replayed in the `rust:1.96.1-bookworm` and
 `debian:bookworm-slim` root filesystems and work there.
+
+**Queueing generation requests.** To absorb bursts and slow servers, point the engine at the
+[request portal](../request-portal) instead of the media server for the calls that *start* work:
+the portal's sender looks like an inference server and parks each call on Redpanda until a
+processor has run it. The engine only needs an upstream and a routing policy; prompt enhancement
+and every other stage still run first. See
+[config/examples/request-portal](config/examples/request-portal) (`policy-engine check -c
+config/examples/request-portal/policy-engine.yml`). Set the upstream's `response_timeout` to at
+least the longest portal route timeout, and list the job-submitting paths explicitly rather than
+with a `**` glob so that polling, downloading and cancelling a video job are not queued. The
+generation API has one submit path per model (`POST /v1/generations/{org}/{model}`, in any case),
+so the example matches it with a `path_regex` that accepts any model.
+
+A job lives in the memory of the media server that accepted it, so with more than one media
+server a call about a job has to be answered by that one. The example sends those calls
+(`/v1/jobs/...`, `/v1/videos/generations/{id}...`, and the two job lists) to the portal as well:
+its sender asks the processor next to each media server, and the one whose server holds the job
+answers (see [Jobs](../request-portal/README.md#jobs)). The policy that does so has a higher
+`priority` number than the submit policies, so it is considered after them:
+`POST /v1/videos/generations/i2v` submits work and has the shape of a job path. With a single
+media server those calls can go to it directly.
 
 ## Performance
 
@@ -461,7 +487,7 @@ work), rate limiting (the stage model is where it goes), WebSocket upgrades
 cargo test                              # 163 tests: unit + integration (mock upstream, mock LLM, real sockets)
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 cargo bench --bench json_pointer        # the JSON splice
-scripts/bench.sh                        # end to end (needs oha: cargo install oha)
+scripts/bench.sh                        # end to end, with engine overhead (needs oha: cargo install oha)
 ```
 
 The integration tests drive the real engine over real sockets against a mock backend

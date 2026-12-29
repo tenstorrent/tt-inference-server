@@ -277,13 +277,16 @@ void DiTRunner::warmup() {
               secondsSince(started));
   if (!model_->runsWarmupRequest()) return;  // the pipeline warms itself up
   started = std::chrono::steady_clock::now();
-  py::dict result = callAdapter(model_->warmupRequest());
-  // Whatever the warmup run wrote is not a job's output.
-  if (py::str(result["kind"]).cast<std::string>() == "path") {
-    deleteIfFile(result["path"].cast<std::string>());
+  const auto runs = model_->warmupRequests(python_->host);
+  for (const DiTRequest& request : runs) {
+    py::dict result = callAdapter(request);
+    // Whatever the warmup run wrote is not a job's output.
+    if (py::str(result["kind"]).cast<std::string>() == "path") {
+      deleteIfFile(result["path"].cast<std::string>());
+    }
   }
-  TT_LOG_INFO("[DiT] {} warmup run done in {:.1f} s", model_->spec().logName,
-              secondsSince(started));
+  TT_LOG_INFO("[DiT] {} {} warmup run(s) done in {:.1f} s",
+              model_->spec().logName, runs.size(), secondsSince(started));
 }
 
 void DiTRunner::validate(const DiTRequest& request) {

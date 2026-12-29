@@ -75,14 +75,23 @@ void expectRefused(const std::function<void()>& fn, const std::string& part) {
 
 // -- registry and tables ----------------------------------------------------
 
-TEST(DiTRegistry, ServesTheSupportedRunners) {
+TEST(DiTRegistry, ServesTheRunnersOfThisServer) {
   const std::vector<std::string> expected = {"tt-ltx-2.3-distilled",
                                              "tt-minimax-h3-fl2va",
+                                             "tt-minimax-h3-fl2va-hyperflow",
                                              "tt-minimax-h3-fl2va-lightx2v",
                                              "tt-minimax-h3-ref2va",
+                                             "tt-minimax-h3-ref2va-fasth3-omni",
+                                             "tt-minimax-h3-ref2va-hyperflow",
                                              "tt-minimax-h3-ref2va-lightx2v",
+                                             "tt-minimax-h3-t2va-fasth3",
+                                             "tt-mochi-1",
                                              "tt-wan2.2",
-                                             "tt-wan2.2-i2v"};
+                                             "tt-wan2.2-i2v",
+                                             "tt-wan2.2-i2v-anisora",
+                                             "tt-wan2.2-i2v-distill",
+                                             "tt-wan2.2-i2v-lightning",
+                                             "tt-wan2.2-i2v-lora"};
   EXPECT_EQ(supportedRunners(), expected);
 }
 
@@ -223,10 +232,119 @@ TEST(DiTWan, ImageConditionedModelsCheckAndForwardImagePrompts) {
   model->validate(two(0, -1));
   const Json::Value call = model->buildCall(two(0, -1));
   EXPECT_EQ(call["image_prompts"][1]["frame_pos"].asInt(), -1);
-  EXPECT_EQ(call["guidance_scale"].asDouble(), 4.0);
+  EXPECT_EQ(call["guidance_scale"].asDouble(), 3.5);
   // The warmup request carries an image.
   EXPECT_EQ(model->warmupRequest().imagePrompts.size(), 1u);
   EXPECT_TRUE(make("tt-wan2.2")->warmupRequest().imagePrompts.empty());
+}
+
+TEST(DiTWan, I2VA14BServesEverySizeOfItsMesh) {
+  using Sizes = std::vector<std::pair<int, int>>;
+  EXPECT_EQ(wan22I2VServedSizes({4, 8}, true),
+            (Sizes{{1280, 720}, {720, 1280}, {832, 480}, {480, 832}}));
+  EXPECT_EQ(wan22I2VServedSizes({4, 32}, true),
+            (Sizes{{1280, 720}, {720, 1280}}));
+  EXPECT_EQ(wan22I2VServedSizes({2, 2}, true), (Sizes{{832, 480}, {480, 832}}));
+  EXPECT_EQ(wan22I2VServedSizes({4, 8}, false), (Sizes{{832, 480}}));
+  EXPECT_TRUE(isBlackholeDevice("bh-galaxy"));
+  EXPECT_TRUE(isBlackholeDevice("galaxy_quad"));
+  EXPECT_TRUE(isBlackholeDevice("p150x4"));
+  EXPECT_FALSE(isBlackholeDevice("galaxy"));
+  EXPECT_FALSE(isBlackholeDevice("t3k"));
+
+  EXPECT_THROW(make("tt-wan2.2-i2v", "galaxy")->deviceParams({true}),
+               std::runtime_error);
+  EXPECT_THROW(make("tt-wan2.2-i2v", "bh-galaxy")->deviceParams({false}),
+               std::runtime_error);
+
+  // The pipeline builds the policy's sizes itself; only the quad names them.
+  const auto bh = make("tt-wan2.2-i2v", "bh-galaxy");
+  const Json::Value options = bh->adapterOptions({true});
+  EXPECT_FALSE(options.isMember("height") || options.isMember("width") ||
+               options.isMember("resolutions"));
+  const Json::Value quad =
+      make("tt-wan2.2-i2v", "galaxy_quad")->adapterOptions({true});
+  ASSERT_EQ(quad["resolutions"].size(), 2u);
+  EXPECT_EQ(quad["resolutions"][1][0].asInt(), 720);
+  EXPECT_EQ(quad["resolutions"][1][1].asInt(), 1280);
+
+  const std::string image =
+      std::string(R"([{"image":")") + testImg + R"(","frame_pos":0}])";
+  const Json::Value call = bh->buildCall(
+      request(R"({"prompt":"x","width":480,"height":832,"image_prompts":)" +
+              image + "}"));
+  EXPECT_EQ(call["width"].asInt(), 480);
+  EXPECT_EQ(call["height"].asInt(), 832);
+  EXPECT_EQ(call["flow_shift"].asDouble(), 5.0);
+  EXPECT_FALSE(
+      bh->buildCall(request(R"({"prompt":"x","image_prompts":)" + image + "}"))
+          .isMember("width"));
+
+  // One trace bucket per area: 720p and 480p.
+  EXPECT_EQ(bh->deviceParams({true}).traceRegionBytes,
+            2 * WAN22_TRACE_REGION_BYTES_PER_BUCKET);
+  EXPECT_EQ(
+      make("tt-wan2.2-i2v", "t3k")->deviceParams({false}).traceRegionBytes,
+      std::nullopt);
+
+  // Each size with and without a last frame.
+  const auto runs = bh->warmupRequests({true});
+  ASSERT_EQ(runs.size(), 8u);
+  EXPECT_EQ(*runs[0].width, 1280);
+  EXPECT_EQ(runs[0].imagePrompts.size(), 1u);
+  ASSERT_EQ(runs[1].imagePrompts.size(), 2u);
+  EXPECT_EQ(runs[1].imagePrompts[1].framePos, 80);
+  EXPECT_EQ(*runs[7].height, 832);
+  EXPECT_EQ(make("tt-wan2.2-i2v", "t3k")->warmupRequests({false}).size(), 2u);
+}
+
+TEST(DiTWanVariants, ServeEverySizeOfTheirMesh) {
+  EnvGuard lora("LORA_HIGH_PATH", "/l/high.safetensors");
+  const std::string image =
+      std::string(R"([{"image":")") + testImg + R"(","frame_pos":0}])";
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
+                           "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    const auto bh = make(name, "bh-galaxy");
+    const Json::Value options = bh->adapterOptions({true});
+    EXPECT_FALSE(options.isMember("height") || options.isMember("width") ||
+                 options.isMember("resolutions"))
+        << name;
+    EXPECT_EQ(
+        make(name, "galaxy_quad")->adapterOptions({true})["resolutions"].size(),
+        2u)
+        << name;
+    const Json::Value call = bh->buildCall(
+        request(R"({"prompt":"x","width":832,"height":480,"image_prompts":)" +
+                image + "}"));
+    EXPECT_EQ(call["width"].asInt(), 832) << name;
+    EXPECT_EQ(call["height"].asInt(), 480) << name;
+    EXPECT_FALSE(call.isMember("flow_shift")) << name;
+    EXPECT_EQ(bh->warmupRequests({true}).size(), 8u) << name;
+    EXPECT_EQ(make(name, "galaxy_quad")->warmupRequests({true}).size(), 4u)
+        << name;
+  }
+}
+
+TEST(DiTWanVariants, RejectSizesNotServedByTheMesh) {
+  const auto bh = make("tt-wan2.2-i2v-lightning", "bh-galaxy");
+  const auto quad = make("tt-wan2.2-i2v-lightning", "galaxy_quad");
+  DiTRequest r = bh->warmupRequest();
+  r.width = 832;
+  r.height = 480;
+  EXPECT_NO_THROW(bh->buildCall(r));
+  expectRefused<RequestError>([&] { quad->buildCall(r); }, "832x480");
+
+  // Both dimensions occur on this mesh, but not in this combination.
+  r.height = 720;
+  expectRefused<RequestError>([&] { bh->buildCall(r); }, "832x720");
+  r.width = 1280;
+  EXPECT_NO_THROW(quad->buildCall(r));
+
+  r.width.reset();
+  expectRefused<RequestError>([&] { bh->buildCall(r); },
+                              "both width and height");
+  r.height.reset();
+  EXPECT_FALSE(bh->buildCall(r).isMember("width"));
 }
 
 TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
@@ -245,6 +363,199 @@ TEST(DiTWan, FieldsThePipelineDoesNotReadAreIgnored) {
   const Json::Value i2vCall = i2v->buildCall(r);
   EXPECT_EQ(i2vCall["image_prompts"].size(), 1u);
   EXPECT_FALSE(i2vCall.isMember("references"));
+}
+
+// -- Wan2.2 I2V fine-tunes --------------------------------------------------
+
+TEST(DiTWanVariants, DifferInStepsGuidanceAndNegativePrompt) {
+  const std::string body =
+      std::string(R"({"prompt":"x","num_inference_steps":30,)") +
+      R"("negative_prompt":"n","image_prompts":[{"image":")" + testImg +
+      R"(","frame_pos":0}]})";
+  Json::Value call =
+      make("tt-wan2.2-i2v-anisora", "bh-galaxy")->buildCall(request(body));
+  EXPECT_EQ(call["num_inference_steps"].asInt(), 8);
+  EXPECT_EQ(call["guidance_scale"].asDouble(), 3.5);
+  EXPECT_EQ(call["guidance_scale_2"].asDouble(), 3.5);
+  EXPECT_EQ(call["negative_prompts"][0].asString(), "n");
+  EXPECT_EQ(call["image_prompts"].size(), 1u);
+  for (const char* name :
+       {"tt-wan2.2-i2v-distill", "tt-wan2.2-i2v-lightning"}) {
+    call = make(name, "bh-galaxy")->buildCall(request(body));
+    EXPECT_EQ(call["num_inference_steps"].asInt(), 4) << name;
+    EXPECT_EQ(call["guidance_scale"].asDouble(), 1.0) << name;
+    EXPECT_EQ(call["guidance_scale_2"].asDouble(), 1.0) << name;
+    EXPECT_FALSE(call.isMember("negative_prompts")) << name;
+  }
+  // LoRA keeps the request's steps and the shared guidance.
+  call = make("tt-wan2.2-i2v-lora", "bh-galaxy")->buildCall(request(body));
+  EXPECT_EQ(call["num_inference_steps"].asInt(), 30);
+  EXPECT_EQ(call["guidance_scale"].asDouble(), 4.0);
+  EXPECT_EQ(call["guidance_scale_2"].asDouble(), 3.0);
+  EXPECT_EQ(call["negative_prompts"][0].asString(), "n");
+}
+
+TEST(DiTWanVariants, AreImageConditionedAndWarmUpLikePython) {
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
+                           "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    const auto model = make(name, "bh-galaxy");
+    expectRefused<RequestError>(
+        [&] { model->validate(request(R"({"prompt":"x"})")); },
+        "image_prompts");
+    EXPECT_EQ(model->warmupRequest().imagePrompts.size(), 1u) << name;
+  }
+  EXPECT_EQ(make("tt-wan2.2-i2v-anisora", "bh-galaxy")->warmupRequest().prompt,
+            "An anime girl smiling, soft lighting");
+  EXPECT_EQ(make("tt-wan2.2-i2v-lora", "bh-galaxy")->warmupRequest().prompt,
+            "A golden retriever running on a sandy beach");
+  EXPECT_EQ(make("tt-wan2.2-i2v-distill", "bh-galaxy")->warmupRequest().prompt,
+            "Sunrise on a beach");
+  EXPECT_EQ(
+      make("tt-wan2.2-i2v-lightning", "bh-galaxy")->warmupRequest().prompt,
+      "Sunrise on a beach");
+}
+
+TEST(DiTWanVariants, RunOnBlackholeGalaxyMeshesOnly) {
+  EnvGuard lora("LORA_HIGH_PATH", "/l/high.safetensors");
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill",
+                           "tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    EXPECT_EQ(make(name, "bh-galaxy")->mesh(), (MeshShape{4, 8})) << name;
+    EXPECT_EQ(make(name, "galaxy_quad")->mesh(), (MeshShape{4, 32})) << name;
+    expectRefused<std::invalid_argument>([&] { make(name, "t3k"); }, "DEVICE");
+    expectRefused<std::invalid_argument>([&] { make(name, "galaxy"); },
+                                         "DEVICE");
+  }
+}
+
+TEST(DiTWanVariants, TraceRegionOfTheOptimizedTraces) {
+  // AniSora and Distill need ~200 MB per size bucket for their fully
+  // optimized trace; LoRA and Lightning keep the shared Wan2.2 default
+  // (125 MB). The bh-galaxy serves two buckets (720p, 480p), the quad one.
+  for (const char* name : {"tt-wan2.2-i2v-anisora", "tt-wan2.2-i2v-distill"}) {
+    const DeviceParams bh = make(name, "bh-galaxy")->deviceParams({true});
+    EXPECT_TRUE(bh.ring && bh.relaxedInit) << name;
+    EXPECT_EQ(bh.traceRegionBytes, 2 * 200'000'000L) << name;
+    EXPECT_EQ(bh.routerPayloadBytes, 8192) << name;
+    EXPECT_EQ(make(name, "galaxy_quad")->deviceParams({true}).traceRegionBytes,
+              200'000'000)
+        << name;
+  }
+  for (const char* name : {"tt-wan2.2-i2v-lora", "tt-wan2.2-i2v-lightning"}) {
+    EXPECT_EQ(make(name, "bh-galaxy")->deviceParams({true}).traceRegionBytes,
+              2 * 125'000'000L)
+        << name;
+  }
+}
+
+TEST(DiTWanVariants, FastEncodeSwitchesAreDefaultsNotOverrides) {
+  const auto anisora =
+      make("tt-wan2.2-i2v-anisora", "bh-galaxy")->envDefaults();
+  const auto distill =
+      make("tt-wan2.2-i2v-distill", "bh-galaxy")->envDefaults();
+  const std::vector<std::pair<std::string, std::string>> expectedAnisora = {
+      {"WAN_ANISORA_FAST_VAE_ENCODER", "1"},
+      {"WAN_ANISORA_ENCODER_T_OUT_1", "1"},
+      {"WAN_ANISORA_ONDEVICE_COND", "1"}};
+  const std::vector<std::pair<std::string, std::string>> expectedDistill = {
+      {"WAN_DISTILL_FAST_VAE_ENCODER", "1"},
+      {"WAN_DISTILL_ENCODER_T_OUT_1", "1"},
+      {"WAN_DISTILL_ONDEVICE_COND", "1"}};
+  EXPECT_EQ(anisora, expectedAnisora);
+  EXPECT_EQ(distill, expectedDistill);
+  EXPECT_TRUE(make("tt-wan2.2-i2v-lora", "bh-galaxy")->envDefaults().empty());
+  EXPECT_TRUE(
+      make("tt-wan2.2-i2v-lightning", "bh-galaxy")->envDefaults().empty());
+}
+
+TEST(DiTWanVariants, LoraAndLightningOptions) {
+  EnvGuard high("LORA_HIGH_PATH", "/l/high.safetensors");
+  EnvGuard low("LORA_LOW_PATH");
+  const Json::Value o =
+      make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+  EXPECT_EQ(o["lora_high"].asString(), "/l/high.safetensors");
+  EXPECT_FALSE(o.isMember("lora_low"));
+  EXPECT_FALSE(o.isMember("download_repo"));
+  const Json::Value l =
+      make("tt-wan2.2-i2v-lightning", "bh-galaxy")->adapterOptions({});
+  EXPECT_EQ(l["lora_high"].asString(), "/l/high.safetensors");
+  EXPECT_EQ(l["boundary_ratio"].asDouble(), 0.875);
+  EXPECT_FALSE(l["cfg_enabled"].asBool());
+  EXPECT_EQ(l["download_repo"].asString(), "lightx2v/Wan2.2-Lightning");
+  EXPECT_EQ(l["download_high"].asString(),
+            "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/"
+            "high_noise_model.safetensors");
+  EXPECT_EQ(
+      l["download_low"].asString(),
+      "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors");
+  // Without the env, no path is passed: the adapter downloads Lightning's.
+  EnvGuard none("LORA_HIGH_PATH");
+  EXPECT_FALSE(make("tt-wan2.2-i2v-lightning", "bh-galaxy")
+                   ->adapterOptions({})
+                   .isMember("lora_high"));
+}
+
+TEST(DiTWanVariants, LoraRefusesToStartWithoutAnAdapterSource) {
+  EnvGuard high("LORA_HIGH_PATH");
+  EnvGuard low("LORA_LOW_PATH");
+  EnvGuard noRepo("LORA_DOWNLOAD_REPO");
+  EnvGuard noLowFile("LORA_DOWNLOAD_LOW");
+  EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
+               std::runtime_error);
+  {
+    // A repo without both file names is no adapter source.
+    EnvGuard repo("LORA_DOWNLOAD_REPO", "org/adapters");
+    EnvGuard highFile("LORA_DOWNLOAD_HIGH", "high.safetensors");
+    EXPECT_THROW(make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({}),
+                 std::runtime_error);
+    EnvGuard lowFile("LORA_DOWNLOAD_LOW", "low.safetensors");
+    const Json::Value d =
+        make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(d["download_repo"].asString(), "org/adapters");
+    EXPECT_EQ(d["download_high"].asString(), "high.safetensors");
+    EXPECT_EQ(d["download_low"].asString(), "low.safetensors");
+    EXPECT_FALSE(d.isMember("lora_high") || d.isMember("lora_low"));
+
+    EnvGuard onlyLow("LORA_LOW_PATH", "/l/low.safetensors");
+    const Json::Value o =
+        make("tt-wan2.2-i2v-lora", "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(o["lora_low"].asString(), "/l/low.safetensors");
+    EXPECT_FALSE(o.isMember("lora_high"));
+    EXPECT_FALSE(o.isMember("download_repo"));
+  }
+}
+
+// -- Mochi-1 ----------------------------------------------------------------
+
+TEST(DiTMochi, CallMatchesThePythonServer) {
+  const auto model = make("tt-mochi-1");
+  Json::Value expected;
+  expected["prompts"].append("x");
+  expected["negative_prompts"].append("");
+  expected["num_inference_steps"] = 5;
+  expected["guidance_scale"] = 3.5;
+  expected["seed"] = 2;
+  EXPECT_EQ(model->buildCall(
+                request(R"({"prompt":"x","num_inference_steps":5,"seed":2})")),
+            expected);
+
+  const Json::Value call =
+      model->buildCall(request(R"({"prompt":"x","negative_prompt":"blurry"})"));
+  EXPECT_EQ(call["negative_prompts"][0].asString(), "blurry");
+  EXPECT_EQ(call["num_inference_steps"].asInt(), 20);
+}
+
+TEST(DiTMochi, CheckpointIsTheRepoUnlessWeightsAreGivenAndNoFabricIsSet) {
+  RunnerConfig c;
+  c.modelRunner = "tt-mochi-1";
+  c.device = "galaxy";
+  EXPECT_EQ(createModel(c)->checkpoint(), "genmo/mochi-1-preview");
+  c.modelWeightsPath = "/w";
+  const auto model = createModel(c);
+  EXPECT_EQ(model->checkpoint(), "/w");
+  EXPECT_EQ(model->adapterOptions({})["checkpoint"].asString(), "/w");
+  EXPECT_EQ(model->mesh(), (MeshShape{4, 8}));
+  EXPECT_EQ(model->deviceParams({true}), DeviceParams{});
+  EXPECT_EQ(model->outputKind(), OutputKind::Video);
 }
 
 // -- LTX-2.3 ----------------------------------------------------------------
@@ -993,6 +1304,17 @@ TEST(DiTMiniMax, Fl2vaAndRef2vaInputs) {
   const Json::Value refs = ref->buildCall(ok)["references"];
   EXPECT_EQ(refs["images"][0].asString(), testImg);
   EXPECT_TRUE(refs["audios"].empty());
+
+  DiTRequest clips = ok;
+  clips.references["videos"][0]["b64"] = "VklE";
+  clips.references["videos"][0]["use_audio"] = false;
+  clips.references["videos"][1]["b64"] = "VklE";
+  ref->validate(clips);
+  const auto flags = ref->buildCall(clips)["references"]["use_audio"];
+  ASSERT_EQ(flags.size(), 2u);
+  EXPECT_FALSE(flags[0].asBool());
+  EXPECT_TRUE(flags[1].asBool());
+
   const Json::Value options = ref->adapterOptions({false});
   EXPECT_EQ(options["task"].asString(), "ref2va");
   EXPECT_TRUE(options["dit_fsdp"].asBool());
@@ -1086,4 +1408,81 @@ TEST(DiTMiniMax, LightX2VNeedsItsAdapterFile) {
           .asInt(),
       5);
   fs::remove(file);
+}
+
+TEST(DiTMiniMax, HyperFlowNeedsItsAdapterFileAndSendsNoShift) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-fl2va-hyperflow", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-hyperflow.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  for (const char* runner :
+       {"tt-minimax-h3-fl2va-hyperflow", "tt-minimax-h3-ref2va-hyperflow"}) {
+    const Json::Value o = make(runner, "bh-galaxy")->adapterOptions({});
+    EXPECT_EQ(o["pipeline"].asString(), "hyperflow") << runner;
+    EXPECT_EQ(o["lora_path"].asString(), file.string()) << runner;
+    EXPECT_FALSE(o.isMember("video_shift")) << runner;
+    EXPECT_FALSE(o.isMember("audio_shift")) << runner;
+  }
+  EXPECT_EQ(make("tt-minimax-h3-ref2va-hyperflow", "bh-galaxy")
+                ->adapterOptions({})["task"]
+                .asString(),
+            "ref2va");
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      9);
+  fs::remove(file);
+}
+
+TEST(DiTMiniMax, FastH3IsTextOnlyAndNeedsItsAdapterFile) {
+  EnvGuard lora("MINIMAX_H3_LORA_PATH");
+  const auto model = make("tt-minimax-h3-t2va-fasth3", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_LORA_PATH");
+  const fs::path file = fs::temp_directory_path() / "dit-fasth3.safetensors";
+  std::ofstream(file) << "x";
+  ::setenv("MINIMAX_H3_LORA_PATH", file.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "fast");
+  EXPECT_EQ(o["task"].asString(), "t2va");
+  EXPECT_EQ(o["lora_path"].asString(), file.string());
+  // The pipeline takes the checkpoint's shifts.
+  EXPECT_FALSE(o.isMember("video_shift"));
+  EXPECT_EQ(
+      model->buildCall(request(R"({"prompt":"x"})"))["num_inference_steps"]
+          .asInt(),
+      5);
+  expectRefused<RequestError>(
+      [&] {
+        model->validate(request(
+            R"({"prompt":"x","image_prompts":[{"image":"aGVsbG8=","frame_pos":0}]})"));
+      },
+      "image_prompts");
+  fs::remove(file);
+}
+
+TEST(DiTMiniMax, FastH3OmniNeedsItsExportDirectory) {
+  EnvGuard exportDir("MINIMAX_H3_PDD_EXPORT");
+  const auto model = make("tt-minimax-h3-ref2va-fasth3-omni", "bh-galaxy");
+  expectRefused<std::invalid_argument>([&] { model->adapterOptions({}); },
+                                       "MINIMAX_H3_PDD_EXPORT");
+  const fs::path dir = fs::temp_directory_path() / "dit-fasth3-omni";
+  fs::create_directories(dir);
+  ::setenv("MINIMAX_H3_PDD_EXPORT", dir.c_str(), 1);
+  const Json::Value o = model->adapterOptions({});
+  EXPECT_EQ(o["pipeline"].asString(), "pdd");
+  EXPECT_EQ(o["task"].asString(), "ref2va");
+  EXPECT_EQ(o["pdd_export_dir"].asString(), dir.string());
+  EXPECT_FALSE(o.isMember("lora_path"));
+  EXPECT_EQ(
+      model
+          ->buildCall(request(
+              R"({"prompt":"x","references":{"images":[{"b64":"aGVsbG8="}]}})"))
+              ["num_inference_steps"]
+          .asInt(),
+      9);
+  fs::remove(dir);
 }
