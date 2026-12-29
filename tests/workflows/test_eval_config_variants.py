@@ -192,6 +192,11 @@ GROUP_VARIANTS = {
         ("glm53_flash_1m", "zai-org/GLM-5.3-Flash"),
         ("glm53_flash_128k_mm", "zai-org/GLM-5.3-Flash"),
     },
+    # GLM-5.3-Flash: the GPU reference spec and the super_cluster spec that runs its tasks
+    "glm53-flash-gpu": {
+        ("tt_transformers", "zai-org/GLM-5.3-Flash"),
+        ("blaze", "zai-org/GLM-5.3-Flash"),
+    },
 }
 
 
