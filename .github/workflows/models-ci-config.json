@@ -277,6 +277,11 @@
                         "T3K",
                         "GALAXY"
                     ]
+                },
+                "release": {
+                    "devices": [
+                        "GALAXY"
+                    ]
                 }
             }
         },
@@ -577,6 +582,12 @@
                         "P300X2",
                         "BH_GALAXY"
                     ]
+                },
+                "release": {
+                    "devices": [
+                        "P300X2",
+                        "BH_GALAXY"
+                    ]
                 }
             }
         },
@@ -600,29 +611,26 @@
                 }
             }
         },
-        "thinkingmachines/Inkling-2-Mini": {
-            "inference_engine": "vLLM",
-            "impl": "inkling2-mini-qb2",
-            "image_source": "agentic-models",
-            "ci": {
-                "release": {
-                    "devices": [
-                        "P300X2"
-                    ]
+        "Qwen/Qwen4-35B-A3B": {
+            "implementations": [
+                {
+                    "inference_engine": "vLLM",
+                    "impl": "qwen4-35b-a3b-p300",
+                    "image_source": "agentic-models",
+                    "ci": {
+                        "release": {
+                            "devices": [
+                                "P300"
+                            ],
+                            "device-args": {
+                                "P300": {
+                                    "additional-args": "--device-id 0,1"
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-        },
-        "mistralai/NemoChonk-Nano-95B-A7B-Preview": {
-            "inference_engine": "vLLM",
-            "impl": "nemochonk-nano-qb2",
-            "image_source": "agentic-models",
-            "ci": {
-                "release": {
-                    "devices": [
-                        "P300X2"
-                    ]
-                }
-            }
+            ]
         },
         "google/gemma-4-31b-it": {
             "inference_engine": "FORGE",
@@ -644,40 +652,12 @@
                                 "P300X2",
                                 "BH_GALAXY"
                             ]
-                        }
-                    }
-                },
-                {
-                    "inference_engine": "vLLM",
-                    "impl": "gemma4-12b-p300",
-                    "image_source": "agentic-models",
-                    "ci": {
+                        },
                         "release": {
                             "devices": [
-                                "P300"
-                            ],
-                            "device-args": {
-                                "P300": {
-                                    "additional-args": "--device-id 0,1"
-                                }
-                            }
-                        }
-                    }
-                },
-                {
-                    "inference_engine": "vLLM",
-                    "impl": "gemma4-12b-p150",
-                    "image_source": "agentic-models",
-                    "ci": {
-                        "release": {
-                            "devices": [
-                                "P150"
-                            ],
-                            "device-args": {
-                                "P150": {
-                                    "additional-args": "--device-id 0"
-                                }
-                            }
+                                "P300X2",
+                                "BH_GALAXY"
+                            ]
                         }
                     }
                 }
@@ -917,6 +897,12 @@
                 "nightly": {
                     "devices": [
                         "P300X2"
+                    ]
+                },
+                "release": {
+                    "devices": [
+                        "P300X2",
+                        "BH_GALAXY"
                     ]
                 }
             }
