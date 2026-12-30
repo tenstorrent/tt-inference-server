@@ -34,13 +34,24 @@ including `i2v` and `ref2va`, still go to `request-portal.video`.
 Each processor binds the **same exclusive queue** to a second key,
 `<jobs.topic>:<processor.instance_id>`, before its first heartbeat. Use unique
 processor IDs and keep the combined key within 255 bytes. For example, a
-cached status GET for `processor-dc1` goes to `request-portal.jobs:processor-dc1`.
-Only that processor receives it. A miss, unknown ownership or timeout triggers
-discovery on `request-portal.jobs` within the remaining request deadline.
-The default targeted wait is at most 250 ms and half the remaining time.
-An authorization denial is final. Heartbeats, lists, downloads, cancellation
-and deletion continue on the shared key. Upgrade processors before senders
-so both bindings exist when senders start targeting cached owners.
+known owner in DC1 receives status, download, cancel and delete requests
+on `request-portal.jobs:processor-dc1` if its instance ID is `processor-dc1`.
+Discovery, lists and heartbeats still use the shared key. Upgrade processors
+before senders so both bindings exist before targeted calls begin.
+
+A successful status lookup populates the owner caches. For downloads,
+cancellation and deletion the processor first probes ownership with a fresh
+GET, even on a local cache hit. A negative or inconclusive probe permits
+broadcast discovery because the requested operation has not been dispatched.
+Authorization denial is final. The owner's response, including a failed
+operation, is returned without repeating the operation.
+
+Targeted status polls wait up to `jobs.owner_poll_timeout` (default 250 ms),
+capped at half the remaining deadline. Downloads can use half the remaining
+time before rediscovery. Targeted mutations use the full remaining deadline.
+If the reply never arrives, the Sender returns HTTP 504 `job_outcome_unknown`.
+Check job status before retrying. There is no automatic broadcast on a
+mutation timeout because the server may already have acted.
 
 ## Pulling generation requests
 

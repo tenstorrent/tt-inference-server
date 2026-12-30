@@ -242,7 +242,7 @@ will be senders (the default is 32). `sender.instance_id` (e.g. `${HOSTNAME}`) m
 
 ### Jobs
 
-For [RabbitMQ job routing](RABBITMQ.md#job-calls-and-heartbeats), cached status polls go
+For [RabbitMQ job routing](RABBITMQ.md#job-calls-and-heartbeats), cached single-job calls go
 directly to the known processor. The broadcast flow below describes discovery.
 
 An inference server keeps its jobs in its own memory. With more than one server, a call about a
@@ -319,14 +319,16 @@ What it costs, and what it does not do:
   to disable both caches. Concurrency limits are per processor, so consider the number of
   local servers when sizing them. A processor outage affects all its local servers.
 - **Status polls cache the owner, never the response.** After a successful poll, the sender
-  remembers the processor for that route and job ID for 60 seconds. All processors still read
+  remembers the processor for that route and job ID for 60 seconds. With Kafka, all processors still read
   the jobs topic, but only the named processor queries its server on a hit. A missing job,
   an uncertain result or a slow reply (up to `jobs.owner_poll_timeout`, default 250 ms after publish,
   capped at half the remaining budget)
   triggers fresh discovery within the original deadline. An authorization denial is final.
   A timeout alone preserves the hint. A `not_mine` or `unknown` answer evicts it.
-  A departed processor loses its entries. Lists, downloads and mutations keep their original
-  broadcast behavior. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
+  A departed processor loses its entries. Lists always use broadcast. Kafka downloads and
+  mutations still use broadcast. RabbitMQ sends them to the cached processor
+  first and rechecks ownership before execution. A targeted mutation timeout
+  returns `504 job_outcome_unknown` without a second dispatch. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
   entries per sender). At capacity new jobs use discovery until space becomes available.
   Concurrent cold polls for one key share discovery while capacity permits. Each caller
   still fetches its own status. If discovery yields no hint, waiters retry independently.

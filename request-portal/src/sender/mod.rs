@@ -43,6 +43,7 @@ use pending::Pending;
 /// The sender's limits and switches, resolved from the config.
 #[derive(Debug, Clone)]
 pub struct Options {
+    pub rabbitmq: bool,
     pub request_timeout: Duration,
     pub max_body_bytes: usize,
     /// Memory for request bodies held at once; see [`BufferBudget`].
@@ -58,6 +59,7 @@ impl Options {
     pub fn from_config(config: &Config) -> Self {
         let s = &config.sender;
         Self {
+            rabbitmq: config.rabbitmq.is_some(),
             request_timeout: s.request_timeout.0,
             max_body_bytes: s.max_body_bytes.as_usize(),
             max_buffered_bytes: s.max_buffered_bytes.as_usize(),
