@@ -13,7 +13,12 @@ from dataclasses import replace
 
 import pytest
 
-from llm_module.agentic.solve_audit import SolveAudit, audit_commands, trial_commands
+from llm_module.agentic.solve_audit import (
+    SolveAudit,
+    UnauditableTrial,
+    audit_commands,
+    trial_commands,
+)
 from llm_module.drivers.agentic import _solve_audit
 from llm_module.parsers.agentic import AgenticEvalParser
 from reference_config.evals.eval_config import (
@@ -116,7 +121,24 @@ def test_commands_are_read_from_both_agents_trajectories(tmp_path):
     ]
     (tmp_path / "agent" / "trajectory.json").write_text(json.dumps({"steps": steps}))
     assert trial_commands(tmp_path) == ["ls /app", "git clone x\n", "make"]
-    assert trial_commands(tmp_path / "missing") == []
+
+
+@pytest.mark.parametrize(
+    "content, reason",
+    [
+        (None, "no agent/trajectory.json"),
+        ('{"steps": [{"tool_calls": [{"arguments": {"command": "ls', "not valid JSON"),
+        ('{"schema_version": "ATIF-v1.8"}', "no steps list"),
+        ('{"steps": [{"message": "done"}]}', "no agent command"),
+    ],
+)
+def test_a_log_that_cannot_be_audited_is_not_read_as_clean(tmp_path, content, reason):
+    """Review of #5825: an empty command list must not pass for a clean solve."""
+    (tmp_path / "agent").mkdir()
+    if content is not None:
+        (tmp_path / "agent" / "trajectory.json").write_text(content)
+    with pytest.raises(UnauditableTrial, match=reason):
+        trial_commands(tmp_path)
 
 
 def _write_job(job_dir, trials):
@@ -172,11 +194,36 @@ def test_three_rewarded_with_one_disqualified_fails_a_three_of_ten_gate(tmp_path
     assert raw.data["accuracy_check"] == ReportCheckTypes.PASS
 
 
+def test_rewarded_trials_without_an_auditable_log_do_not_count(tmp_path):
+    """Review of #5825: three rewarded, one log missing and one truncated -> 1
+    counted, FAIL; both listed as unverified, neither as disqualified."""
+    trials = [(1, ["make\n"])] * 3 + [(0, ["ls\n"])] * 7
+    path = _write_job(tmp_path / "job", trials)
+    (tmp_path / "job" / "task1__abc" / "agent" / "trajectory.json").unlink()
+    (tmp_path / "job" / "task2__abc" / "agent" / "trajectory.json").write_text(
+        '{"steps": ['
+    )
+    (
+        tmp_path / "job" / "task3__abc" / "agent" / "trajectory.json"
+    ).unlink()  # unrewarded
+
+    block = _parse(path, TB)
+    assert block.data["accuracy_check"] == ReportCheckTypes.FAIL
+    assert block.targets["n_resolved"] == 1
+    assert block.targets["n_resolved_before_audit"] == 3
+    assert block.targets["audit_disqualified"] == {}
+    assert block.targets["audit_unverified"] == {
+        "task1__abc": "no agent/trajectory.json",
+        "task2__abc": "agent/trajectory.json is not valid JSON (truncated?)",
+    }
+
+
 def test_three_clean_solves_pass(tmp_path):
     trials = [(1, ["make\n"])] * 3 + [(0, ["ls\n"])] * 7
     block = _parse(_write_job(tmp_path / "job", trials), TB)
     assert block.data["accuracy_check"] == ReportCheckTypes.PASS
     assert block.targets["audit_disqualified"] == {}
+    assert block.targets["audit_unverified"] == {}
 
 
 _SAMPLING = _QB2Sampling(temperature=1.0, top_p=0.95)
