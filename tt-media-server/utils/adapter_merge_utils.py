@@ -5,7 +5,7 @@
 """Merge a LoRA adapter into its base model, producing a servable checkpoint.
 
 This runs under the *inference* transformers version, in a dedicated venv (see
-`scripts/build_merge_venv.py`). A base model whose architecture that `transformers`
+`scripts/build_merge_venv.py`). A base model whose architecture `transformers`
 doesn't know (a model brought up for training alone, say) is merged on its
 safetensors files instead (`utils.safetensors_merge`), which needs no model code.
 """
@@ -66,7 +66,7 @@ def _adapter_revision(adapter_path: str) -> Optional[str]:
     except (OSError, ValueError):
         return None
     revision = config.get("revision") if isinstance(config, dict) else None
-    return revision if isinstance(revision, str) and revision.strip() else None
+    return revision.strip() if isinstance(revision, str) and revision.strip() else None
 
 
 def merge_adapter(
@@ -141,8 +141,24 @@ def _transformers_builds(
     load_kwargs = {"revision": revision} if revision else {}
     try:
         config = AutoConfig.from_pretrained(base_model_name, **load_kwargs)
-    except (ValueError, KeyError, OSError):
+    except (ValueError, KeyError):
         return False
+    except OSError as exc:
+        # Only fall back when a checkpoint genuinely lacks config.json (e.g. non-standard / diffusers layout);
+        # let missing local paths, network errors, and Hub auth/gated-repo errors propagate.
+        is_local_missing_cfg = os.path.isdir(base_model_name) and not os.path.isfile(
+            os.path.join(base_model_name, "config.json")
+        )
+        msg = str(exc).lower()
+        is_missing_config = is_local_missing_cfg or (
+            "config.json" in msg
+            and not (
+                os.path.isabs(base_model_name) or base_model_name.startswith((".", "~"))
+            )
+        )
+        if is_missing_config:
+            return False
+        raise
     mapping = getattr(AutoModelForCausalLM, "_model_mapping", None)
     if mapping is not None and type(config) not in mapping:
         return False
@@ -159,7 +175,15 @@ def _local_model_dir(base_model_name: str, *, revision: Optional[str] = None) ->
     return snapshot_download(
         repo_id=base_model_name,
         revision=revision,
-        allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"],
+        allow_patterns=[
+            "*.json",
+            "*.safetensors",
+            "*.model",
+            "*.txt",
+            "*.jinja",
+            "*.tiktoken",
+            "*.py",
+        ],
     )
 
 

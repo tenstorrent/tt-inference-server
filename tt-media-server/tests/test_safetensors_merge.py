@@ -13,6 +13,7 @@ The `peft` parity tests at the bottom require real `torch`, `transformers`, and 
 
 import json
 import math
+import os
 import sys
 import types
 from unittest.mock import MagicMock, patch
@@ -62,6 +63,9 @@ class _FakeTensor:
     def to(self, dtype):
         return _FakeTensor(self._arr.astype(dtype))
 
+    def isfinite(self):
+        return np.isfinite(self._arr)
+
     def __matmul__(self, other):
         return _FakeTensor(self._arr @ other._arr)
 
@@ -72,11 +76,14 @@ class _FakeTensor:
         return _FakeTensor(self._arr + other._arr)
 
 
-def _install_fake_safetensors(monkeypatch, store: dict):
+def _install_fake_safetensors(
+    monkeypatch, store: dict, *, read_calls: list | None = None
+):
     """Stub `safetensors` and `safetensors.torch` backed by an in-memory *store*."""
 
     class _SafeOpen:
         def __init__(self, path, framework="pt"):
+            self._path = path
             self._entry = store[path]
 
         def __enter__(self):
@@ -92,6 +99,8 @@ def _install_fake_safetensors(monkeypatch, store: dict):
             return list(self._entry["tensors"].keys())
 
         def get_tensor(self, name):
+            if read_calls is not None:
+                read_calls.append((self._path, name))
             return self._entry["tensors"][name]
 
     def load_file(path):
@@ -123,6 +132,9 @@ class TestSafetensorsMergeUnit:
         sharded=False,
         adapter_config_extra=None,
         adapter_tensors=None,
+        base_config=None,
+        w_q_override=None,
+        read_calls=None,
     ):
         base_dir = tmp_path / "base"
         adapter_dir = tmp_path / "adapter"
@@ -130,11 +142,18 @@ class TestSafetensorsMergeUnit:
         base_dir.mkdir(parents=True)
         adapter_dir.mkdir(parents=True)
 
-        w_q = np.arange(12, dtype=np.float16).reshape(4, 3)
+        # Distinct non-symmetric A and B so delta.T != delta.reshape(...) under fan_in_fan_out.
+        w_q = (
+            w_q_override
+            if w_q_override is not None
+            else np.arange(12, dtype=np.float16).reshape(4, 3)
+        )
         w_other = np.ones((2, 2), dtype=np.float32)
-        a = np.full((2, 3), 0.5, dtype=np.float32)
-        b = np.full((4, 2), 0.25, dtype=np.float32)
-        if fan_in_fan_out:
+        a = np.array([[0.25, -0.5, 0.75], [-0.125, 0.5, 0.25]], dtype=np.float32)
+        b = np.array(
+            [[0.5, -0.25], [0.125, 0.75], [-0.5, 0.25], [0.25, 0.5]], dtype=np.float32
+        )
+        if fan_in_fan_out and w_q_override is None:
             w_q = w_q.T.copy()
 
         store = {}
@@ -142,7 +161,7 @@ class TestSafetensorsMergeUnit:
             s1 = base_dir / "model-00001-of-00002.safetensors"
             s2 = base_dir / "model-00002-of-00002.safetensors"
             s1.write_bytes(b"s1")
-            s2.write_bytes(b"s2")
+            s2.write_bytes(b"untouched-shard-bytes")
             (base_dir / "model.safetensors.index.json").write_text(
                 json.dumps(
                     {
@@ -173,7 +192,11 @@ class TestSafetensorsMergeUnit:
             }
 
         # Non-weight files copy over; extra weight files (.safetensors/.bin/.pt/.pth) do not.
-        (base_dir / "config.json").write_text(json.dumps({"model_type": "custom"}))
+        (base_dir / "config.json").write_text(
+            json.dumps(
+                base_config if base_config is not None else {"model_type": "custom"}
+            )
+        )
         (base_dir / "consolidated.safetensors").write_bytes(b"extra")
         (base_dir / "pytorch_model.bin").write_bytes(b"legacy")
 
@@ -200,7 +223,7 @@ class TestSafetensorsMergeUnit:
         store[str(adapter_dir / "adapter_model.safetensors")] = {
             "tensors": adapter_tensors
         }
-        _install_fake_safetensors(monkeypatch, store)
+        _install_fake_safetensors(monkeypatch, store, read_calls=read_calls)
         return base_dir, adapter_dir, out_dir, store, w_q, a, b
 
     @pytest.mark.parametrize(
@@ -210,18 +233,21 @@ class TestSafetensorsMergeUnit:
             (True, False, False),
             (False, True, True),
         ],
+        ids=["lora", "rslora", "fan_in_fan_out_sharded"],
     )
     def test_merges_shards_computes_exact_delta_and_skips_extra_weights(
         self, tmp_path, monkeypatch, use_rslora, fan_in_fan_out, sharded
     ):
         from utils.safetensors_merge import merge_adapter_files
 
+        read_calls: list = []
         base_dir, adapter_dir, out_dir, store, w_q, a, b = self._setup_case(
             tmp_path,
             monkeypatch,
             use_rslora=use_rslora,
             fan_in_fan_out=fan_in_fan_out,
             sharded=sharded,
+            read_calls=read_calls,
         )
         merge_adapter_files(str(base_dir), str(adapter_dir), str(out_dir))
 
@@ -234,13 +260,30 @@ class TestSafetensorsMergeUnit:
         shard_name = (
             "model-00001-of-00002.safetensors" if sharded else "model.safetensors"
         )
-        merged = store[str(out_dir / shard_name)]["tensors"]
+        # save_file writes into the staging dir before atomic os.replace into out_dir.
+        staged_keys = [
+            k
+            for k in store
+            if k.endswith(os.sep + shard_name) and ".safetensors_merge_" in k
+        ]
+        assert len(staged_keys) == 1
+        merged = store[staged_keys[0]]["tensors"]
         np.testing.assert_allclose(
             merged["model.layers.0.self_attn.q_proj.weight"]._arr, expected
         )
+        assert (out_dir / shard_name).is_file()
         assert (out_dir / "config.json").is_file()
         assert not (out_dir / "consolidated.safetensors").exists()
         assert not (out_dir / "pytorch_model.bin").exists()
+        if sharded:
+            assert (out_dir / "model.safetensors.index.json").is_file()
+            # Untouched shard 2 is copied verbatim without deserializing its tensors.
+            assert (
+                out_dir / "model-00002-of-00002.safetensors"
+            ).read_bytes() == b"untouched-shard-bytes"
+            assert not any(
+                "model-00002-of-00002.safetensors" in p for p, _ in read_calls
+            )
 
     @pytest.mark.parametrize(
         "extra, match",
@@ -249,7 +292,38 @@ class TestSafetensorsMergeUnit:
             ({"rank_pattern": {"q_proj": 8}}, "rank_pattern isn't supported"),
             ({"alpha_pattern": {"q_proj": 16}}, "alpha_pattern isn't supported"),
             ({"use_dora": True}, "DoRA adapters aren't supported"),
-            ({"r": 0}, "LoRA rank r must be positive"),
+            (
+                {"alora_invocation_tokens": [1, 2]},
+                "alora_invocation_tokens isn't supported",
+            ),
+            (
+                {"init_lora_weights": "pissa"},
+                "init_lora_weights='pissa' isn't supported",
+            ),
+            ({"bias": "lora_only"}, "trained biases"),
+            ({"future_flag": True}, "future_flag isn't supported"),
+            ({"r": 0}, "LoRA rank r must be a positive integer"),
+            ({"r": True}, "LoRA rank r must be a positive integer"),
+            ({"r": 4.9}, "LoRA rank r must be a positive integer"),
+            ({"lora_alpha": "4"}, "lora_alpha must be a finite number"),
+            ({"use_rslora": "false"}, "use_rslora must be a bool"),
+            ({"fan_in_fan_out": "false"}, "fan_in_fan_out must be a bool"),
+        ],
+        ids=[
+            "peft_type",
+            "rank_pattern",
+            "alpha_pattern",
+            "dora",
+            "alora",
+            "pissa",
+            "bias",
+            "unknown_flag",
+            "r_zero",
+            "r_bool",
+            "r_float",
+            "alpha_str",
+            "rslora_str",
+            "fan_in_fan_out_str",
         ],
     )
     def test_refuses_unsupported_adapter_configs(
@@ -262,79 +336,189 @@ class TestSafetensorsMergeUnit:
         )
         with pytest.raises(ValueError, match=match):
             merge_adapter_files(str(base_dir), str(adapter_dir), str(out_dir))
+        assert not out_dir.exists()
 
-    def test_refuses_invalid_duplicate_incomplete_shape_and_unmatched_tensors(
+    @pytest.mark.parametrize(
+        "adapter_tensors, match",
+        [
+            ({}, "holds no LoRA adapter weights"),
+            (
+                {"unexpected.weight": _FakeTensor(np.zeros((2, 2)))},
+                "no LoRA A or B weight",
+            ),
+            (
+                {
+                    "base_model.model.m.lora_A.weight": _FakeTensor(np.zeros((2, 3))),
+                    "m.lora_A.weight": _FakeTensor(np.zeros((2, 3))),
+                    "m.lora_B.weight": _FakeTensor(np.zeros((4, 2))),
+                },
+                "duplicate lora_A",
+            ),
+            ({"m.lora_A.weight": _FakeTensor(np.zeros((2, 3)))}, "lacks A or B"),
+            (
+                {
+                    "model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
+                        np.zeros((2, 5))
+                    ),
+                    "model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
+                        np.zeros((4, 2))
+                    ),
+                },
+                "the adapter's update is",
+            ),
+            (
+                {
+                    "model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
+                        np.zeros((4, 3))
+                    ),
+                    "model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
+                        np.zeros((4, 4))
+                    ),
+                },
+                "does not match adapter_config.json r=2",
+            ),
+            (
+                {
+                    "model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
+                        np.zeros((2, 3, 1))
+                    ),
+                    "model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
+                        np.zeros((4, 2, 1))
+                    ),
+                },
+                "only 2-D LoRA weights are supported",
+            ),
+            (
+                {
+                    "model.missing.lora_A.weight": _FakeTensor(np.zeros((2, 3))),
+                    "model.missing.lora_B.weight": _FakeTensor(np.zeros((4, 2))),
+                },
+                "has no weights .* that the adapter adapts",
+            ),
+        ],
+        ids=[
+            "empty",
+            "non_lora_key",
+            "duplicate_a",
+            "missing_b",
+            "shape_mismatch",
+            "rank_mismatch",
+            "non_2d",
+            "unmatched",
+        ],
+    )
+    def test_refuses_malformed_adapter_tensors_without_leaving_partial_output(
+        self, tmp_path, monkeypatch, adapter_tensors, match
+    ):
+        from utils.safetensors_merge import merge_adapter_files
+
+        base_dir, adapter_dir, out_dir, *_ = self._setup_case(
+            tmp_path, monkeypatch, adapter_tensors=adapter_tensors
+        )
+        with pytest.raises(ValueError, match=match):
+            merge_adapter_files(str(base_dir), str(adapter_dir), str(out_dir))
+        assert not out_dir.exists()
+
+    def test_refuses_bad_shard_paths_same_dir_quantized_and_overflow_weights(
         self, tmp_path, monkeypatch
     ):
         from utils.safetensors_merge import merge_adapter_files
 
-        # Empty adapter
-        b0, a0, o0, *_ = self._setup_case(
-            tmp_path / "empty",
-            monkeypatch,
-            adapter_tensors={},
-        )
-        with pytest.raises(ValueError, match="holds no LoRA adapter weights"):
-            merge_adapter_files(str(b0), str(a0), str(o0))
+        # Same base_dir == output_dir refused before modifying anything.
+        b0, a0, _, *_ = self._setup_case(tmp_path / "same", monkeypatch)
+        with pytest.raises(ValueError, match="must be distinct"):
+            merge_adapter_files(str(b0), str(a0), str(b0))
 
-        # Non-LoRA tensor key
-        b1, a1, o1, *_ = self._setup_case(
-            tmp_path / "badkey",
-            monkeypatch,
-            adapter_tensors={"unexpected.weight": _FakeTensor(np.zeros((2, 2)))},
-        )
-        with pytest.raises(ValueError, match="no LoRA A or B weight"):
-            merge_adapter_files(str(b1), str(a1), str(o1))
+        # Path traversal & empty weight_map in model.safetensors.index.json are refused.
+        for case, wmap in (
+            ("trav", {"m.weight": "../victim.safetensors"}),
+            ("abs", {"m.weight": "/tmp/escape.safetensors"}),
+            ("empty_map", {}),
+        ):
+            b, a, o, *_ = self._setup_case(tmp_path / case, monkeypatch, sharded=True)
+            (b / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": wmap})
+            )
+            with pytest.raises(
+                ValueError, match="invalid safetensors shard name|non-empty weight_map"
+            ):
+                merge_adapter_files(str(b), str(a), str(o))
+            assert not o.exists()
 
-        # Duplicate prefixed/unprefixed A key
-        b2, a2, o2, *_ = self._setup_case(
-            tmp_path / "dup",
+        # Non-float (int8) base weight & quantization_config are refused.
+        b_int, a_int, o_int, *_ = self._setup_case(
+            tmp_path / "int8",
             monkeypatch,
-            adapter_tensors={
-                "base_model.model.m.lora_A.weight": _FakeTensor(np.zeros((2, 3))),
-                "m.lora_A.weight": _FakeTensor(np.zeros((2, 3))),
-                "m.lora_B.weight": _FakeTensor(np.zeros((4, 2))),
+            w_q_override=np.ones((4, 3), dtype=np.int8),
+        )
+        with pytest.raises(ValueError, match="unsupported base weight dtype"):
+            merge_adapter_files(str(b_int), str(a_int), str(o_int))
+
+        b_q, a_q, o_q, *_ = self._setup_case(
+            tmp_path / "quant",
+            monkeypatch,
+            base_config={
+                "model_type": "custom",
+                "quantization_config": {"quant_method": "fp8"},
             },
         )
-        with pytest.raises(ValueError, match="duplicate lora_A"):
-            merge_adapter_files(str(b2), str(a2), str(o2))
+        with pytest.raises(ValueError, match="quantized base models"):
+            merge_adapter_files(str(b_q), str(a_q), str(o_q))
 
-        # Missing B weight
-        b3, a3, o3, *_ = self._setup_case(
-            tmp_path / "incomplete",
+        # FP16 overflow to Inf is refused.
+        b_ovf, a_ovf, o_ovf, *_ = self._setup_case(
+            tmp_path / "ovf",
             monkeypatch,
-            adapter_tensors={"m.lora_A.weight": _FakeTensor(np.zeros((2, 3)))},
+            w_q_override=np.full((4, 3), 65500.0, dtype=np.float16),
+            adapter_config_extra={"lora_alpha": 1000},
         )
-        with pytest.raises(ValueError, match="lacks A or B"):
-            merge_adapter_files(str(b3), str(a3), str(o3))
+        with pytest.raises(ValueError, match="non-finite values"):
+            merge_adapter_files(str(b_ovf), str(a_ovf), str(o_ovf))
+        assert not o_ovf.exists()
 
-        # Shape mismatch
-        b4, a4, o4, *_ = self._setup_case(
-            tmp_path / "shape",
-            monkeypatch,
-            adapter_tensors={
-                "model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
-                    np.zeros((2, 5))
-                ),
-                "model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
-                    np.zeros((4, 2))
-                ),
+    def test_unties_config_when_tied_checkpoint_adapts_lm_head(
+        self, tmp_path, monkeypatch
+    ):
+        from utils.safetensors_merge import merge_adapter_files
+
+        base_dir = tmp_path / "base"
+        adapter_dir = tmp_path / "adapter"
+        out_dir = tmp_path / "merged"
+        base_dir.mkdir()
+        adapter_dir.mkdir()
+        (base_dir / "model.safetensors").write_bytes(b"s")
+        (base_dir / "config.json").write_text(
+            json.dumps({"model_type": "custom", "tie_word_embeddings": True})
+        )
+        (adapter_dir / "adapter_config.json").write_text(
+            json.dumps({"peft_type": "LORA", "r": 2, "lora_alpha": 4})
+        )
+        w = np.ones((4, 3), dtype=np.float32)
+        store = {
+            str(base_dir / "model.safetensors"): {
+                "tensors": {
+                    "model.embed_tokens.weight": _FakeTensor(w),
+                    "lm_head.weight": _FakeTensor(w.copy()),
+                },
+                "metadata": {"format": "pt"},
             },
-        )
-        with pytest.raises(ValueError, match="the adapter's update is"):
-            merge_adapter_files(str(b4), str(a4), str(o4))
-
-        # Unmatched adapter target
-        b5, a5, o5, *_ = self._setup_case(
-            tmp_path / "unmatched",
-            monkeypatch,
-            adapter_tensors={
-                "model.missing.lora_A.weight": _FakeTensor(np.zeros((2, 3))),
-                "model.missing.lora_B.weight": _FakeTensor(np.zeros((4, 2))),
+            str(adapter_dir / "adapter_model.safetensors"): {
+                "tensors": {
+                    "base_model.model.lm_head.lora_A.weight": _FakeTensor(
+                        np.ones((2, 3), dtype=np.float32)
+                    ),
+                    "base_model.model.lm_head.lora_B.weight": _FakeTensor(
+                        np.ones((4, 2), dtype=np.float32)
+                    ),
+                }
             },
+        }
+        _install_fake_safetensors(monkeypatch, store)
+        merge_adapter_files(str(base_dir), str(adapter_dir), str(out_dir))
+        assert (
+            json.loads((out_dir / "config.json").read_text())["tie_word_embeddings"]
+            is False
         )
-        with pytest.raises(ValueError, match="has no weights"):
-            merge_adapter_files(str(b5), str(a5), str(o5))
 
     def test_refuses_base_dir_without_safetensors(self, tmp_path, monkeypatch):
         from utils.safetensors_merge import merge_adapter_files
@@ -346,19 +530,19 @@ class TestSafetensorsMergeUnit:
 
 
 class TestAdapterMergeUtilsFallback:
-    def test_reads_revision_from_adapter_config(self, tmp_path):
+    def test_reads_and_strips_revision_from_adapter_config(self, tmp_path):
         from utils.adapter_merge_utils import _adapter_revision
 
         assert _adapter_revision(str(tmp_path)) is None
         (tmp_path / "adapter_config.json").write_text(
-            json.dumps({"revision": "rev-abc"})
+            json.dumps({"revision": "  rev-abc  "})
         )
         assert _adapter_revision(str(tmp_path)) == "rev-abc"
         (tmp_path / "adapter_config.json").write_text(json.dumps({"revision": "  "}))
         assert _adapter_revision(str(tmp_path)) is None
 
-    def test_transformers_builds_checks_autoconfig_and_causal_lm_mapping(
-        self, monkeypatch
+    def test_transformers_builds_checks_autoconfig_and_propagates_network_errors(
+        self, tmp_path, monkeypatch
     ):
         from utils.adapter_merge_utils import _transformers_builds
 
@@ -383,8 +567,22 @@ class TestAdapterMergeUtilsFallback:
         fake_tf.AutoConfig.from_pretrained.return_value = _NonCausalCfg()
         assert _transformers_builds("org/vlm") is False
 
-        fake_tf.AutoConfig.from_pretrained.side_effect = OSError("no config.json")
+        fake_tf.AutoConfig.from_pretrained.side_effect = OSError("no config.json found")
         assert _transformers_builds("org/diffusers") is False
+        assert _transformers_builds(str(tmp_path)) is False
+
+        # Transient network / auth errors and missing local paths must propagate instead of falling back.
+        fake_tf.AutoConfig.from_pretrained.side_effect = OSError(
+            "401 Unauthorized: gated repo"
+        )
+        with pytest.raises(OSError, match="401 Unauthorized"):
+            _transformers_builds("org/gated-model")
+
+        fake_tf.AutoConfig.from_pretrained.side_effect = OSError(
+            "config.json not found"
+        )
+        with pytest.raises(OSError, match="config.json not found"):
+            _transformers_builds(str(tmp_path / "does_not_exist"))
 
     def test_local_model_dir_uses_existing_dir_or_snapshot_download(
         self, tmp_path, monkeypatch
@@ -399,6 +597,8 @@ class TestAdapterMergeUtilsFallback:
 
         assert _local_model_dir("org/model", revision="rev-2") == "/cache/snap"
         assert fake_hf.snapshot_download.call_args.kwargs["revision"] == "rev-2"
+        patterns = fake_hf.snapshot_download.call_args.kwargs["allow_patterns"]
+        assert "*.tiktoken" in patterns and "*.py" in patterns
 
     def test_merge_adapter_falls_back_to_safetensors_merge_with_revision(
         self, tmp_path
@@ -426,8 +626,43 @@ class TestAdapterMergeUtilsFallback:
             "/local/base", str(adapter_dir), str(tmp_path / "out")
         )
 
+    def test_merge_adapter_peft_path_forwards_revision(self, tmp_path, monkeypatch):
+        from utils.adapter_merge_utils import merge_adapter
 
-def _tiny_llama(directory, model_type=None):
+        adapter_dir = tmp_path / "adapter"
+        adapter_dir.mkdir()
+        (adapter_dir / "adapter_config.json").write_text(
+            json.dumps({"revision": "rev-peft"})
+        )
+        fake_tf = types.ModuleType("transformers")
+        fake_tf.AutoModelForCausalLM = MagicMock()
+        fake_tf.AutoTokenizer = MagicMock()
+        fake_peft = types.ModuleType("peft")
+        fake_peft.PeftModel = MagicMock()
+        monkeypatch.setitem(sys.modules, "transformers", fake_tf)
+        monkeypatch.setitem(sys.modules, "peft", fake_peft)
+
+        with patch(
+            "utils.adapter_merge_utils._transformers_builds", return_value=True
+        ), patch("utils.adapter_merge_utils._resolve_dtype", return_value="bf16"):
+            merge_adapter(
+                "org/llama",
+                str(adapter_dir),
+                str(tmp_path / "out"),
+                verify_load=False,
+            )
+
+        assert (
+            fake_tf.AutoModelForCausalLM.from_pretrained.call_args.kwargs["revision"]
+            == "rev-peft"
+        )
+        assert (
+            fake_tf.AutoTokenizer.from_pretrained.call_args.kwargs["revision"]
+            == "rev-peft"
+        )
+
+
+def _tiny_llama(directory, model_type=None, dtype=None):
     """A tiny random Llama saved by transformers, and a PEFT adapter on it."""
     config = transformers.LlamaConfig(
         vocab_size=64,
@@ -439,6 +674,8 @@ def _tiny_llama(directory, model_type=None):
     )
     torch.manual_seed(0)
     model = transformers.LlamaForCausalLM(config)
+    if dtype is not None:
+        model = model.to(dtype)
     model.save_pretrained(directory / "base")
     if model_type is not None:
         config_path = directory / "base" / "config.json"
@@ -463,13 +700,18 @@ def _adapter(model, directory, use_rslora=False):
 
 
 @_NEEDS_REAL_PEFT
-@pytest.mark.parametrize("use_rslora", [False, True], ids=["lora", "rslora"])
-def test_the_merge_on_files_equals_peft_merge(tmp_path, use_rslora):
+@pytest.mark.parametrize(
+    "use_rslora, dtype_name",
+    [(False, "float32"), (True, "float32"), (False, "bfloat16"), (False, "float16")],
+    ids=["lora_fp32", "rslora_fp32", "lora_bf16", "lora_fp16"],
+)
+def test_the_merge_on_files_equals_peft_merge(tmp_path, use_rslora, dtype_name):
     from safetensors.torch import load_file
 
     from utils.safetensors_merge import merge_adapter_files
 
-    model = _tiny_llama(tmp_path)
+    dtype = getattr(torch, dtype_name)
+    model = _tiny_llama(tmp_path, dtype=dtype)
     adapted = _adapter(model, tmp_path, use_rslora)
     expected = adapted.merge_and_unload().state_dict()
     merge_adapter_files(
@@ -477,8 +719,12 @@ def test_the_merge_on_files_equals_peft_merge(tmp_path, use_rslora):
     )
     merged = load_file(str(tmp_path / "merged" / "model.safetensors"))
     assert set(merged) <= set(expected)
+    tol = {"float32": (1e-5, 1e-6), "bfloat16": (1e-2, 1e-3), "float16": (2e-3, 1e-3)}[
+        dtype_name
+    ]
     for name, tensor in merged.items():
-        torch.testing.assert_close(tensor, expected[name], rtol=1e-5, atol=1e-6)
+        assert tensor.dtype == dtype
+        torch.testing.assert_close(tensor, expected[name], rtol=tol[0], atol=tol[1])
     assert (tmp_path / "merged" / "config.json").is_file()
 
 
