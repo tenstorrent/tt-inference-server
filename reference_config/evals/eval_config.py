@@ -363,8 +363,8 @@ class HarborEvalConfig:
     # Terminal-Bench 2.1 fix-code-vulnerability): run a local copy of the
     # pinned tasks in which each task of GIT_ANSWER_TASKS replaces its
     # repository with a one-commit history of the shipped tree before the agent
-    # starts (llm_module/agentic/task_git_reset.py). Needs dataset_ref and exact
-    # task_names.
+    # starts (llm_module/agentic/task_git_reset.py). Needs dataset_ref, exact
+    # task_names and the docker environment (refused on others before any trial).
     task_git_reset: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base

@@ -5,6 +5,8 @@
 import json
 import shutil
 import subprocess
+import sys
+import types
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -15,7 +17,9 @@ from llm_module import DriverContext, ServerConnection
 from llm_module.agentic import harbor, task_git_reset
 from llm_module.agentic.task_git_reset import (
     GIT_ANSWER_TASKS,
+    _check_docker_wait,
     add_git_reset,
+    check_environment,
     compose_override,
     prepare_task_git_reset_dataset,
     reset_command,
@@ -226,11 +230,12 @@ def test_runs_the_reset_copy_of_the_pinned_tasks(_host, tmp_path):
     assert cfg.task_git_reset and not cfg.agent_no_network
     local = tmp_path / "copy" / "terminal-bench-2-1"
     local_names = [n.rsplit("/", 1)[-1] for n in cfg.task_names]
-    with patch.object(
+    with patch.object(agentic, "check_harbor_docker_waits") as waits, patch.object(
         agentic, "prepare_task_git_reset_dataset", return_value=(local, local_names)
     ) as prepare:
         cfg = _task_git_reset_config(cfg, None)
 
+    waits.assert_called_once()
     prepare.assert_called_once()
     assert prepare.call_args.args[:3] == (
         "terminal-bench/terminal-bench-2-1",
@@ -256,3 +261,79 @@ def test_refuses_a_generated_dataset_excludes_or_the_network_block(tmp_path):
         _task_git_reset_config(replace(cfg, exclude_task_names=["x"]), None)
     with pytest.raises(ValueError, match="combined"):
         _task_git_reset_config(replace(cfg, agent_no_network=True), None)
+
+
+@pytest.mark.parametrize("env_type", ["kubernetes", "podman", "modal", "gke"])
+def test_refuses_every_environment_but_docker_before_anything_runs(tmp_path, env_type):
+    # Kubernetes pods rejects the main.command override, Kubernetes dind marks main
+    # ready on an exec of `true`, Podman has no healthcheck gating: none of them
+    # holds the agent until the reset is done.
+    cfg = _tb_run_config(tmp_path, dataset_ref=_REF, task_git_reset=True)
+    cfg = replace(cfg, environment_type=env_type)
+    with patch.object(agentic, "check_harbor_docker_waits") as waits, patch.object(
+        agentic, "prepare_task_git_reset_dataset"
+    ) as prepare:
+        with pytest.raises(ValueError, match="does not guarantee that ordering"):
+            _task_git_reset_config(cfg, None)
+    waits.assert_not_called()
+    prepare.assert_not_called()
+
+
+def test_docker_is_the_only_supported_environment():
+    check_environment("docker")
+    with pytest.raises(ValueError):
+        check_environment("kubernetes")
+
+
+def test_a_harbor_without_compose_wait_stops_before_the_download(tmp_path):
+    cfg = _tb_run_config(tmp_path, dataset_ref=_REF, task_git_reset=True)
+    failed = subprocess.CalledProcessError(1, ["python", "--check-docker-wait"])
+    with patch.object(
+        agentic, "check_harbor_docker_waits", side_effect=failed
+    ), patch.object(agentic, "prepare_task_git_reset_dataset") as prepare:
+        with pytest.raises(subprocess.CalledProcessError):
+            _task_git_reset_config(cfg, None)
+    prepare.assert_not_called()
+
+
+def _fake_harbor(monkeypatch, wait):
+    runtime = types.SimpleNamespace(
+        supports_compose_wait=wait,
+        up_args=["--detach", "--wait"] if wait else ["--detach"],
+    )
+    docker_cls = types.SimpleNamespace(runtime=lambda: runtime)
+    calls = []
+
+    class EnvironmentFactory:
+        @classmethod
+        def get_environment_class(cls, environment_type):
+            calls.append(environment_type)
+            return docker_cls
+
+    factory = types.ModuleType("harbor.environments.factory")
+    factory.EnvironmentFactory = EnvironmentFactory
+    env_type = types.ModuleType("harbor.models.environment_type")
+    env_type.EnvironmentType = types.SimpleNamespace(DOCKER="docker")
+    monkeypatch.setitem(sys.modules, "harbor.environments.factory", factory)
+    monkeypatch.setitem(sys.modules, "harbor.models.environment_type", env_type)
+    return calls
+
+
+def test_harbor_side_check_needs_up_wait_on_the_docker_environment(monkeypatch):
+    calls = _fake_harbor(monkeypatch, wait=True)
+    _check_docker_wait()
+    assert calls == ["docker"]
+    _fake_harbor(monkeypatch, wait=False)
+    with pytest.raises(SystemExit, match="without --wait"):
+        _check_docker_wait()
+
+
+def test_check_harbor_docker_waits_runs_the_check_in_harbors_interpreter(tmp_path):
+    with patch.object(task_git_reset.subprocess, "run") as run:
+        task_git_reset.check_harbor_docker_waits(tmp_path / "bin" / "python")
+    argv = run.call_args.args[0]
+    assert argv[0] == str(tmp_path / "bin" / "python")
+    assert argv[1] == "-I"
+    assert argv[2].endswith("task_git_reset.py")
+    assert argv[3:] == ["--check-docker-wait"]
+    assert run.call_args.kwargs["check"] is True

@@ -22,6 +22,16 @@ Harbor starts the agent only once the service is healthy (``up --wait``). A fail
 reset ends the container, so the trial errors instead of running on the old
 repository. The files do not change, and these tasks' verifiers do not use git.
 Other tasks of the dataset are copied unchanged.
+
+The ordering (reset done before the agent starts) holds only where Harbor gates
+startup on the compose healthcheck: the local ``docker`` environment, whose
+``docker compose up --detach --wait`` returns only when ``main`` is healthy and
+fails when it exits. Other backends do not: Kubernetes ``pods`` rejects the
+``main.command`` override, Kubernetes ``dind`` treats ``main`` as ready once an
+exec of ``true`` succeeds, and Podman starts without healthcheck gating. So
+:func:`check_environment` refuses every environment but ``docker`` before any
+download or trial, and :func:`check_harbor_docker_waits` confirms in Harbor's
+interpreter that its docker environment still starts with ``--wait``.
 """
 
 from __future__ import annotations
@@ -44,10 +54,44 @@ _CACHE_DIR_NAME = "harbor-datasets"
 _DONE_FILE = "/tmp/tt-task-git-reset.done"
 _LOG_FILE = "/tmp/tt-task-git-reset.log"
 
+# Harbor environments whose startup waits for the compose healthcheck of ``main``.
+SUPPORTED_ENVIRONMENTS = ("docker",)
+
 # Registry task name -> (repository path in the task container, branch name to keep).
 GIT_ANSWER_TASKS: Dict[str, Tuple[str, str]] = {
     "terminal-bench/fix-code-vulnerability": ("/app", "master"),
 }
+
+
+def check_environment(environment_type: str) -> None:
+    """Refuse a Harbor environment that cannot hold the agent until the reset is done."""
+    if environment_type not in SUPPORTED_ENVIRONMENTS:
+        raise ValueError(
+            f"task_git_reset needs a Harbor environment that starts the agent only after "
+            f"main's healthcheck passes ({', '.join(SUPPORTED_ENVIRONMENTS)}); "
+            f"{environment_type!r} does not guarantee that ordering"
+        )
+
+
+def check_harbor_docker_waits(python: Path) -> None:
+    """Fail unless Harbor's docker environment (in *python*) starts with ``up --wait``."""
+    subprocess.run(
+        [str(python), "-I", str(Path(__file__).resolve()), "--check-docker-wait"],
+        check=True,
+    )
+
+
+def _check_docker_wait() -> None:
+    """Harbor-interpreter side of :func:`check_harbor_docker_waits`."""
+    from harbor.environments.factory import EnvironmentFactory
+    from harbor.models.environment_type import EnvironmentType
+
+    runtime = EnvironmentFactory.get_environment_class(EnvironmentType.DOCKER).runtime()
+    if not runtime.supports_compose_wait or "--wait" not in runtime.up_args:
+        raise SystemExit(
+            f"Harbor's docker environment starts with {runtime.up_args}, without "
+            "--wait: task_git_reset cannot hold the agent until the reset is done"
+        )
 
 
 def local_task_name(task_name: str) -> str:
@@ -229,4 +273,7 @@ def _download(dataset: str, ref: str, out: Path, names: List[str]) -> None:
 
 
 if __name__ == "__main__":
-    _download(sys.argv[1], sys.argv[2], Path(sys.argv[3]), sys.argv[4:])
+    if sys.argv[1:] == ["--check-docker-wait"]:
+        _check_docker_wait()
+    else:
+        _download(sys.argv[1], sys.argv[2], Path(sys.argv[3]), sys.argv[4:])
