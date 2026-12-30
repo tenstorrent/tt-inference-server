@@ -1373,7 +1373,9 @@ def _qb2_terminal_bench_2_1_task(
 
 # Muse-Glimmer-1.5's Terminal-Bench 2.1 (settings in its EvalConfig entry), pinned at the dataset version its full
 # runs used (agentic-models 52428113870, tt-shield 52556895244: all 10 task digests equal), and with
-# fix-code-vulnerability's answer removed from its image's git (task_git_reset: HEAD and history hold the fix).
+# fix-code-vulnerability's answer removed from its image's git (task_git_reset: HEAD and history hold the fix) and
+# out of the agent's reach upstream (task_git_reset also runs that task's agent offline: agentic-models 52720296626
+# cloned bottle and read the fix; allow_agent_endpoint lets the agent reach the server).
 _MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF = (
     "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
 )
@@ -1394,6 +1396,7 @@ _MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK = replace(
         _muse_glimmer15_tb.agentic_eval_config,
         dataset_ref=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF,
         task_git_reset=True,
+        allow_agent_endpoint=True,
     ),
 )
 
