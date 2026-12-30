@@ -22,6 +22,15 @@ request-portal sender
 
 The provisioning identity needs configure, write and read access for declarations and bindings. Alternatively have the broker owner provision these. List passively checks existence and reports ready counts. Verify bindings and policies separately. Runtime users publish to the direct exchange, consume assigned queues and need permission to declare and bind exclusive temporary queues for replies and job broadcasts. Restrict publishing to trusted portal components. Use a dedicated exchange without alternate exchanges.
 
+## Job calls and heartbeats
+
+The example enables `jobs.topic: request-portal.jobs` for status, lists,
+downloads, cancellation, deletion and processor heartbeats. Each subscriber
+binds its own temporary queue to this exact key on the direct exchange.
+Do not provision a shared task queue for this key. Job calls use push delivery
+and a separate concurrency limit of 16 per processor. New video submissions,
+including `i2v` and `ref2va`, still go to `request-portal.video`.
+
 ## Pulling generation requests
 
 The sender publishes a persistent request to a shared quorum queue. Each data
