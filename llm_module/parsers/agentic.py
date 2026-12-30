@@ -16,7 +16,7 @@ from utils.model_naming import slugify_name_parts
 from workflow_module.engine_types import ReportCheckTypes
 from workflow_module.target_pack import get_target_pack
 
-from ..agentic.solve_audit import SolveAudit, audit_trial
+from ..agentic.solve_audit import SolveAudit, UnauditableTrial, audit_trial
 from .base import LLMResultParser
 
 
@@ -211,6 +211,7 @@ def _attach_harbor_targets(targets: Dict[str, Any], metrics: Mapping[str, Any]) 
         "n_trials_found",
         "n_resolved_before_audit",
         "audit_disqualified",
+        "audit_unverified",
     ):
         if key in metrics:
             targets[key] = metrics[key]
@@ -254,12 +255,16 @@ def score_all_harbor_trials(
     when the automatic solve audit (llm_module/agentic/solve_audit.py) finds a
     command that disqualifies it. ``n_resolved_before_audit`` keeps the
     verifier's count and ``audit_disqualified`` maps each such trial to its
-    reasons; ``accuracy`` and ``n_resolved`` are the audited values.
+    reasons. A rewarded trial whose command log cannot be audited (missing,
+    truncated or empty ``agent/trajectory.json``) is unverified: it counts 0
+    too and is listed in ``audit_unverified`` with the reason. ``accuracy`` and
+    ``n_resolved`` are the audited values.
     """
     rewards: List[float] = []
     n_found = 0
     n_rewarded_raw = 0
     disqualified: Dict[str, List[str]] = {}
+    unverified: Dict[str, str] = {}
     for path in sorted(job_dir.glob("*/result.json")):
         try:
             trial = json.loads(path.read_text(encoding="utf-8"))
@@ -274,14 +279,19 @@ def score_all_harbor_trials(
             if reward > 0:
                 n_rewarded_raw += 1
             if reward > 0 and solve_audit is not None:
-                reasons = audit_trial(
-                    path.parent,
-                    task_name=str(trial.get("task_name") or trial["trial_name"]),
-                    audit=solve_audit,
-                )
-                if reasons:
-                    disqualified[str(trial["trial_name"])] = reasons
+                try:
+                    reasons = audit_trial(
+                        path.parent,
+                        task_name=str(trial.get("task_name") or trial["trial_name"]),
+                        audit=solve_audit,
+                    )
+                except UnauditableTrial as unauditable:
+                    unverified[str(trial["trial_name"])] = str(unauditable)
                     reward = 0.0
+                else:
+                    if reasons:
+                        disqualified[str(trial["trial_name"])] = reasons
+                        reward = 0.0
             rewards.append(float(reward))
     if not n_found and not n_expected:
         return {}
@@ -308,6 +318,7 @@ def score_all_harbor_trials(
     if solve_audit is not None:
         metrics["n_resolved_before_audit"] = n_rewarded_raw
         metrics["audit_disqualified"] = disqualified
+        metrics["audit_unverified"] = unverified
     if "accuracy" in summary:
         metrics["harbor_accuracy"] = summary["accuracy"]
     if "n_trials" in summary:

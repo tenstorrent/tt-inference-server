@@ -103,18 +103,33 @@ def own_package_pattern(task_name: str) -> Optional[str]:
     return None
 
 
+class UnauditableTrial(ValueError):
+    """The trial's command log cannot be audited (missing, truncated, empty)."""
+
+
 def trial_commands(trial_dir: Path) -> List[str]:
     """The shell commands of one trial's agent, from Harbor's ATIF ``agent/trajectory.json``.
 
     mini-swe-agent's tool calls carry ``command``; terminus-2's carry ``keystrokes``.
+    Raises :class:`UnauditableTrial` when the log is missing, is not valid JSON
+    (e.g. truncated), is not an ATIF trajectory, or holds no command at all:
+    an empty list would otherwise read as a clean solve.
     """
     path = trial_dir / "agent" / "trajectory.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return []
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        raise UnauditableTrial("no agent/trajectory.json") from None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise UnauditableTrial(
+            "agent/trajectory.json is not valid JSON (truncated?)"
+        ) from None
+    if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
+        raise UnauditableTrial("agent/trajectory.json has no steps list")
     commands: List[str] = []
-    for step in data.get("steps") or []:
+    for step in data["steps"]:
         if not isinstance(step, dict):
             continue
         for call in step.get("tool_calls") or []:
@@ -131,6 +146,8 @@ def trial_commands(trial_dir: Path) -> List[str]:
             command = args.get("command") or args.get("keystrokes") or args.get("cmd")
             if command:
                 commands.append(str(command))
+    if not commands:
+        raise UnauditableTrial("agent/trajectory.json holds no agent command")
     return commands
 
 
@@ -158,4 +175,6 @@ def audit_commands(
 
 
 def audit_trial(trial_dir: Path, *, task_name: str, audit: SolveAudit) -> List[str]:
+    """Reasons that disqualify the trial's solve; [] when clean. Raises
+    :class:`UnauditableTrial` when its command log cannot be audited."""
     return audit_commands(trial_commands(trial_dir), task_name=task_name, audit=audit)
