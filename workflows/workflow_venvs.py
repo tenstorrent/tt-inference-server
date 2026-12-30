@@ -44,7 +44,7 @@ REQUIREMENTS_DIR = get_repo_root_path() / "requirements"
 # review before merging changes. Switch to a specific commit once development
 # is stable.
 HARBOR_REPO = "https://github.com/tenstorrent/harbor.git"
-HARBOR_REF = "88861296dea0a2271f063ccf2fb219b94c2fe284"
+HARBOR_REF = "8d7ddddee95ec627f10c7db39580f194a6e37ece"
 # Harbor pings exec streams every 30 s, on the edge of the route's idle timeout.
 HARBOR_EXEC_PING_LINE = "_KUBERNETES_EXEC_STREAM_PING_INTERVAL_SEC = 30.0"
 HARBOR_EXEC_PING_INTERVAL_SEC = 10.0
