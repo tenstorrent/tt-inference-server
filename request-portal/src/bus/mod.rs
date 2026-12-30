@@ -198,6 +198,12 @@ pub trait Bus: Send + Sync + 'static {
     /// reaches all of them rather than one.
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError>;
 
+    /// Processors receive discovery broadcasts and their own status polls.
+    /// Kafka carries both on one topic and filters by the poll owner header.
+    async fn job_calls(&self, topic: &str, _instance: &str) -> Result<Arc<dyn Consumer>, BusError> {
+        self.broadcast(topic).await
+    }
+
     async fn partition_count(&self, topic: &str) -> Result<usize, BusError>;
 
     /// Which of `topics` do not exist.

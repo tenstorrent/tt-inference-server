@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-//! Calls about a job that exists, on the sender.
+//! Job discovery on the sender. A cached RabbitMQ status poll goes directly
+//! to the known processor before falling back to this broadcast path.
 //!
 //! ```text
 //!   caller ──► job route ──► envelope ──produce──► jobs topic ──► every processor

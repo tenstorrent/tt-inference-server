@@ -15,12 +15,19 @@ use tokio::sync::{Mutex, watch};
 
 pub(crate) const AMQP_DELIVERY: i32 = -1;
 
-pub(super) fn reply_key(topic: &str, instance: &str) -> Result<String, &'static str> {
+pub(super) fn instance_key(topic: &str, instance: &str) -> Result<String, &'static str> {
     let key = format!("{topic}:{instance}");
     if instance.is_empty() || key.len() > 255 {
-        return Err("missing RabbitMQ sender instance or reply key exceeds 255 bytes");
+        return Err("missing RabbitMQ instance or routing key exceeds 255 bytes");
     }
     Ok(key)
+}
+
+pub(super) fn job_key(topic: &str, headers: &Headers) -> Result<String, &'static str> {
+    match headers.get_str(crate::envelope::key::POLL_OWNER) {
+        Some(owner) => instance_key(topic, owner),
+        None => Ok(topic.to_owned()),
+    }
 }
 
 pub struct RabbitBus {
@@ -33,6 +40,7 @@ struct Publisher {
     exchange: String,
     queues: Vec<String>,
     completion: String,
+    jobs: Option<String>,
     dlq: Option<String>,
 }
 enum Intake {
@@ -96,6 +104,7 @@ impl RabbitBus {
                     .cloned()
                     .collect(),
                 completion: config.completions.topic.clone(),
+                jobs: config.jobs.as_ref().map(|j| j.topic.clone()),
                 dlq: config.processor.dead_letter_topic.clone(),
             }),
             fatal: Default::default(),
@@ -181,6 +190,7 @@ impl RabbitBus {
         &self,
         key: &str,
         prefetch: Option<usize>,
+        extra_binding: Option<&str>,
     ) -> lapin::Result<Arc<dyn Consumer>> {
         let channel = self.connection.create_channel().await?;
         let ephemeral = prefetch.is_none();
@@ -214,6 +224,9 @@ impl RabbitBus {
                 )
                 .await?;
             self.bind(q.name().as_str(), key).await?;
+            if let Some(target) = extra_binding {
+                self.bind(q.name().as_str(), target).await?;
+            }
             q.name().clone()
         };
         let consumer = channel
@@ -258,7 +271,7 @@ impl Bus for RabbitBus {
         _: &str,
         prefetch: usize,
     ) -> Result<Arc<dyn Consumer>, BusError> {
-        self.subscribe(topic, Some(prefetch))
+        self.subscribe(topic, Some(prefetch), None)
             .await
             .map_err(BusError::new)
     }
@@ -266,11 +279,21 @@ impl Bus for RabbitBus {
         &self,
         reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError> {
-        let key = reply_key(&reply.topic, &reply.instance).map_err(BusError::new)?;
-        self.subscribe(&key, None).await.map_err(BusError::new)
+        let key = instance_key(&reply.topic, &reply.instance).map_err(BusError::new)?;
+        self.subscribe(&key, None, None)
+            .await
+            .map_err(BusError::new)
     }
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {
-        self.subscribe(topic, None).await.map_err(BusError::new)
+        self.subscribe(topic, None, None)
+            .await
+            .map_err(BusError::new)
+    }
+    async fn job_calls(&self, topic: &str, instance: &str) -> Result<Arc<dyn Consumer>, BusError> {
+        let target = instance_key(topic, instance).map_err(BusError::new)?;
+        self.subscribe(topic, None, Some(&target))
+            .await
+            .map_err(BusError::new)
     }
     async fn partition_count(&self, _: &str) -> Result<usize, BusError> {
         Err(BusError::new("RabbitMQ does not use partitions"))
@@ -346,11 +369,15 @@ impl Producer for Publisher {
         }
         let durable = self.queues.iter().any(|q| q == r.topic.as_ref());
         let key = if completion {
-            reply_key(
+            instance_key(
                 &self.completion,
                 r.headers.get_str(key::REPLY_TO).unwrap_or_default(),
             )
             .map_err(|e| SendError::Failed(e.into()))?
+        } else if self.jobs.as_deref() == Some(r.topic.as_ref()) {
+            // A missing binding is transient. Let the sender's poll timeout
+            // trigger discovery with a fresh ID on the shared key.
+            job_key(&r.topic, &r.headers).map_err(|e| SendError::Failed(e.into()))?
         } else {
             r.topic.to_string()
         };
@@ -486,10 +513,23 @@ mod tests {
     use super::*;
     #[test]
     fn replies_use_the_exact_sender_key() {
-        assert_eq!(reply_key("done", "sender-1").unwrap(), "done:sender-1");
-        assert!(reply_key("done", "").is_err());
-        assert!(reply_key("done", &"s".repeat(250)).is_ok());
-        assert!(reply_key("done", &"s".repeat(251)).is_err());
+        assert_eq!(instance_key("done", "sender-1").unwrap(), "done:sender-1");
+        assert!(instance_key("done", "").is_err());
+        assert!(instance_key("done", &"s".repeat(250)).is_ok());
+        assert!(instance_key("done", &"s".repeat(251)).is_err());
+    }
+
+    #[test]
+    fn only_targeted_polls_use_the_processor_binding() {
+        let topic = "request-portal.jobs";
+        let mut h = Headers::default();
+        assert_eq!(job_key(topic, &h).unwrap(), topic);
+        h.push(crate::envelope::key::POLL_OWNER, "processor-dc1");
+        assert_eq!(
+            job_key(topic, &h).unwrap(),
+            "request-portal.jobs:processor-dc1"
+        );
+        assert!(job_key(&"x".repeat(249), &h).is_err());
     }
 
     #[test]

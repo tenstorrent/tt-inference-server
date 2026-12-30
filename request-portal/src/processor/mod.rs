@@ -312,7 +312,7 @@ impl Processor {
             // exist on its server.
             let consumer = self
                 .bus
-                .broadcast(&j.topic)
+                .job_calls(&j.topic, &self.shared.instance)
                 .await
                 .with_context(|| format!("reading {}", j.topic))?;
             self.shared

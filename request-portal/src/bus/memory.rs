@@ -245,7 +245,7 @@ impl Producer for MemoryBus {
                 .headers
                 .get_str(crate::envelope::key::REPLY_TO)
                 .unwrap_or_default();
-            let key = super::rabbit::reply_key(&rec.topic, instance)
+            let key = super::rabbit::instance_key(&rec.topic, instance)
                 .map_err(|e| SendError::Failed(e.into()))?;
             let _ = self.cast(&key).tx.send(d.clone());
         } else if is_completion {
@@ -256,7 +256,17 @@ impl Producer for MemoryBus {
             let _ = inner.replies[p].send(d.clone());
         } else if let Some(cast) = {
             let casts = inner.casts.lock().unwrap();
-            casts.get(&*rec.topic).cloned()
+            if self.queue_mode && casts.contains_key(&*rec.topic) {
+                let key = super::rabbit::job_key(&rec.topic, &rec.headers)
+                    .map_err(|e| SendError::Failed(e.into()))?;
+                // An unbound transient key drops the poll, as on RabbitMQ.
+                let Some(target) = casts.get(&key) else {
+                    return Ok(());
+                };
+                Some(target.clone())
+            } else {
+                casts.get(&*rec.topic).cloned()
+            }
         } {
             d.offset = cast.next_offset.fetch_add(1, Ordering::Relaxed);
             let _ = cast.tx.send(d.clone());
@@ -330,6 +340,23 @@ impl Consumer for MemoryTasks {
             .push((self.name.clone(), partition, offset));
     }
 
+    async fn close(&self) {}
+}
+
+struct MemoryJobCalls {
+    shared: Arc<dyn Consumer>,
+    targeted: Arc<dyn Consumer>,
+}
+
+#[async_trait]
+impl Consumer for MemoryJobCalls {
+    async fn recv(&self) -> Result<Delivery, RecvError> {
+        tokio::select! {
+            d = self.shared.recv() => d,
+            d = self.targeted.recv() => d,
+        }
+    }
+    async fn ack(&self, _: i32, _: i64) {}
     async fn close(&self) {}
 }
 
@@ -413,7 +440,7 @@ impl Bus for MemoryBus {
     ) -> Result<Arc<dyn Consumer>, BusError> {
         let topic = reply.topic.as_ref();
         if self.queue_mode {
-            let key = super::rabbit::reply_key(topic, &reply.instance).map_err(BusError::new)?;
+            let key = super::rabbit::instance_key(topic, &reply.instance).map_err(BusError::new)?;
             return self.broadcast(&key).await;
         }
         let partition = reply
@@ -438,6 +465,18 @@ impl Bus for MemoryBus {
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {
         Ok(Arc::new(MemoryReplies {
             rx: tokio::sync::Mutex::new(self.cast(topic).tx.subscribe()),
+        }))
+    }
+
+    async fn job_calls(&self, topic: &str, instance: &str) -> Result<Arc<dyn Consumer>, BusError> {
+        let shared = self.broadcast(topic).await?;
+        if !self.queue_mode {
+            return Ok(shared);
+        }
+        let key = super::rabbit::instance_key(topic, instance).map_err(BusError::new)?;
+        Ok(Arc::new(MemoryJobCalls {
+            shared,
+            targeted: self.broadcast(&key).await?,
         }))
     }
 

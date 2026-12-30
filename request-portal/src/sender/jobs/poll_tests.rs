@@ -23,9 +23,17 @@ impl TestPortal {
     }
 
     async fn with_delay(delay: Duration) -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/request-portal.yml");
+        Self::setup(delay, false).await.0
+    }
+
+    async fn setup(delay: Duration, rabbit: bool) -> (Self, MemoryBus) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(if rabbit {
+            "config/rabbitmq.yml"
+        } else {
+            "config/request-portal.yml"
+        });
         let cfg = load_path_with_env(&path, Mode::Sender, &|_| None).unwrap();
-        let bus = MemoryBus::new(&cfg.completions.topic, 1);
+        let bus = MemoryBus::new(&cfg.completions.topic, 1).queue_mode(rabbit);
         bus.delay_task_sends(delay);
         let sender = crate::sender::start(&cfg, &bus, &Metrics::new("test"), "sender")
             .await
@@ -38,8 +46,8 @@ impl TestPortal {
             }));
         }
         jobs.remember(("jobs".into(), "42".into()), "a");
-        let reader = bus.broadcast(&jobs.topic).await.unwrap();
-        Self { sender, reader }
+        let reader = bus.job_calls(&jobs.topic, "a").await.unwrap();
+        (Self { sender, reader }, bus)
     }
 
     fn request(&self, method: &str) -> tokio::task::JoinHandle<String> {
@@ -144,6 +152,48 @@ async fn all_oversized_lists_report_servers_unavailable() {
     let response = response.await.unwrap();
     assert!(response.starts_with("HTTP/1.1 503"));
     assert!(response.contains("servers_unavailable"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rabbit_cached_poll_skips_peers_then_broadcasts_after_timeout() {
+    let (p, bus) = TestPortal::setup(Duration::ZERO, true).await;
+    let topic = &p.sender.jobs.as_ref().unwrap().topic;
+    let peer = bus.job_calls(topic, "b").await.unwrap();
+    let response = p.request("GET");
+    let direct = p.next(Some("a")).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), peer.recv())
+            .await
+            .is_err()
+    );
+    let fallback = p.next(None).await;
+    let copy = tokio::time::timeout(Duration::from_secs(1), peer.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(RequestEnvelope::from_delivery(&copy).unwrap().id, fallback);
+    assert_ne!(direct, fallback);
+    assert!(p.answer(fallback, "b", Verdict::Owner));
+    assert!(response.await.unwrap().ends_with("b"));
+
+    // The next status check must use the newly discovered owner.
+    let response = p.request("GET");
+    let d = tokio::time::timeout(Duration::from_secs(1), peer.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(d.headers.get_str(POLL_OWNER), Some("b"));
+    assert!(p.answer(
+        RequestEnvelope::from_delivery(&d).unwrap().id,
+        "b",
+        Verdict::Owner
+    ));
+    assert!(response.await.unwrap().ends_with("b"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), p.reader.recv())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test(start_paused = true)]
