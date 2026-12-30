@@ -3,8 +3,9 @@
 
 //! Calls about a job that exists, on the processor.
 //!
-//! The jobs topic is read whole by every processor: a call about a job
-//! reaches all of them, and each checks its local media servers. A call for one job is preceded by the route's probe, a read-only
+//! Discovery reaches every processor. RabbitMQ delivers a cached status poll
+//! to the owner's queue only. Kafka readers filter polls by processor ID.
+//! A call for one job is preceded by the route's probe, a read-only
 //! request that tells whether this server holds the job; only the server that
 //! does is sent the call itself, so a cancel or a delete never reaches a
 //! server it is not for. Every processor reports a [`Verdict`], and the sender

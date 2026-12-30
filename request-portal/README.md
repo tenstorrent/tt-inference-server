@@ -242,13 +242,15 @@ will be senders (the default is 32). `sender.instance_id` (e.g. `${HOSTNAME}`) m
 
 ### Jobs
 
+For [RabbitMQ job routing](RABBITMQ.md#job-calls-and-heartbeats), cached status polls go
+directly to the known processor. The broadcast flow below describes discovery.
+
 An inference server keeps its jobs in its own memory. With more than one server, a call about a
 job (status, download, cancel, delete) has to be answered by the server that accepted the job,
 and nothing in front of the servers knows which one that is.
 
-The portal answers it without another component, on one condition: **one processor runs next to
-each inference server** (its `upstreams.<name>.url` is that server, not a Service in front of all
-of them). Then:
+Assign each server to one processor. Configure its local pool with direct server URLs
+in `upstreams.<name>.url` and `additional_urls` so each server can be queried individually.
 
 ```text
   caller ──► sender ──► jobs topic ──► every processor ──► its own inference server
@@ -257,8 +259,7 @@ of them). Then:
 ```
 
 - A request that no `routes` entry takes and that matches a path under `jobs.routes` is a job
-  call. The sender puts it on `jobs.topic`, which **every** processor reads whole (no consumer
-  group), so it reaches all of them.
+  call. Discovery uses `jobs.topic` to reach every processor.
 - Each processor asks its server the route's `probe` (a read-only `GET`, e.g.
   `/v1/jobs/{job}`). `2xx` means the job is here: only then does the processor send the call
   itself, so **a cancel or a delete never reaches a server it is not for**. A status poll is its

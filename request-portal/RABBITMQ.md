@@ -31,6 +31,17 @@ Do not provision a shared task queue for this key. Job calls use push delivery
 and a separate concurrency limit of 16 per processor. New video submissions,
 including `i2v` and `ref2va`, still go to `request-portal.video`.
 
+Each processor binds the **same exclusive queue** to a second key,
+`<jobs.topic>:<processor.instance_id>`, before its first heartbeat. Use unique
+processor IDs and keep the combined key within 255 bytes. For example, a
+cached status GET for `processor-dc1` goes to `request-portal.jobs:processor-dc1`.
+Only that processor receives it. A miss, unknown ownership or timeout triggers
+discovery on `request-portal.jobs` within the remaining request deadline.
+The default targeted wait is at most 250 ms and half the remaining time.
+An authorization denial is final. Heartbeats, lists, downloads, cancellation
+and deletion continue on the shared key. Upgrade processors before senders
+so both bindings exist when senders start targeting cached owners.
+
 ## Pulling generation requests
 
 The sender publishes a persistent request to a shared quorum queue. Each data
