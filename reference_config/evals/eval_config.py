@@ -14540,7 +14540,7 @@ _eval_config_list = [
                     dataset="terminal-bench/terminal-bench",
                     dataset_ref=TERMINAL_BENCH_4_1_DATASET_REF,
                     agent="mini-swe-agent",
-                    n_concurrent_trials=3,
+                    n_concurrent_trials=6,
                     n_attempts=1,
                     n_attempts_map={EvalLimitMode.CI_LONG: 3},
                     n_tasks=len(TERMINAL_BENCH_4_1_TASKS),
@@ -14584,8 +14584,8 @@ _eval_config_list = [
                     agent="tau3_llm_agent",
                     agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
                     task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
-                    # Agent, user simulator and verifier share the 3 slots.
-                    n_concurrent_trials=3,
+                    # Six trials: the 1P/1D request concurrency.
+                    n_concurrent_trials=6,
                     n_attempts=1,
                     n_tasks=97,
                     override_cpus=4,
