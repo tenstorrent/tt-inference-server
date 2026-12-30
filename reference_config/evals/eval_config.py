@@ -15556,6 +15556,11 @@ _eval_config_list = [
             # to the served 1048576 context less that output, terminus-2 with interleaved thinking and at most 250
             # turns, 2 h per task (no drawn task's own limit is longer), 4 at a time; DeepSWE with mini-swe-agent
             # 2.4.6, no step limit, each task's own 3 h, 6 at a time.
+            # Gates: CI grades the verifier's raw solve count against min_solved (3 of 10, 11 of 20). The release
+            # gate counts audited solves, and that audit is manual, not graded by CI: after each full release run
+            # the release driver reads every solved trial and does not count one that reached the answer through
+            # its environment (git history, solution or test files, network). The audited counts are in this
+            # model's TTI PR (#5824); a release passes only when they meet the same gates.
             _MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK,
             _qb2_deepswe_task(
                 sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
