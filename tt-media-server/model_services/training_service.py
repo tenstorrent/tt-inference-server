@@ -86,9 +86,9 @@ def holds_lora_state(checkpoint_path: str) -> bool:
     job = user.get("job")
     if not isinstance(job, dict):
         return False
-    training = job.get("training_config")
-    sft = training.get("sft_config") if isinstance(training, dict) else None
-    return isinstance(sft, dict) and sft.get("lora") is not None
+    if job.get("schema_version") != 1:
+        return False
+    return job.get("lora") is not None
 
 
 def _json_safe(value):

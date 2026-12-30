@@ -340,9 +340,9 @@ class TestExportSubprocess:
                     "version": 2,
                     "user": {
                         "job": {
-                            "training_config": {
-                                "sft_config": {"lora": {"r": 4, "alpha": 8}}
-                            }
+                            "schema_version": 1,
+                            "strategy": "sft",
+                            "lora": {"r": 4, "alpha": 8},
                         }
                     },
                 }
