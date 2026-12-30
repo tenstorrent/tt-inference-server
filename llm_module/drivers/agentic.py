@@ -24,7 +24,11 @@ from llm_module.request_overrides import (
 from ..agentic import automation_bench
 from ..agentic.harbor import HarborRunConfig, harbor_python, run as run_harbor
 from ..agentic.agent_no_network import prepare_agent_no_network_dataset
-from ..agentic.task_git_reset import prepare_task_git_reset_dataset
+from ..agentic.task_git_reset import (
+    check_environment,
+    check_harbor_docker_waits,
+    prepare_task_git_reset_dataset,
+)
 from ..agentic.dataset_task_names import TaskNamesNotFoundError, check_task_names
 from ..agentic.local_datasets import prepare_local_dataset
 from ..config import DriverContext, LLMRunConfig, ServerConnection
@@ -482,6 +486,10 @@ def _task_git_reset_config(
         raise ValueError("task_git_reset and agent_no_network cannot be combined")
     if run_config.exclude_task_names:
         raise ValueError("task_git_reset takes exact task_names, no excludes")
+    # Before any download or trial: only an environment that starts the agent
+    # after main's healthcheck keeps the reset ahead of the agent.
+    check_environment(run_config.environment_type)
+    check_harbor_docker_waits(harbor_python(run_config))
     dataset_path, local_names = prepare_task_git_reset_dataset(
         run_config.dataset,
         run_config.dataset_ref,
