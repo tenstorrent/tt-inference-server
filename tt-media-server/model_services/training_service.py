@@ -25,9 +25,11 @@ from domain.adapter_merge_request import AdapterMergeRequest
 from domain.training_request import TrainingRequest
 from fastapi import HTTPException
 from typing import Optional
-from utils.adapter_merge_utils import run_merge_subprocess
 from utils.job_manager import JobFailure
-from utils.model_export_utils import run_export_subprocess_async
+from utils.model_export_utils import (
+    run_export_subprocess_async,
+    run_merge_subprocess_async,
+)
 
 
 MERGE_INFO_FILE_NAME = "merge_info.json"
@@ -86,9 +88,10 @@ def holds_lora_state(checkpoint_path: str) -> bool:
     job = user.get("job")
     if not isinstance(job, dict):
         return False
-    if job.get("schema_version") != 1:
+    version = job.get("schema_version")
+    if type(version) is not int or version != 1:
         return False
-    return job.get("lora") is not None
+    return isinstance(job.get("lora"), dict)
 
 
 def _json_safe(value):
@@ -122,7 +125,9 @@ class TrainingService(BaseJobService):
         super().__init__()
 
     def _has_unfinished_ttml_export(self) -> bool:
-        """Whether any ttml-backed export job is still queued or running."""
+        """Whether any ttml-backed export job is still queued, running, or terminating."""
+        if self._model_export_lock.locked():
+            return True
         if not self._active_ttml_export_jobs:
             return False
         if not hasattr(self._job_manager, "get_job_metadata"):
@@ -383,16 +388,11 @@ class TrainingService(BaseJobService):
                 # training jobs are not blocked during the CPU-only merge phase.
                 self._active_ttml_export_jobs.discard(request._task_id)
             async with self._adapter_merge_lock:
-                loop = asyncio.get_running_loop()
                 try:
-                    await loop.run_in_executor(
-                        None,
-                        functools.partial(
-                            run_merge_subprocess,
-                            self._base_model_hf_repo_id,
-                            temp_adapter_dir,
-                            request._output_model_path,
-                        ),
+                    await run_merge_subprocess_async(
+                        self._base_model_hf_repo_id,
+                        temp_adapter_dir,
+                        request._output_model_path,
                     )
                     self._write_merge_info(request)
                 except BaseException:
@@ -449,16 +449,11 @@ class TrainingService(BaseJobService):
         """
         async with self._adapter_merge_lock:
             self.logger.info(f"Starting adapter merge for job {request._task_id}")
-            loop = asyncio.get_running_loop()
             try:
-                await loop.run_in_executor(
-                    None,
-                    functools.partial(
-                        run_merge_subprocess,
-                        self._base_model_hf_repo_id,
-                        request._adapter_path,
-                        request._output_model_path,
-                    ),
+                await run_merge_subprocess_async(
+                    self._base_model_hf_repo_id,
+                    request._adapter_path,
+                    request._output_model_path,
                 )
                 # Written last, in the parent, so its presence marks the checkpoint
                 # fully complete and records provenance for `list_merged_checkpoints`.

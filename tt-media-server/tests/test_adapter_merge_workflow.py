@@ -18,7 +18,7 @@ from config.constants import ModelNames, SupportedModels
 BASE_REPO = SupportedModels.LLAMA_3_1_8B.value
 
 
-def fake_run_merge_subprocess(
+async def fake_run_merge_subprocess(
     base_model_name,
     adapter_path,
     output_dir,
@@ -131,7 +131,7 @@ async def test_adapter_merge_workflow_end_to_end(tmp_path, monkeypatch):
         # Route the heavy merge (normally a 4.x-venv subprocess) to a stub.
         stack.enter_context(
             patch(
-                "model_services.training_service.run_merge_subprocess",
+                "model_services.training_service.run_merge_subprocess_async",
                 fake_run_merge_subprocess,
             )
         )

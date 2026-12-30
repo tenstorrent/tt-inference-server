@@ -385,7 +385,7 @@ class TestExportSubprocess:
             with open(os.path.join(temp_dir, "adapter_config.json"), "w") as f:
                 f.write("{}")
 
-        def fake_merge(base, temp_dir, out_dir):
+        async def fake_merge(base, temp_dir, out_dir):
             assert temp_dir == seen_temp_dirs[0]
             assert not service._active_ttml_export_jobs
             os.makedirs(out_dir, exist_ok=True)
@@ -395,7 +395,7 @@ class TestExportSubprocess:
             "model_services.training_service.run_export_subprocess_async",
             side_effect=fake_export,
         ), patch(
-            "model_services.training_service.run_merge_subprocess",
+            "model_services.training_service.run_merge_subprocess_async",
             side_effect=fake_merge,
         ):
             assert (
@@ -406,6 +406,29 @@ class TestExportSubprocess:
         assert os.path.isfile(
             os.path.join(request._output_model_path, MERGE_INFO_FILE_NAME)
         )
+
+        # Negative holds_lora_state cases: bool/wrong schema_version and non-dict lora.
+        from model_services.training_service import holds_lora_state
+
+        bad_ckpt = tmp_path / "bad-lora-tt"
+        (bad_ckpt / "state").mkdir(parents=True)
+        for bad_job in (
+            {"schema_version": True, "lora": {"r": 4}},
+            {"schema_version": 2, "lora": {"r": 4}},
+            {"schema_version": 1, "lora": None},
+            {"schema_version": 1, "lora": False},
+        ):
+            (bad_ckpt / "state" / "header.json").write_text(
+                json.dumps(
+                    {"format": "ttml.dcp", "version": 2, "user": {"job": bad_job}}
+                )
+            )
+            assert holds_lora_state(str(bad_ckpt)) is False
+
+        # _has_unfinished_ttml_export stays True while _model_export_lock is held
+        # (e.g. during stuck-job force-cancel teardown after metadata flips to failed).
+        async with service._model_export_lock:
+            assert service._has_unfinished_ttml_export() is True
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
