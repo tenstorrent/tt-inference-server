@@ -12,6 +12,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
@@ -29,6 +31,7 @@ from workflows.model_spec import (
 )
 from workflows.run_docker_server import (
     generate_docker_run_command,
+    generate_docker_volume_name,
     _vllm_override_cli_args,
     _RESERVED_WRAPPER_FLAGS,
 )
@@ -43,6 +46,31 @@ from workflows.workflow_types import (
 # A tiny public HF model (~500KB, no auth required) for testing
 TINY_HF_REPO = "hf-internal-testing/tiny-random-gpt2"
 TINY_MODEL_NAME = "tiny-random-gpt2"
+TINY_HF_CACHE_DIR = "models--hf-internal-testing--tiny-random-gpt2"
+TINY_WEIGHT_FILES = ("config.json", "tokenizer.json", "model.safetensors")
+
+# The real subprocess.run, kept before mock_system_calls patches it: the fake
+# docker CLI in TestSetupHostRunSetup runs the volume listing script with it.
+_REAL_SUBPROCESS_RUN = subprocess.run
+
+
+def _write_files(root, names):
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("present")
+
+
+def _hf_cache_snapshot(repo_dir, revision, files):
+    """Lay out a Hugging Face cache entry: snapshot files link to blobs."""
+    snapshot = repo_dir / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    (repo_dir / "blobs").mkdir()
+    for name, content in files.items():
+        blob = repo_dir / "blobs" / f"blob-{name}"
+        blob.write_text(content)
+        (snapshot / name).symlink_to(Path("../..") / "blobs" / blob.name)
+    return snapshot
 
 
 @pytest.fixture
@@ -434,6 +462,411 @@ class TestSetupHostRunSetup:
 
         assert setup_config.host_model_volume_root is None
         assert setup_config.host_model_weights_mount_dir is None
+
+    @staticmethod
+    def _hf_models_api(gated):
+        body = {"gated": gated, "siblings": [{"rfilename": "config.json"}]}
+        return lambda url, **kwargs: (json.dumps(body).encode(), 200, {})
+
+    @staticmethod
+    def _docker_volume(mock_system_calls, volume_dir=None, run=None):
+        """Stand in for the docker CLI. `docker volume inspect` finds the
+        model's volume only when volume_dir is given. `docker run` raises or
+        returns `run` when given; otherwise it runs the volume listing script
+        with this Python, volume_dir standing in for the mounted cache_root."""
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:3] == ["docker", "volume", "inspect"]:
+                return MagicMock(returncode=0 if volume_dir else 1)
+            if cmd[:2] == ["docker", "run"]:
+                if isinstance(run, BaseException):
+                    raise run
+                if run is not None:
+                    return run
+                script, _cache_root, *script_args = cmd[cmd.index("-c") + 1 :]
+                return _REAL_SUBPROCESS_RUN(
+                    [sys.executable, "-c", script, str(volume_dir), *script_args],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            return MagicMock(returncode=0)
+
+        mock_system_calls["subprocess"].side_effect = fake_run
+
+    @staticmethod
+    def _docker_commands(mock_system_calls, *prefix):
+        calls = mock_system_calls["subprocess"].call_args_list
+        return [c.args[0] for c in calls if c.args[0][: len(prefix)] == list(prefix)]
+
+    def test_default_mode_gated_repo_without_token_fails_early(
+        self, tiny_model_spec, mock_system_calls
+    ):
+        """Default mode: the container downloads the weights, so a gated repo
+        with no token must fail in setup_host, not at container startup."""
+        self._docker_volume(mock_system_calls)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+        assert [c.args[0] for c in mock_http.call_args_list] == [
+            f"https://huggingface.co/api/models/{tiny_model_spec.hf_weights_repo}"
+        ]
+
+    def test_default_mode_public_repo_without_token_passes(
+        self, tiny_model_spec, mock_system_calls
+    ):
+        """Default mode: a public repo still deploys with no token."""
+        self._docker_volume(mock_system_calls)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated=False)
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            setup_config = setup_host(
+                model_spec=tiny_model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="",
+                automatic_setup=True,
+            )
+
+        assert setup_config.host_model_volume_root is None
+        assert mock_http.call_count == 1
+
+    @pytest.mark.parametrize("hf_token", ["", "hf_fake_token_for_tests"])
+    def test_default_mode_volume_with_weights_survives_hf_outage(
+        self, tiny_model_spec, mock_system_calls, temp_dir, hf_token
+    ):
+        """Restart: the volume holds the complete weights an earlier launch
+        downloaded, which the container falls back to when HF is unreachable,
+        so an HF outage must not abort setup."""
+        volume_dir = temp_dir / "volume"
+        _write_files(volume_dir / "weights" / TINY_MODEL_NAME, TINY_WEIGHT_FILES)
+        self._docker_volume(mock_system_calls, volume_dir=volume_dir)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = Exception("Hugging Face is unreachable")
+
+        with patch.dict(os.environ, {"HF_TOKEN": hf_token}):
+            setup_host(
+                model_spec=tiny_model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token=hf_token,
+                automatic_setup=True,
+            )
+
+        mock_http.assert_not_called()
+        # The volume read is the one the container mounts as cache_root: read
+        # only, offline, from the local model image, bounded by a timeout.
+        volume = generate_docker_volume_name(tiny_model_spec)
+        assert self._docker_commands(mock_system_calls, "docker", "volume") == [
+            ["docker", "volume", "inspect", volume]
+        ]
+        (run,) = self._docker_commands(mock_system_calls, "docker", "run")
+        assert f"{volume}:/home/container_app_user/cache_root:ro" in run
+        assert tiny_model_spec.docker_image in run
+        for flag, value in [("--pull", "never"), ("--network", "none")]:
+            assert run[run.index(flag) + 1] == value
+        assert "--rm" in run
+        (run_call,) = [
+            c
+            for c in mock_system_calls["subprocess"].call_args_list
+            if c.args[0] == run
+        ]
+        assert run_call.kwargs["timeout"] > 0
+
+    @pytest.mark.parametrize(
+        "weight_files",
+        [
+            pytest.param(None, id="empty-volume"),
+            pytest.param([], id="empty-weights-dir"),
+            pytest.param(
+                [
+                    "config.json",
+                    "tokenizer.json",
+                    ".cache/huggingface/download/model.safetensors.incomplete",
+                ],
+                id="interrupted-download",
+            ),
+            pytest.param(["config.json", "model.safetensors"], id="no-tokenizer"),
+        ],
+    )
+    def test_default_mode_volume_without_usable_weights_keeps_hf_check(
+        self, tiny_model_spec, mock_system_calls, temp_dir, weight_files
+    ):
+        """An existing volume is not a usable one: an --interactive launch or a
+        failed startup leaves it empty or partial, and the container would then
+        fail on a gated repo without credentials. The check still runs."""
+        volume_dir = temp_dir / "volume"
+        volume_dir.mkdir()
+        if weight_files is not None:
+            weights_dir = volume_dir / "weights" / TINY_MODEL_NAME
+            weights_dir.mkdir(parents=True)
+            _write_files(weights_dir, weight_files)
+        self._docker_volume(mock_system_calls, volume_dir=volume_dir)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+        assert mock_http.call_count == 1
+        assert len(self._docker_commands(mock_system_calls, "docker", "run")) == 1
+
+    @pytest.mark.parametrize("shard_state", ["complete", "missing", "broken-link"])
+    def test_pinned_volume_snapshot_needs_every_indexed_shard(
+        self, tiny_model_spec, mock_system_calls, temp_dir, shard_state
+    ):
+        """A pinned checkpoint sits in the volume's HF cache (weights/hub),
+        which the container uses offline. It counts only with every shard its
+        index names, as for a pinned checkpoint on the host."""
+        revision = "a" * 40
+        tiny_model_spec.device_model_spec.vllm_args.update(
+            revision=revision, tokenizer_revision=revision
+        )
+        shards = ["model-1.safetensors", "model-2.safetensors"]
+        files = {name: "present" for name in ["config.json", "tokenizer.json", *shards]}
+        files["model.safetensors.index.json"] = json.dumps(
+            {"weight_map": {"a": shards[0], "b": shards[1]}}
+        )
+        if shard_state == "missing":
+            del files[shards[1]]
+        volume_dir = temp_dir / "volume"
+        repo_dir = volume_dir / "weights" / "hub" / TINY_HF_CACHE_DIR
+        _hf_cache_snapshot(repo_dir, revision, files)
+        if shard_state == "broken-link":
+            (repo_dir / "blobs" / f"blob-{shards[1]}").unlink()
+        self._docker_volume(mock_system_calls, volume_dir=volume_dir)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = Exception("Hugging Face is unreachable")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            if shard_state == "complete":
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+            else:
+                with pytest.raises(AssertionError, match="HF_TOKEN validation"):
+                    setup_host(
+                        model_spec=tiny_model_spec,
+                        jwt_secret="test_jwt_secret_123",
+                        hf_token="",
+                        automatic_setup=True,
+                    )
+
+        assert mock_http.call_count == (0 if shard_state == "complete" else 1)
+
+    @pytest.mark.parametrize("unfinished_blob", [False, True])
+    def test_media_volume_hf_cache_decides_hf_check(
+        self, training_model_spec, mock_system_calls, temp_dir, unfinished_blob
+    ):
+        """tt-media-server keeps weights in the volume's HF cache
+        (cache_root/huggingface), and offline loads use the snapshot refs/main
+        names. A blob still being downloaded means the check runs."""
+        revision = "b" * 40
+        volume_dir = temp_dir / "volume"
+        repo_dir = volume_dir / "huggingface" / "hub" / TINY_HF_CACHE_DIR
+        _hf_cache_snapshot(
+            repo_dir, revision, {name: "present" for name in TINY_WEIGHT_FILES}
+        )
+        (repo_dir / "refs").mkdir()
+        (repo_dir / "refs" / "main").write_text(revision)
+        if unfinished_blob:
+            (repo_dir / "blobs" / "0123abcd.incomplete").write_bytes(b"\0")
+        self._docker_volume(mock_system_calls, volume_dir=volume_dir)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = Exception("Hugging Face is unreachable")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            if unfinished_blob:
+                with pytest.raises(AssertionError, match="HF_TOKEN validation"):
+                    setup_host(
+                        model_spec=training_model_spec,
+                        jwt_secret="test_jwt_secret_123",
+                        hf_token="",
+                        automatic_setup=True,
+                    )
+            else:
+                setup_host(
+                    model_spec=training_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+        assert mock_http.call_count == (1 if unfinished_blob else 0)
+
+    @pytest.mark.parametrize(
+        "docker_run",
+        [
+            pytest.param(PermissionError("docker"), id="docker-not-runnable"),
+            pytest.param(subprocess.TimeoutExpired("docker", 30), id="timeout"),
+            pytest.param(
+                MagicMock(
+                    returncode=125,
+                    stdout="",
+                    stderr="Unable to find image 'test-image:latest' locally",
+                ),
+                id="image-not-local",
+            ),
+            pytest.param(
+                MagicMock(
+                    returncode=1,
+                    stdout="",
+                    stderr="Cannot connect to the Docker daemon",
+                ),
+                id="daemon-unavailable",
+            ),
+            pytest.param(
+                MagicMock(returncode=0, stdout="not json", stderr=""),
+                id="unexpected-output",
+            ),
+        ],
+    )
+    def test_volume_read_failure_keeps_hf_check(
+        self, tiny_model_spec, mock_system_calls, temp_dir, docker_run
+    ):
+        """If the volume cannot be read, its weights do not count, complete or
+        not: the check runs as before."""
+        volume_dir = temp_dir / "volume"
+        _write_files(volume_dir / "weights" / TINY_MODEL_NAME, TINY_WEIGHT_FILES)
+        self._docker_volume(mock_system_calls, volume_dir=volume_dir, run=docker_run)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+        assert mock_http.call_count == 1
+
+    def test_default_mode_new_volume_hf_outage_fails_early(
+        self, tiny_model_spec, mock_system_calls
+    ):
+        """First launch: the container has to download, so the early check
+        still runs and an unreachable HF fails setup."""
+        self._docker_volume(mock_system_calls)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = Exception("Hugging Face is unreachable")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+        assert mock_http.call_count == 1
+        # Nothing mounts the missing volume: `docker run` would create it.
+        assert self._docker_commands(mock_system_calls, "docker", "run") == []
+
+    @pytest.mark.parametrize(
+        "error",
+        [FileNotFoundError("docker"), subprocess.TimeoutExpired("docker", 5)],
+    )
+    def test_docker_volume_lookup_failure_keeps_hf_check(
+        self, tiny_model_spec, mock_system_calls, error
+    ):
+        """If the volume cannot be looked up, assume a download is needed."""
+        mock_system_calls["subprocess"].side_effect = error
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with pytest.raises(AssertionError, match="HF_TOKEN validation failed"):
+                setup_host(
+                    model_spec=tiny_model_spec,
+                    jwt_secret="test_jwt_secret_123",
+                    hf_token="",
+                    automatic_setup=True,
+                )
+
+    @pytest.mark.parametrize("spec", ["tiny_model_spec", "training_model_spec"])
+    def test_interactive_mode_skips_hf_check(self, request, spec, mock_system_calls):
+        """--interactive starts the container for manual setup (`sleep infinity`
+        for media models), so a gated repo without HF_TOKEN must not block it
+        and nothing prompts for a token."""
+        model_spec = request.getfixturevalue(spec)
+        self._docker_volume(mock_system_calls)
+        mock_http = mock_system_calls["http_request"]
+        mock_http.side_effect = self._hf_models_api(gated="manual")
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}), patch(
+            "workflows.setup_host.can_prompt_interactively", return_value=True
+        ), patch(
+            "workflows.setup_host.getpass.getpass",
+            side_effect=AssertionError("prompted for HF_TOKEN"),
+        ):
+            setup_host(
+                model_spec=model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="",
+                interactive=True,
+            )
+
+        mock_http.assert_not_called()
+
+    def test_weights_on_host_do_not_contact_hf(
+        self, tiny_model_spec, temp_dir, mock_system_calls
+    ):
+        """Complete weights on the host need no download, so run_setup makes
+        no HF call (restarts keep working offline)."""
+        weights_dir = temp_dir / "pre_downloaded"
+        weights_dir.mkdir()
+        (weights_dir / "config.json").write_text("{}")
+        (weights_dir / "tokenizer.json").write_text("{}")
+        (weights_dir / "model.safetensors").write_bytes(b"\x00" * 16)
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}):
+            setup_host(
+                model_spec=tiny_model_spec,
+                jwt_secret="test_jwt_secret_123",
+                hf_token="",
+                automatic_setup=True,
+                host_weights_dir=str(weights_dir),
+            )
+
+        mock_system_calls["http_request"].assert_not_called()
+
+    def test_container_downloads_hf_weights_by_mode(
+        self, tiny_model_spec, training_model_spec, temp_dir
+    ):
+        """The HF access check runs exactly when the container, not the
+        host, fetches the weights."""
+
+        def downloads(spec, **kwargs):
+            manager = HostSetupManager(model_spec=spec, automatic=True, **kwargs)
+            return manager._container_downloads_hf_weights()
+
+        volume = str(temp_dir / "persistent_volume")
+        assert downloads(tiny_model_spec)
+        assert downloads(training_model_spec, host_volume=volume)
+        assert not downloads(tiny_model_spec, host_volume=volume)
+        assert not downloads(tiny_model_spec, host_hf_cache=str(temp_dir / "hf"))
+        assert not downloads(tiny_model_spec, host_weights_dir=str(temp_dir / "w"))
+        assert not downloads(tiny_model_spec, package_provides_weights=True)
 
     def test_admitted_package_skips_hf_weight_setup_and_ram_heuristic(
         self, tiny_model_spec, temp_dir

@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -27,11 +28,18 @@ if project_root not in sys.path:
 from utils.pinned_artifacts import get_pinned_revision
 from workflows.model_spec import ModelSpec
 from workflows.utils import (
+    can_prompt_interactively,
     get_default_persistent_volume_root,
     resolve_hf_snapshot_dir,
+    write_dotenv,
 )
 from workflows.validate_setup import _try_fix_path_permissions_for_uid
-from workflows.workflow_types import ModelSource, ModelType, WorkflowVenvType
+from workflows.workflow_types import (
+    InferenceEngine,
+    ModelSource,
+    ModelType,
+    WorkflowVenvType,
+)
 from workflows.workflow_venvs import VENV_CONFIGS
 
 logger = logging.getLogger("run_log")
@@ -99,6 +107,68 @@ def _missing_spec_files(model_spec: ModelSpec, weights_dir: Path) -> list:
         str(p.relative_to(weights_dir)) for p in weights_dir.rglob("*.incomplete")
     )
     return missing
+
+
+# Runs with python3 in a throwaway container of the model's image, the model's
+# Docker volume mounted read-only (see _docker_volume_has_usable_weights).
+# args: cache_root, then candidate dirs relative to cache_root. For each
+# candidate that exists it prints the files there with their sizes (links
+# followed, a broken one left out), the text of its checkpoint indexes
+# (*.index.json), and, for a Hugging Face cache, any blob still being
+# downloaded. For a Hugging Face cache the candidate is the snapshot refs/main
+# names, as offline loads use.
+_VOLUME_WEIGHTS_LISTING_SCRIPT = """
+import json
+import os
+import sys
+
+cache_root, candidates = sys.argv[1], sys.argv[2:]
+found = {}
+for candidate in candidates:
+    path = os.path.join(cache_root, candidate)
+    partial = []
+    ref = os.path.join(path, "refs", "main")
+    if os.path.isfile(ref):
+        blobs = os.path.join(path, "blobs")
+        if os.path.isdir(blobs):
+            partial = [n for n in os.listdir(blobs) if n.endswith(".incomplete")]
+        with open(ref) as handle:
+            path = os.path.join(path, "snapshots", handle.read().strip())
+    if not os.path.isdir(path):
+        continue
+    files = {}
+    for dirpath, _, filenames in os.walk(path):
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            try:
+                files[os.path.relpath(full, path)] = os.stat(full).st_size
+            except OSError:
+                continue
+    indexes = {}
+    for name in files:
+        if name.endswith(".index.json") and os.sep not in name:
+            with open(os.path.join(path, name)) as handle:
+                indexes[name] = handle.read()
+    found[candidate] = {"files": files, "indexes": indexes, "partial": partial}
+print(json.dumps(found))
+""".strip()
+
+
+def _mirror_volume_listing(root: Path, listing: dict) -> None:
+    """Lay out a listing from _VOLUME_WEIGHTS_LISTING_SCRIPT under root as
+    placeholder files: one byte for a non-empty file, none for an empty one,
+    and the real checkpoint indexes. That is all check_model_weights_dir reads."""
+    root.mkdir(parents=True, exist_ok=True)
+    for name, size in listing["files"].items():
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" if size else b"")
+    for name, text in listing["indexes"].items():
+        if (root / name).is_file():  # laid out above
+            (root / name).write_text(text)
 
 
 @dataclass
@@ -361,12 +431,12 @@ class SetupConfig:
 
 
 def http_request(
-    url: str, method: str = "GET", headers: Dict[str, str] = None
+    url: str, method: str = "GET", headers: Dict[str, str] = None, timeout: float = 30
 ) -> Tuple[bytes, int, dict]:
     headers = headers or {}
     req = urllib.request.Request(url, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read(), resp.getcode(), dict(resp.headers)
     except urllib.error.HTTPError as e:
         return e.read(), e.getcode(), dict(e.headers)
@@ -388,9 +458,11 @@ class HostSetupManager:
         image_user: str = None,
         local_server: bool = False,
         package_provides_weights: bool = False,
+        interactive: bool = False,
     ):
         self.model_spec = model_spec
         self.automatic = automatic
+        self.interactive = interactive
         self.setup_config = SetupConfig(
             model_spec=model_spec,
             host_volume=host_volume,
@@ -608,6 +680,158 @@ class HostSetupManager:
         else:
             raise ValueError("⛔ Invalid model source.")
 
+    def _container_downloads_hf_weights(self) -> bool:
+        """True when the container, not the host, downloads the weights from
+        Hugging Face, so check_setup() passes with no weights on the host."""
+        config = self.setup_config
+        if config.model_source != ModelSource.HUGGINGFACE.value:
+            return False
+        if config.host_hf_cache or config.host_weights_dir:
+            return False
+        if config.host_model_volume_root:
+            return self.model_spec.model_type == ModelType.TRAINING
+        return True
+
+    def _docker_volume_exists(self) -> bool:
+        """True when this model's named Docker volume already exists."""
+        try:
+            result = subprocess.run(
+                ["docker", "volume", "inspect", self.setup_config.docker_volume_name],
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0
+
+    def _volume_weights_dirs(self) -> list:
+        """Where, relative to cache_root, the container keeps the weights it
+        downloads and loads them from when Hugging Face cannot be reached."""
+        spec = self.model_spec
+        if spec.inference_engine == InferenceEngine.VLLM.value:
+            revision = get_pinned_revision(spec)
+            if revision:
+                # ensure_weights_available: snapshot_download into weights/hub;
+                # offline, huggingface_hub returns this pinned snapshot.
+                return [
+                    str(
+                        _pinned_snapshot(
+                            Path("weights/hub"), spec.hf_model_repo, revision
+                        )
+                    )
+                ]
+            # ensure_weights_available: downloads into weights/<model_name> and
+            # uses what is there when the hub is unreachable.
+            return [f"weights/{spec.model_name}"]
+        if spec.inference_engine in (
+            InferenceEngine.MEDIA.value,
+            InferenceEngine.FORGE.value,
+        ):
+            # tt-media-server: HF_HOME is cache_root/huggingface. Runners cache
+            # under hub/, HuggingFaceUtils.download_weights directly in HF_HOME.
+            repo = "models--" + spec.hf_weights_repo.replace("/", "--")
+            return [f"huggingface/hub/{repo}", f"huggingface/{repo}"]
+        return []
+
+    def _docker_volume_has_usable_weights(self) -> bool:
+        """True only when this model's Docker volume already holds complete
+        weights where the container falls back to them if Hugging Face cannot
+        be reached. Any doubt (no volume, Docker or the image not available, a
+        timeout, unexpected output) counts as no, so the access check runs."""
+        config = self.setup_config
+        volume = config.docker_volume_name
+        candidates = self._volume_weights_dirs()
+        # Look the volume up first: `docker run --volume` would create it.
+        if not candidates or not self._docker_volume_exists():
+            return False
+        # The volume is root-owned Docker storage, so read it the way
+        # collect_tt_triage_logs and the cache monitor do: a throwaway container
+        # of the model's image with the volume mounted read-only. --pull never:
+        # this check never downloads an image; without it locally, the access
+        # check runs as before.
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--user",
+            "0:0",
+            "--volume",
+            f"{volume}:{config.cache_root}:ro",
+            "--entrypoint",
+            "python3",
+            self.model_spec.docker_image,
+            "-c",
+            _VOLUME_WEIGHTS_LISTING_SCRIPT,
+            str(config.cache_root),
+            *candidates,
+        ]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=False, timeout=30
+            )
+            if result.returncode != 0:
+                raise ValueError(result.stderr.strip() or "docker run failed")
+            listings = json.loads(result.stdout)
+            if not isinstance(listings, dict):
+                raise ValueError(f"unexpected output: {result.stdout!r}")
+        except (OSError, subprocess.TimeoutExpired, TypeError, ValueError) as e:
+            logger.info(
+                f"Could not read Docker volume {volume} ({e}); "
+                "checking Hugging Face access."
+            )
+            return False
+
+        for candidate, listing in listings.items():
+            if listing.get("partial"):
+                logger.info(
+                    f"Docker volume {volume} has an unfinished download in "
+                    f"{candidate}: {listing['partial']}"
+                )
+                continue
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                mirror = Path(tmp_dir) / volume / candidate
+                _mirror_volume_listing(mirror, listing)
+                # The rules that judge weights on a --host-volume, which has
+                # the same layout, judge the named volume too.
+                if self.check_model_weights_dir(mirror):
+                    logger.info(
+                        f"Docker volume {volume} holds complete weights in "
+                        f"{candidate}; skipping the Hugging Face access check."
+                    )
+                    return True
+        logger.info(
+            f"Docker volume {volume} holds no complete weights for "
+            f"{self.model_spec.model_name}; checking Hugging Face access."
+        )
+        return False
+
+    def _needs_hf_access_check(self) -> bool:
+        """True when check_setup() passed but the container is about to
+        download the weights from Hugging Face, so HF access is checked first."""
+        if not self._container_downloads_hf_weights():
+            return False
+        if self.interactive:
+            # --interactive starts the container for manual setup (media models
+            # run `sleep infinity`), not to download weights. As in run.py's
+            # handle_secrets, no HF_TOKEN is expected then.
+            return False
+        if (
+            not self.setup_config.host_model_volume_root
+            and self._docker_volume_has_usable_weights()
+        ):
+            # The container falls back to these weights when Hugging Face
+            # cannot be reached. Skip the check, as for weights on the host, so
+            # restarts keep working during an HF outage. A volume that exists
+            # but is empty or partial (an --interactive launch, a failed
+            # startup) still gets the check.
+            return False
+        return True
+
     def check_disk_space(self) -> bool:
         if self.setup_config.model_source != ModelSource.HUGGINGFACE.value:
             return True
@@ -657,9 +881,25 @@ class HostSetupManager:
 
     def get_hf_env_vars(self):
         self.hf_token = self.hf_token or os.getenv("HF_TOKEN", "")
-        if not self.hf_token and not self.automatic:
-            self.hf_token = getpass.getpass("Enter your HF_TOKEN: ").strip()
+        # Prompt only on a real controlling terminal: headless callers (CI,
+        # systemd, TT-Studio's uvicorn worker) proceed without a token and
+        # check_hf_access decides — public repos pass anonymously, gated
+        # repos fail fast with an actionable error.
+        prompted = False
+        if not self.hf_token and not self.automatic and can_prompt_interactively():
+            self.hf_token = getpass.getpass(
+                "Enter your HF_TOKEN (leave empty for public models): "
+            ).strip()
+            prompted = bool(self.hf_token)
         assert self.check_hf_access(self.hf_token), "⛔ HF_TOKEN validation failed."
+        if self.hf_token:
+            # Later stages (weights download venv, docker env construction)
+            # read HF_TOKEN from the process env — export a prompted token.
+            os.environ["HF_TOKEN"] = self.hf_token
+        if prompted:
+            # The container gets secrets only through --env-file .env, so save
+            # the typed token there too (it is also not asked for again).
+            write_dotenv({"HF_TOKEN": self.hf_token})
 
         if self.setup_config.host_hf_cache:
             hf_home = Path(self.setup_config.host_hf_cache)
@@ -669,7 +909,52 @@ class HostSetupManager:
             logger.info(f"✅ HF_HOME set to {self.setup_config.host_hf_cache}")
 
     def check_hf_access(self, token: str) -> int:
-        if not token or not token.startswith("hf_"):
+        if not token:
+            # No token: usable iff the weights repo is public. The models API
+            # serves gated repos' metadata anonymously, so inspect the `gated`
+            # field rather than the HTTP status.
+            model_url = (
+                f"https://huggingface.co/api/models/{self.model_spec.hf_weights_repo}"
+            )
+            try:
+                data, status, _ = http_request(model_url)
+            except Exception:
+                # http_request already logged the underlying error.
+                logger.error(
+                    f"⛔ Could not reach Hugging Face to check "
+                    f"{self.model_spec.hf_weights_repo}. Check network "
+                    "connectivity, or set HF_TOKEN in .env or the environment."
+                )
+                return False
+            if status != 200:
+                logger.error(
+                    f"⛔ Could not look up {self.model_spec.hf_weights_repo} "
+                    f"on Hugging Face (HTTP {status})."
+                )
+                return False
+            try:
+                json_data = json.loads(data.decode("utf-8"))
+            except json.JSONDecodeError:
+                logger.error("⛔ Invalid JSON response from Hugging Face.")
+                return False
+            if json_data.get("gated"):
+                logger.error(
+                    f"⛔ {self.model_spec.hf_weights_repo} is a gated model and "
+                    "cannot be downloaded anonymously. Set HF_TOKEN in .env or "
+                    "the environment."
+                )
+                return False
+            if not json_data.get("siblings"):
+                logger.error("⛔ No files found in repository.")
+                return False
+            logger.info(
+                f"✅ No HF_TOKEN set — weights repo "
+                f"{self.model_spec.hf_weights_repo} is public, using anonymous "
+                "access. (Only the weights repo was checked; models that pull "
+                "additional gated assets at runtime may still need a token.)"
+            )
+            return True
+        if not token.startswith("hf_"):
             logger.error("⛔ Invalid HF_TOKEN.")
             return False
         data, status, _ = http_request(
@@ -744,7 +1029,7 @@ class HostSetupManager:
 
         if not self.jwt_secret:
             self.jwt_secret = os.getenv("JWT_SECRET", "")
-        if not self.jwt_secret and not self.automatic:
+        if not self.jwt_secret and not self.automatic and can_prompt_interactively():
             self.jwt_secret = getpass.getpass("Enter your JWT_SECRET: ").strip()
 
         assert self.jwt_secret, "⛔ JWT_SECRET cannot be empty."
@@ -818,14 +1103,19 @@ class HostSetupManager:
             )
             return
 
-        assert self.hf_token, "⛔ HF_TOKEN not set."
+        if not self.hf_token:
+            # check_hf_access already verified the repo is public; the `hf` CLI
+            # treats an empty HF_TOKEN env var as anonymous access.
+            logger.warning(
+                "HF_TOKEN not set — downloading weights anonymously (public repo)."
+            )
         if self.model_spec.repacked == 1:
             raise ValueError("⛔ Repacked models are not supported for Hugging Face.")
         # setup venv using uv
         venv_config = VENV_CONFIGS[WorkflowVenvType.HF_SETUP]
         venv_config.setup(model_spec=self.model_spec)
         os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
-        os.environ["HF_TOKEN"] = self.hf_token
+        os.environ["HF_TOKEN"] = self.hf_token or ""
         hf_exec = venv_config.venv_path / "bin" / "hf"
         assert hf_exec.exists(), (
             f"⛔ 'hf' CLI not found at: {hf_exec}. Check HF_SETUP venv installation."
@@ -1022,6 +1312,12 @@ class HostSetupManager:
             return
         setup_completed = self.check_setup()
         if setup_completed:
+            if self._needs_hf_access_check():
+                # Nothing to prepare on the host, but the container fetches the
+                # weights from Hugging Face on startup: check access now, so a
+                # gated repo without a usable token fails here and not at
+                # container startup.
+                self.get_hf_env_vars()
             return
         self.setup_model_environment()
         self.setup_weights()
@@ -1039,6 +1335,7 @@ def setup_host(
     image_user=None,
     local_server=False,
     package_provides_weights=False,
+    interactive=False,
 ):
     automatic = bool(automatic_setup)
 
@@ -1053,6 +1350,7 @@ def setup_host(
         image_user=image_user,
         local_server=local_server,
         package_provides_weights=package_provides_weights,
+        interactive=interactive,
     )
     manager.run_setup()
     return manager.setup_config
