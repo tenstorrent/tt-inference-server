@@ -4,7 +4,7 @@
 """GLM-5.4 on the Blaze d-gen P/D deployment on exabox (dev catalog, SUPER_CLUSTER).
 
 The deployment is tt-orchestration charts/ttop-pmix-disaggregated-dgen/values/values.glm54.yaml: two user slots per
-decode ring, a 131072-token window. 1P1D has one ring and 1P3D has three.
+decode ring, a 1M-token window. 1P1D has one ring and 1P3D has three.
 """
 
 import pytest
@@ -20,7 +20,8 @@ from workflows.utils import get_repo_root_path
 from workflows.workflow_types import DeviceTypes
 
 REPO = "zai-org/GLM-5.4"
-WINDOW = 131072
+WINDOW = 1048576
+PROMPT_LIMIT = 1044480  # prefill's admission limit, below the window so a prompt at the limit can answer
 SLOTS_PER_RING, RINGS = 2, 3
 
 
@@ -54,6 +55,7 @@ def test_the_qualification_tasks(tasks):
         "gpqa_diamond_cot_zeroshot",
         "terminal_bench_2_1",
         "tau3_bench_banking",
+        "chartqapro",  # image input: needs the encoder
     }
     for task in tasks.values():
         score = task.score
@@ -63,7 +65,7 @@ def test_the_qualification_tasks(tasks):
 def test_every_request_fits_the_window(tasks):
     longbench = tasks["longbench2_generate"]
     prompt = longbench.custom_dataset_kwargs["maximum_isl"]
-    assert prompt + longbench.gen_kwargs["max_gen_toks"] < WINDOW
+    assert prompt < PROMPT_LIMIT and prompt + longbench.gen_kwargs["max_gen_toks"] < WINDOW
     for name in ("longbench2_generate", "gpqa_diamond_cot_zeroshot"):
         assert tasks[name].model_kwargs["max_length"] <= WINDOW
         assert tasks[name].gen_kwargs["max_gen_toks"] < WINDOW
@@ -81,7 +83,7 @@ def test_the_agentic_tasks_talk_to_this_model(tasks):
 
 def test_the_tasks_carry_the_three_ring_concurrency(tasks):
     """The spec's max_concurrency lowers the lm-eval tasks to one ring; AGENTIC_MAX_CONCURRENT_TRIALS the agentic."""
-    for name in ("longbench2_generate", "gpqa_diamond_cot_zeroshot"):
+    for name in ("longbench2_generate", "gpqa_diamond_cot_zeroshot", "chartqapro"):
         assert tasks[name].max_concurrent == SLOTS_PER_RING * RINGS
     for name in ("terminal_bench_2_1", "tau3_bench_banking"):
         cfg = tasks[name].agentic_eval_config
@@ -91,7 +93,7 @@ def test_the_tasks_carry_the_three_ring_concurrency(tasks):
 def test_agentx(spec, monkeypatch):
     (run,) = get_agentic_traces_config(spec).runs
     assert run.trace_source == TraceSource.INFERENCEX_AGENTX
-    assert run.max_context_length == WINDOW
+    assert run.max_context_length == PROMPT_LIMIT
     assert run.concurrency == SLOTS_PER_RING
 
 
@@ -107,4 +109,4 @@ def test_the_benchmark_sweep_stays_in_the_window(spec):
     assert params
     assert all(p.isl + p.osl <= WINDOW for p in params)
     assert {p.max_concurrency for p in params} == {1, SLOTS_PER_RING}
-    assert max(p.isl for p in params) == 65536  # 131072 does not fit with its output
+    assert max(p.isl for p in params) == 1023872  # the longest point that fits the window with its output

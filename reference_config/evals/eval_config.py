@@ -2359,7 +2359,7 @@ _eval_config_list = [
             ),
         ],
     ),
-    # GLM-5.4 on the Blaze d-gen P/D deployment: GLM-5.3's tasks and sampling, fitted to a 131072-token window and two
+    # GLM-5.4 on the Blaze d-gen P/D deployment: GLM-5.3's tasks and sampling, on the 1M-token window with two
     # users per decode ring. No reference score is recorded yet, so a run reports a score and grades nothing.
     # The concurrency below is the 1P3D's six users. A 1P1D run lowers it to two: lm-eval by the spec's max_concurrency
     # (tt-shield passes its leaf's), the agentic tasks by AGENTIC_MAX_CONCURRENT_TRIALS=2.
@@ -2385,7 +2385,7 @@ _eval_config_list = [
                     },
                 ),
                 model_kwargs={
-                    "max_length": 128 * 1024,
+                    "max_length": 1024 * 1024,
                     "timeout": 7200,
                 },
                 gen_kwargs={
@@ -2399,13 +2399,13 @@ _eval_config_list = [
                 # Select samples by input sequence length (ISL). ISL is measured
                 # by tokenizing each sample's context with `pretrained`; only
                 # samples with minimum_isl <= ISL <= maximum_isl are kept.
-                # Keep maximum_isl below the ring's 131072 tokens minus max_gen_toks,
-                # so no selected prompt overflows the server context. GLM-5.2, GLM-5.3 and
-                # Kimi take 256K and longer prompts: their scores are of other samples.
+                # The same range as Kimi-K3 and K3.1. ISL is of the raw context alone: the
+                # template, the question and max_gen_toks must also fit the 1048576 window,
+                # and the prompt must stay under prefill's 1044480-token admission limit.
                 # Forwarded to the lm-eval fork loader via --metadata.
                 custom_dataset_kwargs={
-                    "minimum_isl": 32 * 1024,  # 32K
-                    "maximum_isl": 96 * 1000,  # 96K (+32K gen + template < 131072)
+                    "minimum_isl": 256 * 1024,  # 256K
+                    "maximum_isl": 900 * 1000,  # 900K (+32K gen + template < 1048576)
                     "pretrained": "zai-org/GLM-5.4",
                     "tokenizer_num_proc": 32,  # pre-process up to 32 samples in parallel
                 },
@@ -2434,7 +2434,7 @@ _eval_config_list = [
                     },
                 ),
                 model_kwargs={
-                    "max_length": 128 * 1024,
+                    "max_length": 1024 * 1024,
                     # Per-request HTTP timeout (lm-eval default 1800s). Long
                     # reasoning generations on the shared console can exceed
                     # 30min under load, so allow up to 2h before giving up.
@@ -2478,7 +2478,7 @@ _eval_config_list = [
                         "parser_name": "json",
                         "temperature": 1.0,
                         "model_info": {
-                            "max_input_tokens": 96 * 1024,
+                            "max_input_tokens": 960 * 1024,
                             "max_output_tokens": 32 * 1024,
                         },
                         "llm_kwargs": {
@@ -2563,6 +2563,49 @@ _eval_config_list = [
                 ),
                 limit_samples_map={
                     EvalLimitMode.SMOKE_TEST: 3,
+                },
+            ),
+            # Image input, as Kimi-K3.1's task. It needs the deployment's encoder (tt-shield's encoder-host): a text-only
+            # deployment rejects every request.
+            EvalTask(
+                eval_class="openai_compatible",
+                task_name="chartqapro",
+                include_path=_CHARTQAPRO_LMMS_EVAL_TASKS,
+                workflow_venv_type=WorkflowVenvType.EVALS_VISION,
+                apply_chat_template=False,
+                use_chat_api=True,
+                # One batch for the whole run; the eval command clamps it to the device's max_concurrency.
+                batch_size=2048,
+                max_concurrent=6,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["relaxed_overall,none"],
+                        "unit": "percent",
+                    },
+                ),
+                # One attempt per question; request_timeout is the HTTP timeout (the SDK's default is 600 s).
+                model_kwargs={
+                    "max_retries": 1,
+                },
+                request_timeout=3600,
+                gen_kwargs={
+                    "stream": "False",
+                    "max_new_tokens": "4096",
+                    "temperature": "1.0",
+                },
+                request_body={
+                    "max_tokens": 120 * 1024,
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.2,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
                 },
             ),
         ],
