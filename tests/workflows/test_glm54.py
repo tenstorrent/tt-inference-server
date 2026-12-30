@@ -29,9 +29,7 @@ def spec():
     templates = load_templates_from_yaml(
         get_repo_root_path() / "workflows" / "model_specs" / "dev" / "llm.yaml"
     )
-    specs = [
-        s for t in templates if t.weights == [REPO] for s in t.expand_to_specs()
-    ]
+    specs = [s for t in templates if t.weights == [REPO] for s in t.expand_to_specs()]
     return resolve_model_spec(
         specs, model=REPO, device="super_cluster", catalog_name="dev"
     )
