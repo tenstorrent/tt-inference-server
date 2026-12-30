@@ -420,8 +420,10 @@ SOAK_SECONDS = 6 * 3600
 # History mode (run 2): next to the penalty block, a background worker keeps LONG_WORKERS long, unique prompts in
 # flight (1.5k-12k tokens: >= 1024 tokens are snapshotted, the pool holds 48 so it evicts, > 8192 are chunked), so
 # that prefill, GDN state snapshots/evictions and continuations interleave with host-sampled B=8 decode, as on the
-# server that froze (5.3M prefill tokens, 982 snapshots, 305 continuations before the stop). 5 + 3 rows = bucket 8.
-LONG_WORKERS = 3
+# server that froze (5.3M prefill tokens, 982 snapshots, 305 continuations before the stop). 5 + 1 rows = bucket 8.
+# Run 3 (mix): one worker, so prefill per decode step is near the frozen server's (~37 tokens/step; 3 workers gave
+# ~310 in run 2) and most of the time goes to host-sampled decode.
+LONG_WORKERS = 1
 LONG_LENGTHS = (1500, 3000, 6000, 12000)
 LONG_WORDS = (
     "river stone market winter garden engine paper silver window forest letter harbor candle mountain bridge "
