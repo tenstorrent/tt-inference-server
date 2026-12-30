@@ -760,3 +760,31 @@ def test_an_adapter_the_merge_on_files_cannot_take_is_refused(tmp_path):
         merge_adapter_files(
             str(tmp_path / "base"), str(tmp_path / "adapter"), str(tmp_path / "out")
         )
+
+
+def test_validate_shard_name_allows_hf_cache_blobs_symlink_and_rejects_escape(tmp_path):
+    from utils.safetensors_merge import _shards
+
+    repo = tmp_path / "models--org--demo"
+    blobs = repo / "blobs"
+    snap = repo / "snapshots" / "deadbeef"
+    blobs.mkdir(parents=True)
+    snap.mkdir(parents=True)
+    blob = blobs / "abc123etag"
+    blob.write_bytes(b"shard-bytes")
+    shard_link = snap / "model-00001-of-00002.safetensors"
+    shard_link.symlink_to(os.path.relpath(blob, snap))
+    (snap / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": shard_link.name}})
+    )
+    assert _shards(str(snap)) == [shard_link.name]
+
+    outside = tmp_path / "outside.safetensors"
+    outside.write_bytes(b"escape")
+    bad_link = snap / "model-00002-of-00002.safetensors"
+    bad_link.symlink_to(outside)
+    (snap / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": bad_link.name}})
+    )
+    with pytest.raises(ValueError, match="resolves outside"):
+        _shards(str(snap))

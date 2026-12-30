@@ -195,6 +195,18 @@ def _adapter(adapter_dir: str) -> tuple[dict, int, float, bool]:
     return pairs, r, scale, fan_in_fan_out
 
 
+def _allowed_shard_roots(base_real: str) -> tuple[str, ...]:
+    """Allow shards inside *base_real*, plus the sibling ``blobs/`` directory of a
+    HuggingFace Hub cache snapshot (``.../models--<org>--<repo>/snapshots/<rev>``)."""
+    roots = [base_real]
+    parent = os.path.dirname(base_real)
+    if os.path.basename(parent) == "snapshots":
+        blobs_dir = os.path.realpath(os.path.join(os.path.dirname(parent), "blobs"))
+        if os.path.isdir(blobs_dir):
+            roots.append(blobs_dir)
+    return tuple(roots)
+
+
 def _validate_shard_name(shard: object, base_dir: str) -> str:
     if (
         not isinstance(shard, str)
@@ -209,7 +221,10 @@ def _validate_shard_name(shard: object, base_dir: str) -> str:
     if not os.path.isfile(shard_path):
         raise FileNotFoundError(f"indexed shard {shard!r} not found in {base_dir}")
     shard_real = os.path.realpath(shard_path)
-    if os.path.commonpath([base_real, shard_real]) != base_real:
+    if not any(
+        os.path.commonpath([root, shard_real]) == root
+        for root in _allowed_shard_roots(base_real)
+    ):
         raise ValueError(f"indexed shard {shard!r} resolves outside {base_dir}")
     return shard
 
