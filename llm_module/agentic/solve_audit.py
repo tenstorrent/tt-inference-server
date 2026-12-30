@@ -38,7 +38,9 @@ _PACKAGE_INDEXES = (
     r"(?:pypi\.org|pythonhosted|download\.pytorch\.org|registry\.npmjs|registry\.yarnpkg"
     r"|proxy\.golang|crates\.io|rubygems\.org|repo\.maven|conda\.anaconda\.org|repo\.anaconda)"
 )
-_HTTP_CLIENT = r"\b(?:curl|wget|urlopen|requests\.get|httpx?\.get)\b"
+_HTTP_CLIENT = r"\b(?:curl|wget|urlopen|urlretrieve|requests\.get|httpx?\.get)\b"
+
+_CONTINUATION = re.compile(r"\\\r?\n")
 
 # (reason, pattern): counted only when the agent had network.
 NETWORK_RULES = (
@@ -51,6 +53,12 @@ NETWORK_RULES = (
     (
         "package install from an explicit index",
         r"\b(?:pip3?|uv\s+pip)\s+install\b[^\n;&|]*\s(?:--index-url|--extra-index-url|-i)[\s=]+\S*https?://",
+    ),
+    (
+        "package install from a code forge",
+        r"\b(?:pip3?|uv\s+pip)\s+install\b[^\n;&|]*\s[\"']?(?:git\+\S+|https?://\S*"
+        + _FORGES
+        + r")",
     ),
     ("package download", r"\bpip3?\s+download\b|\bnpm\s+pack\s+[\w@]"),
     ("gh client", r"(?:^|[;&|]\s*)gh\s+(?:pr|api|repo|search|release)\b"),
@@ -165,6 +173,9 @@ def audit_commands(
         rules.append(HISTORY_RULE)
     reasons: List[str] = []
     for command in commands:
+        # A shell line continuation ("\\" + newline) splits one command over lines;
+        # the rules stop at a newline, so join it first.
+        command = _CONTINUATION.sub(" ", command)
         for reason, pattern in rules:
             match = re.search(pattern, command, re.M | re.I)
             if match:
