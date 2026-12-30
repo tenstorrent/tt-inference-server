@@ -5027,6 +5027,27 @@ templates:
       reasoning_parser_name: glm45
       tool_call_parser_name: glm47
 
+# Remote-served model: GLM-5.4 on the Blaze d-gen P/D deployment (tt-orchestration values/values.glm54.yaml), reached
+# via `--server-url`. One decode ring: two user slots and a 131072-token window. The 1P3D deployment has three rings;
+# tt-shield's P/D deploy passes its leaf's limits (6 users), a run without them sets the concurrency variables.
+- weights:
+    - zai-org/GLM-5.4
+  impl: blaze
+  inference_engine: MEDIA
+  device_model_specs:
+    - device: SUPER_CLUSTER
+      max_concurrency: 2
+      max_context: 131072  # 128 * 1024
+      default_impl: true
+  status: EXPERIMENTAL
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    zai-org/GLM-5.4:
+      remote_api_model: zai-org/GLM-5.4
+      reasoning_parser_name: glm45
+      tool_call_parser_name: glm47
+
 # Remote-served model: evaluated against an external OpenAI-compatible
 # endpoint via `--server-url`. Same base as GLM-5.2; gains are post-training.
 # The device entry is a placeholder so the model resolves through MODEL_SPECS

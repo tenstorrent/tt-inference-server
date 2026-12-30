@@ -436,6 +436,21 @@ _agentic_traces_config_list: List[AgenticTracesConfig] = [
             ),
         ),
     ),
+    # GLM-5.4 on SUPER_CLUSTER (dev catalog): one decode ring, two user slots, a 131072-token window. No 128K variant of
+    # the dataset is pinned here, so this is the 256K one with the context capped at the window: the numbers compare
+    # with other GLM-5.4 runs, not with the 256K and 1M models. AGENTX_CONCURRENCY=6 for the 1P3D.
+    AgenticTracesConfig(
+        model_id="id_blaze_GLM-5.4_super_cluster",
+        inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
+        runs=(
+            AgenticTracesRunSpec(
+                trace_source=TraceSource.INFERENCEX_AGENTX,
+                public_dataset="semianalysis_cc_traces_weka_062126_256k",
+                concurrency=_agentx_concurrency(2),
+                max_context_length=131072,
+            ),
+        ),
+    ),
     AgenticTracesConfig(
         model_id="id_blaze_GLM-5.3_super_cluster",
         inferencex_git_ref=INFERENCEX_AGENTX_GIT_REF,
