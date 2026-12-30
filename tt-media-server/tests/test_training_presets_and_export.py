@@ -169,7 +169,9 @@ class TestCheckpointExport:
         request._adapter_path = str(tmp_path / "full-1" / "ckpt-step-100")
         request._output_model_path = str(tmp_path / "merged_models" / "model-x")
 
-        with patch("model_services.training_service.run_export_subprocess") as run:
+        with patch(
+            "model_services.training_service.run_export_subprocess_async"
+        ) as run:
             with pytest.raises(JobFailure, match="did not start") as failed:
                 await service.run_model_export(request)
         assert failed.value.code == "training_in_progress"
@@ -203,12 +205,13 @@ class TestCheckpointExport:
         request._adapter_path = str(tmp_path / "full-1" / "ckpt-step-100")
         request._output_model_path = str(tmp_path / "merged_models" / "model-x")
 
-        def export(checkpoint, output_dir):
+        async def export(checkpoint, output_dir):
             os.makedirs(output_dir, exist_ok=True)
             (open(os.path.join(output_dir, "config.json"), "w")).close()
 
         with patch(
-            "model_services.training_service.run_export_subprocess", side_effect=export
+            "model_services.training_service.run_export_subprocess_async",
+            side_effect=export,
         ) as run:
             assert await service.run_model_export(request) == request._output_model_path
         run.assert_called_once_with(request._adapter_path, request._output_model_path)
@@ -223,12 +226,13 @@ class TestCheckpointExport:
         failed._adapter_path = request._adapter_path
         failed._output_model_path = str(tmp_path / "merged_models" / "model-y")
 
-        def broken(checkpoint, output_dir):
+        async def broken(checkpoint, output_dir):
             os.makedirs(output_dir, exist_ok=True)
             raise RuntimeError("export failed")
 
         with patch(
-            "model_services.training_service.run_export_subprocess", side_effect=broken
+            "model_services.training_service.run_export_subprocess_async",
+            side_effect=broken,
         ):
             with pytest.raises(RuntimeError, match="export failed"):
                 await service.run_model_export(failed)
@@ -315,6 +319,11 @@ class TestExportSubprocess:
         assert refused.value.status_code == 409
         assert "model export job is queued or running" in refused.value.detail
 
+        # Once a queued export is cancelled/terminal, _has_unfinished_ttml_export prunes it.
+        fake_jm.get_job_metadata = lambda job_id: {"status": "cancelled"}
+        assert service._has_unfinished_ttml_export() is False
+        assert not service._active_ttml_export_jobs
+
     @pytest.mark.asyncio
     async def test_lora_tt_checkpoint_routes_through_lora_state_export(
         self, merge_service, tmp_path
@@ -370,7 +379,7 @@ class TestExportSubprocess:
         request._output_model_path = str(tmp_path / "merged_models" / "lora-merged")
         seen_temp_dirs = []
 
-        def fake_export(ckpt, temp_dir):
+        async def fake_export(ckpt, temp_dir):
             seen_temp_dirs.append(temp_dir)
             assert os.path.isdir(temp_dir)
             with open(os.path.join(temp_dir, "adapter_config.json"), "w") as f:
@@ -383,7 +392,7 @@ class TestExportSubprocess:
 
         service._active_ttml_export_jobs.add(request._task_id)
         with patch(
-            "model_services.training_service.run_export_subprocess",
+            "model_services.training_service.run_export_subprocess_async",
             side_effect=fake_export,
         ), patch(
             "model_services.training_service.run_merge_subprocess",
@@ -399,8 +408,11 @@ class TestExportSubprocess:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "with_state", [False, True], ids=["hf_only", "hf_with_resume_state"]
+    )
     async def test_hf_checkpoint_stages_directly_on_export(
-        self, merge_service, tmp_path
+        self, merge_service, tmp_path, with_state
     ):
         from domain.adapter_merge_request import AdapterMergeRequest
         from model_services.training_service import MERGE_INFO_FILE_NAME
@@ -409,6 +421,9 @@ class TestExportSubprocess:
         checkpoint = tmp_path / "full-hf" / "ckpt-step-100"
         checkpoint.mkdir(parents=True)
         (checkpoint / "config.json").write_text('{"model_type": "llama"}')
+        if with_state:
+            (checkpoint / "state").mkdir()
+            (checkpoint / "state" / "index.json").write_text("{}")
         fake_jm._checkpoints = [{"id": "ckpt-step-100"}]
         fake_jm._result_path = str(tmp_path / "full-hf")
         created = []
@@ -429,10 +444,14 @@ class TestExportSubprocess:
         out = await service.run_hf_checkpoint_stage(request)
         assert os.path.isfile(os.path.join(out, "config.json"))
         assert os.path.isfile(os.path.join(out, MERGE_INFO_FILE_NAME))
+        assert not os.path.exists(os.path.join(out, "state"))
 
     @pytest.mark.asyncio
-    async def test_cancelled_export_cleans_up_output_dir(self, merge_service, tmp_path):
+    async def test_cancelled_export_terminates_live_subprocess_before_cleanup(
+        self, merge_service, tmp_path
+    ):
         import asyncio
+        import sys
         from domain.adapter_merge_request import AdapterMergeRequest
 
         service, _ = merge_service
@@ -441,18 +460,47 @@ class TestExportSubprocess:
         )
         request._adapter_path = str(tmp_path / "full-1" / "ckpt-step-100")
         request._output_model_path = str(tmp_path / "merged_models" / "model-cancel")
+        pid_file = tmp_path / "child.pid"
 
-        def cancelled(checkpoint, output_dir):
-            os.makedirs(output_dir, exist_ok=True)
-            raise asyncio.CancelledError()
-
+        # Spawn a real sleeping child process so task cancellation must terminate and reap it.
+        child_script = (
+            "import os, sys, time; "
+            f"os.makedirs({request._output_model_path!r}, exist_ok=True); "
+            f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
+            "time.sleep(30)"
+        )
+        service._active_ttml_export_jobs.add(request._task_id)
         with patch(
-            "model_services.training_service.run_export_subprocess",
-            side_effect=cancelled,
+            "utils.model_export_utils._export_cmd",
+            return_value=[sys.executable, "-c", child_script],
         ):
+            task = asyncio.create_task(service.run_model_export(request))
+            for _ in range(100):
+                if pid_file.is_file() and pid_file.read_text().strip():
+                    break
+                await asyncio.sleep(0.02)
+            assert pid_file.is_file(), "child export subprocess did not start"
+            child_pid = int(pid_file.read_text().strip())
+            task.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await service.run_model_export(request)
+                await task
+
+        # Child process must already be dead before run_model_export returned and released locks.
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
         assert not os.path.exists(request._output_model_path)
+        assert not service._active_ttml_export_jobs
+        assert not service._model_export_lock.locked()
+
+    def test_training_service_refuses_unset_training_model(self):
+        from model_services.training_service import TrainingService
+
+        fake_settings = MagicMock(training_model=None)
+        with patch(
+            "model_services.training_service.get_settings", return_value=fake_settings
+        ):
+            with pytest.raises(ValueError, match="TRAINING_MODEL must be set"):
+                TrainingService()
 
     def test_job_database_persists_non_finite_metric_as_null(self, tmp_path):
         from utils.job_database import JobDatabase

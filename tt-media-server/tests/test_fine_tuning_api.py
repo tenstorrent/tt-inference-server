@@ -196,6 +196,21 @@ class TestSubmitNonFiniteNumbers:
         ]
         mock_service.create_job.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '{"learning_rate": "Infinity"}',
+            '{"learning_rate": "NaN"}',
+            '{"weight_decay": "Infinity"}',
+        ],
+        ids=["str_inf_lr", "str_nan_lr", "str_inf_wd"],
+    )
+    def test_refuses_string_encoded_non_finite_floats(self, submit, mock_service, body):
+        response = submit(body)
+
+        assert response.status_code == 422
+        mock_service.create_job.assert_not_called()
+
     def test_accepts_finite_numbers(self, submit, mock_service):
         response = submit('{"learning_rate": 1e-4}')
 
@@ -261,3 +276,15 @@ class TestExportCheckpoint:
         response = client.post("/jobs/job-1/checkpoints/ckpt-step-10/export")
 
         assert response.status_code == 404
+
+    def test_creates_export_job_on_happy_path(self, client, mock_service):
+        mock_service.create_checkpoint_export_job = AsyncMock(
+            return_value={"id": "exp-1", "status": "queued"}
+        )
+
+        response = client.post("/jobs/job-1/checkpoints/ckpt-step-10/export")
+
+        assert response.status_code == 201
+        assert response.json() == {"id": "exp-1", "status": "queued"}
+        req = mock_service.create_checkpoint_export_job.call_args.args[0]
+        assert req.source_job_id == "job-1" and req.checkpoint_id == "ckpt-step-10"

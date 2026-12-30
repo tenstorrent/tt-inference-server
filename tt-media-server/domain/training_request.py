@@ -10,10 +10,12 @@ from typing import Optional
 from config.constants import DatasetLoaders, DeviceTypes, TrainingOptimizers
 from config.settings import settings
 from domain.base_request import BaseRequest
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import ConfigDict, Field, PrivateAttr, model_validator
 
 
 class TrainingRequest(BaseRequest):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     dataset_loader: str = DatasetLoaders.SST2.value
     dataset_max_sequence_length: int = 64
 

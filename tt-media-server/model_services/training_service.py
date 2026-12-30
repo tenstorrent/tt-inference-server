@@ -27,7 +27,7 @@ from fastapi import HTTPException
 from typing import Optional
 from utils.adapter_merge_utils import run_merge_subprocess
 from utils.job_manager import JobFailure
-from utils.model_export_utils import run_export_subprocess
+from utils.model_export_utils import run_export_subprocess_async
 
 
 MERGE_INFO_FILE_NAME = "merge_info.json"
@@ -53,13 +53,12 @@ def holds_model_state(checkpoint_path: str) -> bool:
 
 
 def holds_hf_model(checkpoint_path: str) -> bool:
-    """Whether a checkpoint is a directly exported full HuggingFace model directory
-    (``format: "hf"``): has ``config.json`` without ``adapter_config.json`` or ``state/``."""
-    return (
-        not os.path.isfile(os.path.join(checkpoint_path, ADAPTER_CONFIG_FILE_NAME))
-        and not os.path.isdir(os.path.join(checkpoint_path, CHECKPOINT_STATE_DIR_NAME))
-        and os.path.isfile(os.path.join(checkpoint_path, "config.json"))
-    )
+    """Whether a checkpoint holds a directly exported full HuggingFace model directory
+    (``format: "hf"``, with or without ``resume_state: true`` ``state/``): has
+    ``config.json`` without ``adapter_config.json``."""
+    return not os.path.isfile(
+        os.path.join(checkpoint_path, ADAPTER_CONFIG_FILE_NAME)
+    ) and os.path.isfile(os.path.join(checkpoint_path, "config.json"))
 
 
 def holds_lora_state(checkpoint_path: str) -> bool:
@@ -108,6 +107,8 @@ class TrainingService(BaseJobService):
     def __init__(self):
         self.settings = get_settings()
         self._manager = Manager()
+        if not self.settings.training_model:
+            raise ValueError("TRAINING_MODEL must be set to start TrainingService")
         self._model_name = self.settings.training_model
         # Base model HF repo id backing the configured training model; used when
         # merging LoRA adapters back into the base weights.
@@ -341,15 +342,10 @@ class TrainingService(BaseJobService):
                         f"start: {TRAINING_HOLDS_THE_CHIPS}",
                     )
                 self.logger.info(f"Starting model export for job {request._task_id}")
-                loop = asyncio.get_running_loop()
                 try:
-                    await loop.run_in_executor(
-                        None,
-                        functools.partial(
-                            run_export_subprocess,
-                            request._adapter_path,
-                            request._output_model_path,
-                        ),
+                    await run_export_subprocess_async(
+                        request._adapter_path,
+                        request._output_model_path,
                     )
                     self._write_merge_info(request)
                 except BaseException:
@@ -378,14 +374,9 @@ class TrainingService(BaseJobService):
                     self.logger.info(
                         f"Starting LoRA state export for job {request._task_id}"
                     )
-                    loop = asyncio.get_running_loop()
-                    await loop.run_in_executor(
-                        None,
-                        functools.partial(
-                            run_export_subprocess,
-                            request._adapter_path,
-                            temp_adapter_dir,
-                        ),
+                    await run_export_subprocess_async(
+                        request._adapter_path,
+                        temp_adapter_dir,
                     )
             finally:
                 # Release chip exclusion as soon as ttml.jobs.export exits so
@@ -417,6 +408,12 @@ class TrainingService(BaseJobService):
         """Stage a full fine-tune ``hf`` checkpoint into ``merged_models_root``
         with ``merge_info.json`` so the inference container can serve it."""
         loop = asyncio.get_running_loop()
+
+        def _ignore_top_state(directory: str, _names: list[str]) -> set[str]:
+            if os.path.samefile(directory, request._adapter_path):
+                return {CHECKPOINT_STATE_DIR_NAME}
+            return set()
+
         try:
             await loop.run_in_executor(
                 None,
@@ -424,7 +421,7 @@ class TrainingService(BaseJobService):
                     shutil.copytree,
                     request._adapter_path,
                     request._output_model_path,
-                    ignore=shutil.ignore_patterns(CHECKPOINT_STATE_DIR_NAME),
+                    ignore=_ignore_top_state,
                 ),
             )
             self._write_merge_info(request)
