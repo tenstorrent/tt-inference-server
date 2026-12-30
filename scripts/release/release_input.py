@@ -317,6 +317,11 @@ def plan(release_input_path, ci_config_path, version: str) -> Dict[str, str]:
     release_input.require_version(version)
 
     families = release_families(scope)
+    if InferenceEngine.TRAINING.value.lower() in families:
+        raise ValueError(
+            f"{release_input.source} lists a TRAINING engine entry, which release-automation.yml "
+            "does not promote yet (supported built families: vllm, media, forge)"
+        )
     image = release_image = ""
     if AGENTIC_FAMILY in families:
         pinned = agentic_image_from_ci_config(ci_config)

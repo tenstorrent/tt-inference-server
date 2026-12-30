@@ -251,7 +251,9 @@ def evaluate(
 
     # 3) The checks below grade train_loss; a run that reports only val_loss
     # has nothing for them to grade.
-    if not train_curve:
+    if not train_curve and (
+        config.require_decreasing or config.final_train_loss_max is not None
+    ):
         records.append(
             _record(
                 model=model,

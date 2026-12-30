@@ -183,6 +183,17 @@ class TestEvaluate:
         ]
         assert result.summary == "0/1 training checks passed"
 
+    def test_val_only_expectations_pass_when_train_loss_checks_disabled(self):
+        metrics = _metrics((0, "val_loss", 6.39), (5, "val_loss", 3.1))
+        cfg = self._cfg(
+            expectations=[LossExpectation(0, "val_loss", 6.39)],
+            require_decreasing=False,
+            final_train_loss_max=None,
+        )
+        result = evaluate(metrics, cfg, model="m", device="p150")
+        assert result.passed is True
+        assert result.summary == "1/1 training checks passed"
+
     def test_no_checks_configured_fails(self):
         metrics = _metrics((5, "train_loss", 9.0), (10, "train_loss", 4.0))
         cfg = self._cfg(expectations=[], require_decreasing=False)

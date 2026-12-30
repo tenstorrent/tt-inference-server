@@ -134,3 +134,34 @@ def test_real_model_specs_passes_uniqueness_and_default_checks():
     assert_single_default_impl(specs)
     defaults = compute_default_engine_per_model(specs)
     assert all(v in ("vllm", "media", "forge") for v in defaults.values())
+
+
+def test_training_engine_spec_is_skipped_without_error(
+    tmp_path, fixtures_dir, sample_impl
+):
+    from workflows.model_spec import DeviceModelSpec, ProdModelSpecTemplate
+    from workflows.workflow_types import DeviceTypes, InferenceEngine
+
+    work = tmp_path / "values.yaml"
+    work.write_text((fixtures_dir / "test_values.yaml").read_text())
+
+    training_spec = ProdModelSpecTemplate(
+        weights=["acme/TrainOnly-8B"],
+        impl=sample_impl,
+        version="0.12.0",
+        tt_metal_commit="aaa",
+        inference_engine=InferenceEngine.TRAINING.value,
+        device_model_specs=[
+            DeviceModelSpec(
+                device=DeviceTypes.P150,
+                max_concurrency=1,
+                max_context=1024,
+                default_impl=True,
+            )
+        ],
+        docker_image="ghcr.io/acme/training:1.0",
+    ).expand_to_specs()[0]
+
+    assert compute_default_engine_per_model([training_spec]) == {}
+    assert generate(values_path=work, specs=[training_spec]) == 0
+    assert "TrainOnly-8B" not in load_values(work)["models"]

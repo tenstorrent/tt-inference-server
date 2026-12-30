@@ -690,3 +690,32 @@ def test_release_artifacts_scope_follows_the_list(tmp_path):
         (GEMMA, "gemma4-12b-qb2"): ["p300x2"],
         (GEMMA_31, None): ["p300x2"],
     }
+
+
+def test_plan_refuses_training_engine_until_release_automation_supports_it(tmp_path):
+    ci_path = tmp_path / "models-ci-config.json"
+    ci_path.write_text(
+        json.dumps(
+            {
+                "models": {
+                    "meta-llama/Llama-3.1-8B-Instruct": {
+                        "inference_engine": "TRAINING",
+                        "impl": "ttml-training",
+                        "ci": {"release": {"devices": ["P150"]}},
+                    }
+                }
+            }
+        )
+    )
+    ri_path = tmp_path / "release_input.yaml"
+    ri_path.write_text(
+        "schema: tt-inference-server/release-input/1\n"
+        'version: "0.30.0"\n'
+        "models:\n"
+        "  - model: meta-llama/Llama-3.1-8B-Instruct\n"
+        "    engine: TRAINING\n"
+        "    impl: ttml-training\n"
+        "    devices: [P150]\n"
+    )
+    with pytest.raises(ValueError, match="release-automation.yml does not promote yet"):
+        plan(ri_path, ci_path, "0.30.0")

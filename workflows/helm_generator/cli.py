@@ -45,10 +45,6 @@ def _spec_engine_value(spec: ModelSpec) -> str:
     return cast(str, spec.inference_engine)
 
 
-def _mapper_for(spec: ModelSpec) -> HelmValuesMapper:
-    return MAPPERS[_spec_engine_value(spec)]
-
-
 def assert_unique(specs: Iterable[ModelSpec]) -> None:
     """Each (model_name, device, engine, impl) must be unique."""
     seen: Dict[Tuple[str, str, str, str], str] = {}
