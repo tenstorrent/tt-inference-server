@@ -231,7 +231,53 @@ async fn denial_is_final_and_does_not_broadcast() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cached_status_never_targets_a_delete() {
+async fn rabbit_mutation_timeout_never_republishes_the_operation() {
+    for (method, path) in [("DELETE", "/v1/jobs/42"), ("POST", "/v1/jobs/42/cancel")] {
+        let (p, bus) = TestPortal::setup(Duration::ZERO, true).await;
+        let response = p.request_path(method, path);
+        let id = p.next(Some("a")).await;
+        tokio::time::advance(Duration::from_millis(500)).await;
+        assert!(!response.is_finished());
+        let result = response.await.unwrap();
+        assert!(result.starts_with("HTTP/1.1 504"), "{result}");
+        assert!(result.contains("job_outcome_unknown"));
+        assert!(!p.answer(id, "a", Verdict::Owner));
+        assert_eq!(bus.sent("request-portal.jobs").len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rabbit_mutation_rediscovery_requires_a_negative_probe() {
+    for verdict in [Verdict::NotMine, Verdict::Unknown, Verdict::Denied] {
+        let (p, bus) = TestPortal::setup(Duration::ZERO, true).await;
+        let response = p.request_path("POST", "/v1/jobs/42/cancel");
+        let id = p.next(Some("a")).await;
+        assert!(p.answer(id, "a", verdict));
+        if verdict == Verdict::Denied {
+            assert!(response.await.unwrap().starts_with("HTTP/1.1 403"));
+            assert_eq!(bus.sent("request-portal.jobs").len(), 1);
+        } else {
+            let discovery = p.next(None).await;
+            assert_ne!(discovery, id);
+            assert!(p.answer(discovery, "b", Verdict::Owner));
+            assert!(response.await.unwrap().ends_with("b"));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rabbit_download_can_wait_beyond_poll_timeout_and_rediscover() {
+    let (p, _) = TestPortal::setup(Duration::ZERO, true).await;
+    let response = p.request_path("GET", "/v1/jobs/42/content/0");
+    let original = p.next(Some("a")).await;
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert!(p.answer(original, "a", Verdict::NotMine));
+    assert!(p.answer(p.next(None).await, "b", Verdict::Owner));
+    assert!(response.await.unwrap().ends_with("b"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn kafka_cached_status_never_targets_a_delete() {
     let p = TestPortal::new().await;
     let response = p.request("DELETE");
     let id = p.next(None).await;

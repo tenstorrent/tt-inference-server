@@ -292,6 +292,19 @@ impl Jobs {
         }
     }
 
+    fn forget_owner(&self, key: &PollKey, owner: &str) {
+        let mut roster = self.roster.lock().unwrap();
+        if roster
+            .owners
+            .get(key)
+            .is_some_and(|(who, _)| who.as_ref() == owner)
+        {
+            roster.owners.remove(key);
+            self.cache.eviction.inc();
+            self.cache.size.set(roster.owners.len() as i64);
+        }
+    }
+
     fn live(&self) -> Vec<Arc<str>> {
         self.roster.lock().unwrap().live.keys().cloned().collect()
     }
@@ -431,9 +444,9 @@ fn owner_unknown() -> Rejected {
 }
 
 impl Sender {
-    /// Try a known owner for a status poll. A separate correlation ID keeps
+    /// Try the known processor first. A separate correlation ID keeps
     /// late replies from counting toward a subsequent broadcast's 404 quorum.
-    async fn poll_owner(
+    async fn call_owner(
         &self,
         jobs: &Jobs,
         envelope: &RequestEnvelope,
@@ -441,13 +454,13 @@ impl Sender {
         owner: &str,
         remaining: Duration,
     ) -> Result<Option<Completion>, Rejected> {
-        let mut poll = envelope.clone();
-        poll.id = Uuid::now_v7();
-        let mut waiting = jobs.register(poll.id);
+        let mut targeted = envelope.clone();
+        targeted.id = Uuid::now_v7();
+        let mut waiting = jobs.register(targeted.id);
         if jobs.closed.load(Ordering::Acquire) {
             return Err(shutting_down());
         }
-        let mut record = poll.into_record(jobs.topic.clone(), now_ms());
+        let mut record = targeted.into_record(jobs.topic.clone(), now_ms());
         record.headers.push(
             crate::envelope::key::POLL_OWNER,
             Bytes::copy_from_slice(owner.as_bytes()),
@@ -455,7 +468,16 @@ impl Sender {
         let started = Instant::now();
         self.produce(record, waiting.id, &jobs.topic, remaining)
             .await?;
-        let wait = (remaining.saturating_sub(started.elapsed()) / 2).min(jobs.owner_poll_timeout);
+        let left = remaining.saturating_sub(started.elapsed());
+        // Only status checks use the short poll timeout. Downloads can be
+        // large. Mutations get the full budget and must not race a retry.
+        let wait = if envelope.method != Method::GET {
+            left
+        } else if matches!(envelope.job, Some(JobCall::One { probe: Some(_) })) {
+            left / 2
+        } else {
+            (left / 2).min(jobs.owner_poll_timeout)
+        };
         match tokio::time::timeout(wait, waiting.rx.recv()).await {
             Ok(None) => Err(shutting_down()),
             Ok(Some(c))
@@ -468,25 +490,27 @@ impl Sender {
                 if c.processor == owner
                     && matches!(c.verdict, Some(Verdict::NotMine | Verdict::Unknown)) =>
             {
-                let mut roster = jobs.roster.lock().unwrap();
-                if roster
-                    .owners
-                    .get(key)
-                    .is_some_and(|(who, _)| who.as_ref() == owner)
-                {
-                    roster.owners.remove(key);
-                    jobs.cache.eviction.inc();
-                    jobs.cache.size.set(roster.owners.len() as i64);
-                }
+                // For a probed operation both verdicts come from the GET
+                // before dispatch. Once dispatched, even a failed operation
+                // returns Owner and its actual outcome.
+                jobs.forget_owner(key, owner);
                 Ok(None)
             }
+            _ if envelope.method != Method::GET => Err(reject(
+                Rejection::Timeout,
+                ApiError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "job_outcome_unknown",
+                    "job operation may have run; check job status before retrying",
+                ),
+            )),
             // A timeout says nothing about ownership. Keep the hint until
             // discovery replaces it, the processor leaves or the TTL expires.
             _ => Ok(None),
         }
     }
 
-    /// Discover ownership on a miss, or recheck a cached status poll.
+    /// Route eligible calls to a cached owner or discover the job.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn job_call(
         &self,
@@ -501,6 +525,7 @@ impl Sender {
     ) -> Result<Response<Body>, Rejected> {
         let route = hit.route();
         let mut poll_key = None;
+        let mut operation_key = None;
         let call = match hit {
             Hit::List(_) if parts.method != Method::GET => {
                 let mut response = ApiError::new(
@@ -525,8 +550,13 @@ impl Sender {
                 let probe = route.probe_path(job);
                 let is_the_probe =
                     parts.method == Method::GET && trim_trailing_slash(path) == probe;
-                if is_the_probe && jobs.owner_cache_capacity > 0 {
-                    poll_key = Some((route.name.clone(), job.to_string()));
+                if jobs.owner_cache_capacity > 0 {
+                    let key = (route.name.clone(), job.to_string());
+                    if is_the_probe {
+                        poll_key = Some(key);
+                    } else if self.opts.rabbitmq {
+                        operation_key = Some(key);
+                    }
                 }
                 JobCall::One {
                     probe: (!is_the_probe).then_some(probe),
@@ -571,8 +601,20 @@ impl Sender {
             job: Some(call),
         };
         let _discovery;
-        if let Some(key) = &poll_key {
-            let (hint, guard) = jobs.discover(key, remaining()).await?;
+        if let Some(key) = poll_key.as_ref().or(operation_key.as_ref()) {
+            // Only status polls share in-flight discovery. An operation can
+            // reuse an existing hint but never waits behind another action.
+            let (hint, guard) = if poll_key.is_some() {
+                jobs.discover(key, remaining()).await?
+            } else {
+                let owner = jobs.owner(key);
+                if owner.is_some() {
+                    jobs.cache.hit.inc();
+                } else {
+                    jobs.cache.miss.inc();
+                }
+                (owner, None)
+            };
             _discovery = guard;
             if jobs.closed.load(Ordering::Acquire) {
                 return Err(shutting_down());
@@ -582,12 +624,15 @@ impl Sender {
             }
             if let Some(owner) = hint {
                 if let Some(c) = self
-                    .poll_owner(jobs, &envelope, key, &owner, remaining())
+                    .call_owner(jobs, &envelope, key, &owner, remaining())
                     .await?
                 {
                     if c.verdict == Some(Verdict::Denied) {
                         self.metrics.job_call(&route.name, JobResult::Denied);
                         return Ok(self.replay(c, id));
+                    }
+                    if parts.method == Method::DELETE && (200..300).contains(&c.status) {
+                        jobs.forget_owner(key, &owner);
                     }
                     self.metrics.job_call(&route.name, JobResult::Owner);
                     return self.owners_answer(c, id);

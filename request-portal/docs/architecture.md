@@ -302,6 +302,11 @@ tests/                       memory-bus integration tests; shipped config and CL
 
 ## 9. Jobs: every processor answers for its own server
 
+The diagram below describes discovery. [RabbitMQ job routing](../RABBITMQ.md#job-calls-and-heartbeats)
+also supports direct status, download, cancel and delete calls to a cached processor.
+A targeted mutation timeout has an unknown outcome and must not trigger broadcast.
+
+
 **The problem.** An inference server keeps a job in its own memory: the job table and the result
 files die with the process. A call about a job has to be answered by the server that accepted it,
 and with several servers behind one address nothing knows which one that is.
