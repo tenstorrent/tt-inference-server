@@ -1065,6 +1065,19 @@ def set_metal_timeout_env_vars():
         f"--disable-progress 2>&1 | "
         f"tee {log_dir}/tt-triage-$(date +%Y%m%d-%H%M%S).log"
     )
+    # Branch-only (Qwen4 hang investigation): after the standard triage, also dump the dynamic-NOC
+    # counters of every Tensix core (check_noc_status skips dynamic-NOC cores). Read-only; runs after
+    # the full triage, so it cannot change that report.
+    noc_dump = (
+        Path(__file__).resolve().parent
+        / "triage_extra"
+        / "dump_dynamic_noc_counters.py"
+    )
+    if noc_dump.exists():
+        timeout_cmd += (
+            f"; {python_env_dir}/bin/python {noc_dump} 2>&1 | "
+            f"tee {log_dir}/tt-noc-counters-$(date +%Y%m%d-%H%M%S).log"
+        )
 
     os.environ["TT_METAL_OPERATION_TIMEOUT_SECONDS"] = timeout_seconds
     os.environ["TT_METAL_DISPATCH_TIMEOUT_COMMAND_TO_EXECUTE"] = timeout_cmd
