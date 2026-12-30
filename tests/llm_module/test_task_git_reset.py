@@ -3,13 +3,16 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import json
+import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
 import types
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -19,6 +22,8 @@ from llm_module.agentic.task_git_reset import (
     GIT_ANSWER_TASKS,
     _check_docker_wait,
     add_git_reset,
+    agent_offline,
+    block_listed_agent_network,
     check_environment,
     compose_override,
     prepare_task_git_reset_dataset,
@@ -136,16 +141,39 @@ def test_override_goes_into_the_task_environment_and_never_over_a_task_file(tmp_
         add_git_reset(tmp_path / "other", _FCV)
 
 
-def _fake_harbor_download(calls, skip=()):
+_TASK_TOML = """schema_version = "1.1"
+
+[task]
+name = "{name}"
+
+[agent]
+timeout_sec = 900.0
+
+[environment]
+docker_image = "example/{local}:1"
+allow_internet = true
+"""
+
+
+def _write_task(out, name):
+    local = name.rsplit("/", 1)[-1]
+    task = out / local
+    (task / "environment").mkdir(parents=True)
+    (task / "task.toml").write_text(_TASK_TOML.format(name=name, local=local))
+    return task
+
+
+def _fake_harbor_download(calls, skip=(), block=True):
+    """Stands in for the Harbor-interpreter subprocess: download, then block."""
+
     def run(cmd, **kwargs):
         calls.append(cmd)
         out = Path(cmd[5])
         for name in cmd[6:]:
-            if name in skip:
-                continue
-            task = out / name.rsplit("/", 1)[-1]
-            (task / "environment").mkdir(parents=True)
-            (task / "task.toml").write_text(f'[task]\nname = "{name}"\n')
+            if name not in skip:
+                _write_task(out, name)
+        if block:
+            block_listed_agent_network(out, cmd[6:])
 
     return run
 
@@ -173,7 +201,56 @@ def test_downloads_once_and_patches_only_the_listed_task(tmp_path):
         first / "fix-code-vulnerability" / "environment" / "docker-compose.yaml"
     ).exists()
     assert not (first / "fix-git" / "environment" / "docker-compose.yaml").exists()
+    assert agent_offline(first / "fix-code-vulnerability" / "task.toml")
+    assert not agent_offline(first / "fix-git" / "task.toml")
     assert not list(first.parent.parent.glob("*.tmp-*"))
+
+
+def test_a_listed_task_whose_agent_network_is_open_fails_the_copy(tmp_path):
+    fake = _fake_harbor_download([], block=False)
+    with patch.object(task_git_reset.subprocess, "run", side_effect=fake):
+        with pytest.raises(RuntimeError, match="agent network"):
+            prepare_task_git_reset_dataset(
+                "terminal-bench/terminal-bench-2-1", _REF, _NAMES, tmp_path / "python"
+            )
+    assert not list(tmp_path.glob("harbor-datasets/*-git-reset-*/*"))
+
+
+def test_listed_tasks_run_the_agent_offline_and_nothing_else_changes(tmp_path):
+    fcv, other = (_write_task(tmp_path, n) for n in (_FCV, "terminal-bench/fix-git"))
+    before = {t: tomllib.loads((t / "task.toml").read_text()) for t in (fcv, other)}
+    other_text = (other / "task.toml").read_text()
+
+    block_listed_agent_network(tmp_path, _NAMES)
+
+    after = tomllib.loads((fcv / "task.toml").read_text())
+    assert after["agent"] == {"timeout_sec": 900.0, "network_mode": "no-network"}
+    assert {k: v for k, v in after.items() if k != "agent"} == {
+        k: v for k, v in before[fcv].items() if k != "agent"
+    }
+    assert (other / "task.toml").read_text() == other_text
+    assert agent_offline(fcv / "task.toml") and not agent_offline(other / "task.toml")
+
+
+def test_the_block_works_when_this_file_runs_as_harbors_script(tmp_path):
+    # In CI the download and the block run as ``python -I task_git_reset.py ...``,
+    # where the package is not importable.
+    script = runpy.run_path(task_git_reset.__file__, run_name="tt_script")
+    fcv = _write_task(tmp_path, _FCV)
+    script["block_listed_agent_network"](tmp_path, [_FCV])
+    assert tomllib.loads((fcv / "task.toml").read_text())["agent"]["network_mode"] == (
+        "no-network"
+    )
+
+
+def test_agent_offline_reads_only_the_agent_table(tmp_path):
+    toml = tmp_path / "task.toml"
+    toml.write_text('[agent]\nnetwork_mode = "no-network"  # offline\n')
+    assert agent_offline(toml)
+    toml.write_text('[agent]\n# network_mode = "no-network"\n[environment]\n')
+    assert not agent_offline(toml)
+    toml.write_text('[environment]\nnetwork_mode = "no-network"\n[agent]\n')
+    assert not agent_offline(toml)
 
 
 def test_a_missing_task_fails_the_copy(tmp_path):
@@ -226,7 +303,9 @@ def test_off_by_default():
 
 @patch.object(harbor, "_docker_host_address", return_value="172.17.0.1")
 def test_runs_the_reset_copy_of_the_pinned_tasks(_host, tmp_path):
-    cfg = _tb_run_config(tmp_path, dataset_ref=_REF, task_git_reset=True)
+    cfg = _tb_run_config(
+        tmp_path, dataset_ref=_REF, task_git_reset=True, allow_agent_endpoint=True
+    )
     assert cfg.task_git_reset and not cfg.agent_no_network
     local = tmp_path / "copy" / "terminal-bench-2-1"
     local_names = [n.rsplit("/", 1)[-1] for n in cfg.task_names]
@@ -251,6 +330,20 @@ def test_runs_the_reset_copy_of_the_pinned_tasks(_host, tmp_path):
     assert dataset["path"] == str(local)
     assert dataset["task_names"] == local_names
     assert "extra_docker_compose" not in job["environment"]
+    # the offline tasks' agent reaches the server; public tasks ignore the allowlist
+    host = urlsplit(harbor._get_task_side_endpoint(cfg)).hostname
+    assert host and job["agents"][0]["extra_allowed_hosts"] == [host]
+
+
+def test_refuses_a_run_whose_agent_cannot_reach_the_server_offline(tmp_path):
+    cfg = _tb_run_config(tmp_path, dataset_ref=_REF, task_git_reset=True)
+    with patch.object(agentic, "check_harbor_docker_waits") as waits, patch.object(
+        agentic, "prepare_task_git_reset_dataset"
+    ) as prepare:
+        with pytest.raises(ValueError, match="allow_agent_endpoint"):
+            _task_git_reset_config(cfg, None)
+    waits.assert_not_called()
+    prepare.assert_not_called()
 
 
 def test_refuses_a_generated_dataset_excludes_or_the_network_block(tmp_path):
@@ -268,7 +361,9 @@ def test_refuses_every_environment_but_docker_before_anything_runs(tmp_path, env
     # Kubernetes pods rejects the main.command override, Kubernetes dind marks main
     # ready on an exec of `true`, Podman has no healthcheck gating: none of them
     # holds the agent until the reset is done.
-    cfg = _tb_run_config(tmp_path, dataset_ref=_REF, task_git_reset=True)
+    cfg = _tb_run_config(
+        tmp_path, dataset_ref=_REF, task_git_reset=True, allow_agent_endpoint=True
+    )
     cfg = replace(cfg, environment_type=env_type)
     with patch.object(agentic, "check_harbor_docker_waits") as waits, patch.object(
         agentic, "prepare_task_git_reset_dataset"
@@ -286,7 +381,9 @@ def test_docker_is_the_only_supported_environment():
 
 
 def test_a_harbor_without_compose_wait_stops_before_the_download(tmp_path):
-    cfg = _tb_run_config(tmp_path, dataset_ref=_REF, task_git_reset=True)
+    cfg = _tb_run_config(
+        tmp_path, dataset_ref=_REF, task_git_reset=True, allow_agent_endpoint=True
+    )
     failed = subprocess.CalledProcessError(1, ["python", "--check-docker-wait"])
     with patch.object(
         agentic, "check_harbor_docker_waits", side_effect=failed

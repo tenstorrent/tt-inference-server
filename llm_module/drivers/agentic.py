@@ -486,6 +486,11 @@ def _task_git_reset_config(
         raise ValueError("task_git_reset and agent_no_network cannot be combined")
     if run_config.exclude_task_names:
         raise ValueError("task_git_reset takes exact task_names, no excludes")
+    if not run_config.allow_agent_endpoint:
+        raise ValueError(
+            "task_git_reset needs allow_agent_endpoint: its listed tasks run the agent "
+            "offline, and the agent must reach the server"
+        )
     # Before any download or trial: only an environment that starts the agent
     # after main's healthcheck keeps the reset ahead of the agent.
     check_environment(run_config.environment_type)
@@ -497,7 +502,7 @@ def _task_git_reset_config(
         harbor_python(run_config),
     )
     logger.info(
-        "[agentic] %r runs %s@%s from %s (git answers removed)",
+        "[agentic] %r runs %s@%s from %s (git answers removed, agent offline in those tasks)",
         run_config.task_name,
         run_config.dataset,
         run_config.dataset_ref,

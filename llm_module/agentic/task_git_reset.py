@@ -21,7 +21,16 @@ included) and only then sleeps; its healthcheck passes only after that, and
 Harbor starts the agent only once the service is healthy (``up --wait``). A failed
 reset ends the container, so the trial errors instead of running on the old
 repository. The files do not change, and these tasks' verifiers do not use git.
-Other tasks of the dataset are copied unchanged.
+
+The same answer is upstream: a fix that is in the project's git history is in its
+public repository and in its later releases (in Muse-Glimmer-1.5's
+agentic-models run 52720296626 the agent cloned bottle from GitHub and read
+6d7e13d). So each listed task also runs its agent phase offline: its
+``task.toml`` gets ``[agent] network_mode = "no-network"``, as ``agent_no_network``
+does for a whole dataset (setup and verifier keep the task's network; the run
+needs ``allow_agent_endpoint`` so the agent reaches the inference server; Harbor
+ignores that allowlist for the tasks that stay public). Other tasks of the
+dataset are copied unchanged.
 
 The ordering (reset done before the agent starts) holds only where Harbor gates
 startup on the compose healthcheck: the local ``docker`` environment, whose
@@ -49,7 +58,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
-PATCH_VERSION = 1
+PATCH_VERSION = 2
 _CACHE_DIR_NAME = "harbor-datasets"
 _DONE_FILE = "/tmp/tt-task-git-reset.done"
 _LOG_FILE = "/tmp/tt-task-git-reset.log"
@@ -58,6 +67,7 @@ _LOG_FILE = "/tmp/tt-task-git-reset.log"
 SUPPORTED_ENVIRONMENTS = ("docker",)
 
 # Registry task name -> (repository path in the task container, branch name to keep).
+# A listed task also runs its agent phase offline (see the module docstring).
 GIT_ANSWER_TASKS: Dict[str, Tuple[str, str]] = {
     "terminal-bench/fix-code-vulnerability": ("/app", "master"),
 }
@@ -166,13 +176,60 @@ def add_git_reset(task_dir: Path, task_name: str) -> None:
     )
 
 
+def block_listed_agent_network(out: Path, names: Sequence[str]) -> None:
+    """Harbor-interpreter side: the agent phase of each listed task in *out* runs offline."""
+    for name in names:
+        if name in GIT_ANSWER_TASKS:
+            _block_agent_network(out / local_task_name(name) / "task.toml")
+
+
+def _block_agent_network(task_toml: Path) -> None:
+    """``agent_no_network.block_agent_network``, also when this file runs as a script.
+
+    As a script (``-I``) the package is not importable, so the sibling module is
+    loaded from its file; it imports only the standard library.
+    """
+    if __package__:
+        from .agent_no_network import block_agent_network
+    else:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "_tt_agent_no_network", Path(__file__).with_name("agent_no_network.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        block_agent_network = module.block_agent_network
+    block_agent_network(task_toml)
+
+
+def agent_offline(task_toml: Path) -> bool:
+    """Whether *task_toml*'s ``[agent]`` table sets ``network_mode = "no-network"``.
+
+    A line check, because the driver's interpreter may have no ``tomllib``; the
+    Harbor side already verified the file with ``tomllib`` after writing it.
+    """
+    section = None
+    for raw in task_toml.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("["):
+            section = line
+        elif (
+            section == "[agent]"
+            and line.replace(" ", "") == 'network_mode="no-network"'
+        ):
+            return True
+    return False
+
+
 def prepare_task_git_reset_dataset(
     dataset: str,
     dataset_ref: str | None,
     task_names: Sequence[str],
     python: Path,
 ) -> Tuple[Path, List[str]]:
-    """Local copy of *task_names* of *dataset* at *dataset_ref*, listed tasks reset.
+    """Local copy of *task_names* of *dataset* at *dataset_ref*, listed tasks reset
+    and their agent offline.
 
     Returns the task directory and the local task names (directory names) to
     filter it with. *python* is the EVALS_AGENTIC interpreter (Harbor's).
@@ -215,7 +272,7 @@ def prepare_task_git_reset_dataset(
     shutil.rmtree(tmp, ignore_errors=True)
     (tmp / dest.name).mkdir(parents=True)
     logger.info(
-        "Downloading %d task(s) of %s@%s for a git-reset copy (%s)",
+        "Downloading %d task(s) of %s@%s for a git-reset copy (%s: reset, agent offline)",
         len(names),
         dataset,
         dataset_ref,
@@ -242,7 +299,12 @@ def prepare_task_git_reset_dataset(
             f"{dataset}@{dataset_ref}: downloaded {downloaded}, expected {sorted(local_names)}"
         )
     for name in listed:
-        add_git_reset(tmp / dest.name / local_task_name(name), name)
+        task_dir = tmp / dest.name / local_task_name(name)
+        if not agent_offline(task_dir / "task.toml"):
+            raise RuntimeError(
+                f"{task_dir}: the agent network of {name} is not blocked"
+            )
+        add_git_reset(task_dir, name)
 
     key_dir.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -256,7 +318,8 @@ def prepare_task_git_reset_dataset(
 
 
 def _download(dataset: str, ref: str, out: Path, names: List[str]) -> None:
-    """Harbor-interpreter side: download *names* of *dataset* at *ref* into *out*."""
+    """Harbor-interpreter side: download *names* of *dataset* at *ref* into *out*,
+    then take the listed tasks' agent offline."""
     import asyncio
 
     from harbor.models.job.config import DatasetConfig
@@ -270,6 +333,7 @@ def _download(dataset: str, ref: str, out: Path, names: List[str]) -> None:
         )
 
     asyncio.run(download())
+    block_listed_agent_network(out, names)
 
 
 if __name__ == "__main__":
