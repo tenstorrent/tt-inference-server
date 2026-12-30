@@ -55,6 +55,22 @@ TTML_OPTIMIZERS = {TrainingOptimizers.ADAMW.value: "AdamW"}
 TILE_TOKENS = 32
 METHODS = ("lora", "full")
 
+# Multi-chip Blackhole host topologies and the equivalent sub-board preset device_type
+# when a host is partitioned into smaller per-worker chip groups (e.g. 4 parallel
+# 1-chip workers on p300x2 via DEVICE_IDS="(0),(1),(2),(3)").
+_BLACKHOLE_BOARD_CHIPS: dict[str, int] = {
+    "p150": 1,
+    "p300": 2,
+    "p300x2": 4,
+    "p150x4": 4,
+    "p150x8": 8,
+}
+_BLACKHOLE_SLICE_DEVICE: dict[int, str] = {
+    1: "p150",
+    2: "p300",
+    4: "p300x2",
+}
+
 
 class TtmlTrainingRunner(BaseDeviceRunner):
     def __init__(self, device_id: str, num_torch_threads: int = 1):
@@ -74,6 +90,21 @@ class TtmlTrainingRunner(BaseDeviceRunner):
         """The chips this worker trains on: its device group (TT_VISIBLE_DEVICES)."""
         group = [chip for chip in str(self.device_id or "").split(",") if chip.strip()]
         return max(1, len(group))
+
+    @property
+    def _preset_device_type(self) -> str:
+        """Preset ``device_type`` for this worker's chip slice.
+
+        Equals ``settings.device`` when the worker owns the full board (or on unknown
+        board types). When a multi-chip Blackhole host is partitioned into smaller
+        per-worker chip groups (e.g. 4 parallel 1-chip workers on ``p300x2``), maps to
+        the matching Blackhole slice (1 chip -> ``p150``, 2 -> ``p300``, 4 -> ``p300x2``).
+        """
+        device = str(self.settings.device).lower()
+        board_chips = _BLACKHOLE_BOARD_CHIPS.get(device)
+        if board_chips is not None and self._chips < board_chips:
+            return _BLACKHOLE_SLICE_DEVICE.get(self._chips, device)
+        return device
 
     @log_execution_time("Setting up ttml training")
     async def warmup(self) -> bool:
@@ -118,9 +149,11 @@ class TtmlTrainingRunner(BaseDeviceRunner):
             )
 
     def _select_presets(self) -> dict:
-        """The preset of each method the server trains: those TRAINING_PRESETS names,
-        or the one preset per method covering the model on the device type."""
-        device = str(self.settings.device).lower()
+        """The preset of each method this worker trains: those TRAINING_PRESETS names,
+        or the one preset per method covering the model on this worker's chip slice."""
+        host_device = str(self.settings.device).lower()
+        preset_device = self._preset_device_type
+        allowed_devices = {host_device, preset_device}
         chosen = {}
         names = [
             name.strip()
@@ -141,10 +174,13 @@ class TtmlTrainingRunner(BaseDeviceRunner):
                 )
             # covers: a hub id the preset's TrainableModel names, or a local
             # directory whose config.json has its hf_config, as find_presets matches.
-            if not preset.covers(self.model_name) or preset.device_type != device:
+            if (
+                not preset.covers(self.model_name)
+                or preset.device_type not in allowed_devices
+            ):
                 raise ValueError(
                     f"TRAINING_PRESETS names {name!r}, which trains {preset.model_id!r} "
-                    f"on {preset.device_type}, not {self.model_name} on {device}"
+                    f"on {preset.device_type}, not {self.model_name} on {preset_device}"
                 )
             if preset.method in chosen:
                 raise ValueError(
@@ -154,17 +190,28 @@ class TtmlTrainingRunner(BaseDeviceRunner):
             chosen[preset.method] = preset
         if not names:
             for method in METHODS:
-                found = find_presets(self.model_name, device, method, strategy="sft")
+                found = find_presets(
+                    self.model_name, preset_device, method, strategy="sft"
+                )
+                if not found and preset_device != host_device:
+                    found = [
+                        p
+                        for p in find_presets(
+                            self.model_name, host_device, method, strategy="sft"
+                        )
+                        if math.prod(p.device_config.get("mesh_shape", [1, 1]))
+                        <= self._chips
+                    ]
                 if len(found) > 1:
                     raise ValueError(
-                        f"{len(found)} {method} presets train {self.model_name} on {device}: "
+                        f"{len(found)} {method} presets train {self.model_name} on {preset_device}: "
                         f"set TRAINING_PRESETS to one of {[preset.name for preset in found]}"
                     )
                 if found:
                     chosen[method] = found[0]
         if not chosen:
             raise ValueError(
-                f"no training preset trains {self.model_name} on {device}: a preset "
+                f"no training preset trains {self.model_name} on {preset_device}: a preset "
                 "(ttml.jobs.presets, built in or a plug-in's) has to cover it"
             )
         for preset in chosen.values():

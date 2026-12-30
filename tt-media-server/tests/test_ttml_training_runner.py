@@ -46,11 +46,11 @@ def _store_and_presets(tmp_path, monkeypatch):
     ttml.jobs.PRESETS.update(saved)
 
 
-def _preset(name, method, **fields):
+def _preset(name, method, device_type="p150", **fields):
     import ttml.jobs
 
     return ttml.jobs.register_preset(
-        ttml.jobs.StubPreset(name, [HF_REPO_ID], "p150", method, **fields)
+        ttml.jobs.StubPreset(name, [HF_REPO_ID], device_type, method, **fields)
     )
 
 
@@ -320,6 +320,59 @@ class TestWarmup:
         ):
             _build_runner(_settings(), device_id="0,1")._select_presets()
         assert _build_runner(_settings(), device_id="0,1,2,3")._select_presets()
+
+    def test_sub_board_workers_map_to_matching_blackhole_slice_preset(self):
+        import ttml.jobs
+
+        ttml.jobs.PRESETS.clear()
+        _preset("llama/p150-lora", "lora", device_type="p150", mesh_shape=(1, 1))
+        _preset("llama/p300-lora", "lora", device_type="p300", mesh_shape=(1, 2))
+        _preset("llama/p300x2-lora", "lora", device_type="p300x2", mesh_shape=(1, 4))
+        _preset("llama/p300x2-full", "full", device_type="p300x2", mesh_shape=(1, 4))
+
+        # Full-board p300x2 worker (4 chips) uses p300x2 presets.
+        s_4 = _settings()
+        s_4.device = "p300x2"
+        assert {
+            m: p.name
+            for m, p in _build_runner(s_4, device_id="0,1,2,3")
+            ._select_presets()
+            .items()
+        } == {"lora": "llama/p300x2-lora", "full": "llama/p300x2-full"}
+
+        # 2 parallel 2-chip workers on p300x2 map to the p300 slice preset.
+        assert {
+            m: p.name
+            for m, p in _build_runner(s_4, device_id="0,1")._select_presets().items()
+        } == {"lora": "llama/p300-lora"}
+
+        # 4 parallel 1-chip workers on p300x2 map to the p150 slice preset.
+        assert {
+            m: p.name
+            for m, p in _build_runner(s_4, device_id="0")._select_presets().items()
+        } == {"lora": "llama/p150-lora"}
+
+        # 2 parallel 1-chip workers on p300 also map to the p150 slice preset.
+        s_2 = _settings()
+        s_2.device = "p300"
+        assert {
+            m: p.name
+            for m, p in _build_runner(s_2, device_id="0")._select_presets().items()
+        } == {"lora": "llama/p150-lora"}
+
+        # Explicit TRAINING_PRESETS accepts the slice preset and still rejects oversized presets.
+        s_override = _settings(training_presets="llama/p150-lora")
+        s_override.device = "p300x2"
+        assert (
+            _build_runner(s_override, device_id="0")._select_presets()["lora"].name
+            == "llama/p150-lora"
+        )
+        s_too_wide = _settings(training_presets="llama/p300x2-full")
+        s_too_wide.device = "p300x2"
+        with pytest.raises(
+            ValueError, match="trains on 4 chips, and this worker has 1"
+        ):
+            _build_runner(s_too_wide, device_id="0")._select_presets()
 
 
 class TestTrainingConfig:
