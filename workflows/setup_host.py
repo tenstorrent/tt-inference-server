@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -33,7 +34,12 @@ from workflows.utils import (
     write_dotenv,
 )
 from workflows.validate_setup import _try_fix_path_permissions_for_uid
-from workflows.workflow_types import ModelSource, ModelType, WorkflowVenvType
+from workflows.workflow_types import (
+    InferenceEngine,
+    ModelSource,
+    ModelType,
+    WorkflowVenvType,
+)
 from workflows.workflow_venvs import VENV_CONFIGS
 
 logger = logging.getLogger("run_log")
@@ -89,6 +95,68 @@ def _missing_spec_files(model_spec: ModelSpec, weights_dir: Path) -> list:
         str(p.relative_to(weights_dir)) for p in weights_dir.rglob("*.incomplete")
     )
     return missing
+
+
+# Runs with python3 in a throwaway container of the model's image, the model's
+# Docker volume mounted read-only (see _docker_volume_has_usable_weights).
+# args: cache_root, then candidate dirs relative to cache_root. For each
+# candidate that exists it prints the files there with their sizes (links
+# followed, a broken one left out), the text of its checkpoint indexes
+# (*.index.json), and, for a Hugging Face cache, any blob still being
+# downloaded. For a Hugging Face cache the candidate is the snapshot refs/main
+# names, as offline loads use.
+_VOLUME_WEIGHTS_LISTING_SCRIPT = """
+import json
+import os
+import sys
+
+cache_root, candidates = sys.argv[1], sys.argv[2:]
+found = {}
+for candidate in candidates:
+    path = os.path.join(cache_root, candidate)
+    partial = []
+    ref = os.path.join(path, "refs", "main")
+    if os.path.isfile(ref):
+        blobs = os.path.join(path, "blobs")
+        if os.path.isdir(blobs):
+            partial = [n for n in os.listdir(blobs) if n.endswith(".incomplete")]
+        with open(ref) as handle:
+            path = os.path.join(path, "snapshots", handle.read().strip())
+    if not os.path.isdir(path):
+        continue
+    files = {}
+    for dirpath, _, filenames in os.walk(path):
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            try:
+                files[os.path.relpath(full, path)] = os.stat(full).st_size
+            except OSError:
+                continue
+    indexes = {}
+    for name in files:
+        if name.endswith(".index.json") and os.sep not in name:
+            with open(os.path.join(path, name)) as handle:
+                indexes[name] = handle.read()
+    found[candidate] = {"files": files, "indexes": indexes, "partial": partial}
+print(json.dumps(found))
+""".strip()
+
+
+def _mirror_volume_listing(root: Path, listing: dict) -> None:
+    """Lay out a listing from _VOLUME_WEIGHTS_LISTING_SCRIPT under root as
+    placeholder files: one byte for a non-empty file, none for an empty one,
+    and the real checkpoint indexes. That is all check_model_weights_dir reads."""
+    root.mkdir(parents=True, exist_ok=True)
+    for name, size in listing["files"].items():
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" if size else b"")
+    for name, text in listing["indexes"].items():
+        if (root / name).is_file():  # laid out above
+            (root / name).write_text(text)
 
 
 @dataclass
@@ -518,6 +586,111 @@ class HostSetupManager:
             return False
         return result.returncode == 0
 
+    def _volume_weights_dirs(self) -> list:
+        """Where, relative to cache_root, the container keeps the weights it
+        downloads and loads them from when Hugging Face cannot be reached."""
+        spec = self.model_spec
+        if spec.inference_engine == InferenceEngine.VLLM.value:
+            revision = get_pinned_revision(spec)
+            if revision:
+                # ensure_weights_available: snapshot_download into weights/hub;
+                # offline, huggingface_hub returns this pinned snapshot.
+                return [
+                    str(
+                        _pinned_snapshot(
+                            Path("weights/hub"), spec.hf_model_repo, revision
+                        )
+                    )
+                ]
+            # ensure_weights_available: downloads into weights/<model_name> and
+            # uses what is there when the hub is unreachable.
+            return [f"weights/{spec.model_name}"]
+        if spec.inference_engine in (
+            InferenceEngine.MEDIA.value,
+            InferenceEngine.FORGE.value,
+        ):
+            # tt-media-server: HF_HOME is cache_root/huggingface. Runners cache
+            # under hub/, HuggingFaceUtils.download_weights directly in HF_HOME.
+            repo = "models--" + spec.hf_weights_repo.replace("/", "--")
+            return [f"huggingface/hub/{repo}", f"huggingface/{repo}"]
+        return []
+
+    def _docker_volume_has_usable_weights(self) -> bool:
+        """True only when this model's Docker volume already holds complete
+        weights where the container falls back to them if Hugging Face cannot
+        be reached. Any doubt (no volume, Docker or the image not available, a
+        timeout, unexpected output) counts as no, so the access check runs."""
+        config = self.setup_config
+        volume = config.docker_volume_name
+        candidates = self._volume_weights_dirs()
+        # Look the volume up first: `docker run --volume` would create it.
+        if not candidates or not self._docker_volume_exists():
+            return False
+        # The volume is root-owned Docker storage, so read it the way
+        # collect_tt_triage_logs and the cache monitor do: a throwaway container
+        # of the model's image with the volume mounted read-only. --pull never:
+        # this check never downloads an image; without it locally, the access
+        # check runs as before.
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--user",
+            "0:0",
+            "--volume",
+            f"{volume}:{config.cache_root}:ro",
+            "--entrypoint",
+            "python3",
+            self.model_spec.docker_image,
+            "-c",
+            _VOLUME_WEIGHTS_LISTING_SCRIPT,
+            str(config.cache_root),
+            *candidates,
+        ]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=False, timeout=30
+            )
+            if result.returncode != 0:
+                raise ValueError(result.stderr.strip() or "docker run failed")
+            listings = json.loads(result.stdout)
+            if not isinstance(listings, dict):
+                raise ValueError(f"unexpected output: {result.stdout!r}")
+        except (OSError, subprocess.TimeoutExpired, TypeError, ValueError) as e:
+            logger.info(
+                f"Could not read Docker volume {volume} ({e}); "
+                "checking Hugging Face access."
+            )
+            return False
+
+        for candidate, listing in listings.items():
+            if listing.get("partial"):
+                logger.info(
+                    f"Docker volume {volume} has an unfinished download in "
+                    f"{candidate}: {listing['partial']}"
+                )
+                continue
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                mirror = Path(tmp_dir) / volume / candidate
+                _mirror_volume_listing(mirror, listing)
+                # The rules that judge weights on a --host-volume, which has
+                # the same layout, judge the named volume too.
+                if self.check_model_weights_dir(mirror):
+                    logger.info(
+                        f"Docker volume {volume} holds complete weights in "
+                        f"{candidate}; skipping the Hugging Face access check."
+                    )
+                    return True
+        logger.info(
+            f"Docker volume {volume} holds no complete weights for "
+            f"{self.model_spec.model_name}; checking Hugging Face access."
+        )
+        return False
+
     def _needs_hf_access_check(self) -> bool:
         """True when check_setup() passed but the container is about to
         download the weights from Hugging Face, so HF access is checked first."""
@@ -530,16 +703,13 @@ class HostSetupManager:
             return False
         if (
             not self.setup_config.host_model_volume_root
-            and self._docker_volume_exists()
+            and self._docker_volume_has_usable_weights()
         ):
-            # An earlier launch already ran the container on this volume, and
-            # the container falls back to the weights it keeps there when
-            # Hugging Face cannot be reached. Skip the check, as for weights on
-            # the host, so restarts keep working during an HF outage.
-            logger.info(
-                f"Docker volume {self.setup_config.docker_volume_name} exists; "
-                "skipping the Hugging Face access check."
-            )
+            # The container falls back to these weights when Hugging Face
+            # cannot be reached. Skip the check, as for weights on the host, so
+            # restarts keep working during an HF outage. A volume that exists
+            # but is empty or partial (an --interactive launch, a failed
+            # startup) still gets the check.
             return False
         return True
 
