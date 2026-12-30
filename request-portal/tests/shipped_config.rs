@@ -188,7 +188,31 @@ fn job_of(table: &JobRouteTable, path: &str) -> Option<(String, Option<String>)>
 
 #[test]
 fn the_shipped_job_routes_cover_the_media_servers_job_api_and_leave_the_submits_to_the_queue() {
-    let config = shipped(Mode::Both);
+    check_job_routes(shipped(Mode::Both));
+}
+
+#[test]
+fn rabbitmq_job_calls_and_heartbeats_use_a_separate_broadcast_key() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/rabbitmq.yml");
+    for mode in [Mode::Sender, Mode::Processor, Mode::Both, Mode::Admin] {
+        let config = load_path_with_env(&path, mode, &|_| None).unwrap();
+        let jobs = config.jobs.as_ref().unwrap();
+        assert_eq!(jobs.topic, "request-portal.jobs");
+        assert!(!config.topics.contains_key(&jobs.topic));
+        assert_ne!(jobs.topic, config.completions.topic);
+        let routes = RouteTable::build(&config.routes, &config.topics).unwrap();
+        for suffix in ["", "/i2v", "/i2v/upload", "/ref2va"] {
+            let path = format!("/v1/videos/generations{suffix}");
+            assert_eq!(
+                route_of(&routes, "POST", &path, &[]).unwrap().1,
+                "request-portal.video"
+            );
+        }
+        check_job_routes(config);
+    }
+}
+
+fn check_job_routes(config: Config) {
     let routes = RouteTable::build(&config.routes, &config.topics).expect("the routes build");
     let jobs = config
         .jobs

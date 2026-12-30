@@ -15,8 +15,41 @@ topics:
 completions:
   topic: request-portal.completions
 routes:
-  - match: { method: POST, path: ['/v1/videos/generations'] }
+  # Match submissions before interpreting a final path segment as a job ID.
+  - match:
+      method: POST
+      path:
+        - /v1/videos/generations
+        - /v1/videos/generations/i2v
+        - /v1/videos/generations/i2v/upload
+        - /v1/videos/generations/ref2va
     topic: request-portal.video
+jobs:
+  # Broadcast key for job calls and processor heartbeats.
+  topic: request-portal.jobs
+  upstream: media
+  concurrency: 16
+  heartbeat: 1s
+  timeout: 30s
+  processor_timeout: 5s
+  departure_grace: 2m
+  owner_poll_timeout: 250ms
+  owner_cache_capacity: 16384
+  routes:
+    - name: jobs
+      paths:
+        - '/v1/jobs/{job}'
+        - '/v1/jobs/{job}/content/{index}'
+        - '/v1/jobs/{job}/cancel'
+      probe: '/v1/jobs/{job}'
+      lists: ['/v1/jobs']
+    - name: video-jobs
+      paths:
+        - '/v1/videos/generations/{job}'
+        - '/v1/videos/generations/{job}/download'
+        - '/v1/videos/generations/{job}/cancel'
+      probe: '/v1/videos/generations/{job}'
+      lists: ['/v1/videos/jobs']
 upstreams:
   media: { url: 'http://127.0.0.1:8000' }
 processor:
