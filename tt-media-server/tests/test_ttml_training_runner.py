@@ -672,6 +672,66 @@ class TestValidate:
         with pytest.raises(ValueError, match="limits.model.lora.max_rank"):
             runner._validate(_request(model={"lora": {"r": 32}}))
 
+        # Passing loss.options with a matching preset-pinned loss_type forwards options without clashing on "type".
+        cfg_loss_opts = runner._validate(
+            _request(
+                loss={"type": "cross_entropy", "options": {"label_smoothing": 0.1}}
+            )
+        )
+        assert cfg_loss_opts["training_config"]["sft_config"]["loss"] == {
+            "type": "cross_entropy",
+            "options": {"label_smoothing": 0.1},
+        }
+
+    def test_optimizer_defaults_respect_pinned_options_and_muon_composite(self):
+        import ttml.jobs
+
+        ttml.jobs.PRESETS.clear()
+        _preset(
+            "pinned/opt-wd",
+            "lora",
+            optimizer_type="AdamW",
+            optimizer_options={"weight_decay": 0.1, "lr": 1e-4},
+        )
+        runner = _build_runner(_settings())
+        runner._presets = runner._select_presets()
+
+        # Default request omits unset lr/weight_decay so apply_preset() injects pinned values cleanly.
+        cfg = runner._validate(_request())
+        assert cfg["training_config"]["optimizer"] == {
+            "type": "AdamW",
+            "weight_decay": 0.1,
+            "lr": 1e-4,
+        }
+
+        # Explicit user weight_decay still passes through so apply_preset() refuses the conflict.
+        with pytest.raises(
+            ValueError, match="training_config.optimizer \\['weight_decay'\\]"
+        ):
+            runner._validate(_request(optimizer={"weight_decay": 0.05}))
+
+        # MuonComposite never receives an unsolicited default weight_decay.
+        ttml.jobs.PRESETS.clear()
+        _preset("unpinned/muon", "lora")
+        muon_runner = _build_runner(_settings())
+        muon_runner._presets = muon_runner._select_presets()
+        muon_cfg = muon_runner._training_config(
+            _request(optimizer={"type": "MuonComposite", "lr": 1e-3})
+        )
+        assert muon_cfg["training_config"]["optimizer"] == {
+            "type": "MuonComposite",
+            "lr": 1e-3,
+        }
+
+    def test_explicit_training_presets_rejects_non_sft_strategy(self):
+        import ttml.jobs
+
+        ttml.jobs.PRESETS.clear()
+        _preset("grpo/p150-lora", "lora", strategy="grpo")
+        runner = _build_runner(_settings(training_presets="grpo/p150-lora"))
+        with pytest.raises(ValueError, match="uses strategy 'grpo', not 'sft'"):
+            runner._select_presets()
+
     def test_rejects_another_task_type(self, runner):
         with pytest.raises(ValueError, match="task_type must be 'CAUSAL_LM'"):
             runner._validate(_request(model={"lora": {"task_type": "SEQ_CLS"}}))

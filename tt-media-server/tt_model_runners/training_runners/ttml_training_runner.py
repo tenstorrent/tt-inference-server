@@ -129,6 +129,16 @@ class TtmlTrainingRunner(BaseDeviceRunner):
         ]
         for name in names:
             preset = get_preset(name)
+            if getattr(preset, "strategy", "sft") != "sft":
+                raise ValueError(
+                    f"TRAINING_PRESETS names {name!r}, which uses strategy "
+                    f"{getattr(preset, 'strategy', None)!r}, not 'sft'"
+                )
+            if preset.method not in METHODS:
+                raise ValueError(
+                    f"TRAINING_PRESETS names {name!r}, which uses unsupported method "
+                    f"{preset.method!r} (expected one of {list(METHODS)})"
+                )
             # covers: a hub id the preset's TrainableModel names, or a local
             # directory whose config.json has its hf_config, as find_presets matches.
             if not preset.covers(self.model_name) or preset.device_type != device:
@@ -361,35 +371,40 @@ class TtmlTrainingRunner(BaseDeviceRunner):
                 lora_block["use_rslora"] = True
             sft["lora"] = lora_block
         if request.loss is not None:
-            if not (
-                preset.loss_type is not None
-                and request.loss.type == preset.loss_type
-                and not request.loss.options
-            ):
-                sft["loss"] = {
-                    "type": request.loss.type,
-                    "options": dict(request.loss.options),
-                }
-        # Built-in presets pin components.optimizer.type (e.g. "AdamW"). Omit
-        # "type" when it is unset or matches the preset's pinned optimizer so
-        # apply_preset() injects it without clashing; keep mismatched types so
-        # apply_preset() refuses them.
-        optimizer_block = {
-            "lr": optimizer.lr,
-            "weight_decay": optimizer.weight_decay,
-            **optimizer.options,
-        }
+            loss_block = {}
+            if request.loss.type != preset.loss_type:
+                loss_block["type"] = request.loss.type
+            if request.loss.options:
+                loss_block["options"] = dict(request.loss.options)
+            if loss_block:
+                sft["loss"] = loss_block
+        # Built-in presets pin components.optimizer.type (e.g. "AdamW") and may
+        # pin keys in components.optimizer.options. Omit unset defaults that the
+        # preset already pins (or weight_decay for MuonComposite, which refuses
+        # unknown keys), while keeping explicitly requested values so
+        # apply_preset() enforces any conflict.
+        pinned_opt_opts = getattr(preset, "optimizer_options", None) or {}
         if optimizer.type is None:
-            if preset.optimizer_type is None:
-                optimizer_block["type"] = TTML_OPTIMIZERS[
-                    TrainingOptimizers.ADAMW.value
-                ]
+            effective_opt_type = (
+                preset.optimizer_type or TTML_OPTIMIZERS[TrainingOptimizers.ADAMW.value]
+            )
         else:
-            resolved_opt_type = TTML_OPTIMIZERS.get(
+            effective_opt_type = TTML_OPTIMIZERS.get(
                 optimizer.type.lower(), optimizer.type
             )
-            if resolved_opt_type != preset.optimizer_type:
-                optimizer_block["type"] = resolved_opt_type
+        optimizer_block = dict(optimizer.options)
+        if "lr" in optimizer.model_fields_set or "lr" not in pinned_opt_opts:
+            optimizer_block["lr"] = optimizer.lr
+        if "weight_decay" in optimizer.model_fields_set or (
+            "weight_decay" not in pinned_opt_opts
+            and effective_opt_type != "MuonComposite"
+        ):
+            optimizer_block["weight_decay"] = optimizer.weight_decay
+        if optimizer.type is None:
+            if preset.optimizer_type is None:
+                optimizer_block["type"] = effective_opt_type
+        elif effective_opt_type != preset.optimizer_type:
+            optimizer_block["type"] = effective_opt_type
         training = {
             "model_source": self.model_name,
             "seed": request.seed,

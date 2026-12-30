@@ -459,6 +459,7 @@ def _install_ttml_stubs():
             "dataset_providers": ["alpaca", "custom", "sst2"],
             "losses": ["cross_entropy"],
             "optimizers": ["AdamW"],
+            "trainable_models": sorted({p.model_id for p in presets()}),
             "presets": [preset.name for preset in presets()],
         }
 

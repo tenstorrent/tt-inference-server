@@ -26,11 +26,19 @@ logger = TTLogger()
 def _merge_venv_python() -> str:
     """Interpreter that runs the merge.
 
-    Falls back to the current interpreter when `ADAPTER_MERGE_PYTHON` is unset
-    (e.g. local dev), so the merge still runs, just under whatever `transformers`
-    this process has.
+    Uses ``ADAPTER_MERGE_PYTHON`` when explicitly configured, else the dedicated
+    ``${TT_METAL_HOME}/merge-venv/bin/python`` when built into a ``BUILD_TT_TRAIN=true``
+    image, falling back to ``sys.executable`` otherwise.
     """
-    return os.getenv("ADAPTER_MERGE_PYTHON", sys.executable)
+    configured = os.getenv("ADAPTER_MERGE_PYTHON")
+    if configured:
+        return configured
+    tt_metal_home = os.getenv("TT_METAL_HOME")
+    if tt_metal_home:
+        candidate = os.path.join(tt_metal_home, "merge-venv", "bin", "python")
+        if os.path.isfile(candidate):
+            return candidate
+    return sys.executable
 
 
 def _app_root() -> str:

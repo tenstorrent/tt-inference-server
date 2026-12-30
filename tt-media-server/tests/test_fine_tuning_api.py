@@ -177,6 +177,21 @@ class TestSubmitNonFiniteNumbers:
         ]
         mock_service.create_job.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '{"optimizer": {"lr": "Infinity"}}',
+            '{"optimizer": {"lr": "NaN"}}',
+            '{"optimizer": {"weight_decay": "Infinity"}}',
+        ],
+        ids=["str_inf_lr", "str_nan_lr", "str_inf_wd"],
+    )
+    def test_refuses_string_encoded_non_finite_floats(self, submit, mock_service, body):
+        response = submit(body)
+
+        assert response.status_code == 422
+        mock_service.create_job.assert_not_called()
+
     def test_accepts_finite_numbers(self, submit, mock_service):
         response = submit('{"optimizer": {"lr": 1e-4, "options": {"eps": 1e-8}}}')
 
@@ -232,76 +247,6 @@ class TestDeleteJob:
 
         assert response.status_code == 204
         mock_service.delete_job.assert_called_once_with("merge-1", org_id="test-org")
-
-
-class TestSubmitNonFiniteNumbers:
-    """JSON has no inf or NaN, but Python's parser reads Infinity, NaN and 1e400 as
-    such: a job that kept one could not be listed, and a 422 that echoed one could
-    not be encoded."""
-
-    @pytest.fixture
-    def submit(self, client, mock_service):
-        settings = MagicMock()
-        settings.device = "p150"
-        mock_service.create_job = AsyncMock(return_value={"id": "job-1"})
-
-        def _submit(text):
-            with patch("open_ai_api.fine_tuning.get_settings", return_value=settings):
-                return client.post(
-                    "/jobs", content=text, headers={"Content-Type": "application/json"}
-                )
-
-        return _submit
-
-    @pytest.mark.parametrize(
-        "body, loc, value",
-        [
-            ('{"optimizer": {"lr": Infinity}}', ["optimizer", "lr"], "inf"),
-            ('{"optimizer": {"lr": NaN}}', ["optimizer", "lr"], "nan"),
-            ('{"batch_size": 1e400}', ["batch_size"], "inf"),
-            (
-                '{"nested": {"betas": [0.9, -Infinity]}}',
-                ["nested", "betas", 1],
-                "-inf",
-            ),
-        ],
-    )
-    def test_refuses_a_number_that_is_not_finite(
-        self, submit, mock_service, body, loc, value
-    ):
-        response = submit(body)
-
-        assert response.status_code == 422
-        assert response.json()["detail"] == [
-            {
-                "type": "finite_number",
-                "loc": ["body", *loc],
-                "msg": "Input should be a finite number",
-                "input": value,
-            }
-        ]
-        mock_service.create_job.assert_not_called()
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            '{"optimizer": {"lr": "Infinity"}}',
-            '{"optimizer": {"lr": "NaN"}}',
-            '{"optimizer": {"weight_decay": "Infinity"}}',
-        ],
-        ids=["str_inf_lr", "str_nan_lr", "str_inf_wd"],
-    )
-    def test_refuses_string_encoded_non_finite_floats(self, submit, mock_service, body):
-        response = submit(body)
-
-        assert response.status_code == 422
-        mock_service.create_job.assert_not_called()
-
-    def test_accepts_finite_numbers(self, submit, mock_service):
-        response = submit('{"optimizer": {"lr": 1e-4}}')
-
-        assert response.status_code == 201
-        assert mock_service.create_job.call_args.args[1].optimizer.lr == 1e-4
 
 
 class TestDownloadCheckpoint:

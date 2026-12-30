@@ -17,7 +17,7 @@ LABEL org.opencontainers.image.source=https://github.com/tenstorrent/tt-inferenc
 
 ARG DEBIAN_FRONTEND=noninteractive
 # default commit sha, override with --build-arg TT_METAL_COMMIT_SHA_OR_TAG=<sha>
-ARG TT_METAL_COMMIT_SHA_OR_TAG=84e26db01a4b9adaa9b8ea5dba901bf02ee0360d
+ARG TT_METAL_COMMIT_SHA_OR_TAG=915d9e67ad572b97fbaf5339bd3e518db6dc05e3
 # --build-arg BUILD_TT_TRAIN=true also builds tt-train (ttml) for the
 # ttml-training runner, which needs a tt-metal commit with ttml.jobs.
 ARG BUILD_TT_TRAIN=false
@@ -324,7 +324,7 @@ LABEL org.opencontainers.image.source=https://github.com/tenstorrent/tt-inferenc
 
 # Reuse all args and environment variables
 ARG DEBIAN_FRONTEND=noninteractive
-ARG TT_METAL_COMMIT_SHA_OR_TAG=84e26db01a4b9adaa9b8ea5dba901bf02ee0360d
+ARG TT_METAL_COMMIT_SHA_OR_TAG=915d9e67ad572b97fbaf5339bd3e518db6dc05e3
 ARG CONTAINER_APP_UID=1000
 ARG CONTAINER_APP_USERNAME=container_app_user
 ARG HOME_DIR=/home/${CONTAINER_APP_USERNAME}
@@ -342,8 +342,6 @@ ENV TT_METAL_COMMIT_SHA_OR_TAG=${TT_METAL_COMMIT_SHA_OR_TAG} \
     PYTHONPATH=${HOME_DIR}/tt-metal \
     PYTHON_ENV_DIR=${HOME_DIR}/tt-metal/python_env \
     AUDIO_VENV_PYTHON=${HOME_DIR}/tt-metal/audio_venv/bin/python \
-    # Only exists in BUILD_TT_TRAIN=true images; nothing else launches the merge.
-    ADAPTER_MERGE_PYTHON=${HOME_DIR}/tt-metal/merge-venv/bin/python \
     LD_LIBRARY_PATH=${HOME_DIR}/tt-metal/build/lib \
     VLLM_USE_V1=1 \
     TT_METAL_LOGS_PATH=${HOME_DIR}/logs
