@@ -2,7 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-# The same strings as tt-train/tests/python/test_sft_data.py: the
+# The same template as tt-train/tests/python/test_sft_data.py: the
 # prompts ttml trains on, which inference has to send byte for byte.
 from utils.dataset_loaders.alpaca.alpaca_utils import alpaca_prompt
 

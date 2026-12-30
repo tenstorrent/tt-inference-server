@@ -18,7 +18,7 @@ PROMPT_INTRO_NO_INPUT = (
 
 
 def alpaca_prompt(instruction: str, input_text: Optional[str] = "") -> str:
-    text = "" if input_text is None else input_text
+    text = "" if input_text is None else str(input_text)
     if text.strip():
         return (
             f"{PROMPT_INTRO}\n\n"
