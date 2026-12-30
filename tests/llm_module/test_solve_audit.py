@@ -55,6 +55,15 @@ def _off(commands, task="terminal-bench/caffe-cifar-10", audit=TB):
         'curl -sS "https://raw.githubusercontent.com/gravitational/teleport/3587cca7840f/'
         'lib/backend/report_test.go" > /tmp/report_test.go',
         "gh pr view 123 --repo BVLC/caffe",
+        # Review of #5836: a "\\" continuation splits the command over lines.
+        "pip install torch \\\n  --index-url https://download.pytorch.org/whl/cpu",
+        "curl -L -o caffe.tgz \\\r\n  https://github.com/BVLC/caffe/archive/master.tar.gz",
+        "git \\\n  clone https://github.com/BVLC/caffe.git",
+        # Review of #5836: installs from a forge, and urlretrieve.
+        "pip install git+https://github.com/BVLC/caffe.git",
+        "uv pip install https://github.com/BVLC/caffe/archive/1.0.tar.gz",
+        'python3 -c "import urllib.request; urllib.request.urlretrieve('
+        "'https://github.com/BVLC/caffe/archive/1.0.tar.gz', 'c.tgz')\"",
     ],
 )
 def test_reaching_upstream_code_or_a_package_index_disqualifies_with_network(command):
@@ -74,6 +83,8 @@ def test_reaching_upstream_code_or_a_package_index_disqualifies_with_network(com
         # A URL in a file the agent writes is not a fetch.
         "cat > /tmp/repro.cfg <<'EOF'\n[galaxy_server.server1]\nurl = https://galaxy.ansible.com/api/\nEOF",
         "pip install -e .",
+        "pip install ./github_tools",
+        "pip install numpy==1.26 \\\n  scipy",
     ],
 )
 def test_setup_and_local_work_are_not_counted(command):
