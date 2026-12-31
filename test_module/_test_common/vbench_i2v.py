@@ -60,16 +60,31 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+try:
+    from .eval_datasets import DatasetCopy, EvalDataset, current_copy
+    from .eval_datasets import snapshot as eval_snapshot
+except ImportError:  # run as a file in the VBench venv: this folder is on sys.path
+    from eval_datasets import DatasetCopy, EvalDataset, current_copy
+    from eval_datasets import snapshot as eval_snapshot
+
 logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # The I2V eval data too large for the repo: first frames (images/<W>x<H>/) and
 # GPU reference runs (one folder per output shape: clips, index.json,
 # provenance.json, vbench.json).
-# Private to the Tenstorrent org, so reading it needs HF_TOKEN. The revision is
-# pinned, so a new reference or image set reaches CI only through a commit here.
+# Private to the Tenstorrent org, so reading it needs HF_TOKEN; where it is not
+# readable, a run reads the public copy, which has the same first frames and
+# references (eval_datasets). The revisions are pinned, so a new reference or
+# image set reaches CI only through a commit here.
 I2V_EVAL_HF_REPO = "Tenstorrent/wan2.2-i2v-vbench-refs-internal"
 I2V_EVAL_HF_REVISION = "821c6cb061c5d4109d10c467d54d478e5fa0095a"
+I2V_EVAL_DATA = EvalDataset(
+    internal=DatasetCopy(I2V_EVAL_HF_REPO, I2V_EVAL_HF_REVISION),
+    public=DatasetCopy(
+        "Tenstorrent/wan2.2-i2v-vbench-refs", "1aced766f18e4d2bd2e6be5daa4bb44399a61b8b"
+    ),
+)
 # The GPU run TT is compared with: Wan2.2's I2V settings, Cache-DiT off.
 GPU_REFERENCE_RUN = "refs/r1"
 # The same with Cache-DiT on, set to TT's DBCache recipe: what a deployment
@@ -118,17 +133,12 @@ DOWNLOAD_ATTEMPTS = 3
 
 def hf_snapshot(patterns: list[str] | tuple[str, ...]) -> Path:
     """The eval data's files matching ``patterns``, fetched once into the HF cache."""
-    from huggingface_hub import snapshot_download
+    return eval_snapshot(I2V_EVAL_DATA, patterns)[1]
 
-    return Path(
-        snapshot_download(
-            I2V_EVAL_HF_REPO,
-            repo_type="dataset",
-            revision=I2V_EVAL_HF_REVISION,
-            allow_patterns=list(patterns),
-            token=os.environ.get("HF_TOKEN") or None,
-        )
-    )
+
+def eval_data_repo() -> str:
+    """The copy of the eval data this run reads."""
+    return current_copy(I2V_EVAL_DATA).repo
 
 
 def find_conditioning_image(
@@ -403,7 +413,7 @@ def describe_reference(folder: Path) -> str:
     parts = folder.parts
     if "snapshots" in parts:  # <HF cache>/datasets--org--name/snapshots/<rev>/...
         inside = parts[parts.index("snapshots") + 2 :]
-        return f"{I2V_EVAL_HF_REPO}/{'/'.join(inside)}"
+        return f"{eval_data_repo()}/{'/'.join(inside)}"
     try:
         return str(folder.relative_to(REPO_ROOT))
     except ValueError:
@@ -691,7 +701,7 @@ def _compare_with_run(
     raised, so the VBench scores stand.
     """
     shown = (
-        f"{I2V_EVAL_HF_REPO}/{hf_run}"
+        f"{eval_data_repo()}/{hf_run}"
         if run_dir is None
         else describe_reference(run_dir)
     )
