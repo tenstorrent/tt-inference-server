@@ -917,6 +917,45 @@ class HostSetupManager:
             result = subprocess.run(cmd)
             if result.returncode != 0 or not self.check_model_weights_dir(snapshot_dir):
                 raise RuntimeError("Pinned checkpoint download failed or is incomplete")
+            if hf_repo == "Hallex1/mochi-1-preview":
+                # Compare against the original Exabox HF cache object IDs, including
+                # all ten weight shards, before starting the Python server.
+                import hashlib
+
+                expected = {
+                    "scheduler/scheduler_config.json": "56d9b464e9a88aa4569f5bbf4d2ee91fd7b81cef",
+                    "text_encoder/config.json": "32686bd5cde4b8b211ffd1fe919f9f84456f0d9e",
+                    "text_encoder/model-00001-of-00004.safetensors": "7a68b2c8c080696a10109612a649bc69330991ecfea65930ccfdfbdb011f2686",
+                    "text_encoder/model-00002-of-00004.safetensors": "b8ed6556d7507e38af5b428c605fb2a6f2bdb7e80bd481308b865f7a40c551ca",
+                    "text_encoder/model-00003-of-00004.safetensors": "c831635f83041f83faf0024b39c6ecb21b45d70dd38a63ea5bac6c7c6e5e558c",
+                    "text_encoder/model-00004-of-00004.safetensors": "02a5f2d69205be92ad48fe5d712d38c2ff55627969116aeffc58bd75a28da468",
+                    "text_encoder/model.safetensors.index.json": "0900b8ebd70052d4cccc2eacf6e07d75bb1f9cb8",
+                    "tokenizer/added_tokens.json": "3f5132007c4fcf42b75b65c8b6aa49c7098bcdf4",
+                    "tokenizer/special_tokens_map.json": "17ade346a1042cbe0c1436f5bedcbd85c099d582",
+                    "tokenizer/spiece.model": "d60acb128cf7b7f2536e8f38a5b18a05535c9e14c7a355904270e15b0945ea86",
+                    "tokenizer/tokenizer_config.json": "ade6de4dc4a1c92d8c2f3f2e06e47ffff582cc62",
+                    "transformer/config.json": "a4c5b33516b0c3f4de4f6748fe1e13e4fbb055cf",
+                    "transformer/diffusion_pytorch_model-00001-of-00005.safetensors": "9b5db44998e2ce04a55b2688b881567b81577a38f4b63ce89d1ce0f81840de17",
+                    "transformer/diffusion_pytorch_model-00002-of-00005.safetensors": "8d8a5a5dab5132531b0dd8bbb6148db875f9f8ca32e759095329623f6e7de2d4",
+                    "transformer/diffusion_pytorch_model-00003-of-00005.safetensors": "a2a4516c2f821b161b37005ef796f35252a5c7045f6046139ca4d206bb627564",
+                    "transformer/diffusion_pytorch_model-00004-of-00005.safetensors": "57a1e86cd5b566aab4c910767fccedbd2a9b29172c820b2a37d8ae706108f0df",
+                    "transformer/diffusion_pytorch_model-00005-of-00005.safetensors": "69296ea436e319c26eab46197365b5f95cb0a20c8f982876d016513a77bdcd3c",
+                    "transformer/diffusion_pytorch_model.safetensors.index.json": "de56a6364318ff46cdd3f716b79d115e70319e10",
+                    "vae/config.json": "71bca4a0b2d53ac904fbacc09138179ed9909232",
+                    "vae/diffusion_pytorch_model.safetensors": "0d74f617ddcaa1b4a53884581d8d21b6836761f6175b20e3df177d4a12ed77df"
+                }
+                for name, digest in expected.items():
+                    path = snapshot_dir / name
+                    if len(digest) == 64:
+                        value = hashlib.sha256()
+                    else:
+                        value = hashlib.sha1(f"blob {path.stat().st_size}\0".encode())
+                    with path.open("rb") as stream:
+                        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                            value.update(chunk)
+                    if value.hexdigest() != digest:
+                        raise RuntimeError(f"Unexpected Mochi checkpoint file: {name}")
+                logger.info("Verified all 20 original Mochi checkpoint files")
             logger.info("Using pinned read-only weights: %s", snapshot_dir)
             return
         if self.setup_config.host_hf_cache:

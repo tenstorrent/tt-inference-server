@@ -7,6 +7,7 @@ templates:
 # =============================================================================
 - weights:
     - genmo/mochi-1-preview
+  hf_weights_repo: Hallex1/mochi-1-preview
   impl: tt_transformers
   min_disk_gb: 60
   min_ram_gb: 32
@@ -24,6 +25,9 @@ templates:
       max_context: 65536  # 64 * 1024
       default_impl: true
     - device: BLACKHOLE_GALAXY
+      vllm_args:
+        revision: 8dafe6dbcc5fde079e07bfd815de8919e2eb224a
+        tokenizer_revision: 8dafe6dbcc5fde079e07bfd815de8919e2eb224a
       max_concurrency: 1
       max_context: 65536  # 64 * 1024
       default_impl: true
@@ -47,16 +51,43 @@ templates:
         trace_region_size: 30000000
   metadata:
     genmo/mochi-1-preview:
-      # The pipeline loads each component from its subfolder; model_index.json is not read.
+      # CI reads just the original Diffusers components and the layout descriptor.
+      hf_download_excludes:
+        - ".gitattributes"
+        - "README.md"
+        - "assets/grid.gif"
+        - "decoder.safetensors"
+        - "dit.safetensors"
+        - "encoder.safetensors"
+        - "text_encoder/model-00001-of-00002.safetensors"
+        - "text_encoder/model-00002-of-00002.safetensors"
+        - "transformer/diffusion_pytorch_model.bf16-00001-of-00003.safetensors"
+        - "transformer/diffusion_pytorch_model.bf16-00002-of-00003.safetensors"
+        - "transformer/diffusion_pytorch_model.bf16-00003-of-00003.safetensors"
+        - "transformer/diffusion_pytorch_model.safetensors.index.bf16.json"
+        - "vae/diffusion_pytorch_model.bf16.safetensors"
       hf_required_globs:
-        - "transformer/config.json"
-        - "transformer/*.safetensors"
-        - "text_encoder/config.json"
-        - "text_encoder/*.safetensors"
-        - "tokenizer/*"
-        - "vae/config.json"
-        - "vae/*.safetensors"
+        - "model_index.json"
         - "scheduler/scheduler_config.json"
+        - "text_encoder/config.json"
+        - "text_encoder/model-00001-of-00004.safetensors"
+        - "text_encoder/model-00002-of-00004.safetensors"
+        - "text_encoder/model-00003-of-00004.safetensors"
+        - "text_encoder/model-00004-of-00004.safetensors"
+        - "text_encoder/model.safetensors.index.json"
+        - "tokenizer/added_tokens.json"
+        - "tokenizer/special_tokens_map.json"
+        - "tokenizer/spiece.model"
+        - "tokenizer/tokenizer_config.json"
+        - "transformer/config.json"
+        - "transformer/diffusion_pytorch_model-00001-of-00005.safetensors"
+        - "transformer/diffusion_pytorch_model-00002-of-00005.safetensors"
+        - "transformer/diffusion_pytorch_model-00003-of-00005.safetensors"
+        - "transformer/diffusion_pytorch_model-00004-of-00005.safetensors"
+        - "transformer/diffusion_pytorch_model-00005-of-00005.safetensors"
+        - "transformer/diffusion_pytorch_model.safetensors.index.json"
+        - "vae/config.json"
+        - "vae/diffusion_pytorch_model.safetensors"
   status: COMPLETE
 
 - weights:

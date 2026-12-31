@@ -521,7 +521,7 @@ class TTMochi1Runner(TTDiTRunner):
         try:
             return MochiPipeline.create_pipeline(
                 mesh_device=self.ttnn_device,
-                checkpoint_name=SupportedModels.MOCHI_1.value,
+                checkpoint_name=os.getenv("MODEL_WEIGHTS_DIR") or SupportedModels.MOCHI_1.value,
             )
         except Exception as e:
             log_exception_chain(
