@@ -167,12 +167,9 @@ class Checks(unittest.TestCase):
             (200, {}, b"0000ftyp"),
             (200, {}, b"[]"),
         ]
-        with (
-            patch("run.sp.run"),
-            patch("run.time.sleep"),
-            self.assertRaisesRegex(RuntimeError, "post-generation liveness"),
-        ):
-            run.galaxy(True)
+        with patch("run.sp.run"), patch("run.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "post-generation liveness"):
+                run.galaxy(True)
         rows = [
             json.loads(line)
             for line in (run.work / "liveness.jsonl").read_text().splitlines()
