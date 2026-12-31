@@ -17,6 +17,7 @@ from config.constants import (
     WAN22_NUM_FRAMES,
     ModelRunners,
     ModelServices,
+    Resolution,
     SupportedModels,
     is_large_mesh,
     wan22_target_resolution,
@@ -1051,7 +1052,41 @@ def _wan22_i2v_warmup_request(prompt: str = "Sunrise on a beach"):
     )
 
 
-class TTWan22I2VAniSoraRunner(TTDiTRunner):
+class _WanFineTuneRunner(TTDiTRunner):
+    """Build the Blackhole Galaxy preset once and select the size per request."""
+
+    def _multi_size(self):
+        return is_blackhole() and tuple(self.settings.device_mesh_shape) == (4, 8)
+
+    def _shape_options(self):
+        if self._multi_size():
+            # A fixed size at construction disables the other spatial buckets.
+            return {}
+        return {"height": self.resolution.height, "width": self.resolution.width}
+
+    def _output_size(self, request):
+        if not self._multi_size():
+            return self.resolution
+        if request.width is None and request.height is None:
+            return self.resolution
+        if (request.width, request.height) not in self.pipeline.resolutions:
+            raise ValueError(f"Unsupported Wan I2V size {request.width}x{request.height}")
+        return Resolution(width=request.width, height=request.height)
+
+    def _device_params(self, per_bucket=None):
+        mesh = self.settings.device_mesh_shape
+        params = _wan22_dit_device_params(mesh)
+        if "trace_region_size" in params:
+            size = per_bucket or params["trace_region_size"]
+            if self._multi_size():
+                from models.tt_dit.pipelines.wan.policy import served_resolutions
+
+                size *= len({w * h for w, h in served_resolutions(mesh)})
+            params["trace_region_size"] = size
+        return params
+
+
+class TTWan22I2VAniSoraRunner(_WanFineTuneRunner):
     """Wan2.2 I2V with AniSora V3.2 anime fine-tune weights."""
 
     def __init__(self, device_id: str):
@@ -1079,8 +1114,7 @@ class TTWan22I2VAniSoraRunner(TTDiTRunner):
 
             return AniSoraPipeline.create_pipeline(
                 mesh_device=self.ttnn_device,
-                height=self.resolution.height,
-                width=self.resolution.width,
+                **self._shape_options(),
                 num_frames=WAN22_NUM_FRAMES,
             )
         except Exception as e:
@@ -1109,10 +1143,11 @@ class TTWan22I2VAniSoraRunner(TTDiTRunner):
     def run(self, requests: list[VideoI2VGenerateRequest]):
         self.logger.debug(f"Device {self.device_id}: Running AniSora inference")
         request = requests[0]
-        recorder = self._video_stage_recorder(self.resolution)
+        size = self._output_size(request)
+        recorder = self._video_stage_recorder(size)
         pipeline_args = _wan22_pipeline_args(
             request,
-            self.resolution,
+            size,
             image_prompt=self._build_image_prompt(request),
             on_event=recorder,
         )
@@ -1122,6 +1157,8 @@ class TTWan22I2VAniSoraRunner(TTDiTRunner):
         pipeline_args["num_inference_steps"] = WAN22_ANISORA_NUM_STEPS
         pipeline_args["guidance_scale"] = WAN22_ANISORA_GUIDANCE_SCALE
         pipeline_args["guidance_scale_2"] = WAN22_ANISORA_GUIDANCE_SCALE
+        if self._multi_size():
+            pipeline_args.update(width=size.width, height=size.height)
         frames = None
         try:
             frames = self.pipeline(**pipeline_args)
@@ -1134,16 +1171,13 @@ class TTWan22I2VAniSoraRunner(TTDiTRunner):
     def get_pipeline_device_params(self):
         # Start from the shared Wan2.2 fabric/trace defaults, then bump the trace
         # region for AniSora's fully-optimized 8-step trace (see constant above).
-        device_params = _wan22_dit_device_params(self.settings.device_mesh_shape)
-        if is_large_mesh(self.settings.device_mesh_shape) and is_blackhole():
-            device_params["trace_region_size"] = WAN22_ANISORA_BH_TRACE_REGION_BYTES
-        return device_params
+        return self._device_params(WAN22_ANISORA_BH_TRACE_REGION_BYTES)
 
     def _build_warmup_video_request(self) -> VideoI2VGenerateRequest:
         return _wan22_i2v_warmup_request("An anime girl smiling, soft lighting")
 
 
-class TTWan22I2VDistillRunner(TTDiTRunner):
+class TTWan22I2VDistillRunner(_WanFineTuneRunner):
     """Wan2.2 I2V with LightX2V 4-step distilled weights.
 
     Distill bakes in classifier-free guidance, so ``guidance_scale`` is forced
@@ -1175,8 +1209,7 @@ class TTWan22I2VDistillRunner(TTDiTRunner):
 
             return WanDistillPipelineI2V.create_pipeline(
                 mesh_device=self.ttnn_device,
-                height=self.resolution.height,
-                width=self.resolution.width,
+                **self._shape_options(),
                 num_frames=WAN22_NUM_FRAMES,
             )
         except Exception as e:
@@ -1215,9 +1248,12 @@ class TTWan22I2VDistillRunner(TTDiTRunner):
             "traced": True,
             "image_prompt": self._build_image_prompt(request),
         }
-        recorder = self._video_stage_recorder(self.resolution)
+        size = self._output_size(request)
+        recorder = self._video_stage_recorder(size)
         if recorder is not None:
             pipeline_args["on_event"] = recorder
+        if self._multi_size():
+            pipeline_args.update(width=size.width, height=size.height)
         frames = None
         try:
             frames = self.pipeline(**pipeline_args)
@@ -1230,16 +1266,13 @@ class TTWan22I2VDistillRunner(TTDiTRunner):
     def get_pipeline_device_params(self):
         # Start from the shared Wan2.2 fabric/trace defaults, then bump the trace
         # region for the distill's fully-optimized trace (see constant above).
-        device_params = _wan22_dit_device_params(self.settings.device_mesh_shape)
-        if is_large_mesh(self.settings.device_mesh_shape) and is_blackhole():
-            device_params["trace_region_size"] = WAN22_DISTILL_BH_TRACE_REGION_BYTES
-        return device_params
+        return self._device_params(WAN22_DISTILL_BH_TRACE_REGION_BYTES)
 
     def _build_warmup_video_request(self) -> VideoI2VGenerateRequest:
         return _wan22_i2v_warmup_request()
 
 
-class TTWan22I2VLoRARunner(TTDiTRunner):
+class TTWan22I2VLoRARunner(_WanFineTuneRunner):
     """Wan2.2 I2V with LoRA adapter fusion (camera control, style, etc.).
 
     LoRA weights are resolved from ``LORA_HIGH_PATH`` / ``LORA_LOW_PATH``
@@ -1259,13 +1292,20 @@ class TTWan22I2VLoRARunner(TTDiTRunner):
 
             lora_high = os.environ.get("LORA_HIGH_PATH")
             lora_low = os.environ.get("LORA_LOW_PATH")
+            repo = os.environ.get("LORA_DOWNLOAD_REPO")
+            if repo:
+                lora_high = lora_high or hf_hub_download(
+                    repo_id=repo, filename=os.environ["LORA_DOWNLOAD_HIGH"]
+                )
+                lora_low = lora_low or hf_hub_download(
+                    repo_id=repo, filename=os.environ["LORA_DOWNLOAD_LOW"]
+                )
 
             # create_pipeline can't forward LoRA stacks, so build the config and
             # construct directly.
             config = WanPipelineI2VLora.default_config(
                 mesh_device=self.ttnn_device,
-                height=self.resolution.height,
-                width=self.resolution.width,
+                **self._shape_options(),
                 num_frames=WAN22_NUM_FRAMES,
             )
             return WanPipelineI2VLora(
@@ -1300,13 +1340,16 @@ class TTWan22I2VLoRARunner(TTDiTRunner):
     def run(self, requests: list[VideoI2VGenerateRequest]):
         self.logger.debug(f"Device {self.device_id}: Running LoRA inference")
         request = requests[0]
-        recorder = self._video_stage_recorder(self.resolution)
+        size = self._output_size(request)
+        recorder = self._video_stage_recorder(size)
         pipeline_args = _wan22_pipeline_args(
             request,
-            self.resolution,
+            size,
             image_prompt=self._build_image_prompt(request),
             on_event=recorder,
         )
+        if self._multi_size():
+            pipeline_args.update(width=size.width, height=size.height)
         frames = None
         try:
             frames = self.pipeline(**pipeline_args)
@@ -1317,13 +1360,13 @@ class TTWan22I2VLoRARunner(TTDiTRunner):
         return frames
 
     def get_pipeline_device_params(self):
-        return _wan22_dit_device_params(self.settings.device_mesh_shape)
+        return self._device_params()
 
     def _build_warmup_video_request(self) -> VideoI2VGenerateRequest:
         return _wan22_i2v_warmup_request("A golden retriever running on a sandy beach")
 
 
-class TTWan22I2VLightningRunner(TTDiTRunner):
+class TTWan22I2VLightningRunner(_WanFineTuneRunner):
     """Wan2.2 I2V with lightx2v/Wan2.2-Lightning distilled LoRA weights."""
 
     def __init__(self, device_id: str):
@@ -1352,8 +1395,7 @@ class TTWan22I2VLightningRunner(TTDiTRunner):
 
             config = WanPipelineI2VLora.default_config(
                 mesh_device=self.ttnn_device,
-                height=self.resolution.height,
-                width=self.resolution.width,
+                **self._shape_options(),
                 num_frames=WAN22_NUM_FRAMES,
                 cfg_enabled=False,
                 config_overrides={"boundary_ratio": WAN22_LIGHTNING_BOUNDARY_RATIO},
@@ -1400,9 +1442,12 @@ class TTWan22I2VLightningRunner(TTDiTRunner):
             "traced": True,
             "image_prompt": self._build_image_prompt(request),
         }
-        recorder = self._video_stage_recorder(self.resolution)
+        size = self._output_size(request)
+        recorder = self._video_stage_recorder(size)
         if recorder is not None:
             pipeline_args["on_event"] = recorder
+        if self._multi_size():
+            pipeline_args.update(width=size.width, height=size.height)
         frames = None
         try:
             frames = self.pipeline(**pipeline_args)
@@ -1413,7 +1458,7 @@ class TTWan22I2VLightningRunner(TTDiTRunner):
         return frames
 
     def get_pipeline_device_params(self):
-        return _wan22_dit_device_params(self.settings.device_mesh_shape)
+        return self._device_params()
 
     def _build_warmup_video_request(self) -> VideoI2VGenerateRequest:
         return _wan22_i2v_warmup_request()
