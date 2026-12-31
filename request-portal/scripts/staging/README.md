@@ -2,7 +2,9 @@
 
 Work from the request-portal directory. Use a trusted build and its matching configuration.
 Install confluent-kafka (tested with 2.16.2) in a Python 3 environment. The smoke check also needs curl.
-Run the local harness tests with `python3 scripts/staging/checks.py`. These use no credentials.
+Run the local harness tests with `python3 scripts/staging/checks.py`. The PR gate runs these
+credential-free checks when the staging scripts, portal configuration or gate workflow
+change. Broker and hardware scenarios remain opt-in.
 
 Supply a comma-separated bootstrap list in `REQUEST_PORTAL_TEST_BROKERS` and readable
 PEM paths in `REQUEST_PORTAL_TEST_TLS_CA`, `REQUEST_PORTAL_TEST_TLS_CERT` and
