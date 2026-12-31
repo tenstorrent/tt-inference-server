@@ -1263,9 +1263,38 @@ def handle_maintenance_args(args):
             logger.info(f"{venvs_dir} does not exist. NOP.")
 
 
+def paired_video_benchmarks(model):
+    # Separate processes allow normal atexit container teardown between backends.
+    order = ("cpp", "python") if model.startswith("Wan-AI/") else ("python", "cpp")
+    results = {}
+    data = Path(__file__).resolve().parent / "workflow_logs" / "reports_output" / "benchmarks" / "data"
+    for backend in order:
+        print(f"PAIRED START {model} {backend} runner={os.getenv('RUNNER_NAME')}", flush=True)
+        previous = set(data.glob("report_data_*.json"))
+        result = subprocess.run(
+            [sys.executable, *sys.argv],
+            env={**os.environ, "TT_VIDEO_PAIR_BACKEND": backend},
+        )
+        results[backend] = result.returncode
+        # Keep both reports in the workflow logs, even though Shield picks only the latest.
+        for report in set(data.glob("report_data_*.json")) - previous:
+            dest = data / "paired" / backend
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(report, dest / report.name)
+        print(f"PAIRED END {model} {backend} rc={result.returncode}", flush=True)
+    return int(any(results.values()))
+
+
 def main():
     # step 00: handle maintenance args
     args = parse_arguments()
+    if (
+        args.workflow == "benchmarks" and args.device == "blackhole_galaxy"
+        and args.docker_server and args.override_docker_image
+        and args.model in {"Wan-AI/Wan2.2-I2V-A14B-Diffusers", "MiniMaxAI/MiniMax-H3-FL2VA"}
+        and not os.getenv("TT_VIDEO_PAIR_BACKEND")
+    ):
+        return paired_video_benchmarks(args.model)
     if args.requirements_doc is not None:
         # Overlay the document before anything resolves a spec or looks up
         # validation content; the dispatched child processes register it again

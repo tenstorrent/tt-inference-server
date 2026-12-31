@@ -279,6 +279,12 @@ def _is_cpp_media_spec(model_spec) -> bool:
         return device in _CPP_EMBEDDING_DEVICE_IDS
     if model_name in _CPP_TTS_RUNNER_BY_MODEL_NAME:
         return device in _CPP_TTS_DEVICE_IDS
+    if (
+        device == "blackhole_galaxy"
+        and model_name in {"Wan2.2-I2V-A14B-Diffusers", "MiniMax-H3-FL2VA"}
+        and os.getenv("TT_VIDEO_PAIR_BACKEND") == "python"
+    ):
+        return False
     if model_name in _CPP_VIDEO_RUNNERS:
         return device in _CPP_VIDEO_RUNNERS[model_name][1]
     return False
@@ -970,6 +976,13 @@ def generate_docker_run_command(
         # effect. Runtime-derived values below override these.
         docker_env_vars.update({k: str(v) for k, v in model_spec.env_vars.items()})
         docker_env_vars.update(get_media_server_docker_env_vars(model_spec))
+        backend = os.getenv("TT_VIDEO_PAIR_BACKEND")
+        if backend:
+            if backend == "python":
+                docker_env_vars["SERVER_MODE"] = "uvicorn"
+            elif docker_env_vars.get("SERVER_MODE") != "cpp":
+                raise RuntimeError("Expected C++ video server")
+            logger.info("PAIRED SERVER_MODE=%s", docker_env_vars["SERVER_MODE"])
         # A spec's own env_vars win over the dev-mode defaults.
         for key, value in get_dev_mode_media_server_env_vars(
             runtime_config, model_spec

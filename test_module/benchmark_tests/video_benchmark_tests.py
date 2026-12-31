@@ -131,6 +131,8 @@ def _poll_video_completion(
     polling_interval: int = DEFAULT_VIDEO_POLLING_INTERVAL_SECONDS,
     timeout: int = DEFAULT_VIDEO_TIMEOUT_SECONDS,
 ) -> str:
+    if os.getenv("TT_VIDEO_PAIR_BACKEND"):
+        polling_interval = 0.1
     logger.info(f"Polling video job: {job_id}")
     logger.info(f"Polling interval: {polling_interval} seconds")
     logger.info(f"Timeout: {timeout} seconds")
@@ -274,6 +276,16 @@ def _run_video_generation_benchmark(
     )
     image_b64 = _load_fixture_image_base64() if needs_image else None
 
+    backend = os.getenv("TT_VIDEO_PAIR_BACKEND")
+    if backend:
+        num_calls = 5
+        logger.info("PAIRED warmup %s %s %s", model_name, backend, shape)
+        ok, _, _, path = _generate_video(
+            ctx, prompt="Video benchmark warmup", num_inference_steps=inference_steps,
+            image_b64=image_b64, shape=shape,
+        )
+        if not ok or _check_video_output(ctx, path, shape):
+            raise RuntimeError(f"Paired warmup failed for {model_name} {backend} {shape}")
     status_list: list[VideoGenerationTestStatus] = []
     for i in range(num_calls):
         logger.info(f"Generating video {i + 1}/{num_calls}...")
@@ -309,6 +321,12 @@ def _run_video_generation_benchmark(
                 video_path=video_path,
                 prompt=f"Test video generation {i + 1}",
             )
+        )
+    if backend:
+        logger.info(
+            "PAIRED SAMPLES model=%s backend=%s shape=%s elapsed_s=%s success=%s",
+            model_name, backend, shape, [round(s.elapsed, 4) for s in status_list],
+            [s.status for s in status_list],
         )
     return status_list
 
