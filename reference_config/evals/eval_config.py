@@ -1104,7 +1104,8 @@ QWQ_R1_REQUEST_TIMEOUT_S = 3 * 60 * 60
 # 1 of 5 in CI. The constructors below hold everything these tasks share; each model's call
 # states only what is its own (sampling, token budgets, task subset). Used by the QB2-only
 # repos' shared configs below and by the per-profile EVAL_CONFIG_VARIANTS at the end of
-# this file.
+# this file. A model whose bring-up set its own gates runs the bring-up's task lists instead:
+# ``min_solved`` on the Terminal-Bench helper, ``_qb2_deepswe_task`` for DeepSWE v1.1.
 _QB2_TERMINAL_BENCH_2_1_SUBSET = (
     "terminal-bench/openssl-selfsigned-cert",
     "terminal-bench/sqlite-db-truncate",
@@ -1135,6 +1136,46 @@ _QB2_SWE_BENCH_VERIFIED_SUBSET = (
     "pytest-dev__pytest-7432",
     "scikit-learn__scikit-learn-14141",
     "pydata__xarray-4629",
+)
+# Muse-Glimmer-1.5-30B's bring-up eval lists (tt-metal bring-up efc10e7e52f,
+# models/autoports/meta_models_muse_glimmer_1_5_30b/evals/tasks.json): drawn with seed 20261225,
+# stratified, before any model run. Two drawn tasks whose reference solution failed on the
+# bring-up host were replaced from its reserve list before any run: Terminal-Bench
+# mcmc-sampling-stan -> fix-code-vulnerability, DeepSWE eicrud-keyset-pagination-cursor ->
+# arktype-json-schema-refs-dependencies. Its gates (run_spec.json): >= 3 of 10 and >= 11 of 20.
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS = (
+    "terminal-bench/pytorch-model-recovery",
+    "terminal-bench/vulnerable-secret",
+    "terminal-bench/fix-code-vulnerability",
+    "terminal-bench/raman-fitting",
+    "terminal-bench/fix-git",
+    "terminal-bench/reshard-c4-data",
+    "terminal-bench/mteb-retrieve",
+    "terminal-bench/polyglot-c-py",
+    "terminal-bench/sam-cell-seg",
+    "terminal-bench/model-extraction-relu-logits",
+)
+_MUSE_GLIMMER15_DEEPSWE_TASKS = (
+    "textual-richlog-follow-state",
+    "scc-bounded-memory-spilling",
+    "kysely-window-grouping-helpers",
+    "mnamer-daemon-watch-lifecycle",
+    "dasel-html-document-format",
+    "arktype-json-schema-refs-dependencies",
+    "psd-tools-blend-range-api",
+    "ts-pattern-match-each",
+    "textual-kitty-key-phases",
+    "pebble-durability-wait-apis",
+    "kea-atomic-signal-selectors",
+    "python-statemachine-state-data-scoping",
+    "koota-composite-trait-aspects",
+    "tengo-callable-instance-isolation",
+    "igel-persist-feature-schema",
+    "wazero-multi-module-snapshots",
+    "kgateway-consistent-hash-policy",
+    "query-persist-restored-query-state",
+    "wasmi-trap-coredumps",
+    "testem-per-launcher-reports",
 )
 _TERMINAL_BENCH_2_1_N_TASKS = 89
 _THINKING_ON = {"enable_thinking": True}
@@ -1264,6 +1305,10 @@ _NEMOCHONK_AGENTIC_SAMPLING = _ReasoningEffortSampling(
     reasoning_effort="max",
 )
 
+# Muse-Glimmer-1.5-30B model-card sampling (temperature 1.0, top_p 0.95, top_k 64); the served chat template
+# defaults to the card's reasoning effort xhigh, so no effort or chat_template_kwargs are sent.
+_MUSE_GLIMMER15_CARD_SAMPLING = _QB2Sampling(temperature=1.0, top_p=0.95, top_k=64)
+
 
 def _qb2_solved_score(*, n_tasks: int, min_solved: int) -> EvalTaskScore:
     """No published score (a subset is not comparable to a full-set one); CI needs >= min_solved of n_tasks.
@@ -1366,6 +1411,36 @@ def _qb2_terminal_bench_2_1_task(
         ),
         limit_samples_map=limit_samples_map,
     )
+
+
+# Muse-Glimmer-1.5's Terminal-Bench 2.1 (settings in its EvalConfig entry), pinned at the dataset version its full
+# runs used (agentic-models 52428113870, tt-shield 52556895244: all 10 task digests equal), and with
+# fix-code-vulnerability's answer removed from its image's git (task_git_reset: HEAD and history hold the fix) and
+# out of the agent's reach upstream (task_git_reset also runs that task's agent offline: agentic-models 52720296626
+# cloned bottle and read the fix; allow_agent_endpoint lets the agent reach the server).
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF = (
+    "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
+)
+_muse_glimmer15_tb = _qb2_terminal_bench_2_1_task(
+    sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+    max_input_tokens=960 * 1024,
+    max_output_tokens=64 * 1024,
+    task_subset=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS,
+    interleaved_thinking=True,
+    llm_timeout_sec=3 * 60 * 60,
+    n_concurrent_trials=4,
+    min_solved=3,
+    max_turns=250,
+)
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK = replace(
+    _muse_glimmer15_tb,
+    agentic_eval_config=replace(
+        _muse_glimmer15_tb.agentic_eval_config,
+        dataset_ref=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF,
+        task_git_reset=True,
+        allow_agent_endpoint=True,
+    ),
+)
 
 
 def _qb2_swe_bench_pro_task(
@@ -1500,6 +1575,68 @@ def _qb2_swe_bench_verified_task(
                             **sampling.openai_kwargs(),
                         }
                     }
+                },
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
+    )
+
+
+def _qb2_deepswe_task(
+    *,
+    sampling: _QB2Sampling,
+    task_subset,
+    min_solved: int,
+    max_tokens: int = 64 * 1024,
+    agent_version: str = "2.4.6",
+    llm_timeout_sec: int = 3 * 60 * 60,
+    n_concurrent_trials: int = 6,
+    smoke_test_limit: int = 1,
+) -> EvalTask:
+    """DeepSWE v1.1 with mini-swe-agent, one attempt per task, the subset in every mode.
+
+    The checkout is datacurve-ai/deep-swe at DEEPSWE_COMMIT (llm_module/agentic/deepswe.py).
+    Each task keeps its own limits (3 h for the agent, no network but the server); no step
+    limit, so the wall time is the only limit. ``min_solved`` of the subset is the ci-nightly
+    gate. ``max_tokens`` is the per-call output cap; ``llm_timeout_sec`` the per-call timeout.
+    """
+    subset = list(task_subset)
+    return EvalTask(
+        task_name="deepswe",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
+        agentic_eval_config=HarborEvalConfig(
+            # Checked out from datacurve-ai/deep-swe at v1.1; not a registry dataset.
+            dataset="datacurve/deep-swe",
+            agent="mini-swe-agent",
+            # Tasks block agent egress; let the agent reach the server.
+            allow_agent_endpoint=True,
+            # Agent-side test runs and the grader both run jest/vitest.
+            environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+            verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            # None keeps each task's own 3 h agent timeout.
+            agent_timeout_sec=None,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": {
+                    "agent": {"step_limit": 0},
+                    "model": {
+                        "model_kwargs": {
+                            "temperature": sampling.temperature,
+                            **sampling.openai_kwargs(),
+                            "timeout": llm_timeout_sec,
+                        }
+                    },
                 },
             },
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
@@ -15527,6 +15664,85 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(
                 sampling=_NEMOCHONK_AGENTIC_SAMPLING,
                 max_tokens=16 * 1024,
+            ),
+        ],
+    ),
+    # meta-models/Muse-Glimmer-1.5-30B (muse-glimmer15-30b-qb2, the repo's only profile): GPQA Diamond plus the
+    # bring-up's own agentic gates: DeepSWE v1.1, its 20 tasks, >= 11 solved, and Terminal-Bench 2.1, its 10
+    # tasks, >= 3 solved (the gate counts the audited number, see the PR). The bring-up's evaluation
+    # settings: card sampling (temperature 1.0, top_p 0.95, top_k 64, sampled on device), reasoning effort xhigh
+    # (the served template's default; GPQA sends it explicitly, as the bring-up did).
+    EvalConfig(
+        hf_model_repo="meta-models/Muse-Glimmer-1.5-30B",
+        tasks=[
+            EvalTask(
+                # Up to 120000 generated tokens per question within a 131072-token request, as in the
+                # bring-up's GPQA run (its longest reply: 74208 tokens, none capped).
+                task_name="r1_gpqa_diamond",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # The card publishes no GPQA Diamond score and there is no GPU reference: the full
+                    # set is reported ungraded.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order) against the
+                    # local QB2 result on exactly those questions; tolerance 0.10 needs 66/80, P(fail)
+                    # 0.1% for a binomial at 74/80. The full 198 run scored 178/198 (89.9%).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=92.5,
+                            ref="local QB2 GPQA on the first 80 questions: 74/80 (full 198 run 178/198, bring-up build b15 534fa47e450, m2 2026-12-27); needs 66/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": "xhigh",
+                    "max_gen_toks": 120000,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 64,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The bring-up's agent settings: 65536 output tokens and up to 3 h per call; Terminal-Bench inputs up
+            # to the served 1048576 context less that output, terminus-2 with interleaved thinking and at most 250
+            # turns, 2 h per task (no drawn task's own limit is longer), 4 at a time; DeepSWE with mini-swe-agent
+            # 2.4.6, no step limit, each task's own 3 h, 6 at a time.
+            # Gates: CI grades the verifier's raw solve count against min_solved (3 of 10, 11 of 20). The release
+            # gate counts audited solves, and that audit is manual, not graded by CI: after each full release run
+            # the release driver reads every solved trial and does not count one that reached the answer through
+            # its environment (git history, solution or test files, network). The audited counts are in this
+            # model's TTI PR (#5824); a release passes only when they meet the same gates.
+            _MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK,
+            _qb2_deepswe_task(
+                sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+                task_subset=_MUSE_GLIMMER15_DEEPSWE_TASKS,
+                min_solved=11,
+                max_tokens=64 * 1024,
             ),
         ],
     ),

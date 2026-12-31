@@ -676,6 +676,19 @@ nemochonk_nano_qb2_impl = ImplSpec(
     code_revision="73291e32c792125d92b3995981eca379fa6a0e55",
 )
 
+# meta-models/Muse-Glimmer-1.5-30B TP4 on QB2 (dense, text decoder; DFlash-2 speculative decoding with the
+# model's own drafter): the vllm phase of the agentic-models package muse_glimmer_1_5_30b, separate from the
+# Muse-Glimmer-30B (1.0) impl below. Its own revision: until the agentic-models PR merges, the PR head; after
+# the merge, the merge commit.
+AGENTIC_MODELS_MUSE_GLIMMER15_REVISION = "e25801075be5fa64b103208b5fa4039a3f26a279"
+muse_glimmer15_30b_qb2_impl = ImplSpec(
+    impl_id="muse_glimmer15_30b_qb2",
+    impl_name="muse-glimmer15-30b-qb2",
+    repo_url="https://github.com/tenstorrent/agentic-models",
+    code_path="src/agentic_models/models/muse_glimmer_1_5_30b/vllm",
+    code_revision=AGENTIC_MODELS_MUSE_GLIMMER15_REVISION,
+)
+
 # meta-models/Muse-Glimmer-30B TP4 on QB2 under models/demos/muse_glimmer_30b_qb2,
 # produced by the tt-model-bringup pipeline.
 muse_glimmer_30b_qb2_impl = ImplSpec(
@@ -769,6 +782,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "hy41_flash_qb2": hy41_flash_qb2_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
     "nemochonk_nano_qb2": nemochonk_nano_qb2_impl,
+    "muse_glimmer15_30b_qb2": muse_glimmer15_30b_qb2_impl,
     "muse_glimmer_30b_qb2": muse_glimmer_30b_qb2_impl,
     "glm53_flash": glm53_flash_impl,
     "glm53_flash_128k": glm53_flash_128k_impl,
