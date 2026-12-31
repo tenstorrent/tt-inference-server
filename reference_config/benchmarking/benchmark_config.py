@@ -140,6 +140,14 @@ MODEL_EXTRA_ISL_OSL_PAIRS = {
         (524288 - 128, 128),  # 512K
         (1044480 - 128 - 128, 128),  # the window, less 128 tokens for the chat template
     ],
+    # Hy4-flash (Blaze d-gen P/D on exabox, a 1,044,480-token window): the 512K point and one that fills the window once
+    # the chat template is added (1,044,224 + 128, with 128 tokens left for the template, which adds 21 to a single user
+    # message), measured at 1 user and at every user the deployment serves. The standard sweep stops at 128K;
+    # SUPER_CLUSTER_EXTRA_ISL_OSL_PAIRS adds 192K, 240K and 1M (1,024,000).
+    "Hy4-flash": [
+        (524288 - 128, 128),  # 512K
+        (1044480 - 128 - 128, 128),  # the window, less 128 tokens for the chat template
+    ],
     # 512K-context autoport: extend the sweep to its full window.
     "K2-Horizon-7B": [
         # Decode across a page-table capacity bucket (4096 -> 8192 at 32 users,
@@ -169,6 +177,11 @@ SMOKE_TEST_BENCHMARK_PAIR = (16, 4)
 # above it is ignored. Perf reference rows are never lowered; those above the
 # cap are left out.
 BENCHMARK_MAX_CONCURRENCY_ENV = "BENCHMARK_MAX_CONCURRENCY"
+# Caps the sweep's input length below the model's own ceiling (MODEL_MAX_ISL, else its
+# max_context), e.g. to bound the run time against an endpoint whose long prefills take
+# minutes (a 1M-token prompt on one prefill galaxy). Unset keeps the ceiling; a value
+# above it is ignored. Perf reference rows with a longer input are left out, never lowered.
+BENCHMARK_MAX_ISL_ENV = "BENCHMARK_MAX_ISL"
 
 
 # Image resolution pairs for multimodal benchmarks
@@ -402,6 +415,22 @@ def benchmark_max_concurrency(spec_max_concurrency: int) -> int:
             f"{BENCHMARK_MAX_CONCURRENCY_ENV} must be a positive integer, got {value!r}"
         )
     return min(cap, spec_max_concurrency)
+
+
+def benchmark_max_isl(model_max_isl: int) -> int:
+    """The sweep's longest input: the model's ceiling, capped by BENCHMARK_MAX_ISL."""
+    value = os.getenv(BENCHMARK_MAX_ISL_ENV, "").strip()
+    if not value:
+        return model_max_isl
+    try:
+        cap = int(value)
+    except ValueError:
+        cap = 0
+    if cap < 1:
+        raise ValueError(
+            f"{BENCHMARK_MAX_ISL_ENV} must be a positive integer, got {value!r}"
+        )
+    return min(cap, model_max_isl)
 
 
 def powers_of_two_up_to(max_value: int) -> List[int]:
@@ -648,7 +677,8 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
     spec_max_concurrency = model_spec.device_model_spec.max_concurrency
     model_max_concurrency = benchmark_max_concurrency(spec_max_concurrency)
     max_context = model_spec.device_model_spec.max_context
-    max_isl = MODEL_MAX_ISL.get(model_spec.model_name, max_context)
+    model_max_isl = MODEL_MAX_ISL.get(model_spec.model_name, max_context)
+    max_isl = benchmark_max_isl(model_max_isl)
     max_tokens_all_users = model_spec.device_model_spec.max_tokens_all_users
     perf_reference = model_spec.device_model_spec.perf_reference
 
@@ -684,6 +714,13 @@ def build_benchmark_config(model_spec) -> BenchmarkConfig:
             params
             for params in capped_perf_reference
             if (params.max_concurrency or 1) <= model_max_concurrency
+        ]
+    # BENCHMARK_MAX_ISL likewise leaves out the rows with a longer input.
+    if max_isl < model_max_isl:
+        capped_perf_reference = [
+            params
+            for params in capped_perf_reference
+            if params.isl is None or params.isl <= max_isl
         ]
 
     # Create performance reference task with capped values

@@ -566,6 +566,64 @@ def test_sweep_stops_at_a_model_s_input_ceiling(monkeypatch):
     assert max(p.isl for p in sweep) == 1014784  # not the shared 1,023,872 point
 
 
+def test_max_isl_env_caps_the_sweep(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = _super_cluster_spec(1048576)
+
+    monkeypatch.setenv("BENCHMARK_MAX_ISL", "32768")
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+    assert max(p.isl for p in sweep) == 32768
+    assert {p.isl for p in sweep} >= {128, 8192, 32768}
+    assert not {p.isl for p in sweep} & {65536, 131072, 1024000 - 128}
+    # The cap is on the input length only: the concurrencies are untouched.
+    assert {1, 64} <= {p.max_concurrency for p in sweep}
+
+    # A cap above the model's own ceiling leaves the ceiling.
+    monkeypatch.setenv("BENCHMARK_MAX_ISL", "100000000")
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+    assert max(p.isl for p in sweep) == 1024000 - 128
+
+
+def test_max_isl_env_can_only_lower_a_model_s_input_ceiling(monkeypatch):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    spec = replace(_super_cluster_spec(1048576), model_name="Kimi-K3.1-Pro")
+
+    monkeypatch.setenv("BENCHMARK_MAX_ISL", "100000000")
+    sweep = _text_sweep(benchmark_config.get_benchmark_config(spec))
+    # the model's ceiling, not the env value
+    assert max(p.isl for p in sweep) == 1014784
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "long"])
+def test_max_isl_env_rejects_non_positive_values(monkeypatch, value):
+    benchmark_config = _import_benchmark_config(monkeypatch)
+    monkeypatch.setenv("BENCHMARK_MAX_ISL", value)
+    with pytest.raises(ValueError, match="BENCHMARK_MAX_ISL"):
+        benchmark_config.get_benchmark_config(_super_cluster_spec(262144))
+
+
+def test_max_isl_env_leaves_out_reference_rows_above_it(monkeypatch):
+    """A reference row keeps the input length its targets were measured at."""
+    benchmark_config = _import_benchmark_config(monkeypatch)
+
+    def reference_rows(spec):
+        rows = benchmark_config.get_benchmark_config(spec).tasks[0].param_map
+        return rows[spec.device_type]
+
+    spec = next(
+        s
+        for s in MODEL_SPECS.values()
+        if s.model_type == ModelType.LLM
+        and any((p.isl or 0) > 128 for p in reference_rows(s))
+    )
+    uncapped = reference_rows(spec)
+
+    monkeypatch.setenv("BENCHMARK_MAX_ISL", "128")
+    capped = reference_rows(spec)
+    assert capped == [p for p in uncapped if p.isl is None or p.isl <= 128]
+    assert len(capped) < len(uncapped)
+
+
 def test_reference_rows_are_all_kept_without_the_cap(monkeypatch):
     """Rows without isl/osl can sit above the spec's max_concurrency."""
     benchmark_config = _import_benchmark_config(monkeypatch)
