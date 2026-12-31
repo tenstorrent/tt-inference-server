@@ -204,7 +204,6 @@ std::unique_ptr<utils::OutputStore> outputStoreForDeployment() {
 // nothing. TT_VIDEO_PURGE_ON_START=0 turns the purge off.
 void VideoService::prepareOutputDir() {
   const auto outDir = utils::resolveVideoOutputDir();
-  jobs.setOutputRoot(outDir);
   outputDir_ = outDir;
   if (const std::string err = utils::checkDirWritable(outDir); !err.empty()) {
     // Not fatal: the problem may be fixed while the server runs, and every
@@ -214,6 +213,7 @@ void VideoService::prepareOutputDir() {
         "get 503 until it is fixed.",
         err);
   }
+  jobs.setOutputRoot(outDir);
   bool heldByOther = false;
   outputDirLockFd_ = utils::lockOutputDir(outDir, heldByOther);
   const char* purge = std::getenv("TT_VIDEO_PURGE_ON_START");
@@ -566,12 +566,12 @@ std::optional<uint32_t> VideoService::resolveJobId(
 }
 
 std::optional<Json::Value> VideoService::getJob(uint32_t jobId) {
-  if (outputStore_ && jobs.failMissingFallbacks(jobId)) refreshJobGauges();
+  if (outputStore_ && jobs.markJobsWithLostOutput(jobId)) refreshJobGauges();
   return jobs.get(jobId);
 }
 
 Json::Value VideoService::listJobs() {
-  if (outputStore_ && jobs.failMissingFallbacks()) refreshJobGauges();
+  if (outputStore_ && jobs.markJobsWithLostOutput()) refreshJobGauges();
   return jobs.list();
 }
 

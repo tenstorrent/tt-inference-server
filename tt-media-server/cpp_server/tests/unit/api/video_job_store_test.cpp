@@ -150,14 +150,14 @@ TEST(VideoJobStoreTest, LostFallbackIsTerminalAndKeepsOriginalExpiry) {
   const auto clip = tempClip("fallback");
   const auto id = store.create(1, "wan", params("a"))["id"].asString();
   ASSERT_EQ(store.complete(1, clip.string(), ""), true);
-  ASSERT_FALSE(store.failMissingFallbacks(1));
+  ASSERT_FALSE(store.markJobsWithLostOutput(1));
   const auto done = store.get(1).value();
   ASSERT_EQ(statusOf(done), "completed");
   EXPECT_EQ(store.resultPath(1), clip.string());
 
   ASSERT_TRUE(std::filesystem::remove(clip));
-  EXPECT_FALSE(store.failMissingFallbacks(2));
-  ASSERT_TRUE(store.failMissingFallbacks(1));
+  EXPECT_FALSE(store.markJobsWithLostOutput(2));
+  ASSERT_TRUE(store.markJobsWithLostOutput(1));
   const auto failed = store.get(1).value();
   EXPECT_EQ(statusOf(failed), "failed");
   EXPECT_EQ(failed["error"]["code"].asString(), "output_lost");
@@ -165,7 +165,7 @@ TEST(VideoJobStoreTest, LostFallbackIsTerminalAndKeepsOriginalExpiry) {
   EXPECT_EQ(failed["id"].asString(), id);
   EXPECT_EQ(failed.toStyledString().find(clip.string()), std::string::npos);
   EXPECT_FALSE(store.resultPath(1));
-  EXPECT_FALSE(store.failMissingFallbacks());
+  EXPECT_FALSE(store.markJobsWithLostOutput());
   EXPECT_EQ(store.list()[0], failed);
   EXPECT_EQ(store.countByStatus()[static_cast<size_t>(JobStatus::FAILED)], 1U);
 
@@ -179,29 +179,65 @@ TEST(VideoJobStoreTest, LostFallbackIsTerminalAndKeepsOriginalExpiry) {
   removeQuietly(replacement);
 }
 
-TEST(VideoJobStoreTest, LostDirectoryOnlyFailsUnpublishedFilesOnList) {
+TEST(VideoJobStoreTest, TemporaryOutputRootLossPreservesLocalDownloads) {
+  namespace fs = std::filesystem;
+  VideoJobStore store(10, 3600);
+  const auto base = fs::temp_directory_path() / tt::utils::generateUuidV4();
+  const auto root = base / "output";
+  const auto offline = base / "offline";
+  ASSERT_TRUE(fs::create_directories(root));
+  store.setOutputRoot(root);
+  const auto clip = root / "local.mp4";
+  std::ofstream(clip) << "video";
+  store.create(1, "wan", params("test"));
+  ASSERT_EQ(store.complete(1, clip.string(), ""), true);
+  const auto done = store.get(1).value();
+
+  // An unmounted volume can leave either a missing path or an empty directory.
+  fs::rename(root, offline);
+  EXPECT_FALSE(store.markJobsWithLostOutput());
+  EXPECT_EQ(store.list()[0], done);
+  ASSERT_TRUE(fs::create_directory(root));
+  EXPECT_FALSE(store.markJobsWithLostOutput(1));
+  EXPECT_EQ(store.get(1), done);
+
+  ASSERT_TRUE(fs::remove(root));
+  fs::rename(offline, root);
+  EXPECT_FALSE(store.markJobsWithLostOutput(1));
+  EXPECT_EQ(store.resultPath(1), clip.string());
+  std::string contents;
+  std::ifstream(clip) >> contents;
+  EXPECT_EQ(contents, "video");
+  EXPECT_EQ(store.get(1), done);
+  EXPECT_TRUE(store.remove(1));
+  EXPECT_FALSE(fs::exists(clip));
+  fs::remove_all(base);
+}
+
+TEST(VideoJobStoreTest, LostSubdirectoryOnlyFailsUnpublishedFilesOnList) {
   VideoJobStore store(10, 3600);
   const auto dir =
       std::filesystem::temp_directory_path() / tt::utils::generateUuidV4();
-  ASSERT_TRUE(std::filesystem::create_directory(dir));
+  const auto clips = dir / "clips";
+  ASSERT_TRUE(std::filesystem::create_directories(clips));
   store.setOutputRoot(dir);
   for (uint32_t id : {1U, 2U, 3U, 4U}) {
     store.create(id, "wan", params("test"));
   }
-  const auto local = dir / "local.mp4";
-  const auto remote = dir / "published.mp4";
+  const auto local = clips / "local.mp4";
+  const auto remote = clips / "published.mp4";
   std::ofstream(local) << "local";
   std::ofstream(remote) << "published";
   const std::string key = "outputs/remote/published.mp4";
   ASSERT_EQ(store.complete(1, local.string(), ""), true);
   ASSERT_EQ(store.complete(2, remote.string(), "", key), true);
   ASSERT_EQ(store.complete(3, "mock://video/3", ""), true);
-  EXPECT_FALSE(store.failMissingFallbacks());
+  EXPECT_FALSE(store.markJobsWithLostOutput());
   ASSERT_TRUE(std::filesystem::remove(local));
   ASSERT_TRUE(std::filesystem::remove(remote));
-  ASSERT_TRUE(std::filesystem::remove(dir));
+  ASSERT_TRUE(std::filesystem::remove(clips));
 
-  ASSERT_TRUE(store.failMissingFallbacks());
+  ASSERT_TRUE(store.markJobsWithLostOutput());
   const auto listed = store.list();
   ASSERT_EQ(listed.size(), 4U);
   EXPECT_EQ(listed[0]["error"]["code"].asString(), "output_lost");
@@ -210,10 +246,11 @@ TEST(VideoJobStoreTest, LostDirectoryOnlyFailsUnpublishedFilesOnList) {
   EXPECT_EQ(listed.toStyledString().find(key), std::string::npos);
   EXPECT_EQ(statusOf(listed[2]), "completed");
   EXPECT_EQ(statusOf(listed[3]), "queued");
-  EXPECT_FALSE(store.failMissingFallbacks(2));
-  EXPECT_FALSE(store.failMissingFallbacks());
+  EXPECT_FALSE(store.markJobsWithLostOutput(2));
+  EXPECT_FALSE(store.markJobsWithLostOutput());
   EXPECT_TRUE(store.remove(2));
   EXPECT_FALSE(store.outputKey(2));
+  EXPECT_TRUE(std::filesystem::remove(dir));
 }
 
 TEST(VideoJobStoreTest, MarkInProgressDoesNotOverrideCancel) {
@@ -917,7 +954,9 @@ TEST(VideoOutputDir, PurgeRemovesOnlyTheServersOwnTopLevelResults) {
   std::ofstream(root / (id + ".mp4.faststart.tmp.mp4")) << "x";
   std::ofstream(root / "holiday.mp4") << "x";  // the user's own clip
   std::ofstream(root / "mock-1.mp4") << "x";   // not a result of a device
-  std::ofstream(root / "3A6541E1-5A19-46E9-969A-C8F1E1CF3572.mp4") << "x";
+  // A distinct UUID keeps the two files separate on case-insensitive volumes.
+  const auto uppercase = root / "3A6541E1-5A19-46E9-969A-C8F1E1CF3573.mp4";
+  std::ofstream(uppercase) << "x";
   std::ofstream(root / "b.txt") << "x";
   std::ofstream(root / "sub" / (id + ".mp4")) << "x";
   EXPECT_EQ(tt::utils::purgeOrphanMp4(root), 3U);
@@ -926,7 +965,7 @@ TEST(VideoOutputDir, PurgeRemovesOnlyTheServersOwnTopLevelResults) {
   EXPECT_FALSE(fs::exists(root / (id + ".mp4.faststart.tmp.mp4")));
   EXPECT_TRUE(fs::exists(root / "holiday.mp4"));
   EXPECT_TRUE(fs::exists(root / "mock-1.mp4"));
-  EXPECT_TRUE(fs::exists(root / "3A6541E1-5A19-46E9-969A-C8F1E1CF3572.mp4"));
+  EXPECT_TRUE(fs::exists(uppercase));
   EXPECT_TRUE(fs::exists(root / "b.txt"));
   EXPECT_TRUE(fs::exists(root / "sub" / (id + ".mp4")));
   EXPECT_EQ(tt::utils::purgeOrphanMp4("/tmp/tt-outdir-nope"), 0U);

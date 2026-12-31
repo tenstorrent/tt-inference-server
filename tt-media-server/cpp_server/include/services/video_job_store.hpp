@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -50,6 +52,16 @@ class JobStillActiveException : public std::logic_error {
  * the mutex. Job records are small; the mp4 itself lives on disk.
  */
 class VideoJobStore {
+ private:
+  using JobStatus = domain::video::JobStatus;
+  using DirectoryId = std::pair<dev_t, ino_t>;
+
+  struct LocalFallback {
+    uint32_t id;
+    std::string uuid;
+    std::string path;
+  };
+
  public:
   VideoJobStore(size_t maxJobs, int64_t retentionSeconds)
       : maxJobs_(maxJobs), retentionSeconds_(retentionSeconds) {}
@@ -62,8 +74,10 @@ class VideoJobStore {
    * outside it is never deleted. Unset = no restriction (unit tests).
    */
   void setOutputRoot(std::filesystem::path root) {
+    const auto identity = directoryId(root);
     std::lock_guard<std::mutex> lock(mutex_);
     outputRoot_ = std::move(root);
+    outputRootId = identity;
   }
 
   /**
@@ -140,8 +154,8 @@ class VideoJobStore {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = jobs_.find(taskId);
     if (it == jobs_.end()) return;
-    if (it->second.status == domain::video::JobStatus::QUEUED) {
-      it->second.status = domain::video::JobStatus::IN_PROGRESS;
+    if (it->second.status == JobStatus::QUEUED) {
+      it->second.status = JobStatus::IN_PROGRESS;
       it->second.progressAt = domain::video::nowSeconds();
     }
   }
@@ -158,10 +172,10 @@ class VideoJobStore {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = jobs_.find(taskId);
     if (it == jobs_.end()) return !isJob;
-    if (it->second.status != domain::video::JobStatus::QUEUED) {
+    if (it->second.status != JobStatus::QUEUED) {
       return !domain::video::isTerminal(it->second.status);
     }
-    it->second.status = domain::video::JobStatus::IN_PROGRESS;
+    it->second.status = JobStatus::IN_PROGRESS;
     it->second.progressAt = domain::video::nowSeconds();
     return true;
   }
@@ -187,11 +201,10 @@ class VideoJobStore {
     if (maxStuckSeconds <= 0) return result;
     const int64_t cutoff = domain::video::nowSeconds() - maxStuckSeconds;
     for (auto& [id, job] : jobs_) {
-      const bool running =
-          job.status == domain::video::JobStatus::IN_PROGRESS ||
-          job.status == domain::video::JobStatus::CANCELLING;
+      const bool running = job.status == JobStatus::IN_PROGRESS ||
+                           job.status == JobStatus::CANCELLING;
       if (running && job.progressAt != 0 && job.progressAt < cutoff) {
-        job.status = domain::video::JobStatus::FAILED;
+        job.status = JobStatus::FAILED;
         job.errorCode = "stale_job";
         job.errorMessage =
             "Job made no progress and was force-cancelled by cleanup";
@@ -221,30 +234,33 @@ class VideoJobStore {
     std::string orphanFile;
     std::optional<bool> outcome;
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::unique_lock<std::mutex> lock(mutex_);
       auto it = jobs_.find(taskId);
       if (it == jobs_.end()) {
         orphanFile = videoPath;  // job was deleted while running
       } else {
         auto& job = it->second;
-        if (job.status == domain::video::JobStatus::FAILED &&
-            job.errorCode == "output_lost") {
-          // A late completion cannot revive an already reported loss.
+        if (job.status == JobStatus::FAILED && job.errorCode == "output_lost") {
+          lock.unlock();
+          std::fprintf(
+              stderr,
+              "[VideoJobStore] Task %u: ignoring late completion after "
+              "output_lost\n",
+              taskId);
           return std::nullopt;
         }
-        if (job.status == domain::video::JobStatus::FAILED &&
-            job.errorCode == "stale_job") {
+        if (job.status == JobStatus::FAILED && job.errorCode == "stale_job") {
           orphanFile = videoPath;  // already failed by sweep(); drop the result
           job.completedAt =
               job.completedAt ? job.completedAt : domain::video::nowSeconds();
-        } else if (job.status == domain::video::JobStatus::CANCELLING ||
-                   job.status == domain::video::JobStatus::CANCELLED) {
+        } else if (job.status == JobStatus::CANCELLING ||
+                   job.status == JobStatus::CANCELLED) {
           job.completedAt = domain::video::nowSeconds();
-          job.status = domain::video::JobStatus::CANCELLED;
+          job.status = JobStatus::CANCELLED;
           orphanFile = videoPath;
         } else if (!error.empty()) {
           job.completedAt = domain::video::nowSeconds();
-          job.status = domain::video::JobStatus::FAILED;
+          job.status = JobStatus::FAILED;
           job.errorCode = "processing_error";
           job.errorMessage = error;
           outcome = false;
@@ -257,13 +273,13 @@ class VideoJobStore {
                        "output dir\n",
                        taskId, videoPath.c_str());
           job.completedAt = domain::video::nowSeconds();
-          job.status = domain::video::JobStatus::FAILED;
+          job.status = JobStatus::FAILED;
           job.errorCode = "processing_error";
           job.errorMessage = "Result file is outside the output directory";
           outcome = false;
         } else {
           job.completedAt = domain::video::nowSeconds();
-          job.status = domain::video::JobStatus::COMPLETED;
+          job.status = JobStatus::COMPLETED;
           job.resultPath = videoPath;
           job.outputKey = outputKey;
           outcome = true;
@@ -285,16 +301,13 @@ class VideoJobStore {
     return resultPathAllowed(path);
   }
 
-  /** Check one job for a poll/download, or all jobs for a list. Only a
-   *  missing local fallback is terminal. Published jobs keep their S3 key. */
-  bool failMissingFallbacks(std::optional<uint32_t> taskId = std::nullopt) {
-    using domain::video::JobStatus;
-    struct Fallback {
-      uint32_t id;
-      std::string uuid;
-      std::string path;
-    };
-    std::vector<Fallback> candidates;
+  /** A failed S3 upload leaves the local video as the only copy. Mark the
+   *  job failed if that copy is gone. Polls and downloads check one job,
+   *  listings check all jobs. Returns true if any job changed state. */
+  bool markJobsWithLostOutput(std::optional<uint32_t> taskId = std::nullopt) {
+    std::vector<LocalFallback> candidates;
+    std::filesystem::path root;
+    std::optional<DirectoryId> rootId;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       auto it = taskId ? jobs_.find(*taskId) : jobs_.begin();
@@ -307,18 +320,17 @@ class VideoJobStore {
         }
         if (taskId) break;
       }
+      if (candidates.empty()) return false;
+      root = outputRoot_;
+      rootId = outputRootId;
     }
 
     bool changed = false;
     for (const auto& file : candidates) {
-      // Probe outside the lock. Permission and transient I/O errors do not
-      // prove that the only copy is gone.
-      std::error_code ec;
-      if (std::filesystem::status(file.path, ec).type() !=
-          std::filesystem::file_type::not_found) {
-        continue;
-      }
-      std::lock_guard<std::mutex> lock(mutex_);
+      if (!isLocalOutputMissing(file.path, root, rootId)) continue;
+      // The job may have been deleted or replaced during the filesystem check.
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (root != outputRoot_ || rootId != outputRootId) break;
       auto it = jobs_.find(file.id);
       if (it == jobs_.end()) continue;
       auto& job = it->second;
@@ -332,6 +344,11 @@ class VideoJobStore {
       job.errorCode = "output_lost";
       job.errorMessage = "Generation output is no longer available";
       job.resultPath.clear();
+      lock.unlock();
+      std::fprintf(stderr,
+                   "[VideoJobStore] Task %u: output_lost, local fallback is "
+                   "missing after upload failure\n",
+                   file.id);
       changed = true;
     }
     return changed;
@@ -357,8 +374,7 @@ class VideoJobStore {
   std::optional<std::string> resultPath(uint32_t taskId) const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = jobs_.find(taskId);
-    if (it == jobs_.end() ||
-        it->second.status != domain::video::JobStatus::COMPLETED ||
+    if (it == jobs_.end() || it->second.status != JobStatus::COMPLETED ||
         it->second.resultPath.empty()) {
       return std::nullopt;
     }
@@ -369,8 +385,7 @@ class VideoJobStore {
   std::optional<std::string> outputKey(uint32_t taskId) const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = jobs_.find(taskId);
-    if (it == jobs_.end() ||
-        it->second.status != domain::video::JobStatus::COMPLETED ||
+    if (it == jobs_.end() || it->second.status != JobStatus::COMPLETED ||
         it->second.outputKey.empty()) {
       return std::nullopt;
     }
@@ -388,15 +403,15 @@ class VideoJobStore {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = jobs_.find(taskId);
     if (it == jobs_.end() || domain::video::isTerminal(it->second.status) ||
-        it->second.status == domain::video::JobStatus::CANCELLING) {
+        it->second.status == JobStatus::CANCELLING) {
       return std::nullopt;
     }
     auto& job = it->second;
-    if (job.status == domain::video::JobStatus::QUEUED) {
-      job.status = domain::video::JobStatus::CANCELLED;
+    if (job.status == JobStatus::QUEUED) {
+      job.status = JobStatus::CANCELLED;
       job.completedAt = domain::video::nowSeconds();
     } else {
-      job.status = domain::video::JobStatus::CANCELLING;
+      job.status = JobStatus::CANCELLING;
     }
     return job.toPublicJson();
   }
@@ -419,6 +434,32 @@ class VideoJobStore {
   }
 
  private:
+  static std::optional<DirectoryId> directoryId(
+      const std::filesystem::path& path) {
+    struct stat info{};
+    if (::stat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
+      return std::nullopt;
+    }
+    return DirectoryId{info.st_dev, info.st_ino};
+  }
+
+  static bool isLocalOutputMissing(const std::string& path,
+                                   const std::filesystem::path& root,
+                                   const std::optional<DirectoryId>& rootId) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::status(path, ec).type() != fs::file_type::not_found) return false;
+    if (root.empty()) return true;  // No configured output directory in tests.
+
+    // An unmounted volume can expose an empty directory at the same path.
+    // Only trust a missing clip on the original volume. Check the clip again
+    // in case the mount returned between the two lookups.
+    const auto current = directoryId(root);
+    if (!current || (rootId && current != rootId)) return false;
+    return fs::status(path, ec).type() == fs::file_type::not_found &&
+           directoryId(root) == current;
+  }
+
   void evictExpiredLocked() {
     if (retentionSeconds_ <= 0) return;
     const int64_t cutoff = domain::video::nowSeconds() - retentionSeconds_;
@@ -471,6 +512,7 @@ class VideoJobStore {
   std::map<std::string, uint32_t> byUuid_;
   size_t maxJobs_;
   int64_t retentionSeconds_;
+  std::optional<DirectoryId> outputRootId;
   std::filesystem::path outputRoot_;  // empty = no restriction
 };
 
