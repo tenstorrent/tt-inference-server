@@ -25,8 +25,8 @@
 
 // UMD host-memory (sysmem) mapping for the Metal-coexistence IOVA reservation.
 #include "tt-umd-workload/chip/chip.hpp"
-#include "tt-umd/system_memory/sysmem_buffer.hpp"
 #include "tt-umd/system_memory/system_memory_allocator.hpp"
+#include "tt-umd/system_memory/system_memory_buffer.hpp"
 #endif
 
 namespace tt::transport {
@@ -60,9 +60,9 @@ struct DriscDeviceIo::Impl {
 
   // Metal-coexistence IOVA reservations (dummy NOC-mapped buffers holding low
   // IOVA / pcie_base), one per unique chip. Held until
-  // releaseIovaReservations(); their SysmemBuffer dtor unmaps and frees the
-  // IOVA.
-  std::vector<std::unique_ptr<tt::umd::SysmemBuffer>> iova_reservations;
+  // releaseIovaReservations(); their SystemMemoryBuffer dtor unmaps and frees
+  // the IOVA.
+  std::vector<std::unique_ptr<tt::umd::SystemMemoryBuffer>> iova_reservations;
   std::unordered_set<uint64_t> reserved_chips;
 };
 
@@ -225,7 +225,7 @@ void DriscDeviceIo::releaseIovaReservations() {
         impl_->iova_reservations.size());
   }
   impl_->iova_reservations
-      .clear();  // SysmemBuffer dtor unmaps + frees the IOVA
+      .clear();  // SystemMemoryBuffer dtor unmaps + frees the IOVA
   impl_->reserved_chips.clear();
 }
 
