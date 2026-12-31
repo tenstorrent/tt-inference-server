@@ -228,6 +228,11 @@ class VideoJobStore {
       } else {
         auto& job = it->second;
         if (job.status == domain::video::JobStatus::FAILED &&
+            job.errorCode == "output_lost") {
+          // A late completion cannot revive an already reported loss.
+          return std::nullopt;
+        }
+        if (job.status == domain::video::JobStatus::FAILED &&
             job.errorCode == "stale_job") {
           orphanFile = videoPath;  // already failed by sweep(); drop the result
           job.completedAt =
@@ -278,6 +283,58 @@ class VideoJobStore {
   bool isResultPathAllowed(const std::string& path) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return resultPathAllowed(path);
+  }
+
+  /** Check one job for a poll/download, or all jobs for a list. Only a
+   *  missing local fallback is terminal. Published jobs keep their S3 key. */
+  bool failMissingFallbacks(std::optional<uint32_t> taskId = std::nullopt) {
+    using domain::video::JobStatus;
+    struct Fallback {
+      uint32_t id;
+      std::string uuid;
+      std::string path;
+    };
+    std::vector<Fallback> candidates;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = taskId ? jobs_.find(*taskId) : jobs_.begin();
+      for (; it != jobs_.end(); ++it) {
+        const auto& job = it->second;
+        if (job.status == JobStatus::COMPLETED && job.outputKey.empty() &&
+            !job.resultPath.empty() &&
+            job.resultPath.rfind("mock://", 0) != 0) {
+          candidates.push_back({it->first, job.uuid, job.resultPath});
+        }
+        if (taskId) break;
+      }
+    }
+
+    bool changed = false;
+    for (const auto& file : candidates) {
+      // Probe outside the lock. Permission and transient I/O errors do not
+      // prove that the only copy is gone.
+      std::error_code ec;
+      if (std::filesystem::status(file.path, ec).type() !=
+          std::filesystem::file_type::not_found) {
+        continue;
+      }
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = jobs_.find(file.id);
+      if (it == jobs_.end()) continue;
+      auto& job = it->second;
+      if (job.uuid != file.uuid || job.status != JobStatus::COMPLETED ||
+          job.resultPath != file.path || !job.outputKey.empty()) {
+        continue;
+      }
+      // Keep completedAt for the original expiry. Forget the path so cleanup
+      // cannot remove a different file later created at the same location.
+      job.status = JobStatus::FAILED;
+      job.errorCode = "output_lost";
+      job.errorMessage = "Generation output is no longer available";
+      job.resultPath.clear();
+      changed = true;
+    }
+    return changed;
   }
 
   std::optional<Json::Value> get(uint32_t taskId) const {

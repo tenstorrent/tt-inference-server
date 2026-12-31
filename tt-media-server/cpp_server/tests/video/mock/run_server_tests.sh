@@ -137,8 +137,11 @@ if python3 -c "import moto.server" 2>/dev/null; then
   S3_ENV=(OUTPUT_STORE=s3 "S3_ENDPOINT_URL=$STORE" S3_REGION=us-east-1
           AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test S3_MAX_ATTEMPTS=1
           MODEL_RUNNER=tt-wan2.2-i2v TT_VIDEO_MOCK_WRITE_FILE=$WRITE)
-  run_phase s3 "--store-url $STORE/tt-outputs" -- "${S3_ENV[@]}" S3_BUCKET=tt-outputs
-  run_phase s3-fail "" -- "${S3_ENV[@]}" S3_BUCKET=no-such-bucket
+  # Each phase moves its own mock clip out of the way after checking the download.
+  run_phase s3 "--store-url $STORE/tt-outputs --mock-output-dir $OUT/s3" -- \
+    "${S3_ENV[@]}" S3_BUCKET=tt-outputs TT_VIDEO_OUTPUT_DIR="$OUT/s3"
+  run_phase s3-fail "--mock-output-dir $OUT/s3-fail" -- \
+    "${S3_ENV[@]}" S3_BUCKET=no-such-bucket TT_VIDEO_OUTPUT_DIR="$OUT/s3-fail"
   echo "=== phase: s3-config ==="
   start_server "$OUT/s3-config.log" OUTPUT_STORE=s3 MODEL_RUNNER=tt-wan2.2-i2v
   for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done

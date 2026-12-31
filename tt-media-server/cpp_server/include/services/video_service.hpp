@@ -105,8 +105,8 @@ class VideoService
 
   /** Public job id (UUID) -> internal task id; nullopt = unknown/malformed. */
   std::optional<uint32_t> resolveJobId(const std::string& publicId) const;
-  std::optional<Json::Value> getJob(uint32_t jobId) const;
-  Json::Value listJobs() const;
+  std::optional<Json::Value> getJob(uint32_t jobId);
+  Json::Value listJobs();
   std::optional<std::string> jobResultPath(uint32_t jobId) const;
   /** Presigned output store URL of a completed job that was published. */
   std::optional<std::string> jobOutputUrl(uint32_t jobId) const;

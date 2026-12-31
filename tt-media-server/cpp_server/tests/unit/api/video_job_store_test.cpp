@@ -145,6 +145,77 @@ TEST(VideoJobStoreTest, OutputKeyIsKeptOnlyForACompletedJob) {
   EXPECT_FALSE(store.outputKey(23).has_value());
 }
 
+TEST(VideoJobStoreTest, LostFallbackIsTerminalAndKeepsOriginalExpiry) {
+  VideoJobStore store(10, 3600);
+  const auto clip = tempClip("fallback");
+  const auto id = store.create(1, "wan", params("a"))["id"].asString();
+  ASSERT_EQ(store.complete(1, clip.string(), ""), true);
+  ASSERT_FALSE(store.failMissingFallbacks(1));
+  const auto done = store.get(1).value();
+  ASSERT_EQ(statusOf(done), "completed");
+  EXPECT_EQ(store.resultPath(1), clip.string());
+
+  ASSERT_TRUE(std::filesystem::remove(clip));
+  EXPECT_FALSE(store.failMissingFallbacks(2));
+  ASSERT_TRUE(store.failMissingFallbacks(1));
+  const auto failed = store.get(1).value();
+  EXPECT_EQ(statusOf(failed), "failed");
+  EXPECT_EQ(failed["error"]["code"].asString(), "output_lost");
+  EXPECT_EQ(failed["completed_at"], done["completed_at"]);
+  EXPECT_EQ(failed["id"].asString(), id);
+  EXPECT_EQ(failed.toStyledString().find(clip.string()), std::string::npos);
+  EXPECT_FALSE(store.resultPath(1));
+  EXPECT_FALSE(store.failMissingFallbacks());
+  EXPECT_EQ(store.list()[0], failed);
+  EXPECT_EQ(store.countByStatus()[static_cast<size_t>(JobStatus::FAILED)], 1U);
+
+  // Neither a repeated completion nor a replacement file can revive the job.
+  const auto replacement = tempClip("fallback");
+  EXPECT_FALSE(store.complete(1, clip.string(), "").has_value());
+  EXPECT_EQ(store.get(1).value(), failed);
+  EXPECT_TRUE(store.remove(1));
+  EXPECT_FALSE(store.resolve(id));
+  EXPECT_TRUE(std::filesystem::exists(replacement));
+  removeQuietly(replacement);
+}
+
+TEST(VideoJobStoreTest, LostDirectoryOnlyFailsUnpublishedFilesOnList) {
+  VideoJobStore store(10, 3600);
+  const auto dir =
+      std::filesystem::temp_directory_path() / tt::utils::generateUuidV4();
+  ASSERT_TRUE(std::filesystem::create_directory(dir));
+  store.setOutputRoot(dir);
+  for (uint32_t id : {1U, 2U, 3U, 4U}) {
+    store.create(id, "wan", params("test"));
+  }
+  const auto local = dir / "local.mp4";
+  const auto remote = dir / "published.mp4";
+  std::ofstream(local) << "local";
+  std::ofstream(remote) << "published";
+  const std::string key = "outputs/remote/published.mp4";
+  ASSERT_EQ(store.complete(1, local.string(), ""), true);
+  ASSERT_EQ(store.complete(2, remote.string(), "", key), true);
+  ASSERT_EQ(store.complete(3, "mock://video/3", ""), true);
+  EXPECT_FALSE(store.failMissingFallbacks());
+  ASSERT_TRUE(std::filesystem::remove(local));
+  ASSERT_TRUE(std::filesystem::remove(remote));
+  ASSERT_TRUE(std::filesystem::remove(dir));
+
+  ASSERT_TRUE(store.failMissingFallbacks());
+  const auto listed = store.list();
+  ASSERT_EQ(listed.size(), 4U);
+  EXPECT_EQ(listed[0]["error"]["code"].asString(), "output_lost");
+  EXPECT_EQ(statusOf(listed[1]), "completed");
+  EXPECT_EQ(store.outputKey(2), key);
+  EXPECT_EQ(listed.toStyledString().find(key), std::string::npos);
+  EXPECT_EQ(statusOf(listed[2]), "completed");
+  EXPECT_EQ(statusOf(listed[3]), "queued");
+  EXPECT_FALSE(store.failMissingFallbacks(2));
+  EXPECT_FALSE(store.failMissingFallbacks());
+  EXPECT_TRUE(store.remove(2));
+  EXPECT_FALSE(store.outputKey(2));
+}
+
 TEST(VideoJobStoreTest, MarkInProgressDoesNotOverrideCancel) {
   VideoJobStore store(10, 0);
   store.create(5, "tt-wan2.2", params("queued cancel"));

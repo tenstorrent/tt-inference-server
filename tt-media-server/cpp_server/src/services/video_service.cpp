@@ -565,11 +565,15 @@ std::optional<uint32_t> VideoService::resolveJobId(
   return jobs.resolve(publicId);
 }
 
-std::optional<Json::Value> VideoService::getJob(uint32_t jobId) const {
+std::optional<Json::Value> VideoService::getJob(uint32_t jobId) {
+  if (outputStore_ && jobs.failMissingFallbacks(jobId)) refreshJobGauges();
   return jobs.get(jobId);
 }
 
-Json::Value VideoService::listJobs() const { return jobs.list(); }
+Json::Value VideoService::listJobs() {
+  if (outputStore_ && jobs.failMissingFallbacks()) refreshJobGauges();
+  return jobs.list();
+}
 
 std::optional<std::string> VideoService::jobResultPath(uint32_t jobId) const {
   return jobs.resultPath(jobId);
