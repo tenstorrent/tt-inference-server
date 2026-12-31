@@ -2359,7 +2359,7 @@ _eval_config_list = [
             ),
         ],
     ),
-    # GLM-5.4 on the Blaze d-gen P/D deployment: GLM-5.3's tasks and sampling, fitted to a 131072-token window and two
+    # GLM-5.4 on the Blaze d-gen P/D deployment: GLM-5.3's tasks and sampling, at 1M context with two
     # users per decode ring. No reference score is recorded yet, so a run reports a score and grades nothing.
     # The concurrency below is the 1P3D's six users. A 1P1D run lowers it to two: lm-eval by the spec's max_concurrency
     # (tt-shield passes its leaf's), the agentic tasks by AGENTIC_MAX_CONCURRENT_TRIALS=2.
@@ -2385,11 +2385,11 @@ _eval_config_list = [
                     },
                 ),
                 model_kwargs={
-                    "max_length": 128 * 1024,
+                    "max_length": 512000,
                     "timeout": 7200,
                 },
                 gen_kwargs={
-                    "max_gen_toks": 32 * 1000,
+                    "max_gen_toks": 112 * 1000,
                     "until": ["<|endoftext|>"],
                     "do_sample": "true",
                     "temperature": 1.0,
@@ -2399,13 +2399,13 @@ _eval_config_list = [
                 # Select samples by input sequence length (ISL). ISL is measured
                 # by tokenizing each sample's context with `pretrained`; only
                 # samples with minimum_isl <= ISL <= maximum_isl are kept.
-                # Keep maximum_isl below the ring's 131072 tokens minus max_gen_toks,
-                # so no selected prompt overflows the server context. GLM-5.2, GLM-5.3 and
-                # Kimi take 256K and longer prompts: their scores are of other samples.
+                # The same selection as GLM-5.3 (256K to 400K), so the scores compare with its
+                # runs and GPU reference. They do not compare with GLM-5.4's 32K to 96K run:
+                # the samples are different.
                 # Forwarded to the lm-eval fork loader via --metadata.
                 custom_dataset_kwargs={
-                    "minimum_isl": 32 * 1024,  # 32K
-                    "maximum_isl": 96 * 1000,  # 96K (+32K gen + template < 131072)
+                    "minimum_isl": 256 * 1024,  # 256K
+                    "maximum_isl": 400 * 1000,  # 400K (+112K gen = 512000, the client limit)
                     "pretrained": "zai-org/GLM-5.4",
                     "tokenizer_num_proc": 32,  # pre-process up to 32 samples in parallel
                 },
@@ -2478,12 +2478,12 @@ _eval_config_list = [
                         "parser_name": "json",
                         "temperature": 1.0,
                         "model_info": {
-                            "max_input_tokens": 96 * 1024,
-                            "max_output_tokens": 32 * 1024,
+                            "max_input_tokens": 512 * 1024,
+                            "max_output_tokens": 64 * 1024,
                         },
                         "llm_kwargs": {
                             "top_p": 0.95,
-                            "max_tokens": 32 * 1024,
+                            "max_tokens": 64 * 1024,
                             "timeout": 60 * 60,
                         },
                     },

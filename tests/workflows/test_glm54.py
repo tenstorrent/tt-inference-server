@@ -4,7 +4,7 @@
 """GLM-5.4 on the Blaze d-gen P/D deployment on exabox (dev catalog, SUPER_CLUSTER).
 
 The deployment is tt-orchestration charts/ttop-pmix-disaggregated-dgen/values/values.glm54.yaml: two user slots per
-decode ring, a 131072-token window. 1P1D has one ring and 1P3D has three.
+decode ring, a 1048576-token window. The settings are the 1P3D's, three rings.
 """
 
 import pytest
@@ -20,7 +20,7 @@ from workflows.utils import get_repo_root_path
 from workflows.workflow_types import DeviceTypes
 
 REPO = "zai-org/GLM-5.4"
-WINDOW = 131072
+WINDOW = 1048576
 SLOTS_PER_RING, RINGS = 2, 3
 
 
@@ -44,7 +44,7 @@ def test_the_spec_matches_one_ring(spec):
     assert spec.model_name == "GLM-5.4"  # what tt-shield passes as --model
     assert spec.model_id == "id_blaze_GLM-5.4_super_cluster"
     assert spec.device_type == DeviceTypes.SUPER_CLUSTER
-    assert spec.device_model_spec.max_concurrency == SLOTS_PER_RING
+    assert spec.device_model_spec.max_concurrency == SLOTS_PER_RING * RINGS
     assert spec.device_model_spec.max_context == WINDOW
 
 
@@ -91,8 +91,8 @@ def test_the_tasks_carry_the_three_ring_concurrency(tasks):
 def test_agentx(spec, monkeypatch):
     (run,) = get_agentic_traces_config(spec).runs
     assert run.trace_source == TraceSource.INFERENCEX_AGENTX
-    assert run.max_context_length == WINDOW
-    assert run.concurrency == SLOTS_PER_RING
+    assert run.max_context_length is None  # the full dataset
+    assert run.concurrency == SLOTS_PER_RING * RINGS
 
 
 def test_the_benchmark_sweep_stays_in_the_window(spec):
@@ -106,5 +106,5 @@ def test_the_benchmark_sweep_stays_in_the_window(spec):
     ]
     assert params
     assert all(p.isl + p.osl <= WINDOW for p in params)
-    assert {p.max_concurrency for p in params} == {1, SLOTS_PER_RING}
-    assert max(p.isl for p in params) == 65536  # 131072 does not fit with its output
+    assert {p.max_concurrency for p in params} == {1, SLOTS_PER_RING * RINGS}
+    assert max(p.isl for p in params) == 1023872  # the window less the output

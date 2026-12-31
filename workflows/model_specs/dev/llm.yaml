@@ -5028,16 +5028,16 @@ templates:
       tool_call_parser_name: glm47
 
 # Remote-served model: GLM-5.4 on the Blaze d-gen P/D deployment (tt-orchestration values/values.glm54.yaml), reached
-# via `--server-url`. One decode ring: two user slots and a 131072-token window. The 1P3D deployment has three rings;
-# tt-shield's P/D deploy passes its leaf's limits (6 users), a run without them sets the concurrency variables.
+# via `--server-url`. The 1P3D deployment: three decode rings of two user slots, 1M context.
+# tt-shield's P/D deploy passes its leaf's limits.
 - weights:
     - zai-org/GLM-5.4
   impl: blaze
   inference_engine: MEDIA
   device_model_specs:
     - device: SUPER_CLUSTER
-      max_concurrency: 2
-      max_context: 131072  # 128 * 1024
+      max_concurrency: 6
+      max_context: 1048576  # 1024 * 1024
       default_impl: true
   status: EXPERIMENTAL
   env_vars:
