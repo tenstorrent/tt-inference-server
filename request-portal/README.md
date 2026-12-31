@@ -305,8 +305,10 @@ What it costs, and what it does not do:
   config and unique processor ID per center. Servers share the upstream credentials and
   must have disjoint job IDs. Keep the same consumer group across centers. With no additional
   URLs the processor serves one server as before.
-  The processor distributes queued submissions round-robin and tries the next local server
-  on a retryable connection failure before sending. HTTP status retries stay on the same
+  With `processor.queue_size_threshold` configured, the processor reserves a ready server
+  via `GET /tt-liveness` before reading a generation task. A refused connection triggers
+  a fresh capacity check within the original deadline. Omit the threshold for round-robin
+  routing and failover to the next local server. HTTP status retries stay on the same
   server. A timeout or connection loss after dispatch never triggers failover. The processor
   probes local servers concurrently, merges job lists and sends mutations only to a confirmed
   owner. A targeted poll can reuse a local server hint for 60 seconds.
@@ -360,7 +362,7 @@ duplicate keys are errors, and everything is validated at load, reporting every 
 | `routes[]` | `name`, `match: {method, path, path_regex, headers[] (equals / prefix / contains / regex / present)}`, `topic`, `timeout` |
 | `upstreams.<name>` | `url` (a base path is allowed), `connect_timeout` (5s), `http2` (false), `max_idle_per_host` (256, raised to the topics' total concurrency), `idle_timeout` (60s), `headers` (set on every call, e.g. the processor's own `authorization`) |
 | `sender` | `listen` (`0.0.0.0:8090`), `admin_listen` (`0.0.0.0:9902`, `null` disables), `instance_id`, `reply_partition`, `worker_threads` (0 = per core), `request_timeout` (5m), `max_body_bytes` (64MiB ceiling), `max_buffered_bytes` (1GiB: request bytes held in memory at once; beyond it 503), `max_inflight_requests` (100000, 0 = unlimited; beyond it 503), `max_header_bytes`, `header_read_timeout` (10s), `body_read_timeout` (120s), `graceful_shutdown` (30s), `reuse_port`, `expose_headers` (true), `drop_request_headers` (`[authorization]`: kept off the brokers, see Security), `startup_timeout` (60s) |
-| `processor` | `admin_listen` (`0.0.0.0:9903`), `instance_id`, `consumer_group` (`request-portal`; groups are `<it>.<topic>`), `worker_threads`, `graceful_shutdown` (60s), `max_response_bytes` (64MiB ceiling; also bounded by the completions topic), `startup_timeout` |
+| `processor` | `queue_size_threshold` (optional, inclusive, 0 in the example), `admin_listen` (`0.0.0.0:9903`), `instance_id`, `consumer_group` (`request-portal`; groups are `<it>.<topic>`), `worker_threads`, `graceful_shutdown` (60s), `max_response_bytes` (64MiB ceiling; also bounded by the completions topic), `startup_timeout` |
 | `logging` | `level` (`info`; `RUST_LOG` overrides), `format` (`json` \| `text`) |
 
 ## The envelope
@@ -478,17 +480,17 @@ instruction. Redpanda's default message limit is 1 MiB; a topic left at it rejec
   topic's throughput**: `concurrency ÷ time per call` tasks a second, so the shipped 8 against a
   50 ms call is 160 req/s however fast everything else is. That is the backpressure working (8 is
   right for a model that does real work); raise it for anything fast (the benchmarks below use
-  2,048-4,096). Too high costs more than it looks: tt-media-server accepts up to `max_queue_size`
+  2,048-4,096). Without capacity checks, tt-media-server accepts up to `max_queue_size`
   (5,000) outstanding jobs before it answers 429, so it never pushes back and a priority request
   then waits behind everything already inside the server; a crash re-runs everything that was in
-  flight; memory grows with it (`concurrency` × the request and response sizes). The sum over the
-  topics that share an upstream is what that server sees: there is no per-upstream cap.
+  flight; memory grows with it (`concurrency` × the request and response sizes). With capacity
+  checks enabled, topics sharing an upstream share one submission reservation per server.
 - *What it meters.* Only calls that last as long as the work does, like tt-media-server's
   `/v1/images/...` endpoints. Its video endpoints (unless it runs with `USE_ASYNC_VIDEO=false`)
   and its generation API (`POST /v1/generations/{org}/{model}`, the image models too) answer `202`
   with a job id at once and are polled at `/v1/jobs/{id}`: a task there ends when the job is
   *accepted*, so `concurrency` limits how many submissions are in flight, not how many videos
-  render, and the server's own job queue is the real backlog. The portal is a durable submit buffer
+  render. The threshold controls how much new work enters the server's queue. The portal is a durable submit buffer
   and a retry buffer for those calls (a 429 or 503 is retried until the route's timeout, instead of
   failing the caller), not a meter of the devices; the shipped video lane's `request_timeout` and
   the routes' `timeout` are sized for that (5m: how long a submission may keep trying). Metering

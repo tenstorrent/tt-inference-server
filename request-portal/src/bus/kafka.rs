@@ -711,6 +711,37 @@ impl Bus for KafkaBus {
     }
 }
 
+// A partition can briefly lose its leader between topic discovery and
+// startup. Resolve a concrete high watermark before allowing submissions.
+fn resolve_end(
+    timeout: Duration,
+    mut fetch: impl FnMut(Duration) -> Result<(i64, i64), KafkaError>,
+) -> Result<i64, KafkaError> {
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(50);
+    loop {
+        let remaining = timeout.saturating_sub(start.elapsed());
+        match fetch(remaining) {
+            Ok((_, high)) => return Ok(high),
+            Err(e) => {
+                if !matches!(
+                    e.rdkafka_error_code(),
+                    Some(
+                        RDKafkaErrorCode::NotLeaderForPartition
+                            | RDKafkaErrorCode::LeaderNotAvailable
+                    )
+                ) || timeout.saturating_sub(start.elapsed()) <= delay
+                {
+                    return Err(e);
+                }
+                tracing::warn!(error=%e, ?delay, "waiting for partition leader during startup");
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
 impl KafkaBus {
     /// A reader of `partitions` of `topic` that starts at their current ends
     /// and belongs to no group.
@@ -740,8 +771,7 @@ impl KafkaBus {
             let topic_owned = topic.to_string();
             let c = consumer.clone();
             let high = tokio::task::spawn_blocking(move || {
-                c.fetch_watermarks(&topic_owned, partition, timeout)
-                    .map(|(_, high)| high)
+                resolve_end(timeout, |left| c.fetch_watermarks(&topic_owned, partition, left))
             })
             .await
             .map_err(BusError::new)?
@@ -771,6 +801,46 @@ mod tests {
     use super::*;
     use crate::config::loader::parse_with_env;
     use crate::config::{Mode, model::Config};
+
+    #[test]
+    fn resolve_end_survives_leader_change() {
+        let mut calls = 0;
+        let end = resolve_end(Duration::from_secs(3), |left| {
+            calls += 1;
+            assert!(left <= Duration::from_secs(3));
+            if calls == 1 {
+                Err(KafkaError::MetadataFetch(
+                    RDKafkaErrorCode::NotLeaderForPartition,
+                ))
+            } else {
+                Ok((1, 42))
+            }
+        })
+        .unwrap();
+        assert_eq!((end, calls), (42, 2));
+    }
+    #[test]
+    fn resolve_end_does_not_retry_permanent_errors_or_exceed_budget() {
+        for (code, budget) in [
+            (
+                RDKafkaErrorCode::UnknownTopicOrPartition,
+                Duration::from_secs(3),
+            ),
+            (
+                RDKafkaErrorCode::LeaderNotAvailable,
+                Duration::from_millis(5),
+            ),
+        ] {
+            let mut calls = 0;
+            let error = resolve_end(budget, |_| {
+                calls += 1;
+                Err(KafkaError::MetadataFetch(code))
+            })
+            .unwrap_err();
+            assert_eq!(error.rdkafka_error_code(), Some(code));
+            assert_eq!(calls, 1);
+        }
+    }
 
     fn config(kafka: &str) -> Config {
         let yaml = format!(

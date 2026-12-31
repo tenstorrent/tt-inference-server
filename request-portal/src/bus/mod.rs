@@ -130,6 +130,13 @@ pub trait Consumer: Send + Sync + 'static {
     /// call.
     async fn recv(&self) -> Result<Delivery, RecvError>;
 
+    /// Check for an already buffered record without parking a server
+    /// reservation on an idle topic. Only valid for cancel-safe recv().
+    async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
+        use futures_util::FutureExt;
+        self.recv().now_or_never().transpose()
+    }
+
     /// The record at `offset` is fully handled. Offsets are committed in
     /// order: the committed position only advances past a record once it and
     /// everything before it has been acknowledged, so a record handled out of

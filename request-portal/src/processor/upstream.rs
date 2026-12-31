@@ -16,17 +16,21 @@
 //!   all share the time left before the caller gives up; nothing runs for a
 //!   caller who is gone.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use http::uri::{Authority, Scheme};
 use http::{HeaderName, HeaderValue, Request, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::bus::{Consumer, Delivery, RecvError};
 use crate::config::model::{RetryConfig, UpstreamConfig};
 use crate::envelope::{Outcome, RequestEnvelope};
 use crate::http::headers::{response_header_allowed, upstream_request_header_allowed};
@@ -39,7 +43,7 @@ type Connector = HttpConnector;
 
 type HyperClient = Client<Connector, Full<Bytes>>;
 
-/// Rotate the first server per queued task. Only connect failures advance the iterator.
+/// Generation topics share one pool and one reservation per local server.
 pub(super) struct Pool {
     pub servers: Vec<Upstream>,
     cursor: std::sync::atomic::AtomicUsize,
@@ -59,15 +63,119 @@ impl Pool {
         })
     }
 
-    pub fn candidates(&self) -> impl Iterator<Item = &Upstream> {
+    /// Reserve one server across every generation topic using this pool. A
+    /// quiet topic must release its reservation and re-probe rather than wait
+    /// forever in recv() with stale information.
+    pub(super) async fn receive(
+        &self,
+        consumer: &dyn Consumer,
+        queue_size_threshold: Option<u64>,
+    ) -> Result<(Delivery, Dispatch), RecvError> {
+        let Some(limit) = queue_size_threshold else {
+            let delivery = consumer.recv().await?;
+            return Ok((delivery, Dispatch::RoundRobin(self.next_index())));
+        };
+        let mut idle = Duration::from_millis(10);
+        loop {
+            let dispatch = self.reserve(limit, self.next_index()).await;
+            if let Some(delivery) = consumer.poll_task().await? {
+                return Ok((delivery, dispatch));
+            }
+            drop(dispatch);
+            tokio::time::sleep(idle).await;
+            idle = (idle * 2).min(Duration::from_millis(250));
+        }
+    }
+
+    async fn reserve(&self, limit: u64, start: usize) -> Dispatch {
+        const RECHECK: Duration = Duration::from_millis(50);
+        loop {
+            let mut probes = FuturesUnordered::new();
+            for offset in 0..self.servers.len() {
+                let index = (start + offset) % self.servers.len();
+                let server = &self.servers[index];
+                probes.push(async move {
+                    let guard =
+                        tokio::time::timeout(RECHECK, server.reservation.clone().lock_owned())
+                            .await
+                            .ok()?;
+                    server
+                        .accepts_job(limit)
+                        .await
+                        .then_some(Dispatch::Reserved {
+                            index,
+                            limit,
+                            guard,
+                        })
+                });
+            }
+            while let Some(candidate) = probes.next().await {
+                if let Some(dispatch) = candidate {
+                    return dispatch;
+                }
+            }
+            tokio::time::sleep(RECHECK).await;
+        }
+    }
+
+    fn next_index(&self) -> usize {
         let idx = self
             .cursor
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.servers.iter().cycle().skip(idx % self.servers.len())
+        idx % self.servers.len()
     }
 }
 
+/// Owner-specific calls stay pinned. Generation calls can switch servers
+/// after a connect failure, subject to the original admission policy.
+pub(super) enum Dispatch {
+    Owner(usize),
+    RoundRobin(usize),
+    Reserved {
+        index: usize,
+        limit: u64,
+        guard: OwnedMutexGuard<()>,
+    },
+}
+
+impl Dispatch {
+    fn index(&self) -> usize {
+        match *self {
+            Self::Owner(index) | Self::RoundRobin(index) | Self::Reserved { index, .. } => index,
+        }
+    }
+
+    async fn reconnect(self, pool: &Pool, delay: Duration) -> Self {
+        let next = (self.index() + 1) % pool.servers.len();
+        let wait = tokio::time::sleep(delay);
+        match self {
+            Self::Reserved { limit, guard, .. } => {
+                // The failed connection invalidates the probe. Release the
+                // server before backoff and check capacity again afterwards.
+                drop(guard);
+                wait.await;
+                pool.reserve(limit, next).await
+            }
+            Self::RoundRobin(_) => {
+                wait.await;
+                Self::RoundRobin(next)
+            }
+            Self::Owner(index) => {
+                wait.await;
+                Self::Owner(index)
+            }
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Liveness {
+    model_ready: bool,
+    queue_size: u64,
+}
+
 pub struct Upstream {
+    reservation: Arc<Mutex<()>>,
     client: HyperClient,
     scheme: Scheme,
     authority: Authority,
@@ -154,12 +262,43 @@ impl Upstream {
             builder.http2_only(true);
         }
         Ok(Self {
+            reservation: Arc::default(),
             client: builder.build(connector),
             scheme,
             authority,
             base_path: uri.path().trim_end_matches('/').to_string(),
             overrides,
         })
+    }
+
+    /// An unavailable, malformed or slow probe cannot grant admission.
+    async fn accepts_job(&self, limit: u64) -> bool {
+        let probe = async {
+            let uri = Uri::builder()
+                .scheme(self.scheme.clone())
+                .authority(self.authority.clone())
+                .path_and_query(format!("{}/tt-liveness", self.base_path))
+                .build()?;
+            let mut request = Request::get(uri).body(Full::new(Bytes::new()))?;
+            for (key, value) in &self.overrides {
+                request.headers_mut().insert(key, value.clone());
+            }
+            let response = self.client.request(request).await?;
+            if response.status() != http::StatusCode::OK {
+                return Ok::<bool, anyhow::Error>(false);
+            }
+            let body = Limited::new(response.into_body(), 64 * 1024)
+                .collect()
+                .await
+                .map_err(anyhow::Error::from_boxed)?
+                .to_bytes();
+            let state: Liveness = serde_json::from_slice(&body)?;
+            Ok(state.model_ready && state.queue_size <= limit)
+        };
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), probe).await,
+            Ok(Ok(true))
+        )
     }
 
     fn request(&self, env: &RequestEnvelope) -> anyhow::Result<Request<Full<Bytes>>> {
@@ -190,20 +329,20 @@ impl Upstream {
         h.insert("x-portal-id", id);
         Ok(req)
     }
+}
 
+impl Pool {
     /// Run the call. `budget` is the time left before the caller gives up (or
     /// the topic's own limit, whichever is shorter).
-    pub async fn execute<'a>(
-        mut candidates: impl Iterator<Item = &'a Upstream>,
+    pub(super) async fn execute(
+        &self,
+        mut dispatch: Dispatch,
         env: &RequestEnvelope,
         retry: &RetryConfig,
         budget: Duration,
         max_response_bytes: usize,
         metrics: &TopicHandles,
     ) -> CallResult {
-        let mut server = candidates
-            .next()
-            .expect("upstreams always have a primary URL");
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
         let mut attempt = 0u32;
@@ -218,6 +357,7 @@ impl Upstream {
                     "the deadline passed before the inference server answered",
                 );
             }
+            let server = &self.servers[dispatch.index()];
             let request = match server.request(env) {
                 Ok(r) => r,
                 Err(e) => {
@@ -225,43 +365,51 @@ impl Upstream {
                 }
             };
 
-            let response =
-                match tokio::time::timeout(remaining, server.client.request(request)).await {
-                    Err(_) => {
-                        return CallResult::failure(
-                            Outcome::UpstreamTimeout,
-                            504,
-                            attempt,
-                            "the inference server did not answer in time",
-                        );
-                    }
-                    Ok(Err(e)) => {
-                        let connect = e.is_connect();
-                        if connect && retry.on_connect_error && attempt < retry.max_attempts {
-                            let delay = backoff(retry, attempt, None);
-                            if delay < left() {
-                                // No HTTP request reached this server. Owner-specific calls
-                                // supply just one candidate and cannot change destination.
-                                server = candidates.next().unwrap_or(server);
-                                metrics.retries_connect.inc();
-                                tokio::time::sleep(delay).await;
-                                continue;
-                            }
+            let response = match tokio::time::timeout(remaining, server.client.request(request))
+                .await
+            {
+                Err(_) => {
+                    return CallResult::failure(
+                        Outcome::UpstreamTimeout,
+                        504,
+                        attempt,
+                        "the inference server did not answer in time",
+                    );
+                }
+                Ok(Err(e)) => {
+                    let connect = e.is_connect();
+                    if connect && retry.on_connect_error && attempt < retry.max_attempts {
+                        let delay = backoff(retry, attempt, None);
+                        if delay < left() {
+                            let Ok(next) =
+                                tokio::time::timeout(left(), dispatch.reconnect(self, delay)).await
+                            else {
+                                return CallResult::failure(
+                                    Outcome::UpstreamTimeout,
+                                    504,
+                                    attempt,
+                                    "the deadline passed waiting for an available inference server",
+                                );
+                            };
+                            dispatch = next;
+                            metrics.retries_connect.inc();
+                            continue;
                         }
-                        let why = if connect {
-                            "could not connect to the inference server"
-                        } else {
-                            "the connection to the inference server failed"
-                        };
-                        return CallResult::failure(
-                            Outcome::UpstreamUnreachable,
-                            502,
-                            attempt,
-                            format!("{why}: {}", root_cause(&e)),
-                        );
                     }
-                    Ok(Ok(resp)) => resp,
-                };
+                    let why = if connect {
+                        "could not connect to the inference server"
+                    } else {
+                        "the connection to the inference server failed"
+                    };
+                    return CallResult::failure(
+                        Outcome::UpstreamUnreachable,
+                        502,
+                        attempt,
+                        format!("{why}: {}", root_cause(&e)),
+                    );
+                }
+                Ok(Ok(resp)) => resp,
+            };
 
             let status = response.status();
             if retry.on_status.contains(&status.as_u16()) && attempt < retry.max_attempts {
