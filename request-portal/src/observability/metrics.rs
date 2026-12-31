@@ -109,21 +109,6 @@ impl Metrics {
         }
     }
 
-    pub(crate) fn set_reply_partition(&self, partition: i32) {
-        let f = self
-            .sender
-            .get_or_init(|| SenderFamilies::register(&self.registry));
-        f.reply_partition
-            .get_or_init(|| {
-                gauge(
-                    &self.registry,
-                    "portal_sender_reply_partition",
-                    "The Kafka partition this sender reads.",
-                )
-            })
-            .set(i64::from(partition));
-    }
-
     pub fn render(&self) -> String {
         let mut buf = Vec::new();
         TextEncoder::new()
@@ -222,7 +207,7 @@ pub enum CompletionResult {
     Matched,
     /// Nobody is waiting: the caller gave up, or it is a duplicate.
     Unknown,
-    /// Addressed to another sender instance sharing the partition.
+    /// Addressed to another sender instance.
     Foreign,
     /// Not a valid completion.
     Invalid,
@@ -285,7 +270,6 @@ struct SenderFamilies {
     completion_lag: Histogram,
     rejections: IntCounterVec,
     completions: IntCounterVec,
-    reply_partition: OnceLock<IntGauge>,
     processors: IntGauge,
     job_calls: IntCounterVec,
 }
@@ -355,7 +339,6 @@ impl SenderFamilies {
                 "Records read from the completions topic, by what became of them.",
                 &["result"],
             ),
-            reply_partition: OnceLock::new(),
             cache_events: counter_vec(
                 r,
                 "portal_sender_owner_cache_events_total",
@@ -622,6 +605,49 @@ impl ProcessorMetrics {
             })
             .collect();
         Self { topics }
+    }
+}
+
+pub struct ReplayMetrics {
+    pub attempts: IntCounter,
+    pub success: IntCounter,
+    pub failures: IntCounter,
+    pub skipped: IntCounter,
+    pub exhausted: IntCounter,
+    pub duplicates: IntCounter,
+    pub source_missing: IntCounter,
+    pub duration: Histogram,
+    pub inflight: IntGauge,
+}
+
+impl ReplayMetrics {
+    pub fn new(metrics: &Metrics) -> Self {
+        let r = &metrics.registry;
+        let counter = |name: &str, help: &str| {
+            let c = IntCounter::new(format!("portal_dlq_replay_{name}_total"), help)
+                .expect("valid replay metric");
+            r.register(Box::new(c.clone()))
+                .expect("unique replay metric");
+            c
+        };
+        Self {
+            attempts: counter("attempts", "Broker replay publication attempts."),
+            success: counter(
+                "success",
+                "Broker-acknowledged republications, independent of upstream execution.",
+            ),
+            failures: counter("failures", "Replay infrastructure or validation errors."),
+            skipped: counter("skipped", "Ineligible or unverified requests."),
+            exhausted: counter("exhausted", "Requests at the replay limit."),
+            duplicates: counter("duplicates", "Already published successors."),
+            source_missing: counter("source_missing", "Original requests no longer available."),
+            duration: histogram(
+                r,
+                "portal_dlq_replay_duration_seconds",
+                "Time spent checking and republishing, excluding backoff.",
+            ),
+            inflight: gauge(r, "portal_dlq_replay_inflight", "Active replay operations."),
+        }
     }
 }
 

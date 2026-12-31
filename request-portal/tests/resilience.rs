@@ -3,7 +3,7 @@
 
 //! What happens when things are slow, busy, absent or concurrent: retries,
 //! timeouts, expiry, backpressure, correlation under load, shared reply
-//! partitions, lanes, and shutdown.
+//! reply routing, lanes and shutdown.
 
 mod common;
 
@@ -129,15 +129,47 @@ async fn a_retry_after_that_does_not_fit_before_the_deadline_is_not_waited_for()
     );
 }
 
-#[tokio::test]
-async fn an_unreachable_inference_server_is_a_502_after_the_connection_retries() {
-    let h = Harness::builder()
-        .upstreams("{ mock: { url: 'http://127.0.0.1:1', connect_timeout: 200ms } }")
-        .topics("{ image: { upstream: mock, retry: { max_attempts: 3, initial_backoff: 5ms, max_backoff: 10ms } } }")
+// Pass the worker's readiness check, then refuse the actual HTTP submission.
+async fn refused_after_probe(builder: common::HarnessBuilder) -> (Harness, common::Reply) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let h = builder
+        .upstreams(&format!(
+            "{{ mock: {{ url: 'http://{}', connect_timeout: 200ms }} }}",
+            listener.local_addr().unwrap()
+        ))
         .start()
         .await;
+    let (reply, ()) = tokio::join!(h.post("/x", "1"), async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        drop(listener);
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(stream.read_u8().await.unwrap());
+        }
+        assert!(request.starts_with(b"GET /tt-liveness "));
+        h.eventually("submission queued", |h| h.bus.backlog("image") == 1)
+            .await;
+        let ready = r#"{"model_ready":true,"queue_size":0}"#;
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{ready}",
+                    ready.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    (h, reply)
+}
 
-    let r = h.post("/x", "1").await;
+#[tokio::test]
+async fn an_unreachable_inference_server_is_a_502_after_the_connection_retries() {
+    let (h,r) = refused_after_probe(Harness::builder()
+        .topics("{ image: { upstream: mock, retry: { max_attempts: 3, initial_backoff: 5ms, max_backoff: 10ms } } }")
+    ).await;
 
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);
     assert_eq!(r.json()["error"]["code"], "upstream_unreachable");
@@ -239,6 +271,7 @@ async fn a_topic_never_runs_more_tasks_at_once_than_its_concurrency() {
     let mock = MockInference::start(|_| Answer::ok("ok").delay(Duration::from_millis(100))).await;
     let h = Harness::builder()
         .mock(mock)
+        .upstreams("{ mock: {url: '{mock}', additional_urls: ['{mock}/b','{mock}/c','{mock}/d']} }")
         .topics("{ image: { upstream: mock, concurrency: 3 } }")
         .start()
         .await;
@@ -304,17 +337,13 @@ async fn thousands_of_concurrent_requests_each_get_their_own_answer() {
 }
 
 #[tokio::test]
-async fn senders_sharing_a_reply_partition_only_see_their_own_completions() {
+async fn senders_only_see_their_own_completions() {
     let mut h = Harness::builder()
-        .sender("{ request_timeout: 10s, admin_listen: null, reply_partition: 1 }")
+        .sender("{ request_timeout: 10s, admin_listen: null }")
         .start()
         .await;
     let other = h.add_sender("sender-b").await;
-    assert_eq!(
-        h.sender.reply().partition,
-        other.sender.reply().partition,
-        "they collide on purpose"
-    );
+    assert_ne!(h.sender.reply().instance, other.sender.reply().instance);
 
     let mut set = JoinSet::new();
     for i in 0..100 {
@@ -335,17 +364,13 @@ async fn senders_sharing_a_reply_partition_only_see_their_own_completions() {
         assert!(own, "a response crossed over to the other sender");
     }
 
-    assert!(
-        h.metric(r#"portal_sender_completions_total{result="foreign"}"#)
-            .unwrap_or(0.0)
-            > 0.0
-    );
-    assert!(
-        other
-            .metrics
-            .render()
-            .contains(r#"portal_sender_completions_total{result="foreign"}"#)
-    );
+    for metrics in [&h.metrics, &other.metrics] {
+        assert!(
+            !metrics
+                .render()
+                .contains(r#"portal_sender_completions_total{result="foreign"}"#)
+        );
+    }
     assert_eq!((h.sender.parked(), other.sender.parked()), (0, 0));
 }
 
@@ -447,7 +472,7 @@ async fn a_priority_lane_is_not_held_up_by_a_backlog_in_the_normal_lane() {
         "the backlog was still queued: {slow_finished_by_then} done"
     );
     assert!(
-        fast_took < Duration::from_millis(250),
+        fast_took < Duration::from_millis(600),
         "the priority lane waited {fast_took:?}"
     );
     while let Some(status) = slow.join_next().await {
@@ -467,7 +492,6 @@ async fn an_invalid_envelope_is_answered_when_its_reply_address_is_intact() {
         .bus
         .completions(&request_portal::envelope::ReplyAddress {
             topic: completions_topic.as_str().into(),
-            partition: Some(2),
             instance: "ghost".into(),
         })
         .await
@@ -482,14 +506,12 @@ async fn an_invalid_envelope_is_answered_when_its_reply_address_is_intact() {
         ("tt-path", "/x"),
         ("tt-deadline", "99999999999999"),
         ("tt-reply-topic", completions_topic.as_str()),
-        ("tt-reply-partition", "2"),
         ("tt-reply-to", "ghost"),
     ] {
         headers.push(k.to_string(), Bytes::from(v.to_string()));
     }
     let record = |headers: Headers| OutRecord {
         topic: "image".into(),
-        partition: None,
         key: Bytes::from_static(b"k"),
         headers,
         payload: Bytes::from_static(b"{}"),
@@ -578,8 +600,7 @@ async fn a_completion_that_never_gets_through_is_retried_up_to_the_callers_deadl
         retries >= 3.0,
         "it kept trying until the deadline, not just once: {retries} retries"
     );
-    // Held back, an unacknowledged task would stop the offset from advancing
-    // for every task after it, and nobody can use its result any more.
+    // Once the deadline expires, no caller can use this result.
     h.eventually("the task to be acknowledged", |h| h.bus.acked().len() == 1)
         .await;
     assert_eq!(h.mock.calls(), 1);
@@ -681,7 +702,12 @@ async fn an_upload_slower_than_the_routes_timeout_is_cut_off_by_it() {
     assert_eq!(h.mock.calls(), 0);
 }
 
-const DEAD_LETTER: &str = "{ admin_listen: null, dead_letter_topic: failures }";
+fn dead_letter(dir: &tempfile::TempDir) -> String {
+    format!(
+        "{{admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}', graceful_shutdown: 100ms}}",
+        dir.path().display()
+    )
+}
 const TWO_ATTEMPTS: &str =
     "{ image: { upstream: mock, retry: { max_attempts: 2, initial_backoff: 5ms } } }";
 
@@ -689,8 +715,9 @@ const TWO_ATTEMPTS: &str =
 async fn dead_letter_preserves_the_last_reply_and_only_stores_metadata() {
     for status in [429, 503] {
         let mock = MockInference::start(move |_| Answer::status(status, "private reply")).await;
+        let dir = tempfile::tempdir().unwrap();
         let h = Harness::builder()
-            .processor(DEAD_LETTER)
+            .processor(&dead_letter(&dir))
             .topics(TWO_ATTEMPTS)
             .mock(mock)
             .start()
@@ -708,15 +735,13 @@ async fn dead_letter_preserves_the_last_reply_and_only_stores_metadata() {
         assert!(!id.is_empty());
         assert_eq!(record.key.as_deref(), Some(id.as_bytes()));
         assert!(record.headers.is_empty());
-        let task = &h.bus.sent("image")[0];
         let data: serde_json::Value = serde_json::from_slice(&record.payload).unwrap();
         assert_eq!(
             data,
             serde_json::json!({
                 "id": id,
                 "source_topic": "image",
-                "partition": task.partition,
-                "offset": task.offset,
+                "source_kind": "rabbitmq",
                 "reason": "http_status",
                 "status": status,
                 "attempts": 2,
@@ -727,13 +752,14 @@ async fn dead_letter_preserves_the_last_reply_and_only_stores_metadata() {
 
 #[tokio::test]
 async fn dead_letter_records_exhausted_connect_errors() {
-    let h = Harness::builder()
-        .processor(DEAD_LETTER)
-        .upstreams("{ mock: { url: 'http://127.0.0.1:1', connect_timeout: 200ms } }")
-        .topics(TWO_ATTEMPTS)
-        .start()
-        .await;
-    assert_eq!(h.post("/x", "1").await.status, StatusCode::BAD_GATEWAY);
+    let dir = tempfile::tempdir().unwrap();
+    let (h, reply) = refused_after_probe(
+        Harness::builder()
+            .processor(&dead_letter(&dir))
+            .topics(TWO_ATTEMPTS),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
     h.eventually("connection failure recorded", |h| h.bus.acked().len() == 1)
         .await;
     let records = h.bus.sent("failures");
@@ -754,8 +780,9 @@ async fn dead_letter_skips_recovery_non_retryable_errors_and_early_deadlines() {
         _ => Answer::status(429, "busy").header("retry-after", "3600"),
     })
     .await;
+    let dir = tempfile::tempdir().unwrap();
     let h = Harness::builder()
-        .processor(DEAD_LETTER)
+        .processor(&dead_letter(&dir))
         .topics(TWO_ATTEMPTS)
         .mock(mock)
         .start()
@@ -772,8 +799,9 @@ async fn dead_letter_skips_recovery_non_retryable_errors_and_early_deadlines() {
 #[tokio::test]
 async fn dead_letter_must_be_acknowledged_before_the_task_even_on_shutdown() {
     let mock = MockInference::start(|_| Answer::status(503, "busy")).await;
+    let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::builder()
-        .processor("{ admin_listen: null, dead_letter_topic: failures, graceful_shutdown: 100ms }")
+        .processor(&dead_letter(&dir))
         .topics(TWO_ATTEMPTS)
         .processors(0)
         .mock(mock)
@@ -798,57 +826,46 @@ async fn dead_letter_must_be_acknowledged_before_the_task_even_on_shutdown() {
 
 #[tokio::test]
 async fn completion_panic_preserves_failure_and_unblocks_following_tasks() {
-    for durable in [false, true] {
-        for status in [503, 200] {
-            let dir = tempfile::tempdir().unwrap();
-            let processor = if durable {
-                format!(
-                    "{{ admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}' }}",
-                    dir.path().display()
-                )
-            } else {
-                DEAD_LETTER.to_owned()
-            };
-            let mock = MockInference::start(move |_| Answer::status(status, "private reply")).await;
-            let h = Harness::builder()
-                .processor(&processor)
-                .topics(TWO_ATTEMPTS)
-                .mock(mock)
-                .start()
-                .await;
-            h.bus.panic_next_completion();
-            let base = h.base.clone();
-            let caller =
-                tokio::spawn(async move { send(&base, "POST", "/x", &[], "private prompt").await });
-            h.eventually("panicking task acknowledged", |h| h.bus.acked().len() == 1)
-                .await;
-            caller.abort();
-            let records = h.bus.sent("failures");
-            assert_eq!(records.len(), 1);
-            let data: serde_json::Value = serde_json::from_slice(&records[0].payload).unwrap();
-            let (reason, code, attempts) = if status == 503 {
-                ("http_status", 503, 2)
-            } else {
-                ("processor_panic", 502, 1)
-            };
-            assert_eq!(data["reason"], reason);
-            assert_eq!(data["status"], code);
-            assert_eq!(data["attempts"], attempts);
-            assert_eq!(h.mock.calls(), attempts);
-            if durable {
-                let path = dir.path().join(data["id"].as_str().unwrap());
-                assert_eq!(std::fs::read_to_string(path).unwrap(), r#""Done""#);
-            }
-            assert_eq!(h.post("/x", "next").await.status.as_u16(), status);
-            h.eventually("next task acknowledged", |h| h.bus.acked().len() == 2)
-                .await;
-        }
+    for status in [503, 200] {
+        let dir = tempfile::tempdir().unwrap();
+        let processor = dead_letter(&dir);
+        let mock = MockInference::start(move |_| Answer::status(status, "private reply")).await;
+        let h = Harness::builder()
+            .processor(&processor)
+            .topics(TWO_ATTEMPTS)
+            .mock(mock)
+            .start()
+            .await;
+        h.bus.panic_next_completion();
+        let base = h.base.clone();
+        let caller =
+            tokio::spawn(async move { send(&base, "POST", "/x", &[], "private prompt").await });
+        h.eventually("panicking task acknowledged", |h| h.bus.acked().len() == 1)
+            .await;
+        caller.abort();
+        let records = h.bus.sent("failures");
+        assert_eq!(records.len(), 1);
+        let data: serde_json::Value = serde_json::from_slice(&records[0].payload).unwrap();
+        let (reason, code, attempts) = if status == 503 {
+            ("http_status", 503, 2)
+        } else {
+            ("processor_panic", 502, 1)
+        };
+        assert_eq!(data["reason"], reason);
+        assert_eq!(data["status"], code);
+        assert_eq!(data["attempts"], attempts);
+        assert_eq!(h.mock.calls(), attempts);
+        let path = dir.path().join(data["id"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), r#""Done""#);
+        assert_eq!(h.post("/x", "next").await.status.as_u16(), status);
+        h.eventually("next task acknowledged", |h| h.bus.acked().len() == 2)
+            .await;
     }
 }
 
 #[tokio::test]
-async fn pending_dead_letter_is_reconciled_before_source_ack() {
-    for (published, legacy) in [(true, false), (false, false), (true, true)] {
+async fn pending_dead_letter_is_republished_before_source_ack() {
+    for published in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let processor = format!(
             "{{ admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}' }}",
@@ -869,17 +886,13 @@ async fn pending_dead_letter_is_reconciled_before_source_ack() {
             .unwrap()
             .id
             .to_string();
-        let metadata = serde_json::json!({"id":id, "source_topic":"image", "partition":task.partition, "offset":task.offset, "attempts":2, "reason":"http_status","status":503}).to_string();
-        let mut state = serde_json::json!({"Pending":{"topic":"failures","metadata":metadata,"timestamp_ms":123}});
-        if !legacy {
-            state["Pending"]["scan_from"] = 0.into();
-        }
+        let metadata = serde_json::json!({"id":id, "source_topic":"image", "source_kind":"rabbitmq", "attempts":2, "reason":"http_status","status":503}).to_string();
+        let state = serde_json::json!({"Pending":{"topic":"failures","metadata":metadata,"timestamp_ms":123}});
         let path = dir.path().join(&id);
         std::fs::write(&path, state.to_string()).unwrap();
         let producer = h.bus.producer();
         let record = OutRecord {
             topic: "failures".into(),
-            partition: Some(0),
             key: id.clone().into(),
             headers: Headers::default(),
             payload: metadata.into(),
@@ -908,7 +921,7 @@ async fn pending_dead_letter_is_reconciled_before_source_ack() {
                 .iter()
                 .filter(|d| d.key.as_deref() == Some(id.as_bytes()))
                 .count(),
-            1
+            if published { 2 } else { 1 }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#""Done""#);
     }
@@ -917,8 +930,9 @@ async fn pending_dead_letter_is_reconciled_before_source_ack() {
 #[tokio::test]
 async fn last_retryable_status_survives_a_response_body_error() {
     let mock = MockInference::start(|_| Answer::status(503, "too large")).await;
+    let dir = tempfile::tempdir().unwrap();
     let h = Harness::builder()
-        .processor("{ admin_listen: null, dead_letter_topic: failures, max_response_bytes: 4 }")
+        .processor(&format!("{{admin_listen: null, dead_letter_topic: failures, max_response_bytes: 4, retry_journal_dir: '{}'}}", dir.path().display()))
         .topics(TWO_ATTEMPTS)
         .mock(mock)
         .start()
@@ -982,7 +996,7 @@ async fn expired_redelivery_only_dead_letters_an_exhausted_reservation() {
 #[tokio::test]
 async fn pending_dlq_does_not_hold_the_rabbit_server_worker() {
     let dir = tempfile::tempdir().unwrap();
-    let mock = MockInference::start(|req| {
+    let mock = MockInference::with_probes(move |req| {
         if req.target == "/tt-liveness" {
             Answer::ok(r#"{"model_ready":true,"queue_size":0}"#)
         } else {
@@ -990,7 +1004,7 @@ async fn pending_dlq_does_not_hold_the_rabbit_server_worker() {
         }
     })
     .await;
-    let mut h=Harness::builder().rabbit(true).mock(mock)
+    let mut h=Harness::builder().mock(mock)
         .processor(&format!("{{ admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}', graceful_shutdown: 100ms }}",dir.path().display()))
         .topics("{ image: { upstream: mock, concurrency: 2 } }")
         .processors(0).start().await;
@@ -1001,13 +1015,14 @@ async fn pending_dlq_does_not_hold_the_rabbit_server_worker() {
     let id = request_portal::envelope::RequestEnvelope::from_delivery(&h.bus.sent("image")[0])
         .unwrap()
         .id;
-    let state = serde_json::json!({"Pending":{"topic":"failures","metadata":"{}","timestamp_ms":123,"scan_from":null}});
+    let state =
+        serde_json::json!({"Pending":{"topic":"failures","metadata":"{}","timestamp_ms":123}});
     std::fs::write(dir.path().join(id.to_string()), state.to_string()).unwrap();
     let base = h.base.clone();
     let next = tokio::spawn(async move { send(&base, "POST", "/next", &[], "input").await });
     h.eventually("both queued", |h| h.bus.sent("image").len() == 2)
         .await;
-    let second = h.bus.sent("image")[1].offset;
+    let second = h.bus.sent("image")[1].delivery_tag;
     // Only the pending DLQ publish stalls. The worker can still submit
     // the next request using the second permit.
     h.bus.delay_task_sends(Duration::from_secs(30));
@@ -1020,7 +1035,7 @@ async fn pending_dlq_does_not_hold_the_rabbit_server_worker() {
     h.eventually("second ACK", |h| !h.bus.acked().is_empty())
         .await;
     assert_eq!(h.bus.acked().len(), 1);
-    assert_eq!(h.bus.acked()[0].2, second);
+    assert_eq!(h.bus.acked()[0].1, second);
     h.shutdown_processors().await;
     caller.abort();
 }

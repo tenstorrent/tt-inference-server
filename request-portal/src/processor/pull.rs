@@ -36,7 +36,7 @@ pub(super) async fn run(
             // Each channel owns its delivery tags and has no prefetch.
             let reader = shared
                 .bus
-                .tasks(&topic.name, &topic.group, 0)
+                .tasks(&topic.name, 0)
                 .await
                 .with_context(|| format!("opening pull channel for {}", topic.name))?;
             endpoints
@@ -122,11 +122,7 @@ async fn serve(lanes: &[Lane], shared: &Arc<Shared>, running: &mut JoinSet<()>) 
             // Reuse a probe only within this scan and for identical client
             // settings. Different pools may use different credentials.
             if !probed.is_some_and(|last| std::ptr::eq(server, last)) {
-                let limit = lane
-                    .topic
-                    .queue_size_threshold
-                    .context("missing admission limit")?;
-                ready = server.accepts_job(limit).await;
+                ready = server.accepts_job(lane.topic.queue_size_threshold).await;
                 probed = Some(server);
             }
             if !ready {

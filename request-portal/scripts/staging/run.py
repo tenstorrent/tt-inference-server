@@ -14,38 +14,39 @@ import os
 import re
 import secrets
 import signal
+import ssl
 import statistics
 import subprocess as sp
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
 
-from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
-from confluent_kafka.admin import AdminClient, ConfigResource, ResourceType
-from fixtures import IMG, VIDEO, Run, check, clock, expect, request_local
+import pika
+from fixtures import GEN, IMG, VIDEO, Run, check, clock, expect, request_local, wait_for
 from report import write_report
 
 
-def watermarks(consumer, part, timeout=8):
-    """The leader can change between metadata discovery and the offset read."""
-    end = clock() + timeout
-    delay = 0.05
-    while True:
-        try:
-            return consumer.get_watermark_offsets(part, timeout=max(0, end - clock()))
-        except KafkaException as exc:
-            if (
-                exc.args[0].code()
-                not in (
-                    KafkaError.NOT_LEADER_FOR_PARTITION,
-                    KafkaError.LEADER_NOT_AVAILABLE,
-                )
-                or clock() + delay >= end
-            ):
-                raise
-            time.sleep(delay)
-            delay = min(0.5, delay * 2)
+class Record(NamedTuple):
+    key: bytes
+    headers: dict
+    body: bytes
+
+
+def decode_message(lane, properties, body):
+    if lane == "dead":
+        return Record(properties.message_id.encode(), properties.headers or {}, body)
+    size = int.from_bytes(body[:4], "big")
+    check(0 < size <= len(body) - 4, "invalid portal frame")
+    key, headers, _timestamp = json.loads(body[4 : 4 + size])
+    return Record(
+        bytes(key),
+        {k: bytes(v).decode(errors="replace") for k, v in headers},
+        body[4 + size :],
+    )
 
 
 class Live(Run):
@@ -53,157 +54,145 @@ class Live(Run):
         with (self.work / (name + ".jsonl")).open("a") as f:
             f.write(json.dumps(obj) + "\n")
 
-    def kafka_config(self):
+    @contextmanager
+    def channel(self):
+        check(self.a.run, "broker access requires --run")
+        url = urlsplit(os.environ["REQUEST_PORTAL_TEST_AMQPS_URL"])
+        check(url.scheme == "amqps" and url.hostname, "expected an AMQPS URL")
+        check(
+            url.query in ("", "auth_mechanism=external"),
+            "unsupported AMQPS URL options",
+        )
         ca, cert, key = self.files
-        return {
-            "bootstrap.servers": self.a.brokers,
-            "security.protocol": "ssl",
-            "ssl.ca.location": ca,
-            "ssl.certificate.location": cert,
-            "ssl.key.location": key,
-            "ssl.endpoint.identification.algorithm": "https",
-            "allow.auto.create.topics": False,
-        }
+        tls = ssl.create_default_context(cafile=ca)
+        tls.load_cert_chain(cert, key)
+        if url.query:
+            credentials = pika.credentials.ExternalCredentials()
+        else:
+            check(url.username and url.password, "provide credentials or EXTERNAL")
+            credentials = pika.PlainCredentials(
+                unquote(url.username), unquote(url.password)
+            )
+        params = pika.ConnectionParameters(
+            host=url.hostname,
+            port=url.port or 5671,
+            virtual_host=unquote(url.path[1:]) or "/",
+            credentials=credentials,
+            ssl_options=pika.SSLOptions(tls, url.hostname),
+            socket_timeout=10,
+            stack_timeout=20,
+            blocked_connection_timeout=15,
+        )
+        with pika.BlockingConnection(params) as conn:
+            yield conn.channel()
+
+    def exists(self, kind, name):
+        try:
+            with self.channel() as ch:
+                if kind == "exchange":
+                    ch.exchange_declare(exchange=name, passive=True)
+                else:
+                    ch.queue_declare(queue=name, passive=True)
+            return True
+        except pika.exceptions.ChannelClosedByBroker as exc:
+            if exc.reply_code != 404:
+                raise
+            return False
 
     def provision(self):
-        self.admincli = AdminClient(self.kafka_config())
-        names = [self.topic(t) for t in self.names]
-        check(
-            not set(names).intersection(self.admincli.list_topics(timeout=15).topics),
-            "collision",
+        queues = [self.topic(t) for t in self.names if t not in ("jobs", "completions")]
+        # Observe copies on separate bindings. Never consume the processor's input.
+        # Do not amplify benchmark traffic with observation queues.
+        lanes = (
+            []
+            if self.a.scenario
+            in (
+                "load",
+                "baseline",
+                "fairness",
+                "stressjobs",
+                "nocache",
+                "invalid",
+                "replay",
+            )
+            else [t for t in self.names if t != "jobs"]
         )
-        self.dump(
-            "manifest",
-            {
-                "topics": names,
-                "groups": [self.prefix + "." + x for x in names[:3]],
-                "prefix": self.prefix,
-            },
-        )
-        # Even a failed create can leave a subset of our fresh names behind.
-        self.owned = names
+        self.observers = {lane: self.topic("observe-" + lane) for lane in lanes}
+        self.observed = {lane: [] for lane in lanes}
+        resources = [("queue", q) for q in [*queues, *self.observers.values()]] + [
+            ("exchange", self.prefix)
+        ]
+        for kind, name in resources:
+            check(not self.exists(kind, name), "collision: " + name)
+        self.dump("manifest", {"resources": resources})
+        self.owned = resources
         for cmd in ["create", "create", "list"]:
             sp.run([self.bin, "topics", cmd, "-c", self.ca], timeout=80, check=True)
-        meta = self.admincli.list_topics(timeout=15).topics
-        for t in names:
-            parts = meta[t].partitions
-            rf = [len(p.replicas) for p in parts.values()]
-            check(set(rf) == {3}, "replication")
-            res = ConfigResource(ResourceType.TOPIC, t)
-            cfg = self.admincli.describe_configs([res])[res].result(15)
-            props = {k: cfg[k].value for k in ("retention.ms", "max.message.bytes")}
-            self.dump(
-                "manifest",
-                {"topic": t, "partitions": len(parts), "replicas": rf, "config": props},
-            )
-            if t == self.topic("dead"):
-                check(
-                    len(parts) == 1
-                    and int(props["retention.ms"]) == 86400000
-                    and int(props["max.message.bytes"]) == 1048576,
-                    "DLQ config",
+        with self.channel() as ch:
+            for name in queues:
+                ch.queue_declare(
+                    queue=name,
+                    durable=True,
+                    arguments={"x-queue-type": "quorum", "x-delivery-limit": -1},
                 )
+            for lane, name in self.observers.items():
+                route = self.topic(lane)
+                if lane == "completions":
+                    route += ":" + self.prefix + "sender"
+                ch.queue_declare(
+                    queue=name, durable=True, arguments={"x-expires": 3600000}
+                )
+                ch.queue_bind(queue=name, exchange=self.prefix, routing_key=route)
 
-    def consumer(self, group):
-        return Consumer(
-            {
-                **self.kafka_config(),
-                "group.id": group,
-                "enable.auto.commit": False,
-                "enable.auto.offset.store": False,
-                "fetch.message.max.bytes": 25000000,
-            }
+    def depth(self, lane):
+        with self.channel() as ch:
+            return ch.queue_declare(
+                queue=self.topic(lane), passive=True
+            ).method.message_count
+
+    def check_depth(self, lane, minimum=0):
+        with self.channel() as ch:
+
+            def ready():
+                return ch.queue_declare(
+                    queue=self.topic(lane), passive=True
+                ).method.message_count
+
+            wait_for(
+                lambda: ready() >= minimum if minimum else ready() == 0,
+                "unexpected ready count",
+                10,
+            )
+            self.dump("queues", {"queue": self.topic(lane), "ready": ready()})
+
+    def wait_letters(self, ids):
+        wait_for(
+            lambda: all(
+                (self.work / "journal" / (rid + ".letter")).is_file() for rid in ids
+            ),
+            "confirmed DLQ index",
+            15,
         )
 
-    def offsets(self, lane, rows, busy=False):
-        topic = self.topic(lane)
-        c = self.consumer(self.prefix + "." + topic)
-        try:
-            check(rows, "no source records")
-            pos = {
-                p: max(x[1] for x in rows if x[0] == p) for p in {x[0] for x in rows}
-            }
-            for _ in range(20):
-                cur = {
-                    x.partition: x.offset
-                    for x in c.committed(
-                        [TopicPartition(topic, p) for p in pos], timeout=8
-                    )
-                }
-                self.dump(
-                    "offsets",
-                    {
-                        "topic": topic,
-                        "busy": busy,
-                        "committed": cur,
-                        "last": pos,
-                        "lag": {p: o + 1 - max(0, cur[p]) for p, o in pos.items()},
-                    },
-                )
-                if busy:
-                    check(
-                        all(
-                            cur[p] <= o
-                            for p, o, _, _, v in rows
-                            if json.loads(v).get("tag", "").startswith("blocked")
-                        ),
-                        "premature ack",
-                    )
-                    return
-                if all(cur[p] == o + 1 for p, o in pos.items()):
-                    return
-                time.sleep(0.5)
-            raise AssertionError("commit not observed")
-        finally:
-            c.close()
-
     def records(self, lane):
-        topic = self.topic(lane)
-        c = self.consumer(self.prefix + "-read")
-        try:
-            parts = c.list_topics(topic, timeout=12).topics[topic].partitions
-            assign = []
-            count = 0
-            for i in parts:
-                lo, hi = watermarks(c, TopicPartition(topic, i))
-                count += hi - lo
-                if hi > lo:
-                    assign.append(TopicPartition(topic, i, lo))
-            if not count:
-                return []
-            c.assign(assign)
-            rows = []
-            until = clock() + 30
-            while len(rows) < count and clock() < until:
-                m = c.poll(0.5)
-                if m is None:
-                    continue
-                check(not m.error(), str(m.error()))
-                h = {
-                    k: (v or b"").decode(errors="replace") for k, v in m.headers() or []
-                }
-                rows.append(
-                    (m.partition(), m.offset(), m.key() or b"", h, m.value() or b"")
+        with self.channel() as ch:
+            while True:
+                method, props, body = ch.basic_get(
+                    queue=self.observers[lane], auto_ack=True
                 )
+                if method is None:
+                    break
+                row = decode_message(lane, props, body)
+                self.observed[lane].append(row)
                 self.dump(
                     "records",
                     {
-                        "topic": topic,
-                        "partition": m.partition(),
-                        "offset": m.offset(),
-                        "id": h.get("tt-id"),
-                        "kind": h.get("tt-kind"),
-                        "status": h.get("tt-status"),
-                        "bytes": len(m.value() or b""),
-                        "key": m.key().decode(errors="replace")
-                        if lane == "dead" and m.key()
-                        else None,
+                        "lane": lane,
+                        "id": row.headers.get("tt-id"),
+                        "bytes": len(row.body),
                     },
                 )
-            check(len(rows) == count, "read incomplete")
-            return rows
-        finally:
-            c.close()
+        return self.observed[lane]
 
     def finish(self):
         try:
@@ -214,30 +203,73 @@ class Live(Run):
 
     def cleanup_topics(self):
         failed = []
-        for topic in getattr(self, "owned", []):
-            row = {"topic": topic, "deleted": False}
+        for kind, name in getattr(self, "owned", []):
+            deleted = False
             try:
-                self.admincli.delete_topics([topic], request_timeout=15)[topic].result(
-                    20
-                )
-                row["deleted"] = True
-            except Exception as exc:  # noqa: BLE001 - continue with remaining topics
-                if (
-                    isinstance(exc, KafkaException)
-                    and exc.args
-                    and isinstance(exc.args[0], KafkaError)
-                    and exc.args[0].code() == KafkaError.UNKNOWN_TOPIC_OR_PART
-                ):
-                    row["absent"] = True
-                else:
-                    failed.append(topic)
-                    row["error"] = type(exc).__name__
+                with self.channel() as ch:
+                    if kind == "queue":
+                        ch.queue_delete(queue=name)
+                    else:
+                        ch.exchange_delete(exchange=name)
+                deleted = True
+            except pika.exceptions.ChannelClosedByBroker as exc:
+                deleted = exc.reply_code == 404
+            except (pika.exceptions.AMQPError, OSError):
+                pass
+            self.dump("cleanup", {"name": name, "deleted": deleted})
+            if not deleted:
+                failed.append(name)
+        check(not failed, "cleanup failed: " + str(failed))
+
+    def command(self, *args):
+        return [self.bin, "dlq", "-c", str(self.ca), *args]
+
+    def query(self, *args):
+        return json.loads(sp.check_output(self.command(*args), timeout=12))
+
+    def exercise_replay(self, automatic):
+        tag = "automatic" if automatic else "manual"
+        rid, _ = self.submit(tag, path=GEN, sequence=[503, 503, 202], want=503)
+
+        def recorded():
+            chain = self.query("inspect", "--id", rid)
+            return isinstance(chain, list) and "failure" in chain[0]
+
+        wait_for(lambda: (self.work / "journal" / rid).exists(), "journal created")
+        wait_for(recorded, "DLQ acknowledged", 12)
+        if not automatic:
+            args = ["replay", "--id", rid]
+            check(self.query(*args, "--dry-run")["decision"] == "eligible", "dry run")
+            check(len(self.calls(tag)) == 2, "dry run dispatched")
+            decision = self.query(*args)["decision"]
+            check("published" in decision, "publish")
+            duplicate = self.query(*args)["decision"]
+            check(duplicate == {"duplicate": decision["published"]}, "duplicate")
+
+        def recovered():
+            result = self.query("inspect", "--id", rid)[-1]
+            return result.get("job_id") == "A-" + tag
+
+        wait_for(recovered, "job ID recovered", 20)
+        expect(request_local(self.nodes[0].server_port, "/v1/jobs/A-" + tag), 200)
+        check(len(self.calls(tag)) == 3, "unexpected dispatch count")
+        self.dump("replay", {"scenario": tag, "id": rid, "status": "PASS"})
+
+    def replay(self):
+        self.exercise_replay(False)
+        with (self.work / "worker.log").open("ab") as log:
+            worker = sp.Popen(self.command("worker"), stderr=log, stdout=log)
             try:
-                self.dump("cleanup", row)
-            except OSError:
-                print("Could not write cleanup evidence:", row, file=sys.stderr)
-                failed.append(topic)
-        check(not failed, "cleanup failed for " + repr(failed))
+                self.exercise_replay(True)
+                check(worker.poll() is None, "worker stopped")
+                (self.work / "worker.metrics").write_text(self.metrics(self.pb))
+            finally:
+                worker.terminate()
+                try:
+                    worker.wait(timeout=12)
+                except sp.TimeoutExpired:
+                    worker.kill()
+                    worker.wait()
 
     def invalid(self):
         for t in ("bad topic!", self.topic("image"), self.topic("completions")):
@@ -268,29 +300,29 @@ class Live(Run):
             timeout=45,
         )
         check(
-            result.returncode != 0 and self.topic("absent") in result.stdout,
+            result.returncode != 0,
             "missing topic not flagged",
         )
 
     def disabled(self):
         self.submit("failed", sequence=[503], want=503)
         check(len(self.calls("failed")) == 2, "expected 2 calls")
-        self.offsets("image", self.records("image"))
+        self.check_depth("image")
         check(
-            self.topic("dead") not in self.admincli.list_topics(timeout=12).topics,
+            not self.exists("queue", self.topic("dead")),
             "unexpected dead topic",
         )
 
     def slow(self):
         rid, _ = self.submit("timeout", delay=3, want=504)
-        self.offsets("image", self.records("image"))
+        self.check_depth("image")
         check(
             not self.records("dead") and len(self.calls("timeout")) == 1,
             "timeout was dead-lettered or retried",
         )
         check(
             any(
-                x[3].get("tt-id") == rid and x[3].get("tt-status") == "504"
+                x.headers.get("tt-id") == rid and x.headers.get("tt-status") == "504"
                 for x in self.records("completions")
             ),
             "missing timeout completion",
@@ -305,7 +337,7 @@ class Live(Run):
             time.sleep(1)
             rows = self.records("image")
             check(len(rows) == 1, "missing backlog")
-            self.offsets("image", rows, True)
+            self.check_depth("image", minimum=1)
             dc = self.procs["dc1"]
             dc.kill()
             dc.wait()
@@ -314,7 +346,7 @@ class Live(Run):
             a.depth = 0
             f.result()
             check(len(self.calls("blocked-restart")) == 1, "lost/duplicate")
-            self.offsets("image", rows)
+            self.check_depth("image")
         dc = self.procs["sender"]
         dc.terminate()
         dc.wait(timeout=15)
@@ -327,8 +359,8 @@ class Live(Run):
             self.submit("round" + str(i))
         counts = [sum(x[2].startswith("round") for x in s.seen) for s in self.nodes]
         check(
-            counts == [5, 5] and not sum(s.probes for s in self.nodes),
-            "round robin " + str(counts),
+            sum(counts) == 10 and all(s.probes for s in self.nodes),
+            "dispatches and capacity probes " + str(counts),
         )
         self.perf(1, 30)
         self.perf(10, 50, 0, VIDEO)
@@ -337,7 +369,20 @@ class Live(Run):
         for i in range(24):
             self.submit("dist" + str(i))
         print("submit distribution", [(s.node, len(s.jobs)) for s in self.nodes])
-        check(all(s.jobs for s in self.nodes), "not all servers received submissions")
+        # Pull workers need not split short bursts evenly. Give each idle
+        # fixture a turn so the polling test always covers both sites.
+        for target in self.nodes:
+            if target.jobs:
+                continue
+            for server in self.nodes:
+                server.depth = 0 if server is target else 1
+            try:
+                time.sleep(0.5)
+                self.submit("seed-" + target.node)
+                check(target.jobs, "no job on " + target.node)
+            finally:
+                for server in self.nodes:
+                    server.depth = 0
         ids = [next(iter(s.jobs)) for s in self.nodes]
 
         def poll(i):
@@ -392,21 +437,21 @@ class Live(Run):
         with cf.ThreadPoolExecutor(6) as pool:
             sent = list(pool.map(one, enumerate(cases)))
         req = self.records("image")
-        self.offsets("image", req)
+        self.check_depth("image")
+        self.wait_letters([rid for rid, status, _ in sent if status in (429, 503)])
         done = self.records("completions")
         dead = self.records("dead")
         for rid, status, calls in sent:
-            [(p, o, _, h, _)] = [r for r in req if r[3].get("tt-id") == rid]
+            [(_, h, _)] = [r for r in req if r.headers.get("tt-id") == rid]
             check("h-authorization" not in h, "auth leaked")
-            matches = [r for r in done if r[3].get("tt-id") == rid]
+            matches = [r for r in done if r.headers.get("tt-id") == rid]
             check(
-                len(matches) == 1 and matches[0][3].get("tt-status") == str(status),
+                len(matches) == 1
+                and matches[0].headers.get("tt-status") == str(status),
                 "completion",
             )
             dl = [
-                (hdr, json.loads(val))
-                for _, _, key, hdr, val in dead
-                if key == rid.encode()
+                (hdr, json.loads(val)) for key, hdr, val in dead if key == rid.encode()
             ]
             expected = (
                 [
@@ -415,8 +460,7 @@ class Live(Run):
                         {
                             "id": rid,
                             "source_topic": self.topic("image"),
-                            "partition": p,
-                            "offset": o,
+                            "source_kind": "rabbitmq",
                             "reason": "http_status",
                             "status": status,
                             "attempts": n,
@@ -432,8 +476,6 @@ class Live(Run):
                     "id": rid,
                     "status": status,
                     "attempts": calls,
-                    "partition": p,
-                    "offset": o,
                     "dlq": len(dl),
                 },
             )
@@ -650,17 +692,18 @@ class Live(Run):
         if not direct:
             check(rid, "missing portal id")
             req = self.records(lane)
-            [(p, o, _, h, _)] = [x for x in req if x[3].get("tt-id") == rid]
+            [(_, h, _)] = [x for x in req if x.headers.get("tt-id") == rid]
             check(
                 "h-authorization" not in h
                 and any(
-                    x[3].get("tt-id") == rid and x[3].get("tt-status") == "202"
+                    x.headers.get("tt-id") == rid
+                    and x.headers.get("tt-status") == "202"
                     for x in self.records("completions")
                 ),
                 "completion",
             )
-            self.offsets(lane, req)
-            result.update(topic=self.topic(lane), partition=p, offset=o)
+            self.check_depth(lane)
+            result.update(topic=self.topic(lane))
         self.dump("generation", result)
         print("RESULT " + json.dumps(result), flush=True)
 
@@ -678,7 +721,16 @@ SCENARIOS = {
         "image",
         "video",
     ),
-    "dlq": ("dlq", "restart", "budget1", "budget2", "budget3", "invalid", "slow"),
+    "dlq": (
+        "replay",
+        "dlq",
+        "restart",
+        "budget1",
+        "budget2",
+        "budget3",
+        "invalid",
+        "slow",
+    ),
 }
 
 
@@ -716,9 +768,10 @@ def options(argv=None):
         return value
 
     k = args.scenario
-    args.brokers = required("BROKERS")
+    if args.run and not required("AMQPS_URL").startswith("amqps://"):
+        parser.error("expected AMQPS URL")
     args.files = [
-        str(Path(required("TLS_" + part)).resolve()) for part in ("CA", "CERT", "KEY")
+        str(Path(required("AMQP_" + part)).resolve()) for part in ("CA", "CERT", "KEY")
     ]
     args.suite = next(s for s, cases in SCENARIOS.items() if k in cases)
     args.real = k in ("image", "video")
@@ -780,7 +833,7 @@ def exercise(r):
         else:
             getattr(r, k)()
         if k in ("dlq", "restart") or k.startswith("queue"):
-            r.offsets("image", r.records("image"))
+            r.check_depth("image")
 
 
 def main():

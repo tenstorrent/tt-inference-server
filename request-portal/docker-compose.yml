@@ -2,9 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-# The whole thing on one machine: Redpanda, the request portal (a sender and
-# two processors) and two stand-in inference servers, each with its own
-# processor next to it.
+# Local demo with two simulated data centers. Set REQUEST_PORTAL_AMQPS_URL
+# to an isolated RabbitMQ vhost using a trusted server certificate.
+# The broker runs separately. Never use a production vhost for this demo.
 #
 #   docker compose up --build
 #   curl -s localhost:8090/v1/images/generations \
@@ -28,40 +28,15 @@
 # to it at it with MEDIA_SERVER_URL.
 
 x-portal-env: &portal-env
-  REQUEST_PORTAL_KAFKA_BROKERS: redpanda:9092
+  REQUEST_PORTAL_AMQPS_URL: ${REQUEST_PORTAL_AMQPS_URL:?provide an isolated RabbitMQ vhost}
 
 services:
-  redpanda:
-    image: redpandadata/redpanda:v26.3.2
-    command:
-      - redpanda
-      - start
-      - --mode=dev-container
-      - --smp=2
-      - --memory=2G
-      - --reserve-memory=0M
-      - --overprovisioned
-      - --node-id=0
-      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
-      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
-    ports:
-      - "19092:19092" # for tools on the host (rpk, kcat); the portal uses redpanda:9092
-    healthcheck:
-      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 5s
-
-  # Creates the topics listed in config/request-portal.yml, with the message
-  # size limits the portal needs, then exits.
+  # Declare the exchange, quorum queues and bindings before serving traffic.
   topics:
     image: tt-request-portal
     build: { context: ., target: runtime }
     command: ["topics", "create"]
     environment: *portal-env
-    depends_on:
-      redpanda: { condition: service_healthy }
     restart: "no"
 
   mock-inference-a: &mock
@@ -91,6 +66,7 @@ services:
   processor-a:
     image: tt-request-portal-processor
     build: { context: ., target: processor }
+    volumes: ["journal:/var/lib/request-portal/journal"]
     environment:
       <<: *portal-env
       MEDIA_SERVER_URL: ${MEDIA_SERVER_URL:-http://mock-inference-a:18000}
@@ -101,9 +77,13 @@ services:
   processor-b:
     image: tt-request-portal-processor
     build: { context: ., target: processor }
+    volumes: ["journal:/var/lib/request-portal/journal"]
     environment:
       <<: *portal-env
       MEDIA_SERVER_URL: ${MEDIA_SERVER_URL_B:-http://mock-inference-b:18000}
     depends_on:
       topics: { condition: service_completed_successfully }
       mock-inference-b: { condition: service_started }
+
+volumes:
+  journal:

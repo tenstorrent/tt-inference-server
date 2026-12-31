@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from confluent_kafka import KafkaError, KafkaException
+import pika
 from fixtures import IMG, request_local, start_mock
 
-from run import SCENARIOS, Live, options, watermarks
+from run import SCENARIOS, Live, decode_message, options
 
 
 class Checks(unittest.TestCase):
@@ -32,9 +32,9 @@ class Checks(unittest.TestCase):
             str(Path(__file__).resolve().parents[2] / "config/request-portal.yml"),
         ]
         env = {
-            "REQUEST_PORTAL_TEST_TLS_" + key: __file__ for key in ("CA", "CERT", "KEY")
+            "REQUEST_PORTAL_TEST_AMQP_" + key: __file__ for key in ("CA", "CERT", "KEY")
         }
-        env["REQUEST_PORTAL_TEST_BROKERS"] = "unused.invalid:9094"
+        env["REQUEST_PORTAL_TEST_AMQPS_URL"] = "amqps://unused.invalid/test"
         env["REQUEST_PORTAL_MEDIA_KEY"] = secrets.token_hex()
         override = patch.dict(os.environ, env, clear=True)
         override.start()
@@ -59,7 +59,7 @@ class Checks(unittest.TestCase):
                         "${REQUEST_PORTAL_MEDIA_KEY}" in config, run.a.real
                     )
 
-    @patch("run.AdminClient")
+    @patch("run.pika.BlockingConnection")
     @patch("fixtures.sp.run")
     def test_default(self, command, admin):
         run = Live(options(["image", *self.args]))
@@ -68,6 +68,21 @@ class Checks(unittest.TestCase):
         admin.assert_not_called()
         command.assert_called_once_with(
             [run.bin, "check", "-c", run.ca], check=True, timeout=30
+        )
+
+    @patch("run.Live.exists", return_value=False)
+    @patch("run.sp.run")
+    @patch("run.Live.channel")
+    def test_job_smoke_observes_sender_replies(self, channel, command, exists):
+        run = Live(options(["jobs", "--run", *self.args]))
+        run.ca = run.work / "dc1.yml"
+        run.provision()
+        self.assertEqual(set(run.observers), set(run.names[:4]))
+        ch = channel.return_value.__enter__.return_value
+        ch.queue_bind.assert_any_call(
+            queue=run.observers["completions"],
+            exchange=run.prefix,
+            routing_key=run.topic("completions") + ":" + run.prefix + "sender",
         )
 
     def test_retry_after(self):
@@ -86,54 +101,49 @@ class Checks(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertNotIn("retry-after", headers)
 
-    @patch("run.AdminClient")
+    @patch("run.Live.exists", return_value=False)
     @patch("run.sp.run", side_effect=OSError)
-    def test_partial_create(self, command, admin):
+    @patch("run.Live.channel")
+    def test_partial_create(self, channel, command, exists):
         run = Live(options(["smoke", "--run", *self.args]))
         run.ca = run.work / "dc1.yml"
-        client = admin.return_value
-        client.list_topics.return_value.topics = {}
-        absent = Mock()
-        absent.result.side_effect = KafkaException(
-            KafkaError(KafkaError.UNKNOWN_TOPIC_OR_PART)
-        )
-        client.delete_topics.side_effect = lambda names, **_: {names[0]: absent}
         with self.assertRaises(OSError):
             run.provision()
         run.finish()
         self.assertEqual(command.call_count, 1)
+        ch = channel.return_value.__enter__.return_value
         self.assertEqual(
-            [c.args[0] for c in client.delete_topics.call_args_list],
-            [[run.topic(t)] for t in run.names],
+            [call.kwargs["queue"] for call in ch.queue_delete.call_args_list],
+            [q for kind, q in run.owned if kind == "queue"],
         )
+        ch.exchange_delete.assert_called_once_with(exchange=run.prefix)
 
-    @patch("run.AdminClient")
-    def test_collision(self, admin):
+    @patch("run.Live.exists", return_value=True)
+    @patch("run.Live.channel")
+    def test_collision(self, channel, exists):
         run = Live(options(["smoke", "--run", *self.args]))
-        admin.return_value.list_topics.return_value.topics = {run.topic("image"): None}
         with self.assertRaisesRegex(RuntimeError, "collision"):
             run.provision()
         run.finish()
-        admin.return_value.delete_topics.assert_not_called()
+        channel.assert_not_called()
 
-    def test_keep_topics(self):
+    @patch("run.Live.channel")
+    def test_keep_topics(self, channel):
         run = Live(options(["smoke", "--keep-topics", *self.args]))
-        run.owned = [run.topic("image")]
-        run.admincli = Mock()
+        run.owned = [("queue", run.topic("image"))]
         run.finish()
-        run.admincli.delete_topics.assert_not_called()
+        channel.assert_not_called()
 
-    def test_cleanup_continues(self):
-        run = Live(options(["smoke", *self.args]))
-        run.owned = ["first", "second", "third"]
+    @patch("run.Live.channel")
+    def test_cleanup_continues(self, channel):
+        run = Live(options(["smoke", "--run", *self.args]))
+        run.owned = [("queue", run.topic(n)) for n in ("first", "second", "third")]
         run.close = Mock(side_effect=OSError)
-        run.admincli = Mock()
-        bad = Mock()
-        bad.result.side_effect = RuntimeError
-        run.admincli.delete_topics.side_effect = [
+        ch = channel.return_value.__enter__.return_value
+        ch.queue_delete.side_effect = [
             OSError,
-            {"second": bad},
-            {"third": Mock()},
+            pika.exceptions.ChannelClosedByBroker(404, "missing"),
+            None,
         ]
         with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
             run.finish()
@@ -141,7 +151,7 @@ class Checks(unittest.TestCase):
             json.loads(line)
             for line in (run.work / "cleanup.jsonl").read_text().splitlines()
         ]
-        self.assertEqual([r["deleted"] for r in rows], [False, False, True])
+        self.assertEqual([r["deleted"] for r in rows], [False, True, True])
 
     @patch("run.request_local")
     def test_probe_outage(self, request):
@@ -157,10 +167,9 @@ class Checks(unittest.TestCase):
             (200, {}, b"0000ftyp"),
             (200, {}, b"[]"),
         ]
-        with patch("run.sp.run"), patch("run.time.sleep"), self.assertRaisesRegex(
-            RuntimeError, "post-generation liveness"
-        ):
-            run.galaxy(True)
+        with patch("run.sp.run"), patch("run.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "post-generation liveness"):
+                run.galaxy(True)
         rows = [
             json.loads(line)
             for line in (run.work / "liveness.jsonl").read_text().splitlines()
@@ -171,24 +180,35 @@ class Checks(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "liveness missing"):
             run.galaxy(True)
 
-    def test_leader_change(self):
-        client = Mock()
-        client.get_watermark_offsets.side_effect = [
-            KafkaException(KafkaError(KafkaError.NOT_LEADER_FOR_PARTITION)),
-            (0, 42),
-        ]
-        self.assertEqual(watermarks(client, None), (0, 42))
+    def test_wire_formats(self):
+        metadata = json.dumps([[65], [["tt-id", [65]]], 123]).encode()
+        frame = len(metadata).to_bytes(4, "big") + metadata + b"body"
+        record = decode_message("image", None, frame)
+        self.assertEqual(record, (b"A", {"tt-id": "A"}, b"body"))
+        with self.assertRaisesRegex(RuntimeError, "invalid portal frame"):
+            decode_message("image", None, frame[:6])
+        props = pika.BasicProperties(message_id="A")
+        self.assertEqual(decode_message("dead", props, b"{}"), (b"A", {}, b"{}"))
 
-    def test_permanent_or_expired(self):
-        for code, timeout in [
-            (KafkaError.TOPIC_AUTHORIZATION_FAILED, 8),
-            (KafkaError.LEADER_NOT_AVAILABLE, 0),
-        ]:
-            client = Mock()
-            client.get_watermark_offsets.side_effect = KafkaException(KafkaError(code))
-            with self.assertRaises(KafkaException):
-                watermarks(client, None, timeout)
-            self.assertEqual(client.get_watermark_offsets.call_count, 1)
+    @patch("run.Live.exists", return_value=False)
+    @patch("run.sp.run")
+    @patch("run.Live.channel")
+    def test_observers_leave_source_queues_untouched(self, channel, command, exists):
+        run = Live(options(["dlq", "--run", *self.args]))
+        run.ca = run.work / "dc1.yml"
+        run.provision()
+        ch = channel.return_value.__enter__.return_value
+        ch.queue_bind.assert_any_call(
+            queue=run.observers["completions"],
+            exchange=run.prefix,
+            routing_key=run.topic("completions") + ":" + run.prefix + "sender",
+        )
+        ch.basic_get.return_value = (None, None, None)
+        run.records("image")
+        ch.basic_get.assert_called_once_with(
+            queue=run.observers["image"], auto_ack=True
+        )
+        self.assertNotEqual(run.topic("image"), run.observers["image"])
 
 
 if __name__ == "__main__":

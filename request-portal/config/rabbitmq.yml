@@ -57,3 +57,14 @@ processor:
   queue_size_threshold: 0
   dead_letter_topic: request-portal.dead-letter
   retry_journal_dir: /var/lib/request-portal/journal
+dlq_replay:
+  # Opt in only after all eligible servers durably deduplicate x-portal-id.
+  enabled: false
+  idempotent_paths: []
+  # Before enrolling any path, provision separate private encrypted storage.
+  # payload_dir: /var/lib/request-portal/replay-payloads
+  initial_backoff: 30s
+  max_backoff: 5m
+  max_replays: 3
+  max_request_age: 30m
+  concurrency: 2

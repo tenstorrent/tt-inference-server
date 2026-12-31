@@ -11,7 +11,7 @@ import json
 
 def write_report(directory, scenario, status, elapsed):
     report = {"scenario": scenario, "status": status, "seconds": round(elapsed, 3)}
-    for name in ("performance", "budget", "generation", "offsets", "cleanup"):
+    for name in ("performance", "budget", "generation", "queues", "replay", "cleanup"):
         source = directory / (name + ".jsonl")
         if not source.exists():
             continue

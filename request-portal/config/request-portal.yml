@@ -7,7 +7,7 @@
 #   request-portal sender    -c request-portal.yml     # HTTP in -> queue -> HTTP out
 #   request-portal processor -c request-portal.yml     # queue -> inference server -> completion
 #
-# `kafka`, `topics`, `completions`, `jobs` and `logging` are shared. `routes`
+# `rabbitmq`, `topics`, `completions`, `jobs` and `logging` are shared. `routes`
 # and `sender` belong to the sender; `upstreams`, `processor` and the per-topic
 # `upstream` / `concurrency` / `request_timeout` / `retry` belong to the
 # processor. A mode ignores what it does not use, so the same ConfigMap can be
@@ -22,79 +22,42 @@
 
 version: 1
 
-kafka:
-  # Redpanda or Kafka bootstrap servers.
-  brokers: ${REQUEST_PORTAL_KAFKA_BROKERS:-redpanda:9092}
+rabbitmq:
+  url_env: REQUEST_PORTAL_AMQPS_URL
+  exchange: request-portal
+  # Includes framing. Increase only after raising the broker limit.
+  max_message_size: 16MiB
 
-  # Plaintext by default. For a secured cluster:
-  #   security:
-  #     protocol: sasl_ssl
-  #     sasl: { mechanism: SCRAM-SHA-512, username_env: KAFKA_USER, password_env: KAFKA_PASSWORD }
-  #     tls: { ca_file: /etc/ssl/redpanda-ca.pem }
-
-  producer:
-    # How long the producer waits to fill a batch before sending. 0ms sends at
-    # once and still batches under load, which is what keeps the portal's own
-    # overhead under a millisecond when idle (measured: 0ms adds ~0.6 ms per
-    # request, 1ms adds ~2.8 ms, capacity at saturation is the same). Raise it
-    # only to save broker work at a very high rate of tiny requests.
-    linger: ${REQUEST_PORTAL_LINGER:-0ms}
-    compression: none          # none | lz4 | zstd | snappy | gzip
-
-# The queues. A route can only point at one of these, a processor only drains
-# these, and `topics create` provisions these. On a multi-node cluster also set
-# `replication_factor: 3` on each (the default, 1, suits a single node).
-#
-# The names share the `request-portal.` prefix, like the completions topic
-# below, so they are recognizable (and cannot collide with someone else's
-# `image`) on a Kafka cluster that other services use. Rename them freely, but
-# keep the routes' `topic:` and any `--topics` flag in step.
-#
-# `max_message_bytes` is the largest request the topic carries. tt-media-server
-# accepts up to 64,000,000 characters of inline base64 media per request (a 30 MB
-# image is 40 MB as base64), so topics that carry such requests get 64MiB. A
-# topic with no setting gets 32MiB.
+# All processors serving a queue must support every request routed to it.
 topics:
   # Interactive image generation.
   request-portal.image:
-    partitions: 12             # >= the number of processor instances you will run
-    retention: 1h              # a task is only useful until its caller gives up
     max_message_bytes: 64MiB   # request body + headers must fit
     upstream: media            # where a processor runs this topic's tasks
     concurrency: 8             # tasks in flight per processor instance
     request_timeout: 10m       # longest one task may run, retries included
 
-  # A separate lane for urgent work: its own queue, so a backlog of normal
-  # requests never delays it, and its own capacity.
+  # Workers rotate across eligible queues. For dedicated capacity, assign
+  # separate processors and servers to this lane.
   request-portal.image-priority:
-    partitions: 6
-    retention: 1h
     max_message_bytes: 64MiB
     upstream: media
     concurrency: 4
     request_timeout: 10m
 
-  # Asynchronous video and generation calls release the reservation at job
-  # acceptance (202). The next submission needs a fresh queue size check.
-  # With the server in synchronous video mode (USE_ASYNC_VIDEO=false) a call lasts as long as the
-  # render instead: set `concurrency` to the number of devices, and raise `request_timeout` and
-  # the video routes' `timeout` to about 30m.
+  # A 202 response ends the submission. Status, download and cancellation
+  # use the separate job routing key while rendering continues on the server.
+  # Size request_timeout for acceptance, or the whole render in synchronous mode.
   request-portal.video:
-    partitions: 6
-    retention: 1h
     max_message_bytes: 64MiB   # image-to-video bodies carry base64 media too
     upstream: media
     concurrency: 2
     request_timeout: 5m
     retry: { max_attempts: 20, initial_backoff: 1s, max_backoff: 30s }   # a 429/503's Retry-After wins when it is longer
 
-# Where processors send their answers. Each sender instance reads ONE partition
-# of this topic, picked from its instance id, so give it comfortably more
-# partitions than you will have sender instances.
+# Each sender binds its own exclusive reply queue.
 completions:
   topic: request-portal.completions
-  partitions: 32
-  retention: 15m
   max_message_bytes: 64MiB     # response bodies (base64 images) ride on it
 
 # API -> topic. The first matching route wins, so put the specific ones first.
@@ -164,8 +127,6 @@ routes:
 # larger file in pieces with `Range`.
 jobs:
   topic: request-portal.jobs
-  partitions: 1
-  retention: 5m
   upstream: media              # processor: the media server next to it
   concurrency: 16              # processor: job calls at once, apart from the topics' slots
   heartbeat: 1s                # processor: how often it says that it is there
@@ -215,39 +176,33 @@ sender:
   max_body_bytes: 64MiB        # a ceiling; each route is also limited by its topic's max_message_bytes
   max_buffered_bytes: 1GiB     # request bytes held in memory at once, over all requests; beyond it, 503. Plan for ~3x this in memory
   max_inflight_requests: 100000
-  # The caller's `authorization` is kept off the brokers, where it would sit for the topic's
-  # retention. This is the default, shown so that it is a decision and not an accident. The
-  # processor calls the media server with its own key (`upstreams.media.headers` above), so
-  # nothing in the portal path checks the caller's key any more: authenticate callers before the
-  # sender, or forward the key with `drop_request_headers: []` and accept it being stored on
-  # the brokers (then use TLS and ACLs, and keep retention short). Add `cookie` or `x-api-key`
-  # here if your callers send credentials in them.
+  # Keep caller credentials out of durable task queues.
   drop_request_headers: [authorization]
 
 processor:
-  # Optional. Run "topics create" before starting processors. The DLQ has one
-  # partition, 24h retention and the completions topic's replication factor.
-  # After the final configured HTTP retry, publish the request ID, source
-  # topic/partition/offset, reason, status and attempt count. No request bodies,
-  # response bodies or headers are copied. Source offsets expire with the input.
-  # Delivery is at least once. A DLQ outage holds the task slot and its offset
-  # until publication succeeds or the processor shuts down.
-  dead_letter_topic: request-portal.dead-letter
-  # Opt-in durable HTTP attempt budget. Pre-create a private shared directory
-  # with cross-host file locks and atomic rename. Recovery also needs read
-  # access to partition 0 of the retained DLQ. See RETRY_JOURNAL.md.
-  # retry_journal_dir: /var/lib/request-portal/retries
-  # Before each generation request, require model_ready and queue_size <= this
-  # threshold on GET /tt-liveness. Zero waits for an empty queue. With 2, the
-  # processor can submit when two jobs are already waiting. Omit to disable
-  # probing. Only group servers that can serve the same jobs in one upstream.
   queue_size_threshold: 0
+  # Provision a private shared directory with cross-host locks before startup.
+  # See RETRY_JOURNAL.md. DLQ records contain only failure metadata.
+  dead_letter_topic: request-portal.dead-letter
+  retry_journal_dir: /var/lib/request-portal/journal
   admin_listen: ${REQUEST_PORTAL_PROCESSOR_ADMIN_LISTEN:-0.0.0.0:9903}
   instance_id: ${HOSTNAME:-}
-  consumer_group: request-portal          # consumer groups are "<this>.<topic>"
   graceful_shutdown: 60s                  # running tasks may finish after SIGTERM
   max_response_bytes: 64MiB               # also limited by completions.max_message_bytes
 
 logging:
   level: info                  # RUST_LOG overrides
   format: json                 # json | text
+
+# See DLQ_REPLAY.md. Leave paths empty unless every possible destination
+# durably deduplicates async POSTs by x-portal-id across sites and restarts.
+dlq_replay:
+  enabled: false
+  idempotent_paths: []
+  # payload_dir: /var/lib/request-portal/replay-payloads
+  initial_backoff: 30s
+  max_backoff: 5m
+  max_replays: 3
+  max_request_age: 30m
+  concurrency: 2
+  admin_listen: 127.0.0.1:9904

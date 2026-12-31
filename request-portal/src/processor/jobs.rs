@@ -4,7 +4,7 @@
 //! Calls about a job that exists, on the processor.
 //!
 //! Discovery reaches every processor. RabbitMQ delivers a targeted job call
-//! to the owner's queue only. Kafka readers filter polls by processor ID.
+//! to the owner's queue only.
 //! A call for one job is preceded by the route's probe, a read-only
 //! request that tells whether this server holds the job; only the server that
 //! does is sent the call itself, so a cancel or a delete never reaches a
@@ -398,7 +398,7 @@ async fn handle(jobs: &JobsRuntime, shared: &Shared, d: Delivery) {
         Ok(env) => env,
         Err(e) => {
             jobs.handles.result(TaskResult::Invalid).inc();
-            tracing::warn!(topic = %jobs.topic, offset = d.offset, error = %e, "discarding an invalid job call");
+            tracing::warn!(topic = %jobs.topic, delivery_tag = d.delivery_tag, error = %e, "discarding an invalid job call");
             return;
         }
     };
