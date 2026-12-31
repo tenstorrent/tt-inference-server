@@ -24,6 +24,11 @@ from llm_module.request_overrides import (
 from ..agentic import automation_bench
 from ..agentic.harbor import HarborRunConfig, harbor_python, run as run_harbor
 from ..agentic.agent_no_network import prepare_agent_no_network_dataset
+from ..agentic.task_git_reset import (
+    check_environment,
+    check_harbor_docker_waits,
+    prepare_task_git_reset_dataset,
+)
 from ..agentic.solve_audit import SolveAudit
 from ..agentic.dataset_task_names import TaskNamesNotFoundError, check_task_names
 from ..agentic.local_datasets import prepare_local_dataset
@@ -212,6 +217,8 @@ class HarborAgenticDriver(AgenticEvalDriver):
             run_config = replace(run_config, dataset_path=dataset_path)
         if run_config.agent_no_network:
             run_config = _agent_no_network_config(run_config, dataset_path)
+        if run_config.task_git_reset:
+            run_config = _task_git_reset_config(run_config, dataset_path)
         rc = run_harbor(run_config)
         return self._load_result(rc, self.result_path(server, context))
 
@@ -430,6 +437,7 @@ def build_harbor_config(
         allow_agent_endpoint=getattr(cfg, "allow_agent_endpoint", False),
         swe_bench_pro_history_cut=getattr(cfg, "swe_bench_pro_history_cut", False),
         agent_no_network=getattr(cfg, "agent_no_network", False),
+        task_git_reset=getattr(cfg, "task_git_reset", False),
         prepull_images=list(getattr(cfg, "prepull_images", [])),
         venv_python=venv_python,
     )
@@ -469,6 +477,45 @@ def _agent_no_network_config(
     )
     logger.info(
         "[agentic] %r runs %s@%s with the agent offline, from %s",
+        run_config.task_name,
+        run_config.dataset,
+        run_config.dataset_ref,
+        dataset_path,
+    )
+    return replace(run_config, dataset_path=dataset_path, task_names=local_names)
+
+
+def _task_git_reset_config(
+    run_config: HarborRunConfig, generated: Optional[Path]
+) -> HarborRunConfig:
+    """*run_config* on a local copy of its tasks whose listed tasks reset their git."""
+    if generated is not None:
+        raise ValueError(
+            f"task_git_reset is not supported for the generated dataset {run_config.dataset}"
+        )
+    if run_config.agent_no_network:
+        # Both build a local copy of the tasks; one copy with both patches is not
+        # implemented, so refuse instead of silently dropping one of them.
+        raise ValueError("task_git_reset and agent_no_network cannot be combined")
+    if run_config.exclude_task_names:
+        raise ValueError("task_git_reset takes exact task_names, no excludes")
+    if not run_config.allow_agent_endpoint:
+        raise ValueError(
+            "task_git_reset needs allow_agent_endpoint: its listed tasks run the agent "
+            "offline, and the agent must reach the server"
+        )
+    # Before any download or trial: only an environment that starts the agent
+    # after main's healthcheck keeps the reset ahead of the agent.
+    check_environment(run_config.environment_type)
+    check_harbor_docker_waits(harbor_python(run_config))
+    dataset_path, local_names = prepare_task_git_reset_dataset(
+        run_config.dataset,
+        run_config.dataset_ref,
+        run_config.task_names,
+        harbor_python(run_config),
+    )
+    logger.info(
+        "[agentic] %r runs %s@%s from %s (git answers removed, agent offline in those tasks)",
         run_config.task_name,
         run_config.dataset,
         run_config.dataset_ref,
