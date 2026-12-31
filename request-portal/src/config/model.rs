@@ -140,8 +140,15 @@ pub struct RabbitConfig {
     /// Environment variable holding the AMQPS URI, including vhost and authentication.
     pub url_env: String,
     pub exchange: String,
+    /// Maximum AMQP payload, including portal framing.
+    #[serde(default = "default_rabbit_message_size")]
+    pub max_message_size: Size,
     #[serde(default)]
     pub tls: TlsConfig,
+}
+
+fn default_rabbit_message_size() -> Size {
+    Size::mib(16)
 }
 
 fn default_client_id() -> String {

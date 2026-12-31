@@ -913,3 +913,114 @@ async fn pending_dead_letter_is_reconciled_before_source_ack() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#""Done""#);
     }
 }
+
+#[tokio::test]
+async fn last_retryable_status_survives_a_response_body_error() {
+    let mock = MockInference::start(|_| Answer::status(503, "too large")).await;
+    let h = Harness::builder()
+        .processor("{ admin_listen: null, dead_letter_topic: failures, max_response_bytes: 4 }")
+        .topics(TWO_ATTEMPTS)
+        .mock(mock)
+        .start()
+        .await;
+    let reply = h.post("/x", "input").await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(reply.json()["error"]["code"], "response_too_large");
+    h.eventually("source ACK", |h| h.bus.acked().len() == 1)
+        .await;
+    assert_eq!(h.mock.calls(), 2);
+    let letters = h.bus.sent("failures");
+    assert_eq!(letters.len(), 1);
+    let data: serde_json::Value = serde_json::from_slice(&letters[0].payload).unwrap();
+    assert_eq!(data["reason"], "http_status");
+    assert_eq!(data["status"], 503);
+    assert_eq!(data["attempts"], 2);
+}
+
+#[tokio::test]
+async fn expired_redelivery_only_dead_letters_an_exhausted_reservation() {
+    for used in [0, 1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = Harness::builder()
+            .processor(&format!(
+                "{{ admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}' }}",
+                dir.path().display()
+            ))
+            .processors(0)
+            .topics(TWO_ATTEMPTS)
+            .sender("{ request_timeout: 150ms, admin_listen: null }")
+            .start()
+            .await;
+        assert_eq!(
+            h.post("/x", "input").await.status,
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        let id = request_portal::envelope::RequestEnvelope::from_delivery(&h.bus.sent("image")[0])
+            .unwrap()
+            .id;
+        if used > 0 {
+            std::fs::write(
+                dir.path().join(id.to_string()),
+                serde_json::json!({"Running":used}).to_string(),
+            )
+            .unwrap();
+        }
+        h.start_processor(None).await;
+        h.eventually("expired source ACK", |h| h.bus.acked().len() == 1)
+            .await;
+        assert_eq!(h.mock.calls(), 0);
+        let letters = h.bus.sent("failures");
+        assert_eq!(letters.len(), usize::from(used == 2));
+        if used == 2 {
+            let data: serde_json::Value = serde_json::from_slice(&letters[0].payload).unwrap();
+            assert_eq!(data["reason"], "attempt_outcome_unknown");
+            assert_eq!(data["attempts"], 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn pending_dlq_does_not_hold_the_rabbit_server_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockInference::start(|req| {
+        if req.target == "/tt-liveness" {
+            Answer::ok(r#"{"model_ready":true,"queue_size":0}"#)
+        } else {
+            Answer::ok("done")
+        }
+    })
+    .await;
+    let mut h=Harness::builder().rabbit(true).mock(mock)
+        .processor(&format!("{{ admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}', graceful_shutdown: 100ms }}",dir.path().display()))
+        .topics("{ image: { upstream: mock, concurrency: 2 } }")
+        .processors(0).start().await;
+    let base = h.base.clone();
+    let caller = tokio::spawn(async move { send(&base, "POST", "/image", &[], "input").await });
+    h.eventually("first task", |h| !h.bus.sent("image").is_empty())
+        .await;
+    let id = request_portal::envelope::RequestEnvelope::from_delivery(&h.bus.sent("image")[0])
+        .unwrap()
+        .id;
+    let state = serde_json::json!({"Pending":{"topic":"failures","metadata":"{}","timestamp_ms":123,"scan_from":null}});
+    std::fs::write(dir.path().join(id.to_string()), state.to_string()).unwrap();
+    let base = h.base.clone();
+    let next = tokio::spawn(async move { send(&base, "POST", "/next", &[], "input").await });
+    h.eventually("both queued", |h| h.bus.sent("image").len() == 2)
+        .await;
+    let second = h.bus.sent("image")[1].offset;
+    // Only the pending DLQ publish stalls. The worker can still submit
+    // the next request using the second permit.
+    h.bus.delay_task_sends(Duration::from_secs(30));
+    h.start_processor(None).await;
+    let reply = tokio::time::timeout(Duration::from_secs(3), next)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.text(), "done");
+    h.eventually("second ACK", |h| !h.bus.acked().is_empty())
+        .await;
+    assert_eq!(h.bus.acked().len(), 1);
+    assert_eq!(h.bus.acked()[0].2, second);
+    h.shutdown_processors().await;
+    caller.abort();
+}

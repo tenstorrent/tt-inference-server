@@ -447,6 +447,7 @@ async fn staging_rabbitmq_recovery() -> anyhow::Result<()> {
 version: 1
 rabbitmq:
   exchange: {prefix}
+  max_message_size: 64KiB
   url_env: REQUEST_PORTAL_TEST_AMQPS_URL
   tls:
     ca_file: ${{REQUEST_PORTAL_TEST_AMQP_CA}}
@@ -509,9 +510,17 @@ dlq_replay:
         headers: vec![(http::header::CONTENT_TYPE, "application/json".parse()?)],
         body: PROMPT.into(),
     };
-    bus.producer()
-        .send(env.into_record(format!("{prefix}.tasks").into(), now_ms()))
-        .await?;
+    let task = env.into_record(format!("{prefix}.tasks").into(), now_ms());
+    // The body fits exactly, but framing pushes it over the configured limit.
+    // The next publish must still succeed on the same channel.
+    let mut oversized = task.clone();
+    oversized.payload = vec![0; 64 * 1024].into();
+    let publisher = bus.producer();
+    assert!(matches!(
+        publisher.send(oversized).await,
+        Err(SendError::TooLarge)
+    ));
+    publisher.send(task).await?;
     // A second channel can still get the same ready task while the first
     // processor has no local capacity. Close without ACK to test redelivery.
     let before = mock.calls();

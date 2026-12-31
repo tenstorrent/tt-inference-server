@@ -438,3 +438,43 @@ async fn discovery_waits_for_a_joining_owner() {
     assert!(p.answer(id, "c", Verdict::Owner));
     assert!(response.await.unwrap().ends_with("c"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn rabbit_download_uses_the_full_deadline_without_a_second_transfer() {
+    for finish in [true, false] {
+        let (p, bus) = TestPortal::setup(Duration::ZERO, true).await;
+        let response = p.request_path("GET", "/v1/jobs/42/content/0");
+        let direct = p.next(Some("a")).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        tokio::task::yield_now().await;
+        if finish {
+            assert!(p.answer(direct, "a", Verdict::Owner));
+            assert!(response.await.unwrap().ends_with("a"));
+        } else {
+            assert!(response.await.unwrap().starts_with("HTTP/1.1 504"));
+        }
+        assert_eq!(bus.sent("request-portal.jobs").len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rabbit_unbound_owner_allows_immediate_discovery_for_mutations() {
+    for (method, path) in [("DELETE", "/v1/jobs/42"), ("POST", "/v1/jobs/42/cancel")] {
+        let (mut p, bus) = TestPortal::setup(Duration::ZERO, true).await;
+        // A's exclusive queue disappeared while its heartbeat was still fresh.
+        p.reader = bus.job_calls("request-portal.jobs", "b").await.unwrap();
+        let response = p.request_path(method, path);
+        let discovery = p.next(None).await;
+        assert!(p.answer(discovery, "b", Verdict::Owner));
+        assert!(response.await.unwrap().ends_with("b"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rabbit_missing_confirmation_is_not_a_routing_miss() {
+    let (p, bus) = TestPortal::setup(Duration::ZERO, true).await;
+    bus.fail_next_sends(1, crate::bus::SendError::Failed("connection lost".into()));
+    let result = p.request("DELETE").await.unwrap();
+    assert!(result.starts_with("HTTP/1.1 503"));
+    assert!(bus.sent("request-portal.jobs").is_empty());
+}

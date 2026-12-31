@@ -46,6 +46,25 @@ pub(super) struct Rejected {
     error: ApiError,
 }
 
+impl From<SendError> for Rejected {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::QueueFull => reject(
+                Rejection::QueueFull,
+                ApiError::unavailable("queue_full", "the request queue is full; retry shortly"),
+            ),
+            SendError::TooLarge => reject(
+                Rejection::TooLarge,
+                ApiError::too_large("the request is too large for its queue"),
+            ),
+            SendError::Failed(_) | SendError::Unroutable => reject(
+                Rejection::QueueUnavailable,
+                ApiError::unavailable("queue_unavailable", "the request queue is unavailable"),
+            ),
+        }
+    }
+}
+
 pub(super) fn reject(reason: Rejection, error: ApiError) -> Rejected {
     Rejected { reason, error }
 }
@@ -192,35 +211,19 @@ impl Sender {
         id: Uuid,
         topic: &str,
         left: Duration,
-    ) -> Result<(), Rejected> {
+    ) -> Result<(), SendError> {
         let produce_started = Instant::now();
-        let sent = tokio::time::timeout(left, self.producer.send(record)).await;
-        let queue_unavailable = || {
-            reject(
-                Rejection::QueueUnavailable,
-                ApiError::unavailable("queue_unavailable", "the request queue is unavailable"),
-            )
-        };
-        let Ok(sent) = sent else {
-            // The record may still reach the topic once the brokers are back;
-            // its deadline has passed by then, so the processors skip it.
-            tracing::debug!(%id, topic, "the brokers did not acknowledge the request within its timeout");
-            return Err(queue_unavailable());
-        };
-        sent.map_err(|e| match e {
-            SendError::QueueFull => reject(
-                Rejection::QueueFull,
-                ApiError::unavailable("queue_full", "the request queue is full; retry shortly"),
-            ),
-            SendError::TooLarge => reject(
-                Rejection::TooLarge,
-                ApiError::too_large("the request is too large for its queue"),
-            ),
-            SendError::Failed(why) => {
-                tracing::warn!(%id, error = %why, topic, "could not queue the request");
-                queue_unavailable()
+        match tokio::time::timeout(left, self.producer.send(record)).await {
+            Err(_) => {
+                tracing::debug!(%id, topic, "the brokers did not acknowledge the request within its timeout");
+                return Err(SendError::Failed("broker confirmation timed out".into()));
             }
-        })?;
+            Ok(Err(error)) => {
+                tracing::warn!(%id, %error, topic, "could not queue the request");
+                return Err(error);
+            }
+            Ok(Ok(())) => {}
+        }
         self.metrics
             .produce
             .observe(produce_started.elapsed().as_secs_f64());

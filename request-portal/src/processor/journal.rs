@@ -117,8 +117,8 @@ impl Journal {
     }
 
     pub async fn write(&self, dir: PathBuf, suffix: &'static str, data: Vec<u8>) {
-        let name = format!("{}{suffix}", self.files.id);
-        durable(move || {
+        self.write_locked(move |files| {
+            let name = format!("{}{suffix}", files.id);
             let tmp = dir.join(format!("{name}.tmp"));
             let mut options = File::options();
             options.write(true).create(true).truncate(true);
@@ -131,6 +131,13 @@ impl Journal {
             File::open(&dir)?.sync_all()
         })
         .await
+    }
+
+    // A cancelled Tokio task cannot stop an already running blocking write.
+    // Keep the lock in that write through the rename and directory sync.
+    async fn write_locked(&self, op: impl Fn(&Files) -> io::Result<()> + Send + Sync + 'static) {
+        let files = self.files.clone();
+        durable(move || op(&files)).await
     }
 
     pub fn pending(&self) -> Option<(OutRecord, Option<i64>)> {
@@ -161,6 +168,39 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancelled_writer_keeps_the_lock_until_blocking_io_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::now_v7();
+        let journal = Journal::open(dir.path().into(), id).await;
+        let (started, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let blocked = std::sync::Mutex::new(blocked);
+        let writer = tokio::spawn(async move {
+            journal
+                .write_locked(move |_| {
+                    started.send(()).unwrap();
+                    blocked.lock().unwrap().recv().unwrap();
+                    Ok(())
+                })
+                .await;
+        });
+        waiting.recv().await.unwrap();
+        writer.abort();
+        assert!(writer.await.unwrap_err().is_cancelled());
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .open(dir.path().join(format!("{id}.lock")))
+            .unwrap();
+        let result = lock.try_lock();
+        release.send(()).unwrap();
+        assert!(matches!(result, Err(fs::TryLockError::WouldBlock)));
+        tokio::time::timeout(Duration::from_secs(3), Journal::open(dir.path().into(), id))
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn journal_reopens_and_serializes_overlapping_deliveries() {
         let dir = tempfile::tempdir().unwrap();

@@ -88,6 +88,9 @@ pub enum SendError {
     /// The client-side queue is full: the brokers are not keeping up.
     #[error("the producer queue is full")]
     QueueFull,
+    /// The broker explicitly returned this mandatory publication.
+    #[error("no queue is bound to this routing key")]
+    Unroutable,
     #[error("the message is larger than the broker or client allows")]
     TooLarge,
     #[error("{0}")]
@@ -131,13 +134,12 @@ pub trait Consumer: Send + Sync + 'static {
     /// call.
     async fn recv(&self) -> Result<Delivery, RecvError>;
 
-    /// One attempt with a reserved inference server. Empty releases the
-    /// reservation. Pull transports must await the broker's definitive reply.
+    /// Check for an already buffered record without parking a server
+    /// reservation on an idle topic. Only valid for cancel-safe recv().
+    /// AMQP overrides this to await a definitive reply to basic.get.
     async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
-        match tokio::time::timeout(Duration::from_millis(50), self.recv()).await {
-            Ok(result) => result.map(Some),
-            Err(_) => Ok(None),
-        }
+        use futures_util::FutureExt;
+        self.recv().now_or_never().transpose()
     }
 
     /// The record at `offset` is fully handled. Offsets are committed in

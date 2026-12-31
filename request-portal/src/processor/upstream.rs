@@ -77,7 +77,14 @@ impl Pool {
             let index = (start + offset) % self.servers.len();
             let server = &self.servers[index];
             probes.push(async move {
-                let guard = server.reservation.clone().try_lock_owned().ok()?;
+                // Queue behind a competing probe, but recheck other servers
+                // if this one has a long HTTP submission in progress.
+                let guard = tokio::time::timeout(
+                    Duration::from_millis(50),
+                    server.reservation.clone().lock_owned(),
+                )
+                .await
+                .ok()?;
                 server
                     .accepts_job(limit)
                     .await
@@ -147,7 +154,8 @@ pub struct CallResult {
     pub body: Bytes,
     pub attempts: u32,
     /// Set only when the final allowed attempt hit an enabled retry condition.
-    pub exhausted: Option<&'static str>,
+    /// Preserve the upstream status even if reading its body fails.
+    pub exhausted: Option<(&'static str, u16)>,
     pub detail: Option<String>,
 }
 
@@ -352,7 +360,7 @@ impl Upstream {
                 attempt,
                 "prior execution ended without a recorded response",
             );
-            result.exhausted = Some("attempt_outcome_unknown");
+            result.exhausted = Some(("attempt_outcome_unknown", 502));
             return result;
         }
         loop {
@@ -421,7 +429,7 @@ impl Upstream {
                             format!("{why}: {}", root_cause(&e)),
                         );
                         if connect && retry.on_connect_error && attempt == retry.max_attempts {
-                            result.exhausted = Some("connect_error");
+                            result.exhausted = Some(("connect_error", 502));
                         }
                         return result;
                     }
@@ -445,7 +453,7 @@ impl Upstream {
             let collected =
                 tokio::time::timeout(left(), Limited::new(body, max_response_bytes).collect())
                     .await;
-            return match collected {
+            let mut result = match collected {
                 Err(_) => CallResult::failure(
                     Outcome::UpstreamTimeout,
                     504,
@@ -479,12 +487,15 @@ impl Upstream {
                             .collect(),
                         body: collected.to_bytes(),
                         attempts: attempt,
-                        exhausted: (retryable && attempt == retry.max_attempts)
-                            .then_some("http_status"),
+                        exhausted: None,
                         detail: None,
                     }
                 }
             };
+            if retryable && attempt == retry.max_attempts {
+                result.exhausted = Some(("http_status", status.as_u16()));
+            }
+            return result;
         }
     }
 }

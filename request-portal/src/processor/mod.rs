@@ -493,6 +493,9 @@ async fn run_task(
     };
     if let Some(j) = &journal {
         if let Some((record, from)) = j.pending() {
+            // No HTTP work remains. Keep the queue permit and journal lock,
+            // but let the server worker serve other lanes during DLQ retries.
+            drop(assignment);
             let terminal = replay::terminal(&shared.replay, &d, &record, chain, Some(j)).await;
             publish_dead_letter(shared, Some(j), record, from).await;
             j.save(terminal).await;
@@ -710,7 +713,18 @@ async fn handle(
     // inference time on a result that goes nowhere.
     let remaining_ms = env.deadline_ms - picked_ms;
     if remaining_ms <= 0 {
-        if progress.chain.is_some() {
+        drop(assignment);
+        // A crash after the last reservation can outlive the caller.
+        // Preserve the unknown outcome without dispatching an expired job.
+        if let Some(State::Running(used)) = progress.journal.map(|j| &j.state)
+            && *used >= topic.retry.max_attempts
+            && let Some(dlq) = &shared.dead_letter_topic
+        {
+            progress.attempts = *used;
+            progress
+                .stage(dlq, env.id, &topic.name, d, "attempt_outcome_unknown", 502)
+                .await;
+        } else if progress.chain.is_some() {
             progress.terminal = Some(State::ReplayExpired);
         }
         topic.handles.result(TaskResult::Expired).inc();
@@ -755,9 +769,9 @@ async fn handle(
     let exec_ms = Some(exec.as_millis() as u64);
     let attempts = result.attempts;
     progress.attempts = attempts;
-    if let (Some(reason), Some(dlq)) = (result.exhausted, &shared.dead_letter_topic) {
+    if let (Some((reason, status)), Some(dlq)) = (result.exhausted, &shared.dead_letter_topic) {
         progress
-            .stage(dlq, env.id, &topic.name, d, reason, result.status)
+            .stage(dlq, env.id, &topic.name, d, reason, status)
             .await;
     }
     if progress.chain.is_some() {
