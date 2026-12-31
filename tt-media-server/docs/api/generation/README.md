@@ -43,6 +43,22 @@ model's request schema: the same API, a different route.
   what that model's deployment serves: its submit endpoint and request schema,
   plus `/v1/jobs` by reference to `common.yaml`.
 
+## Synchronous image routes
+
+An image model can also serve `POST /v1/images/generations`,
+`/v1/images/image-to-image` and `/v1/images/edits`, the image service's
+routes, for clients that wait for the image instead of polling a job. Its
+`GenerationModel` declares an `ImageApi`: each route's body and a `to_request`
+hook that turns a body into the model's request, sizes and other checks
+included. Each request is one ordinary job, waited for up to 90 s, returned
+inline (`{"images": [base64], "generation_time": s}`) and deleted. A wait that
+times out, or a client that disconnects, is a 504; it cancels the job only if
+no worker has claimed it, and a render carries on at `GET /v1/jobs/{id}`. A
+failed job is a 500 and a cancelled one a 409. A route the model does not
+declare is a 404. A JPEG is written at the request's `image_quality`.
+FLUX.3 Image klein serves all three routes (a mask is a 422); Ideogram 4
+serves `/v1/images/generations`.
+
 ## Lifecycle
 
 These files are the design. Each model is implemented on its own:

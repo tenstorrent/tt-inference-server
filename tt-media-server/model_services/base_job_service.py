@@ -71,6 +71,11 @@ class BaseJobService(BaseService):
     def cancel_job(self, job_id: str, org_id: Optional[str] = None) -> Optional[dict]:
         return self._job_manager.cancel_job(job_id, org_id=org_id)
 
+    def cancel_waiting_job(self, job_id: str) -> bool:
+        """Cancel the job if no worker has claimed it yet; a job that is
+        running is left to finish. Whether it was cancelled."""
+        return self._job_manager.cancel_job(job_id, only_waiting=True) is not None
+
     async def delete_job(self, job_id: str, org_id: Optional[str] = None) -> bool:
         return await self._job_manager.delete_job(job_id, org_id=org_id)
 
