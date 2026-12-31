@@ -52,6 +52,7 @@ list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # Drogon's own config already imports JsonCpp::JsonCpp. A second find_package
 # hits Ubuntu's jsoncpp file, which creates that target again and fails.
 find_package(Drogon REQUIRED)
+find_package(CURL REQUIRED)
 if(NOT TARGET JsonCpp::JsonCpp)
     find_package(jsoncpp REQUIRED)
 endif()
@@ -2250,7 +2251,7 @@ else()
     target_link_libraries(${PROJECT_NAME} PRIVATE Drogon::Drogon llm_runner_lib cereal::cereal spdlog::spdlog prometheus-cpp::core)
 endif()
 # Sentry distributed tracing
-target_link_libraries(${PROJECT_NAME} PRIVATE sentry)
+target_link_libraries(${PROJECT_NAME} PRIVATE sentry CURL::libcurl)
 target_link_libraries(${PROJECT_NAME} PRIVATE output_store_lib)
 
 # Link ZeroMQ

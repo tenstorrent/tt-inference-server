@@ -162,7 +162,7 @@ async fn late_answer_cannot_complete_rediscovery() {
     let cache = &p.sender.jobs.as_ref().unwrap().cache;
     assert_eq!(cache.hit.get(), 2);
     assert_eq!(cache.fallback.get(), 1);
-    assert_eq!(cache.eviction.get(), 1);
+    assert_eq!(cache.eviction.get(), 0);
     assert_eq!(p.sender.parked(), 0);
 }
 
@@ -302,4 +302,43 @@ async fn delayed_publish_with_prompt_owner() {
         duplicates.is_empty(),
         "unnecessary rediscovery at publish delays (ms): {duplicates:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_preserves_hint_but_negative_answer_evicts_it() {
+    for verdict in [Verdict::NotMine, Verdict::Unknown] {
+        let p = TestPortal::new().await;
+        let jobs = p.sender.jobs.as_ref().unwrap();
+        let key = ("jobs".into(), "42".into());
+        let first = p.request("GET");
+        p.next(Some("a")).await;
+        tokio::time::advance(Duration::from_millis(150)).await;
+        assert_eq!(jobs.cache.fallback.get(), 0);
+        let retry = p.next(None).await;
+        assert_eq!(jobs.owner(&key).as_deref(), Some("a"));
+        assert!(p.answer(retry, "a", Verdict::Owner));
+        first.await.unwrap();
+        let second = p.request("GET");
+        assert!(p.answer(p.next(Some("a")).await, "a", verdict));
+        let retry = p.next(None).await;
+        assert!(jobs.owner(&key).is_none());
+        assert!(p.answer(retry, "b", Verdict::Owner));
+        assert!(second.await.unwrap().ends_with("b"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_waits_for_a_joining_owner() {
+    let p = TestPortal::new().await;
+    let jobs = p.sender.jobs.as_ref().unwrap();
+    jobs.settled_at.set(Instant::now()).unwrap();
+    let response = p.request_path("GET", "/v1/jobs/other");
+    let id = p.next(None).await;
+    jobs.on_record(Some(Presence {
+        processor: "c".into(),
+    }));
+    assert!(p.answer(id, "a", Verdict::NotMine));
+    assert!(p.answer(id, "b", Verdict::NotMine));
+    assert!(p.answer(id, "c", Verdict::Owner));
+    assert!(response.await.unwrap().ends_with("c"));
 }

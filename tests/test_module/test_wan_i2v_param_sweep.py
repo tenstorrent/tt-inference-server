@@ -17,6 +17,8 @@ from test_module._test_common.video_generation_routing import (
     FIXTURE_IMAGE_PATH,
     WAN22_I2V_SHAPES,
     WAN22_NEGATIVE_PROMPT,
+    wan_i2v_served_shapes,
+    wan_size_for_device,
 )
 from test_module.load_param_tests import video_generation_i2v_param_test as sweep
 from tests.test_module.fake_generation_api import CHOSEN_SEED, FakeJobsServer
@@ -168,6 +170,17 @@ def test_variants_change_one_thing_each():
             assert len(changed) <= 1, (name, changed)
     # No knob the API does not have.
     assert not any("num_inference_steps" in p for p in variants.values())
+
+
+def test_the_quad_sweeps_only_the_720p_shapes_it_serves():
+    quad = SimpleNamespace(name="QUAD_GALAXY")
+    assert wan_size_for_device(quad) == "720p"
+    variants = sweep.build_variants(
+        "img", (1280, 720), shapes=wan_i2v_served_shapes(quad)
+    )
+    sizes = {p["size"] for name, p in variants.items() if name.startswith("shape_")}
+    assert sizes == {"720p"}
+    assert len(wan_i2v_served_shapes(SimpleNamespace(name="BLACKHOLE_GALAXY"))) == 4
 
 
 def _run_sweep(server, output_path=None) -> dict:

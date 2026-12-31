@@ -1711,6 +1711,58 @@ class TestMediaServerDockerEnvVars:
         assert env_vars["LORA_DOWNLOAD_LOW"].endswith("low_noise_model.safetensors")
 
     @pytest.mark.parametrize(
+        "model, spec_device, device, cached",
+        [
+            ("Wan2.2-T2V-A14B-Diffusers", "QUAD_GALAXY", "quad_galaxy", True),
+            ("mochi-1-preview", "BLACKHOLE_GALAXY", "blackhole_galaxy", False),
+        ],
+    )
+    def test_host_tt_dit_cache_replaces_the_volume_cache(
+        self, tmp_path, monkeypatch, model, spec_device, device, cached
+    ):
+        from workflows.run_docker_server import HOST_TT_DIT_CACHE_CONTAINER_DIR
+
+        monkeypatch.setenv("HOST_TT_DIT_CACHE_DIR", str(tmp_path))
+        model_spec = self._dev_video_spec(model, spec_device)
+        runtime_config = RuntimeConfig(
+            model=model, workflow="server", device=device, docker_server=True
+        )
+
+        with patch(
+            "workflows.run_docker_server.get_repo_root_path", return_value=Path("/tmp")
+        ), patch("workflows.run_docker_server.short_uuid", return_value="test123"):
+            docker_command, _ = generate_docker_run_command(model_spec, runtime_config)
+
+        mount = (
+            f"type=bind,src={tmp_path.resolve()},dst={HOST_TT_DIT_CACHE_CONTAINER_DIR}"
+        )
+        cache_env = f"TT_DIT_CACHE_DIR={HOST_TT_DIT_CACHE_CONTAINER_DIR}"
+        # Mochi converts its weights on every start, so it gets neither.
+        assert (mount in docker_command) is cached
+        assert (cache_env in docker_command) is cached
+
+    @pytest.mark.parametrize(
+        "model, runner",
+        [
+            ("Wan2.2-T2V-A14B-Diffusers", "tt-wan2.2"),
+            ("Wan2.2-I2V-A14B-Diffusers", "tt-wan2.2-i2v"),
+            ("Wan2.2-I2V-AniSora-V3.2", "tt-wan2.2-i2v-anisora"),
+            ("Wan2.2-I2V-Distill-LightX2V", "tt-wan2.2-i2v-distill"),
+            ("Wan2.2-I2V-LoRA", "tt-wan2.2-i2v-lora"),
+            ("Wan2.2-I2V-Lightning", "tt-wan2.2-i2v-lightning"),
+        ],
+    )
+    def test_dit_video_on_the_quad_uses_cpp_server(self, model, runner):
+        model_spec = self._dev_video_spec(model, "QUAD_GALAXY")
+
+        env_vars = get_media_server_docker_env_vars(model_spec)
+
+        assert env_vars["SERVER_MODE"] == "cpp"
+        assert env_vars["MODEL_RUNNER"] == runner
+        assert env_vars["DEVICE"] == "galaxy_quad"
+        assert env_vars["DEVICE_IDS"] == "(" + ",".join(str(i) for i in range(32)) + ")"
+
+    @pytest.mark.parametrize(
         "missing",
         [
             ("LORA_DOWNLOAD_REPO", "LORA_DOWNLOAD_HIGH", "LORA_DOWNLOAD_LOW"),

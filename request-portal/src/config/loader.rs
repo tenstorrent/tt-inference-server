@@ -416,6 +416,15 @@ fn validate_jobs(c: &Config, mode: Mode, p: &mut Vec<String>) {
     if j.timeout.0.is_zero() {
         p.push("jobs.timeout must be greater than zero".into());
     }
+    if j.expected_processors.iter().any(|id| id.trim().is_empty()) {
+        p.push("jobs.expected_processors must contain nonempty processor IDs".into());
+    }
+    if j.owner_poll_timeout.0.is_zero() {
+        p.push("jobs.owner_poll_timeout must be greater than zero".into());
+    }
+    if j.max_list_bytes.0 < 2 {
+        p.push("jobs.max_list_bytes must fit an empty array".into());
+    }
     if j.heartbeat.0.is_zero() {
         p.push("jobs.heartbeat must be greater than zero".into());
     }
@@ -795,6 +804,9 @@ jobs:
   concurrency: 0
   heartbeat: 2s
   processor_timeout: 3s
+  expected_processors: ['']
+  owner_poll_timeout: 0s
+  max_list_bytes: 1
   timeout: 0s
   max_body_bytes: 4MiB
   routes:
@@ -810,6 +822,9 @@ jobs:
             "jobs.concurrency must be at least 1",
             "jobs.processor_timeout must be at least twice jobs.heartbeat",
             "jobs.timeout must be greater than zero",
+            "jobs.owner_poll_timeout must be greater than zero",
+            "jobs.max_list_bytes must fit an empty array",
+            "jobs.expected_processors must contain nonempty processor IDs",
             "jobs.max_message_bytes must be at least jobs.max_body_bytes",
             "needs exactly one `{job}` segment",
             "probe \"/v1/jobs\" must be a literal path",

@@ -450,8 +450,10 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Di
         .min(Duration::from_millis(remaining_ms as u64));
 
     let started = Instant::now();
-    let result = topic.upstream.servers[dispatch.index]
+    let result = topic
+        .upstream
         .execute(
+            dispatch,
             &env,
             &topic.retry,
             budget,
@@ -459,7 +461,6 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Di
             &topic.handles,
         )
         .await;
-    drop(dispatch);
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 

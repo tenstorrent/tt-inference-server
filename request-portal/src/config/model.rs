@@ -413,6 +413,12 @@ pub struct JobsConfig {
     /// Sender: how long after a processor went away a job nobody has is
     /// answered `503` rather than `404`: it may have been on that server.
     pub departure_grace: Dur,
+    /// Sender: stable processor IDs required for an authoritative negative result.
+    pub expected_processors: Vec<String>,
+    /// Sender: maximum wait for a targeted poll before discovery.
+    pub owner_poll_timeout: Dur,
+    /// Sender: combined byte budget for job list responses.
+    pub max_list_bytes: Size,
     /// Maximum live status-poll hints per sender. Zero disables caching.
     pub owner_cache_capacity: usize,
     pub routes: Vec<JobRouteConfig>,
@@ -434,6 +440,9 @@ impl Default for JobsConfig {
             max_body_bytes: Size::mib(1),
             processor_timeout: Dur::secs(5),
             departure_grace: Dur::mins(2),
+            expected_processors: Vec::new(),
+            owner_poll_timeout: Dur::millis(250),
+            max_list_bytes: Size::mib(64),
             owner_cache_capacity: 16_384,
             routes: Vec::new(),
         }

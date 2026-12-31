@@ -2129,3 +2129,132 @@ class TestHostVolumeWithHfCache:
             assert manager.check_disk_space() is True
 
         usage.assert_called_once_with(str(h3_hf_home.resolve()))
+
+
+class TestDiskSpaceCountsTheModelsOwnFiles:
+    """min_disk_gb is what the model needs on disk in all. A restart on the same
+    --host-volume (or HF cache) must not fail because the model's own checkpoint
+    and caches took that space on the first launch; an incomplete download or
+    cache build still needs room for the rest."""
+
+    GIB = 1024**3
+
+    def _manager(self, spec, temp_dir, min_disk_gb=620, **kwargs):
+        from dataclasses import replace
+
+        kwargs.setdefault("host_volume", str(temp_dir / "persistent_volume"))
+        return HostSetupManager(
+            model_spec=replace(spec, min_disk_gb=min_disk_gb),
+            automatic=True,
+            jwt_secret="test_jwt",
+            hf_token="hf_test_token",
+            **kwargs,
+        )
+
+    def _check(self, manager, free_gb, present_gb):
+        with patch("shutil.disk_usage", return_value=(0, 0, free_gb * self.GIB)), patch(
+            "workflows.setup_host._bytes_on_disk_of",
+            return_value=present_gb * self.GIB,
+        ) as present:
+            ok = manager.check_disk_space()
+        return ok, present
+
+    def test_restart_with_the_model_already_on_the_volume_passes(
+        self, tiny_model_spec, temp_dir, caplog
+    ):
+        manager = self._manager(tiny_model_spec, temp_dir)
+        with caplog.at_level("INFO"):
+            ok, present = self._check(manager, free_gb=401, present_gb=564)
+        assert ok is True
+        (roots, check_path), _ = present.call_args
+        volume = manager.setup_config.host_model_volume_root
+        assert roots == [
+            volume / "weights",
+            volume / "tt_metal_cache",
+            volume / "huggingface",
+        ]
+        assert check_path == str(volume)
+        assert "564GB of it already in" in caplog.text
+        assert "56GB more needed" in caplog.text
+
+    def test_incomplete_download_still_needs_room_for_the_rest(
+        self, tiny_model_spec, temp_dir
+    ):
+        manager = self._manager(tiny_model_spec, temp_dir)
+        ok, _ = self._check(manager, free_gb=401, present_gb=150)
+        assert ok is False  # 620 - 150 = 470 GB more > 401 GB free
+
+    def test_nothing_on_disk_keeps_the_full_requirement_and_message(
+        self, tiny_model_spec, temp_dir, caplog
+    ):
+        manager = self._manager(tiny_model_spec, temp_dir)
+        ok, _ = self._check(manager, free_gb=401, present_gb=0)
+        assert ok is False
+        assert "Insufficient disk space: 401GB (Required: 620GB)" in caplog.text
+        ok, _ = self._check(manager, free_gb=620, present_gb=0)
+        assert ok is True
+
+    def test_hf_cache_counts_the_models_repo_dir(self, tiny_model_spec, temp_dir):
+        hf_cache = temp_dir / "hf_cache"
+        hf_cache.mkdir()
+        manager = self._manager(tiny_model_spec, temp_dir, host_hf_cache=str(hf_cache))
+        ok, present = self._check(manager, free_gb=100, present_gb=600)
+        assert ok is True
+        (roots, check_path), _ = present.call_args
+        repo = tiny_model_spec.hf_weights_repo.replace("/", "--")
+        assert roots == [hf_cache.resolve() / "hub" / f"models--{repo}"]
+        assert check_path == str(hf_cache.resolve())
+
+    def test_bytes_on_disk_counts_each_file_once(self, temp_dir):
+        from workflows.setup_host import _bytes_on_disk_of
+
+        root = temp_dir / "volume"
+        (root / "weights").mkdir(parents=True)
+        blob = root / "weights" / "blob"
+        blob.write_bytes(os.urandom(1024 * 1024))
+        os.link(blob, root / "weights" / "hardlink")
+        (root / "weights" / "symlink").symlink_to(blob)
+        outside = temp_dir / "outside"
+        outside.write_bytes(os.urandom(4096))
+        (root / "link_out").symlink_to(outside)
+
+        assert _bytes_on_disk_of([root], str(temp_dir)) == os.stat(blob).st_blocks * 512
+        assert _bytes_on_disk_of([temp_dir / "missing", None], str(temp_dir)) == 0
+
+    def test_only_reusable_files_of_the_volume_count(self, tiny_model_spec, temp_dir):
+        """Review of #5825: logs (or anything else in the volume dir) must not
+        stand in for weights an interrupted download still has to fetch."""
+        from workflows.setup_host import _bytes_on_disk_of
+
+        manager = self._manager(tiny_model_spec, temp_dir)
+        volume = manager.setup_config.host_model_volume_root
+        counted = []
+        for rel in (
+            "weights/hub/models--org--m/blobs/abc",
+            "tt_metal_cache/cache_m/weight_image.bin",
+            "huggingface/hub/models--org--m/blobs/def",
+        ):
+            f = volume / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(os.urandom(256 * 1024))
+            counted.append(f)
+        for rel in ("logs/vllm.log", "other/scratch.bin"):
+            f = volume / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(os.urandom(1024 * 1024))
+
+        _, roots = manager._model_dirs_on_disk()
+        expected = sum(os.stat(f).st_blocks * 512 for f in counted)
+        assert _bytes_on_disk_of(roots, str(volume)) == expected
+
+    def test_partial_downloads_do_not_count(self, temp_dir):
+        from workflows.setup_host import _bytes_on_disk_of
+
+        blobs = temp_dir / "models--org--m" / "blobs"
+        blobs.mkdir(parents=True)
+        done = blobs / "abc"
+        done.write_bytes(os.urandom(64 * 1024))
+        (blobs / "def.incomplete").write_bytes(os.urandom(1024 * 1024))
+        assert _bytes_on_disk_of([temp_dir / "models--org--m"], str(temp_dir)) == (
+            os.stat(done).st_blocks * 512
+        )

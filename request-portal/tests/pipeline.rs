@@ -459,6 +459,55 @@ mod queue_admission {
     }
 
     #[tokio::test]
+    async fn connect_failure_rechecks_capacity_before_failover() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Only the first server is ready. Close it just after its liveness
+        // response so the POST gets a connection refusal.
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let depth = Arc::new(AtomicUsize::new(1));
+        let h = Harness::builder()
+            .processor(PROCESSOR)
+            .topics("{ image: { upstream: mock, concurrency: 1 } }")
+            .upstreams(&format!(
+                "{{ mock: {{ url: 'http://{}', additional_urls: ['{{mock}}'] }} }}",
+                first.local_addr().unwrap()
+            ))
+            .mock(server("second", depth.clone()).await)
+            .start()
+            .await;
+        let (reply, ()) = tokio::join!(h.post("/x", "{}"), async {
+            let (mut stream, _) = first.accept().await.unwrap();
+            drop(first);
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            assert!(request.starts_with(b"GET /tt-liveness "));
+            h.eventually("submission queued", |h| h.bus.backlog("image") == 1)
+                .await;
+            let probes = h.mock.calls();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{READY}",
+                READY.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            drop(stream);
+            h.eventually("busy fallback is probed again", |h| {
+                h.mock.calls() >= probes + 2
+            })
+            .await;
+            assert!(h.mock.seen().iter().all(|r| r.method == Method::GET));
+            depth.store(0, Ordering::SeqCst);
+        });
+        assert_eq!(reply.text(), "second");
+        assert_eq!(
+            h.metric(r#"portal_processor_retries_total{reason="connect",topic="image"}"#),
+            Some(1.0)
+        );
+    }
+
+    #[tokio::test]
     async fn queue_size_threshold_is_inclusive_and_rechecked_after_each_submit() {
         for limit in [0, 1, 2] {
             let depth = Arc::new(AtomicUsize::new(limit + 1));
