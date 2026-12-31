@@ -104,6 +104,87 @@ templates:
       reasoning_parser_name: openai_gptoss
       tool_call_parser_name: openai
 
+# gpt-oss-20b batched DFlash for many concurrent users (agent traffic): up to 32 users per P300X2 on
+# GptOssBatchedDFlashForCausalLM (models/demos/gpt_oss/tt/dflash/vllm_batched.py, tt-metal branch
+# jerrywangTT/gptoss20b-agentx-serving). Rounds run in row lanes of 4/8/12/16/32 users; 1-3 users run the fused
+# batch-1 round (2 users one fused two-user round). Prompt lookup drafts, prefix caching with resumed prefill and
+# sliding-window rings (~3.6M KV tokens) are on. Requests are sampled at their own temperature (DFLASH_SAMPLE).
+# Measured on Galaxy TP4 rings in P300X2 emulation (AgentX trace replay, tok/s/user p50, 3 rings):
+# greedy 1 user per ring 537, 16 users per ring ~301, 32 users per ring ~94 (with the lane flags at the end);
+# temperature 1: 1 user ~541, 8 users 370-383, 16 users 200-248, 32 users 53-63. Those runs had the gpt-oss-20b release
+# settings off; tt-metal main turns them on on a QuietBox 2. With them on (this entry end to end, tt-metal main with the
+# AgentX branch, 8 users, one 300 s run): greedy 471, temperature 1 310.
+# Prefill / TTFT switches from the gpt-oss-20b-qb2 package (e7ab14726a9d) are on in this entry; see the env_vars.
+# URX_ROW_WEIGHTS=1 (routed expert groups balanced by grid row) stays off: bit-exact, faster per op, flat in serve.
+# DFLASH_PF_SP_BF8IN (bf8 LoFi prefill QKV input, in the package) is left off here: it lowers prefill precision.
+- weights:
+    - openai/gpt-oss-20b
+  impl: gpt_oss_dflash_batched
+  inference_engine: VLLM
+  device_model_specs:
+    - device: P300X2
+      max_concurrency: 32
+      max_context: 131072  # 128 * 1024
+      max_tokens_all_users_override: 3600000  # the KV pool (DFLASH_KV_TOKENS), shared across the 32 users
+      benchmark_endpoint: completions  # the same Harmony model as the plain entry: see its benchmark_endpoint
+      env_vars:
+        TT_MODEL_CLASS_OVERRIDES: "TTGptOssForCausalLM=models.demos.gpt_oss.tt.dflash.vllm_batched:GptOssBatchedDFlashForCausalLM"
+        GPT_OSS_FORCE_MODEL_LOAD: 1  # as the plain entry: the weight-cache marker does not record the release settings
+        # The DFlash serving features (lanes, batch-1 and two-user rounds, prompt lookup, prefix caching with resumed
+        # prefill, sliding-window KV rings, block attention and lane kernels, temperature sampling, draft trees) are on
+        # by default in the model class. The settings below are the prefill settings the plain gpt-oss entry shares.
+        DFLASH_NO_BATCHED_PREFILL: 1
+        # KV pool. DFLASH_KVX: the batch-32 routed prefill MoE reads the batch-1 GPTQ expert streams instead of its own dense
+        # copy, freeing ~830 MB/bank of DRAM for KV (exact, greedy text identical); 3.6M KV tokens wins at 16 and 32 users
+        DFLASH_KVX: 1
+        DFLASH_KV_TOKENS: 3600000
+        # prefill buckets (fresh and resumed) and no-pad fresh prefill; prefill SDPA stays HiFi2
+        DFLASH_PAD_Q: 4
+        DFLASH_PAD_MIN: 4096
+        DFLASH_PAD_MAX: 131072
+        DFLASH_PAD_SKIP: "114688,1536"  # buckets whose prefill programs clash in L1
+        DFLASH_PAD_RESUMED_MIN: 1024
+        DFLASH_PAD_RESUMED_STEP_MIN: 256
+        DFLASH_RESUME_MIN_CHUNK: "256,256"
+        DFLASH_PF_NOPAD: 1
+        DFLASH_FRESH_SDPA_MAP: "16383:0,0,0,HiFi2/131072:0,0,0,HiFi2"
+        DFLASH_RESUME_SDPA_FID: HiFi2
+        # resumed prefill SDPA "S:q,k,s" (first entry with suffix length <= S): s = K split, s cores share each (head,
+        # Q chunk) over 1/s of the cached prefix. AgentX temperature 1, 16 users: tok/s/user x1.081, TTFT p50 -9%
+        DFLASH_RESUME_SDPA_MAP: "128:128,512,7/2048:256,512,7/131072:256,512,4"
+        # prefill (bit-exact): the expert combine writes each block straight into its output rows; 16K+ prompts fuse
+        # the combine with the ring reduce-scatter; reduce-scatters keep the op's default chunks per sync. The prefill
+        # rope reading cos / sin once for all heads and the RMS norm squaring wide rows in one pass are ttnn defaults
+        # (tenstorrent/tt-metal#70463)
+        DFLASH_PCR_OUT: 1
+        URX_FUSE_RS_MIN: 16384
+        URX_RS_CPS_UNSET: 1
+        # API server (vllm-tt-plugin #419): prime the detokenizer with the last 64 prompt tokens, and cache the Harmony
+        # render per message. Same text. AgentX 16 users, temperature 1: TTFT p50 384 -> 265 ms, request latency -5%,
+        # total output tok/s unchanged (tok/s/user p50 reads 0.965x: tokens no longer arrive in one burst after a
+        # delayed first token, so the metric's post-TTFT window grows)
+        TT_DETOK_PRIME_TAIL: 64
+        TT_HARM_CACHE: 1
+        TT_METAL_OPERATION_TIMEOUT_SECONDS: "3600.0"  # the early waits, and long-context prefill past the 5 s default
+      override_tt_config:
+        fabric_config: FABRIC_1D_RING
+        l1_small_size: 16384
+        trace_region_size: 100000000
+        worker_l1_size: 1411968  # dflash_demo.py WORKER_L1_SIZE
+        sample_on_device_mode: decode_only
+      vllm_args:
+        no-async-scheduling: true  # the model queues its next round itself
+        override_generation_config: '{"top_k": 32}'  # the sampler keeps each row's top 32
+        speculative_config: '{"method": "custom_class", "model": "vllm_tt_plugin.model_owned_drafter", "num_speculative_tokens": 7}'
+  status: EXPERIMENTAL
+  has_builtin_warmup: true
+  env_vars:
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
+  metadata:
+    openai/gpt-oss-20b:
+      reasoning_parser_name: openai_gptoss
+      tool_call_parser_name: openai
+
 - weights:
     - openai/gpt-oss-120b
   impl: gpt_oss
